@@ -342,6 +342,8 @@ pub struct Shared {
     pub sync: Option<Arc<ca_sync::ChatSync>>,
     pub notices: crate::session::Notices,
     pub loop_reports: crate::loops::Reports,
+    /// What a sub-agent is made of: the session's model, tools and rules as they stand.
+    pub crew: Arc<Mutex<Option<ca_agent::task::Crew>>>,
     /// What the person sent for the running turn to read.
     pub inbox: Arc<Mutex<Vec<String>>>,
     /// Asks the model to stop thinking and answer.
@@ -405,6 +407,7 @@ impl Shared {
             sync: p.sync.clone(),
             notices: p.notices.clone(),
             loop_reports: p.loop_reports.clone(),
+            crew: p.crew.clone(),
             inbox: drv.inbox.clone(),
             skip: p.agent.skip.clone(),
             gateway: p.agent.gateway.clone(),
