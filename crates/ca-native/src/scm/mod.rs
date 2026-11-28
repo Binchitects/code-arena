@@ -113,7 +113,7 @@ impl Status {
             total: m["total"].as_u64().map(|n| n as usize).unwrap_or(files.len()),
             files,
             error: s(&m["error"]).filter(|e| !e.is_empty()),
-            ignored: m["ignored"].as_array().into_iter().flatten().filter_map(s).collect(),
+            ignored: m["ignored"].as_array().into_iter().flatten().filter_map(|p| Some(repos::full(repo, p.as_str()?))).collect(),
         }
     }
 
