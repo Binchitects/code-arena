@@ -101,7 +101,7 @@ pub fn show(ui: Ui, _send: &Send, goal: Goal, places: Vec<Place>, path: String, 
 }
 
 fn pos(rope: &impl RopeText, offset: usize) -> (usize, usize) {
-    let v = crate::lsp::sync::position(&rope.text(), offset);
+    let v = crate::lsp::sync::position(rope.text(), offset);
     (v["line"].as_u64().unwrap_or(0) as usize, v["character"].as_u64().unwrap_or(0) as usize)
 }
 
