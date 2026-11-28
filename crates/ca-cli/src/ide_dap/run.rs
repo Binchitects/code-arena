@@ -54,11 +54,14 @@ impl Plain {
         if self.env.is_empty() {
             return (PathBuf::from(&self.program), self.args.clone());
         }
+        // `env`'s options come before the variables it sets.
         let mut with = Vec::new();
+        for (k, _) in self.env.iter().filter(|(_, v)| v.is_none()) {
+            with.extend(["-u".to_string(), k.clone()]);
+        }
         for (k, v) in &self.env {
-            match v {
-                Some(v) => with.push(format!("{k}={v}")),
-                None => with.extend(["-u".to_string(), k.clone()]),
+            if let Some(v) = v {
+                with.push(format!("{k}={v}"));
             }
         }
         with.push(self.program.clone());
@@ -540,7 +543,7 @@ mod tests {
         );
         let (program, args) = p.command();
         assert_eq!(program, PathBuf::from("env"));
-        assert_eq!(args, ["A=1", "-u", "GONE", "N=2", "B=x y", "/bin/app", "a"]);
+        assert_eq!(args, ["-u", "GONE", "A=1", "N=2", "B=x y", "/bin/app", "a"]);
         // The line the person reads is the program's own.
         assert_eq!(p.line(), "/bin/app a");
         let bare = run(json!({"type": "gdb", "program": "/bin/app"}), Path::new("/w")).expect("runs");
