@@ -1271,6 +1271,16 @@ Sections used:
   message that asks something gets its buttons.
 - **Word suggestions make way for a server's.** Once a language server provides completions, the
   word suggestions from open files step aside in its files.
+- **Extensions' colour themes in the theme picker.** Preferences: Color Theme lists the colour
+  themes of installed extensions, with their includes and tokenColors files. An extension's theme
+  replaces the built-in one of the same name.
+- **File icon themes.** Preferences: File Icon Theme picks None, Code Arena's own icons, or an
+  extension's icon theme (SVG or PNG pictures, TTF or OTF font characters, light variants,
+  hidesExplorerArrows), drawn in the Explorer and on the file tabs, previewed as you move.
+- **Extensions' snippets, languages, keys and defaults.** Installed extensions' snippets are
+  suggested, their languages are detected (extensions, file names, patterns) and listed in Change
+  Language Mode, with their comment tokens for Toggle Comment. Their keybindings sit between the
+  window's and yours. Their configurationDefaults apply where you set nothing.
 
 
 ### :bug: Bugs fixed
