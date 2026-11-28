@@ -1197,6 +1197,16 @@ Sections used:
   'in Arena' link. Read the security review again (in the view's title and the palette) asks Arena
   once more. Fix with Code Arena on a finding gives the agent Arena's own words: the weakness, its
   path, its data flow and the references.
+- **Task problem matchers.** A task's `problemMatcher` now puts what its output says into the
+  Problems view under 'Task: <label>', and each run replaces the last run's problems. It reads
+  VS Code's $msCompile, $tsc, $tsc-watch, $gcc, $eslint-compact and $go, and single-line patterns
+  written in tasks.json (`base`, `fileLocation`, `severity` too). Terminal colours and carriage-
+  return overwrites are ignored. Detected go and dotnet tasks, and typescript tasks, get their
+  matcher by default. A matcher of several lines, or one that is not known, is reported in the
+  task list's errors.
+- **Background tasks wait for their end pattern.** A task that depends on a background task
+  (`isBackground`) now starts once that task's matcher sees its `endsPattern`, as in VS Code,
+  not as soon as the background task starts.
 
 
 ### :bug: Bugs fixed
