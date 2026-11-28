@@ -1300,6 +1300,14 @@ Sections used:
   Files, Dolphin, Nemo, Caja and Thunar, for you only. uninstall takes away only what install added.
   Your own Thunar actions are kept.
 - **Packages carry code-arena-ide.** Their README says how to add Code Arena to the desktop.
+- **Arena project tab.** A click on a project in the Projects view, or Projects: Open the Session's
+  Project, opens it in an editor tab as Arena's page shows it: Overview (cost, tokens, requests,
+  people, active, agent and waiting time, goals and tasks done, the budget, and the people, models
+  and sources over Last 24 hours to All time, with Export as a PDF report, Excel workbook or CSV
+  into Downloads), Goals and tasks, In it (This session: Put this session in it / Take this
+  session out; your chats and sessions continue in the chat, rooms open in Arena, the session
+  open now is marked open now), People, and Settings for owners (Edit in Arena). The tab is kept
+  with the layout, and its numbers are read again after each turn of a session in the project.
 
 
 ### :bug: Bugs fixed
