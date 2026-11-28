@@ -1104,7 +1104,11 @@ pub fn register(ui: Ui, _send: &Send) {
     }));
     crate::menus::add(
         crate::menus::Menu::ExplorerRow,
-        crate::menus::item("explorer.openToSide").group("navigation").order(10),
+        // As VS Code's, on a file only (`explorerResourceIsFolder == false`).
+        crate::menus::item("explorer.openToSide")
+            .group("navigation")
+            .order(10)
+            .when(|ui| !crate::explorer::is_dir(ui, &ui.selected.get_untracked())),
     );
     // A kept layout's tabs land in their groups as they come; once all have, each group shows what it showed.
     crate::ext::after("editor.groups", |ui, m, _| {
