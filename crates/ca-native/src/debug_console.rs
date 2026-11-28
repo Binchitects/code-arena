@@ -243,7 +243,10 @@ pub fn evaluated(adapter: &str, text: &str) -> (String, &'static str) {
 /// Why an `evaluate` failed, from its response.
 fn failure_of(r: &Value) -> String {
     let format = r["body"]["error"]["format"].as_str().filter(|s| !s.is_empty());
-    format.or(r["message"].as_str().filter(|s| !s.is_empty())).unwrap_or("The expression could not be evaluated.").into()
+    format
+        .or(r["message"].as_str().filter(|s| !s.is_empty()))
+        .unwrap_or("The expression could not be evaluated.")
+        .into()
 }
 
 #[derive(Default)]
@@ -417,7 +420,10 @@ pub fn view(ui: Ui, send: Send) -> AnyView {
             let text = l.text.replace('\t', "    ");
             let input = kind == Kind::Input;
             let chevron = crate::icons::icon("chevron-right", 14.0).style(move |s| {
-                s.color(t.get().console_input_icon).margin_right(2.0).flex_shrink(0.0_f32).apply_if(!input, |s| s.hide())
+                s.color(t.get().console_input_icon)
+                    .margin_right(2.0)
+                    .flex_shrink(0.0_f32)
+                    .apply_if(!input, |s| s.hide())
             });
             let words = label(move || text.clone()).style(move |s| {
                 let c = t.get();
@@ -710,10 +716,7 @@ mod tests {
         assert_eq!(asked["msg"]["arguments"], json!({"expression": "x", "context": "repl", "frameId": 7}));
         session::take(ui, &reply(&asked, json!({"result": "42", "variablesReference": 0})), &send);
         let got: Vec<(Kind, String)> = lines(ui, "s1").into_iter().map(|(_, l)| (l.kind, l.text)).collect();
-        assert_eq!(
-            got,
-            vec![(Kind::Out, "hello".into()), (Kind::Input, "x".into()), (Kind::Value, "42".into())]
-        );
+        assert_eq!(got, vec![(Kind::Out, "hello".into()), (Kind::Input, "x".into()), (Kind::Value, "42".into())]);
         clear(ui);
         assert!(lines(ui, "s1").is_empty());
     }
