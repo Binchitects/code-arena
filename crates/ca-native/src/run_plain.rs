@@ -227,7 +227,8 @@ mod tests {
         assert_eq!(chosen(&m, Some("Secret")).as_deref(), Some("App"));
         assert_eq!(chosen(&m, Some("Gone")).as_deref(), Some("App"));
         assert_eq!(chosen(&m, None).as_deref(), Some("App"));
-        let detected = json!({"configurations": [{"name": "A", "source": "detected"}, {"name": "B", "source": "detected"}]});
+        let detected =
+            json!({"configurations": [{"name": "A", "source": "detected"}, {"name": "B", "source": "detected"}]});
         assert_eq!(chosen(&detected, None), None);
     }
 }
