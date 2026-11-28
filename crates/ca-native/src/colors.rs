@@ -356,6 +356,9 @@ colors! {
     nb_running: ["notebookStatusRunningIcon.foreground", "foreground"], "#CCCCCC", "#616161";
     nb_success: ["notebookStatusSuccessIcon.foreground"], "#89D185", "#388A34";
     nb_error: ["notebookStatusErrorIcon.foreground", "errorForeground"], "#F48771", "#A1260D";
+    console_error: ["debugConsole.errorForeground", "errorForeground"], "#F48771", "#A1260D";
+    console_warning: ["debugConsole.warningForeground", "editorWarning.foreground"], "#CCA700", "#BF8803";
+    console_input_icon: ["debugConsoleInputIcon.foreground", "foreground"], "#CCCCCC", "#616161";
 }
 
 #[cfg(test)]
