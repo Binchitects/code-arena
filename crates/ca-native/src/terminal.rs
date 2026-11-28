@@ -1536,7 +1536,7 @@ fn add_commands() {
         copy(ui);
     })
     .enabled(selected));
-    add(command(PASTE, "Terminal", "Paste into Active Terminal", |ui, send| paste(ui, send))
+    add(command(PASTE, "Terminal", "Paste into Active Terminal", paste)
         .enabled(|ui| matches!(ui.term.get_untracked(), State::Running(_))));
     add(command(SELECT_ALL, "Terminal", "Select All", |ui, _| select_all(ui)).enabled(|ui| shown(ui).is_some()));
 }
@@ -2301,7 +2301,8 @@ mod window_tests {
         }
         let (redraws, set) = (panel.redraws.get_untracked(), sets.get());
         let flood = "y\r\n".repeat(1_000_000);
-        let pieces: Vec<&str> = flood.as_bytes().chunks(4096).map(|c| std::str::from_utf8(c).unwrap()).collect();
+        let pieces: Vec<&str> =
+            flood.as_bytes().chunks(4096).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
         for piece in &pieces {
             output(ui, id, piece, &send);
         }
@@ -2333,12 +2334,12 @@ mod window_tests {
         // At a prompt, a key's echo changes one row: only it is read out again.
         output(ui, id, "$ ", &send);
         frame(ui, &send);
-        let read = with(id, |em| em.rows_read.get()).unwrap();
+        let read = with(id, |em| em.rows_read.get()).unwrap_or_default();
         output(ui, id, "l", &send);
         frame(ui, &send);
         let rows = ui.term_screen.with_untracked(|s| s.rows.len());
-        assert_eq!(with(id, |em| em.rows_read.get()).unwrap() - read, 1, "of {rows} rows");
-        let caret_row = ui.term_screen.with_untracked(|s| s.cursor.unwrap().0);
+        assert_eq!(with(id, |em| em.rows_read.get()).unwrap_or_default() - read, 1, "of {rows} rows");
+        let caret_row = ui.term_screen.with_untracked(|s| s.cursor.map_or(0, |c| c.0));
         let row_text =
             ui.term_screen.with_untracked(|s| s.rows[caret_row].iter().map(|r| r.text.clone()).collect::<String>());
         assert_eq!(row_text.trim_end(), "$ l");
