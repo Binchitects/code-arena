@@ -1203,5 +1203,14 @@ mod tests {
         assert_eq!(*regions_in("r.rs", &doc.text()), vec![(0, 1), (3, 4)]);
         regions_in("r.rs", &doc.text());
         assert_eq!(scans() - before, 2, "edited: looked for again once");
+        // How long a long file's regions take to find (printed: an edit has them found once).
+        let lines = if cfg!(debug_assertions) { 9_999 } else { 99_999 };
+        let long: String = (0..lines).map(|i| if i % 3 == 2 { "}\n" } else if i % 3 == 0 { "fn a() {\n" } else { "  b\n" }).collect();
+        let big = Rc::new(TextDocument::new(ui.scope, &long));
+        attach(ui, "big.rs", &big);
+        let at = std::time::Instant::now();
+        let found = regions_in("big.rs", &big.text()).len();
+        println!("{lines} lines' {found} regions found in {:?}", at.elapsed());
+        assert_eq!(found, lines / 3);
     }
 }
