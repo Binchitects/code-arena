@@ -105,6 +105,18 @@ Sections used:
 - **A notebook output's link works on the first click.** Clicking "Output is truncated. View as a
   scrollable element." (or another output control) in a cell that was not selected now acts at
   once; before, the first click only selected the cell.
+- **The Debug Console evaluates in the frame chosen in the Call Stack.** Before, it always used the
+  top frame of the thread that stopped.
+- **Continue and the Step buttons clear the stopped line, even when the adapter sends no `continued`
+  event.** The yellow line and the inline values no longer stay after the program moves on.
+- **The Call Stack's highlighted row moves to the new top frame after a step.** Before, it stayed on
+  the frame chosen earlier.
+- **The Debug Console keeps the program's output after the session ends.** It stays until the next
+  session starts, as in VS Code. Before, the console went blank as soon as the session stopped.
+- **Open to the Side is no longer offered on a folder or a workspace root in the Explorer's menu.**
+- **A file in an added workspace folder has a breadcrumb that starts at that folder.** Before, it
+  started at the top of the disk (tmp > other > ...), and clicking a folder part did not list that
+  folder.
 
 ## v0.6.0 (2026-11-28)
 
