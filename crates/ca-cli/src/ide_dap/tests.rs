@@ -307,7 +307,7 @@ fn an_adapter_is_found_in_the_setting_then_the_data_folder_then_path_never_in_th
     program(&home.join("go/bin/dlv"), "#!/bin/sh\necho 'Version: 1.23.0'\n");
     program(&root.join("bin/dlv"), "#!/bin/sh\necho no\n");
     let env = vec![(OsString::from("PATH"), std::env::join_paths([&bin, &root.join("bin")]).expect("path"))];
-    let look = Look { root: &root, data: &data, home: Some(&home), env: &env };
+    let look = Look { root: &root, data: &data, home: Some(&home), env: &env, trusted: false };
     let v = Versions::default();
     let gdb = adapters::find("gdb", None, &look, &v).expect("gdb");
     assert_eq!(
@@ -334,13 +334,18 @@ fn an_adapter_is_found_in_the_setting_then_the_data_folder_then_path_never_in_th
     assert!(js["install"].as_str().is_some_and(|i| i.contains("js-debug-dap")));
     let c = Candidate { program: bin.join("gdb"), args: Vec::new(), env: Vec::new() };
     assert_eq!(v.of("gdb", &c, &look), Ok(Some("15.2".into())), "asked once, kept");
+    program(&root.join(".venv/bin/python"), "#!/bin/sh\necho 1.8.2\n");
+    assert!(adapters::find("debugpy", None, &look, &v).is_err(), "the folder's Python runs only once it is trusted");
+    let trusted = Look { trusted: true, ..look };
+    let py = adapters::find("debugpy", None, &trusted, &v).expect("debugpy");
+    assert_eq!((py.program, py.version.as_deref()), (root.join(".venv/bin/python"), Some("1.8.2")));
 }
 
 #[test]
 fn processes_are_read_from_proc_and_offered_as_picks() {
     let d = tempfile::tempdir().expect("temp");
     let p = d.path();
-    write(&p.join("10/cmdline"), "node\0server.js\0--port\0300\0");
+    write(&p.join("10/cmdline"), "node\0server.js\0--port\x00300\0");
     write(&p.join("10/comm"), "node\n");
     write(&p.join("11/cmdline"), "");
     write(&p.join("11/comm"), "kthreadd\n");

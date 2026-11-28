@@ -3,7 +3,7 @@
 //! data folder (`adapters/ID/current`), then in PATH's full folders, then where its usual installs put it. Nothing
 //! is installed: one that is missing says how to get it. Each program found is asked its version once for as long
 //! as it is unchanged (gdb must be 14 or later: its adapter came then); one the setting names is taken as given,
-//! and no program in the folder is run to list them.
+//! and a program in the folder is run to list them only when the folder is trusted.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -149,6 +149,8 @@ pub struct Look<'a> {
     pub data: &'a Path,
     pub home: Option<&'a Path>,
     pub env: &'a [(OsString, OsString)],
+    /// Whether the folder is trusted: a program in it may run.
+    pub trusted: bool,
 }
 
 /// A program that may be the adapter.
@@ -182,8 +184,9 @@ impl Look<'_> {
         self.on_path(program).or_else(|| if cfg!(windows) { self.on_path(&exe(program)) } else { None })
     }
 
-    /// Where the adapter may be, in the order looked: the data folder, PATH, then the usual installs. Never a
-    /// program in the folder: listing the adapters would run it.
+    /// Where the adapter may be, in the order looked: the data folder, PATH, then the usual installs (debugpy: the
+    /// project's virtual environment first). A program in the folder only when it is trusted: listing the adapters
+    /// runs what is found.
     pub fn candidates(&self, k: &Kind) -> Vec<Candidate> {
         let current = self.data.join("adapters").join(k.id).join("current");
         let programs = |name: &str, known: Vec<PathBuf>| -> Vec<PathBuf> {
@@ -237,10 +240,14 @@ impl Look<'_> {
                 with(programs("dlv", known), &["dap", &listen])
             }
             "debugpy" => {
-                let mut pythons: Vec<PathBuf> =
-                    ["python3", "python"].iter().filter_map(|n| self.on_path(&exe(n))).collect();
+                // The project's own environment first (in a trusted folder), then the one activated, then PATH's.
                 let bin = if cfg!(windows) { "Scripts" } else { "bin" };
+                let mut pythons: Vec<PathBuf> = Vec::new();
+                if self.trusted {
+                    pythons.extend([".venv", "venv"].map(|v| self.root.join(v).join(bin).join(exe("python"))));
+                }
                 pythons.extend(self.var("VIRTUAL_ENV").map(|v| PathBuf::from(v).join(bin).join(exe("python"))));
+                pythons.extend(["python3", "python"].iter().filter_map(|n| self.on_path(&exe(n))));
                 pythons.retain(|p| p.is_file());
                 pythons.dedup();
                 let mut out = Vec::new();
@@ -277,7 +284,7 @@ impl Look<'_> {
             }
             _ => Vec::new(),
         };
-        out.retain(|c| !c.program.starts_with(self.root));
+        out.retain(|c| self.trusted || !c.program.starts_with(self.root));
         out
     }
 

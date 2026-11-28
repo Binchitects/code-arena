@@ -504,7 +504,7 @@ fn executable(file: &Path) -> bool {
     let read = std::fs::File::open(file).and_then(|mut f| f.read_exact(&mut head));
     read.is_ok()
         && (head == [0x7F, b'E', b'L', b'F']
-            || head[..2] == [b'M', b'Z']
+            || head[..2] == *b"MZ"
             || head == [0xCF, 0xFA, 0xED, 0xFE]
             || head == [0xCE, 0xFA, 0xED, 0xFE]
             || head == [0xCA, 0xFE, 0xBA, 0xBE])

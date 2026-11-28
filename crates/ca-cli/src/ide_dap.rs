@@ -66,14 +66,18 @@ pub fn setting(sh: &Shared) -> Value {
 #[allow(dead_code)] // For a debug session's start (`debug_start`), which builds on this.
 pub fn find(sh: &Shared, id: &str) -> Result<adapters::Found, String> {
     let (env, home) = (passed_env(), dirs::home_dir());
-    let look = adapters::Look { root: sh.workspace.root(), data: &sh.paths.data, home: home.as_deref(), env: &env };
+    let (root, data) = (sh.workspace.root(), &sh.paths.data);
+    let trusted = crate::ide_trust::trusted(data, root);
+    let look = adapters::Look { root, data, home: home.as_deref(), env: &env, trusted };
     let own = setting(sh);
     adapters::find(id, own.get(id).filter(|v| !v.is_null()), &look, &sh.side.kept.of::<adapters::Versions>())
 }
 
 fn adapters_message(sh: &Shared, m: &Value) -> Value {
     let (env, home) = (passed_env(), dirs::home_dir());
-    let look = adapters::Look { root: sh.workspace.root(), data: &sh.paths.data, home: home.as_deref(), env: &env };
+    let (root, data) = (sh.workspace.root(), &sh.paths.data);
+    let trusted = crate::ide_trust::trusted(data, root);
+    let look = adapters::Look { root, data, home: home.as_deref(), env: &env, trusted };
     let items = adapters::list(&setting(sh), &look, &sh.side.kept.of::<adapters::Versions>());
     json!({"type": "debug_adapters", "asked": m["asked"], "items": items})
 }
