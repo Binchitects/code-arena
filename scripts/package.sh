@@ -17,6 +17,9 @@ name=code-arena-$version-$rid
 stage=$root/dist/$name
 rm -rf "$stage" && mkdir -p "$stage"
 cp "$bin" "$stage/"
+# The IDE's launcher for the desktop (no console on Windows), when this build has it.
+ide=$target_dir/$target/release/${exe/code-arena/code-arena-ide}
+[ -f "$ide" ] && cp "$ide" "$stage/"
 cp "$root/LICENSE" "$stage/LICENSE"
 case $rid in
   *-static) note="This build serves the IDE to a browser (code-arena ide); it runs on any Linux." ;;
@@ -35,6 +38,8 @@ $note
                    (your API key is under Your account → API key in Arena)
   3. Check:        code-arena doctor
   4. Use it:       code-arena -p "what does this project do?"
+  5. Optionally:   code-arena install   (shortcuts, and Open in Code Arena on folders;
+                                         code-arena uninstall takes them away)
 
 Your settings are in ~/.config/code-arena (Windows: %APPDATA%\\code-arena).
 Source and licence (MIT): https://github.com/Binchitects/code-arena
