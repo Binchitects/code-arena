@@ -618,6 +618,69 @@ pub fn open_menu(ui: Ui, send: &Send, at: At, menu: Menu) {
     open(ui, at, of_rows(ui, send, crate::menus::rows(ui, menu)));
 }
 
+thread_local! {
+    /// What a test's menu rows put on the clipboard, the last first.
+    #[cfg(test)]
+    static COPIED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A menu row's text put on the clipboard (its Copy, Copy Path). In a test it is kept instead, for `copied`.
+pub fn copy(ui: Ui, text: String) {
+    #[cfg(test)]
+    {
+        let _ = ui;
+        COPIED.with(|c| c.borrow_mut().insert(0, text));
+    }
+    #[cfg(not(test))]
+    if floem::Clipboard::set_contents(text).is_err() {
+        crate::widgets::toast::error(ui, "The text could not be copied.");
+    }
+}
+
+/// The text a test's menu row copied last.
+#[cfg(test)]
+pub fn copied() -> Option<String> {
+    COPIED.with(|c| c.borrow().first().cloned())
+}
+
+/// A menu's rows as a test reads them: a line is "-", a row its name, then its keys after a space, " (dimmed)"
+/// when it may not be chosen, a check as "✓ " before it, and the rows of its own menu after " > ".
+#[cfg(test)]
+pub fn said(items: &[Item]) -> Vec<String> {
+    items
+        .iter()
+        .map(|i| match i {
+            Item::Line => "-".to_string(),
+            Item::Entry(e) => {
+                let mut s = match e.mark {
+                    Mark::Check(true) | Mark::Radio(true) => format!("✓ {}", e.label),
+                    _ => e.label.clone(),
+                };
+                if !e.keys.is_empty() {
+                    s = format!("{s} {}", e.keys);
+                }
+                if !e.enabled {
+                    s.push_str(" (dimmed)");
+                }
+                if !e.sub.is_empty() {
+                    s = format!("{s} > {}", said(&e.sub).join(", "));
+                }
+                s
+            }
+        })
+        .collect()
+}
+
+/// A test's choice of the row of that name (at the menu's top level): it runs.
+#[cfg(test)]
+pub fn choose(items: &[Item], label: &str) {
+    let run = items.iter().find_map(|i| match i {
+        Item::Entry(e) if e.label == label && e.enabled => e.run.clone(),
+        _ => None,
+    });
+    run.unwrap_or_else(|| panic!("no row '{label}' to choose in {:?}", said(items)))();
+}
+
 /// What it adds to the window's registries, once at start: nothing (a menu is opened by the part it is of).
 pub fn register(_ui: Ui, _send: &Send) {}
 
