@@ -59,16 +59,15 @@ fn marks(text: &Rope, ranges: &[(Range<usize>, u64)]) -> Vec<Mark> {
     };
     let mut out = Vec::new();
     for (r, kind) in ranges {
-        let (bg, ruler): (fn(&crate::colors::Colors) -> floem::peniko::Color, fn(&crate::colors::Colors) -> _) =
-            match kind {
-                3 => (|c| c.word_highlight_strong, |c| c.ruler_word_highlight_strong),
-                2 => (|c| c.word_highlight, |c| c.ruler_word_highlight),
-                _ => (|c| c.word_highlight_text, |c| c.ruler_word_highlight),
-            };
-        let look = Look { bg: Some(Tint::Theme(bg)), ..Look::default() };
+        let (bg, ruler) = match kind {
+            3 => (Tint::Theme(|c| c.word_highlight_strong), Tint::Theme(|c| c.ruler_word_highlight_strong)),
+            2 => (Tint::Theme(|c| c.word_highlight), Tint::Theme(|c| c.ruler_word_highlight)),
+            _ => (Tint::Theme(|c| c.word_highlight_text), Tint::Theme(|c| c.ruler_word_highlight)),
+        };
+        let look = Look { bg: Some(bg), ..Look::default() };
         let from = lc(r.start);
         out.push(Mark::Range { from, to: lc(r.end), look, hover: None });
-        out.push(Mark::Ruler { line: from.0, tint: Tint::Theme(ruler) });
+        out.push(Mark::Ruler { line: from.0, tint: ruler });
     }
     out
 }
@@ -153,7 +152,8 @@ mod tests {
     #[test]
     fn highlights_are_read_by_kind_and_kept_while_the_caret_is_in_one() {
         let text = Rope::from("let a = 1;\na += a;\n");
-        let r = |l: u64, a: u64, b: u64| json!({"start": {"line": l, "character": a}, "end": {"line": l, "character": b}});
+        let r =
+            |l: u64, a: u64, b: u64| json!({"start": {"line": l, "character": a}, "end": {"line": l, "character": b}});
         let v = json!([{"range": r(1, 5, 6), "kind": 2}, {"range": r(0, 4, 5), "kind": 3}, {"range": r(1, 0, 1)}]);
         let ranges = ranges_of(&v, &text);
         assert_eq!(ranges, vec![(4..5, 3), (11..12, 1), (16..17, 2)]);

@@ -44,11 +44,13 @@ fn markdown(v: &Value) -> Vec<String> {
     let one = |v: &Value| -> String {
         match v {
             Value::String(s) => s.clone(),
-            Value::Object(o) => match (o.get("language").and_then(Value::as_str), o.get("value").and_then(Value::as_str)) {
-                (Some(lang), Some(code)) => format!("```{lang}\n{code}\n```"),
-                (None, Some(text)) => text.to_string(),
-                _ => String::new(),
-            },
+            Value::Object(o) => {
+                match (o.get("language").and_then(Value::as_str), o.get("value").and_then(Value::as_str)) {
+                    (Some(lang), Some(code)) => format!("```{lang}\n{code}\n```"),
+                    (None, Some(text)) => text.to_string(),
+                    _ => String::new(),
+                }
+            }
             _ => String::new(),
         }
     };

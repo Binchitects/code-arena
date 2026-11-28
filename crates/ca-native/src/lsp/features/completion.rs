@@ -83,7 +83,10 @@ fn read(item: &Value, defaults: &Value, text: &Rope, word_start: usize) -> Sugge
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
     let name = s(&item["label"]);
     let label = format!("{name}{}", s(&item["labelDetails"]["detail"]));
-    let detail = item["detail"].as_str().filter(|d| !d.is_empty()).map_or_else(|| s(&item["labelDetails"]["description"]), str::to_string);
+    let detail = item["detail"]
+        .as_str()
+        .filter(|d| !d.is_empty())
+        .map_or_else(|| s(&item["labelDetails"]["description"]), str::to_string);
     let format = item["insertTextFormat"].as_u64().or(defaults["insertTextFormat"].as_u64()).unwrap_or(1);
     let (range, new_text) = if item["textEdit"].is_object() {
         (edit_range(&item["textEdit"], text), item["textEdit"]["newText"].as_str())
@@ -248,8 +251,8 @@ fn ask(ui: Ui, send: &Send, ask: &Ask) {
     if let Some((s, id, _)) = ASKED.with(|a| a.borrow_mut().take()) {
         client::cancel(ui, send, &s, id);
     }
-    let resolves = client::capabilities(ui, &server)
-        .is_some_and(|c| c["completionProvider"]["resolveProvider"] == true);
+    let resolves =
+        client::capabilities(ui, &server).is_some_and(|c| c["completionProvider"]["resolveProvider"] == true);
     let params =
         json!({"textDocument": {"uri": uri}, "position": sync::position(&text, ask.offset), "context": context});
     let (seq, caret, word_start) = (ask.seq, ask.offset, ask.offset.saturating_sub(ask.word.len()));
@@ -262,15 +265,8 @@ fn ask(ui: Ui, send: &Send, ask: &Ask) {
         });
         let Ok(v) = r else { return };
         let (items, defaults) = items_of(&v);
-        let asked = Rc::new(Asked {
-            server: answering,
-            path,
-            text,
-            caret,
-            word_start,
-            defaults: defaults.clone(),
-            resolves,
-        });
+        let asked =
+            Rc::new(Asked { server: answering, path, text, caret, word_start, defaults: defaults.clone(), resolves });
         let items = items
             .iter()
             .map(|raw| {
@@ -446,7 +442,8 @@ mod tests {
         let resolve = to_server(&asked, "completionItem/resolve");
         assert_eq!(resolve[0]["params"]["data"], 7);
         let import = json!({"range": {"start": at(0, 0), "end": at(0, 0)}, "newText": "use x::bar;\n"});
-        let answer = json!({"label": "bar", "additionalTextEdits": [import], "command": {"command": "ra.applied", "title": ""}});
+        let answer =
+            json!({"label": "bar", "additionalTextEdits": [import], "command": {"command": "ra.applied", "title": ""}});
         from_server(ui, &send, &client, json!({"id": resolve[0]["id"], "result": answer}));
         assert_eq!(editor.doc().text().to_string(), "use x::bar;\nfn main() { foo.bar() }\n");
         // The caret stays after the suggestion.
@@ -457,6 +454,9 @@ mod tests {
     #[test]
     fn a_resolved_suggestion_has_the_servers_fields_in_place_of_its_own() {
         let raw = json!({"label": "a", "data": 1});
-        assert_eq!(merged(raw, json!({"documentation": "d", "data": 2})), json!({"label": "a", "data": 2, "documentation": "d"}));
+        assert_eq!(
+            merged(raw, json!({"documentation": "d", "data": 2})),
+            json!({"label": "a", "data": 2, "documentation": "d"})
+        );
     }
 }

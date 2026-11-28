@@ -200,7 +200,8 @@ fn ask(ui: Ui, send: &Send, kind: u8, trigger: Option<char>) {
             active["activeSignature"] = json!(help.active);
             context["activeSignatureHelp"] = active;
         }
-        let params = json!({"textDocument": {"uri": uri}, "position": sync::position(&text, caret), "context": context});
+        let params =
+            json!({"textDocument": {"uri": uri}, "position": sync::position(&text, caret), "context": context});
         let id = client::request(ui, &send, &server, "textDocument/signatureHelp", params, move |ui, _, r| {
             ASKED.with(|a| a.borrow_mut().take());
             if SEQ.with(Cell::get) != seq {
@@ -262,7 +263,8 @@ pub fn key(ui: Ui, key: &Key, mods: Modifiers) -> bool {
     }
     let h = ui.state::<Hints>();
     let Some(help) = h.shown.get_untracked() else { return false };
-    let alt = mods.contains(Modifiers::ALT) && !mods.intersects(Modifiers::CONTROL | Modifiers::META | Modifiers::SHIFT);
+    let alt =
+        mods.contains(Modifiers::ALT) && !mods.intersects(Modifiers::CONTROL | Modifiers::META | Modifiers::SHIFT);
     let bare = plain && !mods.contains(Modifiers::SHIFT);
     let many = help.signatures.len() > 1;
     match key {
@@ -351,10 +353,13 @@ fn widget(ui: Ui) -> AnyView {
     let h = ui.state::<Hints>();
     let t = ui.colors;
     let help = create_memo(move |_| h.shown.get());
-    dyn_container(move || help.get(), move |help| match help {
-        Some(help) => content(ui, help),
-        None => empty().into_any(),
-    })
+    dyn_container(
+        move || help.get(),
+        move |help| match help {
+            Some(help) => content(ui, help),
+            None => empty().into_any(),
+        },
+    )
     .on_resize(move |r| {
         if (h.height.get_untracked() - r.height()).abs() > 0.5 {
             h.height.set(r.height());
@@ -450,7 +455,10 @@ mod tests {
         assert_eq!(&f.label[f.params[0].clone()], "a: i32");
         assert_eq!(&f.label[f.params[1].clone()], "b: &str");
         assert_eq!(f.active, Some(1));
-        assert_eq!((f.docs.clone(), f.param_docs[0].clone()), (vec!["Does f.".to_string()], vec!["The **a**.".to_string()]));
+        assert_eq!(
+            (f.docs.clone(), f.param_docs[0].clone()),
+            (vec!["Does f.".to_string()], vec!["The **a**.".to_string()])
+        );
         let g = &help.signatures[1];
         assert_eq!(&g.label[g.params[0].clone()], "é");
         assert_eq!(&g.label[g.params[1].clone()], "x");

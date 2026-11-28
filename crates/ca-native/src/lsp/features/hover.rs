@@ -18,7 +18,8 @@ thread_local! {
 /// The capabilities told, and the editor's hover source.
 pub fn register(_ui: Ui, send: &Send) {
     client::add_capabilities(|caps| {
-        caps["textDocument"]["hover"] = json!({"dynamicRegistration": false, "contentFormat": ["markdown", "plaintext"]});
+        caps["textDocument"]["hover"] =
+            json!({"dynamicRegistration": false, "contentFormat": ["markdown", "plaintext"]});
     });
     let send = send.clone();
     crate::decor::hover_source(move |ui, editor, path, offset, done| {

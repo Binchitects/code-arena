@@ -920,7 +920,18 @@ fn tab_complete(ui: Ui) -> bool {
     }
     let prefix = text[from..col].to_string();
     let seq = SEQ.with(|s| s.get());
-    let ask = Ask { path: &path, lang, line, col, offset, word: &prefix, trigger: None, explicit: false, seq, now_only: true };
+    let ask = Ask {
+        path: &path,
+        lang,
+        line,
+        col,
+        offset,
+        word: &prefix,
+        trigger: None,
+        explicit: false,
+        seq,
+        now_only: true,
+    };
     let mut items: Vec<Rc<Item>> = PROVIDERS
         .with(|p| p.borrow().iter().map(|p| p.items.clone()).collect::<Vec<_>>())
         .into_iter()
