@@ -552,12 +552,22 @@ impl Versions {
 mod tests {
     use super::*;
 
+    /// A runnable program at the path. On Unix a shell of its own writes it, not this process: a file this process
+    /// held open for writing is open too in every child another test's thread forks meanwhile, until that child
+    /// execs, and running it then fails with "Text file busy".
     fn program(path: &Path) {
         std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
+        #[cfg(not(unix))]
         std::fs::write(path, "#!/bin/sh\n").expect("w");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let wrote = std::process::Command::new("/bin/sh")
+                .args(["-c", r#"printf '#!/bin/sh\n' > "$1""#, "sh"])
+                .arg(path)
+                .status()
+                .expect("sh");
+            assert!(wrote.success(), "{wrote}");
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
         }
     }

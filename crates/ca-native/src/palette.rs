@@ -90,6 +90,22 @@ fn mask(bytes: &[u8]) -> u64 {
     })
 }
 
+/// What ranking did, counted for the tests (a clock is no measure on a busy machine): the texts put in lower case,
+/// the texts scored, and the most put in order at once.
+#[cfg(test)]
+struct Work {
+    lowered: std::cell::Cell<usize>,
+    scored: std::cell::Cell<usize>,
+    ordered: std::cell::Cell<usize>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static WORK: Work = const {
+        Work { lowered: std::cell::Cell::new(0), scored: std::cell::Cell::new(0), ordered: std::cell::Cell::new(0) }
+    };
+}
+
 /// A text as it is ranked: where it is among the texts in lower case (made once, not on each key), its length as
 /// the page counts it, where the file's name begins in it, and which bytes it has.
 struct Lower {
@@ -103,6 +119,8 @@ struct Lower {
 impl Lower {
     /// The text put in lower case after the others.
     fn of(text: &str, all: &mut String) -> Lower {
+        #[cfg(test)]
+        WORK.with(|w| w.lowered.set(w.lowered.get() + 1));
         let from = all.len();
         // Most paths are ASCII: no text of their own is made for them.
         if text.is_ascii() {
@@ -124,6 +142,8 @@ impl Lower {
     /// The page's `score`: the query's letters found in order, a letter worth 1, 3 when it follows the one before
     /// it, and 2 more in the file's name; a hundred times that, less the text's length. None: not all are there.
     fn score(&self, all: &str, q: &Query) -> Option<i64> {
+        #[cfg(test)]
+        WORK.with(|w| w.scored.set(w.scored.get() + 1));
         if q.is_empty() {
             return Some(0);
         }
@@ -255,11 +275,15 @@ impl Files {
             }
             best.push(one);
             if best.len() == most * 2 {
+                #[cfg(test)]
+                WORK.with(|w| w.ordered.set(w.ordered.get().max(best.len())));
                 best.select_nth_unstable_by(most - 1, order);
                 best.truncate(most);
                 last = Some(best[most - 1]);
             }
         }
+        #[cfg(test)]
+        WORK.with(|w| w.ordered.set(w.ordered.get().max(best.len())));
         best.sort_unstable_by(order);
         best.truncate(most);
         best.into_iter().map(|(_, i)| i as usize).collect()
@@ -1170,9 +1194,20 @@ mod tests {
             took.sort();
             println!("{text:?}: least {:?}, median {:?}, most {:?}", took[0], took[4], took[8]);
             worst = worst.max(took[0]);
+            // A frame is 16 ms, and a key's work on the list is to be a small part of it. Its work is what is
+            // held to that, not a clock (which a busy machine slows): no path put in lower case again (only the
+            // recent few, ranked on their own), each scored once, and never more than twice the rows wanted put
+            // in order at once (the best kept as they come, not the whole list sorted).
+            let counts = || WORK.with(|w| (w.lowered.get(), w.scored.get()));
+            let before = counts();
+            WORK.with(|w| w.ordered.set(0));
+            crate::quick_modes::file_rows(&files, text, &recent);
+            let after = counts();
+            let (lowered, scored) = (after.0 - before.0, after.1 - before.1);
+            assert_eq!((lowered, scored), (recent.len(), files.len() + recent.len()), "{text:?}");
+            let ordered = WORK.with(|w| w.ordered.get());
+            assert!(ordered <= 2 * (MOST + recent.len()), "{text:?}: {ordered} put in order at once");
         }
         println!("the slowest query, at its least: {worst:?}");
-        // A frame is 16 ms; the whole of a key's work on the list (ranked, the rows made) is to be a small part.
-        assert!(worst < Duration::from_millis(8), "{worst:?}");
     }
 }

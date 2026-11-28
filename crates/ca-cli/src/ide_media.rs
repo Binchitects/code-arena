@@ -536,12 +536,21 @@ mod tests {
         Asked { id: json!("d1"), kind: "mermaid".into(), source: source.into(), dark: true }
     }
 
-    /// A program of this shell script in the folder, made runnable.
+    /// A program of this shell script in the folder, made runnable. A shell of its own writes it, not this process:
+    /// a file this process held open for writing is open too in every child another test's thread forks meanwhile,
+    /// until that child execs (close-on-exec or a rename after closing do not shorten that), and running the script
+    /// then fails with "Text file busy".
     #[cfg(unix)]
     fn program(dir: &Path, name: &str, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).expect("w");
+        let wrote = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s\n' "$2" > "$1""#, "sh"])
+            .arg(&p)
+            .arg(format!("#!/bin/sh\n{script}"))
+            .status()
+            .expect("sh");
+        assert!(wrote.success(), "{wrote}");
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("mode");
         p
     }

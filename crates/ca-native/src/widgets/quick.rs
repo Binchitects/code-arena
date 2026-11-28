@@ -413,7 +413,25 @@ impl Row {
 
 /// An item as it is looked through.
 fn hay_of(item: &Item) -> String {
+    #[cfg(test)]
+    WORK.with(|w| w.made.set(w.made.get() + 1));
     format!("{} {} {}", item.label, item.description, item.detail).to_lowercase()
+}
+
+/// What narrowing did, counted for the tests (a clock is no measure on a busy machine): the texts made to look
+/// through, the texts looked through, the items copied into the list.
+#[cfg(test)]
+struct Work {
+    made: std::cell::Cell<usize>,
+    looked: std::cell::Cell<usize>,
+    copied: std::cell::Cell<usize>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static WORK: Work = const {
+        Work { made: std::cell::Cell::new(0), looked: std::cell::Cell::new(0), copied: std::cell::Cell::new(0) }
+    };
 }
 
 /// Where the words typed are in a label, for lighting them: each word's first place, in order, none overlapping.
@@ -443,8 +461,14 @@ pub fn narrow(items: &[Item], hay: &[String], typed: &str) -> Vec<Item> {
     items
         .iter()
         .zip(hay)
-        .filter(|(_, hay)| words.iter().all(|w| hay.contains(w.as_str())))
+        .filter(|(_, hay)| {
+            #[cfg(test)]
+            WORK.with(|w| w.looked.set(w.looked.get() + 1));
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
         .map(|(item, _)| {
+            #[cfg(test)]
+            WORK.with(|w| w.copied.set(w.copied.get() + 1));
             let mut item = item.clone();
             item.lit = lit_of(&item.label, &words);
             item
@@ -1279,12 +1303,17 @@ mod tests {
         let items: Vec<Item> =
             (0..10_000).map(|i| item(&i.to_string(), &format!("Item number {i}")).description("of many")).collect();
         let hay: Vec<String> = items.iter().map(hay_of).collect();
+        let counts = || WORK.with(|w| (w.made.get(), w.looked.get(), w.copied.get()));
+        let before = counts();
         let began = std::time::Instant::now();
         let fit = narrow(&items, &hay, "number 99 many");
         let (rows, more) = rows_of(fit, MOST, None);
-        // A debug build on a busy machine: far under what a key may take even so.
-        assert!(began.elapsed() < Duration::from_millis(250), "{:?}", began.elapsed());
+        println!("10 000 items narrowed: {:?}", began.elapsed());
         assert_eq!((rows.len(), more), (200, 80), "99, 199…, 990-999, 1990-1999…: 280 fit");
+        // Its work, not a clock (which a busy machine slows): the texts made once, before any key, each looked
+        // through once on a key, and only the items that fit copied.
+        let after = counts();
+        assert_eq!((after.0 - before.0, after.1 - before.1, after.2 - before.2), (0, 10_000, 280));
     }
 
     #[test]

@@ -693,7 +693,8 @@ mod tests {
     }
 
     /// What a redraw costs: the screen of a 200×60 terminal full of coloured text read out, as each output and
-    /// each move of a drag reads it. Printed (`--nocapture`), and bounded loosely so a slow machine passes.
+    /// each move of a drag reads it. Printed (`--nocapture`); what is held is its work, not a clock (which a busy
+    /// machine slows): the cells of a colour go into one run, a text made for each run and not for each cell.
     #[test]
     fn the_screen_of_a_large_terminal_is_read_out_fast() {
         let mut e = Emulator::new(200, 60);
@@ -714,8 +715,11 @@ mod tests {
             runs += e.screen(&p).rows.iter().map(Vec::len).sum::<usize>();
         }
         let each = from.elapsed() / rounds;
-        println!("screen() of 200x60, {} runs: {each:?}", runs / rounds as usize);
-        assert!(each < std::time::Duration::from_millis(50), "{each:?}");
+        let runs = runs / rounds as usize;
+        println!("screen() of 200x60, {runs} runs: {each:?}");
+        // 60 rows of 40 words, each word its own colour: a run each, and one more where the selection begins and
+        // where it ends (12 000 cells).
+        assert!(runs <= 60 * 40 + 2, "{runs} runs");
     }
 
     #[test]

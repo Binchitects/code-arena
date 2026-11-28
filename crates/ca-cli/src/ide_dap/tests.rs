@@ -16,10 +16,20 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).expect("write");
 }
 
+/// A program of this script, made runnable. A shell of its own writes it, not this process: a file this process held
+/// open for writing is open too in every child another test's thread forks meanwhile, until that child execs, and
+/// running the script then fails with "Text file busy".
 #[cfg(unix)]
 fn program(path: &Path, script: &str) {
     use std::os::unix::fs::PermissionsExt;
-    write(path, script);
+    std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
+    let wrote = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"printf '%s' "$2" > "$1""#, "sh"])
+        .arg(path)
+        .arg(script)
+        .status()
+        .expect("sh");
+    assert!(wrote.success(), "{wrote}");
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
 }
 
