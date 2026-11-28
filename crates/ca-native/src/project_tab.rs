@@ -394,7 +394,7 @@ fn header(ui: Ui, send: Send, id: String, reply: floem::reactive::Memo<Option<Va
             st.names.with(|n| n.get(&key).cloned()).unwrap_or_else(|| "Project".into())
         })
     });
-    let tags_of = create_memo(move |_| reply.with(|r| r.as_ref().map(|r| tags(&r["project"]))).unwrap_or_default());
+    let tags_of = create_memo(move |_| reply.with(|r| r.as_ref().filter(|r| r["project"].is_object()).map(|r| tags(&r["project"]))).unwrap_or_default());
     let about = create_memo(move |_| {
         reply.with(|r| r.as_ref().and_then(|r| r["project"]["description"].as_str().map(str::to_string)))
             .unwrap_or_default()
@@ -469,8 +469,8 @@ fn body(ui: Ui, send: Send, id: &str, section: Section, reply: Option<Value>) ->
     if reply["project"].is_null() {
         let said = reply["problem"].as_str().unwrap_or("Arena did not show the project.").to_string();
         let (again, id) = (send.clone(), id.to_string());
-        return v_stack((words(t, said, 13.0), button(t, "Try Again", false, move || ask(ui, &again, &id))))
-            .style(|s| s.gap(10.0).items_start())
+        return v_stack((words(t, said, 13.0), container(button(t, "Try Again", false, move || ask(ui, &again, &id)))))
+            .style(|s| s.gap(10.0).width_full())
             .into_any();
     }
     match section {
