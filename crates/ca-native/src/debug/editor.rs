@@ -806,7 +806,7 @@ fn values_of(ui: Ui, send: &Send, s: &Session, frame: Frame) {
         }
         // Where the function starts, when the scope says.
         let first = scopes.iter().filter_map(|s| s["line"].as_u64()).min().map(|l| l.saturating_sub(1) as usize);
-        let got: Rc<RefCell<Vec<Vec<(String, String)>>>> = Rc::new(RefCell::new(vec![Vec::new(); scopes.len()]));
+        let got: Gathered = Rc::new(RefCell::new(vec![Vec::new(); scopes.len()]));
         let left = Rc::new(std::cell::Cell::new(scopes.len()));
         for (i, scope) in scopes.iter().enumerate() {
             let (got, left, frame) = (got.clone(), left.clone(), frame.clone());
@@ -829,6 +829,9 @@ fn values_of(ui: Ui, send: &Send, s: &Session, frame: Frame) {
         }
     });
 }
+
+/// Each scope's variables as they come, names and values.
+type Gathered = Rc<RefCell<Vec<Vec<(String, String)>>>>;
 
 /// A frame's variables come: kept, and shown inline if the frame is still the one shown.
 fn took_values(ui: Ui, frame: &Frame, vars: Vec<(String, String)>, first: Option<usize>) {
@@ -1285,7 +1288,7 @@ mod tests {
         assert_eq!(at(ui, "src/a.py", 5).map(|b| b.id), Some(id));
         // The adapter changes its mind.
         event(ui, &send, "breakpoint", json!({"reason": "changed", "breakpoint": {"id": 7, "verified": false}}));
-        assert_eq!(state(ui).verified.with_untracked(|v| v[&id].verified), false);
+        assert!(!state(ui).verified.with_untracked(|v| v[&id].verified));
         // A breakpoint added while it runs is sent at once.
         toggle(ui, &send, "src/a.py", 1);
         assert_eq!(last(&sent, "setBreakpoints")["msg"]["arguments"]["lines"], json!([5, 2]));
