@@ -522,6 +522,18 @@ pub fn jump(ui: Ui, send: &Send, p: &Place) {
     crate::quick_modes::open_at(ui, send, &p.path, p.from.0 + 1, col);
 }
 
+/// Ctrl+click (Cmd+click on macOS) in a file's editor: Go to Definition of what was clicked, as VS Code's
+/// `editor.multiCursorModifier` "alt" has it.
+pub fn click(ui: Ui, e: &floem::event::Event) {
+    let floem::event::Event::PointerDown(p) = e else { return };
+    let m = p.modifiers;
+    let ctrl = if cfg!(target_os = "macos") { m.meta() } else { m.control() };
+    if !p.button.is_primary() || !ctrl || m.alt() || m.shift() || !serves(ui, Goal::Definition.capability()) {
+        return;
+    }
+    crate::editor::tell(ui, |send| go(ui, send, Goal::Definition, false));
+}
+
 // ---- Rename ----
 
 /// A rename being asked for: the file, the word's range in it, its old name, and the server.

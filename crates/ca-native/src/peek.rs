@@ -276,9 +276,12 @@ fn body(ui: Ui, send: Send, s: Rc<Shown>) -> impl IntoView {
     ))
     .style(move |s| s.height(HEAD).items_center().padding_horiz(8.0).background(t.get().peek_title_bg).width_full());
     // The preview: built again only when the chosen place is in another file, or that file has just been read.
-    let file: Memo<(String, u64)> = create_memo(move |_| {
+    let memo_send = send.clone();
+    let file: Memo<(String, bool)> = create_memo(move |_| {
         let path = current.get().map(|c| c.path).unwrap_or_default();
-        (path, nav.came.get())
+        nav.came.track();
+        let there = navigate::doc_of(ui, &memo_send, &path).is_some();
+        (path, there)
     });
     let preview_send = send.clone();
     let shown_places = places.clone();
