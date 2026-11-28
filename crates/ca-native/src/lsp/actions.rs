@@ -42,6 +42,9 @@ const BULB_AFTER: Duration = Duration::from_millis(250);
 /// How long Ctrl+.'s menu waits for the server before it opens with the Code Arena fixes alone.
 const MENU_WAIT: Duration = Duration::from_millis(1000);
 
+/// How long the edits of a file not open wait for it to open.
+const PENDING_FOR: Duration = Duration::from_secs(10);
+
 /// The kinds of code action the window knows, as it tells the servers.
 const KINDS: [&str; 10] = [
     "",
@@ -266,7 +269,10 @@ fn rope_of(ui: Ui, path: &str) -> Option<Rope> {
 fn mark_tags(ui: Ui, paths: Vec<String>) {
     let s = state(ui);
     for path in paths {
-        let Some(text) = rope_of(ui, &path) else { continue };
+        let Some(text) = rope_of(ui, &path) else {
+            decor::clear(ui, TAGS, &path);
+            continue;
+        };
         let diags: Vec<Value> = s.diags.with_untracked(|d| {
             d.borrow().values().filter_map(|f| f.get(&path)).flat_map(|l| l.iter().cloned()).collect()
         });
@@ -423,6 +429,13 @@ pub fn apply_edit(ui: Ui, send: &Send, edit: &Value) -> Result<(), String> {
                 });
                 if first {
                     send(json!({"type": "open", "path": path}));
+                    // A file that could not be opened does not get its edits at a later open.
+                    if !cfg!(test) {
+                        let p = path.clone();
+                        floem::action::exec_after(PENDING_FOR, move |_| {
+                            state(ui).pending.with_untracked(|w| w.borrow_mut().remove(&p));
+                        });
+                    }
                 }
             }
         }
@@ -641,7 +654,10 @@ pub fn quick_fix(ui: Ui, send: &Send, path: &str, line: usize, at: popup::At, ow
         open(ui, Vec::new(), own);
         return;
     }
-    if !cfg!(test) {
+    // With Code Arena fixes to offer, a slow server is not waited for; without, its answer is (a server that ends
+    // still answers, with an error).
+    let has_own = left.borrow().as_ref().is_some_and(|o| !o.is_empty());
+    if has_own && !cfg!(test) {
         floem::action::exec_after(MENU_WAIT, move |_| {
             if let Some(own) = left.borrow_mut().take() {
                 open(ui, Vec::new(), own);
