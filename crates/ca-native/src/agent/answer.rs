@@ -557,9 +557,12 @@ mod tests {
         let mut marks: Vec<u64> = Vec::new();
         let mut end = 0;
         let mut pieces = 0;
+        let mut spent = std::time::Duration::ZERO;
         while end < all.len() {
             end = (end + 9).min(all.len());
+            let clock = std::time::Instant::now();
             let now = split.read(&all[..end]);
+            spent += clock.elapsed();
             let words: Vec<&str> = all[..end].split("\n\n").map(str::trim).collect();
             assert_eq!(split.words, words, "at {end}");
             // Only the paragraph written on (and one begun after it) has a new mark.
@@ -568,7 +571,11 @@ mod tests {
             marks = now;
             pieces += 1;
         }
-        println!("thinking of {} bytes streamed in {pieces} pieces: {} bytes split", all.len(), split.split);
+        println!(
+            "thinking of {} bytes streamed in {pieces} pieces: {} bytes split, in {spent:?}",
+            all.len(),
+            split.split
+        );
         assert!(split.split < all.len() * 2, "{} bytes split for a text of {}", split.split, all.len());
         // Another text than the one before grown: read whole, every paragraph marked anew.
         let old = split.read("a\n\nb");

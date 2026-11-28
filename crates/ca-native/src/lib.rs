@@ -360,11 +360,18 @@ mod tests {
         for n in 0..300 {
             inbox.put(json!({"type": "term_out", "id": 7, "data": format!("line {n}\r\n")}));
         }
+        let clock = std::time::Instant::now();
+        let mut slices = 0;
         while inbox.waiting() > 0 {
             trigger.notify();
+            slices += 1;
         }
+        let spent = clock.elapsed();
         let (written, taken) = (written.get() - start.0, taken.get() - start.1);
-        println!("burst of 800 messages: {taken} taken in, the answer's words written {written} times");
+        println!(
+            "burst of 800 messages: {taken} taken in over {slices} slices in {spent:?}, the answer's words written \
+             {written} times"
+        );
         assert_eq!(taken, 2, "one message for the words, one for the output");
         assert_eq!(written, 1);
         assert!(answer.text.get_untracked().ends_with(" w499"));

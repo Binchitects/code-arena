@@ -902,9 +902,12 @@ mod tests {
         let mut deltas = 0;
         let mut end = 0;
         let mut last: Vec<std::rc::Rc<Block>> = Vec::new();
+        let mut spent = std::time::Duration::ZERO;
         while end < all.len() {
             end = (end + 20).min(all.len());
+            let clock = std::time::Instant::now();
             let now = stream.read(&all[..end]);
+            spent += clock.elapsed();
             // The blocks read before and settled are the very same blocks.
             let same = last.iter().zip(&now).take_while(|(a, b)| std::rc::Rc::ptr_eq(a, b)).count();
             assert!(same + 2 >= last.len(), "at most the last two blocks read again, at {end}");
@@ -912,7 +915,11 @@ mod tests {
             deltas += 1;
         }
         let read = READ.with(std::cell::Cell::get) - before;
-        println!("streamed {} bytes in {deltas} pieces: {read} bytes read into blocks", all.len());
+        println!(
+            "streamed {} bytes in {deltas} pieces: {read} bytes read into blocks, in {spent:?} ({:?} a piece)",
+            all.len(),
+            spent / deltas
+        );
         assert_eq!(last.into_iter().map(|b| (*b).clone()).collect::<Vec<_>>(), parse(&all));
         // Each piece reads the block being written, not the whole answer again: some 2 to 3 times the text, where
         // reading it whole each time is some {deltas}/2 times.
