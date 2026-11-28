@@ -67,6 +67,8 @@ struct Actions {
     diags: floem::reactive::RwSignal<Rc<RefCell<HashMap<String, HashMap<String, Vec<Value>>>>>>,
     /// The servers whose diagnostics are to be published to the Problems view on the next turn.
     due: floem::reactive::RwSignal<Rc<RefCell<Vec<String>>>>,
+    /// The files whose diagnostics changed since they were last drawn.
+    touched: floem::reactive::RwSignal<Rc<RefCell<Vec<String>>>>,
     /// The files to be edited once they are open: their edits, by path.
     pending: floem::reactive::RwSignal<Rc<RefCell<HashMap<String, Vec<Value>>>>>,
     /// The light bulb's turn: counted up when the caret moves to another line; its request, to cancel.
@@ -85,6 +87,7 @@ impl crate::ext::State for Actions {
         Actions {
             diags: ui.scope.create_rw_signal(Rc::default()),
             due: ui.scope.create_rw_signal(Rc::default()),
+            touched: ui.scope.create_rw_signal(Rc::default()),
             pending: ui.scope.create_rw_signal(Rc::default()),
             bulb: ui.scope.create_rw_signal(Rc::default()),
         }
@@ -200,6 +203,12 @@ fn published(ui: Ui, server: &str, params: &Value) {
     if !changed {
         return;
     }
+    s.touched.with_untracked(|t| {
+        let mut t = t.borrow_mut();
+        if !t.contains(&path) {
+            t.push(path.clone());
+        }
+    });
     let first = s.due.with_untracked(|due| {
         let mut due = due.borrow_mut();
         let first = due.is_empty();
@@ -221,23 +230,27 @@ pub(crate) fn flush_diagnostics(ui: Ui) {
         let files = s.diags.with_untracked(|d| d.borrow().get(&server).cloned()).unwrap_or_default();
         let mut items = Vec::new();
         for (path, list) in &files {
-            let text = ui.tab(path).filter(|t| t.is_file()).map(|t| Rope::from(t.text()));
+            let text = rope_of(ui, path);
             let line_of = |n: usize| text.as_ref().and_then(|t| line_in(t, n));
             items.extend(list.iter().map(|d| problem_of(path, d, &line_of)));
         }
         crate::problems::publish(ui, &format!("lsp:{server}"), items);
     }
-    mark_tags(ui);
+    let touched: Vec<String> = s.touched.with_untracked(|t| std::mem::take(&mut *t.borrow_mut()));
+    mark_tags(ui, touched);
 }
 
-/// The open files' tags and related information drawn, from every server's diagnostics.
-fn mark_tags(ui: Ui) {
+/// An open file's text.
+fn rope_of(ui: Ui, path: &str) -> Option<Rope> {
+    use floem::views::editor::text::Document;
+    ui.tab(path).filter(|t| t.is_file()).map(|t| t.doc.text())
+}
+
+/// The tags and related information of these files drawn (those open), from every server's diagnostics.
+fn mark_tags(ui: Ui, paths: Vec<String>) {
     let s = state(ui);
-    let open: Vec<String> =
-        ui.tabs.with_untracked(|t| t.iter().filter(|t| t.is_file()).map(|t| t.path.clone()).collect());
-    for path in open {
-        let Some(tab) = ui.tab(&path) else { continue };
-        let text = Rope::from(tab.text());
+    for path in paths {
+        let Some(text) = rope_of(ui, &path) else { continue };
         let diags: Vec<Value> = s.diags.with_untracked(|d| {
             d.borrow().values().filter_map(|f| f.get(&path)).flat_map(|l| l.iter().cloned()).collect()
         });
@@ -285,11 +298,10 @@ fn tag_marks(text: &Rope, diags: &[Value]) -> Vec<Mark> {
 
 /// A server no longer runs: its problems are taken away.
 pub fn ended(ui: Ui, server: &str) {
-    let had = state(ui).diags.with_untracked(|d| d.borrow_mut().remove(server).is_some());
-    state(ui).pending.with_untracked(|p| p.borrow_mut().clear());
-    if had {
+    let had = state(ui).diags.with_untracked(|d| d.borrow_mut().remove(server));
+    if let Some(files) = had {
         crate::problems::publish(ui, &format!("lsp:{server}"), Vec::new());
-        mark_tags(ui);
+        mark_tags(ui, files.into_keys().collect());
     }
 }
 
@@ -401,12 +413,15 @@ pub fn apply_edit(ui: Ui, send: &Send, edit: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// A file opened for an edit: its edits put in.
+/// A file read: its diagnostics' tags drawn, and the edits waiting for it put in.
 fn opened(ui: Ui, m: &Value) {
     if m["type"] != "file" {
         return;
     }
     let Some(path) = m["path"].as_str() else { return };
+    if state(ui).diags.with_untracked(|d| d.borrow().values().any(|f| f.contains_key(path))) {
+        mark_tags(ui, vec![path.to_string()]);
+    }
     let Some(edits) = state(ui).pending.with_untracked(|p| p.borrow_mut().remove(path)) else { return };
     if let Some(tab) = ui.tab(path) {
         let new = apply_edits(&tab.text(), &edits);
@@ -493,7 +508,7 @@ fn params_of(ui: Ui, server: &str, path: &str, range: Value, only: Option<&str>,
 /// The live editor's selection in a file, as LSP's range: the whole line `line` (from 0) when the caret is not on it.
 fn range_at(ui: Ui, path: &str, line: usize) -> Value {
     let live = ui.live.with_untracked(|l| l.as_ref().filter(|(p, _)| p == path).map(|(_, e)| e.clone()));
-    let text = ui.tab(path).map(|t| Rope::from(t.text())).unwrap_or_default();
+    let text = rope_of(ui, path).unwrap_or_default();
     if let Some(e) = live {
         let (a, b) = e.cursor.with_untracked(|c| c.get_selection().unwrap_or((c.offset(), c.offset())));
         let (a, b) = (a.min(b), a.max(b));
@@ -759,7 +774,7 @@ pub fn format_instead(ui: Ui, send: &Send, path: &str, range: Option<&Value>, id
     };
     sync::flush(ui, send, path);
     let indent = crate::indent::indent(ui, path);
-    let text = Rope::from(tab.text());
+    let text = rope_of(ui, path).unwrap_or_default();
     let mut params = json!({
         "textDocument": {"uri": sync::uri(path)},
         "options": {"tabSize": indent.size, "insertSpaces": indent.spaces}
