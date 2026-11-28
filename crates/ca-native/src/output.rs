@@ -156,12 +156,20 @@ pub fn log(ui: Ui, id: &str, name: &str, text: &str) {
     }
 }
 
-/// Whether a channel's last line says this (after its time).
+/// Whether a channel's last line is the last line of this text (a first line after its time).
 pub fn last_says(ui: Ui, id: &str, text: &str) -> bool {
+    let Some(want) = stamped("", text).pop() else { return false };
     let s = store(ui);
     let s = s.borrow();
     let last = s.channels.iter().find(|c| c.id == id).and_then(|c| c.lines.back());
-    last.is_some_and(|(_, l)| l.split_once("] ").is_some_and(|(_, said)| said == text))
+    let single = !text.trim_end_matches(['\n', '\r']).contains('\n');
+    last.is_some_and(|(_, l)| {
+        if single {
+            l.split_once("] ").is_some_and(|(_, said)| said == want.trim_start_matches("[] "))
+        } else {
+            *l == want
+        }
+    })
 }
 
 /// A channel's lines, as they are now.

@@ -1181,6 +1181,15 @@ mod tests {
         let log = crate::output::lines(ui, "pyright");
         assert_eq!(log.len(), 1, "{log:?}");
         assert!(log[0].ends_with("] pyright-langserver is not on the PATH."), "{log:?}");
+        // A reason of several lines, and one ending in a line end, is said once too.
+        for reason in ["It failed:\nnot found\n", "Not here.\n"] {
+            let item = json!({"id": "ruff", "name": "Ruff", "languages": ["python"], "found": false,
+                "state": "missing", "reason": reason});
+            for _ in 0..2 {
+                ui.take(&json!({"type": "lsp_servers", "items": [item.clone()]}), &send);
+            }
+        }
+        assert_eq!(crate::output::lines(ui, "ruff").len(), 3, "{:?}", crate::output::lines(ui, "ruff"));
     }
 
     #[test]
