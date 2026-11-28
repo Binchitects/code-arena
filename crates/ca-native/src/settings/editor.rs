@@ -830,21 +830,14 @@ fn setting_row(ui: Ui, send: Send, key: String) -> AnyView {
     let body = v_stack((heading, desc.style(move |s| s.apply_if(bool_row, |s| s.hide())), control, warning))
         .style(|s| s.width_full().min_width(0.0));
     let menu_send = send.clone();
-    container(h_stack((bar, gear, body)).style(|s| s.width_full()))
-        .on_event_cont(EventListener::PointerEnter, move |_| hovered.set(true))
+    let row = container(h_stack((bar, gear, body)).style(|s| s.width_full()));
+    let row_id = row.id();
+    row.on_event_cont(EventListener::PointerEnter, move |_| hovered.set(true))
         .on_event_cont(EventListener::PointerLeave, move |_| hovered.set(false))
-        .on_secondary_click_stop(move |_| {
+        .on_secondary_click_stop(move |e| {
             if let Some(sh) = shown.get_untracked() {
-                let (x, y) = ui.pointer.get_untracked();
-                menu(
-                    ui,
-                    &menu_send,
-                    &sh.entry,
-                    sh.target,
-                    sh.lang.clone(),
-                    sh.modified,
-                    popup::At::point(gear_id, x, y),
-                );
+                // Where the pointer is now: the event's point, in the window.
+                menu(ui, &menu_send, &sh.entry, sh.target, sh.lang.clone(), sh.modified, popup::At::pointer(row_id, e));
             }
         })
         .style(move |s| {

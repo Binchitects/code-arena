@@ -892,7 +892,7 @@ fn ask_delete(ui: Ui, send: &Send, paths: Vec<String>) {
     });
 }
 
-type OpenMenu = Rc<dyn Fn(String, bool)>;
+type OpenMenu = Rc<dyn Fn(String, bool, (f64, f64))>;
 
 /// The inline input, in a row of the tree: Enter asks the session, Escape or the focus lost gives it up. What is
 /// wrong with the name is said under it, as VS Code says it.
@@ -1127,12 +1127,14 @@ fn row_view(ui: Ui, send: Send, r: Row, focused: RwSignal<bool>, menu: OpenMenu)
                 None => {}
             }
         })
-        .on_secondary_click_stop(move |_| {
+        .on_secondary_click_stop(move |e| {
             // A row among those selected keeps them; another is selected alone.
             if !selection(ui).contains(&target) {
                 select_one(ui, &target);
             }
-            menu(target.clone(), r.dir);
+            // Where the pointer is now: the event's point, in the window.
+            let p = at(e.point().unwrap_or_default());
+            menu(target.clone(), r.dir, (p.x, p.y));
         })
         .style(move |s| {
             let c = t.get();
@@ -1200,15 +1202,13 @@ fn drop_folder(rows: &[Row], i: f64, dir: impl Fn(&str) -> bool) -> String {
 
 pub fn view(ui: Ui, send: Send) -> impl IntoView {
     let t = ui.colors;
-    // The tree has the keys; the row to keep in sight after a key (how far down it is); and where the pointer is
-    // in the window, for a menu opened by a right-click.
+    // The tree has the keys; the row to keep in sight after a key (how far down it is).
     let focused = create_rw_signal(false);
     let x = me(ui);
     let reveal = x.reveal;
-    let pointer = create_rw_signal((0.0_f64, 0.0_f64));
     let menu: OpenMenu = {
         let send = send.clone();
-        Rc::new(move |path, dir| open_menu(ui, &send, path, dir, pointer.get_untracked()))
+        Rc::new(move |path, dir, at| open_menu(ui, &send, path, dir, at))
     };
     let header =
         h_stack((icon("chevron-down", 16.0), label(move || crate::workspaces::title(ui)).style(|s| bold(caps(s)))))
@@ -1300,10 +1300,12 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         // The tree's empty part: a click selects nothing (a new file then goes in the project's top), a right-click
         // opens the menu for the top.
         .on_click_stop(move |_| select_one(ui, ""))
-        .on_secondary_click_stop(move |_| {
+        .on_secondary_click_stop(move |e| {
             // The menu's rows that the window's parts registered act on what is selected: here, the top.
             select_one(ui, "");
-            menu(String::new(), true)
+            let o = ui.explorer_tree.get_untracked().map(|t| t.layout_rect().origin()).unwrap_or_default();
+            let p = e.point().unwrap_or_default();
+            menu(String::new(), true, (o.x + p.x, o.y + p.y))
         })
         // Files dropped from the system: copied into the folder under the pointer (one there of that name is
         // replaced only after a question).
@@ -1321,17 +1323,7 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
             s.flex_grow(1.0_f32).flex_basis(0.0).width_full().apply_if(top, |s| s.background(t.get().drop_bg))
         });
     ui.explorer_tree.set(Some(tree.id()));
-    let whole = v_stack((header, tree));
-    let id = whole.id();
-    whole
-        .on_event_cont(EventListener::PointerMove, move |e| {
-            if let Event::PointerMove(p) = e {
-                // The event's point is this view's own: with the view's place in the window, the window's.
-                let o = id.layout_rect().origin();
-                pointer.set((o.x + p.pos.x, o.y + p.pos.y));
-            }
-        })
-        .style(|s| s.size_full().min_height(0.0))
+    v_stack((header, tree)).style(|s| s.size_full().min_height(0.0))
 }
 
 /// What the session could not do, said in the status bar as before, and as the old Code Arena says it: a
