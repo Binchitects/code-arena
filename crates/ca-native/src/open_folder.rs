@@ -11,6 +11,10 @@
 //! sends its `state`: when that names another folder, the tabs, the groups, the Explorer's tree and the terminals
 //! are let go of before the window takes it in, and the folder's own layout is restored from it. A
 //! `folder_opened{error}` says why nothing changed.
+//!
+//! The same dialog picks the folder Add Folder to Workspace… adds (its first row "Add <folder>"), and the
+//! `.code-workspace` file Open Workspace from File… opens (the folder's files of that kind listed under its
+//! folders); `workspaces.rs` does the rest.
 
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith};
 use serde_json::{Value, json};
@@ -30,8 +34,21 @@ const RECENT_KEY: &str = "open_recent";
 /// How many recent folders Open Recent lists before "More…".
 const FIRST: usize = 10;
 
+/// What the dialog picks a folder for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Purpose {
+    /// Open Folder: the folder worked in.
+    Open,
+    /// Add Folder to Workspace: a root beside it.
+    Add,
+    /// Open Workspace from File: a `.code-workspace` file in the folder.
+    Workspace,
+}
+
 #[derive(Clone, Copy)]
 struct OpenFolder {
+    /// What the dialog open is for.
+    purpose: RwSignal<Purpose>,
     /// The folder the dialog asked to be listed (empty: none asked).
     asked: RwSignal<String>,
     /// The last folder that could be listed: the dialog goes back to it when another cannot be.
@@ -46,6 +63,7 @@ impl crate::ext::State for OpenFolder {
     fn new(ui: Ui) -> Self {
         let s = ui.scope;
         OpenFolder {
+            purpose: s.create_rw_signal(Purpose::Open),
             asked: s.create_rw_signal(String::new()),
             good: s.create_rw_signal(String::new()),
             recent: s.create_rw_signal(Vec::new()),
@@ -61,6 +79,11 @@ fn state(ui: Ui) -> OpenFolder {
 /// This computer's home folder as the session said it, for `~` in what is shown.
 fn home(ui: Ui) -> Option<String> {
     state(ui).home.get_untracked()
+}
+
+/// This computer's home folder as the session said it, for the other parts.
+pub fn home_of(ui: Ui) -> Option<String> {
+    home(ui)
 }
 
 /// A path as shown: the home folder as `~`.
@@ -146,18 +169,49 @@ pub fn recent_rows(recent: &[String], current: &str, all: bool, home: Option<&st
 
 /// Open Folder…: the folder worked in listed, then the dialog over it.
 pub fn open_folder(ui: Ui, send: &Send) {
+    begin(ui, send, Purpose::Open);
+}
+
+/// Add Folder to Workspace…: the dialog, its pick added beside the folder worked in.
+pub fn add_folder(ui: Ui, send: &Send) {
+    begin(ui, send, Purpose::Add);
+}
+
+/// Open Workspace from File…: the dialog, with the `.code-workspace` files of each folder listed.
+pub fn open_workspace(ui: Ui, send: &Send) {
+    begin(ui, send, Purpose::Workspace);
+}
+
+fn begin(ui: Ui, send: &Send, purpose: Purpose) {
     if busy(ui) {
         return;
     }
+    state(ui).purpose.set(purpose);
     send(json!({"type": "recent_folders", "key": KEY}));
     let start = ui.folder.get_untracked();
+    // Beside the folder worked in, its own folder is where another is looked for first.
+    let start = match (purpose, start.rsplit_once('/')) {
+        (Purpose::Add, Some((up, _))) if !up.is_empty() => up.to_string(),
+        _ => start,
+    };
     go(ui, send, if start.is_empty() { home(ui).unwrap_or_else(|| "/".into()) } else { start });
 }
 
 /// A folder asked to be listed for the dialog.
 fn go(ui: Ui, send: &Send, dir: String) {
-    state(ui).asked.set(dir.clone());
-    send(json!({"type": "folders", "path": dir, "files": false, "key": KEY}));
+    let st = state(ui);
+    st.asked.set(dir.clone());
+    let files = st.purpose.get_untracked() == Purpose::Workspace;
+    send(json!({"type": "folders", "path": dir, "files": files, "key": KEY}));
+}
+
+/// The `.code-workspace` files of a folder listed, as the dialog's rows.
+pub fn workspace_rows(dir: &str, files: &[String]) -> Vec<quick::Item> {
+    files
+        .iter()
+        .filter(|f| f.ends_with(".code-workspace"))
+        .map(|f| quick::item(&format!("open:{}", join(dir, f)), f).icon("file-code").group("workspaces"))
+        .collect()
 }
 
 /// The dialog over a folder the session listed.
@@ -181,9 +235,34 @@ fn dialog_over(ui: Ui, send: &Send, m: &Value) {
         .filter_map(|e| e["name"].as_str().map(str::to_string))
         .collect();
     let h = home(ui);
-    let items = st.recent.with_untracked(|r| rows(&dir, m["parent"].as_str(), &folders, r, h.as_deref()));
+    let purpose = st.purpose.get_untracked();
+    let mut items = st.recent.with_untracked(|r| rows(&dir, m["parent"].as_str(), &folders, r, h.as_deref()));
+    let title = match purpose {
+        Purpose::Open => "Open Folder",
+        Purpose::Add => {
+            if let Some(first) = items.first_mut() {
+                *first = quick::item(&format!("open:{dir}"), &format!("Add {}", name_of(&dir)))
+                    .description(&tilde(&dir, h.as_deref()))
+                    .icon("root-folder");
+            }
+            "Add Folder to Workspace"
+        }
+        Purpose::Workspace => {
+            let files: Vec<String> = m["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["dir"] != true)
+                .filter_map(|e| e["name"].as_str().map(str::to_string))
+                .collect();
+            // No folder is opened from here: a workspace file is, from the folder it is in.
+            items.retain(|i| !i.id.starts_with("open:"));
+            items.splice(0..0, workspace_rows(&dir, &files));
+            "Open Workspace from File"
+        }
+    };
     let send = send.clone();
-    quick::pick("Open Folder")
+    quick::pick(title)
         .placeholder(&format!("{}: type to narrow, or a whole path", tilde(&dir, h.as_deref())))
         .items(items)
         .free(|typed| {
@@ -193,7 +272,11 @@ fn dialog_over(ui: Ui, send: &Send, m: &Value) {
         .open(ui, move |item| {
             let Some(item) = item else { return };
             if let Some(path) = item.id.strip_prefix("open:") {
-                open(ui, &send, path.to_string());
+                match purpose {
+                    Purpose::Open => open(ui, &send, path.to_string()),
+                    Purpose::Add => crate::workspaces::add(ui, &send, path),
+                    Purpose::Workspace => open_file(ui, &send, path.to_string()),
+                }
             } else if let Some(path) = item.id.strip_prefix("go:") {
                 go(ui, &send, path.to_string());
             }
@@ -237,6 +320,24 @@ fn busy(ui: Ui) -> bool {
 
 /// A folder opened in this window, once the tabs with changes not saved are answered for.
 fn open(ui: Ui, send: &Send, path: String) {
+    unsaved_then(ui, send, move |ui, send| really_open(ui, send, &path));
+}
+
+/// A `.code-workspace` file opened in this window, once the tabs with changes not saved are answered for.
+fn open_file(ui: Ui, send: &Send, path: String) {
+    unsaved_then(ui, send, move |ui, send| {
+        if busy(ui) {
+            return;
+        }
+        if ui.loaded.get_untracked() {
+            send(json!({"type": "keep_view_state", "state": ui.view_state()}));
+        }
+        crate::workspaces::open(ui, send, &path);
+    });
+}
+
+/// What opens another folder, done once the tabs with changes not saved are saved or let go of.
+fn unsaved_then(ui: Ui, send: &Send, then: impl FnOnce(Ui, &Send) + 'static) {
     if busy(ui) {
         return;
     }
@@ -244,7 +345,7 @@ fn open(ui: Ui, send: &Send, path: String) {
         ui.tabs.with_untracked(|t| t.iter().filter(|t| t.dirty.get_untracked()).map(|t| t.name()).collect());
     let send = send.clone();
     if dirty.is_empty() {
-        really_open(ui, &send, &path);
+        then(ui, &send);
         return;
     }
     dialog::ask(&format!("Do you want to save the changes you made to {}?", crate::editor::tabs::names(&dirty)))
@@ -255,7 +356,7 @@ fn open(ui: Ui, send: &Send, path: String) {
         .open(ui, move |a| match a.button {
             Some(0) => {
                 crate::save::save_all(ui, &send);
-                really_open(ui, &send, &path);
+                then(ui, &send);
             }
             Some(1) => {
                 let paths: Vec<String> = ui
@@ -267,7 +368,7 @@ fn open(ui: Ui, send: &Send, path: String) {
                         tab.dirty.set(false);
                     }
                 }
-                really_open(ui, &send, &path);
+                then(ui, &send);
             }
             _ => {}
         });

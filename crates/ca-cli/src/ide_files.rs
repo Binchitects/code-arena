@@ -299,9 +299,8 @@ fn whole_project(ws: Arc<ca_workspace::Workspace>) -> Arc<ca_workspace::Workspac
     if ws.allowed().iter().any(|a| ws.root().starts_with(a)) {
         return ws;
     }
-    let mut added = ws.allowed().to_vec();
-    added.push(ws.root().to_path_buf());
-    ca_workspace::Workspace::open(ws.cwd(), &added).map(Arc::new).unwrap_or(ws)
+    // Widened, not opened again: the folders added to the workspace stay the agent's and the window's both.
+    ws.widened(ws.root()).map(Arc::new).unwrap_or(ws)
 }
 
 impl Side {
@@ -346,10 +345,19 @@ impl Side {
         &self.checkpoints
     }
 
-    /// The real path a page's path names: relative to the project, inside it.
+    /// The real path a page's path names: relative to the project, inside it. A whole path names a file in a folder
+    /// added to the workspace (inside that folder), or the `.code-workspace` file open itself.
     pub fn real(&self, rel: &str) -> Result<PathBuf, String> {
         let rel = rel.trim_start_matches("./");
         let given = Path::new(rel);
+        if given.is_absolute() && !rel.contains('\0') {
+            if self.ws.file().is_some_and(|f| f == given) {
+                return Ok(given.to_path_buf());
+            }
+            let outside = || "only a path inside the project, or in a folder added to the workspace".to_string();
+            let real = self.ws.resolve(rel).map_err(|_| outside())?;
+            return self.ws.folder_of(&real).map(|_| real).ok_or_else(outside);
+        }
         if given.is_absolute() || rel.starts_with('/') || rel.starts_with('\\') || rel.contains(':') {
             return Err("only a path inside the project, from its top".into());
         }
@@ -368,15 +376,18 @@ impl Side {
     #[allow(dead_code)] // The areas' too.
     pub fn entry(&self, rel: &str) -> Result<PathBuf, String> {
         let rel = rel.trim_start_matches("./").trim_end_matches('/');
-        if rel.starts_with(['/', '\\']) || rel.contains(':') {
+        let whole = Path::new(rel).is_absolute();
+        if !whole && (rel.starts_with(['/', '\\']) || rel.contains(':')) {
             return Err("only a path inside the project, from its top".into());
         }
         let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
         if name.is_empty() || name == "." || name == ".." || name.contains(['\\', '\0']) {
             return Err("not the name of a file or a folder".into());
         }
-        let real = self.real(dir)?.join(name);
-        if real.strip_prefix(self.ws.root()).is_ok_and(|r| r.components().any(|c| c.as_os_str() == ".git")) {
+        // An added folder's own top is no entry of it: its folder above is outside the workspace and refused.
+        let real = self.real(if whole && dir.is_empty() { "/" } else { dir })?.join(name);
+        let top = if whole { self.ws.folder_of(&real) } else { Some(self.ws.root().to_path_buf()) };
+        if top.is_some_and(|t| real.strip_prefix(t).is_ok_and(|r| r.components().any(|c| c.as_os_str() == ".git"))) {
             return Err("git's own folder is left as it is".into());
         }
         Ok(real)
@@ -521,8 +532,24 @@ impl Side {
         Ok(kept)
     }
 
+    /// The folders the files are looked through in, each with what its paths begin with as the page names them: the
+    /// project's top (nothing), then each folder added to the workspace (its whole path and a slash).
+    pub fn roots(&self) -> Vec<(PathBuf, String)> {
+        let mut roots = vec![(self.ws.root().to_path_buf(), String::new())];
+        for f in self.ws.folders() {
+            let named = format!("{}/", f.to_string_lossy().replace('\\', "/").trim_end_matches('/'));
+            roots.push((f, named));
+        }
+        roots
+    }
+
+    /// A real path as the page names it: from the project's top, or whole in a folder added to the workspace.
     pub fn shown(&self, real: &Path) -> String {
-        real.strip_prefix(self.ws.root()).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default()
+        match real.strip_prefix(self.ws.root()) {
+            Ok(r) => r.to_string_lossy().replace('\\', "/"),
+            Err(_) if self.ws.folder_of(real).is_some() => real.to_string_lossy().replace('\\', "/"),
+            Err(_) => String::new(),
+        }
     }
 
     /// A message of Coder mode's, answered; false when it is none of them. An area's file-side message first.
@@ -558,13 +585,13 @@ impl Side {
             "backups" => send(&self.out, self.list_backups()),
             "changes" => send(&self.out, self.changes()),
             "files" => {
-                let (root, out) = (self.ws.root().to_path_buf(), self.out.clone());
-                tokio::task::spawn_blocking(move || send(&out, files(&root)));
+                let (roots, out) = (self.roots(), self.out.clone());
+                tokio::task::spawn_blocking(move || send(&out, files(&roots)));
             }
             "search" => {
-                let (root, out) = (self.ws.root().to_path_buf(), self.out.clone());
+                let (roots, out) = (self.roots(), self.out.clone());
                 let ask = Ask::of(m);
-                tokio::task::spawn_blocking(move || send(&out, search(&root, &ask)));
+                tokio::task::spawn_blocking(move || send(&out, search(&roots, &ask)));
             }
             "replace" => self.replace_in_files(m),
             "term_open" => self.term_open(m),
@@ -921,9 +948,9 @@ impl Side {
                 })
                 .collect()
         });
-        let (root, out) = (self.ws.root().to_path_buf(), self.out.clone());
+        let (roots, out) = (self.roots(), self.out.clone());
         tokio::task::spawn_blocking(move || {
-            let files = match files.map(Ok).unwrap_or_else(|| searched(&root, &ask)) {
+            let files = match files.map(Ok).unwrap_or_else(|| searched(&roots, &ask)) {
                 Ok(f) => f,
                 Err(e) => {
                     let mut reply = ask.keys("replaced");
@@ -941,7 +968,7 @@ impl Side {
                 .into_iter()
                 .flatten()
                 .filter_map(|f| f["path"].as_str())
-                .map(|p| match std::fs::metadata(root.join(p)) {
+                .map(|p| match std::fs::metadata(roots[0].0.join(p)) {
                     Ok(meta) => json!({"path": p, "modified": modified(&meta)}),
                     Err(_) => json!({"path": p, "gone": true}),
                 })
@@ -1299,19 +1326,22 @@ fn walker(root: &Path) -> ignore::Walk {
         .build()
 }
 
-fn files(root: &Path) -> Value {
+/// The files of each root (`Side::roots`), named as the page names them.
+fn files(roots: &[(PathBuf, String)]) -> Value {
     let mut paths = Vec::new();
     let mut more = false;
-    for e in walker(root).flatten() {
-        if !e.file_type().is_some_and(|t| t.is_file()) {
-            continue;
-        }
-        if paths.len() >= MOST_FILES {
-            more = true;
-            break;
-        }
-        if let Ok(rel) = e.path().strip_prefix(root) {
-            paths.push(rel.to_string_lossy().replace('\\', "/"));
+    'roots: for (root, named) in roots {
+        for e in walker(root).flatten() {
+            if !e.file_type().is_some_and(|t| t.is_file()) {
+                continue;
+            }
+            if paths.len() >= MOST_FILES {
+                more = true;
+                break 'roots;
+            }
+            if let Ok(rel) = e.path().strip_prefix(root) {
+                paths.push(format!("{named}{}", rel.to_string_lossy().replace('\\', "/")));
+            }
         }
     }
     json!({"type": "files", "paths": paths, "more": more})
@@ -1394,18 +1424,23 @@ fn globs(text: &str) -> Result<Option<globset::GlobSet>, String> {
 }
 
 /// The files a search or a replace looks in: those git sees, the include and exclude kept, not over 5 MB.
-fn searched(root: &Path, ask: &Ask) -> Result<Vec<(String, PathBuf)>, String> {
+/// In each root (`Side::roots`), the globs matched against the path from that root's top.
+fn searched(roots: &[(PathBuf, String)], ask: &Ask) -> Result<Vec<(String, PathBuf)>, String> {
     let (include, exclude) = (globs(&ask.include)?, globs(&ask.exclude)?);
     let mut out = Vec::new();
-    for e in walker(root).flatten() {
-        if !e.file_type().is_some_and(|t| t.is_file()) || e.metadata().map(|m| m.len() > MOST_BYTES).unwrap_or(true) {
-            continue;
+    for (root, named) in roots {
+        for e in walker(root).flatten() {
+            if !e.file_type().is_some_and(|t| t.is_file()) || e.metadata().map(|m| m.len() > MOST_BYTES).unwrap_or(true)
+            {
+                continue;
+            }
+            let rel = e.path().strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+            if include.as_ref().is_some_and(|g| !g.is_match(&rel)) || exclude.as_ref().is_some_and(|g| g.is_match(&rel))
+            {
+                continue;
+            }
+            out.push((format!("{named}{rel}"), e.path().to_path_buf()));
         }
-        let rel = e.path().strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-        if include.as_ref().is_some_and(|g| !g.is_match(&rel)) || exclude.as_ref().is_some_and(|g| g.is_match(&rel)) {
-            continue;
-        }
-        out.push((rel, e.path().to_path_buf()));
     }
     Ok(out)
 }
@@ -1436,7 +1471,7 @@ fn shown_part(line: &str, col: usize, len: usize) -> (String, usize) {
 /// Each match of `ask.query` in the files git sees, one hit a match: its file, its line (from 1), its column and
 /// length (in bytes of the line, as the editor counts), and the part of the line shown with where the match is in
 /// it (`at`, in bytes too).
-fn search(root: &Path, ask: &Ask) -> Value {
+fn search(roots: &[(PathBuf, String)], ask: &Ask) -> Value {
     let mut reply = ask.keys("search");
     let fail = |mut reply: Value, e: String| {
         reply["error"] = json!(e);
@@ -1450,7 +1485,7 @@ fn search(root: &Path, ask: &Ask) -> Value {
         Ok(r) => r,
         Err(e) => return fail(reply, e),
     };
-    let files_in = match searched(root, ask) {
+    let files_in = match searched(roots, ask) {
         Ok(f) => f,
         Err(e) => return fail(reply, e),
     };
@@ -1628,6 +1663,45 @@ mod tests {
         (d, Side::new(ws, Arc::default(), out, None, &std::env::temp_dir()), rx)
     }
 
+    /// The project's top as the only root looked through.
+    fn top(p: &Path) -> Vec<(PathBuf, String)> {
+        vec![(p.to_path_buf(), String::new())]
+    }
+
+    #[test]
+    fn a_folder_added_to_the_workspace_is_named_by_its_whole_path_and_searched_too() {
+        let (d, s, _rx) = side();
+        let other = tempfile::tempdir().expect("temp");
+        std::fs::create_dir_all(other.path().join("lib/.git")).expect("dir");
+        std::fs::write(other.path().join("lib/a.rs"), "fn main() {}\n").expect("w");
+        let lib = std::fs::canonicalize(other.path().join("lib")).expect("canon");
+        let whole = lib.to_string_lossy().to_string();
+        assert!(s.real(&format!("{whole}/a.rs")).is_err(), "not before it is added");
+        s.workspace().add_folder(&lib).expect("added");
+        assert_eq!(s.real(&format!("{whole}/a.rs")).expect("in"), lib.join("a.rs"));
+        let listed = s.ls(&whole);
+        assert_eq!(listed["path"], whole.as_str());
+        assert_eq!(listed["entries"].as_array().map(Vec::len), Some(1), "git's folder is not listed");
+        assert_eq!(s.shown(&lib.join("a.rs")), format!("{whole}/a.rs"));
+        // The added folder's own top is no entry: it is not made, moved or deleted from the window.
+        assert!(s.entry(&whole).is_err());
+        assert!(s.entry(&format!("{whole}/.git/HEAD")).is_err());
+        assert_eq!(s.entry(&format!("{whole}/b.rs")).expect("entry"), lib.join("b.rs"));
+        // Other whole paths stay refused, the project's own still work.
+        assert!(s.real(&d.path().parent().expect("up").to_string_lossy()).is_err());
+        assert!(s.real("src/main.rs").is_ok());
+        let found = files(&s.roots());
+        assert_eq!(found["paths"], json!(["blob.bin", "src/main.rs", format!("{whole}/a.rs")]));
+        let mut a = Ask { query: "main".into(), ..Ask::default() };
+        a.include = "*.rs".into();
+        let hits = search(&s.roots(), &a);
+        let paths: Vec<&str> =
+            hits["hits"].as_array().into_iter().flatten().filter_map(|h| h["path"].as_str()).collect();
+        assert_eq!(paths, ["src/main.rs", &format!("{whole}/a.rs")]);
+        assert!(s.workspace().remove_folder(&lib));
+        assert!(s.real(&format!("{whole}/a.rs")).is_err());
+    }
+
     #[test]
     fn a_folder_under_the_repository_top_still_lists_the_repository_and_its_shells_begin_there() {
         let d = tempfile::tempdir().expect("temp");
@@ -1684,18 +1758,20 @@ mod tests {
         std::fs::create_dir_all(d.path().join("docs/deep")).expect("dir");
         std::fs::write(d.path().join("src/lib.rs"), "let cart = cart_of(cart);\r\n// é cart\n").expect("w");
         std::fs::write(d.path().join("docs/deep/a.md"), "cart\n").expect("w");
-        let r = search(d.path(), &ask("cart", false, false));
+        let r = search(&top(d.path()), &ask("cart", false, false));
         assert_eq!(
             found(&r),
             ["docs/deep/a.md:1:0:4", "src/lib.rs:1:4:4", "src/lib.rs:1:11:4", "src/lib.rs:1:19:4", "src/lib.rs:2:6:4"]
         );
         assert_eq!((r["files"].as_u64(), r["word"].as_bool(), r["include"].as_str()), (Some(2), Some(false), Some("")));
         let word = Ask { word: true, ..ask("cart", false, false) };
-        assert_eq!(found(&search(d.path(), &word)).len(), 4, "cart_of is not the word cart");
+        assert_eq!(found(&search(&top(d.path()), &word)).len(), 4, "cart_of is not the word cart");
         let only = |include: &str, exclude: &str| {
             let a = Ask { include: include.into(), exclude: exclude.into(), ..ask("cart", false, false) };
-            let mut paths: Vec<String> =
-                found(&search(d.path(), &a)).iter().map(|h| h.split(':').next().unwrap_or("").to_string()).collect();
+            let mut paths: Vec<String> = found(&search(&top(d.path()), &a))
+                .iter()
+                .map(|h| h.split(':').next().unwrap_or("").to_string())
+                .collect();
             paths.dedup();
             paths
         };
@@ -1705,11 +1781,11 @@ mod tests {
         assert!(only("./deep", "").is_empty(), "./ is from the root");
         assert_eq!(only("./src, *.md", "deep"), ["src/lib.rs"]);
         let bad = Ask { include: "{a".into(), ..ask("cart", false, false) };
-        assert!(search(d.path(), &bad)["error"].is_string());
+        assert!(search(&top(d.path()), &bad)["error"].is_string());
         // A long line shows the part around its match, and where the match is in it.
         std::fs::write(d.path().join("src/long.rs"), format!("{}needle{}\n", "x".repeat(500), "y".repeat(500)))
             .expect("w");
-        let r = search(d.path(), &ask("needle", false, true));
+        let r = search(&top(d.path()), &ask("needle", false, true));
         let h = &r["hits"][0];
         let (text, at) = (h["text"].as_str().unwrap_or(""), h["at"].as_u64().unwrap_or(0) as usize);
         assert_eq!((h["col"].as_u64(), &text[at..at + 6]), (Some(500), "needle"));
@@ -1724,7 +1800,7 @@ mod tests {
         let files = || vec![("src/lib.rs".to_string(), file.clone())];
         let none = HashMap::new();
         let end = ask("foo$", true, true);
-        assert_eq!(found(&search(d.path(), &end)).len(), 3, "foo at a line's end, CRLF or not");
+        assert_eq!(found(&search(&top(d.path()), &end)).len(), 3, "foo at a line's end, CRLF or not");
         let r = replace(&end, "x", files(), &none);
         assert_eq!(r["files"], json!([{"path": "src/lib.rs", "count": 3}]));
         assert_eq!(std::fs::read_to_string(&file).expect("r"), "foo(1) x\r\nbar x\nx");
@@ -1773,11 +1849,11 @@ mod tests {
         std::fs::create_dir_all(d.path().join("target")).expect("dir");
         std::fs::write(d.path().join("target/out.rs"), "fn main() {}\n").expect("w");
         std::fs::write(d.path().join("src/lib.rs"), "pub fn main_thing() {}\n// Main (a.b)\n").expect("w");
-        let f = files(d.path());
+        let f = files(&top(d.path()));
         let paths: Vec<&str> = f["paths"].as_array().expect("paths").iter().filter_map(Value::as_str).collect();
         assert!(paths.contains(&"src/main.rs") && paths.contains(&"src/lib.rs"), "{paths:?}");
         assert!(!paths.iter().any(|p| p.starts_with("target/")), "ignored by git: {paths:?}");
-        let r = search(d.path(), &ask("main", false, false));
+        let r = search(&top(d.path()), &ask("main", false, false));
         let hits: Vec<String> = r["hits"]
             .as_array()
             .expect("hits")
@@ -1786,9 +1862,9 @@ mod tests {
             .collect();
         assert_eq!(hits, ["src/lib.rs:1", "src/lib.rs:2", "src/main.rs:1"]);
         // As typed: the dot and the brackets are not a pattern; with case kept, "Main" only.
-        assert_eq!(search(d.path(), &ask("(a.b)", false, false))["hits"].as_array().map(Vec::len), Some(1));
-        assert_eq!(search(d.path(), &ask("Main", false, true))["hits"].as_array().map(Vec::len), Some(1));
-        assert!(search(d.path(), &ask("(", true, false))["error"].is_string());
+        assert_eq!(search(&top(d.path()), &ask("(a.b)", false, false))["hits"].as_array().map(Vec::len), Some(1));
+        assert_eq!(search(&top(d.path()), &ask("Main", false, true))["hits"].as_array().map(Vec::len), Some(1));
+        assert!(search(&top(d.path()), &ask("(", true, false))["error"].is_string());
     }
 
     #[test]

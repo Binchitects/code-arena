@@ -1009,10 +1009,19 @@ fn answer(
             };
             let depth = m["depth"].as_i64().unwrap_or(1);
             let top = matches!(where_is(dir), Ok(Some(_)));
-            let items: Vec<Value> = repositories(dir, top, &detect, depth, &ignored, &open)
+            let mut items: Vec<Value> = repositories(dir, top, &detect, depth, &ignored, &open)
                 .into_iter()
                 .map(|(path, name)| json!({"path": path, "name": name}))
                 .collect();
+            // Each folder added to the workspace: its own repository, and those in its folders, named whole.
+            for added in side.map(|s| s.workspace().folders()).unwrap_or_default() {
+                let whole = added.to_string_lossy().replace('\\', "/");
+                for (path, name) in repositories(&added, is_top(&added), &detect, depth, &ignored, &[]) {
+                    let path = if path.is_empty() { whole.clone() } else { format!("{whole}/{path}") };
+                    items.push(json!({"path": path, "name": name}));
+                }
+            }
+            items.truncate(MOST_REPOSITORIES);
             send(out, json!({"type": "git_repositories", "repo": repo, "key": m["key"], "items": items}));
         }
         _ => remote_answer(of, m, repo, dir, out, kept),
