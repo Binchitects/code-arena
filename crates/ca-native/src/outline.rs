@@ -254,11 +254,16 @@ pub fn find(ui: Ui, path: &str, text: Rope, done: impl FnOnce(Vec<Symbol>) + std
     if let Some(f) = FINDER.with(|x| x.borrow().clone()) {
         let slot = Rc::new(std::cell::RefCell::new(done.take()));
         let held = slot.clone();
-        let took = f(ui, path, &text, Box::new(move |found| {
-            if let Some(done) = held.borrow_mut().take() {
-                done(found)
-            }
-        }));
+        let took = f(
+            ui,
+            path,
+            &text,
+            Box::new(move |found| {
+                if let Some(done) = held.borrow_mut().take() {
+                    done(found)
+                }
+            }),
+        );
         if took {
             return;
         }

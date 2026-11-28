@@ -218,10 +218,13 @@ fn line_of(ui: Ui, send: &Send, path: &str, n: usize) -> Option<String> {
 /// The peek's layer: drawn while places are shown.
 fn layer(ui: Ui, send: Send) -> floem::AnyView {
     let p = ui.state::<Peek>();
-    dyn_container(move || p.shown.get(), move |s| match s {
-        Some(s) => body(ui, send.clone(), s).into_any(),
-        None => empty().into_any(),
-    })
+    dyn_container(
+        move || p.shown.get(),
+        move |s| match s {
+            Some(s) => body(ui, send.clone(), s).into_any(),
+            None => empty().into_any(),
+        },
+    )
     .style(move |s| match p.shown.get() {
         None => s.hide(),
         Some(sh) => {
@@ -281,12 +284,14 @@ fn body(ui: Ui, send: Send, s: Rc<Shown>) -> impl IntoView {
         label(dir).style(move |s| s.color(t.get().peek_title_desc).font_size(12.0).margin_left(8.0).text_ellipsis()),
         label(move || format!(" — {counted}"))
             .style(move |s| s.color(t.get().peek_title_desc).font_size(12.0).flex_grow(1.0_f32)),
-        icon("close", 16.0)
-            .on_click_stop(move |_| close(ui))
-            .style(move |s| {
-                let c = t.get();
-                s.padding(2.0).border_radius(4.0).cursor(CursorStyle::Pointer).color(c.peek_title_fg).hover(|s| s.background(c.toolbar_hover))
-            }),
+        icon("close", 16.0).on_click_stop(move |_| close(ui)).style(move |s| {
+            let c = t.get();
+            s.padding(2.0)
+                .border_radius(4.0)
+                .cursor(CursorStyle::Pointer)
+                .color(c.peek_title_fg)
+                .hover(|s| s.background(c.toolbar_hover))
+        }),
     ))
     .style(move |s| s.height(HEAD).items_center().padding_horiz(8.0).background(t.get().peek_title_bg).width_full());
     // The preview: built again only when the chosen place is in another file, or that file has just been read.
@@ -299,10 +304,11 @@ fn body(ui: Ui, send: Send, s: Rc<Shown>) -> impl IntoView {
     });
     let preview_send = send.clone();
     let shown_places = places.clone();
-    let preview = dyn_container(move || file.get(), move |(path, _)| {
-        preview(ui, &preview_send, &path, &shown_places).into_any()
-    })
-    .style(move |s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0).height_full().background(t.get().peek_editor_bg));
+    let preview =
+        dyn_container(move || file.get(), move |(path, _)| preview(ui, &preview_send, &path, &shown_places).into_any())
+            .style(move |s| {
+                s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0).height_full().background(t.get().peek_editor_bg)
+            });
     // The caret put at the chosen place, in the preview as it is.
     create_effect(move |_| {
         let Some(c) = current.get() else { return };
@@ -347,7 +353,11 @@ fn body(ui: Ui, send: Send, s: Rc<Shown>) -> impl IntoView {
         .keyboard_navigable()
         .on_event(EventListener::KeyDown, move |e| {
             let Event::KeyDown(k) = e else { return EventPropagation::Continue };
-            if press(ui, &key_send, &k.key.logical_key, k.modifiers) { EventPropagation::Stop } else { EventPropagation::Continue }
+            if press(ui, &key_send, &k.key.logical_key, k.modifiers) {
+                EventPropagation::Stop
+            } else {
+                EventPropagation::Continue
+            }
         })
         .style(move |s| {
             let c = t.get();
@@ -395,8 +405,9 @@ fn row_view(ui: Ui, send: Send, r: Row) -> impl IntoView {
                 icon(if open { "chevron-down" } else { "chevron-right" }, 16.0),
                 icon(crate::explorer::icon_of(&name, false, false), 16.0).style(|s| s.margin_left(2.0)),
                 label(move || name.clone()).style(move |s| s.margin_left(6.0).color(t.get().peek_result_file)),
-                label(move || dir.clone())
-                    .style(move |s| s.margin_left(6.0).font_size(12.0).color(t.get().desc).flex_grow(1.0_f32).text_ellipsis()),
+                label(move || dir.clone()).style(move |s| {
+                    s.margin_left(6.0).font_size(12.0).color(t.get().desc).flex_grow(1.0_f32).text_ellipsis()
+                }),
                 label(move || count.to_string()).style(move |s| {
                     let c = t.get();
                     s.font_size(11.0).padding_horiz(6.0).border_radius(9.0).background(c.badge_bg).color(c.badge_fg)
@@ -411,8 +422,14 @@ fn row_view(ui: Ui, send: Send, r: Row) -> impl IntoView {
             })
             .style(move |s| {
                 let c = t.get();
-                s.height(ROW).width_full().items_center().padding_horiz(6.0).font_size(13.0).color(c.peek_result_file)
-                    .cursor(CursorStyle::Pointer).hover(|s| s.background(c.list_hover))
+                s.height(ROW)
+                    .width_full()
+                    .items_center()
+                    .padding_horiz(6.0)
+                    .font_size(13.0)
+                    .color(c.peek_result_file)
+                    .cursor(CursorStyle::Pointer)
+                    .hover(|s| s.background(c.list_hover))
             })
             .into_any()
         }
@@ -429,8 +446,15 @@ fn row_view(ui: Ui, send: Send, r: Row) -> impl IntoView {
             .style(move |s| {
                 let c = t.get();
                 let here = p.at.get() == at;
-                s.height(ROW).width_full().items_center().padding_left(38.0).padding_right(6.0).font_size(13.0)
-                    .color(c.peek_result_line).cursor(CursorStyle::Pointer).hover(|s| s.background(c.list_hover))
+                s.height(ROW)
+                    .width_full()
+                    .items_center()
+                    .padding_left(38.0)
+                    .padding_right(6.0)
+                    .font_size(13.0)
+                    .color(c.peek_result_line)
+                    .cursor(CursorStyle::Pointer)
+                    .hover(|s| s.background(c.list_hover))
                     .apply_if(here, |s| s.background(c.peek_result_sel_bg).color(c.peek_result_sel_fg))
             })
             .into_any()
@@ -492,7 +516,8 @@ fn preview(ui: Ui, send: &Send, path: &str, places: &[Place]) -> impl IntoView {
         use floem::views::editor::CurrentLineColor;
         use floem::views::editor::gutter::GutterClass;
         let c = t.get();
-        crate::editor::editor_look(s, &c, true).class(GutterClass, |s| s.set(CurrentLineColor, Some(c.peek_editor_gutter)))
+        crate::editor::editor_look(s, &c, true)
+            .class(GutterClass, |s| s.set(CurrentLineColor, Some(c.peek_editor_gutter)))
     });
     p.preview.set(Some((path.to_string(), editor)));
     container(ed).style(|s| s.size_full()).into_any()
@@ -616,7 +641,10 @@ mod tests {
         assert!(matches!(&all[0], Row::File { path, count: 2, open: true } if path == "src/a.rs"));
         assert!(matches!(&all[1], Row::Place { at: 0, text, lit: (4, 7) } if text == "let foo = 0;"));
         assert!(matches!(&all[2], Row::Place { at: 2, lit: (0, 1), .. }), "a range in the indentation from the word");
-        assert!(matches!(&all[4], Row::Place { at: 1, text, .. } if text == "2:1"), "not read yet: its line and column");
+        assert!(
+            matches!(&all[4], Row::Place { at: 1, text, .. } if text == "2:1"),
+            "not read yet: its line and column"
+        );
         let closed: HashSet<String> = ["src/a.rs".to_string()].into();
         assert_eq!(rows(&places, &closed, &lines).len(), 3);
     }

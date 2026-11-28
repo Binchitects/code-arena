@@ -597,7 +597,10 @@ pub fn rename(ui: Ui, send: &Send) {
                     sync::offset(&rope, &json!({"line": a.0, "character": a.1})),
                     sync::offset(&rope, &json!({"line": b.0, "character": b.1})),
                 );
-                let text = r["placeholder"].as_str().map(str::to_string).unwrap_or_else(|| rope.slice_to_cow(a..b).to_string());
+                let text = r["placeholder"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| rope.slice_to_cow(a..b).to_string());
                 Some((a, b, text))
             }
             (None, true) => range_word(&rope, offset),
@@ -687,7 +690,10 @@ pub fn apply_edit(ui: Ui, send: &Send, edit: &Value) {
         }
     }
     if skipped > 0 {
-        toast::info(ui, &format!("{skipped} other change(s) of the rename (files made, renamed or deleted) were not made."));
+        toast::info(
+            ui,
+            &format!("{skipped} other change(s) of the rename (files made, renamed or deleted) were not made."),
+        );
     }
 }
 
@@ -878,9 +884,7 @@ mod tests {
 
     #[test]
     fn a_workspace_edit_by_file_and_applied() {
-        let e = |l: u64, a: u64, b: u64, t: &str| {
-            json!({"range": {"start": {"line": l, "character": a}, "end": {"line": l, "character": b}}, "newText": t})
-        };
+        let e = |l: u64, a: u64, b: u64, t: &str| json!({"range": {"start": {"line": l, "character": a}, "end": {"line": l, "character": b}}, "newText": t});
         let we = json!({"changes": {"file:///a.rs": [e(0, 4, 7, "bar")], "file:///b.rs": [e(1, 0, 3, "bar")]}});
         let (files, skipped) = edits_of(&we);
         assert_eq!((files.len(), skipped), (2, 0));
@@ -892,7 +896,9 @@ mod tests {
         assert_eq!((files.len(), files[0].path.as_str(), skipped), (1, "a.rs", 1));
         // Two edits on one line after a character of two UTF-16 units: offsets of the text before either.
         let text = "😀 foo + foo\n";
-        let t = |a: u64, b: u64, s: &str| (json!({"line": 0, "character": a}), json!({"line": 0, "character": b}), s.to_string());
+        let t = |a: u64, b: u64, s: &str| {
+            (json!({"line": 0, "character": a}), json!({"line": 0, "character": b}), s.to_string())
+        };
         let edits = offsets(&Rope::from(text), &[t(9, 12, "bar"), t(3, 6, "bar"), t(4, 5, "x")]);
         assert_eq!(edits.len(), 2, "the overlapping one is left out");
         assert_eq!(apply(text, &edits), "😀 bar + bar\n");
@@ -908,7 +914,8 @@ mod tests {
             ]},
         ]);
         let lines = |n: usize| format!("line {n} {{");
-        let got: Vec<_> = symbols_of(&nested, &lines).into_iter().map(|s| (s.name, s.kind, s.line, s.depth, s.detail)).collect();
+        let got: Vec<_> =
+            symbols_of(&nested, &lines).into_iter().map(|s| (s.name, s.kind, s.line, s.depth, s.detail)).collect();
         assert_eq!(
             got,
             [
