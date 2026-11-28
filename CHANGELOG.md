@@ -1338,6 +1338,22 @@ Sections used:
 - **Server formatting.** Format Document, Format Selection and format on save use the language
   server's formatting when the project has no formatter for the file. Edits the server asks for
   (workspace/applyEdit) are put in too.
+- **Go to Definition and friends from a language server.** F12 Go to Definition, Go to Declaration,
+  Go to Type Definition and Ctrl+F12 Go to Implementations jump to the one place the server names,
+  or show several in a peek; Alt+F12 and Ctrl+Shift+F12 always peek, and Ctrl+click goes to the
+  definition. Places outside the folder are shown only when there are none inside it. The commands
+  are in the editor's right-click menu and the Go menu.
+- **References in a peek.** Shift+F12 opens VS Code's peek under the line: the places grouped by
+  file on the right, the chosen one previewed on the left with its matches lit. Click a place to
+  preview it; double-click it or press Enter to go there. F4 and Shift+F4 step through the places,
+  and Escape closes the peek. Files the peek names that have no tab are read without opening one,
+  and the last 30 are kept.
+- **Rename Symbol.** F2 asks the server what can be renamed, opens a box under the word with the
+  name selected, and makes the server's edits in every file. Open tabs are left with unsaved
+  changes; files with no tab are edited and saved.
+- **The server's symbols.** Go to Symbol in Editor (Ctrl+Shift+O), the Outline and the breadcrumbs
+  use the language server's document symbols when it has them, and the grammar's otherwise.
+- **Servers can show a file.** A server's window/showDocument opens the file at the place it names.
 
 
 ### :bug: Bugs fixed
