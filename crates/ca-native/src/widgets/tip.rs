@@ -1,7 +1,8 @@
 //! The window's tooltips, shown and put away as VS Code's hovers are: half a second after the pointer comes to rest
-//! over the part (`workbench.hover.delay`), next to the pointer and inside the window, and gone the moment the
-//! pointer is no longer over it, or on a press, a key, the wheel, the window losing the focus, the part going or a
-//! drag. One tip at most is shown in all the windows, and it never takes the pointer: what is under it is clicked.
+//! over the part (VS Code's `workbench.hover.delay`, not read here), next to the pointer and inside the window, and
+//! gone the moment the pointer is no longer over it, or on a press, a key, the wheel, the window losing the focus, the
+//! part going or a drag. One tip at most is shown in all the windows, and it never takes the pointer: what is under it
+//! is clicked.
 //!
 //! Floem's own tooltip went only on the events it was given itself, and a pointer that left fast, or left a part in a
 //! drag handle or a scroll, never gave it one: it stayed over the window and took the clicks. Here each window's root
@@ -126,6 +127,11 @@ impl<K: Copy + PartialEq, T: Copy, O: Copy> Hover<K, T, O> {
         }
     }
 
+    /// Whether the tip of `anchor` is shown.
+    pub fn shows(&self, anchor: K) -> bool {
+        self.now.is_some_and(|n| n.anchor == anchor && matches!(n.phase, Phase::Shown(_)))
+    }
+
     /// The pointer moved to `at` in the window: outside the part, the tip goes.
     pub fn moved(&mut self, at: Point) -> Undo<T, O> {
         match self.now {
@@ -214,6 +220,19 @@ fn children_layout(id: ViewId, cx: &mut ComputeLayoutCx) -> Option<Rect> {
     id.children().into_iter().filter_map(|c| cx.compute_view_layout(c)).reduce(|a, b| a.union(b))
 }
 
+/// What a part with its tip shown is told every `LOOK` to look whether the pointer is still over it.
+struct Look;
+
+/// How often a shown tip looks whether the pointer is still over its part. The pointer leaving the window gives no
+/// move, and Floem tells a part it left only when the part counts as under the pointer, which it does not when a
+/// view inside it keeps the moves (a drag handle does); what is under the pointer is emptied when it leaves.
+const LOOK: Duration = Duration::from_millis(100);
+
+/// Whether the part `id`, or a view inside it, is under the pointer as Floem counts it.
+fn under(app: &floem::AppState, id: ViewId) -> bool {
+    app.is_hovered(&id) || id.children().into_iter().any(|c| under(app, c))
+}
+
 /// A part with its tip.
 pub struct Tip {
     id: ViewId,
@@ -245,12 +264,29 @@ impl View for Tip {
         self.id
     }
 
-    fn update(&mut self, _cx: &mut UpdateCx, state: Box<dyn std::any::Any>) {
+    fn update(&mut self, cx: &mut UpdateCx, state: Box<dyn std::any::Any>) {
+        let id = self.id;
+        // Looked again while shown: gone once nothing of the part is under the pointer, else looked at once more.
+        if state.is::<Look>() {
+            if HOVER.with_borrow(|h| h.shows(id)) {
+                if under(cx.app_state(), id) {
+                    exec_after(LOOK, move |_| id.update_state(Look));
+                } else {
+                    apply(HOVER.with_borrow_mut(|h| h.gone(id)));
+                }
+            }
+            return;
+        }
         // The timer ran out: the overlay is added here, in this window's update, so it lands in this window.
         let Ok(token) = state.downcast::<TimerToken>() else { return };
+        if !under(cx.app_state(), id) {
+            apply(HOVER.with_borrow_mut(|h| h.gone(id)));
+            return;
+        }
         let tip = self.tip.clone();
         HOVER.with_borrow_mut(|h| {
             h.fire(*token, |_, at| {
+                exec_after(LOOK, move |_| id.update_state(Look));
                 add_overlay(Point::ZERO, move |overlay| {
                     // The tip never takes the pointer: Floem sends the pointer past an overlay that refuses it.
                     overlay.pointer_events(false);
@@ -361,8 +397,8 @@ impl View for Watch {
                 apply(HOVER.with_borrow_mut(|h| if h.now.is_some() { h.moved(e.pos) } else { Undo::Nothing }));
             }
             // No PointerLeave here: Floem gives the root one whenever a view under the pointer keeps the move (a
-            // drag handle does), the pointer still in the window. The part itself is given the one of the pointer
-            // leaving the window.
+            // drag handle does), the pointer still in the window. The pointer leaving the window is seen by the
+            // part (its PointerLeave, or its look every `LOOK`).
             Event::PointerDown(_)
             | Event::PointerUp(_)
             | Event::PointerWheel(_)
