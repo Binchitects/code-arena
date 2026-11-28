@@ -413,7 +413,8 @@ pub fn view(ui: Ui, send: Send) -> AnyView {
     let session = ui.scope.create_memo(move |_| shown(ui));
     // The lines stay after the program ended, as VS Code's do, until the next session starts.
     let of = ui.scope.create_memo(move |_| {
-        session.with(|s| s.as_ref().map(|(id, _)| id.clone()))
+        session
+            .with(|s| s.as_ref().map(|(id, _)| id.clone()))
             .or_else(|| session::state(ui).sessions.with(|all| all.last().map(|s| s.id.clone())))
     });
     let all = ui.scope.create_memo(move |_| {
