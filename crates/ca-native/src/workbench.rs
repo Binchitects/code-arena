@@ -147,7 +147,7 @@ pub fn register(_ui: Ui, _send: &Send) {
     })
     .keys("Ctrl+Shift+`"));
     add(command(KILL_TERMINAL, "Terminal", "Kill the Active Terminal Instance", crate::terminal::kill));
-    add(command(CLEAR_TERMINAL, "Terminal", "Clear", |ui, _| crate::terminal::clear(ui)));
+    add(command(CLEAR_TERMINAL, "Terminal", "Clear", crate::terminal::clear));
     add(command(SHOW_AGENT, "View", "Show Agent", reveal(View::Agent)).keys("Ctrl+Alt+I"));
     add(command(SELECT_THEME, "Preferences", "Color Theme", |ui, send| open(ui, send, Mode::Themes))
         .keys("Ctrl+K Ctrl+T"));
