@@ -40,7 +40,7 @@
 //! Each is answered by `workspace_file{key, path, name, folders: [{path, name}], settings, missing, error?}`:
 //! the file open (`path`, `name` its own name without `.code-workspace`; both null when none is), the folders
 //! added (whole paths, each with its name), the file's `settings`, and the folders left out as not there. It is
-//! sent by itself too each time the session begins (with no key).
+//! sent by itself too (with no key) when a session begins with folders left out.
 
 use std::path::{Path, PathBuf};
 
@@ -75,16 +75,19 @@ impl Area for Here {
         ("workspace_file", Rule::Turn),
     ];
 
-    /// The folder worked in, put first in the list (at the start, and once more for each folder opened).
+    /// The folder worked in, put first in the list (at the start, and once more for each folder opened). The
+    /// folders kept for it are added again at once (a small file read), so that no path of theirs a face asks for
+    /// next is refused; the faces ask `workspace_file` with each `state`, and are told only of the folders left out.
     fn start(sh: &Shared) {
         let (data, folder) = (sh.paths.data.clone(), sh.folder.clone());
-        let (out, both) = (sh.out.clone(), [sh.workspace.clone(), sh.side.workspace().clone()]);
+        let both = [sh.workspace.clone(), sh.side.workspace().clone()];
+        let missing = restore(&both, &data, &folder);
+        if !missing.is_empty() {
+            send(&sh.out, told(&both[0], &kept_of(&data, &folder), &Value::Null, &missing, None));
+        }
         tokio::task::spawn_blocking(move || {
             let list = pushed(read(&data), &folder);
             let _ = write(&data, &list);
-            // The folders kept for this one, added again.
-            let missing = restore(&both, &data, &folder);
-            send(&out, told(&both[0], &kept_of(&data, &folder), &Value::Null, &missing, None));
         });
     }
 

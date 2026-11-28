@@ -25,6 +25,8 @@ pub const CONFIG: &str = "workbench.action.openWorkspaceConfigFile";
 
 /// The key the window's own workspace messages are sent with.
 const KEY: &str = "workspaces";
+/// The key the workspace is asked with on each `state`.
+const STATE_KEY: &str = "workspaces_state";
 
 /// A folder added to the workspace: its whole path, and its name.
 #[derive(Clone, Debug, PartialEq)]
@@ -273,19 +275,22 @@ pub fn roots_of(m: &Value) -> Vec<Root> {
 pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     let st = state(ui);
     match m["type"].as_str().unwrap_or("") {
-        // Another folder's roots are not this one's: they go until the session says the new folder's.
+        // Another folder's roots are not this one's: they go until the session says the new folder's. The first
+        // folder's are not let go of (they may have been said before it). Each `state` asks the workspace again.
         "state" => {
             if let Some(f) = m["folder"].as_str()
                 && st.folder.with_untracked(|was| was != f)
             {
+                let first = st.folder.with_untracked(String::is_empty);
                 st.folder.set(f.to_string());
-                if st.roots.with_untracked(|r| !r.is_empty()) {
+                if !first && st.roots.with_untracked(|r| !r.is_empty()) {
                     st.roots.set(Vec::new());
                 }
-                if st.file.with_untracked(Option::is_some) {
+                if !first && st.file.with_untracked(Option::is_some) {
                     st.file.set(None);
                 }
             }
+            send(json!({"type": "workspace_file", "key": STATE_KEY}));
         }
         "workspace_file" => {
             let roots = roots_of(m);
@@ -333,7 +338,11 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 // A folder just added is shown open, as VS Code shows it.
                 None => {
                     for path in added {
-                        ui.toggle_folder(&path, send);
+                        if ui.expanded.with_untracked(|e| e.contains(&path)) {
+                            send(json!({"type": "ls", "path": path}));
+                        } else {
+                            ui.toggle_folder(&path, send);
+                        }
                     }
                 }
             }

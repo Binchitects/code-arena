@@ -840,6 +840,13 @@ fn open_menu(ui: Ui, send: &Send, path: String, dir: bool, at: (f64, f64)) {
 /// VS Code's question before a delete, as its dialog: the question, what becomes of the file, the two buttons.
 /// What is deleted is not gone: the session keeps it among its backups.
 fn ask_delete(ui: Ui, send: &Send, paths: Vec<String>) {
+    // As VS Code's, Delete on a folder added to the workspace takes it out of the workspace; it stays on disk.
+    if let [path] = paths.as_slice()
+        && crate::workspaces::is_root(ui, path)
+    {
+        crate::workspaces::remove(ui, send, path);
+        return;
+    }
     let paths = outermost(&paths);
     let (question, detail) = match paths.as_slice() {
         [] => return,
@@ -1645,8 +1652,16 @@ mod tests {
         navigate(ui, &send, Nav::Left);
         navigate(ui, &send, Nav::Left);
         assert_eq!(ui.selected.get_untracked(), "/w/lib");
-        // Another folder's state lets the roots go.
-        ui.take(&json!({"type": "workspace_file", "folders": []}), &send);
+        // Delete on a root takes it out of the workspace, nothing deleted.
+        asked.borrow_mut().clear();
+        ask_delete(ui, &send, vec!["/w/lib".into()]);
+        assert_eq!(asked.borrow().last().map(|m| m["type"].clone()), Some(json!("folders_remove")));
+        // The first state keeps the roots said before it, and asks the workspace again; another folder's lets
+        // them go.
+        ui.take(&json!({"type": "state", "folder": "/w/work"}), &send);
+        assert!(rows(ui).iter().any(|r| r.root));
+        assert!(asked.borrow().iter().any(|m| m["type"] == "workspace_file"));
+        ui.take(&json!({"type": "state", "folder": "/w/other"}), &send);
         assert!(rows(ui).iter().all(|r| !r.root));
     }
 
