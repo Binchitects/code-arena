@@ -1433,6 +1433,20 @@ Sections used:
   greyed as the field's hint, is now cut at the field's edge instead of running over it.
 - **A run_code card shows Python.** The program a code-mode call runs is labelled and highlighted as
   python instead of plain text.
+- **A file in a nested repository compares and stages in its own repository.** Opening a changed
+  file of a repository inside the project from Source Control shows its Index side, and Stage,
+  Unstage and Accept Selected Ranges write to that repository's index rather than the project's.
+- **Last Commits follows the repository you pick.** With several repositories, the Last Commits
+  fold, a commit's files, Open File History and Compare with Revision read the picked or the file's
+  own repository, not always the project's.
+- **The Explorer decorates every repository's files.** Changed and ignored files of every repository
+  keep their letters and colours when another repository is picked in Source Control.
+- **The project's repository keeps its name.** After a restart the Repositories section no longer
+  shows the project's own repository as a blank row.
+- **A nested repository's folder is named in Changes.** Its untracked folder row reads 'lib', not a
+  blank name.
+- **Modified settings' bars stay off the text.** In the Settings editor, the blue modified bar and
+  the hover gear sit in the row's left margin instead of over the description and the checkbox.
 
 ## v0.5.0 (2026-11-26)
 
