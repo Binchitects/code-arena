@@ -57,6 +57,17 @@ Sections used:
   to evaluate it in the frame where the program stopped. Up and Down go back through what you
   evaluated. With gdb, `-exec` runs a gdb command. Clear Console empties it. The console opens as
   `debug.internalConsoleOptions` says, and Run and Debug shows as `debug.openDebug` says.
+- **Add Folder to Workspace.** File: Add Folder to Workspace… (also the Explorer's root-folder
+  button and the palette) adds a folder beside the project, picked in the Open Folder dialog. It is
+  a root of its own under the project's files, with × (or Delete, or its menu's Remove Folder from
+  Workspace) to take it out. Its files are named by their whole path in tabs, Search and Quick Open.
+  Source Control shows its repositories, and the agent's tools may use it. The folders are kept for
+  the project and come back with each session; one that is gone is left out and said.
+- **.code-workspace files.** Open Workspace from File… opens one: its first folder is the one worked
+  in and the rest are added. Save Workspace As… writes one, asking before it replaces a file that is
+  there. Close Workspace takes the added folders out, and Open Workspace Configuration File opens
+  the file. While a file is open, adding or removing a folder rewrites its folders and keeps its
+  comments and settings. The Explorer's title is then '<NAME> (WORKSPACE)'.
 
 ### :bug: Bugs fixed
 
