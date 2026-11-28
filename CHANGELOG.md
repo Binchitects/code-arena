@@ -102,6 +102,11 @@ Sections used:
 
 ### :bug: Bugs fixed
 
+- **Tooltips go when the pointer leaves.** A tooltip shows half a second after the pointer rests on
+  a button, beside the pointer and inside the window, and goes the moment the pointer leaves the
+  button or the window, or on a click, a key or the wheel. Only one shows at a time, and clicks go
+  through it to what is under it; before, a tooltip could stay over the window for good and take
+  the clicks under it.
 - **A notebook output's link works on the first click.** Clicking "Output is truncated. View as a
   scrollable element." (or another output control) in a cell that was not selected now acts at
   once; before, the first click only selected the cell.
