@@ -602,9 +602,8 @@ mod tests {
         let d = media::decode(&bytes, ending("image/png"), [[0, 0, 0], [9, 9, 9]]).expect("decoded");
         assert_eq!((d.width, d.height), (3, 2));
         let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"5\"/>";
-        let d =
-            media::decode(&picture_bytes(&json!(svg), "image/svg+xml").unwrap(), ending("image/svg+xml"), [[0; 3]; 2])
-                .expect("drawn");
+        let bytes = picture_bytes(&json!(svg), "image/svg+xml").expect("read");
+        let d = media::decode(&bytes, ending("image/svg+xml"), [[0; 3]; 2]).expect("drawn");
         assert_eq!((d.width, d.height), (4, 5));
     }
 }
