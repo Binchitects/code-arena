@@ -363,10 +363,13 @@ pub fn watched(m: &Value) -> Vec<(String, i64)> {
 pub fn register(ui: Ui, send: &Send) {
     let send = send.clone();
     let c = ui.state::<client::Clients>();
+    // Made before the effect: a state's memos made while it runs would leave what it reads after them unfollowed.
+    ui.state::<crate::language::Languages>();
+    ui.state::<crate::trust::Trust>();
     ui.scope.create_effect(move |_| {
-        let want = wanted(ui, true);
         c.servers.track();
         crate::trust::restricted(ui);
+        let want = wanted(ui, true);
         floem::reactive::untrack(|| reconcile(ui, &send, &want));
     });
 }

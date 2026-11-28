@@ -937,6 +937,7 @@ pub fn register(ui: Ui, send: &Send) {
     let send = send.clone();
     let servers = crate::settings::memo(ui, "languageServers", || None);
     let enabled = crate::settings::memo(ui, "codeArena.languageServers.enabled", || None);
+    ui.state::<crate::trust::Trust>();
     ui.scope.create_effect(move |before: Option<(bool, String, Value, Value)>| {
         let now = (crate::trust::restricted(ui), ui.folder.get(), servers.get(), enabled.get());
         let asked = ui.state::<Clients>().asked.get_untracked();
@@ -1012,5 +1013,133 @@ mod tests {
         assert_eq!(pick(&list, "python").map(|s| s.id), Some("pylsp".into()));
         assert_eq!(pick(&list[..2], "python").map(|s| s.id), Some("pyright".into()));
         assert_eq!(pick(&list, "go"), None);
+    }
+
+    fn window() -> (Ui, Send, Rc<RefCell<Vec<Value>>>) {
+        let ui = Ui::new();
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let to = asked.clone();
+        let send: Send = Rc::new(move |v: Value| to.borrow_mut().push(v));
+        ui.out.set(Some(send.clone()));
+        super::super::sync::register(ui, &send);
+        (ui, send, asked)
+    }
+
+    /// What was sent since the last look.
+    fn sent(asked: &Rc<RefCell<Vec<Value>>>) -> Vec<Value> {
+        std::mem::take(&mut *asked.borrow_mut())
+    }
+
+    fn to_server(all: &[Value], method: &str) -> Vec<Value> {
+        all.iter().filter(|m| m["type"] == "lsp_send" && m["msg"]["method"] == method).map(|m| m["msg"].clone()).collect()
+    }
+
+    fn from_server(ui: Ui, send: &Send, msg: Value) {
+        ui.take(&json!({"type": "lsp_msg", "server": "rust-analyzer", "client": me(ui), "msg": msg}), send);
+    }
+
+    #[test]
+    fn a_file_starts_its_server_which_is_initialized_told_the_file_and_its_edits() {
+        let (ui, send, asked) = window();
+        ui.take(&json!({"type": "file", "path": "src/main.rs", "text": "fn main() {}\n", "modified": 1}), &send);
+        assert!(sent(&asked).iter().any(|m| m["type"] == "lsp_servers"), "the list asked for");
+        let settings = json!({"rust-analyzer": {"check": {"command": "clippy"}}});
+        let item = json!({"id": "rust-analyzer", "name": "rust-analyzer", "languages": ["rust"], "found": true,
+            "state": "stopped", "settings": settings});
+        ui.take(&json!({"type": "lsp_servers", "items": [item], "trusted": true}), &send);
+        let all = sent(&asked);
+        let start = all.iter().find(|m| m["type"] == "lsp_start").expect("started");
+        assert_eq!(start["client"], json!(me(ui)));
+        assert_eq!(status_of(ui, "rust-analyzer").map(|s| s.phase), Some(Phase::Starting));
+
+        ui.take(&json!({"type": "lsp_state", "server": "rust-analyzer", "client": me(ui), "state": "running"}), &send);
+        let init = to_server(&sent(&asked), "initialize");
+        assert_eq!(init.len(), 1);
+        assert_eq!(init[0]["params"]["capabilities"]["general"]["positionEncodings"], json!(["utf-16"]));
+        // Asked before it is ready: sent once it is.
+        let answer = Rc::new(RefCell::new(None));
+        let got = answer.clone();
+        request(ui, &send, "rust-analyzer", "textDocument/hover", json!({}), move |_, _, r| *got.borrow_mut() = Some(r));
+        assert!(to_server(&sent(&asked), "textDocument/hover").is_empty());
+
+        let caps = json!({"textDocumentSync": {"openClose": true, "change": 2, "save": true}, "completionProvider": {}});
+        from_server(ui, &send, json!({"id": init[0]["id"], "result": {"capabilities": caps}}));
+        let all = sent(&asked);
+        assert_eq!(to_server(&all, "initialized").len(), 1);
+        assert_eq!(to_server(&all, "workspace/didChangeConfiguration")[0]["params"]["settings"], settings);
+        let opened = to_server(&all, "textDocument/didOpen");
+        assert_eq!(opened[0]["params"]["textDocument"]["uri"], "file:///src/main.rs");
+        assert_eq!(opened[0]["params"]["textDocument"]["languageId"], "rust");
+        let hover = to_server(&all, "textDocument/hover");
+        assert_eq!(hover.len(), 1);
+        assert_eq!(status_of(ui, "rust-analyzer").map(|s| s.phase), Some(Phase::Ready));
+        assert!(serves(ui, "src/main.rs", "completionProvider"));
+        from_server(ui, &send, json!({"id": hover[0]["id"], "result": {"contents": "x"}}));
+        assert_eq!(*answer.borrow(), Some(Ok(json!({"contents": "x"}))));
+
+        use floem::views::editor::core::editor::EditType;
+        use floem::views::editor::core::selection::Selection;
+        use floem::views::editor::text::Document;
+        let doc = ui.tab("src/main.rs").expect("open").doc;
+        doc.edit_single(Selection::caret(3), "my_", EditType::InsertChars);
+        super::super::sync::flush(ui, &send, "src/main.rs");
+        let changed = to_server(&sent(&asked), "textDocument/didChange");
+        assert_eq!(changed[0]["params"]["textDocument"]["version"], 2);
+        let range = json!({"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 3}});
+        assert_eq!(changed[0]["params"]["contentChanges"], json!([{"range": range, "text": "my_"}]));
+        ui.take(&json!({"type": "saved", "path": "src/main.rs", "modified": 2}), &send);
+        assert_eq!(to_server(&sent(&asked), "textDocument/didSave").len(), 1);
+
+        // What it asks of the window.
+        let config = json!({"items": [{"section": "rust-analyzer"}]});
+        from_server(ui, &send, json!({"id": 7, "method": "workspace/configuration", "params": config}));
+        from_server(ui, &send, json!({"id": "u", "method": "experimental/unknown", "params": {}}));
+        let replies: Vec<Value> = sent(&asked).into_iter().map(|m| m["msg"].clone()).collect();
+        assert_eq!(replies[0], json!({"jsonrpc": "2.0", "id": 7, "result": [settings["rust-analyzer"]]}));
+        assert_eq!(replies[1]["error"]["code"], METHOD_NOT_FOUND);
+        let begin = json!({"token": 1, "value": {"kind": "begin", "title": "Indexing", "percentage": 10}});
+        from_server(ui, &send, json!({"method": "$/progress", "params": begin}));
+        assert_eq!(status_of(ui, "rust-analyzer").map(|s| s.progress), Some("Indexing 10%".into()));
+
+        // It ended by itself after it ran: started again, and the file opened in it again once it is ready.
+        let crashed = json!({"reason": "It crashed.", "restart": true});
+        from_server(ui, &send, json!({"method": "codeArena/ended", "params": crashed}));
+        assert!(sent(&asked).iter().any(|m| m["type"] == "lsp_start"));
+        ui.take(&json!({"type": "lsp_state", "server": "rust-analyzer", "client": me(ui), "state": "running"}), &send);
+        let init = to_server(&sent(&asked), "initialize");
+        from_server(ui, &send, json!({"id": init[0]["id"], "result": {"capabilities": caps}}));
+        assert_eq!(to_server(&sent(&asked), "textDocument/didOpen").len(), 1);
+
+        // Another window took it over: it waits for Restart.
+        let taken = json!({"reason": "Taken.", "takenOver": true});
+        from_server(ui, &send, json!({"method": "codeArena/ended", "params": taken}));
+        assert_eq!(status_of(ui, "rust-analyzer").map(|s| s.phase), Some(Phase::Taken));
+        consider(ui, &send, &["rust"]);
+        assert!(!sent(&asked).iter().any(|m| m["type"] == "lsp_start"), "not taken back by itself");
+        restart(ui, &send, "rust-analyzer");
+        assert!(sent(&asked).iter().any(|m| m["type"] == "lsp_restart"));
+    }
+
+    #[test]
+    fn a_folder_not_trusted_starts_nothing_and_a_refused_start_says_why() {
+        let (ui, send, asked) = window();
+        let item = |state: &str| {
+            json!({"id": "rust-analyzer", "name": "rust-analyzer", "languages": ["rust"], "found": true, "state": state})
+        };
+        ui.take(&json!({"type": "lsp_servers", "items": [item("restricted")]}), &send);
+        consider(ui, &send, &["rust"]);
+        assert_eq!(status_of(ui, "rust-analyzer").map(|s| s.phase), Some(Phase::Restricted));
+        assert!(!sent(&asked).iter().any(|m| m["type"] == "lsp_start"));
+        ui.take(&json!({"type": "lsp_servers", "items": [item("stopped")]}), &send);
+        consider(ui, &send, &["rust"]);
+        assert!(sent(&asked).iter().any(|m| m["type"] == "lsp_start"));
+        let refused = json!({"type": "lsp_state", "server": "rust-analyzer", "client": me(ui), "state": "failed",
+            "kind": "too_many", "error": "Six language servers run already."});
+        ui.take(&refused, &send);
+        let s = status_of(ui, "rust-analyzer").expect("said");
+        assert_eq!((s.phase, s.detail.as_str()), (Phase::Failed, "Six language servers run already."));
+        // Another window's messages are not this one's.
+        ui.take(&json!({"type": "lsp_state", "server": "rust-analyzer", "client": "other", "state": "running"}), &send);
+        assert!(!sent(&asked).iter().any(|m| m["type"] == "lsp_send"));
     }
 }
