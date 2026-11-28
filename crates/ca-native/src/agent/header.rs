@@ -8,7 +8,7 @@
 
 use floem::reactive::{SignalGet, SignalWith};
 use floem::style::Position;
-use floem::views::{Decorators, container, h_stack, label, stack, tooltip};
+use floem::views::{Decorators, container, h_stack, label, stack};
 use floem::{IntoView, View as _};
 use serde_json::Value;
 
@@ -17,6 +17,7 @@ use crate::icons::icon;
 use crate::layout::View;
 use crate::menus::{self, Menu};
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{action, popup};
 
 /// The goal's command: "Work Toward a Goal…", goal mode's.

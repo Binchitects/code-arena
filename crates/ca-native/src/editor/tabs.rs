@@ -749,7 +749,7 @@ fn one_tab(ui: Ui, group: Shown, tab: Tab) -> impl IntoView {
                 s.background(c.tab_inactive_bg).color(c.tab_inactive_fg).hover(|s| s.background(c.tab_hover))
             }
         });
-    floem::views::tooltip(view, move || {
+    crate::widgets::tip::tooltip(view, move || {
         let tab = tip_tab.clone();
         label(move || tip(ui, &tab))
     })

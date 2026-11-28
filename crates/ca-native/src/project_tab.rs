@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::{CursorStyle, Style, TextOverflow};
 use floem::views::{
-    Decorators, container, dyn_container, dyn_stack, empty, h_stack, h_stack_from_iter, label, scroll, tooltip,
-    v_stack, v_stack_from_iter,
+    Decorators, container, dyn_container, dyn_stack, empty, h_stack, h_stack_from_iter, label, scroll, v_stack,
+    v_stack_from_iter,
 };
 use floem::{IntoView, View};
 use serde_json::{Value, json};
@@ -23,6 +23,7 @@ use crate::editor::kinds;
 use crate::icons::icon;
 use crate::state::{Send, Tab, Ui};
 use crate::widgets::popup::{self, At};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{Theme, action, bold, button, toast};
 
 /// Open the Session's Project: the tab of the project the session's chat counts to.

@@ -19,8 +19,7 @@ use floem::event::EventListener;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal};
 use floem::style::{CursorStyle, FlexWrap, Position, TextOverflow};
 use floem::views::{
-    Decorators, container, dyn_container, dyn_stack, empty, h_stack, h_stack_from_iter, label, scroll, stack, tooltip,
-    v_stack,
+    Decorators, container, dyn_container, dyn_stack, empty, h_stack, h_stack_from_iter, label, scroll, stack, v_stack,
 };
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
@@ -30,6 +29,7 @@ use crate::layers::{self, Place};
 use crate::layout::View;
 use crate::state::{Send, Ui};
 use crate::widgets::form::{self, Form};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{Theme, action, bold, caps, dialog, line, toast};
 
 /// Whether the view is in the window.

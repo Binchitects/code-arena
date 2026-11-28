@@ -16,7 +16,7 @@ use floem::reactive::{RwSignal, Scope, SignalGet, SignalUpdate, SignalWith, crea
 use floem::style::{CursorStyle, TextOverflow};
 use floem::views::{
     Decorators, container, dyn_container, dyn_stack, empty, h_stack, h_stack_from_iter, label, scroll, text_input,
-    tooltip, v_stack, v_stack_from_iter,
+    v_stack, v_stack_from_iter,
 };
 use floem::{AnyView, IntoView, View};
 use serde_json::{Map, Value, json};
@@ -28,6 +28,7 @@ use crate::keymap::{Focus, TakesKeys};
 use crate::layers::{self, Place};
 use crate::state::{Send, Ui};
 use crate::widgets::popup::{self, At};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{MONO_FONT, Theme, button, mix, toast};
 
 /// One argument of a tool, as it is defined.

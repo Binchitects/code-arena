@@ -16,7 +16,7 @@
 
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect};
 use floem::style::{FlexWrap, TextOverflow};
-use floem::views::{Decorators, dyn_stack, h_stack, label, scroll, tooltip, v_stack};
+use floem::views::{Decorators, dyn_stack, h_stack, label, scroll, v_stack};
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
 
@@ -26,6 +26,7 @@ use crate::layers::{self, Place};
 use crate::menus::{self, Menu};
 use crate::state::{Send, Ui};
 use crate::widgets::form::{self, Form};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{action, bold};
 
 /// The dialog's command, in the chat's More menu and the palette.

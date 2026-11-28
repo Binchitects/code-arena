@@ -8,12 +8,13 @@
 use floem::IntoView;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
-use floem::views::{Decorators, dyn_container, dyn_stack, empty, h_stack, label, tooltip, v_stack};
+use floem::views::{Decorators, dyn_container, dyn_stack, empty, h_stack, label, v_stack};
 use serde_json::{Value, json};
 
 use crate::commands::{self, command};
 use crate::icons::icon;
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{bold, mix};
 
 /// "Add a Goal After This One…": the form, for a goal that waits its turn.

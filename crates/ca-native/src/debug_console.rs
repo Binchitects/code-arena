@@ -19,7 +19,7 @@ use floem::event::{Event, EventListener, EventPropagation};
 use floem::keyboard::{Key, NamedKey};
 use floem::peniko::Brush;
 use floem::prelude::*;
-use floem::views::{VirtualDirection, VirtualItemSize, tooltip};
+use floem::views::{VirtualDirection, VirtualItemSize};
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
 
@@ -27,6 +27,7 @@ use crate::debug::session::{self, ENDED};
 use crate::keymap::{Focus, TakesKeys};
 use crate::layout::View;
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{MONO_FONT, action, steady_input};
 
 /// Whether the view is in the window.

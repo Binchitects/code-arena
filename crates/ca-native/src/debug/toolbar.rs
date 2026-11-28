@@ -8,7 +8,7 @@
 use floem::event::{Event, EventListener};
 use floem::reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::CursorStyle;
-use floem::views::{Decorators, container, h_stack, label, tooltip};
+use floem::views::{Decorators, container, h_stack, label};
 use floem::{AnyView, IntoView, View};
 use serde_json::{Value, json};
 
@@ -17,6 +17,7 @@ use crate::debug::session::{self, ENDED, STOPPED};
 use crate::icons::icon;
 use crate::layers::{self, Place};
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 
 pub const CONTINUE: &str = "workbench.action.debug.continue";
 pub const PAUSE: &str = "workbench.action.debug.pause";

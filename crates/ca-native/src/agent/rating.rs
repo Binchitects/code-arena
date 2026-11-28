@@ -9,7 +9,7 @@ use floem::keyboard::{Key, NamedKey};
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::CursorStyle;
 use floem::views::{
-    Decorators, container, dyn_container, empty, h_stack, h_stack_from_iter, label, text_input, tooltip, v_stack,
+    Decorators, container, dyn_container, empty, h_stack, h_stack_from_iter, label, text_input, v_stack,
 };
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
@@ -20,6 +20,7 @@ use crate::keymap::{Focus, TakesKeys};
 use crate::model::{Answer, Item, Kind};
 use crate::state::{Send, Ui};
 use crate::widgets::button;
+use crate::widgets::tip::tooltip;
 
 /// The reasons a down vote may give, as Arena names them and its web chat says them.
 pub const REASONS: &[(&str, &str)] = &[

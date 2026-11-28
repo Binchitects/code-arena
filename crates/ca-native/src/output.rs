@@ -11,13 +11,14 @@ use std::time::Duration;
 
 use floem::prelude::*;
 use floem::reactive::Memo;
-use floem::views::{VirtualDirection, VirtualItemSize, tooltip};
+use floem::views::{VirtualDirection, VirtualItemSize};
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
 
 use crate::layout::View;
 use crate::lsp::client;
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{MONO_FONT, action, quick};
 
 /// Whether the view is in the window.

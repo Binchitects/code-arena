@@ -41,7 +41,7 @@ use floem::views::editor::keypress::key::KeyInput;
 use floem::views::editor::text::Document;
 use floem::views::editor::text_document::TextDocument;
 use floem::views::{
-    Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, scroll, text_editor_keys, tooltip, v_stack,
+    Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, scroll, text_editor_keys, v_stack,
 };
 use floem::{AnyView, IntoView, View, ViewId};
 use serde_json::{Map, Value, json};
@@ -52,6 +52,7 @@ use crate::highlight::Colours;
 use crate::icons::icon;
 use crate::prose::{self, Doc};
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{MONO_FONT, Theme, quick, toast};
 use model::{Change, History, Kind, Notebook};
 

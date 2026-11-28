@@ -18,8 +18,8 @@ use floem::peniko::Color;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_rw_signal};
 use floem::style::CursorStyle;
 use floem::views::{
-    Decorators, VirtualDirection, VirtualItemSize, container, empty, h_stack, label, scroll, text_input, tooltip,
-    v_stack, virtual_stack,
+    Decorators, VirtualDirection, VirtualItemSize, container, empty, h_stack, label, scroll, text_input, v_stack,
+    virtual_stack,
 };
 use serde_json::{Value, json};
 
@@ -27,6 +27,7 @@ use crate::icons::icon;
 use crate::layout::View;
 use crate::model::Kind;
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{action, quick, toast};
 
 /// Whether the view is in the window.

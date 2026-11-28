@@ -17,7 +17,7 @@ use floem::kurbo::{Point, Rect};
 use floem::peniko::Color;
 use floem::reactive::{RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith};
 use floem::style::CursorStyle;
-use floem::views::{Decorators, container, dyn_stack, empty, h_stack, label, scroll, stack, tooltip, v_stack};
+use floem::views::{Decorators, container, dyn_stack, empty, h_stack, label, scroll, stack, v_stack};
 use floem::{View as _, ViewId};
 use serde_json::{Value, json};
 
@@ -27,6 +27,7 @@ use crate::layout::View;
 use crate::state::{Send, Ui};
 use crate::widgets::line;
 use crate::widgets::popup::{self, At, Item, entry, submenu};
+use crate::widgets::tip::tooltip;
 
 /// The commands the foot's buttons run, under VS Code's ids for those buttons. The parts that have their menus add
 /// the commands; until then a click opens the menu registered for the button (`Menu::Accounts`, `Menu::Manage`).

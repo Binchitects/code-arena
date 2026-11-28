@@ -12,9 +12,7 @@ use floem::event::{Event, EventListener};
 use floem::keyboard::{Key, NamedKey};
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
-use floem::views::{
-    Decorators, container, dyn_container, empty, h_stack, label, scroll, tooltip, v_stack, v_stack_from_iter,
-};
+use floem::views::{Decorators, container, dyn_container, empty, h_stack, label, scroll, v_stack, v_stack_from_iter};
 use floem::{AnyView, IntoView, View};
 use serde_json::{Value, json};
 
@@ -23,6 +21,7 @@ use crate::icons::icon;
 use crate::layers::{self, Place};
 use crate::state::{Send, Ui};
 use crate::statusbar::{self, Side};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{MONO_FONT, Theme, button};
 
 /// The command that opens the dialog, as VS Code names it.

@@ -18,7 +18,7 @@ use floem::IntoView;
 use floem::action::exec_after;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::TextOverflow;
-use floem::views::{Decorators, h_stack, label, scroll, tooltip, v_stack};
+use floem::views::{Decorators, h_stack, label, scroll, v_stack};
 use serde_json::{Value, json};
 
 use crate::commands::{self, command};
@@ -26,6 +26,7 @@ use crate::ext::State;
 use crate::icons::icon;
 use crate::state::{Send, Ui};
 use crate::widgets::MONO_FONT;
+use crate::widgets::tip::tooltip;
 
 /// The source its problems are said by.
 pub const SOURCE: &str = "check";

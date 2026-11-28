@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::icons::icon;
 use crate::layers::{self, Place};
 use crate::state::{Send, Ui};
+use crate::widgets::tip::TipExt;
 use crate::widgets::{dialog, toast};
 
 /// The command that asks again.
@@ -161,7 +162,7 @@ fn status_item(ui: Ui, send: Send) -> floem::AnyView {
                 .hover(|s| s.background(c.status_prominent_hover))
                 .apply_if(!restricted(ui), |s| s.hide())
         });
-    floem::views::tooltip(item, || label(|| BANNER.to_string())).into_any()
+    item.tooltip(|| label(|| BANNER.to_string())).into_any()
 }
 
 /// The banner under the title bar while in Restricted Mode, with "Manage" and an X.

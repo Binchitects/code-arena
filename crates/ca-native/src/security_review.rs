@@ -18,7 +18,7 @@ use std::rc::Rc;
 use floem::IntoView;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
-use floem::views::{Decorators, h_stack, label, tooltip};
+use floem::views::{Decorators, h_stack, label};
 use serde_json::{Value, json};
 
 use crate::commands::{self, command};
@@ -26,6 +26,7 @@ use crate::ext::State;
 use crate::icons::icon;
 use crate::problems::Problem;
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 
 /// The source its findings are said by.
 pub const SOURCE: &str = "security";

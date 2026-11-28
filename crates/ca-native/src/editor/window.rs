@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use floem::event::{Event, EventListener};
 use floem::reactive::{SignalGet, SignalWith, create_memo};
-use floem::views::{Decorators, empty, h_stack, label, stack, tooltip, v_stack};
+use floem::views::{Decorators, empty, h_stack, label, stack, v_stack};
 use floem::window::WindowId;
 use serde_json::Value;
 
@@ -21,6 +21,7 @@ use crate::commands::{self, command};
 use crate::menus::{self, Menu, item};
 use crate::state::{Send, Ui};
 use crate::widgets::action;
+use crate::widgets::tip::tooltip;
 
 /// VS Code's command that moves the tab into a new window, and the one that moves it back.
 pub const MOVE_TO_WINDOW: &str = "workbench.action.moveEditorToNewWindow";

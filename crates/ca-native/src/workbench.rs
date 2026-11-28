@@ -84,8 +84,7 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
 /// `widgets/tip.rs`'s).
 pub(crate) fn hovers(c: &crate::colors::Colors) -> floem::style::Style {
     let c = *c;
-    floem::style::Style::new()
-        .class(floem::views::PlaceholderTextClass, |s| s.color(c.placeholder).font_size(13.0))
+    floem::style::Style::new().class(floem::views::PlaceholderTextClass, |s| s.color(c.placeholder).font_size(13.0))
 }
 
 /// The ids of the workbench's own commands that other parts name (VS Code's, and the old Code Arena's where only it

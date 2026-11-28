@@ -142,7 +142,7 @@ pub fn toggle(t: Theme, name: &'static str, on: RwSignal<bool>, tip: &'static st
             .color(c.input_fg)
             .hover(|s| s.background(c.toolbar_hover))
     });
-    floem::views::tooltip(button, move || label(move || tip))
+    crate::widgets::tip::tooltip(button, move || label(move || tip))
 }
 
 /// A button: the primary one (`button.background`) or the secondary.

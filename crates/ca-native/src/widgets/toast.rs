@@ -490,8 +490,10 @@ fn bell(ui: Ui) -> AnyView {
     let item = container(drawn)
         .on_click_stop(move |_| show_list(ui, !s.open.get_untracked()))
         .style(move |st| crate::statusbar::item(t, st).cursor(CursorStyle::Pointer));
-    floem::views::tooltip(item, move || label(move || bell_tip(s.open.get(), s.all.with(Vec::len), s.fresh.get())))
-        .into_any()
+    crate::widgets::tip::tooltip(item, move || {
+        label(move || bell_tip(s.open.get(), s.all.with(Vec::len), s.fresh.get()))
+    })
+    .into_any()
 }
 
 /// What it adds to the window's registries, once at start: the corner over the window, the bell that opens the

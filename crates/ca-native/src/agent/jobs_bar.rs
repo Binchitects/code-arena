@@ -267,7 +267,7 @@ fn row(ui: Ui, bar: Bar, send: Send, j: Job) -> impl IntoView {
         chevron,
         mark,
         label(move || name.clone()).style(move |s| bold(s).font_size(12.0).flex_shrink(0.0_f32)),
-        floem::views::tooltip(
+        crate::widgets::tip::tooltip(
             label(move || command.clone()).style(|s| {
                 s.font_size(12.0).font_family(MONO_FONT.clone()).min_width(0.0).text_overflow(TextOverflow::Ellipsis)
             }),

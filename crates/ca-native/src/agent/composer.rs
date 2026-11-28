@@ -35,7 +35,7 @@ use floem::views::editor::keypress::key::KeyInput;
 use floem::views::editor::keypress::press::KeyPress;
 use floem::views::editor::text::{Styling, WrapMethod};
 use floem::views::{
-    Decorators, container, empty, h_stack, h_stack_from_iter, label, stack, text_editor_keys, tooltip, v_stack,
+    Decorators, container, empty, h_stack, h_stack_from_iter, label, stack, text_editor_keys, v_stack,
     v_stack_from_iter,
 };
 use floem::{AnyView, IntoView, View, ViewId};
@@ -48,6 +48,7 @@ use crate::commands::{self, command};
 use crate::icons::icon;
 use crate::model::Kind;
 use crate::state::{Picker, Send, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{Theme, UI_FONT, bold};
 
 /// The box's text: its size and the height of a row of it.

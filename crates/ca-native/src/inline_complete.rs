@@ -21,13 +21,14 @@ use floem::style::CursorStyle;
 use floem::views::editor::Editor;
 use floem::views::editor::core::buffer::rope_text::RopeText;
 use floem::views::editor::core::cursor::CursorMode;
-use floem::views::{Decorators, h_stack, label, tooltip};
+use floem::views::{Decorators, h_stack, label};
 use serde_json::{Value, json};
 
 use crate::ext::State;
 use crate::icons::icon;
 use crate::state::{Send, Ui};
 use crate::statusbar::{self, Side};
+use crate::widgets::tip::tooltip;
 
 /// How long typing must pause before a completion is asked for.
 const PAUSE: Duration = Duration::from_millis(300);

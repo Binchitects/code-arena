@@ -15,7 +15,7 @@ use floem::IntoView;
 use floem::action::exec_after;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
-use floem::views::{Decorators, container, h_stack, label, tooltip};
+use floem::views::{Decorators, container, h_stack, label};
 use serde_json::Value;
 
 use crate::agent::answer::{duration, usage_line, usage_tip};
@@ -25,6 +25,7 @@ use crate::icons::icon;
 use crate::model::Usage;
 use crate::state::{Picker, Send, Ui};
 use crate::statusbar::{self, Side};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{quick, toast};
 
 /// The commands the status bar's mode and model open, as VS Code's chat names them.
@@ -148,7 +149,7 @@ fn clickable(
     view: impl IntoView + 'static,
     click: impl Fn() + 'static,
     tip: impl Fn() -> String + 'static,
-) -> floem::views::Tooltip {
+) -> crate::widgets::tip::Tip {
     let tip = std::rc::Rc::new(tip);
     tooltip(view.on_click_stop(move |_| click()), move || {
         let tip = tip.clone();

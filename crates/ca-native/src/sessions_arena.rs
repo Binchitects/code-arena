@@ -20,7 +20,7 @@ use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effe
 use floem::style::CursorStyle;
 use floem::views::{
     Decorators, VirtualDirection, VirtualItemSize, container, dyn_container, h_stack, label, scroll, text_input,
-    tooltip, v_stack, virtual_stack,
+    v_stack, virtual_stack,
 };
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use crate::icons::icon;
 use crate::layout::View;
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{action, bold, caps, line, toast};
 
 /// Send the Other Sessions Here: every session of this folder that Arena lacks, sent to its chat.

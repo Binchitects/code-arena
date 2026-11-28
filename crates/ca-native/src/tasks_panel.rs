@@ -20,7 +20,7 @@ use floem::action::exec_after;
 use floem::peniko::Color;
 use floem::reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
-use floem::views::{Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, scroll, tooltip, v_stack};
+use floem::views::{Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, scroll, v_stack};
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
 
@@ -32,6 +32,7 @@ use crate::layout::View;
 use crate::model::Tool;
 use crate::state::{Send, Ui};
 use crate::widgets::form::{self, Form};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{MONO_FONT, Theme, action, bold, button, caps, toast};
 
 /// Whether the view is in the window.

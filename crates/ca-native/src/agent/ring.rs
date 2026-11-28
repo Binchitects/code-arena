@@ -403,7 +403,7 @@ fn ring(ui: Ui) -> impl IntoView {
         let w = st.window.get();
         format!("Context: {}% full. Details and compact", w.percent())
     };
-    floem::views::tooltip(button, move || label(tip))
+    crate::widgets::tip::tooltip(button, move || label(tip))
         .on_click_stop(move |_| {
             let open = !st.open.get_untracked();
             st.open.set(open);

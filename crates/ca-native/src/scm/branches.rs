@@ -18,12 +18,13 @@ use floem::IntoView;
 use floem::action::exec_after;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::CursorStyle;
-use floem::views::{Decorators, h_stack, label, tooltip};
+use floem::views::{Decorators, h_stack, label};
 use serde_json::{Value, json};
 
 use crate::commands;
 use crate::icons::icon;
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{dialog, popup, quick, toast};
 
 use super::Scm;

@@ -246,7 +246,7 @@ fn bar(ui: Ui, path: String, file: String, folders: bool, focused: Memo<bool>) -
         stack_from_iter(ends().into_iter().map(|e| {
             let (when, run, file) = (e.when.clone(), e.run.clone(), file.clone());
             let shown_for = file.clone();
-            floem::views::tooltip(
+            crate::widgets::tip::tooltip(
                 crate::widgets::action(t, e.icon, move || super::tell(ui, |send| run(ui, send, &file))),
                 move || label(move || e.tip),
             )

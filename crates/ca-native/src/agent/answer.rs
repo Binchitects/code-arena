@@ -12,13 +12,14 @@ use floem::IntoView;
 use floem::action::exec_after;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
-use floem::views::{Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, scroll, tooltip, v_stack};
+use floem::views::{Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, scroll, v_stack};
 use serde_json::{Value, json};
 
 use super::slots::{self, ItemSlot};
 use crate::icons::icon;
 use crate::model::{Answer, Item, Kind, Thought, Usage};
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 
 pub(super) fn view(ui: Ui, answer: Answer, send: Send) -> impl IntoView {
     let Answer { text, tools, .. } = answer;

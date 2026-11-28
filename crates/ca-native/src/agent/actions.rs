@@ -23,7 +23,7 @@ use floem::event::{Event, EventListener, EventPropagation};
 use floem::keyboard::{Key, NamedKey};
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
-use floem::views::{Decorators, container, dyn_container, empty, h_stack, label, text_input, tooltip, v_stack};
+use floem::views::{Decorators, container, dyn_container, empty, h_stack, label, text_input, v_stack};
 use floem::{AnyView, IntoView, View, ViewId};
 use serde_json::{Value, json};
 
@@ -33,6 +33,7 @@ use crate::ext::State;
 use crate::icons::icon;
 use crate::model::{Item, Kind, Question};
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{self, dialog, popup, toast};
 
 /// What is said when one is asked while an answer is written.

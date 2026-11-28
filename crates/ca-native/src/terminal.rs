@@ -754,7 +754,7 @@ const PAD_X: f64 = 10.0;
 const PAD_TOP: f64 = 2.0;
 /// An action with its words under the pointer.
 fn tip(v: impl IntoView + 'static, words: &'static str) -> impl IntoView {
-    floem::views::tooltip(v, move || label(move || words))
+    crate::widgets::tip::tooltip(v, move || label(move || words))
 }
 
 /// VS Code's terminal tabs list: 120 px wide, its rows 22 px high.
@@ -1286,7 +1286,7 @@ pub fn register(ui: Ui, send: &Send) {
         let item = container(icon("terminal", 16.0))
             .on_click_stop(move |_| ui.toggle_view(Part::Terminal))
             .style(move |s| crate::statusbar::item(t, s).cursor(CursorStyle::Pointer));
-        floem::views::tooltip(item, || label(|| "Toggle Terminal (Ctrl+`)")).into_any()
+        crate::widgets::tip::tooltip(item, || label(|| "Toggle Terminal (Ctrl+`)")).into_any()
     });
 }
 

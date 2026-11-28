@@ -13,8 +13,7 @@ use floem::reactive::{RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith
 use floem::style::CursorStyle;
 use floem::views::editor::text::Document;
 use floem::views::{
-    Decorators, VirtualDirection, VirtualItemSize, container, empty, h_stack, label, scroll, text_input, tooltip,
-    virtual_stack,
+    Decorators, VirtualDirection, VirtualItemSize, container, empty, h_stack, label, scroll, text_input, virtual_stack,
 };
 use syntect::parsing::{ParseState, Scope, ScopeStack};
 
@@ -25,6 +24,7 @@ use crate::highlight::{SYNTAXES, syntax_for};
 use crate::icons::icon;
 use crate::layout::View;
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 
 /// What a symbol is, as VS Code's outline tells them apart by icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
