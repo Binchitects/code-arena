@@ -646,6 +646,11 @@ pub fn key_bytes(key: &Key, text: Option<&str>, m: Modifiers, mode: TermMode) ->
     Some(if alt && !s.starts_with('\x1b') { format!("\x1b{s}") } else { s })
 }
 
+/// What a right-click in the screen does (`terminal.integrated.rightClickBehavior`).
+fn right_click(ui: Ui) -> String {
+    settings::text(ui, "terminal.integrated.rightClickBehavior", None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1539,11 +1544,6 @@ fn add_commands() {
     add(command(PASTE, "Terminal", "Paste into Active Terminal", paste)
         .enabled(|ui| matches!(ui.term.get_untracked(), State::Running(_))));
     add(command(SELECT_ALL, "Terminal", "Select All", |ui, _| select_all(ui)).enabled(|ui| shown(ui).is_some()));
-}
-
-/// What a right-click in the screen does (`terminal.integrated.rightClickBehavior`).
-fn right_click(ui: Ui) -> String {
-    settings::text(ui, "terminal.integrated.rightClickBehavior", None)
 }
 
 /// A right-click's menu, by the pointer in `view`; the screen (`back`) has the keys again once it closes.
