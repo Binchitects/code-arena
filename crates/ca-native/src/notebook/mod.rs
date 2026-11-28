@@ -1574,6 +1574,7 @@ fn reopen_with(ui: Ui, send: &Send) {
 /// What it adds to the window's registries, once at start.
 pub fn register(ui: Ui, send: &Send) {
     kernel::register(ui, send);
+    outputs::register(ui, send);
     kinds::add(
         kinds::kind(KIND, |_ui, rest| name_of(rest).to_string(), |ui, send, tab| view(ui, send, &tab.file))
             .icon("notebook")
