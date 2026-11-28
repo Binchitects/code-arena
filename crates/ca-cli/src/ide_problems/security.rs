@@ -4,7 +4,7 @@
 //! - `security_review{refresh?, key?}` [T] → `problems{source: "security", items, review, key}`. Without `refresh`
 //!   the review read last for this folder is said again; with it (or when none was read) Arena is asked, one call
 //!   at a time (a request while one runs is answered when it ends) and for 20 s at most. It is also asked when the
-//!   driver starts and when the folder is another.
+//!   driver starts and when the folder is another, kept until a face asks for it.
 //! - `items`: `{path, line, col: 0, severity, code, message, fix}`: critical and high are errors, medium warnings,
 //!   low infos; `code` the CWE (else the rule); `message` the title, "(known exploited)" after it when CISA lists
 //!   it; `fix` Arena's words asking the agent to fix it (the weakness, its path, its data flow, the references).
@@ -47,16 +47,18 @@ pub fn start(sh: &Shared) {
     if other {
         *lock(&kept.said) = None;
     }
-    ask(sh, Value::Null, true);
+    ask(sh, Value::Null, true, false);
 }
 
 /// `security_review{refresh?, key?}`.
 pub fn asked(sh: &Shared, m: &Value) {
     let key = m.get("key").filter(|k| k.is_string() || k.is_number()).cloned().unwrap_or(Value::Null);
-    ask(sh, key, m["refresh"].as_bool().unwrap_or(false));
+    ask(sh, key, m["refresh"].as_bool().unwrap_or(false), true);
 }
 
-fn ask(sh: &Shared, key: Value, refresh: bool) {
+/// Arena is asked (or the reply kept is said again). `tell` false keeps the reply without saying it: the read at
+/// start, before any face has its state, is said when a face asks for it.
+fn ask(sh: &Shared, key: Value, refresh: bool, tell: bool) {
     let kept = sh.kept.of::<Kept>();
     if !refresh && let Some(said) = lock(&kept.said).clone() {
         send(&sh.out, keyed(said, &key));
@@ -77,16 +79,19 @@ fn ask(sh: &Shared, key: Value, refresh: bool) {
     let sh = sh.clone();
     rt.spawn(async move {
         let mut key = key;
+        let mut tell = tell;
         loop {
             let reply = read(&sh).await;
             let kept = sh.kept.of::<Kept>();
             if *lock(&kept.folder) == sh.folder {
                 *lock(&kept.said) = Some(reply.clone());
-                send(&sh.out, keyed(reply, &key));
+                if tell {
+                    send(&sh.out, keyed(reply, &key));
+                }
             }
             let mut running = lock(&kept.running);
             match running.as_mut().and_then(Option::take) {
-                Some(next) => key = next,
+                Some(next) => (key, tell) = (next, true),
                 None => {
                     *running = None;
                     return;
