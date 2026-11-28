@@ -14,7 +14,6 @@ pub const LAUNCH: &str = "launch";
 pub const DETECTED: &str = "detected";
 
 /// The file, as the person reads its name.
-#[allow(dead_code)] // For a debug session's start (`debug_start`), which builds on this.
 pub const SHOWN: &str = ".vscode/launch.json";
 
 /// One run configuration, as launch.json writes it (its block for this system laid over it).
@@ -517,7 +516,6 @@ fn executable(file: &Path) -> bool {
 
 /// What a configuration still needs before it can start, or why it cannot.
 #[derive(Debug, PartialEq)]
-#[allow(dead_code)] // For a debug session's start (`debug_start`), which builds on this.
 pub enum Unready {
     /// The inputs to ask the person for (launch.json's `inputs` as written; `${command:pickProcess}` as
     /// `{id: "command:pickProcess", type: "pickProcess", description}`): sent again with their answers.
@@ -529,7 +527,6 @@ pub enum Unready {
 /// A configuration by name with everything filled in: its variables (`cx`), the person's answers to its inputs,
 /// and its envFile under its env (the configuration's own env wins). A compound is no configuration: its
 /// configurations are started each.
-#[allow(dead_code)] // For a debug session's start (`debug_start`), which builds on this.
 pub fn resolve(launch: &Launch, name: &str, cx: &ide_vars::Ctx) -> Result<Map<String, Value>, Unready> {
     let Some(config) = launch.find(name) else {
         if launch.compounds.iter().any(|c| c.name == name) {
@@ -591,7 +588,6 @@ pub fn resolve(launch: &Launch, name: &str, cx: &ide_vars::Ctx) -> Result<Map<St
 
 /// A .env file's variables: NAME=value lines, `export` before it allowed, the quotes around a value dropped (a
 /// double-quoted one reads `\n`), `#` comments.
-#[allow(dead_code)] // For a debug session's start (`debug_start`), which builds on this.
 pub fn env_file(text: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for raw in text.lines() {

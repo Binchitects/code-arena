@@ -17,10 +17,35 @@
 //! asked their versions. A configuration is made ready to start by [`configs::resolve`] (its variables, inputs and
 //! envFile) and [`adapters::translate`] (its adapter's words), with the adapter from [`adapters::find`].
 //!
+//! The debug sessions:
+//!
+//! - `debug_start{name, asked?, client?, inputs?, context?}` [T] starts a launch configuration, or each of a
+//!   compound's, with its debug adapter (`start`): the folder must be trusted, every `${input:id}` (of the
+//!   configurations and of their preLaunchTasks) answered, the adapter here, fewer than eight sessions running.
+//!   The preLaunchTask runs first (to its end; a background one until it is ready), then the adapter is started
+//!   (over its standard input and output, at the port it is told to listen on, or at the configuration's
+//!   `debugServer`). Answered with `debug_started{name, asked, client, id, adapter, kind, configuration, compound,
+//!   notes, path}` for each session (the window that asked makes the handshake: initialize, launch or attach,
+//!   configurationDone), or `debug_needs{name, asked, client, inputs}` (sent again with `inputs: {id: answer}`; a
+//!   pickProcess input has its `options`), `debug_untrusted{name, asked, client}` or `debug_failed{name, asked,
+//!   client, kind, error, install?, adapter?}` (`kind`: `bad`, `no_adapter`, `too_many`, `task`,
+//!   `adapter_failed`).
+//! - `dap_send{id, client?, msg}` [T]: a Debug Adapter Protocol message for the session's adapter (`session`).
+//!   The adapter's messages come as `dap_msg{id, client, msg}`: a response with the `client` that asked and its
+//!   own number, an event for every window (`client` null). `debug_state{id, name, state, error}` says each change
+//!   of a session's state (`starting`, `running`, `stopped`, `ended`).
+//! - `debug_stop{id}` [T] ends a session (terminate, disconnect, then kill) and forgets it: `debug_stop{id, ok}`.
+//! - `debug_sessions{asked?}` [T] → `debug_sessions{asked, items}`: each session's snapshot, what a window that
+//!   comes back shows it from (`session::Relay::snapshot`).
+//! - `debug_source{id, path}` [T] → `debug_source{id, path, text | error}`: a file the session's adapter named (a
+//!   stack's, a breakpoint's), or one in the folder, read to be shown read-only.
+//!
 //! One of the IDE's areas: `ide_ext` says how an area joins the driver.
 
 pub mod adapters;
 pub mod configs;
+pub mod session;
+mod start;
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -28,16 +53,75 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::ide_ext::{Area, Rule, Shared, kind, send};
+use session::Sessions;
 
 /// This area in the driver.
 pub struct Here;
 
 impl Area for Here {
-    const MESSAGES: &'static [(&'static str, Rule)] =
-        &[("debug_adapters", Rule::Turn), ("run_configs", Rule::Turn), ("processes", Rule::Turn)];
+    const MESSAGES: &'static [(&'static str, Rule)] = &[
+        ("debug_adapters", Rule::Turn),
+        ("run_configs", Rule::Turn),
+        ("processes", Rule::Turn),
+        ("debug_start", Rule::Turn),
+        ("dap_send", Rule::Turn),
+        ("debug_stop", Rule::Turn),
+        ("debug_sessions", Rule::Turn),
+        ("debug_source", Rule::Turn),
+    ];
+
+    /// The sessions stop when the folder's trust is taken back, and those of another folder when one is opened.
+    fn start(sh: &Shared) {
+        crate::ide_trust::on_revoke(&sh.kept, "dap", |sh: &Shared| {
+            let s = sh.kept.of::<Sessions>();
+            std::thread::spawn(move || s.stop_all(None));
+        });
+        let (s, root) = (sh.kept.of::<Sessions>(), sh.workspace.root().to_path_buf());
+        std::thread::spawn(move || s.stop_all(Some(&root)));
+    }
 
     fn shared(sh: &Shared, m: &Value) -> bool {
         let (sh, m) = (sh.clone(), m.clone());
+        let id = m["id"].as_str().unwrap_or("").to_string();
+        let sessions = sh.kept.of::<Sessions>();
+        match kind(&m) {
+            "debug_start" => {
+                tokio::spawn(start::asked(sh, m));
+                return true;
+            }
+            "dap_send" => {
+                let client = m["client"].as_str();
+                match sessions.find(&id) {
+                    Some(s) => s.from_window(client, m["msg"].clone()),
+                    None if m["msg"]["type"] == "request" => {
+                        let msg = &m["msg"];
+                        let why = format!("There is no debug session {id}.");
+                        let answer = json!({"seq": 0, "type": "response", "request_seq": msg["seq"],
+                            "command": msg["command"], "success": false, "message": why});
+                        send(&sh.out, json!({"type": "dap_msg", "id": id, "client": client, "msg": answer}));
+                    }
+                    None => {}
+                }
+                return true;
+            }
+            "debug_stop" => {
+                tokio::task::spawn_blocking(move || {
+                    let ok = sessions.stop(&id);
+                    send(&sh.out, json!({"type": "debug_stop", "id": id, "ok": ok}));
+                });
+                return true;
+            }
+            "debug_sessions" => {
+                let items: Vec<Value> = sessions.list().iter().map(|s| s.snapshot()).collect();
+                send(&sh.out, json!({"type": "debug_sessions", "asked": m["asked"], "items": items}));
+                return true;
+            }
+            "debug_source" => {
+                tokio::task::spawn_blocking(move || send(&sh.out, start::source(&sh, &m)));
+                return true;
+            }
+            _ => {}
+        }
         let reply: fn(&Shared, &Value) -> Value = match kind(&m) {
             "debug_adapters" => adapters_message,
             "run_configs" => configs_message,
@@ -63,7 +147,6 @@ pub fn setting(sh: &Shared) -> Value {
 }
 
 /// An adapter as found for this folder, or why there is none.
-#[allow(dead_code)] // For a debug session's start (`debug_start`), which builds on this.
 pub fn find(sh: &Shared, id: &str) -> Result<adapters::Found, String> {
     let (env, home) = (passed_env(), dirs::home_dir());
     let (root, data) = (sh.workspace.root(), &sh.paths.data);
@@ -221,7 +304,6 @@ fn from_ps() -> Vec<Value> {
 
 /// The processes as the options of a pickProcess input (`[{label, value, description}]`, as the window's
 /// `tasks_run::ask_of` reads them).
-#[allow(dead_code)] // For a debug session's start (`debug_start`), which builds on this.
 pub fn pick_options(items: &[Value]) -> Vec<Value> {
     items
         .iter()

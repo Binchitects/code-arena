@@ -886,24 +886,10 @@ async fn run_asked(sh: Shared, m: Value) {
         return failed("label", &label, &format!("The task '{label}' is already active."));
     }
     let given = m["inputs"].as_object().cloned().unwrap_or_default();
-    let mut needed: Vec<Value> = Vec::new();
-    for id in chain.iter().filter_map(|l| book.find(l)).flat_map(inputs_of) {
-        if given.contains_key(&id) || needed.iter().any(|n| n["id"] == id.as_str()) {
-            continue;
-        }
-        match book.inputs.iter().find(|i| i["id"] == id.as_str()) {
-            Some(i) if matches!(i["type"].as_str(), Some("promptString" | "pickString")) => needed.push(i.clone()),
-            Some(i) => {
-                let kind = i["type"].as_str().unwrap_or("");
-                return failed(
-                    "label",
-                    &label,
-                    &format!("The input '{id}' is of the type '{kind}', which is not read."),
-                );
-            }
-            None => return failed("label", &label, &format!("The input '{id}' is not in tasks.json's \"inputs\".")),
-        }
-    }
+    let needed = match needed(&book, &chain, &given) {
+        Ok(n) => n,
+        Err(e) => return failed("label", &label, &e),
+    };
     if !needed.is_empty() {
         send(&sh.out, json!({"type": "task_needs", "label": label, "inputs": needed}));
         return;
@@ -913,10 +899,36 @@ async fn run_asked(sh: Shared, m: Value) {
         send(&sh.out, json!({"type": "task_untrusted", "label": label, "commands": commands}));
         return;
     }
-    let c = &m["context"];
+    let cx = context_of(&sh, root, build, &m["context"], given);
+    if let Err(e) = run_one(sh.clone(), Arc::new(book), Arc::new(cx), label.clone()).await {
+        failed("label", &label, &e);
+    }
+}
+
+/// The `${input:id}` a task and those it depends on need that are not among the answers given, each once.
+fn needed(book: &Book, chain: &[String], given: &Map<String, Value>) -> Result<Vec<Value>, String> {
+    let mut needed: Vec<Value> = Vec::new();
+    for id in chain.iter().filter_map(|l| book.find(l)).flat_map(inputs_of) {
+        if given.contains_key(&id) || needed.iter().any(|n| n["id"] == id.as_str()) {
+            continue;
+        }
+        match book.inputs.iter().find(|i| i["id"] == id.as_str()) {
+            Some(i) if matches!(i["type"].as_str(), Some("promptString" | "pickString")) => needed.push(i.clone()),
+            Some(i) => {
+                let kind = i["type"].as_str().unwrap_or("");
+                return Err(format!("The input '{id}' is of the type '{kind}', which is not read."));
+            }
+            None => return Err(format!("The input '{id}' is not in tasks.json's \"inputs\".")),
+        }
+    }
+    Ok(needed)
+}
+
+/// What a run reads its variables from: the editor's `context` (`{file, line, selected}`) and the answers given.
+fn context_of(sh: &Shared, root: PathBuf, build: String, c: &Value, given: Map<String, Value>) -> Context {
     // The editor's file is named from the project's top, as the window names its tabs.
     let file = c["file"].as_str().filter(|f| !f.is_empty()).map(|f| root.join(f).display().to_string());
-    let cx = Context {
+    Context {
         folder: root,
         file,
         line: c["line"].as_u64(),
@@ -924,11 +936,34 @@ async fn run_asked(sh: Shared, m: Value) {
         build,
         inputs: given,
         shell: sh.side.default_shell(),
-        settings: Some(crate::ide_settings::current(&sh)),
-    };
-    if let Err(e) = run_one(sh.clone(), Arc::new(book), Arc::new(cx), label.clone()).await {
-        failed("label", &label, &e);
+        settings: Some(crate::ide_settings::current(sh)),
     }
+}
+
+/// A debug session's preLaunchTask (or its compound's): the `${input:id}` it still needs, which the session's
+/// start asks for with its own before anything runs.
+pub(crate) fn needs_before_debug(root: &Path, build: &str, label: &str, given: &Map<String, Value>) -> Result<Vec<Value>, String> {
+    let book = load(root, build);
+    let chain = order(&book.tasks, label)?;
+    needed(&book, &chain, given)
+}
+
+/// A debug session's preLaunchTask run to its end (a background one until it is ready), in a trusted folder,
+/// before the session starts; `Err` says why it did not end well. Its terminal and problems are as Run Task's.
+pub(crate) async fn run_before_debug(sh: &Shared, label: &str, given: &Map<String, Value>, c: &Value) -> Result<(), String> {
+    let (data, root) = (sh.paths.data.clone(), sh.workspace.root().to_path_buf());
+    let loaded = tokio::task::spawn_blocking(move || {
+        let build = build_of(&data, &root);
+        (load(&root, &build), build, root)
+    })
+    .await;
+    let Ok((book, build, root)) = loaded else { return Err("The task could not be read.".into()) };
+    order(&book.tasks, label)?;
+    if runs(sh).get(label).is_some_and(|r| r.running) && book.find(label).is_some_and(|t| t.background) {
+        return ready_of(sh, label).await;
+    }
+    let cx = context_of(sh, root, build, c, given.clone());
+    run_one(sh.clone(), Arc::new(book), Arc::new(cx), label.to_string()).await
 }
 
 type Running = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;

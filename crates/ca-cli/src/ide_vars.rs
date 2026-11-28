@@ -68,13 +68,11 @@ pub fn inputs_in(text: &str) -> Vec<String> {
 pub const PICK_PROCESS: &str = "command:pickProcess";
 
 /// A launch configuration's keys whose variables are not put in: what names it and what runs around it.
-#[allow(dead_code)] // For a debug session's start (`debug_start`), which builds on this.
 pub const AS_WRITTEN: &[&str] =
     &["name", "type", "request", "preLaunchTask", "postDebugTask", "presentation", "internalConsoleOptions"];
 
 /// What a value's texts ask the person for, each once in the order they come: the ids of `${input:id}`, and
 /// [`PICK_PROCESS`] for `${command:pickProcess}`. The top object's keys in `skip` are not looked in.
-#[allow(dead_code)] // For a debug session's start (`debug_start`), which builds on this.
 pub fn asked_in_value(v: &Value, skip: &[&str]) -> Vec<String> {
     fn walk(v: &Value, out: &mut Vec<String>) {
         match v {
@@ -105,7 +103,6 @@ pub fn asked_in_value(v: &Value, skip: &[&str]) -> Vec<String> {
 
 /// A value with every text's variables in their places, its shape kept; the top object's keys in `skip` are left
 /// as written. The first variable that cannot be given is the error.
-#[allow(dead_code)] // For a debug session's start (`debug_start`), which builds on this.
 pub fn expand_value(v: &Value, cx: &Ctx, skip: &[&str]) -> Result<Value, String> {
     fn walk(v: &Value, cx: &Ctx) -> Result<Value, String> {
         Ok(match v {
