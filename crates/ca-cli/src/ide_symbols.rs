@@ -185,7 +185,8 @@ mod tests {
         let file = code_index::store_file(data.path(), ws.root());
         let kept = CodeIndex::new(ws.root(), Some(file));
         kept.load();
-        let names: Vec<String> = kept.with(|f| code_index::tools::find(f, "rta", 5)).into_iter().map(|(_, s)| s.name).collect();
+        let names: Vec<String> =
+            kept.with(|f| code_index::tools::find(f, "rta", 5)).into_iter().map(|(_, s)| s.name).collect();
         assert_eq!(names, ["run_tools_async"]);
     }
 }

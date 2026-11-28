@@ -29,7 +29,17 @@ pub struct Sym {
 
 /// Every kind word, so that one read back from a file is the same word.
 pub const KINDS: &[&str] = &[
-    "function", "method", "class", "struct", "enum", "interface", "type", "module", "constant", "variable", "field",
+    "function",
+    "method",
+    "class",
+    "struct",
+    "enum",
+    "interface",
+    "type",
+    "module",
+    "constant",
+    "variable",
+    "field",
     "heading",
 ];
 
@@ -341,7 +351,17 @@ pub fn declarations(path: &str, text: &str) -> Vec<Sym> {
             } else {
                 (signature(line, kind), doc_of(&all, n, lang))
             };
-            out.push(Sym { name: name.clone(), kind, container, qualified, line: n + 1, col, end: n + 1, signature, doc });
+            out.push(Sym {
+                name: name.clone(),
+                kind,
+                container,
+                qualified,
+                line: n + 1,
+                col,
+                end: n + 1,
+                signature,
+                doc,
+            });
             out.len() - 1
         });
         open.push((depth, at, name, kind));
@@ -369,10 +389,10 @@ fn cut(s: &str) -> String {
 /// without what it is set to (so a key set in code is not kept).
 fn signature(line: &str, kind: &str) -> String {
     let mut s = line.trim();
-    if matches!(kind, "constant" | "variable" | "field") {
-        if let Some(at) = s.find('=').filter(|at| !s[at + 1..].starts_with(['>', '='])) {
-            s = s[..at].trim_end();
-        }
+    if matches!(kind, "constant" | "variable" | "field")
+        && let Some(at) = s.find('=').filter(|at| !s[at + 1..].starts_with(['>', '=']))
+    {
+        s = s[..at].trim_end();
     }
     // A body on the same line (`fn f() {}`, `int Count { get; set; }`) is not of it.
     if let Some(at) = s.find(" {").filter(|_| s.ends_with('}')) {
@@ -389,7 +409,8 @@ fn doc_of(all: &[&str], n: usize, lang: Lang) -> String {
     let mut first = String::new();
     let mut comment = false;
     for line in all[..n].iter().rev().map(|l| l.trim()) {
-        let attribute = line.starts_with("#[") || line.starts_with('@') || (line.starts_with('[') && line.ends_with(']'));
+        let attribute =
+            line.starts_with("#[") || line.starts_with('@') || (line.starts_with('[') && line.ends_with(']'));
         if attribute && !comment {
             continue;
         }
@@ -404,12 +425,13 @@ fn doc_of(all: &[&str], n: usize, lang: Lang) -> String {
             first = text;
         }
     }
-    if first.is_empty() && lang == Lang::Python {
-        if let Some(next) = all.get(n + 1).map(|l| l.trim()) {
-            for q in ["\"\"\"", "'''"] {
-                if let Some(t) = next.strip_prefix(q) {
-                    first = t.trim_end_matches(q).trim().to_string();
-                }
+    if first.is_empty()
+        && lang == Lang::Python
+        && let Some(next) = all.get(n + 1).map(|l| l.trim())
+    {
+        for q in ["\"\"\"", "'''"] {
+            if let Some(t) = next.strip_prefix(q) {
+                first = t.trim_end_matches(q).trim().to_string();
             }
         }
     }
@@ -610,7 +632,10 @@ mod tests {
 
     #[test]
     fn imports_names_words_and_secrets() {
-        assert_eq!(imports("a.rs", "use std::path::Path;\npub use crate::x::{A, B};\n"), ["std::path::Path", "crate::x::{A", "B}"]);
+        assert_eq!(
+            imports("a.rs", "use std::path::Path;\npub use crate::x::{A, B};\n"),
+            ["std::path::Path", "crate::x::{A", "B}"]
+        );
         assert_eq!(imports("a.ts", "import { x } from './x';\nconst y = require(\"y\");\n"), ["./x", "y"]);
         assert_eq!(imports("a.py", "from os import path\nimport sys, re\n"), ["os", "sys", "re"]);
         assert_eq!(imports("A.cs", "using System.Linq;\n"), ["System.Linq"]);

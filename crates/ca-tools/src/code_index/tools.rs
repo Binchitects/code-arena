@@ -193,7 +193,9 @@ pub fn search_text(files: &Files, q: &str, limit: usize) -> String {
 async fn index(ctx: &Context) -> Result<Arc<CodeIndex>, Output> {
     let ix = ctx.index.clone().unwrap_or_else(|| super::shared(ctx.workspace.root(), None));
     if ix.is_off() {
-        return Err(Output::error("The code index is off for this session (/index on turns it on): use grep and glob."));
+        return Err(Output::error(
+            "The code index is off for this session (/index on turns it on): use grep and glob.",
+        ));
     }
     let ix2 = ix.clone();
     let _ = tokio::task::spawn_blocking(move || ix2.sync_if_older(Duration::from_secs(2))).await;
@@ -340,7 +342,9 @@ impl Tool for CodeOutline {
         };
         let rel = full.strip_prefix(ix.root()).map_or(path.clone(), |r| r.to_string_lossy().replace('\\', "/"));
         match ix.entry(&rel) {
-            Some(e) if e.secret => Output::error(format!("{rel} is kept out of the code index: it looks like a secret's.")),
+            Some(e) if e.secret => {
+                Output::error(format!("{rel} is kept out of the code index: it looks like a secret's."))
+            }
             Some(e) => Output::ok(outline(&rel, &e)),
             None => Output::error(format!(
                 "{rel} is not in the code index: it is missing, ignored by git, over 1 MB, not text, or in a language it does not read."
@@ -358,7 +362,11 @@ mod tests {
         let add = |f: &mut Files, p: &str, text: &str| {
             f.insert(p.to_string(), Arc::new(Entry::of(p, text, text.len() as u64, 1)));
         };
-        add(&mut f, "src/runner.rs", "use std::fmt;\n/// Runs the tools.\npub struct Runner {\n}\nimpl Runner {\n    pub fn run_tools(&self) {}\n}\n");
+        add(
+            &mut f,
+            "src/runner.rs",
+            "use std::fmt;\n/// Runs the tools.\npub struct Runner {\n}\nimpl Runner {\n    pub fn run_tools(&self) {}\n}\n",
+        );
         add(&mut f, "src/main.rs", "fn main() {\n    Runner::new().run_tools();\n}\n");
         add(&mut f, "tests/runner.rs", "fn run_tools() {}\n");
         f
@@ -369,7 +377,10 @@ mod tests {
         let f = files();
         let got = search(&f, "run tools", 10);
         let syms: Vec<(&str, &str)> = got.symbols.iter().map(|(p, s)| (p.as_str(), s.qualified.as_str())).collect();
-        assert_eq!(syms, [("src/runner.rs", "Runner.run_tools"), ("tests/runner.rs", "run_tools"), ("src/runner.rs", "Runner")]);
+        assert_eq!(
+            syms,
+            [("src/runner.rs", "Runner.run_tools"), ("tests/runner.rs", "run_tools"), ("src/runner.rs", "Runner")]
+        );
         // Those with the words in their path first.
         assert_eq!(got.files, ["src/runner.rs", "tests/runner.rs", "src/main.rs"]);
         assert_eq!(search(&f, "rt", 10).symbols.len(), 2, "by initials");
