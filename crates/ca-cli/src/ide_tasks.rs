@@ -33,7 +33,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::ide_ext::{Area, Rule, Shared, kind, send};
-use crate::ide_vars;
+use crate::{ide_matchers, ide_vars};
 
 /// This area in the driver.
 pub struct Here;
@@ -133,6 +133,8 @@ pub struct Task {
     pub detail: String,
     /// `hide`: not offered in Run Task.
     pub hide: bool,
+    /// `problemMatcher`: what in its output goes into the Problems view.
+    pub matchers: Vec<ide_matchers::Matcher>,
 }
 
 /// What the tasks of a folder are: tasks.json's and those found, its inputs, and what could not be read.
@@ -223,8 +225,17 @@ pub fn parse(text: &str, os: &str) -> Book {
     let top_options = top.get("options").cloned().unwrap_or(Value::Null);
     book.inputs = top.get("inputs").and_then(Value::as_array).cloned().unwrap_or_default();
     for (n, t) in top.get("tasks").and_then(Value::as_array).into_iter().flatten().enumerate() {
-        match task_of(&for_os(t, os), &top_options) {
-            Ok(task) => book.tasks.push(task),
+        let t = for_os(t, os);
+        match task_of(&t, &top_options) {
+            Ok(mut task) => {
+                let (matchers, errors) = ide_matchers::read(t.get("problemMatcher"));
+                if t.contains_key("problemMatcher") || task.matchers.is_empty() {
+                    task.matchers = matchers;
+                }
+                let label = &task.label;
+                book.errors.extend(errors.into_iter().map(|e| format!("tasks.json, task '{label}': {e}")));
+                book.tasks.push(task);
+            }
             Err(e) => book.errors.push(format!("tasks.json, task {}: {e}", n + 1)),
         }
     }
@@ -265,6 +276,8 @@ fn task_of(t: &Map<String, Value>, top_options: &Value) -> Result<Task, String> 
                 task.background = true;
             }
             task.label = format!("tsc: {} - {config}", if watch { "watch" } else { "build" });
+            // As VS Code's own TypeScript tasks: their matcher when the task names none.
+            task.matchers = ide_matchers::named(if watch { "$tsc-watch" } else { "$tsc" }).into_iter().collect();
         }
         "cargo" => {
             task.command = "cargo".into();
@@ -535,8 +548,11 @@ pub fn detect(root: &Path, build: &str) -> Vec<Task> {
         out.push(found("cargo", "clippy", "cargo", &["clippy"], None));
     }
     if has("go.mod") {
-        out.push(found("go", "build", "go", &["build", "./..."], Some("build")));
-        out.push(found("go", "test", "go", &["test", "./..."], Some("test")));
+        for (name, group) in [("build", "build"), ("test", "test")] {
+            let mut t = found("go", name, "go", &[name, "./..."], Some(group));
+            t.matchers = ide_matchers::named("$go").into_iter().collect();
+            out.push(t);
+        }
     }
     if let Some(make) = ["GNUmakefile", "makefile", "Makefile"].into_iter().find(|m| has(m)) {
         for target in make_targets(&read(make)) {
@@ -549,7 +565,9 @@ pub fn detect(root: &Path, build: &str) -> Vec<Task> {
     });
     if dotnet {
         for (name, group) in [("build", Some("build")), ("test", Some("test")), ("run", None)] {
-            out.push(found("dotnet", name, "dotnet", &[name, "-c", build], group));
+            let mut t = found("dotnet", name, "dotnet", &[name, "-c", build], group);
+            t.matchers = ide_matchers::named("$msCompile").into_iter().collect();
+            out.push(t);
         }
     }
     if has("CMakeLists.txt") {
@@ -938,10 +956,10 @@ async fn run_fresh(
         let task = book.find(&label).cloned().ok_or_else(|| format!("There is no task '{label}'."))?;
         let r = runs(&sh);
         let mut rx = sh.out.subscribe();
-        // A dependency already active is not started again: it is waited for (a background one is done).
+        // A dependency already active is not started again: it is waited for (a background one until it is ready).
         if let Some(run) = r.get(&label).filter(|r| r.running) {
             if task.background {
-                return Ok(());
+                return ready_of(&sh, &label).await;
             }
             let code = ended(&sh, &mut rx, run.terminal).await;
             return verdict(&label, code, r.get(&label).is_some_and(|r| r.stopped));
@@ -967,11 +985,20 @@ async fn run_fresh(
         let (program, args, cwd) = cx.expand(|vars| command_of(&task, vars, &cx.shell))?;
         rx = sh.out.subscribe();
         let title = format!("Task - {label}");
-        let terminal = match r.claim(&label, || sh.side.term_start(&title, "task", &program, &args, &cwd)) {
+        let (tap, output) = match task.matchers.is_empty() {
+            true => (None, None),
+            false => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                (Some(tx), Some(rx))
+            }
+        };
+        let start = || sh.side.term_start(&title, "task", &program, &args, &cwd, tap);
+        let mut matching = None;
+        let terminal = match r.claim(&label, start) {
             // Asked twice at once (Run Build Task pressed again while its dependencies ran): one terminal.
             Claim::Running(terminal) => {
                 if task.background {
-                    return Ok(());
+                    return ready_of(&sh, &label).await;
                 }
                 let code = ended(&sh, &mut rx, terminal).await;
                 return verdict(&label, code, r.get(&label).is_some_and(|r| r.stopped));
@@ -979,13 +1006,21 @@ async fn run_fresh(
             Claim::Started { terminal, replaces } => {
                 let m = json!({"type": "task_started", "label": label, "terminal": terminal, "replaces": replaces});
                 send(&sh.out, m);
+                if let Some(output) = output {
+                    matching = Some(watch_output(&sh, &label, &task, cx, &cwd, output));
+                }
                 terminal
             }
         };
         let finish = {
             let (sh, label) = (sh.clone(), label.clone());
+            let done = matching.as_mut().map(|m: &mut Matching| m.done.take());
             async move {
                 let code = ended(&sh, &mut rx, terminal).await;
+                // The problems its output said are all sent before its end is.
+                if let Some(Some(done)) = done {
+                    let _ = tokio::time::timeout(Duration::from_secs(5), done).await;
+                }
                 let r = runs(&sh);
                 let stopped = r.get(&label).is_some_and(|r| r.stopped && r.terminal == terminal);
                 r.set(&label, Run { terminal, running: false, stopped });
@@ -997,11 +1032,102 @@ async fn run_fresh(
             }
         };
         if task.background {
-            tokio::spawn(finish);
+            let finished = tokio::spawn(finish);
+            // Ready once its matchers' round has ended; without one, as soon as it started.
+            if let Some(mut ready) = matching.and_then(|m| m.ready) {
+                if ready.wait_for(|r| *r).await.is_ok() {
+                    return Ok(());
+                }
+                return finished.await.unwrap_or_else(|e| Err(e.to_string()));
+            }
             return Ok(());
         }
         finish.await
     }
+}
+
+/// The background tasks that become ready at their matchers' `endsPattern`, by label: until then, whether they
+/// are (the sender is let go when the task's output ends).
+#[derive(Default)]
+struct Readies(Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>);
+
+/// A background task that runs already, waited for until it is ready (or has ended).
+async fn ready_of(sh: &Shared, label: &str) -> Result<(), String> {
+    let ready = sh.side.kept.of::<Readies>().0.lock().unwrap_or_else(|e| e.into_inner()).get(label).cloned();
+    if let Some(mut ready) = ready {
+        let _ = ready.wait_for(|r| *r).await;
+    }
+    Ok(())
+}
+
+/// A run's problem matchers at work.
+struct Matching {
+    /// Says when every problem of the output has been sent.
+    done: Option<tokio::sync::oneshot::Receiver<()>>,
+    /// Becomes true at a background matcher's `endsPattern` (none: the task has no such matcher).
+    ready: Option<tokio::sync::watch::Receiver<bool>>,
+}
+
+/// How long found problems wait to be sent with the next ones: the whole list goes each time.
+const PROBLEMS_EVERY: Duration = Duration::from_millis(200);
+
+/// The task's output read by its matchers on a thread of their own, the problems sent as
+/// `problems{source: "task:<label>", items}`: at once an empty list (the last run's problems let go), then the
+/// list as it grows, at most every [`PROBLEMS_EVERY`], and once more when the output ends.
+fn watch_output(
+    sh: &Shared,
+    label: &str,
+    task: &Task,
+    cx: &Context,
+    cwd: &Path,
+    output: std::sync::mpsc::Receiver<String>,
+) -> Matching {
+    let root = cx.folder.clone();
+    let base = |b: &str| {
+        let b = b.replace("${cwd}", &cwd.display().to_string());
+        let b = cx.expand(|vars| ide_vars::expand(&b, vars)).unwrap_or(b);
+        root.join(b)
+    };
+    let mut w = ide_matchers::Watch::new(&task.matchers, &root, base);
+    let (ready_tx, ready) = match w.has_rounds() {
+        true => {
+            let (tx, rx) = tokio::sync::watch::channel(false);
+            sh.side.kept.of::<Readies>().0.lock().unwrap_or_else(|e| e.into_inner()).insert(label.into(), rx.clone());
+            (Some(tx), Some(rx))
+        }
+        false => (None, None),
+    };
+    let (done_tx, done) = tokio::sync::oneshot::channel();
+    let (out, source) = (sh.out.clone(), format!("task:{label}"));
+    std::thread::spawn(move || {
+        let publish = |w: &ide_matchers::Watch| {
+            send(&out, json!({"type": "problems", "source": source, "items": w.items()}));
+        };
+        publish(&w);
+        let (mut dirty, mut last) = (false, std::time::Instant::now());
+        loop {
+            let (changed, over) = match output.recv_timeout(PROBLEMS_EVERY) {
+                Ok(text) => (w.feed(&text), false),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (Default::default(), false),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => (w.end(), true),
+            };
+            dirty |= changed.problems;
+            if dirty && (over || changed.ready || last.elapsed() >= PROBLEMS_EVERY) {
+                publish(&w);
+                (dirty, last) = (false, std::time::Instant::now());
+            }
+            if changed.ready
+                && let Some(tx) = &ready_tx
+            {
+                let _ = tx.send(true);
+            }
+            if over {
+                break;
+            }
+        }
+        let _ = done_tx.send(());
+    });
+    Matching { done: Some(done), ready }
 }
 
 /// A dependency's failure, as the task that waited on it tells it.
