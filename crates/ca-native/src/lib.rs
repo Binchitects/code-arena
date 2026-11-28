@@ -1,7 +1,7 @@
 //! The IDE as a native app, drawn by Code Arena on the GPU (Floem), laid out and coloured as VS Code's workbench. It
 //! speaks the very messages the browser page speaks, in-process: what the person does goes to the session's driver,
-//! and what the session does comes back as JSON, one message at a time, into reactive signals, so a streamed token
-//! changes one text run.
+//! and what the session does comes back as JSON into reactive signals, a few milliseconds' worth a frame (`inbox`),
+//! so a streamed token changes one text run and a burst never holds the window.
 
 use std::rc::Rc;
 
@@ -50,6 +50,7 @@ mod help_text;
 mod highlight;
 mod icons;
 mod icons_table;
+mod inbox;
 mod indent;
 mod inline_complete;
 mod keymap;
@@ -129,25 +130,20 @@ const NATIVE: u64 = 0;
 /// Opens the native window and runs until it is closed. The messages come in from a thread of their own.
 pub fn launch(hub: Hub) {
     let Hub { send: out, mut recv } = hub;
-    let (tx, rx) = crossbeam_channel::unbounded::<Value>();
+    let inbox = inbox::Inbox::default();
+    let tx = inbox.clone();
     std::thread::spawn(move || {
         loop {
             match recv.blocking_recv() {
                 Ok(text) => {
-                    if let Ok(v) = serde_json::from_str::<Value>(&text)
-                        && tx.send(v).is_err()
-                    {
-                        break;
+                    if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                        tx.put(v);
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    if tx.send(json!({"type": "behind"})).is_err() {
-                        break;
-                    }
-                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => tx.put(json!({"type": "behind"})),
                 // The session's messages have ended: the window says so (`banners.rs`) and stays as it is.
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                    let _ = tx.send(json!({"type": "driver_stopped"}));
+                    tx.put(json!({"type": "driver_stopped"}));
                     break;
                 }
             }
@@ -163,7 +159,7 @@ pub fn launch(hub: Hub) {
     });
     // VS Code's own title bar, drawn by the app (the system's frame is off), as VS Code's "custom" title bar.
     let config = WindowConfig::default().title("Code Arena").size((1280.0, 800.0)).undecorated(true);
-    floem::Application::new().window(move |_| app(out, rx), Some(config)).run();
+    floem::Application::new().window(move |_| app(out, inbox), Some(config)).run();
 }
 
 /// A thing to do a moment later, and what does it then: the window's timer (a test has its own).
@@ -173,10 +169,7 @@ type Later = Rc<dyn Fn(std::time::Duration, Then)>;
 /// The layout and the parts' sizes kept for the folder when they change: a moment after the last change (a sash
 /// dragged sends one, not one a pixel), and after the turn when one is running (the driver keeps it then).
 fn keep_view_state(ui: Ui, send: Send) {
-    let later: Later = Rc::new(|after, then| {
-        floem::action::exec_after(after, move |_| then());
-    });
-    keep_view_state_by(ui, send, later);
+    keep_view_state_by(ui, send, window_later());
 }
 
 fn keep_view_state_by(ui: Ui, send: Send, later: Later) {
@@ -234,25 +227,47 @@ fn watch_disk(ui: Ui, send: Send) {
     });
 }
 
-/// Each message that comes in is taken in, once. What taking it reads is not followed: were it, a signal a part
-/// read while it took a message would have the same message taken again the next time that signal is set (an
-/// answer's words written twice).
-fn take_incoming(ui: Ui, send: Send, incoming: floem::reactive::RwSignal<Option<Value>>) {
-    create_effect(move |_| {
-        if let Some(m) = incoming.get() {
-            floem::reactive::untrack(|| ui.take(&m, &send));
-        }
-    });
+/// Each message that comes in is taken in, once, a slice of them a frame (`inbox`): the window is called by a trigger
+/// when some are waiting and takes them for `budget`; when some are left it takes them on the window's timer, which
+/// comes after the frame is drawn and the keys and clicks waiting are read (called again at once, the window would
+/// on some systems take the next slice before it draws). What taking them reads is not followed: were it, a signal a
+/// part read while it took a message would have the messages taken again the next time that signal is set (an
+/// answer's words written twice). The trigger, for a test to pull as the window's loop does.
+fn take_incoming(
+    ui: Ui,
+    send: Send,
+    inbox: inbox::Inbox,
+    later: Later,
+    budget: std::time::Duration,
+) -> floem::reactive::Trigger {
+    let trigger = ui.scope.create_trigger();
+    {
+        let inbox = inbox.clone();
+        create_effect(move |_| {
+            trigger.track();
+            let slice = floem::reactive::untrack(|| inbox.take_for(budget, |m| ui.take(&m, &send)));
+            if slice.left {
+                later(std::time::Duration::ZERO, Box::new(move || trigger.notify()));
+            }
+        });
+    }
+    inbox.set_wake(move || floem::ext_event::register_ext_trigger(trigger));
+    trigger
 }
 
-fn app(out: tokio::sync::mpsc::UnboundedSender<(u64, Value)>, rx: crossbeam_channel::Receiver<Value>) -> impl IntoView {
+/// The window's timer.
+fn window_later() -> Later {
+    Rc::new(|after, then| {
+        floem::action::exec_after(after, move |_| then());
+    })
+}
+
+fn app(out: tokio::sync::mpsc::UnboundedSender<(u64, Value)>, inbox: inbox::Inbox) -> impl IntoView {
     let ui = Ui::new();
     let send: Send = Rc::new(move |v: Value| {
         let _ = out.send((NATIVE, v));
     });
-    let incoming = create_rw_signal::<Option<Value>>(None);
-    floem::ext_event::update_signal_from_channel(incoming.write_only(), rx);
-    take_incoming(ui, send.clone(), incoming);
+    take_incoming(ui, send.clone(), inbox, window_later(), inbox::BUDGET);
     ui.out.set(Some(send.clone()));
     send(json!({"type": "hello"}));
     docking::set_send(send.clone());
@@ -322,5 +337,103 @@ mod tests {
         // Nothing changed since: nothing more is kept.
         pass();
         assert_eq!(kept(), 3);
+    }
+
+    #[test]
+    fn a_burst_of_streamed_words_and_output_is_taken_in_a_few_messages_not_one_a_word() {
+        use std::cell::Cell;
+
+        use crate::model::Kind;
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        let inbox = inbox::Inbox::default();
+        let trigger = take_incoming(ui, send, inbox.clone(), Rc::new(|_, _| {}), inbox::BUDGET);
+        inbox.put(json!({"type": "user", "text": "why", "q": 1}));
+        inbox.put(json!({"type": "text", "delta": "A"}));
+        trigger.notify();
+        let Kind::Assistant(answer) = ui.current().kind else { panic!("an answer is being written") };
+        // How many times the answer's words change, and so are read again by what draws them.
+        let written = Rc::new(Cell::new(0));
+        {
+            let written = written.clone();
+            create_effect(move |_| {
+                answer.text.track();
+                written.set(written.get() + 1);
+            });
+        }
+        let taken = Rc::new(Cell::new(0));
+        {
+            let taken = taken.clone();
+            ext::after("test.burst", move |_, _, _| taken.set(taken.get() + 1));
+        }
+        let start = (written.get(), taken.get());
+        // The model streams 500 words and a command prints 300 lines before the window is free to take them.
+        let clock = std::time::Instant::now();
+        for n in 0..500 {
+            inbox.put(json!({"type": "text", "delta": format!(" w{n}")}));
+        }
+        for n in 0..300 {
+            inbox.put(json!({"type": "term_out", "id": 7, "data": format!("line {n}\r\n")}));
+        }
+        let mut slices = 0;
+        while inbox.waiting() > 0 {
+            trigger.notify();
+            slices += 1;
+        }
+        let spent = clock.elapsed();
+        let (written, taken) = (written.get() - start.0, taken.get() - start.1);
+        println!(
+            "burst of 800 messages: {taken} taken in over {slices} slices in {spent:?}, the answer's words written \
+             {written} times"
+        );
+        assert_eq!(taken, 2, "one message for the words, one for the output");
+        assert_eq!(written, 1);
+        assert!(answer.text.get_untracked().ends_with(" w499"));
+        ext::after("test.burst", |_, _, _| {});
+    }
+
+    #[test]
+    fn what_a_slice_leaves_is_taken_on_the_windows_timer_one_slice_a_frame() {
+        use std::cell::{Cell, RefCell};
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        let inbox = inbox::Inbox::default();
+        // The moments later, run when the test says a frame has passed.
+        let timers: Rc<RefCell<Vec<Then>>> = Rc::default();
+        let later: Later = {
+            let to = timers.clone();
+            Rc::new(move |_, then| to.borrow_mut().push(then))
+        };
+        // No time at all: a slice takes one message.
+        let trigger = take_incoming(ui, send, inbox.clone(), later, std::time::Duration::ZERO);
+        let taken = Rc::new(Cell::new(0));
+        {
+            let taken = taken.clone();
+            ext::after("test.slice", move |_, m, _| {
+                if m["type"] == "test-slice" {
+                    taken.set(taken.get() + 1);
+                }
+            });
+        }
+        // Five messages that say five things (none is joined to another).
+        for n in 0..5 {
+            inbox.put(json!({"type": "test-slice", "n": n}));
+        }
+        trigger.notify();
+        let mut armed = 0;
+        let mut each_frame = vec![taken.get()];
+        while !timers.borrow().is_empty() {
+            let due: Vec<Then> = timers.borrow_mut().drain(..).collect();
+            armed += due.len();
+            assert_eq!(due.len(), 1, "one timer for what is left");
+            let before = taken.get();
+            due.into_iter().for_each(|then| then());
+            each_frame.push(taken.get() - before);
+        }
+        println!("5 messages with no time to spare: taken {each_frame:?} a frame, {armed} timers armed");
+        assert_eq!(each_frame, [1, 1, 1, 1, 1]);
+        assert_eq!(armed, 4, "none armed after the last slice, which leaves nothing");
+        assert_eq!(inbox.waiting(), 0);
+        ext::after("test.slice", |_, _, _| {});
     }
 }

@@ -569,7 +569,6 @@ dependencies = [
  "ca-settings",
  "ca-themes",
  "chrono",
- "crossbeam-channel",
  "floem",
  "floem_renderer",
  "gif",

@@ -26,7 +26,7 @@ use floem::{AnyView, IntoView, View};
 
 use crate::citations::{self, Target};
 use crate::highlight::{Line, Snippet};
-use crate::markdown::{Block, Text, parse};
+use crate::markdown::{Block, Text};
 use crate::state::Ui;
 use crate::widgets::tip::tooltip;
 use crate::widgets::{MONO_FONT, UI_FONT};
@@ -59,8 +59,15 @@ pub struct Quoting {
 
 /// An answer's text whose selections are told to `quoting` (an answer of the chat, to reply quoting a part of it).
 pub fn answer_quoting(ui: Ui, text: RwSignal<String>, quoting: Option<Quoting>) -> impl IntoView {
-    let blocks = create_memo(move |_| text.with(|t| parse(t).into_iter().map(Rc::new).collect::<Vec<_>>()));
-    blocks_view(ui, blocks, quoting, None)
+    blocks_view(ui, blocks_of(text), quoting, None)
+}
+
+/// An answer's blocks as its words stream in: each time they grow only the blocks after the settled ones are read
+/// again (`markdown::Stream`), and the settled ones stay the same blocks, so the views of the blocks before the one
+/// being written are not laid out again.
+fn blocks_of(text: RwSignal<String>) -> Memo<Vec<Rc<Block>>> {
+    let stream = RefCell::new(crate::markdown::Stream::default());
+    create_memo(move |_| text.with(|t| stream.borrow_mut().read(t)))
 }
 
 /// Where a link's address leads, as a document reads it.

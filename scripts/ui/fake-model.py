@@ -170,6 +170,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ev({"content": "I'll count it in Python."})
             code = "import arena\nfiles = arena.local.list_dir(path='.')\nprint(str(files)[:120])\nsum(range(10))"
             call("run_code", {"code": code})
+        elif "burst" in text:
+            # A long answer streamed as fast as the socket takes it: thousands of words before the window can draw.
+            for word in ((ANSWER + "\n\n") * 40).split(" "):
+                ev({"content": word + " "})
+            ev({}, "stop")
         elif "build" in text:
             ev({"content": "Building; it takes a while."})
             steps = "for i in 1 2 3 4 5 6 7 8; do echo compiling part $i; sleep 1; done; echo built"
