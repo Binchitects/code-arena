@@ -151,6 +151,13 @@ Sections used:
   Explorer's, Settings' and Keyboard Shortcuts' menus no longer open where the pointer was last
   seen. A menu left open no longer takes the first click back in the window. Moving through a menu
   no longer re-measures its names on every row.
+- **A long answer or a flood of terminal output no longer freezes the window.** The session's
+  messages are taken a few milliseconds per frame, and a burst of streamed words, or one terminal's
+  output, is joined into one message first. So typing, scrolling and clicks keep working while a
+  long answer streams or a build prints thousands of lines.
+- **Streaming a long answer stays smooth to its end.** Each new word parses only the block being
+  written, not the whole answer again, and the blocks already written are not laid out again.
+  Streamed thinking likewise redraws only the paragraph being written.
 
 ## v0.6.0 (2026-11-28)
 
