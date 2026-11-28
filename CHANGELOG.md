@@ -14,7 +14,32 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## Unreleased (v0.6.0)
+## v0.6.0 (2026-11-28)
+
+The IDE is a native app. `code-arena ide` opens a window of its own, drawn on the GPU and laid
+out as VS Code's workbench, with the old Code Arena's IDE in it: the agent's chat as VS Code's
+chat, a full editor, Source Control, language servers, tasks, notebooks, settings, themes and
+extensions. Panes are docked and floated as in Visual Studio. The page in a browser is still
+there, with `--browser`.
+
+### :rocket: Epics and highlights
+
+- **A native window, laid out as VS Code.** The title bar with its menus and command center, the
+  activity bar, the side bars, the editor, the panel and the status bar, in VS Code's sizes,
+  icons (Codicons) and colours, from the theme in force. Every pane can be dragged to a guide to
+  dock it anywhere, as in Visual Studio, or out of the window to float it; the layout is kept per
+  folder.
+- **The agent's chat, as VS Code's chat.** Tool calls as cards with their state and results, edit
+  diffs and "N files changed", the thinking block, Markdown with tables, code blocks and diagrams,
+  `@` mentions and the `/` menu, queued messages, Copy, Edit, Answer again and Rewind to here,
+  attachments, pictures tools made, plans and checklists, Goal mode and Loops.
+- **A full editor.** Editor groups and tabs, find and replace, folding, the suggest widget and
+  inline AI completion, snippets, highlights, minimap and sticky scroll, the compare and 3-way
+  merge editors, Markdown preview and notebooks, and language servers: completion, hover, go to
+  definition, references, rename, code actions and formatting.
+- **The rest of the workbench.** Source Control with branches, remotes, history and staging of
+  ranges; Problems; tasks; Search and replace in files; the Settings and Keyboard Shortcuts
+  editors; the theme catalogue; Extensions; sessions, Automation, Memory and Skills views.
 
 ### :sparkles: New features & Enhancements
 
@@ -1593,6 +1618,12 @@ Sections used:
   instead of asking you to sign in.
 - **The terminal takes an extension theme's editor background.** A colour theme that sets only
   editor.background no longer leaves the terminal grey, as in VS Code.
+
+### :boom: Breaking changes & Deprecations
+
+- **`code-arena ide` opens the native window.** The page served to a browser is now
+  `code-arena ide --browser`. The static Linux builds (`-static`) have no native window and serve
+  the page.
 
 ## v0.5.0 (2026-11-26)
 
