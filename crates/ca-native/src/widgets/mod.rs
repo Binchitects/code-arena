@@ -1,7 +1,8 @@
 //! The workbench's small parts drawn as VS Code draws them: its action buttons (22 px, rounded, a hover background),
 //! its buttons, its section and view titles, and the sash a part is resized by. Its larger shared parts are this
 //! file's children: the quick pick (`quick`), the dialogs (`dialog`), the toasts and the notifications' list
-//! (`toast`), the tree of many rows (`tree`) and the menu opened at a place (`popup`).
+//! (`toast`), the tree of many rows (`tree`), the menu opened at a place (`popup`) and the
+//! tooltips (`tip`).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -25,6 +26,7 @@ pub mod dialog;
 pub mod form;
 pub mod popup;
 pub mod quick;
+pub mod tip;
 pub mod toast;
 pub mod tree;
 

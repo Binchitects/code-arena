@@ -1685,6 +1685,7 @@ fn screen_view(ui: Ui, send: Send) -> impl IntoView {
         })
         .on_event(EventListener::KeyDown, move |e| {
             let Event::KeyDown(k) = e else { return EventPropagation::Continue };
+            crate::widgets::tip::hide();
             let m = k.modifiers;
             let ctrl = m.contains(Modifiers::CONTROL);
             let letter = |l: &str| matches!(&k.key.logical_key, Key::Character(c) if c.eq_ignore_ascii_case(l));
