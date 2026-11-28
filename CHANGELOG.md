@@ -1322,6 +1322,22 @@ Sections used:
 - **Document highlights.** The other places of the symbol at the caret are highlighted by the
   language server, writes darker than reads, with marks in the overview ruler. They replace the
   word-based occurrence highlight where a server provides them.
+- **Language server diagnostics in Problems.** A language server's diagnostics show in the Problems
+  view under the server's name, for files that are not open too. They are squiggled in the editor;
+  unnecessary code is faded, deprecated code is struck through, and related information shows in the
+  hover.
+- **Code actions and quick fixes.** A light bulb shows on the caret's line when the language server
+  has actions there. It opens the same menu as Ctrl+. and the Problems view's Quick Fix...: the
+  server's quick fixes and refactorings in VS Code's groups, then the Code Arena fixes. Actions that
+  come without their edit are resolved first. Their edits go in as one undo, then their commands
+  run.
+- **Refactor, Source Action, Organize Imports, Fix All, Auto Fix.** Refactor... (Ctrl+Shift+R) and
+  Source Action... list the server's actions of that kind, with disabled ones greyed and their
+  reasons. Organize Imports (Shift+Alt+O), Fix All and Auto Fix... (Shift+Alt+.) run the action at
+  once.
+- **Server formatting.** Format Document, Format Selection and format on save use the language
+  server's formatting when the project has no formatter for the file. Edits the server asks for
+  (workspace/applyEdit) are put in too.
 
 
 ### :bug: Bugs fixed
