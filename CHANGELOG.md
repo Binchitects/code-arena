@@ -22,6 +22,11 @@ Sections used:
   tab of its own, after its preLaunchTask and before its postDebugTask, with its variables and
   inputs; one configuration runs at once, several are offered in a pick. Attach configurations are
   refused with the reason, and Restricted Mode asks first. Also in the Run menu.
+- **Notebook outputs drawn as VS Code draws them.** A cell's outputs now show PNG, JPEG, GIF and SVG
+  pictures, Markdown, LaTeX as its text, laid-out JSON, and ANSI-stripped text and streams cut at 30
+  lines (with a link to show them all in a box that scrolls). An error shows its traceback with
+  `ename: evalue` under it. HTML shows its text, and Open in Browser opens it as a page in the system
+  browser.
 
 ## v0.6.0 (2026-11-28)
 
