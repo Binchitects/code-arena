@@ -699,10 +699,11 @@ fn setting_row(ui: Ui, send: Send, key: String) -> AnyView {
     let is_modified = move || shown.with(|s| s.as_ref().is_some_and(|s| s.modified));
     let bar = empty().style(move |s| {
         let c = t.get();
+        // In the row's left margin, out of the text: the stack it is in begins after the row's padding.
         s.position(Position::Absolute)
-            .inset_left(0.0)
-            .inset_top(12.0)
-            .inset_bottom(12.0)
+            .inset_left(-26.0)
+            .inset_top(0.0)
+            .inset_bottom(0.0)
             .width(2.0)
             .background(c.settings_modified)
             .apply_if(!is_modified(), |s| s.hide())
@@ -712,8 +713,8 @@ fn setting_row(ui: Ui, send: Send, key: String) -> AnyView {
     let gear = container(icon("settings-gear", 16.0)).style(move |s| {
         let c = t.get();
         s.position(Position::Absolute)
-            .inset_left(4.0)
-            .inset_top(10.0)
+            .inset_left(-23.0)
+            .inset_top(-2.0)
             .width(22.0)
             .height(22.0)
             .items_center()
