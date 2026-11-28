@@ -33,8 +33,8 @@ use crate::icons::icon;
 use crate::keymap::TakesKeys;
 use crate::menus::Menu;
 use crate::state::{Entry, Send, Ui};
-use crate::workspaces::Root;
 use crate::widgets::{action, bold, caps, dialog, line, popup, toast};
+use crate::workspaces::Root;
 
 /// VS Code's row in a tree.
 const ROW: f64 = 22.0;
@@ -587,8 +587,8 @@ fn scroll_to_pending(ui: Ui) {
 fn is_dir(ui: Ui, path: &str) -> bool {
     crate::workspaces::is_root(ui, path)
         || ui.tree.with_untracked(|t| {
-        t.get(parent_of(path)).is_some_and(|es| es.iter().any(|e| e.dir && e.name == name_of(path)))
-    })
+            t.get(parent_of(path)).is_some_and(|es| es.iter().any(|e| e.dir && e.name == name_of(path)))
+        })
 }
 
 /// The folder a new file goes in, as VS Code chooses it: the folder selected, or the one the selected file is in,
@@ -812,10 +812,8 @@ fn open_menu(ui: Ui, send: &Send, path: String, dir: bool, at: (f64, f64)) {
                 popup::line(),
                 popup::entry("Copy Path", copy(whole)).into(),
                 popup::line(),
-                popup::entry("Remove Folder from Workspace", move || {
-                    crate::workspaces::remove(ui, &removed, &gone)
-                })
-                .into(),
+                popup::entry("Remove Folder from Workspace", move || crate::workspaces::remove(ui, &removed, &gone))
+                    .into(),
             ]);
         } else {
             items.extend([
@@ -1205,21 +1203,19 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         let send = send.clone();
         Rc::new(move |path, dir| open_menu(ui, &send, path, dir, pointer.get_untracked()))
     };
-    let header = h_stack((
-        icon("chevron-down", 16.0),
-        label(move || crate::workspaces::title(ui)).style(|s| bold(caps(s))),
-    ))
-    .style(move |s| {
-        let c = t.get();
-        line(s, c.section_border, 'b')
-            .height(22.0)
-            .items_center()
-            .gap(2.0)
-            .padding_left(2.0)
-            .background(c.section_bg)
-            .color(c.section_fg)
-            .selectable(false)
-    });
+    let header =
+        h_stack((icon("chevron-down", 16.0), label(move || crate::workspaces::title(ui)).style(|s| bold(caps(s)))))
+            .style(move |s| {
+                let c = t.get();
+                line(s, c.section_border, 'b')
+                    .height(22.0)
+                    .items_center()
+                    .gap(2.0)
+                    .padding_left(2.0)
+                    .background(c.section_bg)
+                    .color(c.section_fg)
+                    .selectable(false)
+            });
     let list = {
         let (send, menu) = (send.clone(), menu.clone());
         dyn_stack(
@@ -1630,8 +1626,12 @@ mod tests {
         assert!(is_dir(ui, "/w/lib"));
         // A file of it shown: the root and its folders opened and listed, from the root down only.
         reveal(ui, &send, "/w/lib/src/a.rs", false);
-        let listed: Vec<String> =
-            asked.borrow().iter().filter(|m| m["type"] == "ls").filter_map(|m| m["path"].as_str().map(String::from)).collect();
+        let listed: Vec<String> = asked
+            .borrow()
+            .iter()
+            .filter(|m| m["type"] == "ls")
+            .filter_map(|m| m["path"].as_str().map(String::from))
+            .collect();
         assert_eq!(listed, ["/w/lib", "/w/lib/src"]);
         let e = |name: &str, dir: bool| Entry { name: name.into(), dir };
         ui.tree.update(|t| {

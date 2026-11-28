@@ -185,12 +185,9 @@ fn save_as(ui: Ui, send: &Send) {
     let send = send.clone();
     quick::pick("Save Workspace As")
         .placeholder("The whole path of the .code-workspace file")
-        .items(vec![
-            quick::item(&first, &crate::open_folder::tilde(&first, home.as_deref())).icon("save-as"),
-        ])
+        .items(vec![quick::item(&first, &crate::open_folder::tilde(&first, home.as_deref())).icon("save-as")])
         .free(|typed| {
-            crate::open_folder::is_path(typed)
-                .then(|| quick::item(typed, &format!("Save as {typed}")).icon("save-as"))
+            crate::open_folder::is_path(typed).then(|| quick::item(typed, &format!("Save as {typed}")).icon("save-as"))
         })
         .open(ui, move |item| {
             if let Some(item) = item {
@@ -229,9 +226,10 @@ pub fn register(_ui: Ui, _send: &Send) {
     use crate::commands::{add as command_add, command};
     use crate::menus::{FILE, Menu, item};
     command_add(command(ADD, "Workspaces", "Add Folder to Workspace...", crate::open_folder::add_folder));
-    command_add(command(REMOVE, "Workspaces", "Remove Folder from Workspace...", pick_remove).enabled(|ui| {
-        state(ui).roots.with_untracked(|r| !r.is_empty())
-    }));
+    command_add(
+        command(REMOVE, "Workspaces", "Remove Folder from Workspace...", pick_remove)
+            .enabled(|ui| state(ui).roots.with_untracked(|r| !r.is_empty())),
+    );
     command_add(command(OPEN, "File", "Open Workspace from File...", crate::open_folder::open_workspace));
     command_add(command(SAVE_AS, "Workspaces", "Save Workspace As...", save_as));
     command_add(command(CLOSE, "Workspaces", "Close Workspace", close).enabled(any));
@@ -291,9 +289,9 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         }
         "workspace_file" => {
             let roots = roots_of(m);
-            let added: Vec<String> = st.roots.with_untracked(|was| {
-                roots.iter().filter(|r| !was.contains(r)).map(|r| r.path.clone()).collect()
-            });
+            let added: Vec<String> = st
+                .roots
+                .with_untracked(|was| roots.iter().filter(|r| !was.contains(r)).map(|r| r.path.clone()).collect());
             if st.roots.with_untracked(|r| *r != roots) {
                 st.roots.set(roots);
                 // Source Control shows the repositories of the folders as they now are.
@@ -304,7 +302,10 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 st.file.set(file);
             }
             for gone in m["missing"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                toast::warning(ui, &format!("The folder {gone} is not there any more: it was left out of the workspace."));
+                toast::warning(
+                    ui,
+                    &format!("The folder {gone} is not there any more: it was left out of the workspace."),
+                );
             }
             if m["key"] != KEY {
                 return false;
@@ -363,7 +364,8 @@ mod tests {
 
     #[test]
     fn the_roots_are_taken_from_what_the_session_says_with_their_names() {
-        let m = json!({"folders": [{"path": "/w/lib/", "name": "Library"}, {"path": "/w/app", "name": ""}, {"name": "x"}]});
+        let m =
+            json!({"folders": [{"path": "/w/lib/", "name": "Library"}, {"path": "/w/app", "name": ""}, {"name": "x"}]});
         assert_eq!(roots_of(&m), [Root { path: "/w/lib".into(), name: "Library".into() }, root("/w/app")]);
         assert!(roots_of(&json!({})).is_empty());
     }

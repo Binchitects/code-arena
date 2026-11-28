@@ -1430,8 +1430,7 @@ fn searched(roots: &[(PathBuf, String)], ask: &Ask) -> Result<Vec<(String, PathB
     let mut out = Vec::new();
     for (root, named) in roots {
         for e in walker(root).flatten() {
-            if !e.file_type().is_some_and(|t| t.is_file())
-                || e.metadata().map(|m| m.len() > MOST_BYTES).unwrap_or(true)
+            if !e.file_type().is_some_and(|t| t.is_file()) || e.metadata().map(|m| m.len() > MOST_BYTES).unwrap_or(true)
             {
                 continue;
             }
@@ -1696,7 +1695,8 @@ mod tests {
         let mut a = Ask { query: "main".into(), ..Ask::default() };
         a.include = "*.rs".into();
         let hits = search(&s.roots(), &a);
-        let paths: Vec<&str> = hits["hits"].as_array().into_iter().flatten().filter_map(|h| h["path"].as_str()).collect();
+        let paths: Vec<&str> =
+            hits["hits"].as_array().into_iter().flatten().filter_map(|h| h["path"].as_str()).collect();
         assert_eq!(paths, ["src/main.rs", &format!("{whole}/a.rs")]);
         assert!(s.workspace().remove_folder(&lib));
         assert!(s.real(&format!("{whole}/a.rs")).is_err());
@@ -1768,8 +1768,10 @@ mod tests {
         assert_eq!(found(&search(&top(d.path()), &word)).len(), 4, "cart_of is not the word cart");
         let only = |include: &str, exclude: &str| {
             let a = Ask { include: include.into(), exclude: exclude.into(), ..ask("cart", false, false) };
-            let mut paths: Vec<String> =
-                found(&search(&top(d.path()), &a)).iter().map(|h| h.split(':').next().unwrap_or("").to_string()).collect();
+            let mut paths: Vec<String> = found(&search(&top(d.path()), &a))
+                .iter()
+                .map(|h| h.split(':').next().unwrap_or("").to_string())
+                .collect();
             paths.dedup();
             paths
         };

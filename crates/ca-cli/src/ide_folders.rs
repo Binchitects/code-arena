@@ -425,9 +425,10 @@ fn save_as(ctx: &mut Ctx<'_>, data: &Path, path: &str, replace: bool) -> Result<
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{} cannot be made: {e}", dir.display()))?;
     }
-    let file = file.parent().and_then(|d| std::fs::canonicalize(d).ok()).map_or(file.clone(), |d| {
-        d.join(file.file_name().unwrap_or_default())
-    });
+    let file = file
+        .parent()
+        .and_then(|d| std::fs::canonicalize(d).ok())
+        .map_or(file.clone(), |d| d.join(file.file_name().unwrap_or_default()));
     for w in both(ctx) {
         w.set_file(Some(file.clone()));
     }
@@ -549,12 +550,16 @@ mod tests {
         assert!(folders_in("{}", &top).is_err());
         assert!(folders_in("not json", &top).is_err());
         // Written again: only the folders change, from the file's own folder; another folder stays whole.
-        let again = file_text(Some(text), &top, &[found[0].clone(), Folder::of(Path::new("/elsewhere"), None)]).expect("ok");
+        let again =
+            file_text(Some(text), &top, &[found[0].clone(), Folder::of(Path::new("/elsewhere"), None)]).expect("ok");
         assert!(again.contains("// mine") && again.contains("editor.tabSize"), "{again}");
         let v = ca_settings::jsonc::parse(&again).expect("ok");
         assert_eq!(v["folders"], json!([{"path": "app"}, {"path": "/elsewhere"}]));
         let new = file_text(None, &top, &[Folder::of(&top, None), found[1].clone()]).expect("ok");
-        assert_eq!(serde_json::from_str::<Value>(&new).expect("ok"), json!({"folders": [{"path": "."}, {"path": "lib", "name": "Library"}], "settings": {}}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&new).expect("ok"),
+            json!({"folders": [{"path": "."}, {"path": "lib", "name": "Library"}], "settings": {}})
+        );
     }
 
     #[test]
@@ -578,7 +583,10 @@ mod tests {
         assert_eq!(ws.folders(), [lib.clone()]);
         let v = told(&ws, &kept, &json!("k"), &missing, None);
         assert_eq!(v["folders"], json!([{"path": lib.to_string_lossy(), "name": "Library"}]));
-        assert_eq!((v["key"].as_str(), v["path"].is_null(), v["missing"].as_array().map(Vec::len)), (Some("k"), true, Some(1)));
+        assert_eq!(
+            (v["key"].as_str(), v["path"].is_null(), v["missing"].as_array().map(Vec::len)),
+            (Some("k"), true, Some(1))
+        );
         keep(&data, "/p", &Kept::default()).expect("ok");
         assert!(read_kept(&data).is_empty(), "a folder with nothing kept is taken out");
     }
