@@ -242,6 +242,10 @@ fn choose_frame(ui: Ui, send: &Send, thread: i64, f: &Frame, reveal: bool) {
         };
         crate::debug::editor::choose_frame(ui, send, Some(chosen));
     }
+    if reveal {
+        // The Debug Console evaluates in the frame the person chose.
+        crate::debug_console::choose_frame(ui, &id, Some(frame));
+    }
     let generation = me.model.with_untracked(|m| m.generation);
     session::request(ui, send, &id.clone(), "scopes", json!({"frameId": frame}), move |ui, send, r| {
         if !current(ui, generation) || state(ui).model.with_untracked(|m| m.frame != Some(frame)) {

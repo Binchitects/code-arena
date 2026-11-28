@@ -286,7 +286,6 @@ fn store(ui: Ui) -> Rc<RefCell<Store>> {
 
 /// Sets the frame expressions are evaluated in (the Call Stack's choice); none goes back to the top frame of the
 /// thread that stopped. It is let go when the program goes on.
-#[allow(dead_code)] // For the Call Stack, which builds on this.
 pub fn choose_frame(ui: Ui, session: &str, frame: Option<i64>) {
     let next = frame.map(|f| (session.to_string(), f));
     let c = ui.state::<Console>();

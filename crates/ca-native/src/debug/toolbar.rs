@@ -103,8 +103,14 @@ fn resume(ui: Ui, send: &Send, what: &str) {
         args["granularity"] = json!("statement");
     }
     let what = what.to_string();
+    let before = s.stopped.get_untracked();
     session::request(ui, send, &s.id.clone(), &what.clone(), args, move |ui, _, r| {
         if r["success"] == true {
+            // Adapters need not send `continued` for the client's own request: the stop is let go here, so the
+            // editor's stopped line and inline values go with it (not a stop that came in before the reply).
+            if s.stopped.with_untracked(|now| now.is_some() && *now == before) {
+                s.stopped.set(None);
+            }
             crate::run_debug::resumed(ui, &s.id);
         } else if let Some(why) = r["message"].as_str() {
             crate::widgets::toast::error_of(&format!("{what}: {why}")).source("Debug").show_in(ui);
