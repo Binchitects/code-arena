@@ -315,6 +315,20 @@ pub fn place(by: Rect, beside: bool, size: Size, window: Size) -> Point {
     Point::new(by.x0.clamp(0.0, most_x), y.clamp(0.0, most_y))
 }
 
+/// A measure of a text that measures each text once and keeps its width (a menu's rows are measured again each
+/// time a row is lit, and laying a text out is the work).
+pub fn measure_once(width: impl Fn(&str) -> f64) -> impl Fn(&str) -> f64 {
+    let known = std::cell::RefCell::new(std::collections::HashMap::<String, f64>::new());
+    move |text: &str| {
+        if let Some(w) = known.borrow().get(text) {
+            return *w;
+        }
+        let w = width(text);
+        known.borrow_mut().insert(text.to_string(), w);
+        w
+    }
+}
+
 /// Where each open menu is in the window: the first by what it was opened by, each one after beside the row that
 /// opened it (their first rows level).
 pub fn rects(
@@ -482,10 +496,11 @@ pub fn open(ui: Ui, at: At, items: Vec<Item>) {
         move |keep| {
             let measured = items.clone();
             let drawn = items.clone();
+            // Each name measured once while the menu is open, not again at each row the pointer goes over.
+            let width = measure_once(|text: &str| text_width(text, 13.0));
             dyn_stack(
                 move || {
                     let lit = state.lit.get();
-                    let width = |text: &str| text_width(text, 13.0);
                     rects(&measured, &lit, at.by, at.beside, window, &width)
                         .into_iter()
                         .enumerate()
@@ -697,8 +712,24 @@ pub fn choose(items: &[Item], label: &str) {
     run.unwrap_or_else(|| panic!("no row '{label}' to choose in {:?}", said(items)))();
 }
 
-/// What it adds to the window's registries, once at start: nothing (a menu is opened by the part it is of).
-pub fn register(_ui: Ui, _send: &Send) {}
+/// A menu closed as the window goes behind another, as VS Code's: the press that brings the window back is then
+/// the person's own, not the one that closes a menu left open.
+fn lost_focus(ui: Ui) {
+    if is_open(ui) {
+        close(ui);
+    }
+}
+
+/// What it adds to the window's registries, once at start: a view that takes no room and hears the window go
+/// behind another (a menu itself is opened by the part it is of).
+pub fn register(_ui: Ui, _send: &Send) {
+    crate::layers::add(crate::layers::Place::Over, "popup.focus", 0, |ui, _| {
+        empty()
+            .on_event_cont(EventListener::WindowLostFocus, move |_| lost_focus(ui))
+            .style(|s| s.absolute().width(0.0).height(0.0))
+            .into_any()
+    });
+}
 
 /// The session's messages that are this part's, taken in: none are.
 pub fn take(_ui: Ui, _m: &Value, _send: &Send) -> bool {
@@ -737,6 +768,40 @@ mod tests {
 
     fn lit(at: &[Option<usize>]) -> Lit {
         Lit(at.to_vec())
+    }
+
+    #[test]
+    fn a_menus_names_are_measured_once_however_often_the_pointer_lights_its_rows() {
+        let items = menu(Rc::new(RefCell::new(Vec::new())));
+        let counted = std::cell::Cell::new(0usize);
+        let plain = |t: &str| {
+            counted.set(counted.get() + 1);
+            t.len() as f64 * 7.0
+        };
+        let window = Size::new(1280.0, 800.0);
+        let by = Rect::new(10.0, 10.0, 10.0, 10.0);
+        // The pointer over each row in turn, then into Sort By's menu, ten times.
+        let moves: Vec<Lit> =
+            (0..10).flat_map(|_| (0..items.len()).map(|r| lit(&[Some(r)])).chain([lit(&[Some(4), Some(0)])])).collect();
+        let before_rects: Vec<Vec<Rect>> = moves.iter().map(|l| rects(&items, l, by, false, window, &plain)).collect();
+        let before = counted.replace(0);
+        let once = measure_once(plain);
+        let after_rects: Vec<Vec<Rect>> = moves.iter().map(|l| rects(&items, l, by, false, window, &once)).collect();
+        let after = counted.get();
+        println!("names measured over {} moves: {before} before, {after} after", moves.len());
+        // Each name and keys once: Cut, Ctrl+X, Copy, Word Wrap, Sort By; then Name, Size, Kind.
+        assert_eq!(after, 8);
+        assert_eq!(before_rects, after_rects, "the menus are where they were");
+    }
+
+    #[test]
+    fn a_menu_closes_as_the_window_goes_behind_another() {
+        let ui = Ui::new();
+        let open = ui.state::<Open>();
+        open.layer.set(Some(ViewId::new()));
+        assert!(is_open(ui));
+        lost_focus(ui);
+        assert!(!is_open(ui), "the first press back in the window is not taken by a menu left open");
     }
 
     #[test]
