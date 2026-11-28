@@ -90,6 +90,7 @@ mod run_debug;
 mod save;
 mod scm;
 mod search;
+mod security_review;
 mod sessions;
 mod sessions_arena;
 mod settings;

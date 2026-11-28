@@ -504,7 +504,9 @@ fn fix(ui: Ui, send: &Send, problems: &[(String, Problem)]) {
     if problems.is_empty() {
         return;
     }
-    chat_bridge::ask_now(ui, send, &fix_words(problems));
+    // Arena's own words for a finding of its security review: the weakness, its path, its data flow, references.
+    let words = crate::security_review::fix_words(ui, problems, fix_words).unwrap_or_else(|| fix_words(problems));
+    chat_bridge::ask_now(ui, send, &words);
     ui.reveal(View::Agent);
 }
 
@@ -928,6 +930,7 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
     });
     v_stack((
         filter_row(ui),
+        crate::security_review::line(ui),
         note,
         hid,
         list.style(|st| st.flex_grow(1.0_f32).flex_basis(0.0).width_full().min_height(0.0)),
@@ -1035,11 +1038,11 @@ fn filter_row(ui: Ui) -> impl IntoView {
     container(filter).style(|st| st.width_full().padding_left(20.0).padding_right(12.0).padding_vert(4.0))
 }
 
-/// The actions in its title: Collapse All.
-pub fn actions(ui: Ui, _send: Send) -> Option<floem::AnyView> {
+/// The actions in its title: Read the security review again, Collapse All.
+pub fn actions(ui: Ui, send: Send) -> Option<floem::AnyView> {
     let t = ui.colors;
     let collapse = tooltip(action(t, "collapse-all", move || collapse_all(ui)), || label(|| "Collapse All"));
-    Some(collapse.into_any())
+    Some(h_stack((crate::security_review::action(ui, send), collapse)).style(|s| s.gap(2.0)).into_any())
 }
 
 /// The status bar's words for the counts' tooltip.
