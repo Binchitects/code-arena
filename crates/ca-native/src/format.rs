@@ -524,7 +524,16 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     match m["type"].as_str().unwrap_or("") {
         "formatted" => formatted(ui, m, send),
         "formatters" => formatters(ui, m, send),
-        "settings" | "trust" => refresh(ui, send),
+        "settings" | "trust" => {
+            // The other languages' listings go (their formatters or default may have changed): each is asked for
+            // again when a file of it is shown.
+            let s = ui.state::<Formats>();
+            let keep = file_shown(ui).map(|t| crate::language::now(ui, &t.path).to_string());
+            if s.listings.with_untracked(|l| l.keys().any(|k| Some(k) != keep.as_ref())) {
+                s.listings.update(|l| l.retain(|k, _| Some(k) == keep.as_ref()));
+            }
+            refresh(ui, send);
+        }
         _ => {}
     }
     false
@@ -649,6 +658,17 @@ mod tests {
         assert!(!take(ui, &m, &send));
         let m = json!({"error": "unexpected token", "name": "Prettier", "line": 3, "col": 7});
         assert_eq!(error_text(&m), "Prettier: unexpected token (Ln 3, Col 7)");
+    }
+
+    #[test]
+    fn settings_changed_drop_the_listings_of_the_languages_not_shown() {
+        let (ui, send, asked) = window();
+        ui.take(&json!({"type": "formatters", "language": "python", "items": [], "default": null}), &send);
+        assert!(ui.state::<Formats>().listings.with_untracked(|l| l.contains_key("python")));
+        format_on_save(ui, &send);
+        assert!(!ui.state::<Formats>().listings.with_untracked(|l| l.contains_key("python")));
+        // The file shown is listed again.
+        assert_eq!(of(&asked, "formatters").last().expect("asked")["language"], "rust");
     }
 
     #[test]
