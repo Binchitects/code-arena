@@ -75,24 +75,41 @@ static NEXT_DRIVER_TERM: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 /// What a terminal's shell is not to see of the driver's environment.
 const NOT_IN_TERMS: &[&str] = &["ARENA_API_KEY"];
 
-/// The shell a terminal runs: the one asked for (a path, or a name on `PATH`), else `$SHELL`, else bash, else sh.
+/// The shell a terminal runs: the one asked for (a path, or a name on `PATH`), else `$SHELL`, else bash, else sh. On
+/// Windows, as VS Code: the one asked for, else PowerShell 7 (pwsh), else Windows PowerShell, else `%COMSPEC%` (cmd).
 pub(crate) fn shell_for(asked: Option<&str>, env_shell: Option<&Path>, path: Option<&str>) -> PathBuf {
+    let comspec = std::env::var("COMSPEC").ok();
+    pick_shell(asked, env_shell, path, cfg!(windows).then_some(comspec.as_deref().unwrap_or("cmd.exe")))
+}
+
+/// [`shell_for`] itself: `windows` is `%COMSPEC%` on Windows (names there are found with `.exe` added, and a
+/// name with either slash is a path), `None` elsewhere.
+fn pick_shell(asked: Option<&str>, env_shell: Option<&Path>, path: Option<&str>, windows: Option<&str>) -> PathBuf {
     let found = |name: &str| -> Option<PathBuf> {
         let p = Path::new(name);
-        if p.is_absolute() {
+        if p.is_absolute() || (windows.is_some() && name.get(1..2) == Some(":")) {
             return p.is_file().then(|| p.to_path_buf());
         }
-        if name.is_empty() || name.contains('/') {
+        if name.is_empty() || name.contains('/') || (windows.is_some() && name.contains('\\')) {
             return None;
         }
-        std::env::split_paths(path?).map(|d| d.join(name)).find(|c| c.is_file())
+        let file = match windows {
+            Some(_) if p.extension().is_none() => format!("{name}.exe"),
+            _ => name.to_string(),
+        };
+        std::env::split_paths(path?).map(|d| d.join(&file)).find(|c| c.is_file())
     };
-    asked
-        .map(str::trim)
-        .and_then(found)
-        .or_else(|| env_shell.filter(|p| p.is_file()).map(Path::to_path_buf))
-        .or_else(|| found("bash"))
-        .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }))
+    let asked = asked.map(str::trim).and_then(found);
+    match windows {
+        Some(comspec) => asked
+            .or_else(|| found("pwsh"))
+            .or_else(|| found("powershell"))
+            .unwrap_or_else(|| PathBuf::from(comspec)),
+        None => asked
+            .or_else(|| env_shell.filter(|p| p.is_file()).map(Path::to_path_buf))
+            .or_else(|| found("bash"))
+            .unwrap_or_else(|| PathBuf::from("/bin/sh")),
+    }
 }
 
 /// The name of the shell a terminal opened without asking for one runs ("bash", "zsh"), for the faces' tabs: the
@@ -2180,6 +2197,27 @@ mod tests {
             }
         }
         assert!(text.contains("hello-42"), "{text}");
+    }
+
+    #[test]
+    fn a_windows_shell_is_the_one_asked_for_then_pwsh_then_powershell_then_comspec() {
+        let (a, b) = (tempfile::tempdir().expect("temp"), tempfile::tempdir().expect("temp"));
+        let path = std::env::join_paths([a.path(), b.path()]).expect("join").to_string_lossy().into_owned();
+        let comspec = Some(r"C:\Windows\system32\cmd.exe");
+        assert_eq!(pick_shell(None, None, Some(&path), comspec), PathBuf::from(comspec.expect("c")));
+        let powershell = b.path().join("powershell.exe");
+        std::fs::write(&powershell, "").expect("w");
+        assert_eq!(pick_shell(None, None, Some(&path), comspec), powershell);
+        let pwsh = b.path().join("pwsh.exe");
+        std::fs::write(&pwsh, "").expect("w");
+        assert_eq!(pick_shell(None, None, Some(&path), comspec), pwsh);
+        // A name asked for is found with .exe added; $SHELL is not Windows' and bash is not looked for by itself.
+        let bash = a.path().join("bash.exe");
+        std::fs::write(&bash, "").expect("w");
+        assert_eq!(pick_shell(Some("bash"), None, Some(&path), comspec), bash);
+        assert_eq!(pick_shell(Some("bash.exe"), None, Some(&path), comspec), bash);
+        assert_eq!(pick_shell(None, Some(&bash), Some(&path), comspec), pwsh);
+        assert_eq!(pick_shell(Some(r"..\bash"), None, Some(&path), comspec), pwsh);
     }
 
     #[cfg(unix)]
