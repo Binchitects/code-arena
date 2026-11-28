@@ -130,6 +130,27 @@ Sections used:
   and Kill Terminal, and the selection is kept. A terminal's tab has its own menu.
   `terminal.integrated.rightClickBehavior` gives back copy-or-paste (copyPaste), paste, selectWord
   or nothing.
+- **Source Control rows, groups and the History graph have VS Code's menu.** A right-click on a
+  changed file offers Open Changes, Open File, Discard Changes, Stage or Unstage Changes, Reveal in
+  Explorer View, Copy Path and Copy Relative Path, acting on every file selected in its group. A
+  group header offers Stage, Unstage or Discard All Changes. A commit in the graph offers Checkout
+  (Detached), Create Branch... and Copy Commit ID and Message. A right-click on a row outside the
+  selection selects that row alone and opens its menu, instead of silently moving the selection.
+- **The chat has a right-click menu.** A message offers Copy and Copy All. A code block offers Copy
+  and Insert at Cursor. The input box offers Cut, Copy, Paste and Select All.
+- **Search results, the Output and the Debug Console have a right-click menu.** A result offers
+  Dismiss, Replace, Copy, Copy Path and Copy All. A line of the Output or the Debug Console offers
+  Copy, Copy All and Clear.
+- **Run and Debug's Call Stack, section headers and Breakpoints have menus.** A frame offers Restart
+  Frame and Copy Call Stack, and a thread offers Copy Call Stack. A header offers its own actions.
+  The Breakpoints, and the empty part under them, offer Enable All, Disable All and Remove All
+  Breakpoints, which are also in the Run menu.
+- **The Explorer and an editor tab have more of VS Code's items.** The Explorer offers Open
+  Containing Folder after Open to the Side. A tab's menu splits it Up, Down, Left and Right.
+- **Menus open where you right-click and close when the window goes behind another.** The
+  Explorer's, Settings' and Keyboard Shortcuts' menus no longer open where the pointer was last
+  seen. A menu left open no longer takes the first click back in the window. Moving through a menu
+  no longer re-measures its names on every row.
 
 ## v0.6.0 (2026-11-28)
 
