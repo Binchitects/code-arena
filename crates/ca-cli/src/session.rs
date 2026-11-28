@@ -1028,6 +1028,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     if o.interactive {
         agent.ctx.jobs = Some(Arc::new(ca_tools::jobs::Jobs::default()));
     }
+    // The code tools read the folder's kept index, the one the IDE's symbols come from.
+    agent.ctx.index = Some(ca_tools::code_index::shared(agent.ctx.workspace.root(), Some(&app.paths.data)));
     // A resumed session's summary is Code Arena's note, not the person's words.
     agent.notes = agent
         .history

@@ -49,6 +49,7 @@ mod ide_trust;
 mod ide_update;
 mod ide_vars;
 mod ide_vm;
+mod index_cli;
 mod log;
 mod loops;
 mod plugins;
@@ -200,6 +201,19 @@ enum Command {
     Plugin {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// The folder's code index brought up to date (--rebuild: read again whole), and what it holds.
+    Index {
+        #[arg(long)]
+        rebuild: bool,
+    },
+    /// Finds symbols and files in the folder's code index by words, a name or its initials.
+    Search {
+        #[arg(required = true, trailing_var_arg = true)]
+        words: Vec<String>,
+        /// How many symbols and files at most (20 when not given).
+        #[arg(long)]
+        limit: Option<usize>,
     },
     /// The version, the licence and the source.
     Version,
@@ -378,6 +392,10 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             let yours = ca_settings::settings::Settings::load(&file, None, Default::default())
                 .strings(&ca_settings::schema::PLUGINS);
             plugins::command(&app.paths.data, &file, &yours, &args, &app.agents())
+        }
+        Some(Command::Index { rebuild }) => index_cli::index(&app, cli_common.cwd.as_deref(), rebuild),
+        Some(Command::Search { words, limit }) => {
+            index_cli::search(&app, cli_common.cwd.as_deref(), &words.join(" "), limit)
         }
         Some(Command::Version) => {
             let edition = match app.edition() {

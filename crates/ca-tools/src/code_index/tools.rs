@@ -167,6 +167,28 @@ pub fn outline(path: &str, e: &Entry) -> String {
     out
 }
 
+/// A search's answer as `code_search` and `code-arena search` give it: the symbols, then the files.
+pub fn search_text(files: &Files, q: &str, limit: usize) -> String {
+    let found = search(files, q, limit);
+    if found.symbols.is_empty() && found.files.is_empty() {
+        return format!("Nothing in the code index matches {q:?}.");
+    }
+    let mut out = String::new();
+    if !found.symbols.is_empty() {
+        out.push_str("Symbols:");
+        for (p, s) in &found.symbols {
+            out.push_str(&format!("\n{}", line_of(p, s)));
+        }
+    }
+    if !found.files.is_empty() {
+        out.push_str(if out.is_empty() { "Files with these words:" } else { "\n\nFiles with these words:" });
+        for p in &found.files {
+            out.push_str(&format!("\n{p}"));
+        }
+    }
+    out
+}
+
 /// The index a call reads, synced if it is a few seconds old; or why there is none.
 async fn index(ctx: &Context) -> Result<Arc<CodeIndex>, Output> {
     let ix = ctx.index.clone().unwrap_or_else(|| super::shared(ctx.workspace.root(), None));
@@ -216,24 +238,7 @@ impl Tool for CodeSearch {
             Ok(ix) => ix,
             Err(o) => return o,
         };
-        let found = ix.with(|files| search(files, &q, limit(&args)));
-        if found.symbols.is_empty() && found.files.is_empty() {
-            return Output::ok(format!("Nothing in the code index matches {q:?}."));
-        }
-        let mut out = String::new();
-        if !found.symbols.is_empty() {
-            out.push_str("Symbols:");
-            for (p, s) in &found.symbols {
-                out.push_str(&format!("\n{}", line_of(p, s)));
-            }
-        }
-        if !found.files.is_empty() {
-            out.push_str(if out.is_empty() { "Files with these words:" } else { "\n\nFiles with these words:" });
-            for p in &found.files {
-                out.push_str(&format!("\n{p}"));
-            }
-        }
-        Output::ok(out)
+        Output::ok(ix.with(|files| search_text(files, &q, limit(&args))))
     }
 }
 

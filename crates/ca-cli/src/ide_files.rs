@@ -135,6 +135,8 @@ pub struct Side {
     watch: Arc<Mutex<Watch>>,
     /// Where the unsaved changes of this project's files are kept (only the person may read them).
     backups: PathBuf,
+    /// The data folder (where the folder's code index is kept).
+    pub data: PathBuf,
     /// What the areas keep for this folder (their terminals, their servers): new with another folder.
     #[allow(dead_code)] // The areas' own: none keeps anything yet.
     pub kept: crate::ide_ext::Kept,
@@ -292,6 +294,7 @@ impl Side {
             shell,
             watch: Arc::default(),
             backups,
+            data: data.to_path_buf(),
             kept: Default::default(),
         }
     }
