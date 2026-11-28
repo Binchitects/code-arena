@@ -387,8 +387,7 @@ pub fn symbols_shown(ui: Ui) -> Option<Option<Rc<Vec<Symbol>>>> {
                 ui.symbols.set((path, Rc::new(found)));
             }
         });
-        let file = active.clone();
-        std::thread::spawn(move || done(crate::outline::symbols(&file, &rope.to_string())));
+        crate::outline::find(ui, &active, rope, done);
     }
     Some(shown)
 }
