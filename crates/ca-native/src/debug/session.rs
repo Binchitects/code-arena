@@ -90,6 +90,8 @@ impl Session {
 
 /// What answers a request: the adapter's response (`success` false when it failed or the session ended).
 pub type Reply = Box<dyn FnOnce(Ui, &Send, &Value)>;
+/// The requests sent and not answered yet, by session and number.
+type Pending = Rc<RefCell<HashMap<(String, i64), Reply>>>;
 /// What hears a session's events: the session's id and the event.
 pub type Listener = Rc<dyn Fn(Ui, &Send, &str, &Value)>;
 /// What a part sends between `initialized` and configurationDone: requests, each a command and its arguments.
@@ -111,7 +113,7 @@ pub struct Debug {
     /// This window, as the driver tells the windows apart.
     client: RwSignal<String>,
     seq: RwSignal<i64>,
-    pending: RwSignal<Rc<RefCell<HashMap<(String, i64), Reply>>>>,
+    pending: RwSignal<Pending>,
     /// The last `debug_start` sent, sent again with the inputs or the trust it asked for.
     asked: RwSignal<Value>,
     /// Whether this window asked for the sessions (after `behind`).
@@ -173,7 +175,14 @@ pub fn on_configure(f: impl Fn(Ui, &Session) -> Vec<(String, Value)> + 'static) 
 }
 
 /// A request to a session's adapter; `reply` gets its response.
-pub fn request(ui: Ui, send: &Send, id: &str, command: &str, arguments: Value, reply: impl FnOnce(Ui, &Send, &Value) + 'static) {
+pub fn request(
+    ui: Ui,
+    send: &Send,
+    id: &str,
+    command: &str,
+    arguments: Value,
+    reply: impl FnOnce(Ui, &Send, &Value) + 'static,
+) {
     let d = state(ui);
     let seq = d.seq.get_untracked() + 1;
     d.seq.set(seq);
@@ -291,7 +300,8 @@ pub fn first_of(m: &Value) -> Option<String> {
     let shown = |source: &str| {
         all.iter().find(|c| c["source"] == source && c["hidden"] != true).and_then(|c| c["name"].as_str())
     };
-    let compound = m["compounds"].as_array().and_then(|c| c.iter().find(|c| c["hidden"] != true)).and_then(|c| c["name"].as_str());
+    let compound =
+        m["compounds"].as_array().and_then(|c| c.iter().find(|c| c["hidden"] != true)).and_then(|c| c["name"].as_str());
     shown("launch").or(compound).or_else(|| shown("detected")).map(String::from)
 }
 
@@ -406,7 +416,9 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             d.reattach.set(true);
             send(json!({"type": "debug_sessions", "asked": d.client.get_untracked()}));
         }
-        "debug_sessions" if d.reattach.get_untracked() && m["asked"].as_str() == Some(d.client.get_untracked().as_str()) => {
+        "debug_sessions"
+            if d.reattach.get_untracked() && m["asked"].as_str() == Some(d.client.get_untracked().as_str()) =>
+        {
             d.reattach.set(false);
             reattach(ui, send, m);
         }
@@ -430,7 +442,11 @@ fn session_of(ui: Ui, m: &Value, start: Value) -> Session {
         configuration: m["configuration"].clone(),
         start,
         state: ui.scope.create_rw_signal(m["state"].as_str().unwrap_or(STARTING).to_string()),
-        capabilities: ui.scope.create_rw_signal(if m["capabilities"].is_object() { m["capabilities"].clone() } else { json!({}) }),
+        capabilities: ui.scope.create_rw_signal(if m["capabilities"].is_object() {
+            m["capabilities"].clone()
+        } else {
+            json!({})
+        }),
         stopped: ui.scope.create_rw_signal(Some(m["stopped"].clone()).filter(Value::is_object)),
         threads: ui.scope.create_rw_signal(m["threads"].as_array().cloned().unwrap_or_default()),
         output: ui.scope.create_rw_signal(output),

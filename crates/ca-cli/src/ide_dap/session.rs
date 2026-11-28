@@ -150,7 +150,7 @@ impl Relay {
 
     /// A window's message with the session's number for it, as the adapter takes it; `Err` is what the window is
     /// answered instead (the session has ended), or nothing (it is no request).
-    pub fn from_window(&mut self, client: Option<&str>, mut m: Value, launch: &Launch) -> Result<Value, Option<Value>> {
+    pub fn window_said(&mut self, client: Option<&str>, mut m: Value, launch: &Launch) -> Result<Value, Option<Value>> {
         if m["type"] != "request" {
             return Err(None);
         }
@@ -222,7 +222,7 @@ impl Relay {
     }
 
     /// A message of the adapter's, passed on.
-    pub fn from_adapter(&mut self, mut m: Value) -> Taken {
+    pub fn adapter_said(&mut self, mut m: Value) -> Taken {
         let mut t = Taken::default();
         match m["type"].as_str().unwrap_or("") {
             "response" => {
@@ -241,7 +241,9 @@ impl Relay {
                     m["request_seq"] = json!(asked.their);
                     t.out.push((asked.client.clone(), m));
                 }
-                if ok && matches!(command.as_str(), "configurationDone" | "launch" | "attach") && self.state == "starting"
+                if ok
+                    && matches!(command.as_str(), "configurationDone" | "launch" | "attach")
+                    && self.state == "starting"
                 {
                     self.set_state("running", &mut t);
                 } else if ok && RESUMES.contains(&command.as_str()) && asked.stops == self.stops {
@@ -434,7 +436,8 @@ impl Relay {
 /// The program a `runInTerminal` asks for, as a terminal runs it: its words, and its environment laid over the
 /// terminal's (a null value takes a name away) through `env` on a system that has it.
 pub fn terminal_command(args: &Value) -> Result<(PathBuf, Vec<String>), String> {
-    let words: Vec<String> = args["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+    let words: Vec<String> =
+        args["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
     let Some((first, rest)) = words.split_first() else { return Err("runInTerminal named no program.".into()) };
     let env = args["env"].as_object().filter(|e| !e.is_empty());
     let Some(env) = env.filter(|_| cfg!(unix)) else { return Ok((PathBuf::from(first), rest.to_vec())) };
@@ -486,7 +489,10 @@ impl Session {
         }
         if let Some(state) = t.state {
             let error = self.relay().error.clone();
-            send(&self.out, json!({"type": "debug_state", "id": self.id, "name": self.launch.name, "state": state, "error": error}));
+            send(
+                &self.out,
+                json!({"type": "debug_state", "id": self.id, "name": self.launch.name, "state": state, "error": error}),
+            );
         }
         if t.own.is_some() || t.state.is_some() {
             self.changed.notify_all();
@@ -494,9 +500,9 @@ impl Session {
     }
 
     /// A window's message for the adapter.
-    pub fn from_window(&self, client: Option<&str>, m: Value) {
+    pub fn window_said(&self, client: Option<&str>, m: Value) {
         let mut r = self.relay();
-        match r.from_window(client, m, &self.launch) {
+        match r.window_said(client, m, &self.launch) {
             // Numbered and queued under the relay's lock, so the adapter reads the numbers in order.
             Ok(m) => self.write(m),
             Err(Some(answer)) => {
@@ -581,7 +587,8 @@ impl Session {
             Ok((program, words)) => {
                 let cwd = args["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from);
                 let cwd = cwd.unwrap_or_else(|| self.launch.root.clone());
-                let title = args["title"].as_str().map(String::from).unwrap_or_else(|| format!("Debug: {}", self.launch.name));
+                let title =
+                    args["title"].as_str().map(String::from).unwrap_or_else(|| format!("Debug: {}", self.launch.name));
                 side.term_start(&title, "debug", &program, &words, &cwd);
                 json!({"seq": 0, "type": "response", "request_seq": seq, "command": "runInTerminal", "success": true, "body": {}})
             }
@@ -654,7 +661,13 @@ impl Sessions {
     }
 
     /// Starts a session over a connection made: its reader and writer threads, its id.
-    pub fn begin(&self, launch: Launch, conn: Conn, side: Arc<Side>, out: broadcast::Sender<String>) -> Result<Arc<Session>, String> {
+    pub fn begin(
+        &self,
+        launch: Launch,
+        conn: Conn,
+        side: Arc<Side>,
+        out: broadcast::Sender<String>,
+    ) -> Result<Arc<Session>, String> {
         let (tx, rx) = mpsc::channel::<Value>();
         let session = {
             let mut all = self.all();
@@ -720,7 +733,7 @@ fn read(s: &Arc<Session>, side: &Side, reader: Box<dyn Read + Send>, said: &Mute
     let error = loop {
         match crate::ide_lsp::read_frame(&mut r, MOST_FROM_ADAPTER) {
             Ok(Some(m)) => {
-                let t = s.relay().from_adapter(m);
+                let t = s.relay().adapter_said(m);
                 if let Some(reply) = &t.reply {
                     let mut reply = reply.clone();
                     let mut relay = s.relay();
@@ -828,7 +841,8 @@ pub fn open(found: &Found, root: &Path, env: &[(OsString, OsString)]) -> io::Res
         .stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    let mut child = cmd.spawn().map_err(|e| io::Error::new(e.kind(), format!("{} did not start: {e}", found.program.display())))?;
+    let mut child =
+        cmd.spawn().map_err(|e| io::Error::new(e.kind(), format!("{} did not start: {e}", found.program.display())))?;
     if listens {
         let stream = connect(port, CONNECT_WAIT, || matches!(child.try_wait(), Ok(None)));
         return match stream {

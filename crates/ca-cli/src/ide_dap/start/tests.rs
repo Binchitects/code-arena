@@ -13,9 +13,9 @@ const LAUNCH: &str = r#"{
 }"#;
 
 fn planned(name: &str, inputs: Value, running: usize) -> Result<Plan, Refusal> {
-    let d = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(d.path().join(".vscode")).unwrap();
-    std::fs::write(d.path().join(".vscode/launch.json"), LAUNCH).unwrap();
+    let d = tempfile::tempdir().expect("ok");
+    std::fs::create_dir_all(d.path().join(".vscode")).expect("ok");
+    std::fs::write(d.path().join(".vscode/launch.json"), LAUNCH).expect("ok");
     let launch = configs::load(d.path(), "Debug");
     let inputs = inputs.as_object().cloned().unwrap_or_default();
     let env = |_: &str| None;
@@ -52,7 +52,7 @@ fn planned(name: &str, inputs: Value, running: usize) -> Result<Plan, Refusal> {
 
 #[test]
 fn a_configuration_is_planned_with_its_adapter_and_its_task() {
-    let p = planned("Py", json!({}), 0).unwrap();
+    let p = planned("Py", json!({}), 0).expect("ok");
     assert_eq!(p.members.len(), 1);
     let m = &p.members[0];
     assert_eq!((m.adapter, m.pre_launch_task.as_deref()), ("debugpy", Some("build")));
@@ -63,26 +63,29 @@ fn a_configuration_is_planned_with_its_adapter_and_its_task() {
 
 #[test]
 fn what_is_not_there_is_refused_with_why() {
-    let Refusal(kind, v) = planned("Nothing", json!({}), 0).err().unwrap();
+    let Refusal(kind, v) = planned("Nothing", json!({}), 0).err().expect("refused");
     assert_eq!((kind, v["kind"].as_str()), ("debug_failed", Some("bad")));
-    let Refusal(kind, v) = planned("Go", json!({}), 0).err().unwrap();
-    assert_eq!((kind, v["kind"].as_str(), v["install"].as_str()), ("debug_failed", Some("no_adapter"), Some("Install dlv.")));
-    let Refusal(_, v) = planned("Py", json!({}), session::MOST).err().unwrap();
+    let Refusal(kind, v) = planned("Go", json!({}), 0).err().expect("refused");
+    assert_eq!(
+        (kind, v["kind"].as_str(), v["install"].as_str()),
+        ("debug_failed", Some("no_adapter"), Some("Install dlv."))
+    );
+    let Refusal(_, v) = planned("Py", json!({}), session::MOST).err().expect("refused");
     assert_eq!(v["kind"], "too_many");
 }
 
 #[test]
 fn the_inputs_are_asked_before_anything_starts() {
-    let Refusal(kind, v) = planned("Asks", json!({}), 0).err().unwrap();
+    let Refusal(kind, v) = planned("Asks", json!({}), 0).err().expect("refused");
     assert_eq!(kind, "debug_needs");
     assert_eq!(v["inputs"][0]["id"], "file");
-    let p = planned("Asks", json!({"file": "b.py"}), 0).unwrap();
+    let p = planned("Asks", json!({"file": "b.py"}), 0).expect("ok");
     assert_eq!(p.members[0].configuration["program"], "b.py");
 }
 
 #[test]
 fn a_compound_starts_each_of_its_configurations_after_its_task() {
-    let Refusal(kind, v) = planned("Both", json!({}), 0).err().unwrap();
+    let Refusal(kind, v) = planned("Both", json!({}), 0).err().expect("refused");
     assert_eq!((kind, v["inputs"][0]["id"].as_str()), ("debug_needs", Some("port")));
     let p = planned("Both", json!({"port": "1"}), 0).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!((p.compound.as_deref(), p.stop_all, p.task.as_deref()), (Some("Both"), true, Some("serve")));

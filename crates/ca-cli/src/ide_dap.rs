@@ -92,7 +92,7 @@ impl Area for Here {
             "dap_send" => {
                 let client = m["client"].as_str();
                 match sessions.find(&id) {
-                    Some(s) => s.from_window(client, m["msg"].clone()),
+                    Some(s) => s.window_said(client, m["msg"].clone()),
                     None if m["msg"]["type"] == "request" => {
                         let msg = &m["msg"];
                         let why = format!("There is no debug session {id}.");

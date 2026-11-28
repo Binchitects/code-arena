@@ -942,7 +942,12 @@ fn context_of(sh: &Shared, root: PathBuf, build: String, c: &Value, given: Map<S
 
 /// A debug session's preLaunchTask (or its compound's): the `${input:id}` it still needs, which the session's
 /// start asks for with its own before anything runs.
-pub(crate) fn needs_before_debug(root: &Path, build: &str, label: &str, given: &Map<String, Value>) -> Result<Vec<Value>, String> {
+pub(crate) fn needs_before_debug(
+    root: &Path,
+    build: &str,
+    label: &str,
+    given: &Map<String, Value>,
+) -> Result<Vec<Value>, String> {
     let book = load(root, build);
     let chain = order(&book.tasks, label)?;
     needed(&book, &chain, given)
@@ -950,7 +955,12 @@ pub(crate) fn needs_before_debug(root: &Path, build: &str, label: &str, given: &
 
 /// A debug session's preLaunchTask run to its end (a background one until it is ready), in a trusted folder,
 /// before the session starts; `Err` says why it did not end well. Its terminal and problems are as Run Task's.
-pub(crate) async fn run_before_debug(sh: &Shared, label: &str, given: &Map<String, Value>, c: &Value) -> Result<(), String> {
+pub(crate) async fn run_before_debug(
+    sh: &Shared,
+    label: &str,
+    given: &Map<String, Value>,
+    c: &Value,
+) -> Result<(), String> {
     let (data, root) = (sh.paths.data.clone(), sh.workspace.root().to_path_buf());
     let loaded = tokio::task::spawn_blocking(move || {
         let build = build_of(&data, &root);

@@ -14,6 +14,9 @@ use crate::{ide_tasks, ide_vars};
 /// The most of a source file read for the window.
 const MOST_SOURCE: u64 = 5 * 1024 * 1024;
 
+/// An adapter found, or why there is none and how to get it.
+pub type Finding = Result<Found, (String, String)>;
+
 /// One configuration made ready to start.
 pub struct Member {
     pub name: String,
@@ -92,7 +95,10 @@ pub async fn asked(sh: Shared, m: Value) {
             Ok(Ok(c)) => c,
             Ok(Err(e)) => {
                 let error = format!("The debug adapter for '{}' did not start: {e}", member.name);
-                return reply("debug_failed", json!({"kind": "adapter_failed", "error": error, "adapter": member.adapter}));
+                return reply(
+                    "debug_failed",
+                    json!({"kind": "adapter_failed", "error": error, "adapter": member.adapter}),
+                );
             }
             Err(_) => return,
         };
@@ -168,7 +174,7 @@ pub fn plan_of(
     cx: &ide_vars::Ctx,
     root: &Path,
     running: usize,
-    found: &dyn Fn(&str) -> Result<Found, (String, String)>,
+    found: &dyn Fn(&str) -> Finding,
     task_needs: &dyn Fn(&str) -> Result<Vec<Value>, String>,
 ) -> Result<Plan, Refusal> {
     let compound = launch.compounds.iter().find(|c| c.name == name);
@@ -252,7 +258,12 @@ pub fn plan_of(
             server,
         });
     }
-    Ok(Plan { compound: compound.map(|c| c.name.clone()), stop_all: compound.is_some_and(|c| c.stop_all), task, members })
+    Ok(Plan {
+        compound: compound.map(|c| c.name.clone()),
+        stop_all: compound.is_some_and(|c| c.stop_all),
+        task,
+        members,
+    })
 }
 
 /// The gdb a configuration names (cppdbg's `miDebuggerPath`): a path is the folder's, a name is looked for on
@@ -266,7 +277,8 @@ fn named_gdb(own: &str, root: &Path) -> Result<Found, Refusal> {
         path.and_then(|p| std::env::split_paths(&p).map(|d| d.join(own)).find(|p| p.is_file()))
     };
     let Some(program) = program else {
-        let error = format!("{own} (the configuration's miDebuggerPath) is not {}.", if named { "there" } else { "on PATH" });
+        let error =
+            format!("{own} (the configuration's miDebuggerPath) is not {}.", if named { "there" } else { "on PATH" });
         return Err(Refusal("debug_failed", json!({"kind": "no_adapter", "error": error, "adapter": "gdb"})));
     };
     Ok(Found {
