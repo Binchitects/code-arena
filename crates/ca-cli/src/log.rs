@@ -134,8 +134,20 @@ pub fn on_panic() {
     std::panic::set_hook(Box::new(move |info| {
         line(&format!("panic: {info}"));
         before(info);
+        say_where();
     }));
 }
+
+/// Where the log is, said on stderr when one is kept: the last words of a program that stops with an error, for
+/// whoever reads them (`code-arena-ide` shows them in a message box).
+pub fn say_where() {
+    if let Some(p) = path() {
+        eprintln!("{LOG_LINE}{}", p.display());
+    }
+}
+
+/// How [`say_where`]'s line begins.
+pub const LOG_LINE: &str = "The log: ";
 
 /// Whether the program runs from a cargo build folder (`target/debug`, `target/release`): no log beside it then.
 pub fn built_here(exe: &Path) -> bool {

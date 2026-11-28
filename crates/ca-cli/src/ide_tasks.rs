@@ -489,7 +489,7 @@ pub fn command_of(t: &Task, cx: &ide_vars::Ctx, shell: &Path) -> Result<(PathBuf
             Some(e) => PathBuf::from(x(e)?),
             None => shell.to_path_buf(),
         };
-        let mut args = t.shell_args.clone().unwrap_or_else(|| vec!["-c".to_string()]);
+        let mut args = t.shell_args.clone().unwrap_or_else(|| crate::ide_files::shell_run_args(&exe));
         args.push(line(&expanded));
         (exe, args)
     } else {
