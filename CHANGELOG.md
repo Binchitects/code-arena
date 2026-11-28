@@ -1535,6 +1535,13 @@ Sections used:
 - **Form hints wrap.** The hint under a checkbox or a choice in a form, such as New Task's 'May change
   files and run commands', wraps inside the dialog and no longer runs past its edge.
 - **One help button in Tasks.** The Tasks view's title shows a single '?' instead of two.
+- **Opening a file no longer closes the window when its language server is missing or off.** On a
+  machine without italic fonts, the language-server status item used to stop the window.
+- **An empty Markdown cell no longer closes the window on a machine without italic fonts.**
+- **Show Language Server Log tells why a server is not installed.** The channel used to be empty. A
+  long Output line now stays on one row instead of wrapping over the next.
+- **An interrupted notebook cell's traceback ends at the cell's own line.** It no longer shows the
+  kernel's internal frame under the KeyboardInterrupt.
 
 ## v0.5.0 (2026-11-26)
 
