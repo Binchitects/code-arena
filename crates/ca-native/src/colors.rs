@@ -368,6 +368,23 @@ colors! {
     console_error: ["debugConsole.errorForeground", "errorForeground"], "#F48771", "#A1260D";
     console_warning: ["debugConsole.warningForeground", "editorWarning.foreground"], "#CCA700", "#BF8803";
     console_input_icon: ["debugConsoleInputIcon.foreground", "foreground"], "#CCCCCC", "#616161";
+    debug_toolbar_bg: ["debugToolBar.background"], "#333333", "#F3F3F3";
+    debug_start: ["debugIcon.startForeground"], "#89D185", "#388A34";
+    debug_step: ["debugIcon.continueForeground"], "#75BEFF", "#007ACC";
+    debug_stop: ["debugIcon.stopForeground"], "#F48771", "#A1260D";
+    debug_restart: ["debugIcon.restartForeground"], "#89D185", "#388A34";
+    debug_exception_bg: ["debugView.exceptionLabelBackground"], "#6C2022", "#A31515";
+    debug_exception_fg: ["debugView.exceptionLabelForeground", "foreground"], "#CCCCCC", "#FFFFFF";
+    debug_state_bg: ["debugView.stateLabelBackground"], "#88888844", "#88888844";
+    debug_state_fg: ["debugView.stateLabelForeground", "foreground"], "#CCCCCC", "#616161";
+    debug_name: ["debugTokenExpression.name"], "#C586C0", "#9B46B0";
+    debug_value: ["debugTokenExpression.value"], "#CCCCCC99", "#6C6C6CB3";
+    debug_string: ["debugTokenExpression.string"], "#CE9178", "#A31515";
+    debug_number: ["debugTokenExpression.number"], "#B5CEA8", "#098658";
+    debug_boolean: ["debugTokenExpression.boolean"], "#4E94CE", "#0000FF";
+    debug_error: ["debugTokenExpression.error"], "#F48771", "#E51400";
+    status_debugging_bg: ["statusBar.debuggingBackground"], "#CC6633", "#CC6633";
+    status_debugging_fg: ["statusBar.debuggingForeground", "statusBar.foreground"], "#FFFFFF", "#FFFFFF";
 }
 
 #[cfg(test)]

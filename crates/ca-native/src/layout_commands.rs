@@ -419,7 +419,7 @@ pub fn register(ui: Ui, _send: &Send) {
         let (me, k) = (id.clone(), keys.clone());
         add(command(&id, "", name, open(n)).keys(&keys).when(move |ui| !taken_elsewhere(ui, &me, &k)).hidden());
     }
-    add(command("workbench.action.menubarFocus", "", "Focus Application Menu", open(0)).keys("F10").hidden());
+    add(command("workbench.action.menubarFocus", "", "Focus Application Menu", open(0)).hidden());
 
     // VS Code's View > Appearance, in the View menu's parts group; the others' first rows made live.
     let bar = Menu::TitleBar;

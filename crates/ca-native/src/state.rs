@@ -567,6 +567,7 @@ impl Ui {
             "quick": crate::quick_modes::kept(*self),
             "scm_tree": crate::scm::tree::kept(*self),
             "breakpoints": crate::debug::editor::kept(*self),
+            "debug_view": crate::run_debug::kept(*self),
         })
     }
 

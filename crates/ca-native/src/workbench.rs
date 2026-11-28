@@ -594,15 +594,19 @@ fn status_bar(ui: Ui, send: Send) -> impl IntoView {
         let send = send.clone();
         h_stack_from_iter(items(side).into_iter().map(move |i| (i.view)(ui, send.clone()))).style(|s| s.height_full())
     };
+    // While a session is debugged, VS Code's debugging colours.
+    let debugging = crate::debug::toolbar::now(ui);
+    let debugging = floem::reactive::create_memo(move |_| debugging.with(Option::is_some));
     h_stack((side(Side::Left), empty().style(|s| s.flex_grow(1.0_f32)), side(Side::Right))).style(move |s| {
         let c = t.get();
+        let on = debugging.get();
         line(s, c.status_border, 't')
             .height(22.0)
             .width_full()
             .items_center()
             .font_size(12.0)
-            .background(c.status_bg)
-            .color(c.status_fg)
+            .background(if on { c.status_debugging_bg } else { c.status_bg })
+            .color(if on { c.status_debugging_fg } else { c.status_fg })
             .selectable(false)
     })
 }
