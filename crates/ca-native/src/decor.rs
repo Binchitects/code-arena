@@ -338,6 +338,10 @@ impl Hover {
         if self.shown.with_untracked(|s| s.as_ref().is_some_and(|s| s.texts == wanted.texts && s.word == wanted.word)) {
             return;
         }
+        // Off what the hover shown is about, with no mark's text here: it goes now (the source may say nothing).
+        if wanted.texts.is_empty() && self.shown.with_untracked(Option::is_some) {
+            self.shown.set(None);
+        }
         self.asked.update(|n| *n += 1);
         let n = self.asked.get_untracked();
         let delay = crate::settings::now(ui, "editor.hover.delay", None).as_u64().unwrap_or(300);
@@ -428,8 +432,11 @@ fn hover_view(ui: Ui) -> floem::AnyView {
             let (texts, docs) = shown.unwrap_or_default();
             let lines = texts.into_iter().map(|text| floem::views::label(move || text.clone()).into_any());
             let docs = docs.into_iter().map(|md| {
+                // As wide as its longest line (about 7.5 px a character), within the box.
+                let longest = md.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64;
+                let width = (longest * 7.5 + 8.0).clamp(120.0, 484.0);
                 floem::views::scroll(crate::prose::answer(ui, floem::reactive::create_rw_signal(md)))
-                    .style(|s| s.max_height(250.0).width_full())
+                    .style(move |s| s.max_height(250.0).width(width))
                     .into_any()
             });
             floem::views::v_stack_from_iter(lines.chain(docs))
