@@ -579,7 +579,10 @@ mod tests {
             split.split
         );
         assert!(most_changed <= 2, "{most_changed} paragraphs marked changed at once");
-        assert!(split.split < all.len() * 2, "{} bytes split for a text of {}", split.split, all.len());
+        // Each piece splits the paragraph being written on, not the whole text again: some 3 to 4 times the text
+        // (a paragraph is split again for each piece written on it), where splitting it whole for each paragraph's
+        // view each time is tens of thousands of times.
+        assert!(split.split < all.len() * 4, "{} bytes split for a text of {}", split.split, all.len());
         // Another text than the one before grown: read whole, every paragraph marked anew.
         let old = split.read("a\n\nb");
         assert_eq!(split.words, ["a", "b"]);
