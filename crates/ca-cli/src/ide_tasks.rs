@@ -942,6 +942,42 @@ pub(crate) fn needs(book: &Book, chain: &[String], given: &Map<String, Value>) -
     Ok(needed)
 }
 
+/// A debug session's preLaunchTask (or its compound's): the `${input:id}` it still needs, which the session's
+/// start asks for with its own before anything runs.
+pub(crate) fn needs_before_debug(
+    root: &Path,
+    build: &str,
+    label: &str,
+    given: &Map<String, Value>,
+) -> Result<Vec<Value>, String> {
+    let book = load(root, build);
+    let chain = order(&book.tasks, label)?;
+    needs(&book, &chain, given)
+}
+
+/// A debug session's preLaunchTask run to its end (a background one until it is ready), in a trusted folder,
+/// before the session starts; `Err` says why it did not end well. Its terminal and problems are as Run Task's.
+pub(crate) async fn run_before_debug(
+    sh: &Shared,
+    label: &str,
+    given: &Map<String, Value>,
+    c: &Value,
+) -> Result<(), String> {
+    let (data, root) = (sh.paths.data.clone(), sh.workspace.root().to_path_buf());
+    let loaded = tokio::task::spawn_blocking(move || {
+        let build = build_of(&data, &root);
+        (load(&root, &build), build)
+    })
+    .await;
+    let Ok((book, build)) = loaded else { return Err("The task could not be read.".into()) };
+    order(&book.tasks, label)?;
+    if runs(sh).get(label).is_some_and(|r| r.running) && book.find(label).is_some_and(|t| t.background) {
+        return ready_of(sh, label).await;
+    }
+    let cx = Context::of(sh, build, given.clone(), c);
+    run_one(sh.clone(), Arc::new(book), Arc::new(cx), label.to_string()).await
+}
+
 /// A task run for another area (a launch configuration's preLaunchTask or postDebugTask), its dependencies
 /// first: `Ok` once it ended well (a background one, once it is ready). One that is active already is waited for.
 pub(crate) async fn run_for(sh: &Shared, book: Book, cx: Context, label: &str) -> Result<(), String> {

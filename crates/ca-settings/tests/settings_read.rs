@@ -139,7 +139,6 @@ const NOT_READ_YET: &[&str] = &[
     "scm.defaultViewMode",
     "scm.compactFolders",
     "scm.diffDecorations",
-    "debug.saveBeforeStart",
     "debug.internalConsoleOptions",
     "debug.openDebug",
     "debug.inlineValues",

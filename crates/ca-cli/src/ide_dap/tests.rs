@@ -362,3 +362,11 @@ fn processes_are_read_from_proc_and_offered_as_picks() {
     let picks = pick_options(&items[1..]);
     assert_eq!(picks[0], json!({"label": "node", "value": "10", "description": "10  node server.js --port 300"}));
 }
+
+#[test]
+fn a_debuggee_has_the_person_s_environment_without_the_keys_code_arena_reads() {
+    let env = [("PATH", "/usr/bin"), ("ARENA_API_KEY", "fake-key"), ("OPENAI_API_KEY", "fake"), ("HOME", "/h")];
+    let got = debuggee_env_of(env.iter().map(|(k, v)| ((*k).into(), (*v).into())));
+    let names: Vec<_> = got.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["PATH", "HOME"]);
+}

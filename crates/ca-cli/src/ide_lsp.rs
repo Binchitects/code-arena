@@ -50,6 +50,7 @@ use serde_json::{Value, json};
 
 use crate::ide_ext::{Area, Rule, Shared, kind, send};
 use relay::{Asked, Servers, Setup};
+pub(crate) use relay::{read_frame, write_frame};
 
 /// This area in the driver.
 pub struct Here;
