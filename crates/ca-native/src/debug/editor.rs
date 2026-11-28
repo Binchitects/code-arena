@@ -360,7 +360,7 @@ fn abs(ui: Ui, path: &str) -> String {
 }
 
 /// A file a session named, as the window names it.
-fn window_path(ui: Ui, abs: &str) -> String {
+pub(crate) fn window_path(ui: Ui, abs: &str) -> String {
     session::in_folder(&ui.folder.get_untracked(), abs).unwrap_or_else(|| format!("{SOURCE}{abs}"))
 }
 
@@ -772,7 +772,6 @@ fn show_frames(ui: Ui, top: Option<Frame>, chosen: Option<Frame>) {
 
 /// A frame chosen (the Call Stack's): drawn green when it is not the top one, its variables read again for the
 /// hover and the inline values. None: back to the top frame.
-#[allow(dead_code)] // For the Call Stack, which builds on this.
 pub fn choose_frame(ui: Ui, send: &Send, frame: Option<Frame>) {
     let b = state(ui);
     let top = b.top.get_untracked();

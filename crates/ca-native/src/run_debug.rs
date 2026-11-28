@@ -232,6 +232,15 @@ fn choose_frame(ui: Ui, send: &Send, thread: i64, f: &Frame, reveal: bool) {
     });
     if reveal && let Some(path) = &f.path {
         session::open_source(ui, send, &id, path, f.line.max(1) as usize);
+        // The editor draws it green and reads its values for the hover and the inline values.
+        let chosen = crate::debug::editor::Frame {
+            session: id.clone(),
+            thread,
+            id: frame,
+            path: crate::debug::editor::window_path(ui, path),
+            line: f.line.saturating_sub(1) as usize,
+        };
+        crate::debug::editor::choose_frame(ui, send, Some(chosen));
     }
     let generation = me.model.with_untracked(|m| m.generation);
     session::request(ui, send, &id.clone(), "scopes", json!({"frameId": frame}), move |ui, send, r| {
