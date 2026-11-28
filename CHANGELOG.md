@@ -1243,6 +1243,18 @@ Sections used:
 - **code-arena index and code-arena search.** Bring the folder's index up to date (--rebuild reads
   it all again) and search it from the terminal. In a conversation, /index shows what the index
   holds, and /index off|on|rebuild turns it off or on for the session or reads it again.
+- **Notebook cells run in a Python kernel.** Each notebook gets its own Python, started in its
+  folder on the first run: the folder's .venv when it has one, else python3, with matplotlib figures
+  as PNG. Variables stay from cell to cell. Outputs come in as the cell runs: prints, display(), the
+  last value (none after ';'), and tracebacks. Run All stops at the first cell that fails. The
+  toolbar names the kernel, for example 'Python 3.12.3' or '.venv (Python 3.12.3)'.
+- **Interrupt and Restart the kernel.** Interrupt stops the running cell with a KeyboardInterrupt,
+  along with any program it started, and drops the cells waiting to run. Restart asks first, then
+  ends the kernel and its variables; the next cell starts a new one.
+- **Notebooks respect workspace trust.** In an untrusted folder, a line over the cells says why they
+  cannot run, and a Run shows the Restricted Mode toast with Trust. Taking trust back stops the
+  folder's kernels. Each cell keeps up to 2 MB of text and 20 MB of pictures, and says what it left
+  out. At most 10 kernels run at once.
 
 
 ### :bug: Bugs fixed
