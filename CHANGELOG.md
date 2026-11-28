@@ -1556,6 +1556,11 @@ Sections used:
   long Output line now stays on one row instead of wrapping over the next.
 - **An interrupted notebook cell's traceback ends at the cell's own line.** It no longer shows the
   kernel's internal frame under the KeyboardInterrupt.
+- **Putting the session in a project says why it cannot.** With chats not kept in Arena
+  (arena.syncChats off), Put this session in it, Take it out and a new project now say so
+  instead of asking you to sign in.
+- **The terminal takes an extension theme's editor background.** A colour theme that sets only
+  editor.background no longer leaves the terminal grey, as in VS Code.
 
 ## v0.5.0 (2026-11-26)
 
