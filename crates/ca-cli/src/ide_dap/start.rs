@@ -309,3 +309,6 @@ fn read_source(sh: &Shared, id: &str, path: &str) -> Result<String, String> {
     let bytes = std::fs::read(&whole).map_err(|e| format!("{path} cannot be read: {e}"))?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
+
+#[cfg(test)]
+mod tests;
