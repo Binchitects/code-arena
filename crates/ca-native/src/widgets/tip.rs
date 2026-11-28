@@ -393,7 +393,7 @@ mod tests {
         // Moves over the part wait on: no new timer, the tip goes where the pointer is last.
         assert!(!h.wants(1, button, Point::new(23.0, 106.0)));
         h.follow(1, Point::new(23.0, 106.0));
-        assert_eq!(h.now.unwrap().phase, Phase::Waiting(7));
+        assert_eq!(h.now.map(|n| n.phase), Some(Phase::Waiting(7)));
         // A timer of another wait does nothing.
         assert!(!h.fire(6, |_, _| 50));
         let mut shown_at = None;
@@ -402,7 +402,7 @@ mod tests {
             50
         }));
         assert_eq!(shown_at, Some(Point::new(23.0, 106.0)));
-        assert_eq!(h.now.unwrap().phase, Phase::Shown(50));
+        assert_eq!(h.now.map(|n| n.phase), Some(Phase::Shown(50)));
         // Fired twice, it is not shown twice.
         assert!(!h.fire(7, |_, _| 51));
     }
@@ -435,7 +435,7 @@ mod tests {
         // Another part's tip takes the place of the one shown, whose overlay goes.
         assert!(h.wants(2, b, Point::new(30.0, 10.0)));
         assert_eq!(h.wait(2, b, Point::new(30.0, 10.0), 8), Undo::Remove(50));
-        assert_eq!(h.now.unwrap().anchor, 2);
+        assert_eq!(h.now.map(|n| n.anchor), Some(2));
         // A wait in place of a wait stops the first timer.
         assert_eq!(h.wait(1, a, Point::new(10.0, 10.0), 9), Undo::Cancel(8));
     }
