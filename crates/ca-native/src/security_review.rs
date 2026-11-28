@@ -150,7 +150,7 @@ pub fn line(ui: Ui) -> impl IntoView {
     let k = kept(ui);
     let review = create_memo(move |_| k.review.get());
     let words = label(move || review.with(|r| r.as_ref().map(line_text).unwrap_or_default()))
-        .style(move |s| s.color(t.get().desc).text_overflow(TextOverflow::Wrap).min_width(0.0));
+        .style(move |s| s.color(t.get().desc).text_overflow(TextOverflow::Wrap).min_width(0.0).flex_grow(1.0_f32).flex_basis(0.0));
     let url = move || review.with(|r| if let Some(Review::Read { url, .. }) = r { url.clone() } else { String::new() });
     let link = h_stack((label(|| "in Arena"), icon("link-external", 12.0)))
         .on_click_stop(move |_| {
@@ -161,17 +161,16 @@ pub fn line(ui: Ui) -> impl IntoView {
         })
         .style(move |s| {
             let c = t.get();
-            s.gap(2.0).items_center().color(c.link).cursor(CursorStyle::Pointer).apply_if(url().is_empty(), |s| s.hide())
+            s.gap(2.0).flex_shrink(0.0_f32).items_center().color(c.link).cursor(CursorStyle::Pointer).apply_if(url().is_empty(), |s| s.hide())
         });
-    h_stack((icon("shield", 14.0).style(|s| s.flex_shrink(0.0_f32)), words, link))
+    h_stack((icon("shield", 14.0).style(|s| s.flex_shrink(0.0_f32).margin_top(1.0)), words, link))
         .style(move |s| {
             s.gap(6.0)
-                .items_center()
+                .items_start()
                 .padding_horiz(20.0)
                 .padding_vert(3.0)
                 .font_size(12.0)
                 .color(t.get().desc)
-                .flex_wrap(floem::style::FlexWrap::Wrap)
                 .apply_if(review.with(Option::is_none), |s| s.hide())
         })
 }
