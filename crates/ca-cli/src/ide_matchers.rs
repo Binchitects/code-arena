@@ -648,11 +648,11 @@ mod tests {
                "$eslint-stylish", "$nope", {"pattern": [{"regexp": "a"}, {"regexp": "b"}]},
                {"pattern": {"regexp": "(?<=x)y"}}]"#,
         )
-        .unwrap();
+        .expect("json");
         let (ms, errors) = read(Some(&v));
         assert_eq!(ms.len(), 3, "{errors:?}");
         assert_eq!(ms[2].locate, Locate::Absolute);
-        assert_eq!(ms[2].pattern, named("$tsc").unwrap().pattern);
+        assert_eq!(ms[2].pattern, named("$tsc").expect("$tsc").pattern);
         assert_eq!(errors.len(), 4, "{errors:?}");
         assert!(errors[0].contains("several lines") && errors[1].contains("'$nope' is not known"), "{errors:?}");
         assert!(errors[2].contains("several lines") && errors[3].contains("cannot be read"), "{errors:?}");
@@ -674,7 +674,7 @@ mod tests {
         assert!(w.has_rounds());
         let c = w.feed("[10:00:00 AM] Starting compilation in watch mode...\n\na.ts(1,1): error TS1: One.\n");
         assert_eq!(c, Changed { problems: true, ready: false });
-        assert_eq!(w.feed("10:00:02 - Found 1 error. Watching for file changes.\n").ready, true);
+        assert!(w.feed("10:00:02 - Found 1 error. Watching for file changes.\n").ready);
         assert_eq!(w.items().len(), 1);
         let c = w.feed("[10:01:00 AM] File change detected. Starting incremental compilation...\n");
         assert_eq!(c, Changed { problems: true, ready: false });

@@ -1039,6 +1039,7 @@ impl Side {
         shell_for(None, self.shell.as_deref(), path.as_deref())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn term_spawn(
         &self,
         id: u64,
