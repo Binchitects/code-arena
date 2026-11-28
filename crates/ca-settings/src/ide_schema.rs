@@ -1058,6 +1058,14 @@ pub static ALL: &[&Setting] = &[
         "Where the debug toolbar is: over the editor, or not shown (the Run and Debug view and the keys still work).",
     ),
     &row(
+        "debugAdapters",
+        Kind::Object,
+        "{}",
+        Scope::User,
+        "Debug",
+        "Your own debug adapters, by id (gdb, lldb-dap, netcoredbg, debugpy, dlv, js-debug), in place of the one found: {\"gdb\": {\"command\": [\"/opt/gdb/bin/gdb\", \"-i\", \"dap\"]}}: the program (a full path, or a name on PATH) and its arguments, \"${port}\" where it takes a port to listen on; or {\"port\": 4711}, an adapter already listening on 127.0.0.1.",
+    ),
+    &row(
         "codeArena.languageServers.enabled",
         Kind::Bool,
         "true",
@@ -1351,7 +1359,7 @@ mod tests {
         for key in OLD {
             assert!(find(key).is_some(), "{key} is not in the schema");
         }
-        assert_eq!(ALL.len(), 151, "a row added here is added to the count; tests/settings_read.rs wants it read");
+        assert_eq!(ALL.len(), 152, "a row added here is added to the count; tests/settings_read.rs wants it read");
         for s in ALL {
             assert!(SECTIONS.contains(&s.section), "{} is under {:?}, which is no section", s.key, s.section);
             assert!(s.env.is_none(), "{} is not read from the environment", s.key);

@@ -159,7 +159,7 @@ impl Book {
 }
 
 /// The name tasks.json gives this system in its per-system blocks.
-fn os_key() -> &'static str {
+pub(crate) fn os_key() -> &'static str {
     match std::env::consts::OS {
         "windows" => "windows",
         "macos" => "osx",
