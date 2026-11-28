@@ -493,7 +493,10 @@ fn answered(ui: Ui, s: &Session, args: &Value, r: &Value) {
             let Some(id) = id else { continue };
             let one = said.get(i);
             let verified = !failed && one.is_some_and(|x| x["verified"] == true);
+            let asked = b.list.with_untracked(|l| l.iter().find(|x| x.id == *id).map(|x| x.line));
             let line = one.and_then(|x| x["line"].as_u64()).filter(|l| *l > 0).map(|l| l as usize - 1);
+            // Only where the adapter moved it: on its own line it follows the edits as it is.
+            let line = line.filter(|l| Some(*l) != asked);
             let message =
                 one.and_then(|x| x["message"].as_str().map(String::from)).or(failed.then(|| message.clone()).flatten());
             v.insert(*id, Verified { verified, line, message });
@@ -926,6 +929,34 @@ fn edits_of<'a>(old: &Rope, deltas: impl Iterator<Item = &'a RopeDelta>) -> (Vec
     (out, text)
 }
 
+/// A file's breakpoints, and where the session drew them, moved by its edits (each `moved`'s arguments); two on
+/// one line after it: the first stays. Whether any moved.
+pub fn follow(
+    list: &mut Vec<Breakpoint>,
+    verified: &mut HashMap<u64, Verified>,
+    path: &str,
+    edits: &[(usize, usize, usize, bool)],
+) -> bool {
+    let along = |line: usize| edits.iter().fold(line, |line, e| moved(line, e.0, e.1, e.2, e.3));
+    let mut changed = false;
+    for x in list.iter_mut().filter(|x| x.path == path) {
+        let line = along(x.line);
+        changed |= line != x.line;
+        x.line = line;
+        if let Some(v) = verified.get_mut(&x.id)
+            && let Some(at) = v.line
+        {
+            let to = along(at);
+            changed |= to != at;
+            v.line = Some(to).filter(|to| *to != line);
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let before = list.len();
+    list.retain(|x| x.path != path || seen.insert(x.line));
+    changed || list.len() != before
+}
+
 /// A file edited: its breakpoints moved with their lines, and its inline values gone (told after the edit).
 fn edited<'a>(ui: Ui, path: &str, doc: usize, deltas: impl Iterator<Item = &'a RopeDelta>, now: Rope) {
     let all = links(ui);
@@ -946,17 +977,13 @@ fn edited<'a>(ui: Ui, path: &str, doc: usize, deltas: impl Iterator<Item = &'a R
     let path = path.to_string();
     floem::action::exec_after(std::time::Duration::ZERO, move |_| {
         let b = state(ui);
-        let mut moved_any = false;
-        b.list.update(|l| {
-            for x in l.iter_mut().filter(|x| x.path == path) {
-                let line = edits.iter().fold(x.line, |line, e| moved(line, e.0, e.1, e.2, e.3));
-                moved_any |= line != x.line;
-                x.line = line;
-            }
-            // Two on one line: the first stays.
-            let mut seen = BTreeSet::new();
-            l.retain(|x| x.path != path || seen.insert(x.line));
-        });
+        let mut list = b.list.get_untracked();
+        let mut verified = b.verified.get_untracked();
+        let moved_any = follow(&mut list, &mut verified, &path, &edits);
+        if moved_any {
+            b.list.set(list);
+            b.verified.set(verified);
+        }
         let had_values = b.values.with_untracked(|v| v.contains_key(&path));
         if had_values {
             b.values.update(|v| {
@@ -996,12 +1023,13 @@ pub fn register(ui: Ui, _send: &Send) {
     menus::add(run, item(LOGPOINT).group("4_new_breakpoint").order(3).title("Logpoint..."));
     decor::on_margin_press(|ui, send, path, line, at| {
         if !ui.tab(path).is_some_and(|t| t.is_file()) {
-            return;
+            return false;
         }
         match at {
             None => toggle(ui, send, path, line),
             Some(at) => margin_menu(ui, send, path, line, at),
         }
+        true
     });
     decor::hover_source_first(|ui, editor, _path, offset, done| hover(ui, editor, offset, done));
     session::on_configure(|ui, s| {
@@ -1040,7 +1068,9 @@ pub fn register(ui: Ui, _send: &Send) {
                     if body["reason"] == "removed" {
                         v.remove(&local);
                     } else {
+                        let asked = b.list.with_untracked(|l| l.iter().find(|x| x.id == local).map(|x| x.line));
                         let line = bp["line"].as_u64().filter(|l| *l > 0).map(|l| l as usize - 1);
+                        let line = line.filter(|l| Some(*l) != asked);
                         let message = bp["message"].as_str().map(String::from);
                         v.insert(local, Verified { verified: bp["verified"] == true, line, message });
                     }
@@ -1137,6 +1167,23 @@ mod tests {
         assert_eq!(moved(8, 3, 5, 3, false), 6);
         // A whole line taken away from its start: the breakpoint stays on the line that is there now.
         assert_eq!(moved(3, 3, 4, 3, true), 3);
+    }
+
+    #[test]
+    fn the_lines_a_session_moved_follow_the_edits_too() {
+        let mut list = vec![bp(1, 4), bp(2, 9), bp(3, 10)];
+        let mut verified = HashMap::new();
+        verified.insert(1, Verified { verified: true, line: Some(6), message: None });
+        // Two lines put after line 0: all go down two.
+        assert!(follow(&mut list, &mut verified, "a.py", &[(0, 0, 2, false)]));
+        assert_eq!(list.iter().map(|b| b.line).collect::<Vec<_>>(), [6, 11, 12]);
+        assert_eq!(verified[&1].line, Some(8));
+        // Lines 11 and 12 joined: the second of the two on one line goes.
+        assert!(follow(&mut list, &mut verified, "a.py", &[(11, 12, 11, false)]));
+        assert_eq!(list.iter().map(|b| b.id).collect::<Vec<_>>(), [1, 2]);
+        // A word typed on a line: nothing moves, and nothing is said to.
+        assert!(!follow(&mut list, &mut verified, "a.py", &[(3, 3, 3, false)]));
+        assert!(!follow(&mut list, &mut verified, "b.py", &[(0, 0, 5, false)]));
     }
 
     #[test]

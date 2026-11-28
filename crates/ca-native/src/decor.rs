@@ -357,11 +357,12 @@ fn ask_sources(
 }
 
 /// What a press in the glyph margin does where the glyph there has no click of its own (none there, or a
-/// right-click): given the file, the line (from 0), and for a right-click where its menu opens.
-pub type MarginPress = Rc<dyn Fn(Ui, &Send, &str, usize, Option<crate::widgets::popup::At>)>;
+/// right-click): given the file, the line (from 0), and for a right-click where its menu opens; true: it took the
+/// press.
+pub type MarginPress = Rc<dyn Fn(Ui, &Send, &str, usize, Option<crate::widgets::popup::At>) -> bool>;
 
 /// What a press in the glyph margin does (the breakpoints say, once).
-pub fn on_margin_press(f: impl Fn(Ui, &Send, &str, usize, Option<crate::widgets::popup::At>) + 'static) {
+pub fn on_margin_press(f: impl Fn(Ui, &Send, &str, usize, Option<crate::widgets::popup::At>) -> bool + 'static) {
     MARGIN_PRESS.with(|m| *m.borrow_mut() = Some(Rc::new(f)));
 }
 
@@ -818,12 +819,18 @@ pub fn around<V: IntoView + 'static>(ui: Ui, view: V, editor: &Editor, path: &st
             }
             let press = MARGIN_PRESS.with(|m| m.borrow().clone());
             match press.filter(|_| p.button.is_primary() || right) {
-                Some(press) => {
-                    let at = right.then(|| crate::widgets::popup::At::pointer(margin_id, e));
-                    press(ui, &send, &path, line, at);
+                Some(press)
+                    if press(
+                        ui,
+                        &send,
+                        &path,
+                        line,
+                        right.then(|| crate::widgets::popup::At::pointer(margin_id, e)),
+                    ) =>
+                {
                     EventPropagation::Stop
                 }
-                None => EventPropagation::Continue,
+                _ => EventPropagation::Continue,
             }
         })
         .style(|s| s.absolute().inset_left(0.0).inset_top(0.0).width(MARGIN).height_full());
