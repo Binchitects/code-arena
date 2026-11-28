@@ -348,7 +348,7 @@ pub fn open_with(ui: Ui, send: &Send, left: Source, right: Source, texts: (Optio
             {
                 ask(send, p, &path);
             }
-            ask_git(send, &half.source);
+            ask_git(ui, send, &half.source);
             let (colours, weak, p) = (half.colours.clone(), Rc::downgrade(&half.doc), path.clone());
             half.doc.add_on_update(move |u| {
                 if let Some(doc) = weak.upgrade() {
@@ -384,10 +384,11 @@ fn known_text(ui: Ui, s: &Source) -> Option<String> {
     }
 }
 
-/// A side read from git asked of the driver.
-fn ask_git(send: &Send, s: &Source) {
+/// A side read from git asked of the driver, of the repository its file is in.
+fn ask_git(ui: Ui, send: &Send, s: &Source) {
     if let Some((rev, path)) = s.git_rev() {
-        send(json!({"type": "git_show", "repo": "", "path": path, "rev": rev, "working": false, "key": GIT_KEY}));
+        let (repo, path) = crate::scm::repos::split(ui, path);
+        send(json!({"type": "git_show", "repo": repo, "path": path, "rev": rev, "working": false, "key": GIT_KEY}));
     }
 }
 
@@ -835,7 +836,9 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         }
         // A side read from git: its text put in every open compare that shows it.
         "git_shown" if m["key"] == GIT_KEY => {
-            let (path, rev) = (m["path"].as_str().unwrap_or(""), m["rev"].as_str().unwrap_or(""));
+            let rev = m["rev"].as_str().unwrap_or("");
+            let full = crate::scm::repos::full(m["repo"].as_str().unwrap_or(""), m["path"].as_str().unwrap_or(""));
+            let path = full.as_str();
             let text = if m["binary"] == true || m["too_large"] == true {
                 ui.message.set(format!("{path} is not compared: it is binary or too large."));
                 ""
@@ -856,11 +859,14 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             true
         }
         // The index or HEAD may be other now: the sides read from git asked again.
-        "git_status" if m["repo"].as_str().unwrap_or("").is_empty() => {
+        "git_status" => {
+            let repo = m["repo"].as_str().unwrap_or("");
             for e in OPEN.with(|o| o.borrow().values().cloned().collect::<Vec<_>>()) {
                 if living(ui, &e.path).is_some() {
                     for half in [&e.left, &e.right] {
-                        ask_git(send, &half.source);
+                        if half.source.git_rev().is_some_and(|(_, p)| crate::scm::repos::split(ui, p).0 == repo) {
+                            ask_git(ui, send, &half.source);
+                        }
                     }
                 }
             }

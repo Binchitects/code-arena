@@ -228,16 +228,22 @@ pub fn act(ui: Ui, send: &Send, what: Act) {
     std::thread::spawn(move || done(work(&left, &right, &sels, how)));
 }
 
+/// A file's chosen text written into the index of the repository it is in.
+fn stage_text(ui: Ui, send: &Send, file: &str, text: String) {
+    let (repo, path) = crate::scm::repos::split(ui, file);
+    send(json!({"type": "git_stage_text", "repo": repo, "path": path, "text": text, "key": super::GIT_KEY}));
+}
+
 /// A command's new text used: sent to git or the agent's checkpoints, or put in the file's editor.
 fn finish(ui: Ui, send: &Send, e: &Rc<Entry>, what: Act, file: &str, taken: &str, text: String) {
     match what {
         Act::Stage => {
             super::set_side(&e.left, &text);
-            send(json!({"type": "git_stage_text", "repo": "", "path": file, "text": text, "key": super::GIT_KEY}));
+            stage_text(ui, send, file, text);
         }
         Act::Unstage => {
             super::set_side(&e.right, &text);
-            send(json!({"type": "git_stage_text", "repo": "", "path": file, "text": text, "key": super::GIT_KEY}));
+            stage_text(ui, send, file, text);
         }
         Act::Accept => {
             send(json!({"type": "changes_accept_text", "path": file, "text": text}));
@@ -386,6 +392,42 @@ mod tests {
         let back = work(&e.left.doc.text().to_string(), &now, &[(3, 3)], How::GiveBack).expect("touched");
         finish(ui, &send, &e, Act::Revert, "a.rs", &now, back);
         assert_eq!(ui.tab("a.rs").expect("tab").text(), "a\nB\nc\nd\n");
+    }
+
+    #[test]
+    fn a_file_of_a_repository_in_a_folder_is_read_and_staged_in_that_repository() {
+        use std::cell::RefCell;
+        let ui = Ui::new();
+        let asked = Rc::new(RefCell::new(Vec::<Value>::new()));
+        let kept = asked.clone();
+        let send: Send = Rc::new(move |v: Value| kept.borrow_mut().push(v));
+        super::super::register(ui, &send);
+        crate::scm::repos::take(
+            ui,
+            &json!({"type": "git_repositories", "repo": "", "items": [{"path": "", "name": "p"},
+                {"path": "lib", "name": "lib"}]}),
+            &send,
+        );
+        ui.take(&json!({"type": "file", "path": "lib/a.rs", "text": "a\nB\n", "modified": 1}), &send);
+        asked.borrow_mut().clear();
+        super::super::open(ui, &send, Source::Index("lib/a.rs".into()), Source::Live("lib/a.rs".into()));
+        let shown =
+            json!({"type": "git_show", "repo": "lib", "path": "a.rs", "rev": "", "working": false, "key": "compare"});
+        assert_eq!(*asked.borrow(), std::slice::from_ref(&shown), "asked of its own repository");
+        let e = super::super::entry("compare:index:lib/a.rs ↔ live:lib/a.rs").expect("open");
+        let reply = json!({"type": "git_shown", "repo": "lib", "path": "a.rs", "rev": "", "working": false,
+            "exists": true, "text": "a\nb\n", "key": "compare"});
+        assert!(super::super::take(ui, &reply, &send));
+        assert_eq!(e.left.doc.text().to_string(), "a\nb\n");
+        // Only its own repository's status asks for it again.
+        asked.borrow_mut().clear();
+        super::super::take(ui, &json!({"type": "git_status", "repo": "", "files": []}), &send);
+        assert!(asked.borrow().is_empty());
+        super::super::take(ui, &json!({"type": "git_status", "repo": "lib", "files": []}), &send);
+        assert_eq!(*asked.borrow(), [shown]);
+        asked.borrow_mut().clear();
+        finish(ui, &send, &e, Act::Stage, "lib/a.rs", "", "a\nB\n".into());
+        assert_eq!((asked.borrow()[0]["repo"].as_str(), asked.borrow()[0]["path"].as_str()), (Some("lib"), Some("a.rs")));
     }
 
     #[test]
