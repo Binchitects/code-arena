@@ -129,8 +129,11 @@ impl Area for Here {
                         Ok(path) => (path.clone(), format!("The report is saved in {path}.")),
                         Err(e) => (String::new(), e),
                     };
-                    send(&asked.out, json!({"type": "notice", "of": "project_export", "id": id, "format": format,
-                                            "path": path, "text": text, "error": error}));
+                    send(
+                        &asked.out,
+                        json!({"type": "notice", "of": "project_export", "id": id, "format": format,
+                                            "path": path, "text": text, "error": error}),
+                    );
                 });
             }
             _ => return false,
@@ -163,8 +166,11 @@ impl Area for Here {
                     (false, false) => take_out(ctx, &id).await,
                 };
                 let error = said.is_err();
-                send(&out, json!({"type": "notice", "of": "project_put_session", "id": id,
-                                  "text": said.unwrap_or_else(|e| e), "error": error}));
+                send(
+                    &out,
+                    json!({"type": "notice", "of": "project_put_session", "id": id,
+                                  "text": said.unwrap_or_else(|e| e), "error": error}),
+                );
                 send(&out, projects_reply(&Asked::of(ctx.sh), "all", "").await);
             }
             "project_new" => {
@@ -491,13 +497,16 @@ async fn view_reply(asked: &Asked, id: &str, window: &str) -> Value {
 fn page_json(p: &Value, base: &str, chat: Option<&str>) -> Value {
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
-    let task = |t: &Value| json!({"id": t["id"], "title": text(&t["title"]), "done": t["done"] == true,
-                                  "assignee": t["assignee"].as_str()});
+    let task = |t: &Value| {
+        json!({"id": t["id"], "title": text(&t["title"]), "done": t["done"] == true,
+                                  "assignee": t["assignee"].as_str()})
+    };
     let tasks = list(&p["tasks"]);
     let goals: Vec<Value> = list(&p["goals"])
         .iter()
         .map(|g| {
-            let of: Vec<Value> = tasks.iter().filter(|t| t["goalId"] == g["id"] && !g["id"].is_null()).map(task).collect();
+            let of: Vec<Value> =
+                tasks.iter().filter(|t| t["goalId"] == g["id"] && !g["id"].is_null()).map(task).collect();
             json!({"id": g["id"], "title": text(&g["title"]), "status": g["status"].as_str().unwrap_or("planned"),
                    "due_on": g["dueOn"].as_str(), "tasks": of})
         })
@@ -597,7 +606,12 @@ async fn export(asked: &Asked, id: &str, format: &str, window: &str, to: &str) -
 }
 
 /// A file's name in a folder that is not taken: `stem.ext`, else `stem (2).ext`, `stem (3).ext`…
-fn free_name(dir: &std::path::Path, stem: &str, ext: &str, taken: impl Fn(&std::path::Path) -> bool) -> std::path::PathBuf {
+fn free_name(
+    dir: &std::path::Path,
+    stem: &str,
+    ext: &str,
+    taken: impl Fn(&std::path::Path) -> bool,
+) -> std::path::PathBuf {
     let first = dir.join(format!("{stem}.{ext}"));
     if !taken(&first) {
         return first;
@@ -670,7 +684,7 @@ mod tests {
 
     #[test]
     fn a_window_is_a_day_to_three_months_ending_now_or_all_time() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-11-28T12:00:00Z").unwrap().to_utc();
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-28T12:00:00Z").expect("a time").to_utc();
         assert_eq!(window_query("7d", now), "from=2026-11-21T12:00:00.000Z&to=2026-11-28T12:00:00.000Z");
         assert_eq!(window_query("all", now), "");
         assert_eq!(window_of(&json!({"window": "24h"})), "24h");

@@ -9,13 +9,13 @@
 
 use std::collections::HashMap;
 
-use floem::{IntoView, View};
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::{CursorStyle, Style, TextOverflow};
 use floem::views::{
     Decorators, container, dyn_container, dyn_stack, empty, h_stack, h_stack_from_iter, label, scroll, tooltip,
     v_stack, v_stack_from_iter,
 };
+use floem::{IntoView, View};
 use serde_json::{Value, json};
 
 use crate::assistants;
@@ -205,7 +205,12 @@ pub fn stats(r: &Value) -> Vec<Stat> {
         stat(
             "Tokens",
             short(n("input") + n("cached") + n("output")),
-            format!("{} in ({} cached), {} out", short(n("input") + n("cached")), short(n("cached")), short(n("output"))),
+            format!(
+                "{} in ({} cached), {} out",
+                short(n("input") + n("cached")),
+                short(n("cached")),
+                short(n("output"))
+            ),
         ),
         stat("Requests", count(n("requests")), format!("{models} model{}", if models == 1 { "" } else { "s" })),
         stat("People", count(n("people")), format!("{} messages", count(n("messages")))),
@@ -213,7 +218,10 @@ pub fn stats(r: &Value) -> Vec<Stat> {
             tip: "People reading the answers and writing back (a longer break counts a minute)",
             ..stat("Active time", hours(n("active")), String::new())
         },
-        Stat { tip: "The models answering, requests at once counted once", ..stat("Agent time", hours(n("agent")), String::new()) },
+        Stat {
+            tip: "The models answering, requests at once counted once",
+            ..stat("Agent time", hours(n("agent")), String::new())
+        },
         Stat {
             tip: "People waiting for the answers: from each question to its answer's end",
             ..stat("Waiting", hours(n("waiting")), String::new())
@@ -373,11 +381,9 @@ fn tab_view(ui: Ui, send: Send, tab: &Tab) -> floem::AnyView {
     .style(move |s| s.gap(20.0).width_full().border_bottom(1.0).border_color(t.get().panel_border).margin_bottom(16.0));
     let body_key = create_memo(move |_| (section.get(), reply.get()));
     let (ui2, send2, id2) = (ui, send.clone(), id.clone());
-    let body = dyn_container(
-        move || body_key.get(),
-        move |(section, reply)| body(ui2, send2.clone(), &id2, section, reply),
-    )
-    .style(|s| s.width_full().min_width(0.0));
+    let body =
+        dyn_container(move || body_key.get(), move |(section, reply)| body(ui2, send2.clone(), &id2, section, reply))
+            .style(|s| s.width_full().min_width(0.0));
     let page = v_stack((head, tabs, body)).style(|s| s.width_full().max_width(1100.0).padding(24.0).min_width(0.0));
     scroll(container(page).style(|s| s.width_full().justify_center()))
         .style(move |s| s.size_full().background(t.get().editor_bg).color(t.get().editor_fg))
@@ -390,13 +396,16 @@ fn header(ui: Ui, send: Send, id: String, reply: floem::reactive::Memo<Option<Va
     let st = state(ui);
     let key = id.clone();
     let name = create_memo(move |_| {
-        reply.with(|r| r.as_ref().and_then(|r| r["project"]["name"].as_str().map(str::to_string))).unwrap_or_else(|| {
-            st.names.with(|n| n.get(&key).cloned()).unwrap_or_else(|| "Project".into())
-        })
+        reply
+            .with(|r| r.as_ref().and_then(|r| r["project"]["name"].as_str().map(str::to_string)))
+            .unwrap_or_else(|| st.names.with(|n| n.get(&key).cloned()).unwrap_or_else(|| "Project".into()))
     });
-    let tags_of = create_memo(move |_| reply.with(|r| r.as_ref().filter(|r| r["project"].is_object()).map(|r| tags(&r["project"]))).unwrap_or_default());
+    let tags_of = create_memo(move |_| {
+        reply.with(|r| r.as_ref().filter(|r| r["project"].is_object()).map(|r| tags(&r["project"]))).unwrap_or_default()
+    });
     let about = create_memo(move |_| {
-        reply.with(|r| r.as_ref().and_then(|r| r["project"]["description"].as_str().map(str::to_string)))
+        reply
+            .with(|r| r.as_ref().and_then(|r| r["project"]["description"].as_str().map(str::to_string)))
             .unwrap_or_default()
     });
     let url = create_memo(move |_| reply.with(|r| r.as_ref().and_then(|r| r["url"].as_str().map(str::to_string))));
@@ -441,23 +450,21 @@ fn section_tab(
     owner: floem::reactive::Memo<bool>,
     me: Section,
 ) -> impl IntoView {
-    label(move || me.title())
-        .on_click_stop(move |_| put(st.sections, &id, me))
-        .style(move |s| {
-            let c = t.get();
-            let s = s
-                .font_size(13.0)
-                .padding_vert(6.0)
-                .border_bottom(1.0)
-                .cursor(CursorStyle::Pointer)
-                .selectable(false)
-                .apply_if(me == Section::Settings && !owner.get(), |s| s.hide());
-            if shown.get() == me {
-                s.color(c.panel_title).border_color(c.panel_title_border)
-            } else {
-                s.color(c.panel_title_inactive).border_color(floem::peniko::Color::TRANSPARENT).hover(|s| s.color(c.fg))
-            }
-        })
+    label(move || me.title()).on_click_stop(move |_| put(st.sections, &id, me)).style(move |s| {
+        let c = t.get();
+        let s = s
+            .font_size(13.0)
+            .padding_vert(6.0)
+            .border_bottom(1.0)
+            .cursor(CursorStyle::Pointer)
+            .selectable(false)
+            .apply_if(me == Section::Settings && !owner.get(), |s| s.hide());
+        if shown.get() == me {
+            s.color(c.panel_title).border_color(c.panel_title_border)
+        } else {
+            s.color(c.panel_title_inactive).border_color(floem::peniko::Color::TRANSPARENT).hover(|s| s.color(c.fg))
+        }
+    })
 }
 
 /// The section shown: Arena's words while it is asked or when it did not answer.
@@ -483,7 +490,12 @@ fn body(ui: Ui, send: Send, id: &str, section: Section, reply: Option<Value>) ->
 }
 
 /// A dropdown as VS Code draws one: the choice in force and a chevron; a press opens the choices.
-fn dropdown(ui: Ui, words: String, lead: &'static str, choices: impl Fn() -> Vec<popup::Item> + 'static) -> impl IntoView {
+fn dropdown(
+    ui: Ui,
+    words: String,
+    lead: &'static str,
+    choices: impl Fn() -> Vec<popup::Item> + 'static,
+) -> impl IntoView {
     let t = ui.colors;
     let view = h_stack((
         icon(lead, 14.0).style(move |s| s.color(t.get().icon).apply_if(lead.is_empty(), |s| s.hide())),
@@ -555,10 +567,11 @@ fn overview(ui: Ui, send: Send, id: &str, reply: &Value) -> floem::AnyView {
                 label(move || format!("Budget: {line}")).style(move |s| s.font_size(13.0).color(t.get().fg)),
                 container(empty().style(move |s| {
                     let c = t.get();
-                    s.height_full()
-                        .width_pct(fill * 100.0)
-                        .border_radius(2.0)
-                        .background(if over { c.charts_orange } else { c.charts_blue })
+                    s.height_full().width_pct(fill * 100.0).border_radius(2.0).background(if over {
+                        c.charts_orange
+                    } else {
+                        c.charts_blue
+                    })
                 }))
                 .style(move |s| s.width_full().height(4.0).border_radius(2.0).background(t.get().widget_border)),
             ))
@@ -622,7 +635,13 @@ fn stat_card(t: Theme, s: Stat) -> floem::AnyView {
 }
 
 /// A table of uses: by whom or what, its requests, tokens and cost.
-fn uses_card(t: Theme, title: &'static str, note: Option<&'static str>, rows: &Value, none: &'static str) -> floem::AnyView {
+fn uses_card(
+    t: Theme,
+    title: &'static str,
+    note: Option<&'static str>,
+    rows: &Value,
+    none: &'static str,
+) -> floem::AnyView {
     let rows = rows.as_array().cloned().unwrap_or_default();
     let cell = move |text: String, width: f64, head: bool| {
         label(move || text.clone()).style(move |s| {
@@ -645,7 +664,13 @@ fn uses_card(t: Theme, title: &'static str, note: Option<&'static str>, rows: &V
         let head = line("Name".into(), "Requests".into(), "Tokens".into(), "Cost".into(), true);
         let list = v_stack_from_iter(rows.iter().map(|u| {
             let n = |k: &str| u[k].as_f64().unwrap_or(0.0);
-            line(u["name"].as_str().unwrap_or("").to_string(), count(n("requests")), short(n("tokens")), money(n("cost")), false)
+            line(
+                u["name"].as_str().unwrap_or("").to_string(),
+                count(n("requests")),
+                short(n("tokens")),
+                money(n("cost")),
+                false,
+            )
         }));
         v_stack((head, list)).style(|s| s.width_full()).into_any()
     };
@@ -653,7 +678,10 @@ fn uses_card(t: Theme, title: &'static str, note: Option<&'static str>, rows: &V
         t,
         v_stack((
             heading(t, title),
-            note.map_or_else(|| empty().into_any(), |n| words(t, n.into(), 12.0).style(|s| s.padding_bottom(6.0)).into_any()),
+            note.map_or_else(
+                || empty().into_any(),
+                |n| words(t, n.into(), 12.0).style(|s| s.padding_bottom(6.0)).into_any(),
+            ),
             body,
         ))
         .style(|s| s.width_full()),
@@ -667,7 +695,8 @@ fn work(t: Theme, p: &Value) -> floem::AnyView {
     let goals = p["goals"].as_array().cloned().unwrap_or_default();
     let loose = p["tasks"].as_array().cloned().unwrap_or_default();
     if goals.is_empty() && loose.is_empty() {
-        return words(t, "No goals or tasks yet: the model sets them as it works in the project.".into(), 13.0).into_any();
+        return words(t, "No goals or tasks yet: the model sets them as it works in the project.".into(), 13.0)
+            .into_any();
     }
     let task = move |k: &Value| {
         let done = k["done"] == true;
@@ -677,7 +706,10 @@ fn work(t: Theme, p: &Value) -> floem::AnyView {
             icon(if done { "pass" } else { "circle-large" }, 14.0)
                 .style(move |s| s.color(if done { t.get().charts_green } else { t.get().icon }).flex_shrink(0.0_f32)),
             label(move || title.clone()).style(move |s| {
-                s.font_size(13.0).color(if done { t.get().desc } else { t.get().fg }).min_width(0.0).text_overflow(TextOverflow::Wrap)
+                s.font_size(13.0)
+                    .color(if done { t.get().desc } else { t.get().fg })
+                    .min_width(0.0)
+                    .text_overflow(TextOverflow::Wrap)
             }),
             label(move || who.clone()).style(move |s| s.font_size(12.0).color(t.get().desc).flex_shrink(0.0_f32)),
         ))
@@ -691,8 +723,9 @@ fn work(t: Theme, p: &Value) -> floem::AnyView {
         let done = glyph == "pass-filled";
         v_stack((
             h_stack((
-                icon(glyph, 16.0)
-                    .style(move |s| s.color(if done { t.get().charts_green } else { t.get().charts_blue }).flex_shrink(0.0_f32)),
+                icon(glyph, 16.0).style(move |s| {
+                    s.color(if done { t.get().charts_green } else { t.get().charts_blue }).flex_shrink(0.0_f32)
+                }),
                 label(move || title.clone()).style(move |s| bold(s).font_size(13.0).color(t.get().fg).min_width(0.0)),
                 label(move || format!("{said}{due}")).style(move |s| s.font_size(12.0).color(t.get().desc)),
             ))
@@ -871,11 +904,15 @@ fn chat_row(ui: Ui, send: Send, c: Value) -> impl IntoView {
             .border_radius(4.0)
             .apply_if(may, |s| s.cursor(CursorStyle::Pointer).hover(|s| s.background(t.get().list_hover)))
     });
-    if tip.is_empty() { row.into_any() } else { tooltip(row, move || {
-        let tip = tip.clone();
-        label(move || tip.clone())
-    })
-    .into_any() }
+    if tip.is_empty() {
+        row.into_any()
+    } else {
+        tooltip(row, move || {
+            let tip = tip.clone();
+            label(move || tip.clone())
+        })
+        .into_any()
+    }
 }
 
 /// People: each person and group in it, with their role.
@@ -896,12 +933,21 @@ fn people(t: Theme, p: &Value) -> floem::AnyView {
                     icon(glyph, 16.0).style(move |s| s.color(t.get().icon).flex_shrink(0.0_f32)),
                     label(move || name.clone()).style(move |s| s.font_size(13.0).color(t.get().fg)),
                     label(move || email.clone()).style(move |s| {
-                        s.font_size(12.0).color(t.get().desc).flex_grow(1.0_f32).min_width(0.0).text_overflow(TextOverflow::Ellipsis)
+                        s.font_size(12.0)
+                            .color(t.get().desc)
+                            .flex_grow(1.0_f32)
+                            .min_width(0.0)
+                            .text_overflow(TextOverflow::Ellipsis)
                     }),
                     label(move || role).style(move |s| s.font_size(12.0).color(t.get().desc).flex_shrink(0.0_f32)),
                 ))
                 .style(move |s| {
-                    s.gap(8.0).items_center().width_full().padding_vert(4.0).border_bottom(1.0).border_color(t.get().widget_border)
+                    s.gap(8.0)
+                        .items_center()
+                        .width_full()
+                        .padding_vert(4.0)
+                        .border_bottom(1.0)
+                        .border_color(t.get().widget_border)
                 })
             },
         )
@@ -918,9 +964,8 @@ fn settings(t: Theme, reply: &Value) -> floem::AnyView {
     let list = v_stack_from_iter(rows.into_iter().map(move |(name, value)| {
         h_stack((
             label(move || name).style(move |s| s.font_size(13.0).color(t.get().desc).width(160.0).flex_shrink(0.0_f32)),
-            label(move || value.clone()).style(move |s| {
-                s.font_size(13.0).color(t.get().fg).min_width(0.0).text_overflow(TextOverflow::Wrap)
-            }),
+            label(move || value.clone())
+                .style(move |s| s.font_size(13.0).color(t.get().fg).min_width(0.0).text_overflow(TextOverflow::Wrap)),
         ))
         .style(|s| s.gap(8.0).padding_vert(4.0).width_full())
     }));
@@ -928,8 +973,12 @@ fn settings(t: Theme, reply: &Value) -> floem::AnyView {
         Some(u) => button(t, "Edit in Arena", false, move || crate::citations::browse(&u)).into_any(),
         None => empty().into_any(),
     };
-    card(t, v_stack((heading(t, "The project"), list, container(edit).style(|s| s.padding_top(10.0)))).style(|s| s.width_full()))
-        .into_any()
+    card(
+        t,
+        v_stack((heading(t, "The project"), list, container(edit).style(|s| s.padding_top(10.0))))
+            .style(|s| s.width_full()),
+    )
+    .into_any()
 }
 
 /// What it adds to the window's registries, once at start: the tab's kind, Open the Session's Project, and the
@@ -999,7 +1048,10 @@ mod tests {
 
     #[test]
     fn money_counts_and_times_read_as_on_arenas_page() {
-        assert_eq!((money(1234.5), money(0.0), money(0.00123)), ("$1,234.50".into(), "$0.00".into(), "$0.00123".into()));
+        assert_eq!(
+            (money(1234.5), money(0.0), money(0.00123)),
+            ("$1,234.50".into(), "$0.00".into(), "$0.00123".into())
+        );
         assert_eq!((short(950.0), short(12_345.0), short(4_000_000.0)), ("950".into(), "12.3K".into(), "4M".into()));
         assert_eq!((count(9_999.0), count(12_000.0)), ("9,999".into(), "12K".into()));
         assert_eq!((hours(720.0), hours(11_100.0)), ("12 min".into(), "3 h 05 min".into()));
@@ -1026,7 +1078,10 @@ mod tests {
         let open = json!({"role": "contributor", "status": "active"});
         let (said, offer) = this_session("p1", &open, Some(&("p1".into(), "Pay".into())));
         assert!(said.starts_with("It counts to this project") && offer == Offer::TakeOut);
-        assert_eq!(this_session("p1", &open, Some(&("p2".into(), "Wiki".into()))), ("It counts to Wiki.".into(), Offer::PutIn));
+        assert_eq!(
+            this_session("p1", &open, Some(&("p2".into(), "Wiki".into()))),
+            ("It counts to Wiki.".into(), Offer::PutIn)
+        );
         let (said, offer) = this_session("p1", &json!({"role": "viewer", "status": "active"}), None);
         assert_eq!(said, "It is in no project.");
         assert_eq!(offer, Offer::Words("Viewers see it; its contributors and owners put sessions in it."));
@@ -1043,9 +1098,15 @@ mod tests {
 
     #[test]
     fn tags_goals_chats_and_settings_read_as_the_page_says_them() {
-        assert_eq!(tags(&json!({"role": "owner", "global": true, "status": "archived"})), "Owner \u{b7} Global \u{b7} Archived");
+        assert_eq!(
+            tags(&json!({"role": "owner", "global": true, "status": "archived"})),
+            "Owner \u{b7} Global \u{b7} Archived"
+        );
         assert_eq!((goal_look("done").1, goal_look("whatever").1), ("Done", "Planned"));
-        assert_eq!((chat_icon("session"), chat_icon("room"), chat_icon("chat")), ("terminal", "organization", "comment-discussion"));
+        assert_eq!(
+            (chat_icon("session"), chat_icon("room"), chat_icon("chat")),
+            ("terminal", "organization", "comment-discussion")
+        );
         let rows = settings_rows(&json!({"name": "Pay", "budget": 50.0, "stop_at_budget": true}));
         assert_eq!(rows[0], ("Name", "Pay".to_string()));
         assert_eq!((rows[4].1.as_str(), rows[6].1.as_str()), ("$50.00", "Requests stop"));

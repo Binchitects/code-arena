@@ -190,12 +190,8 @@ impl ArenaClient {
         let net = |e: reqwest::Error| ArenaError::Net(ca_net::explain(&e));
         let sep = if window.is_empty() { "" } else { "&" };
         let path = format!("/api/projects/{}/report/export?format={}{sep}{window}", escaped(id), escaped(format));
-        let res = self
-            .untimed(Method::GET, &path)
-            .timeout(std::time::Duration::from_secs(120))
-            .send()
-            .await
-            .map_err(net)?;
+        let res =
+            self.untimed(Method::GET, &path).timeout(std::time::Duration::from_secs(120)).send().await.map_err(net)?;
         let status = res.status();
         if !status.is_success() {
             let content_type =
