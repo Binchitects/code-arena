@@ -396,13 +396,27 @@ impl Kernel {
         let _ = stdin.flush().await;
     }
 
-    /// Ends it, saying why to the run it was running.
+    /// Ends it, and the programs its cells started, saying why to the run it was running.
     fn stop(&self, why: &str) {
         lock(&self.now).ending.get_or_insert_with(|| why.to_string());
+        self.signal_all(true);
         if let Some(c) = lock(&self.child).as_mut() {
             let _ = c.start_kill();
         }
     }
+
+    /// A signal to its whole process group (it leads its own), as Jupyter's are sent: a program a cell runs
+    /// (`os.system`, `subprocess`) gets it too. `kill`: SIGKILL, else SIGINT.
+    #[cfg(unix)]
+    fn signal_all(&self, kill: bool) {
+        use nix::sys::signal::{Signal, killpg};
+        if let Some(pid) = self.pid.and_then(|p| i32::try_from(p).ok()) {
+            let _ = killpg(nix::unistd::Pid::from_raw(pid), if kill { Signal::SIGKILL } else { Signal::SIGINT });
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn signal_all(&self, _kill: bool) {}
 
     /// The cell it runs gets a KeyboardInterrupt (nothing when it runs none).
     fn interrupt(&self, kernels: &Kernels, out: &broadcast::Sender<String>) {
@@ -410,9 +424,7 @@ impl Kernel {
             return;
         }
         #[cfg(unix)]
-        if let Some(pid) = self.pid.and_then(|p| i32::try_from(p).ok()) {
-            let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGINT);
-        }
+        self.signal_all(false);
         #[cfg(not(unix))]
         {
             let _ = kernels.take(|k| k.path == self.path);
@@ -702,6 +714,20 @@ mod tests {
         k.interrupt(&kernels, &out);
         let got = replies(&mut rx, "c").await;
         assert!(got.iter().any(|v| v["output"]["ename"] == "KeyboardInterrupt"), "{got:?}");
+
+        // A program the cell runs is stopped with it.
+        k.submit(&out, &json!("p"), "import os\nprint('waiting')\nos.system('sleep 30')").await;
+        loop {
+            let v: Value = serde_json::from_str(&rx.recv().await.expect("reply")).expect("json");
+            if v["type"] == "nb_output" && v["run"] == "p" {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let asked = std::time::Instant::now();
+        k.interrupt(&kernels, &out);
+        let _ = replies(&mut rx, "p").await;
+        assert!(asked.elapsed() < Duration::from_secs(10));
 
         k.submit(&out, &json!("d"), "x").await;
         let got = replies(&mut rx, "d").await;
