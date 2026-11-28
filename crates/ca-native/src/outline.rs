@@ -18,6 +18,8 @@ use floem::views::{
 };
 use syntect::parsing::{ParseState, Scope, ScopeStack};
 
+use floem::views::editor::core::xi_rope::Rope;
+
 use crate::colors::Colors;
 use crate::highlight::{SYNTAXES, syntax_for};
 use crate::icons::icon;
@@ -232,8 +234,43 @@ pub fn symbols(path: &str, text: &str) -> Vec<Symbol> {
     out
 }
 
+/// What finds a file's symbols in place of its grammar (a language server): given the window, the file, its text and
+/// what to do with them, true when it took them on (it then always calls `done`, with its grammar's at worst).
+pub type Finder = Rc<dyn Fn(Ui, &str, &Rope, Box<dyn FnOnce(Vec<Symbol>)>) -> bool>;
+
+thread_local! {
+    static FINDER: std::cell::RefCell<Option<Finder>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The finder of symbols that is asked first, from a part's `register`; a later one replaces the earlier.
+pub fn finder(f: impl Fn(Ui, &str, &Rope, Box<dyn FnOnce(Vec<Symbol>)>) -> bool + 'static) {
+    FINDER.with(|x| *x.borrow_mut() = Some(Rc::new(f)));
+}
+
+/// A file's symbols found: by the finder when it takes them on, else from its grammar off the window's thread.
+/// `done` may be called on either thread.
+pub fn find(ui: Ui, path: &str, text: Rope, done: impl FnOnce(Vec<Symbol>) + std::marker::Send + 'static) {
+    let mut done = Some(done);
+    if let Some(f) = FINDER.with(|x| x.borrow().clone()) {
+        let slot = Rc::new(std::cell::RefCell::new(done.take()));
+        let held = slot.clone();
+        let took = f(ui, path, &text, Box::new(move |found| {
+            if let Some(done) = held.borrow_mut().take() {
+                done(found)
+            }
+        }));
+        if took {
+            return;
+        }
+        done = slot.borrow_mut().take();
+    }
+    let Some(done) = done else { return };
+    let path = path.to_string();
+    std::thread::spawn(move || done(symbols(&path, &text.to_string())));
+}
+
 /// A definition's line as its tooltip shows it: trimmed, its opening brace or colon left off, at most 200 characters.
-fn detail_of(line: &str) -> String {
+pub fn detail_of(line: &str) -> String {
     let line = line.trim();
     let line = line.strip_suffix('{').or_else(|| line.strip_suffix(':')).unwrap_or(line).trim_end();
     match line.char_indices().nth(200) {
@@ -431,7 +468,7 @@ fn follow(ui: Ui) {
             busy.set(false);
             finished.update(|n| *n += 1);
         });
-        std::thread::spawn(move || done(symbols(&path, &rope.to_string())));
+        find(ui, &path, rope, done);
     };
     ui.scope.create_effect(move |shown: Option<Option<Option<String>>>| {
         let active = ui.active.get();
