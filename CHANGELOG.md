@@ -68,6 +68,18 @@ Sections used:
   there. Close Workspace takes the added folders out, and Open Workspace Configuration File opens
   the file. While a file is open, adding or removing a folder rewrites its folders and keeps its
   comments and settings. The Explorer's title is then '<NAME> (WORKSPACE)'.
+- **Breakpoints in the editor.** Click the glyph margin or press F9 to add or remove a breakpoint.
+  Right-click the margin to add a conditional breakpoint or a logpoint, or to edit, disable or
+  remove one. Breakpoints are drawn as in VS Code (red, conditional, logpoint diamond, grey when
+  disabled, hollow until verified), follow your edits and are kept for the folder. Every debug
+  session gets them, and changes made while it runs are sent to it.
+- **Where the program stopped.** While stopped, the top frame's line is yellow with VS Code's arrow,
+  a frame chosen in the call stack is green, and the variables' values show at the ends of the lines
+  that name them (debug.inlineValues). Resting the pointer on a name or `a.b.c` shows its value.
+- **Run to Cursor and Jump to Cursor.** Both are in the editor's context menu while the program is
+  stopped. Run to Cursor runs the program to the caret's line. Jump to Cursor moves the next
+  statement there when the debugger can. The Run menu has Toggle Breakpoint, Conditional
+  Breakpoint... and Logpoint...
 
 ### :bug: Bugs fixed
 
