@@ -83,6 +83,7 @@ const TABLE: &[(&str, &str, &str, Option<&str>)] = &[
     ("f5", "workbench.action.debug.start", "!inDebugMode", None),
     ("ctrl+f5", "workbench.action.debug.run", "!inDebugMode", None),
     ("f5", "workbench.action.debug.continue", "inDebugMode && debugState == 'stopped'", None),
+    ("f6", "workbench.action.debug.pause", "inDebugMode && debugState == 'running'", None),
     ("shift+f5", "workbench.action.debug.stop", "inDebugMode", None),
     ("ctrl+shift+f5", "workbench.action.debug.restart", "inDebugMode", None),
     ("f10", "workbench.action.debug.stepOver", "inDebugMode && debugState == 'stopped'", None),

@@ -6,9 +6,11 @@ use serde_json::Value;
 use crate::state::{Send, Ui};
 
 pub mod editor;
+pub mod launch;
 pub mod session;
 pub mod source_tab;
 pub mod toolbar;
+pub mod views;
 
 /// What it adds to the window's registries, once at start.
 pub fn register(_ui: Ui, _send: &Send) {

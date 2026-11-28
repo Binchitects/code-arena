@@ -55,6 +55,7 @@ pub const SKIP_SHELL: &[&str] = &[
     "workbench.action.debug.stepOver",
     "workbench.action.debug.stepInto",
     "workbench.action.debug.stepOut",
+    "workbench.action.debug.pause",
     "workbench.action.tasks.build",
     "workbench.action.terminal.toggleTerminal",
     "workbench.action.terminal.focus",

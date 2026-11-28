@@ -145,6 +145,7 @@ pub const MODULES: &[Module] = &[
     module!(context_panel),
     module!(debug),
     module!(debug::editor),
+    module!(debug::launch),
     module!(debug::session),
     module!(debug::toolbar),
     module!(debug_console),
