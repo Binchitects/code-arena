@@ -402,10 +402,12 @@ pub fn shown(t: &Tool) -> Shown {
     }
 }
 
-/// The language a long argument is highlighted in: a command's the shell's, a file's content by its path.
+/// The language a long argument is highlighted in: a command's the shell's, a code mode program's Python's, a
+/// file's content by its path.
 pub fn lang_of(t: &Tool, key: &str) -> String {
     match key {
         "command" => "sh".into(),
+        "code" if t.name == "run_code" => "python".into(),
         _ => t.arguments["path"]
             .as_str()
             .and_then(|p| p.rsplit_once('.'))
@@ -423,6 +425,13 @@ mod tests {
 
     fn call(name: &str, arguments: Value) -> Tool {
         Tool { name: name.into(), arguments, done: true, ok: true, ..Tool::default() }
+    }
+
+    #[test]
+    fn a_long_argument_is_highlighted_in_its_language() {
+        assert_eq!(lang_of(&call("run_shell", json!({"command": "ls"})), "command"), "sh");
+        assert_eq!(lang_of(&call("run_code", json!({"code": "print(1)"})), "code"), "python");
+        assert_eq!(lang_of(&call("write_file", json!({"path": "a/b.rs", "content": "x"})), "content"), "rs");
     }
 
     #[test]
