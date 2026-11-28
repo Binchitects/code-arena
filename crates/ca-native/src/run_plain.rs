@@ -3,8 +3,9 @@
 //!
 //! How a run is asked for:
 //!
-//! 1. The command lists the configurations (`run_configs{asked: "run_without_debugging"}`): one is run at once,
-//!    several are offered in a pick ("Select a launch configuration"), the last one run lit first.
+//! 1. The command lists the configurations (`run_configs{asked: "run_without_debugging"}`): as VS Code does,
+//!    the one chosen for F5 (else launch.json's first) is run at once; with none in launch.json, a single detected
+//!    one is run and several are offered in a pick ("Select a launch configuration"), the last one run lit first.
 //! 2. `run_start{name, context}` ([`start`], which the Run and Debug view also calls): `context` is the editor's
 //!    file, line and selection, as for a task.
 //! 3. The session may answer `run_needs{name, inputs}` (asked as a task's are, then sent again with the answers),
@@ -89,11 +90,29 @@ fn rows(m: &Value) -> Vec<quick::Item> {
         .collect()
 }
 
+/// The configuration Ctrl+F5 runs without a pick, as VS Code's does: the one chosen for F5 (`selected`) when it is
+/// still listed and not a compound, else launch.json's first shown. None when launch.json has none: the detected ones
+/// are picked from.
+pub fn chosen(m: &Value, selected: Option<&str>) -> Option<String> {
+    let shown: Vec<&Value> =
+        m["configurations"].as_array().into_iter().flatten().filter(|c| c["hidden"] != true).collect();
+    let named = |name: &str| shown.iter().any(|c| c["name"] == name);
+    if let Some(name) = selected.filter(|n| named(n)) {
+        return Some(name.to_string());
+    }
+    shown.iter().find(|c| c["source"] != "detected").and_then(|c| c["name"].as_str()).map(String::from)
+}
+
 /// The session's list, taken when it was asked for a run.
 fn listed(ui: Ui, send: &Send, m: &Value) {
     let errors: Vec<&str> = m["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     if !errors.is_empty() {
         toast::warning(ui, &errors.iter().take(3).copied().collect::<Vec<_>>().join(" "));
+    }
+    let selected = crate::debug::session::state(ui).selected.get_untracked();
+    if let Some(name) = chosen(m, selected.as_deref()) {
+        start(ui, send, &name);
+        return;
     }
     let items = rows(m);
     let send = send.clone();
@@ -191,5 +210,24 @@ mod tests {
         let items = rows(&m);
         let seen: Vec<(&str, &str)> = items.iter().map(|i| (i.id.as_str(), i.group.as_str())).collect();
         assert_eq!(seen, [("App", "launch.json"), ("Rust: x", "detected")]);
+    }
+
+    #[test]
+    fn ctrl_f5_runs_the_chosen_configuration_else_launch_json_first_else_asks() {
+        let m = json!({"configurations": [
+            {"name": "Secret", "source": "launch", "hidden": true},
+            {"name": "App", "source": "launch"},
+            {"name": "Tests", "source": "launch"},
+            {"name": "Rust: x", "source": "detected"},
+        ], "compounds": [{"name": "Both"}]});
+        assert_eq!(chosen(&m, Some("Tests")).as_deref(), Some("Tests"));
+        assert_eq!(chosen(&m, Some("Rust: x")).as_deref(), Some("Rust: x"));
+        // A compound, a hidden one or one gone from launch.json is not run: launch.json's first shown is.
+        assert_eq!(chosen(&m, Some("Both")).as_deref(), Some("App"));
+        assert_eq!(chosen(&m, Some("Secret")).as_deref(), Some("App"));
+        assert_eq!(chosen(&m, Some("Gone")).as_deref(), Some("App"));
+        assert_eq!(chosen(&m, None).as_deref(), Some("App"));
+        let detected = json!({"configurations": [{"name": "A", "source": "detected"}, {"name": "B", "source": "detected"}]});
+        assert_eq!(chosen(&detected, None), None);
     }
 }
