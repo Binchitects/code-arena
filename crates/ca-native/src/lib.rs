@@ -87,6 +87,7 @@ mod providers;
 mod quick_modes;
 mod review;
 mod run_debug;
+mod run_plain;
 mod save;
 mod scm;
 mod search;

@@ -12,6 +12,9 @@
 //! - `processes{asked?}` [T] is answered with `processes{asked, items: [{pid, name, command}]}`, what
 //!   `${command:pickProcess}` offers.
 //!
+//! - `run_start{name, inputs?, context?, allow?}` [T] and `run_stop{terminal}` [T]: Run Without Debugging, the
+//!   configuration as a plain program in a terminal of its own ([`run`] says how and what is answered).
+//!
 //! `asked` comes back as it was sent, so the face knows what it listed them for. Nothing of the folder's runs to
 //! answer any of them: launch.json and the project's files are read, the adapters found outside the folder are
 //! asked their versions. A configuration is made ready to start by [`configs::resolve`] (its variables, inputs and
@@ -21,6 +24,7 @@
 
 pub mod adapters;
 pub mod configs;
+pub mod run;
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -33,11 +37,31 @@ use crate::ide_ext::{Area, Rule, Shared, kind, send};
 pub struct Here;
 
 impl Area for Here {
-    const MESSAGES: &'static [(&'static str, Rule)] =
-        &[("debug_adapters", Rule::Turn), ("run_configs", Rule::Turn), ("processes", Rule::Turn)];
+    const MESSAGES: &'static [(&'static str, Rule)] = &[
+        ("debug_adapters", Rule::Turn),
+        ("run_configs", Rule::Turn),
+        ("processes", Rule::Turn),
+        ("run_start", Rule::Turn),
+        ("run_stop", Rule::Turn),
+    ];
+
+    fn start(sh: &Shared) {
+        crate::ide_trust::on_revoke(&sh.kept, "ide_dap", run::stop_all);
+    }
 
     fn shared(sh: &Shared, m: &Value) -> bool {
         let (sh, m) = (sh.clone(), m.clone());
+        match kind(&m) {
+            "run_start" => {
+                tokio::spawn(run::start(sh, m));
+                return true;
+            }
+            "run_stop" => {
+                tokio::task::spawn_blocking(move || run::stop(&sh, &m));
+                return true;
+            }
+            _ => {}
+        }
         let reply: fn(&Shared, &Value) -> Value = match kind(&m) {
             "debug_adapters" => adapters_message,
             "run_configs" => configs_message,
@@ -221,7 +245,6 @@ fn from_ps() -> Vec<Value> {
 
 /// The processes as the options of a pickProcess input (`[{label, value, description}]`, as the window's
 /// `tasks_run::ask_of` reads them).
-#[allow(dead_code)] // For a debug session's start (`debug_start`), which builds on this.
 pub fn pick_options(items: &[Value]) -> Vec<Value> {
     items
         .iter()
