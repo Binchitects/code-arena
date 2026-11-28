@@ -153,6 +153,7 @@ pub const TAKEN: &[&str] = &[
     "term_out",
     "term_exit",
     "term_started",
+    "problems",
     "ui_action",
     "status_line",
 ];

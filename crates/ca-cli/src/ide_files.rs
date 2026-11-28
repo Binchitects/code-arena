@@ -1011,9 +1011,25 @@ impl Side {
     /// A terminal the driver starts itself (a task, a run, a debuggee: `kind` is "task", "run" or "debug"): every
     /// face is told with `term_started{id, title, kind}` before its first output, so the window shows it at once.
     /// Its number, from [`FIRST_DRIVER_TERM`].
-    /// Its output is also given to `tap` as it comes, every piece of it (a task's problem matchers read it so):
-    /// `tap` is let go once the output has ended, before `term_exit` is sent.
-    pub fn term_start(
+    pub fn term_start(&self, title: &str, kind: &str, program: &Path, args: &[String], cwd: &Path) -> u64 {
+        self.term_started(title, kind, program, args, cwd, None)
+    }
+
+    /// [`Side::term_start`], its output also given to `tap` as it comes, every piece of it (a task's problem
+    /// matchers read it so): `tap` is let go once the output has ended, before `term_exit` is sent.
+    pub fn term_start_read(
+        &self,
+        title: &str,
+        kind: &str,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        tap: std::sync::mpsc::Sender<String>,
+    ) -> u64 {
+        self.term_started(title, kind, program, args, cwd, Some(tap))
+    }
+
+    fn term_started(
         &self,
         title: &str,
         kind: &str,
@@ -2186,7 +2202,7 @@ mod tests {
     #[test]
     fn a_terminal_says_it_is_code_arenas_and_the_driver_starts_its_own() {
         let (d, s, mut rx) = side();
-        let id = s.term_start("Task - build", "task", Path::new("/bin/sh"), &[], d.path(), None);
+        let id = s.term_start("Task - build", "task", Path::new("/bin/sh"), &[], d.path());
         assert!(id >= FIRST_DRIVER_TERM);
         let first: Value = serde_json::from_str(&rx.blocking_recv().expect("message")).expect("json");
         assert_eq!(first, json!({"type": "term_started", "id": id, "title": "Task - build", "kind": "task"}));

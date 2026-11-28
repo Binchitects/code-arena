@@ -998,7 +998,10 @@ async fn run_fresh(
                 (Some(tx), Some(rx))
             }
         };
-        let start = || sh.side.term_start(&title, "task", &program, &args, &cwd, tap);
+        let start = || match tap {
+            Some(tap) => sh.side.term_start_read(&title, "task", &program, &args, &cwd, tap),
+            None => sh.side.term_start(&title, "task", &program, &args, &cwd),
+        };
         let mut matching = None;
         let terminal = match r.claim(&label, start) {
             // Asked twice at once (Run Build Task pressed again while its dependencies ran): one terminal.

@@ -276,7 +276,7 @@ fn pattern_of(v: &Value) -> Result<Pattern, String> {
         message: n("message").or(Some(0)),
     };
     if !whole_file && pat.location.is_none() && pat.line.is_none() {
-        // VS Code's own default for a pattern that names neither: the place in the second group.
+        // A pattern that names neither: the place is taken from the second group, the file being the first.
         pat.location = Some(2);
     }
     Ok(pat)
@@ -561,8 +561,10 @@ impl Watch {
                     changed.problems |= !l.found.is_empty();
                     l.found.clear();
                 }
+                // A problem said twice (MSBuild says each again in its summary) is kept once.
                 if room > 0
                     && let Some(f) = l.matched(line, &self.root)
+                    && !l.found.contains(&f)
                 {
                     l.found.push(f);
                     room -= 1;
@@ -688,5 +690,10 @@ mod tests {
         let many: String = (0..MOST_PROBLEMS + 10).map(|i| format!("a.c:{}:1: error: e\n", i + 1)).collect();
         w.feed(&many);
         assert_eq!(w.items().len(), MOST_PROBLEMS);
+        let mut w = watch("$msCompile");
+        let line = "P.cs(1,2): error CS1: Broken\n";
+        w.feed(line);
+        assert!(!w.feed(line).problems, "said again in the summary");
+        assert_eq!(w.items().len(), 1);
     }
 }
