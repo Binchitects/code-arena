@@ -11,7 +11,7 @@
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use floem::context::PaintCx;
-use floem::kurbo::{Arc, Cap, Circle, Stroke};
+use floem::kurbo::{Arc, BezPath, Cap, Circle, ParamCurve, PathSeg, Shape, Stroke};
 use floem::peniko::Color;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_memo};
 use floem::style::CursorStyle;
@@ -353,10 +353,31 @@ impl View for Ring {
                 Level::Near => c.warning,
                 Level::Fine => c.progress,
             };
-            let arc = Arc::new(center, (6.0, 6.0), -FRAC_PI_2, TAU * share.min(1.0), 0.0);
-            cx.stroke(&arc, color, &stroke);
+            cx.stroke(&share_arc(center, share), color, &stroke);
         }
     }
+}
+
+/// The share as an arc from the top, clockwise, made of quadratic pieces only: the window's GPU renderer strokes
+/// lines and quadratic curves but stops at a cubic one, and a kurbo arc is made of cubics.
+fn share_arc(center: floem::kurbo::Point, share: f64) -> BezPath {
+    let arc = Arc::new(center, (6.0, 6.0), -FRAC_PI_2, TAU * share.min(1.0), 0.0);
+    let mut path = BezPath::new();
+    for (i, seg) in arc.path_segments(0.1).enumerate() {
+        if i == 0 {
+            path.move_to(seg.start());
+        }
+        match seg {
+            PathSeg::Line(l) => path.line_to(l.p1),
+            PathSeg::Quad(q) => path.quad_to(q.p1, q.p2),
+            PathSeg::Cubic(c) => {
+                for (_, _, q) in c.to_quads(0.05) {
+                    path.quad_to(q.p1, q.p2);
+                }
+            }
+        }
+    }
+    path
 }
 
 /// The ring's button: the ring and the share, hidden until the session said its window.
@@ -660,6 +681,26 @@ fn popover(ui: Ui, send: &Send) -> AnyView {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_share_is_drawn_without_cubic_curves_and_ends_where_the_arc_does() {
+        use floem::kurbo::{ParamCurve, PathSeg, Point, Shape};
+        let center = Point::new(10.0, 10.0);
+        for share in [0.01, 0.25, 0.5, 0.9, 1.0, 1.5] {
+            let path = super::share_arc(center, share);
+            let segs: Vec<PathSeg> = path.path_segments(0.1).collect();
+            assert!(!segs.is_empty(), "{share}");
+            assert!(segs.iter().all(|s| !matches!(s, PathSeg::Cubic(_))), "{share}");
+            // From the top, and every point on the ring's circle.
+            assert!((segs[0].start() - Point::new(10.0, 4.0)).hypot() < 1e-6, "{share}");
+            for s in &segs {
+                for t in [0.0, 0.5, 1.0] {
+                    let d = (s.eval(t) - center).hypot();
+                    assert!((d - 6.0).abs() < 0.05, "{share}: {d}");
+                }
+            }
+        }
+    }
+
     use super::*;
 
     fn window(used: u64, size: u64, at: u64) -> Window {
