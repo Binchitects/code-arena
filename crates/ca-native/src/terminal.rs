@@ -1494,6 +1494,67 @@ fn copy(ui: Ui) -> bool {
     true
 }
 
+/// Whether the terminal shown has text selected (Copy may run).
+fn selected(ui: Ui) -> bool {
+    shown(ui).and_then(|id| with(id, |em| em.has_selection())).unwrap_or(false)
+}
+
+/// VS Code's Terminal: Select All, on the terminal shown.
+pub fn select_all(ui: Ui) {
+    if let Some(id) = shown(ui) {
+        with(id, Emulator::select_all);
+        redraw(ui);
+    }
+}
+
+pub const COPY_SELECTION: &str = "workbench.action.terminal.copySelection";
+pub const PASTE: &str = "workbench.action.terminal.paste";
+pub const SELECT_ALL: &str = "workbench.action.terminal.selectAll";
+
+/// VS Code's menu of a right-click in the terminal: New Terminal and Split Terminal; Copy (while text is selected),
+/// Paste, Select All; Clear; Kill Terminal. A terminal's tab has its own (`Menu::TerminalTab`): Split Terminal and
+/// Kill Terminal. Split Terminal is not there yet, and is drawn dimmed.
+fn add_menus() {
+    use crate::menus::{Menu, add, item, soon};
+    let split = || soon("Split Terminal", "Ctrl+Shift+5");
+    add(Menu::TerminalContext, item(crate::workbench::NEW_TERMINAL).title("New Terminal").group("1_create"));
+    add(Menu::TerminalContext, split().group("1_create"));
+    add(Menu::TerminalContext, item(COPY_SELECTION).title("Copy").group("2_edit"));
+    add(Menu::TerminalContext, item(PASTE).title("Paste").group("2_edit"));
+    add(Menu::TerminalContext, item(SELECT_ALL).title("Select All").group("2_edit"));
+    add(Menu::TerminalContext, item(crate::workbench::CLEAR_TERMINAL).title("Clear").group("3_clear"));
+    add(Menu::TerminalContext, item(crate::workbench::KILL_TERMINAL).title("Kill Terminal").group("4_kill"));
+    add(Menu::TerminalTab, split().group("1_split"));
+    add(Menu::TerminalTab, item(crate::workbench::KILL_TERMINAL).title("Kill Terminal").group("2_kill"));
+}
+
+/// The terminal's commands of the clipboard and the selection, as VS Code's. Their keys (Ctrl+Shift+C, Ctrl+Shift+V)
+/// are the default table's, the terminal's only (`terminalFocus`).
+fn add_commands() {
+    use crate::commands::{add, command};
+    add(command(COPY_SELECTION, "Terminal", "Copy Selection", |ui, _| {
+        copy(ui);
+    })
+    .enabled(selected));
+    add(command(PASTE, "Terminal", "Paste into Active Terminal", |ui, send| paste(ui, send))
+        .enabled(|ui| matches!(ui.term.get_untracked(), State::Running(_))));
+    add(command(SELECT_ALL, "Terminal", "Select All", |ui, _| select_all(ui)).enabled(|ui| shown(ui).is_some()));
+}
+
+/// What a right-click in the screen does (`terminal.integrated.rightClickBehavior`).
+fn right_click(ui: Ui) -> String {
+    settings::text(ui, "terminal.integrated.rightClickBehavior", None)
+}
+
+/// A right-click's menu, by the pointer in `view`; the screen (`back`) has the keys again once it closes.
+fn open_menu(ui: Ui, send: &Send, view: ViewId, e: &Event, menu: crate::menus::Menu, back: Option<ViewId>) {
+    let mut at = crate::widgets::popup::At::pointer(view, e);
+    if let Some(back) = back {
+        at = at.back(back);
+    }
+    crate::widgets::popup::open_menu(ui, send, at, menu);
+}
+
 /// The clipboard's text typed into the shell (bracketed when the program asks for it).
 fn paste(ui: Ui, send: &Send) {
     let State::Running(id) = ui.term.get_untracked() else { return };
@@ -1579,6 +1640,8 @@ fn fit(ui: Ui, send: &Send) {
 /// What it adds to the window's registries, once at start: the status bar's terminal toggle, and the settings of
 /// the terminal followed (each change drawn at once, the screen fitted again to another font).
 pub fn register(ui: Ui, send: &Send) {
+    add_commands();
+    add_menus();
     let panel = ui.state::<Panel>();
     let send = send.clone();
     ui.scope.create_effect(move |before: Option<Look>| {
@@ -1651,7 +1714,7 @@ fn tabs(ui: Ui, send: Send) -> impl IntoView {
             let id = shell.id;
             let name = shell.title();
             let over = create_rw_signal(false);
-            let (send, middle) = (send.clone(), send.clone());
+            let (send, middle, menu) = (send.clone(), send.clone(), send.clone());
             let trash = container(icon("trash", 16.0)).on_click_stop(move |_| close(ui, &send, id)).style(move |s| {
                 let c = t.get();
                 s.width(20.0)
@@ -1666,8 +1729,14 @@ fn tabs(ui: Ui, send: Send) -> impl IntoView {
             });
             let text = label(move || name.clone())
                 .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0).text_ellipsis().selectable(false));
-            h_stack((icon("terminal", 16.0), text, trash))
-                .on_click_stop(move |_| show(ui, id))
+            let row = h_stack((icon("terminal", 16.0), text, trash));
+            let row_id = row.id();
+            row.on_click_stop(move |_| show(ui, id))
+                // A right-click shows the terminal, then its tab's menu (about the terminal shown).
+                .on_secondary_click_stop(move |e| {
+                    show(ui, id);
+                    open_menu(ui, &menu, row_id, e, crate::menus::Menu::TerminalTab, None);
+                })
                 .on_event(EventListener::PointerDown, move |e| match e {
                     Event::PointerDown(p) if p.button.is_auxiliary() => {
                         close(ui, &middle, id);
@@ -2009,22 +2078,42 @@ fn screen_view(ui: Ui, send: Send) -> impl IntoView {
             blink_on(panel.blink, round.clone(), round.get());
         }
     });
-    let (keys, mouse) = (send.clone(), send);
+    let (keys, mouse, menu) = (send.clone(), send.clone(), send);
     crate::keymap::tracked(body.keyboard_navigable(), crate::keymap::Focus::Terminal)
         .on_event_cont(EventListener::FocusGained, move |_| focused.set(true))
         .on_event_cont(EventListener::FocusLost, move |_| focused.set(false))
         .on_resize(on_resize)
+        .on_secondary_click_stop(move |e| {
+            if matches!(right_click(ui).as_str(), "default" | "selectWord") {
+                open_menu(ui, &menu, id, e, crate::menus::Menu::TerminalContext, Some(id));
+            }
+        })
         .on_event(EventListener::PointerDown, move |e| {
             let Event::PointerDown(p) = e else { return EventPropagation::Continue };
             id.request_focus();
             let Some(shell) = shown(ui) else { return EventPropagation::Stop };
-            // A right-click copies the selection when there is one (and drops it), and pastes when there is none.
+            // A right-click shows the terminal's menu when it is let go, the selection kept, as VS Code's
+            // `terminal.integrated.rightClickBehavior` has it; it can copy and paste instead, as Windows' does.
             if p.button.is_secondary() {
-                if copy(ui) {
-                    with(shell, |em| em.deselect());
-                    redraw(ui);
-                } else {
-                    paste(ui, &mouse);
+                match right_click(ui).as_str() {
+                    "copyPaste" => {
+                        if copy(ui) {
+                            with(shell, |em| em.deselect());
+                            redraw(ui);
+                        } else {
+                            paste(ui, &mouse);
+                        }
+                    }
+                    "paste" => paste(ui, &mouse),
+                    "nothing" => {}
+                    word => {
+                        if word == "selectWord" {
+                            let (line, column, side) = cell_at(&look(ui), p.pos);
+                            with(shell, |em| em.select(SelectionType::Semantic, line, column, side));
+                            redraw(ui);
+                        }
+                        return EventPropagation::Continue;
+                    }
                 }
                 return EventPropagation::Stop;
             }
@@ -2281,6 +2370,50 @@ mod window_tests {
         assert!(rebuilt >= 18, "{rebuilt}");
         // Shapes of rows no longer shown are let go.
         assert!(shapes.rows.len() <= after.rows.len());
+    }
+
+    /// A right-click in the terminal shows VS Code's menu (not the clipboard pasted into the shell): Copy only
+    /// while text is selected, Select All selecting every line; a tab's right-click its own menu.
+    #[test]
+    fn a_right_click_shows_vs_codes_terminal_menu() {
+        use crate::menus::{Menu, Row, rows};
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        crate::workbench::register(ui, &send);
+        register(ui, &send);
+        new_terminal(ui, &send);
+        let titles = |menu| -> Vec<String> {
+            rows(ui, menu)
+                .iter()
+                .map(|r| match r {
+                    Row::Line => "-".to_string(),
+                    Row::Entry { title, command, .. } => {
+                        format!("{title}{}", if command.is_some() { "" } else { " (dimmed)" })
+                    }
+                })
+                .collect()
+        };
+        let menu = [
+            "New Terminal",
+            "Split Terminal (dimmed)",
+            "-",
+            "Copy (dimmed)",
+            "Paste",
+            "Select All",
+            "-",
+            "Clear",
+            "-",
+            "Kill Terminal",
+        ];
+        assert_eq!(titles(Menu::TerminalContext), menu);
+        output(ui, FIRST_ID, "one\r\ntwo\r\n$ ", &send);
+        frame(ui, &send);
+        assert!(crate::commands::run(ui, &send, SELECT_ALL));
+        let all = with(FIRST_ID, |em| em.selected()).flatten().unwrap_or_default();
+        assert!(all.starts_with("one\ntwo\n$"), "{all:?}");
+        assert_eq!(titles(Menu::TerminalContext)[3], "Copy");
+        assert!(ui.term_screen.with_untracked(|s| s.rows[0].iter().all(|r| r.selected)));
+        assert_eq!(titles(Menu::TerminalTab), ["Split Terminal (dimmed)", "-", "Kill Terminal"]);
     }
 
     #[test]

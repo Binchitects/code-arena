@@ -60,7 +60,8 @@ pub enum Menu {
     /// A right-click on a file the agent changed, and on a file of Source Control.
     ChangesRow,
     ScmRow,
-    /// A right-click on a terminal's tab.
+    /// A right-click in a terminal's screen, and on a terminal's tab.
+    TerminalContext,
     TerminalTab,
     /// A right-click on a problem.
     ProblemsRow,

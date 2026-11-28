@@ -994,6 +994,14 @@ pub static ALL: &[&Setting] = &[
         "Commands whose keys the workbench takes in the terminal, besides the default ones; \"-command\" gives a default one's key back to the shell.",
     ),
     &row(
+        "terminal.integrated.rightClickBehavior",
+        Kind::Enum(&["default", "copyPaste", "paste", "selectWord", "nothing"]),
+        "\"default\"",
+        Scope::User,
+        "Terminal",
+        "What a right-click in the terminal does: its menu (default); copy the selection, or paste when there is none (copyPaste); paste; select the word under the pointer and show the menu (selectWord); nothing.",
+    ),
+    &row(
         "scm.defaultViewMode",
         Kind::Enum(&["tree", "list"]),
         "\"list\"",
