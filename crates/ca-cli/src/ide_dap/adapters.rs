@@ -377,7 +377,10 @@ impl Versions {
             readable: vec![c.program.clone()],
         };
         let got = judge(id, &c.program, runner.run(&plan, "").map_err(|e| e.message));
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(key, got.clone());
+        // debugpy is installed into a Python that stays as it was: one not found is asked again next time.
+        if got.is_ok() || id != "debugpy" {
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(key, got.clone());
+        }
         got
     }
 }

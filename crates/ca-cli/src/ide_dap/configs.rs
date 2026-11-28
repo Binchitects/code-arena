@@ -180,15 +180,17 @@ pub fn load(root: &Path, build: &str) -> Launch {
         Err(_) => Launch::default(),
     };
     let tasks: Vec<String> = ide_tasks::load(root, build).tasks.into_iter().map(|t| t.label).collect();
+    // `${defaultBuildTask}` and the like name a task only when it runs.
+    let missing = |t: &&str| !t.is_empty() && !t.starts_with("${") && !tasks.iter().any(|l| l == t);
     for c in &launch.configs {
         for key in ["preLaunchTask", "postDebugTask"] {
-            if let Some(task) = c.text(key).filter(|t| !t.is_empty() && !tasks.iter().any(|l| l == t)) {
+            if let Some(task) = c.text(key).filter(missing) {
                 launch.errors.push(format!("launch.json, configuration '{}': its {key} '{task}' is no task.", c.name));
             }
         }
     }
     for c in &launch.compounds {
-        if let Some(task) = c.pre_launch_task.as_deref().filter(|t| !tasks.iter().any(|l| l == t)) {
+        if let Some(task) = c.pre_launch_task.as_deref().filter(missing) {
             launch.errors.push(format!("launch.json, compound '{}': its preLaunchTask '{task}' is no task.", c.name));
         }
     }

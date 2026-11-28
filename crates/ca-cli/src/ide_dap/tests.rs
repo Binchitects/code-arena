@@ -257,11 +257,13 @@ fn launch_json_wins_over_a_detected_name_and_a_missing_task_is_said() {
     write(&root.join("go.mod"), "module x\n");
     write(
         &root.join(".vscode/launch.json"),
-        r#"{"configurations": [{"name": "Go: Run Package", "type": "go", "request": "launch", "preLaunchTask": "nope"}]}"#,
+        r#"{"configurations": [{"name": "Go: Run Package", "type": "go", "request": "launch", "preLaunchTask": "nope"},
+            {"name": "Built", "type": "go", "request": "launch", "preLaunchTask": "${defaultBuildTask}"}]}"#,
     );
     let l = configs::load(root, "Debug");
-    assert_eq!(l.configs.len(), 1);
+    assert_eq!(l.configs.len(), 2);
     assert_eq!(l.configs[0].source, configs::LAUNCH);
+    assert_eq!(l.errors.len(), 1, "{:?}", l.errors);
     assert!(l.errors[0].contains("its preLaunchTask 'nope' is no task"), "{:?}", l.errors);
 }
 
