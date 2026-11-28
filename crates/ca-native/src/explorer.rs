@@ -2029,6 +2029,8 @@ mod tests {
         let (send, asked) = sender();
         register(ui, &send);
         crate::editor::groups::register(ui, &send);
+        // A file right-clicked (Open to the Side is offered on a file).
+        ui.selected.set("z.txt".to_string());
         let (first, _) = crate::menus::rows_around(ui, Menu::ExplorerRow);
         let titles: Vec<String> = popup::said(&popup::of_rows(ui, &send, first));
         assert_eq!(titles, ["Open to the Side", "Open Containing Folder"]);

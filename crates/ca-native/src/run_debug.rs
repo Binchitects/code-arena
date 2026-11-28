@@ -760,14 +760,10 @@ fn section_actions(ui: Ui, send: &Send, id: &str) -> Vec<tree::Action> {
             ]
         }
         "s:stack" => vec![collapse("t:")],
+        // Always there, as the Watch's Remove All Expressions (a row's actions are made once, with the row).
         "s:breakpoints" => {
             let send = send.clone();
-            let any = crate::debug::editor::state(ui).list.with_untracked(|l| !l.is_empty());
-            if any {
-                vec![act("close-all", "Remove All Breakpoints", move || crate::debug::editor::remove_all(ui, &send))]
-            } else {
-                Vec::new()
-            }
+            vec![act("close-all", "Remove All Breakpoints", move || crate::debug::editor::remove_all(ui, &send))]
         }
         _ => Vec::new(),
     }
@@ -1299,10 +1295,11 @@ mod tests {
         assert_eq!(enabled(), [true, true, true]);
         popup::choose(&menu_items(ui, &send, Some("s:breakpoints")), "Remove All Breakpoints");
         assert!(marks::state(ui).list.with_untracked(Vec::is_empty));
-        // The header's action under the pointer: Remove All Breakpoints, while there is one.
-        let tips = |ui| section_actions(ui, &send, "s:breakpoints").iter().map(|a| a.tip.clone()).collect::<Vec<_>>();
-        assert!(tips(ui).is_empty());
+        // The header's action under the pointer.
+        let actions = section_actions(ui, &send, "s:breakpoints");
+        assert_eq!(actions.iter().map(|a| a.tip.as_str()).collect::<Vec<_>>(), ["Remove All Breakpoints"]);
         marks::state(ui).list.set(vec![mark(4, "c.rs", 0, true)]);
-        assert_eq!(tips(ui), ["Remove All Breakpoints"]);
+        (actions[0].run)();
+        assert!(marks::state(ui).list.with_untracked(Vec::is_empty));
     }
 }

@@ -1384,6 +1384,37 @@ mod tests {
     }
 
     #[test]
+    fn enable_disable_and_remove_all_send_each_file_that_changed_once() {
+        let (ui, send, sent) = window();
+        started(ui, &send, &sent);
+        toggle(ui, &send, "src/a.py", 4);
+        toggle(ui, &send, "src/a.py", 9);
+        toggle(ui, &send, "src/b.py", 1);
+        let asked = || {
+            let sent = sent.borrow();
+            let asks = sent.iter().filter(|m| m["type"] == "dap_send" && m["msg"]["command"] == "setBreakpoints");
+            asks.map(|m| m["msg"]["arguments"].clone()).collect::<Vec<_>>()
+        };
+        let before = asked().len();
+        assert_eq!(before, 3, "each one added while it runs is sent at once");
+        let since = |n: usize| asked()[n..].iter().map(|a| (a["source"]["path"].clone(), a["lines"].clone())).collect();
+        set_enabled(ui, &send, state(ui).list.with_untracked(|l| l[2].id), false);
+        let one = asked().len();
+        set_all_enabled(ui, &send, false);
+        let got: Vec<(Value, Value)> = since(one);
+        assert_eq!(got, [(json!("/w/src/a.py"), json!([]))], "b.py's was disabled already: it is not sent again");
+        set_all_enabled(ui, &send, false);
+        assert_eq!(asked().len(), one + 1, "nothing changed: nothing sent");
+        set_all_enabled(ui, &send, true);
+        let two = asked().len();
+        assert_eq!(two, one + 3);
+        remove_all(ui, &send);
+        let got: Vec<(Value, Value)> = since(two);
+        assert_eq!(got, [(json!("/w/src/a.py"), json!([])), (json!("/w/src/b.py"), json!([]))]);
+        assert!(state(ui).list.with_untracked(Vec::is_empty));
+    }
+
+    #[test]
     fn a_stop_shows_its_top_frame_and_run_to_cursor_goes_on_to_the_line() {
         let (ui, send, sent) = window();
         started(ui, &send, &sent);
