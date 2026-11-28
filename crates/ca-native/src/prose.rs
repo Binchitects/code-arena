@@ -1096,7 +1096,7 @@ pub(crate) fn code_with(
             .border_color(t.get().widget_border)
             .apply_if(!saving.get(), |s| s.hide())
     });
-    v_stack((bar, ask, over, body)).style(move |s| {
+    let boxed = v_stack((bar, ask, over, body)).style(move |s| {
         let c = t.get();
         s.width_full()
             .min_width(0.0)
@@ -1104,7 +1104,41 @@ pub(crate) fn code_with(
             .border_color(c.widget_border)
             .border_radius(4.0)
             .background(c.editor_bg)
+    });
+    // Its own menu, not its message's.
+    let at = boxed.id();
+    boxed.on_secondary_click_stop(move |e| {
+        let menu = code_menu(
+            ui,
+            text.get_untracked(),
+            move || saving.set(true),
+            move || wrap.update(|w| *w = !*w),
+            wrap.get_untracked(),
+        );
+        crate::widgets::popup::open(ui, crate::widgets::popup::At::pointer(at, e), menu);
     })
+}
+
+/// A code block's menu, as VS Code's chat: Copy, Insert at Cursor (dimmed with no editor), Save as a File...,
+/// then Wrap Lines (checked while its lines wrap).
+pub fn code_menu(
+    ui: Ui,
+    text: String,
+    save: impl Fn() + 'static,
+    wrap: impl Fn() + 'static,
+    wrapped: bool,
+) -> Vec<crate::widgets::popup::Item> {
+    use crate::widgets::popup::{self, entry};
+    let inserted = text.clone();
+    vec![
+        entry("Copy", move || popup::copy(ui, text.clone())).into(),
+        entry("Insert at Cursor", move || crate::editor::editing::insert_at_cursor(ui, &inserted))
+            .enabled(crate::editor::editing::has_editor(ui))
+            .into(),
+        entry("Save as a File...", save).into(),
+        popup::line(),
+        entry("Wrap Lines", wrap).checked(wrapped).into(),
+    ]
 }
 
 /// What it adds to the window's registries, once at start.
@@ -1237,5 +1271,28 @@ mod tests {
         let two = rects(&layout, std::slice::from_ref(&mark), whole / 2.0 + 1.0);
         assert_eq!(two.len(), 2);
         assert!(two[1].y0 > two[0].y0);
+    }
+
+    #[test]
+    fn a_code_blocks_menu_copies_it_and_inserts_it_at_the_editors_carets() {
+        // A font for the editor's lines to be laid out in.
+        crate::icons::load();
+        use crate::widgets::popup;
+        let ui = Ui::new();
+        let menu = || code_menu(ui, "let x = 1;".into(), || {}, || {}, true);
+        assert_eq!(
+            popup::said(&menu()),
+            ["Copy", "Insert at Cursor (dimmed)", "Save as a File...", "-", "✓ Wrap Lines"],
+            "no editor to insert into"
+        );
+        popup::choose(&menu(), "Copy");
+        assert_eq!(popup::copied().as_deref(), Some("let x = 1;"));
+        let ed = floem::views::text_editor("fn a() {\n    \n}\n");
+        let editor = ed.editor().clone();
+        editor.cursor.update(|c| c.set_insert(floem::views::editor::core::selection::Selection::caret(13)));
+        ui.live.set(Some(("src/a.rs".into(), editor.clone())));
+        popup::choose(&menu(), "Insert at Cursor");
+        assert_eq!(editor.text().to_string(), "fn a() {\n    let x = 1;\n}\n");
+        assert_eq!(editor.cursor.with_untracked(|c| c.offset()), 23, "the caret after what was put in");
     }
 }

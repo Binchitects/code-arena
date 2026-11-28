@@ -11,16 +11,17 @@
 //! A face that comes while a turn runs is sent the thread before the turn (`state{running: true}`) and then every
 //! message of the turn so far again (`replay: true`): they are taken as they came, so it sees the turn from its start.
 
-use floem::IntoView;
 use floem::kurbo::{Point, Rect};
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith};
 use floem::style::{CursorStyle, Position, TextOverflow};
 use floem::views::{Decorators, dyn_container, dyn_stack, h_stack, label, scroll, stack, v_stack};
+use floem::{IntoView, View as _};
 use serde_json::{Value, json};
 
 use crate::icons::icon;
 use crate::model::{Item, Kind};
 use crate::state::{Send, Ui};
+use crate::widgets::popup;
 
 /// How near the bottom (px) the thread is still read at its end, and so follows what comes.
 pub const NEAR_END: f64 = 80.0;
@@ -311,6 +312,53 @@ fn tick(ui: Ui) {
     floem::action::exec_after(std::time::Duration::from_millis(530), move |_| tick(ui));
 }
 
+/// A message's words as Copy gives them: a question as it was typed, an answer as the model wrote it.
+fn words_of(item: &Item) -> Option<String> {
+    match &item.kind {
+        Kind::User(q) => Some(if q.typed.is_empty() { q.text.clone() } else { q.typed.clone() }),
+        Kind::Assistant(a) => Some(a.text.get_untracked()),
+        _ => None,
+    }
+}
+
+/// Every message as Copy All gives them, as VS Code's: each after who said it, a blank line between two.
+pub fn all_text(items: &[Item]) -> String {
+    items
+        .iter()
+        .filter_map(|i| {
+            let who = match &i.kind {
+                Kind::User(q) if q.note => return None,
+                Kind::User(_) => "You".to_string(),
+                Kind::Assistant(a) => Some(a.model.get_untracked()).filter(|m| !m.is_empty()).unwrap_or("Agent".into()),
+                _ => return None,
+            };
+            Some(format!("{who}: {}", words_of(i)?.trim_end()))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// A message's menu, as VS Code's chat: Copy (its words), Copy All (the thread's).
+pub fn menu_of(ui: Ui, id: u64) -> Vec<popup::Item> {
+    let (mine, all) = ui.items.with_untracked(|l| (l.iter().find(|i| i.id == id).and_then(words_of), all_text(l)));
+    vec![
+        popup::entry("Copy", {
+            let mine = mine.clone().unwrap_or_default();
+            move || popup::copy(ui, mine.clone())
+        })
+        .enabled(mine.is_some())
+        .into(),
+        popup::entry("Copy All", move || popup::copy(ui, all.clone())).into(),
+    ]
+}
+
+/// A message that opens its menu where it is right-clicked (a code block in it opens its own).
+fn with_menu(ui: Ui, id: u64, view: floem::AnyView) -> floem::AnyView {
+    let v = floem::views::container(view).style(|s| s.width_full().min_width(0.0));
+    let at = v.id();
+    v.on_secondary_click_stop(move |e| popup::open(ui, popup::At::pointer(at, e), menu_of(ui, id))).into_any()
+}
+
 fn item(ui: Ui, i: Item, send: Send) -> impl IntoView {
     use super::slots::{ItemSlot, around_item};
     let t = ui.colors;
@@ -320,13 +368,13 @@ fn item(ui: Ui, i: Item, send: Send) -> impl IntoView {
             around_item(ui, &send, ItemSlot::QuestionTop, own, ItemSlot::QuestionFoot, &i)
         }
         Kind::User(question) => {
-            let own = super::question::bubble(ui, question);
+            let own = with_menu(ui, i.id, super::question::bubble(ui, question).into_any());
             let around = around_item(ui, &send, ItemSlot::QuestionTop, own, ItemSlot::QuestionFoot, &i);
             super::actions::hovering(ui, i.id, around)
         }
         Kind::Assistant(answer) => {
             let own = super::question::flashable(ui, i.id, super::answer::view(ui, answer, send.clone()).into_any());
-            around_item(ui, &send, ItemSlot::AnswerTop, own, ItemSlot::AnswerFoot, &i)
+            around_item(ui, &send, ItemSlot::AnswerTop, with_menu(ui, i.id, own), ItemSlot::AnswerFoot, &i)
         }
         Kind::Compaction { .. } => super::compaction::view(ui, send, &i),
         Kind::Notice(text) => label(move || text.clone())
@@ -477,5 +525,27 @@ mod tests {
     fn show_earlier_says_how_many_turns_are_left() {
         assert_eq!(earlier_words(1), "Show earlier (1 more turn)");
         assert_eq!(earlier_words(42), "Show earlier (42 more turns)");
+    }
+
+    #[test]
+    fn a_messages_menu_copies_its_words_or_the_whole_thread() {
+        use crate::widgets::popup;
+        let ui = Ui::new();
+        let answer = Kind::assistant(ui.scope);
+        if let Kind::Assistant(a) = &answer {
+            a.text.set("Use a map.\n".into());
+            a.model.set("gpt-x".into());
+        }
+        let asked = Kind::User(crate::model::Question::of("How?"));
+        ui.items.set(vec![Item { id: 1, kind: asked }, Item { id: 2, kind: answer }]);
+        let menu = menu_of(ui, 2);
+        assert_eq!(popup::said(&menu), ["Copy", "Copy All"]);
+        popup::choose(&menu, "Copy");
+        assert_eq!(popup::copied().as_deref(), Some("Use a map.\n"));
+        popup::choose(&menu, "Copy All");
+        assert_eq!(popup::copied().as_deref(), Some("You: How?\n\ngpt-x: Use a map."));
+        popup::choose(&menu_of(ui, 1), "Copy");
+        assert_eq!(popup::copied().as_deref(), Some("How?"));
+        assert_eq!(popup::said(&menu_of(ui, 9)), ["Copy (dimmed)", "Copy All"]);
     }
 }
