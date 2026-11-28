@@ -1308,6 +1308,20 @@ Sections used:
   session out; your chats and sessions continue in the chat, rooms open in Arena, the session
   open now is marked open now), People, and Settings for owners (Edit in Arena). The tab is kept
   with the layout, and its numbers are read again after each turn of a session in the project.
+- **Language server suggestions.** Suggestions from the file's language server appear in the suggest
+  widget, opened by typing, Ctrl+Space or the server's trigger characters. They carry their kind,
+  label details, sort and filter text; deprecated ones are faded and a preselected one is focused.
+  Docs are resolved when an item is focused. Taking one inserts its edit or snippet, then its import
+  edits and its command.
+- **Language server hover.** Resting the pointer on a word shows the server's hover as Markdown,
+  below any problem message there (`editor.hover.enabled`, `editor.hover.delay`).
+- **Parameter hints.** Typing `(` or `,` in a call, or pressing Ctrl+Shift+Space (Trigger Parameter
+  Hints), shows the signature above the line with the active parameter in bold, plus its docs.
+  Up/Down or Alt+Up/Alt+Down move through overloads, Escape closes it
+  (`editor.parameterHints.enabled`).
+- **Document highlights.** The other places of the symbol at the caret are highlighted by the
+  language server, writes darker than reads, with marks in the overview ruler. They replace the
+  word-based occurrence highlight where a server provides them.
 
 
 ### :bug: Bugs fixed
