@@ -234,6 +234,8 @@ fn main() {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("{}", format_error(&e));
+                log::line(&format_error(&e));
+                log::say_where();
                 1
             }
         }

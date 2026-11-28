@@ -1,20 +1,163 @@
 //! `code-arena-ide`: the IDE started from the desktop (a shortcut, a file manager's "Open in Code Arena"),
 //! where there is no terminal to type `code-arena ide` in. It runs the `code-arena` beside it with `ide` and
 //! what it was given, and ends as that ends.
+//!
+//! On Windows it is a program without a console (no black window opens with it), and `code-arena` runs on a hidden
+//! console that what it starts shares (the language servers, git, the terminals' ConPTY). When `code-arena` stops
+//! with an error, its last words (the reason, and where its log is) are shown in a message box, since nobody sees
+//! its stderr; elsewhere they are written to stderr as they come, and shown in a box of the desktop's (zenity,
+//! kdialog) only when there is no terminal to read them in.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
-use std::process::{Command, ExitCode};
+use std::collections::VecDeque;
+use std::io::{BufRead, IsTerminal, Write};
+use std::process::{Command, ExitCode, Stdio};
+
+/// How many of the last lines of stderr are kept for the message.
+const TAIL: usize = 12;
+
+/// The message box's title.
+const TITLE: &str = "Code Arena";
 
 fn main() -> ExitCode {
     let Ok(me) = std::env::current_exe() else {
-        eprintln!("code-arena-ide could not find where it is.");
+        say("Code Arena could not find where it is installed.");
         return ExitCode::FAILURE;
     };
     let program = me.with_file_name(if cfg!(windows) { "code-arena.exe" } else { "code-arena" });
-    match Command::new(&program).arg("ide").args(std::env::args_os().skip(1)).status() {
-        Ok(status) => ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8),
+    let mut cmd = Command::new(&program);
+    cmd.arg("ide").args(std::env::args_os().skip(1)).stdin(Stdio::null()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: a console of its own that is never shown.
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
         Err(e) => {
-            eprintln!("code-arena-ide could not start {}: {e}", program.display());
-            ExitCode::FAILURE
+            say(&format!("Code Arena could not start {}: {e}", program.display()));
+            return ExitCode::FAILURE;
         }
+    };
+    // Read as it comes (the IDE runs for hours): only the last lines are kept.
+    let mut tail = VecDeque::new();
+    if let Some(err) = child.stderr.take() {
+        let mut out = std::io::stderr();
+        for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+            let _ = writeln!(out, "{line}");
+            keep(&mut tail, line);
+        }
+    }
+    let code = child.wait().ok().and_then(|s| s.code());
+    if code == Some(0) {
+        return ExitCode::SUCCESS;
+    }
+    let tail: Vec<String> = tail.into();
+    let text = failure_text(code, &tail);
+    if cfg!(windows) || !std::io::stderr().is_terminal() {
+        show(&text);
+    }
+    ExitCode::from(code.unwrap_or(1).clamp(1, 255) as u8)
+}
+
+/// A line kept at the end of `tail`, the oldest let go past [`TAIL`]; blank lines are not kept.
+fn keep(tail: &mut VecDeque<String>, line: String) {
+    if line.trim().is_empty() {
+        return;
+    }
+    if tail.len() == TAIL {
+        tail.pop_front();
+    }
+    tail.push_back(line);
+}
+
+/// What the message box says when `code-arena` stopped with `code` (None: ended by a signal), its last lines of
+/// stderr given: those lines (their terminal colours taken out), else that it said nothing.
+fn failure_text(code: Option<i32>, tail: &[String]) -> String {
+    let how = match code {
+        Some(c) => format!("Code Arena stopped with an error (exit code {c})."),
+        None => "Code Arena was stopped.".to_string(),
+    };
+    let said: Vec<String> = tail.iter().map(|l| plain(l)).filter(|l| !l.trim().is_empty()).collect();
+    if said.is_empty() {
+        return format!("{how}\n\nIt said nothing about why. Run code-arena ide in a terminal to see more.");
+    }
+    format!("{how}\n\n{}", said.join("\n"))
+}
+
+/// A line without its terminal colours (`ESC [ … letter`).
+fn plain(line: &str) -> String {
+    let mut out = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.next() == Some('[') {
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A problem before `code-arena` could run: on stderr, and in a box where nobody reads that.
+fn say(text: &str) {
+    eprintln!("{text}");
+    if cfg!(windows) || !std::io::stderr().is_terminal() {
+        show(text);
+    }
+}
+
+/// The message in a box: Windows' own; elsewhere the desktop's zenity or kdialog when there is one (else it is on
+/// stderr already).
+fn show(text: &str) {
+    #[cfg(windows)]
+    ca_pty::message_box(TITLE, text);
+    #[cfg(not(windows))]
+    {
+        let boxes: [(&str, Vec<&str>); 2] = [
+            ("zenity", vec!["--error", "--no-markup", "--title", TITLE, "--text", text]),
+            ("kdialog", vec!["--title", TITLE, "--error", text]),
+        ];
+        for (program, args) in boxes {
+            let shown = Command::new(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if shown.is_ok() {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_message_has_the_last_lines_without_their_colours() {
+        let mut tail = VecDeque::new();
+        for i in 0..20 {
+            keep(&mut tail, format!("line {i}"));
+        }
+        keep(&mut tail, "   ".into());
+        keep(&mut tail, "\u{1b}[31merror:\u{1b}[0m no GPU adapter".into());
+        keep(&mut tail, "The log: C:\\Code Arena\\code-arena.log".into());
+        let tail: Vec<String> = tail.into();
+        assert_eq!(tail.len(), TAIL);
+        assert_eq!(tail[0], "line 10");
+        let text = failure_text(Some(101), &tail);
+        assert!(text.starts_with("Code Arena stopped with an error (exit code 101).\n\nline 10\n"), "{text}");
+        assert!(text.ends_with("error: no GPU adapter\nThe log: C:\\Code Arena\\code-arena.log"), "{text}");
+        assert!(failure_text(None, &[]).contains("Run code-arena ide in a terminal"));
     }
 }

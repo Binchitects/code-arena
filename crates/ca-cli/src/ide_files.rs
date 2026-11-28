@@ -2203,8 +2203,9 @@ mod tests {
     fn a_windows_shell_is_the_one_asked_for_then_pwsh_then_powershell_then_comspec() {
         let (a, b) = (tempfile::tempdir().expect("temp"), tempfile::tempdir().expect("temp"));
         let path = std::env::join_paths([a.path(), b.path()]).expect("join").to_string_lossy().into_owned();
-        let comspec = Some(r"C:\Windows\system32\cmd.exe");
-        assert_eq!(pick_shell(None, None, Some(&path), comspec), PathBuf::from(comspec.expect("c")));
+        let cmd = r"C:\Windows\system32\cmd.exe";
+        let comspec = Some(cmd);
+        assert_eq!(pick_shell(None, None, Some(&path), comspec), PathBuf::from(cmd));
         let powershell = b.path().join("powershell.exe");
         std::fs::write(&powershell, "").expect("w");
         assert_eq!(pick_shell(None, None, Some(&path), comspec), powershell);
