@@ -131,13 +131,13 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                     let dirty = ui.scope.create_rw_signal(false);
                     let colours = crate::highlight::Colours::new(doc.clone(), &path);
                     {
-                        let (colours, d, edited) = (colours.clone(), doc.clone(), ui.edited);
+                        let (colours, edited) = (colours.clone(), ui.edited);
                         doc.add_on_update(move |u| {
+                            // Parsed again from the first line the edit touched, until a line ends as it did (first,
+                            // before anything set here lays a line out).
+                            colours.edited(u.deltas());
                             dirty.set(true);
                             edited.update(|n| *n += 1);
-                            // Parsed again from the first line an edit touched.
-                            let first = u.deltas().map(|x| x.summary().0.start()).min().unwrap_or(0);
-                            colours.changed_from(d.rope_text().line_of_offset(first));
                         });
                     }
                     ui.tabs.update(|t| {

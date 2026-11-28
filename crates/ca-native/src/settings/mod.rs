@@ -245,14 +245,13 @@ fn colours_of(ui: Ui, tab: &Tab) -> Rc<Colours> {
         return colours;
     }
     let colours = Colours::new(tab.doc.clone(), &tab.file);
-    let (dirty, edited, doc, to) = (tab.dirty, ui.edited, tab.doc.clone(), colours.clone());
+    let (dirty, edited, to) = (tab.dirty, ui.edited, colours.clone());
     tab.doc.add_on_update(move |u| {
+        to.edited(u.deltas());
         if !dirty.get_untracked() {
             dirty.set(true);
         }
         edited.update(|n| *n += 1);
-        let first = u.deltas().map(|x| x.summary().0.start()).min().unwrap_or(0);
-        to.changed_from(doc.rope_text().line_of_offset(first));
     });
     held.update(|h| {
         h.insert(tab.path.clone(), (tab.doc.clone(), colours.clone()));

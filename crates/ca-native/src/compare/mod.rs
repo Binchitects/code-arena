@@ -349,12 +349,9 @@ pub fn open_with(ui: Ui, send: &Send, left: Source, right: Source, texts: (Optio
                 ask(send, p, &path);
             }
             ask_git(ui, send, &half.source);
-            let (colours, weak, p) = (half.colours.clone(), Rc::downgrade(&half.doc), path.clone());
+            let (colours, p) = (half.colours.clone(), path.clone());
             half.doc.add_on_update(move |u| {
-                if let Some(doc) = weak.upgrade() {
-                    let first = u.deltas().map(|x| x.summary().0.start()).min().unwrap_or(0);
-                    colours.changed_from(doc.rope_text().line_of_offset(first));
-                }
+                colours.edited(u.deltas());
                 soon(ui, &p);
             });
         }
