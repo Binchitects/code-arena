@@ -6,7 +6,9 @@ use std::rc::Rc;
 use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
 use floem::views::Decorators;
 use floem::views::editor::Editor;
+use floem::views::editor::command::CommandExecuted;
 use floem::views::editor::keypress::KeypressMap;
+use floem::views::editor::keypress::key::KeyInput;
 use floem::views::editor::text_document::TextDocument;
 use floem::{AnyView, IntoView};
 
@@ -59,12 +61,38 @@ thread_local! {
 }
 
 fn view(ui: Ui, _send: Send, tab: &Tab) -> AnyView {
+    tab.colours.set_theme(crate::highlight::theme_of(&ui.theme_json()));
     let doc = crate::decor::doc(tab.doc.clone(), &tab.path);
     let editor = Editor::new(floem::reactive::Scope::current(), doc, tab.colours.clone(), false);
     editor.read_only.set(true);
     let map = Rc::new(KeypressMap::default());
+    // The window's keys work here as in any editor (F5, Shift+F5, Ctrl+P); the editor's own move the caret.
     let ed = folding::view(ui, editor.clone(), &tab.doc, &tab.path, move |editor, press, mods| {
-        crate::editor::keys::default_key(&map, editor, press, mods)
+        if crate::commands::waiting().is_some()
+            && let KeyInput::Keyboard(key, _) = &press.key
+        {
+            let mut ran = false;
+            crate::editor::tell(ui, |send| {
+                ran = crate::commands::press(ui, send, key, mods) != crate::commands::Pressed::Free;
+            });
+            if ran {
+                return CommandExecuted::Yes;
+            }
+        }
+        if crate::editor::keys::editor_key(ui, press, mods) {
+            return CommandExecuted::Yes;
+        }
+        match crate::editor::keys::default_key(&map, editor, press, mods) {
+            CommandExecuted::No => {
+                if let KeyInput::Keyboard(key, _) = &press.key
+                    && crate::keys_hook::editor(ui, key, mods)
+                {
+                    crate::editor::tell(ui, |send| crate::workbench::key(ui, send, key, mods));
+                }
+                CommandExecuted::No
+            }
+            done => done,
+        }
     })
     .style(move |s| crate::editor::editor_look(s, &ui.colors.get(), true));
     if let Some(line) = LINE.with(|l| l.borrow().get(&tab.path).copied()) {
