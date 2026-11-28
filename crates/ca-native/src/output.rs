@@ -156,6 +156,14 @@ pub fn log(ui: Ui, id: &str, name: &str, text: &str) {
     }
 }
 
+/// Whether a channel's last line says this (after its time).
+pub fn last_says(ui: Ui, id: &str, text: &str) -> bool {
+    let s = store(ui);
+    let s = s.borrow();
+    let last = s.channels.iter().find(|c| c.id == id).and_then(|c| c.lines.back());
+    last.is_some_and(|(_, l)| l.split_once("] ").is_some_and(|(_, said)| said == text))
+}
+
 /// A channel's lines, as they are now.
 #[allow(dead_code)]
 pub fn lines(ui: Ui, id: &str) -> Vec<String> {

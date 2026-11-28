@@ -549,8 +549,9 @@ pub fn consider(ui: Ui, send: &Send, languages: &[&str]) {
             set_status(ui, Status::of(&s, Phase::Off, "Turned off in the settings."));
         } else if !s.found || s.state == "missing" {
             let why = if s.reason.is_empty() { "It is not installed." } else { &s.reason };
-            // Its log says why, once: Show Language Server Log otherwise opens an empty channel.
-            if now != Some(Phase::Missing) {
+            // Its log says why, once (each list comes here again): Show Language Server Log otherwise opens an
+            // empty channel.
+            if !super::super::output::last_says(ui, &s.id, why) {
                 super::super::output::log(ui, &s.id, &s.name, why);
             }
             set_status(ui, Status::of(&s, Phase::Missing, why));
@@ -1176,6 +1177,10 @@ mod tests {
             let s = status_of(ui, "pyright").expect("said");
             assert_eq!((s.phase, s.detail.as_str()), (Phase::Missing, "pyright-langserver is not on the PATH."));
         }
+        // Its log says why, once for the two lists.
+        let log = crate::output::lines(ui, "pyright");
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert!(log[0].ends_with("] pyright-langserver is not on the PATH."), "{log:?}");
     }
 
     #[test]
