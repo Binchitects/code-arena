@@ -3,8 +3,8 @@
 //! while it runs the view says "Reviewing…" with its last steps, and Stop ends it (it stops by itself after 20
 //! minutes). Then it shows the verdict (Looks good, Comments, Changes needed) with how many findings are open, the
 //! summary, and the findings by file, worst first: each with its severity, title and lines. A click opens the
-//! finding's lines and unfolds why it is wrong, the fix and the lines to put in their place, with Apply Fix in the
-//! Editor (one edit, so one undo), Ask the Agent to Fix It, and Dismiss (Open Again once dismissed). The open
+//! finding's lines and unfolds why it is wrong, the fix and the lines to put in their place, with Apply fix in the
+//! editor (one edit, so one undo), Ask the agent to fix it, and Dismiss (Open again once dismissed). The open
 //! findings are in the Problems view too, under Code Review. The driver's side is `ide_review.rs`.
 
 use std::collections::HashSet;
@@ -294,7 +294,7 @@ fn apply_now(ui: Ui, send: &Send, f: &Finding) -> bool {
     true
 }
 
-/// Apply Fix in the Editor: at once when the file is open, else once it is.
+/// Apply fix in the Editor: at once when the file is open, else once it is.
 fn apply(ui: Ui, send: &Send, f: &Finding) {
     if !apply_now(ui, send, f) {
         state(ui).pending.set(Some(f.clone()));
@@ -343,8 +343,15 @@ fn ask_again(ui: Ui, send: &Send) {
     if now.0.is_empty() || st.asked.with_untracked(|a| *a == now) {
         return;
     }
+    // Another folder: what was shown of the one before goes, its base too.
     if st.asked.with_untracked(|a| a.0 != now.0) {
         st.picked.set(None);
+        if st.shown.with_untracked(|s| s.status != "idle" || s.default_base.is_some()) {
+            st.shown.set(Shown { status: "idle".into(), ..Shown::default() });
+        }
+        if st.steps.with_untracked(|s| !s.is_empty()) {
+            st.steps.set(Vec::new());
+        }
     }
     st.asked.set(now);
     send(json!({"type": "review_get"}));
@@ -527,7 +534,7 @@ fn scope(ui: Ui, send: Send) -> impl IntoView {
             match p.as_str() {
                 "running" => button(t, "Stop", false, move || stop(ui, &send)).into_any(),
                 "idle" => button(t, "Review", true, move || start(ui, &send)).into_any(),
-                _ => button(t, "Review Again", true, move || start(ui, &send)).into_any(),
+                _ => button(t, "Review again", true, move || start(ui, &send)).into_any(),
             }
         },
     )
@@ -710,15 +717,15 @@ fn details(ui: Ui, send: Send, f: Finding) -> impl IntoView {
     if f.state == "open" {
         if f.replacement.is_some() {
             let (s, g) = (send.clone(), f.clone());
-            buttons.push(button(t, "Apply Fix in the Editor", true, move || apply(ui, &s, &g)).into_any());
+            buttons.push(button(t, "Apply fix in the editor", true, move || apply(ui, &s, &g)).into_any());
         }
         let (s, g) = (send.clone(), f.clone());
-        buttons.push(button(t, "Ask the Agent to Fix It", f.replacement.is_none(), move || ask(ui, &s, &g)).into_any());
+        buttons.push(button(t, "Ask the agent to fix it", f.replacement.is_none(), move || ask(ui, &s, &g)).into_any());
         let (s, g) = (send.clone(), f.clone());
         buttons.push(button(t, "Dismiss", false, move || set_state(&s, &g, "dismissed")).into_any());
     } else {
         let (s, g) = (send.clone(), f.clone());
-        buttons.push(button(t, "Open Again", false, move || set_state(&s, &g, "open")).into_any());
+        buttons.push(button(t, "Open again", false, move || set_state(&s, &g, "open")).into_any());
     }
     let bar = h_stack_from(buttons);
     let mut parts: Vec<floem::AnyView> = Vec::new();

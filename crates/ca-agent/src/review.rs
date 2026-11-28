@@ -166,25 +166,48 @@ fn severity_of(s: &str) -> &'static str {
     }
 }
 
-/// The JSON object at the end of an answer: the last ```json block, else the text from its first `{` to its last
-/// `}`.
-fn json_of(text: &str) -> Option<&str> {
+/// The JSON objects an answer may end with, the likeliest first: the last ```json block (to its last fence, as
+/// the findings may hold fences of their own, then to its first), then the text from the `{` before the last
+/// `"verdict"` to the last `}`, then from the first `{` to the last `}`.
+fn json_of(text: &str) -> Vec<&str> {
+    let mut all = Vec::new();
     if let Some(at) = text.rfind("```json") {
         let rest = &text[at + "```json".len()..];
-        let end = rest.find("```").unwrap_or(rest.len());
-        return Some(rest[..end].trim());
+        if let Some(end) = rest.rfind("```") {
+            all.push(rest[..end].trim());
+        }
+        all.push(rest[..rest.find("```").unwrap_or(rest.len())].trim());
     }
-    let (a, b) = (text.find('{')?, text.rfind('}')?);
-    (a < b).then(|| &text[a..=b])
+    if let (Some(v), Some(b)) = (text.rfind("\"verdict\""), text.rfind('}'))
+        && let Some(a) = text[..v].rfind('{')
+        && a < b
+    {
+        all.push(&text[a..=b]);
+    }
+    if let (Some(a), Some(b)) = (text.find('{'), text.rfind('}'))
+        && a < b
+    {
+        all.push(&text[a..=b]);
+    }
+    all
 }
 
 /// A review read from an answer, made whole: severities one of three, lines from 1, the path relative with `/`,
 /// findings by file (the file with the worst first) and then worst first and by line, and a verdict that agrees
 /// with the findings.
 pub fn parse(text: &str) -> Result<Review, String> {
-    let json = json_of(text).ok_or("The reviewer did not answer with its findings.")?;
-    let mut r: Review =
-        serde_json::from_str(json).map_err(|e| format!("The reviewer's findings could not be read: {e}"))?;
+    let mut error = "The reviewer did not answer with its findings.".to_string();
+    let mut read = None;
+    for json in json_of(text) {
+        match serde_json::from_str::<Review>(json) {
+            Ok(r) => {
+                read = Some(r);
+                break;
+            }
+            Err(e) => error = format!("The reviewer's findings could not be read: {e}"),
+        }
+    }
+    let mut r = read.ok_or(error)?;
     r.summary = r.summary.trim().to_string();
     r.findings.retain(|f| !f.path.trim().is_empty() && !f.title.trim().is_empty());
     for f in &mut r.findings {
@@ -267,6 +290,17 @@ mod tests {
         assert_eq!((r.verdict.as_str(), r.summary.as_str()), ("good", "ok"));
         assert!(parse("All fine, nothing to say.").is_err());
         assert!(parse("```json\n{not json}\n```").is_err());
+    }
+
+    #[test]
+    fn findings_holding_fences_or_prose_with_braces_are_read() {
+        let fenced = "Note {this}.\n```json\n{\"verdict\": \"comments\", \"summary\": \"s\", \"findings\": [{\"path\": \
+                      \"README.md\", \"line\": 3, \"severity\": \"info\", \"title\": \"Fence\", \"replacement\": \
+                      {\"old\": \"```sh\\nrun\\n```\", \"new\": \"```sh\\nmake\\n```\"}}]}\n```\n";
+        let r = parse(fenced).expect("read");
+        assert_eq!(r.findings[0].replacement.as_ref().map(|r| r.new.as_str()), Some("```sh\nmake\n```"));
+        let prose = "The {weird} part first. {\"verdict\": \"good\", \"summary\": \"ok\", \"findings\": []}";
+        assert_eq!(parse(prose).expect("read").summary, "ok");
     }
 
     #[test]

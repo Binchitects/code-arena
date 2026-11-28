@@ -45,6 +45,10 @@ impl Area for Here {
         ("review_bases", Rule::Turn),
     ];
 
+    fn start(sh: &Shared) {
+        left_behind(sh);
+    }
+
     fn shared(sh: &Shared, m: &Value) -> bool {
         match kind(m) {
             "review_start" => begin(sh, m),
@@ -55,6 +59,29 @@ impl Area for Here {
             _ => return false,
         }
         true
+    }
+}
+
+/// The folder's review the driver holds now, for as long as it runs.
+#[derive(Default)]
+struct Current(Mutex<Option<Arc<Kept>>>);
+
+/// Another folder is open: a review still running in the one before is stopped and says nothing more, so that its
+/// findings never show as this folder's.
+fn left_behind(sh: &Shared) {
+    let now = kept(sh);
+    let current = sh.kept.of::<Current>();
+    let before = match current.0.lock() {
+        Ok(mut g) => g.replace(now.clone()),
+        Err(e) => e.into_inner().replace(now.clone()),
+    };
+    if let Some(before) = before.filter(|b| !Arc::ptr_eq(b, &now)) {
+        let mut st = lock(&before);
+        st.gone = true;
+        st.stop_asked = true;
+        if let Some(s) = &st.stop {
+            s.ask();
+        }
     }
 }
 
@@ -89,6 +116,8 @@ struct St {
     /// The running pass's stop, once its sub-agent began.
     stop: Option<Arc<Stop>>,
     stop_asked: bool,
+    /// Its folder is no longer the one open: it says nothing more.
+    gone: bool,
     /// The branch a branch review is over by default, and the one checked out, as `review_get` last found them.
     default_base: Option<String>,
     branch: Option<String>,
@@ -306,7 +335,7 @@ async fn review(
         }
     };
     let mut st = lock(&k);
-    if st.run != run {
+    if st.run != run || st.gone {
         return;
     }
     st.stop = None;
@@ -332,7 +361,7 @@ async fn review(
 /// A step of the run, kept and told.
 fn told(out: &broadcast::Sender<String>, k: &Kept, run: u64, text: String) {
     let mut st = lock(k);
-    if st.run != run {
+    if st.run != run || st.gone {
         return;
     }
     st.step(text.clone());
@@ -427,6 +456,14 @@ const MOST_NEW: usize = 20_000;
 /// The most files git does not track yet that the diff shows.
 const MOST_NEW_FILES: usize = 100;
 
+/// The start of a file, no more of it read than a diff shows.
+fn head_of(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut text = Vec::new();
+    std::fs::File::open(path).ok()?.take(MOST_NEW as u64).read_to_end(&mut text).ok()?;
+    Some(text)
+}
+
 /// A file git does not track yet, as a diff that adds it (none: it is not text).
 fn added(path: &str, text: &[u8]) -> Option<String> {
     if text.contains(&0) {
@@ -477,7 +514,7 @@ fn diff_of(dir: &Path, base: Option<&str>) -> Result<String, String> {
             let mut d = git(dir, &args, None).map(|o| String::from_utf8_lossy(&o).into_owned())?;
             let new = said(dir, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default();
             for path in new.lines().map(str::trim).filter(|p| !p.is_empty()).take(MOST_NEW_FILES) {
-                if let Some(a) = std::fs::read(dir.join(path)).ok().and_then(|t| added(path, &t)) {
+                if let Some(a) = head_of(&dir.join(path)).and_then(|t| added(path, &t)) {
                     d.push_str(&a);
                 }
             }
