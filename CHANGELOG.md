@@ -80,6 +80,25 @@ Sections used:
   stopped. Run to Cursor runs the program to the caret's line. Jump to Cursor moves the next
   statement there when the debugger can. The Run menu has Toggle Breakpoint, Conditional
   Breakpoint... and Logpoint...
+- **Run and Debug view.** Ctrl+Shift+D shows VS Code's view. Its head has Start Debugging, the
+  configuration to start (launch.json's, compounds and detected ones, with Add Configuration...
+  last), the gear that opens launch.json (written from VS Code's skeleton when there is none), Run
+  Without Debugging, the Debug|Release build toggle, the configuration's command line, its notes and
+  launch.json's errors. With no launch.json and no session it shows VS Code's welcome.
+- **Variables, Watch and Call Stack.** When the program stops, the view shows the stopped thread's
+  frames, 20 at a time with Load More Stack Frames, and the chosen frame's scopes and variables.
+  Unfolded variables stay unfolded after a step. Set Value (F2 or the menu), Copy Value, Copy as
+  Expression and Add to Watch act on a variable. Watch expressions are evaluated in the chosen frame
+  and kept with the folder. Several sessions and threads are each listed, and an exception stop is
+  shown above the sections.
+- **Exception breakpoints.** The Breakpoints section lists the debugger's exception filters. A
+  filter turned on or off is kept with the folder, sent to the running sessions and sent again at
+  each start.
+- **Debug toolbar.** While debugging, a floating toolbar (drag it by its gripper) has
+  Continue/Pause, Step Over, Step Into, Step Out, Restart and Stop (Disconnect for an attached
+  session). Its keys are F5, F6, F10, F11, Shift+F11, Ctrl+Shift+F5 and Shift+F5.
+  debug.toolBarLocation docks it in the view or hides it. The commands are also in the Run menu, and
+  the status bar turns orange while debugging.
 
 ### :bug: Bugs fixed
 
