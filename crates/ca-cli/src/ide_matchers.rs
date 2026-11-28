@@ -516,6 +516,8 @@ pub struct Watch {
     lines: Lines,
     live: Vec<Live>,
     root: PathBuf,
+    /// A line one matcher read is not read by those after it (the project's check, whose output may be any tool's).
+    first_wins: bool,
 }
 
 impl Watch {
@@ -530,7 +532,13 @@ impl Watch {
                 Some(l)
             })
             .collect();
-        Watch { lines: Lines::default(), live, root: root.to_path_buf() }
+        Watch { lines: Lines::default(), live, root: root.to_path_buf(), first_wins: false }
+    }
+
+    /// The same, a line read by one matcher left to it: the matchers are tried in their order, the most general last.
+    pub fn first_wins(mut self) -> Watch {
+        self.first_wins = true;
+        self
     }
 
     /// Whether one of its matchers ends a round (the task is ready only once one has).
@@ -562,8 +570,9 @@ impl Watch {
                     l.found.clear();
                 }
                 // A problem said twice (MSBuild says each again in its summary) is kept once.
-                if room > 0
-                    && let Some(f) = l.matched(line, &self.root)
+                let found = if room > 0 { l.matched(line, &self.root) } else { None };
+                let read = found.is_some();
+                if let Some(f) = found
                     && !l.found.contains(&f)
                 {
                     l.found.push(f);
@@ -572,6 +581,9 @@ impl Watch {
                 }
                 if l.ends.as_ref().is_some_and(|e| e.is_match(line)) {
                     changed.ready = true;
+                }
+                if read && self.first_wins {
+                    break;
                 }
             }
         }
