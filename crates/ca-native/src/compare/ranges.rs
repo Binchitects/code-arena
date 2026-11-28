@@ -427,7 +427,10 @@ mod tests {
         assert_eq!(*asked.borrow(), [shown]);
         asked.borrow_mut().clear();
         finish(ui, &send, &e, Act::Stage, "lib/a.rs", "", "a\nB\n".into());
-        assert_eq!((asked.borrow()[0]["repo"].as_str(), asked.borrow()[0]["path"].as_str()), (Some("lib"), Some("a.rs")));
+        assert_eq!(
+            (asked.borrow()[0]["repo"].as_str(), asked.borrow()[0]["path"].as_str()),
+            (Some("lib"), Some("a.rs"))
+        );
     }
 
     #[test]

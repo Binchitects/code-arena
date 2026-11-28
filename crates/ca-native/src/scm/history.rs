@@ -427,7 +427,9 @@ pub fn register(_ui: Ui, _send: &Send) {
         let Some(path) = active_file(ui) else { return };
         let n = next(state(ui));
         let (repo, path) = super::repos::split(ui, &path);
-        send(json!({"type": "git_log", "repo": repo, "path": path, "limit": REVISIONS, "key": format!("{KEY}rev.{n}")}));
+        send(
+            json!({"type": "git_log", "repo": repo, "path": path, "limit": REVISIONS, "key": format!("{KEY}rev.{n}")}),
+        );
     })
     .when(with_file));
     add(command("git.openChange", "Git", "Open Changes", |ui, _| open_changes(ui)).when(with_file));
