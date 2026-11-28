@@ -782,4 +782,137 @@ mod tests {
         assert_eq!(in_folder("/w/app", "/usr/include/stdio.h"), None);
         assert_eq!(in_folder("C:\\w", "C:\\w\\src\\a.c").as_deref(), Some("src/a.c"));
     }
+
+    /// A window and what it sent, kept.
+    fn window() -> (Ui, Send, Rc<RefCell<Vec<Value>>>) {
+        let ui = Ui::new();
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let seen = sent.clone();
+        let send: Send = Rc::new(move |v| seen.borrow_mut().push(v));
+        (ui, send, sent)
+    }
+
+    /// The requests sent to the adapters, by their commands.
+    fn asked_of(sent: &Rc<RefCell<Vec<Value>>>) -> Vec<String> {
+        let sent = sent.borrow();
+        sent.iter().filter(|m| m["type"] == "dap_send").map(|m| m["msg"]["command"].as_str().unwrap_or("").into()).collect()
+    }
+
+    /// The last request of a command sent, for its seq.
+    fn seq_of(sent: &Rc<RefCell<Vec<Value>>>, command: &str) -> i64 {
+        let sent = sent.borrow();
+        let m = sent.iter().rev().find(|m| m["type"] == "dap_send" && m["msg"]["command"] == command).expect("sent");
+        m["msg"]["seq"].as_i64().expect("seq")
+    }
+
+    #[test]
+    fn a_list_asked_by_another_window_is_not_this_one_s() {
+        let (ui, send, sent) = window();
+        let me = state(ui).client.get_untracked();
+        let list = |asked: String| {
+            json!({"type": "run_configs", "asked": asked, "configurations": [{"name": "App", "source": "launch"}]})
+        };
+        take(ui, &list(format!("debug-start:other-{me}")), &send);
+        take(ui, &list(format!("debug-start:x{me}")), &send);
+        take(ui, &list("debug-start".into()), &send);
+        assert!(sent.borrow().iter().all(|m| m["type"] != "debug_start"), "{:?}", sent.borrow());
+        take(ui, &list(format!("debug-start:{me}")), &send);
+        let sent = sent.borrow();
+        let start = sent.iter().find(|m| m["type"] == "debug_start").expect("started");
+        assert_eq!((start["name"].as_str(), start["client"].as_str()), (Some("App"), Some(me.as_str())));
+        assert_eq!(state(ui).selected.get_untracked().as_deref(), Some("App"));
+    }
+
+    #[test]
+    fn the_window_that_asked_makes_the_handshake_as_vs_code_does() {
+        let (ui, send, sent) = window();
+        let me = state(ui).client.get_untracked();
+        start(ui, &send, Some("App"));
+        let configuration = json!({"type": "debugpy", "request": "launch", "program": "/w/a.py"});
+        let started = json!({"type": "debug_started", "client": me, "id": "s1", "name": "App", "kind": "debugpy",
+            "configuration": configuration});
+        take(ui, &started, &send);
+        assert_eq!(asked_of(&sent), ["initialize"]);
+        assert_eq!(focused(ui).map(|s| s.id).as_deref(), Some("s1"));
+        let caps = json!({"supportsConfigurationDoneRequest": true,
+            "exceptionBreakpointFilters": [{"filter": "raised", "default": false}, {"filter": "uncaught", "default": true}]});
+        let reply = |seq: i64, body: Value| {
+            json!({"type": "dap_msg", "client": me, "id": "s1",
+                "msg": {"type": "response", "request_seq": seq, "success": true, "body": body}})
+        };
+        take(ui, &reply(seq_of(&sent, "initialize"), caps), &send);
+        assert_eq!(asked_of(&sent), ["initialize", "launch"], "launch is sent without waiting for initialized");
+        let launch = sent.borrow().iter().rev().find(|m| m["type"] == "dap_send").cloned().expect("sent");
+        assert_eq!(launch["msg"]["arguments"]["program"], "/w/a.py");
+        let initialized = json!({"type": "dap_msg", "client": me, "id": "s1",
+            "msg": {"type": "event", "event": "initialized", "seq": 1}});
+        take(ui, &initialized, &send);
+        assert_eq!(asked_of(&sent), ["initialize", "launch", "setExceptionBreakpoints"]);
+        let filters = sent.borrow().iter().rev().find(|m| m["type"] == "dap_send").cloned().expect("sent");
+        assert_eq!(filters["msg"]["arguments"]["filters"], json!(["uncaught"]));
+        take(ui, &reply(seq_of(&sent, "setExceptionBreakpoints"), json!({})), &send);
+        assert_eq!(asked_of(&sent), ["initialize", "launch", "setExceptionBreakpoints", "configurationDone"]);
+    }
+
+    #[test]
+    fn another_window_s_session_is_listed_but_not_spoken_to() {
+        let (ui, send, sent) = window();
+        let started = json!({"type": "debug_started", "client": "elsewhere", "id": "s1", "name": "App",
+            "configuration": {"request": "launch"}});
+        take(ui, &started, &send);
+        assert!(asked_of(&sent).is_empty());
+        assert!(in_debug_mode(ui));
+        let initialized = json!({"type": "dap_msg", "client": "elsewhere", "id": "s1",
+            "msg": {"type": "event", "event": "initialized"}});
+        take(ui, &initialized, &send);
+        assert!(asked_of(&sent).is_empty(), "configured by the window that started it");
+    }
+
+    #[test]
+    fn a_window_behind_takes_the_sessions_up_again_without_a_second_handshake() {
+        let (ui, send, sent) = window();
+        let me = state(ui).client.get_untracked();
+        start(ui, &send, Some("App"));
+        let started = json!({"type": "debug_started", "client": me, "id": "s1", "name": "App",
+            "configuration": {"request": "launch"}});
+        take(ui, &started, &send);
+        let waited = Rc::new(RefCell::new(None));
+        let got = waited.clone();
+        request(ui, &send, "s1", "threads", json!({}), move |_, _, r| *got.borrow_mut() = Some(r.clone()));
+        take(ui, &json!({"type": "behind"}), &send);
+        take(ui, &json!({"type": "behind"}), &send);
+        let asks = sent.borrow().iter().filter(|m| m["type"] == "debug_sessions").count();
+        assert_eq!(asks, 2);
+        let items = json!([{"id": "s1", "name": "App", "state": "stopped", "stopped": {"reason": "breakpoint", "threadId": 1},
+            "threads": [{"id": 1, "name": "main"}]}]);
+        take(ui, &json!({"type": "debug_sessions", "asked": me, "items": items}), &send);
+        assert_eq!(waited.borrow().as_ref().map(|r| r["success"].clone()), Some(json!(false)));
+        let s = find(ui, "s1").expect("taken up");
+        assert_eq!(s.state.get_untracked(), STOPPED);
+        assert!(s.stopped.get_untracked().is_some() && s.start.is_object(), "still this window's to speak to");
+        assert_eq!(asked_of(&sent), ["initialize", "threads"], "no second initialize");
+        let before = state(ui).sessions.get_untracked().len();
+        take(ui, &json!({"type": "debug_sessions", "asked": me, "items": []}), &send);
+        assert_eq!(state(ui).sessions.get_untracked().len(), before, "a list not asked for is not taken");
+    }
+
+    #[test]
+    fn an_ended_session_fails_what_waited_and_lets_the_focus_go() {
+        let (ui, send, _sent) = window();
+        let me = state(ui).client.get_untracked();
+        for id in ["s1", "s2"] {
+            let started = json!({"type": "debug_started", "client": me, "id": id, "name": id,
+                "configuration": {"request": "launch"}});
+            take(ui, &started, &send);
+        }
+        let waited = Rc::new(RefCell::new(None));
+        let got = waited.clone();
+        request(ui, &send, "s2", "threads", json!({}), move |_, _, r| *got.borrow_mut() = Some(r.clone()));
+        take(ui, &json!({"type": "debug_state", "id": "s2", "state": "ended"}), &send);
+        assert_eq!(waited.borrow().as_ref().map(|r| r["success"].clone()), Some(json!(false)));
+        assert_eq!(state(ui).focused.get_untracked().as_deref(), Some("s1"));
+        take(ui, &json!({"type": "debug_state", "id": "s1", "state": "ended"}), &send);
+        assert!(!in_debug_mode(ui));
+        assert_eq!(state(ui).focused.get_untracked(), None);
+    }
 }
