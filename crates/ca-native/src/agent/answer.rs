@@ -558,6 +558,7 @@ mod tests {
         let mut end = 0;
         let mut pieces = 0;
         let mut spent = std::time::Duration::ZERO;
+        let mut most_changed = 0;
         while end < all.len() {
             end = (end + 9).min(all.len());
             let clock = std::time::Instant::now();
@@ -567,15 +568,17 @@ mod tests {
             assert_eq!(split.words, words, "at {end}");
             // Only the paragraph written on (and one begun after it) has a new mark.
             let changed = now.iter().zip(&marks).filter(|(a, b)| a != b).count() + now.len() - marks.len();
-            assert!(changed <= 2, "{changed} paragraphs marked changed at {end}");
+            most_changed = most_changed.max(changed);
             marks = now;
             pieces += 1;
         }
         println!(
-            "thinking of {} bytes streamed in {pieces} pieces: {} bytes split, in {spent:?}",
+            "thinking of {} bytes streamed in {pieces} pieces: {} bytes split, in {spent:?}, at most \
+             {most_changed} paragraphs marked changed",
             all.len(),
             split.split
         );
+        assert!(most_changed <= 2, "{most_changed} paragraphs marked changed at once");
         assert!(split.split < all.len() * 2, "{} bytes split for a text of {}", split.split, all.len());
         // Another text than the one before grown: read whole, every paragraph marked anew.
         let old = split.read("a\n\nb");
