@@ -21,7 +21,7 @@ use crate::compare::{self, Source};
 use crate::icons::icon;
 use crate::state::{Send, Ui};
 use crate::widgets::tree as wt;
-use crate::widgets::{quick, toast};
+use crate::widgets::{popup, quick, toast};
 
 /// How many commits the fold lists, how many Compare with Revision offers, how many a file's history lists.
 const LAST: u64 = 15;
@@ -557,7 +557,7 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
             ask_last(ui, &asking);
         }
     });
-    let (toggling, opening) = (send.clone(), send);
+    let (toggling, opening, menu) = (send.clone(), send.clone(), send);
     let list = wt::tree(ui, me.tree, move || rows_now.get())
         .content(move |n| row_content(ui, n))
         .decoration(move |n| row_decoration(ui, n))
@@ -567,15 +567,11 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
             }
         })
         .on_open(move |id| {
-            let Some(Row::File(hash, path)) = row_of(id) else { return };
-            let file = me.files.with_untracked(|f| {
-                f.get(hash).and_then(|f| f.files.iter().find(|x| x.path == path).cloned().map(|x| (f.root, x)))
-            });
-            if let Some((root, f)) = file {
-                let (l, r) = sides_of(hash, root, &f);
-                open_revs(ui, &opening, l, r);
+            if let Some(Row::File(hash, path)) = row_of(id) {
+                open_file_changes(ui, &opening, hash, path);
             }
         })
+        .on_menu(move |id, at| popup::open(ui, at, menu_of(ui, &menu, id)))
         .view()
         .style(move |s| {
             s.width_full().height(height.get()).min_height(0.0).flex_shrink(1.0_f32).apply_if(!open.get(), |s| s.hide())
@@ -589,6 +585,58 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
                 .apply_if(!shown.get(), |s| s.hide())
         })
         .into_any()
+}
+
+/// A commit's file opened: its parent's text beside the commit's.
+fn open_file_changes(ui: Ui, send: &Send, hash: &str, path: &str) {
+    let file = state(ui).files.with_untracked(|f| {
+        f.get(hash).and_then(|f| f.files.iter().find(|x| x.path == path).cloned().map(|x| (f.root, x)))
+    });
+    if let Some((root, f)) = file {
+        let (l, r) = sides_of(hash, root, &f);
+        open_revs(ui, send, l, r);
+    }
+}
+
+/// The menu of a row, as VS Code's graph: a commit's Checkout (Detached), Create Branch... (from it), Copy Commit
+/// ID and Copy Commit Message; a commit's file, Open Changes and Open File.
+pub fn menu_of(ui: Ui, send: &Send, id: Option<&str>) -> Vec<popup::Item> {
+    let me = state(ui);
+    match id.and_then(row_of) {
+        Some(Row::Commit(hash)) => {
+            let Some(c) = me.commits.with_untracked(|cs| cs.iter().find(|c| c.hash == hash).cloned()) else {
+                return Vec::new();
+            };
+            let (detach, branch) = (send.clone(), send.clone());
+            let (h1, h2, h3) = (c.hash.clone(), c.hash.clone(), c.hash.clone());
+            let subject = c.subject.clone();
+            vec![
+                popup::entry("Checkout (Detached)", move || {
+                    let repo = super::repos::selected(ui);
+                    detach(json!({"type": "git_switch", "repo": repo, "name": h1, "kind": "detached"}));
+                })
+                .into(),
+                popup::line(),
+                popup::entry("Create Branch...", move || super::branches::create(ui, &branch, &[], Some(h2.clone())))
+                    .into(),
+                popup::line(),
+                popup::entry("Copy Commit ID", move || popup::copy(ui, h3.clone())).into(),
+                popup::entry("Copy Commit Message", move || popup::copy(ui, subject.clone())).into(),
+            ]
+        }
+        Some(Row::File(hash, path)) => {
+            let (changes, file) = (send.clone(), send.clone());
+            let (hash, p1, p2) = (hash.to_string(), path.to_string(), path.to_string());
+            let gone = me.files.with_untracked(|f| {
+                f.get(&hash).and_then(|f| f.files.iter().find(|x| x.path == p1).map(|x| x.status == 'D'))
+            });
+            vec![
+                popup::entry("Open Changes", move || open_file_changes(ui, &changes, &hash, &p1)).into(),
+                popup::entry("Open File", move || ui.open(&p2, &file)).enabled(gone != Some(true)).into(),
+            ]
+        }
+        Some(Row::More) | None => Vec::new(),
+    }
 }
 
 /// A row: a commit's short hash and message (its tooltip the whole of it), a file's icon, name and folder.
@@ -811,5 +859,38 @@ mod tests {
             &send,
         );
         assert!(quick::is_open(ui), "the file's commits are picked from");
+    }
+
+    #[test]
+    fn a_commits_menu_checks_it_out_branches_from_it_and_copies_its_id_and_message() {
+        let ui = Ui::new();
+        let sent = Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
+        let log = sent.clone();
+        let send: Send = Rc::new(move |m| log.borrow_mut().push(m));
+        let me = state(ui);
+        me.commits.set(Rc::new(commits_of(&json!({"items": [commit("aaa1", "One"), commit("bbb2", "Two")]}))));
+        let reply = json!({"hash": "bbb2", "parents": ["aaa1"],
+            "files": [{"path": "a.rs", "status": "M"}, {"path": "gone.rs", "status": "D"}]});
+        me.files.update(|f| {
+            f.insert("bbb2".into(), Rc::new(files_of(&reply)));
+        });
+        let menu = menu_of(ui, &send, Some("c:bbb2"));
+        assert_eq!(
+            popup::said(&menu),
+            ["Checkout (Detached)", "-", "Create Branch...", "-", "Copy Commit ID", "Copy Commit Message"]
+        );
+        popup::choose(&menu, "Checkout (Detached)");
+        let last = sent.borrow().last().cloned().expect("sent");
+        assert_eq!(
+            (last["type"].as_str(), last["name"].as_str(), last["kind"].as_str()),
+            (Some("git_switch"), Some("bbb2"), Some("detached"))
+        );
+        popup::choose(&menu, "Copy Commit ID");
+        assert_eq!(popup::copied().as_deref(), Some("bbb2"));
+        popup::choose(&menu, "Copy Commit Message");
+        assert_eq!(popup::copied().as_deref(), Some("Two"));
+        assert_eq!(popup::said(&menu_of(ui, &send, Some("f:bbb2:a.rs"))), ["Open Changes", "Open File"]);
+        assert_eq!(popup::said(&menu_of(ui, &send, Some("f:bbb2:gone.rs"))), ["Open Changes", "Open File (dimmed)"]);
+        assert!(menu_of(ui, &send, Some("t:bbb2")).is_empty());
     }
 }
