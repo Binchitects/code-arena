@@ -13,6 +13,7 @@ pub mod mend;
 pub mod mentions;
 pub mod output_style;
 pub mod policy;
+pub mod review;
 pub mod skill_transfer;
 pub mod steps;
 pub mod task;
