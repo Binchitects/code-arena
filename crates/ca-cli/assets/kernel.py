@@ -180,8 +180,17 @@ def plots():
 
 def ours(tb):
     # The kernel's own frames are left out of a cell's traceback.
+    # Those before the cell's (the exec) and those after it (the Interrupt's signal handler, where a
+    # KeyboardInterrupt is raised).
     while tb is not None and tb.tb_frame.f_code.co_filename == OURS:
         tb = tb.tb_next
+    last, at = None, tb
+    while at is not None:
+        if at.tb_frame.f_code.co_filename != OURS:
+            last = at
+        at = at.tb_next
+    if last is not None:
+        last.tb_next = None
     return tb
 
 

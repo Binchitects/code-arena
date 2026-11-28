@@ -713,7 +713,9 @@ mod tests {
         }
         k.interrupt(&kernels, &out);
         let got = replies(&mut rx, "c").await;
-        assert!(got.iter().any(|v| v["output"]["ename"] == "KeyboardInterrupt"), "{got:?}");
+        let error = got.iter().find(|v| v["output"]["ename"] == "KeyboardInterrupt").expect("interrupted");
+        // The kernel's signal handler, where it is raised, is not one of the cell's frames.
+        assert!(!error["output"]["traceback"].to_string().contains("<string>"), "{error}");
 
         // A program the cell runs is stopped with it.
         k.submit(&out, &json!("p"), "import os\nprint('waiting')\nos.system('sleep 30')").await;
