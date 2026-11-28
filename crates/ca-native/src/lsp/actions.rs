@@ -57,20 +57,31 @@ const KINDS: [&str; 10] = [
 ];
 
 /// The menu's groups, as VS Code's code action menu has them, by the kind their actions start with.
-const GROUPS: [&str; 7] = ["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite", "refactor.move", "refactor.surround", "source"];
+const GROUPS: [&str; 7] = [
+    "quickfix",
+    "refactor.extract",
+    "refactor.inline",
+    "refactor.rewrite",
+    "refactor.move",
+    "refactor.surround",
+    "source",
+];
+
+/// Something kept in a window's signal and changed in place.
+type Shared<T> = floem::reactive::RwSignal<Rc<RefCell<T>>>;
 
 /// What this part keeps for a window.
 #[derive(Clone, Copy)]
 struct Actions {
     /// Each server's diagnostics as it published them, by file: the server's own objects (sent back with a code
     /// action request).
-    diags: floem::reactive::RwSignal<Rc<RefCell<HashMap<String, HashMap<String, Vec<Value>>>>>>,
+    diags: Shared<HashMap<String, HashMap<String, Vec<Value>>>>,
     /// The servers whose diagnostics are to be published to the Problems view on the next turn.
-    due: floem::reactive::RwSignal<Rc<RefCell<Vec<String>>>>,
+    due: Shared<Vec<String>>,
     /// The files whose diagnostics changed since they were last drawn.
-    touched: floem::reactive::RwSignal<Rc<RefCell<Vec<String>>>>,
+    touched: Shared<Vec<String>>,
     /// The files to be edited once they are open: their edits, by path.
-    pending: floem::reactive::RwSignal<Rc<RefCell<HashMap<String, Vec<Value>>>>>,
+    pending: Shared<HashMap<String, Vec<Value>>>,
     /// The light bulb's turn: counted up when the caret moves to another line; its request, to cancel.
     bulb: floem::reactive::RwSignal<Rc<BulbState>>,
 }
@@ -278,7 +289,8 @@ fn tag_marks(text: &Rope, diags: &[Value]) -> Vec<Mark> {
                 let uri = r["location"]["uri"].as_str().unwrap_or("");
                 let path = sync::path_of(uri).unwrap_or_else(|| uri.to_string());
                 let start = &r["location"]["range"]["start"];
-                let (line, col) = (start["line"].as_u64().unwrap_or(0) + 1, start["character"].as_u64().unwrap_or(0) + 1);
+                let (line, col) =
+                    (start["line"].as_u64().unwrap_or(0) + 1, start["character"].as_u64().unwrap_or(0) + 1);
                 format!("{path}({line}, {col}): {}", r["message"].as_str().unwrap_or(""))
             })
             .collect();
@@ -560,8 +572,7 @@ pub fn run(ui: Ui, send: &Send, server: &str, action: &Value) {
         execute(ui, send, server, action);
         return;
     }
-    let resolves = client::capabilities(ui, server)
-        .is_some_and(|c| c["codeActionProvider"]["resolveProvider"] == true);
+    let resolves = client::capabilities(ui, server).is_some_and(|c| c["codeActionProvider"]["resolveProvider"] == true);
     if action["edit"].is_null() && resolves {
         let (server, was) = (server.to_string(), action.clone());
         client::request(ui, send, &server.clone(), "codeAction/resolve", action.clone(), move |ui, send, r| {
@@ -662,8 +673,12 @@ fn at_caret(ui: Ui) -> Option<popup::At> {
 fn kind_menu(ui: Ui, send: &Send, kind: &'static str, none: &'static str) {
     let Some((path, line)) = caret(ui) else { return };
     let asked = ask(ui, send, &path, line, Some(kind), false, move |ui, send, server, answer| {
-        let offers: Vec<Offer> =
-            answer.map(|a| offers_of(&a, true)).unwrap_or_default().into_iter().filter(|o| kind_in(&o.kind, kind)).collect();
+        let offers: Vec<Offer> = answer
+            .map(|a| offers_of(&a, true))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|o| kind_in(&o.kind, kind))
+            .collect();
         match (offers.is_empty(), at_caret(ui)) {
             (false, Some(at)) => popup::open(ui, at, rows_of(ui, send, &server, offers)),
             _ => {
@@ -772,14 +787,13 @@ fn lsp_range(text: &Rope, range: &Value) -> Value {
 /// `format.rs` as a `formatted` message for the request `id` (the formatted text, or the server's error). False
 /// when no server formats it (a range: none formats ranges).
 pub fn format_instead(ui: Ui, send: &Send, path: &str, range: Option<&Value>, id: &str) -> bool {
-    let Some(tab) = ui.tab(path).filter(|t| t.is_file()) else { return false };
+    let Some(text) = rope_of(ui, path) else { return false };
     let capability = if range.is_some() { "documentRangeFormattingProvider" } else { "documentFormattingProvider" };
     let Some(server) = client::serves(ui, path, capability).then(|| client::server_for(ui, path)).flatten() else {
         return false;
     };
     sync::flush(ui, send, path);
     let indent = crate::indent::indent(ui, path);
-    let text = rope_of(ui, path).unwrap_or_default();
     let mut params = json!({
         "textDocument": {"uri": sync::uri(path)},
         "options": {"tabSize": indent.size, "insertSpaces": indent.spaces}
@@ -863,13 +877,17 @@ pub fn register(ui: Ui, _send: &Send) {
         .when(in_file),
     );
     commands::add(
-        command(FIX_ALL, "", "Fix All", |ui, send| run_kind(ui, send, "source.fixAll", false, "No fix all action available"))
-            .when(in_file),
+        command(FIX_ALL, "", "Fix All", |ui, send| {
+            run_kind(ui, send, "source.fixAll", false, "No fix all action available")
+        })
+        .when(in_file),
     );
     commands::add(
-        command(AUTO_FIX, "", "Auto Fix...", |ui, send| run_kind(ui, send, "quickfix", true, "No auto fixes available"))
-            .keys("Shift+Alt+.")
-            .when(in_file),
+        command(AUTO_FIX, "", "Auto Fix...", |ui, send| {
+            run_kind(ui, send, "quickfix", true, "No auto fixes available")
+        })
+        .keys("Shift+Alt+.")
+        .when(in_file),
     );
     {
         use crate::menus::{Menu, add as menu, item};
@@ -926,7 +944,7 @@ mod tests {
     #[test]
     fn text_edits_go_in_by_their_places_and_inserts_at_one_place_in_their_order() {
         let at = |l: u64, c: u64| json!({"line": l, "character": c});
-        let edits = vec![
+        let edits = [
             json!({"range": {"start": at(1, 0), "end": at(1, 3)}, "newText": "two"}),
             json!({"range": {"start": at(0, 0), "end": at(0, 0)}, "newText": "a"}),
             json!({"range": {"start": at(0, 0), "end": at(0, 0)}, "newText": "b"}),
@@ -1021,7 +1039,8 @@ mod tests {
         assert_eq!(resolve.len(), 1);
         let edit = json!({"changes": {"file:///src/main.rs": [{"range": {"start": {"line": 0, "character": 3},
             "end": {"line": 0, "character": 7}}, "newText": "start"}]}});
-        let resolved = json!({"title": "Add", "edit": edit, "command": {"title": "x", "command": "ra.x", "arguments": [1]}});
+        let resolved =
+            json!({"title": "Add", "edit": edit, "command": {"title": "x", "command": "ra.x", "arguments": [1]}});
         client::from_server_for_test(ui, &send, "ra", json!({"id": resolve[0]["id"], "result": resolved}));
         assert_eq!(ui.tab("src/main.rs").expect("open").text(), "fn start() {}\n");
         let exec = to_server(&asked, "workspace/executeCommand");
@@ -1032,7 +1051,8 @@ mod tests {
     fn the_servers_apply_edit_is_answered_and_a_file_not_open_is_edited_once_open() {
         let (ui, send, asked) = window();
         let e = json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "// x\n"});
-        let ask = json!({"id": 9, "method": "workspace/applyEdit", "params": {"edit": {"changes": {"file:///b.rs": [e]}}}});
+        let ask =
+            json!({"id": 9, "method": "workspace/applyEdit", "params": {"edit": {"changes": {"file:///b.rs": [e]}}}});
         client::from_server_for_test(ui, &send, "ra", ask);
         let all = asked.borrow().clone();
         assert!(all.iter().any(|m| m["type"] == "open" && m["path"] == "b.rs"));
