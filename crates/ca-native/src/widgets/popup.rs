@@ -618,6 +618,22 @@ pub fn open_menu(ui: Ui, send: &Send, at: At, menu: Menu) {
     open(ui, at, of_rows(ui, send, crate::menus::rows(ui, menu)));
 }
 
+/// The menu of a view of lines (the Output, the Debug Console), as VS Code's: Copy (the line right-clicked; none
+/// under the pointer, dimmed), Copy All, a line, then the view's own rows (its Clear).
+pub fn lines_menu(ui: Ui, line: Option<String>, all: String, own: Vec<Item>) -> Vec<Item> {
+    let has = line.is_some();
+    let line = line.unwrap_or_default();
+    let mut items: Vec<Item> = vec![
+        entry("Copy", move || copy(ui, line.clone())).enabled(has).into(),
+        entry("Copy All", move || copy(ui, all.clone())).into(),
+    ];
+    if !own.is_empty() {
+        items.push(Item::Line);
+        items.extend(own);
+    }
+    items
+}
+
 thread_local! {
     /// What a test's menu rows put on the clipboard, the last first.
     #[cfg(test)]

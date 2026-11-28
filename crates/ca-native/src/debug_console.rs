@@ -19,15 +19,16 @@ use floem::event::{Event, EventListener, EventPropagation};
 use floem::keyboard::{Key, NamedKey};
 use floem::peniko::Brush;
 use floem::prelude::*;
+use floem::reactive::Memo;
 use floem::views::{VirtualDirection, VirtualItemSize, tooltip};
-use floem::{AnyView, IntoView};
+use floem::{AnyView, IntoView, View as _};
 use serde_json::{Value, json};
 
 use crate::debug::session::{self, ENDED};
 use crate::keymap::{Focus, TakesKeys};
 use crate::layout::View;
 use crate::state::{Send, Ui};
-use crate::widgets::{MONO_FONT, action, steady_input};
+use crate::widgets::{MONO_FONT, action, popup, steady_input};
 
 /// Whether the view is in the window.
 pub const READY: bool = true;
@@ -417,6 +418,7 @@ pub fn view(ui: Ui, send: Send) -> AnyView {
         |(n, l): &(u64, Line)| (*n, l.text.len()),
         move |(_, l): (u64, Line)| {
             let kind = l.kind;
+            let line = l.text.clone();
             let text = l.text.replace('\t', "    ");
             let input = kind == Kind::Input;
             let chevron = crate::icons::icon("chevron-right", 14.0).style(move |s| {
@@ -434,9 +436,13 @@ pub fn view(ui: Ui, send: Send) -> AnyView {
                 };
                 s.color(color).text_clip().font_family(MONO_FONT.clone()).font_size(12.0)
             });
-            h_stack((chevron, words)).style(|s| {
+            let row = h_stack((chevron, words)).style(|s| {
                 // One line a row (the rows are of one height): a long line is clipped, not wrapped.
                 s.height(ROW).items_center().padding_horiz(12.0).flex_shrink(0.0_f32)
+            });
+            let id = row.id();
+            row.on_secondary_click_stop(move |e| {
+                popup::open(ui, popup::At::pointer(id, e), menu_of(ui, Some(line.clone()), all))
             })
         },
     )
@@ -447,8 +453,19 @@ pub fn view(ui: Ui, send: Send) -> AnyView {
             100.0
         })
         .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0).width_full());
+    // Below the last line: the menu with no line to copy.
+    let below = lines_view.id();
+    let lines_view = lines_view
+        .on_secondary_click_stop(move |e| popup::open(ui, popup::At::pointer(below, e), menu_of(ui, None, all)));
     let input = input_of(ui, send, session);
     stack((lines_view, input)).style(move |s| s.size_full().flex_col().background(t.get().panel_bg)).into_any()
+}
+
+/// The menu of a line of the console (none: below its lines), as VS Code's: Copy, Copy All, Clear Console.
+pub fn menu_of(ui: Ui, line: Option<String>, all: Memo<Option<Vec<(u64, Line)>>>) -> Vec<popup::Item> {
+    let text = all.with_untracked(|a| a.iter().flatten().map(|(_, l)| l.text.as_str()).collect::<Vec<_>>().join("\n"));
+    let clear = popup::entry("Clear Console", move || clear(ui)).into();
+    popup::lines_menu(ui, line, text, vec![clear])
 }
 
 /// The input under the lines: Enter evaluates, Up and Down go through the history.
@@ -722,5 +739,21 @@ mod tests {
         assert_eq!(got, vec![(Kind::Out, "hello".into()), (Kind::Input, "x".into()), (Kind::Value, "42".into())]);
         clear(ui);
         assert!(lines(ui, "s1").is_empty());
+    }
+
+    #[test]
+    fn a_lines_menu_copies_it_or_all_and_clears_the_console() {
+        let ui = Ui::new();
+        let mut l = Lines::default();
+        l.say(Kind::Input, "x + 1");
+        l.say(Kind::Value, "2");
+        let lines = l.all();
+        let all = floem::reactive::create_memo(move |_| Some(lines.clone()));
+        let menu = menu_of(ui, Some("2".into()), all);
+        assert_eq!(popup::said(&menu), ["Copy", "Copy All", "-", "Clear Console"]);
+        popup::choose(&menu, "Copy All");
+        assert_eq!(popup::copied().as_deref(), Some("x + 1\n2"));
+        popup::choose(&menu, "Copy");
+        assert_eq!(popup::copied().as_deref(), Some("2"));
     }
 }

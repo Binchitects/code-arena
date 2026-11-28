@@ -12,7 +12,7 @@ use std::time::Duration;
 use floem::prelude::*;
 use floem::reactive::Memo;
 use floem::views::{VirtualDirection, VirtualItemSize, tooltip};
-use floem::{AnyView, IntoView};
+use floem::{AnyView, IntoView, View as _};
 use serde_json::{Value, json};
 
 use crate::layout::View;
@@ -289,7 +289,8 @@ pub fn view(ui: Ui, _send: Send) -> AnyView {
                 Row::Heading(h) => (h, true, true),
                 Row::Err(_, l) => (l, true, false),
             };
-            label(move || text.replace('\t', "    ")).style(move |s| {
+            let line = text.clone();
+            let row = label(move || text.replace('\t', "    ")).style(move |s| {
                 let c = t.get();
                 // One line a row (the rows are of one height): a long line scrolls sideways, not wrapped.
                 s.height(ROW)
@@ -300,6 +301,14 @@ pub fn view(ui: Ui, _send: Send) -> AnyView {
                     .color(if dim { c.desc } else { c.fg })
                     .apply_if(!head, |s| s.font_family(MONO_FONT.clone()).font_size(12.0))
                     .apply_if(head, |s| s.font_size(11.0).font_weight(floem::text::Weight::BOLD).margin_top(4.0))
+            });
+            let id = row.id();
+            row.on_secondary_click_stop(move |e| {
+                crate::widgets::popup::open(
+                    ui,
+                    crate::widgets::popup::At::pointer(id, e),
+                    menu_of(ui, Some(line.clone()), all),
+                )
             })
         },
     )
@@ -310,9 +319,27 @@ pub fn view(ui: Ui, _send: Send) -> AnyView {
             100.0
         })
         .style(move |s| s.size_full().apply_if(all.with(|a| a.is_none()), |s| s.hide()));
+    let below = filled.id();
+    let filled = filled.on_secondary_click_stop(move |e| {
+        crate::widgets::popup::open(ui, crate::widgets::popup::At::pointer(below, e), menu_of(ui, None, all))
+    });
     let empty = label(|| EMPTY)
         .style(move |s| s.padding(12.0).color(t.get().desc).apply_if(all.with(|a| a.is_some()), |s| s.hide()));
     stack((filled, empty)).style(move |s| s.size_full().flex_col().background(t.get().panel_bg)).into_any()
+}
+
+/// The text of a row as Copy gives it.
+fn row_text(r: &Row) -> &str {
+    match r {
+        Row::Line(_, l) | Row::Heading(l) | Row::Err(_, l) => l,
+    }
+}
+
+/// The menu of a line of the channel shown (none: below its lines), as VS Code's: Copy, Copy All, Clear Output.
+pub fn menu_of(ui: Ui, line: Option<String>, all: Memo<Option<Vec<Row>>>) -> Vec<crate::widgets::popup::Item> {
+    let text = all.with_untracked(|a| a.iter().flatten().map(row_text).collect::<Vec<_>>().join("\n"));
+    let clear = crate::widgets::popup::entry("Clear Output", move || clear(ui)).into();
+    crate::widgets::popup::lines_menu(ui, line, text, vec![clear])
 }
 
 /// The actions in its title: the channel shown (pick another), Restart its server, Clear Output.
@@ -457,5 +484,26 @@ mod tests {
         clear(ui);
         assert!(lines(ui, "rust-analyzer").is_empty());
         assert_eq!(lines(ui, "gopls").len(), 2);
+    }
+
+    #[test]
+    fn a_lines_menu_copies_it_or_all_and_clears_the_channel() {
+        let ui = Ui::new();
+        let all = floem::reactive::create_memo(|_| {
+            Some(vec![
+                Row::Line(0, "started".into()),
+                Row::Heading("STANDARD ERROR".into()),
+                Row::Err(1, "boom".into()),
+            ])
+        });
+        let menu = menu_of(ui, Some("boom".into()), all);
+        assert_eq!(crate::widgets::popup::said(&menu), ["Copy", "Copy All", "-", "Clear Output"]);
+        crate::widgets::popup::choose(&menu, "Copy");
+        assert_eq!(crate::widgets::popup::copied().as_deref(), Some("boom"));
+        crate::widgets::popup::choose(&menu, "Copy All");
+        assert_eq!(crate::widgets::popup::copied().as_deref(), Some("started\nSTANDARD ERROR\nboom"));
+        // Below the lines: nothing to copy but all of them.
+        let below = crate::widgets::popup::said(&menu_of(ui, None, all));
+        assert_eq!(below, ["Copy (dimmed)", "Copy All", "-", "Clear Output"]);
     }
 }
