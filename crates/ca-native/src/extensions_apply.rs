@@ -130,8 +130,8 @@ fn fetch(ui: Ui, send: &Send, id: &str, path: &str, want: Want) -> Option<Got> {
     if let Some(got) = st.files.get(&key) {
         return Some(got.clone());
     }
-    if !st.pending.contains_key(&key) {
-        st.pending.insert(key, want);
+    if let std::collections::hash_map::Entry::Vacant(e) = st.pending.entry(key) {
+        e.insert(want);
         send(json!({"type": "ext_file", "id": id, "path": path}));
     }
     None
@@ -530,8 +530,9 @@ mod tests {
         assert!(missing.is_empty());
         assert_eq!(t["colors"]["editor.background"], "#000000");
         assert_eq!(t["colors"]["editor.foreground"], "#EEEEEE");
-        let scopes: Vec<&str> = t["tokenColors"].as_array().unwrap().iter().map(|r| r["scope"].as_str().unwrap()).collect();
-        assert_eq!(scopes, ["comment", "string"]);
+        assert_eq!(t["tokenColors"][0]["scope"], "comment");
+        assert_eq!(t["tokenColors"][1]["scope"], "string");
+        assert_eq!(t["tokenColors"].as_array().map(Vec::len), Some(2));
 
         // A file not read yet is said, and nothing is made.
         let only = |p: &str| (p == "themes/night.json").then(|| Rc::new(files["themes/night.json"].clone()));
@@ -589,7 +590,8 @@ mod tests {
         assert_eq!(crate::language::name("lisp"), "Lisp");
         assert!(crate::language::rows("lisp").iter().any(|r| r.id == "lisp"));
         assert_eq!(found("main.rs"), "rust");
-        COMMENTS.with(|m| m.borrow_mut().insert("lisp".into(), c.unwrap()));
+        let lisp = Tokens { line: Some(";;"), block: Some(("#|", "|#")) };
+        COMMENTS.with(|m| m.borrow_mut().insert("lisp".into(), lisp));
         assert_eq!(crate::editor::editing::tokens_of("x/core.lisp").line, Some(";;"));
         assert_eq!(crate::editor::editing::tokens_of("main.rs").line, Some("//"));
     }

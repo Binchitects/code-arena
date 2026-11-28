@@ -188,6 +188,9 @@ enum Look {
     Blank,
 }
 
+/// Each picture's signal, by its extension and path.
+type Pictures = HashMap<Key, RwSignal<Option<Rc<Picture>>>>;
+
 /// This part's state.
 #[derive(Clone, Copy)]
 struct Icons {
@@ -197,7 +200,7 @@ struct Icons {
     /// The extension's icon theme in force, made ready; none for Code Arena's own or none.
     theme: RwSignal<Option<Rc<Theme>>>,
     /// Each picture's own signal, so one picture read tells only the rows that show it.
-    pictures: RwSignal<Rc<RefCell<HashMap<Key, RwSignal<Option<Rc<Picture>>>>>>>,
+    pictures: RwSignal<Rc<RefCell<Pictures>>>,
     /// Told when a font is loaded.
     fonts: RwSignal<u64>,
     send: RwSignal<Option<Send>>,
@@ -340,7 +343,7 @@ fn look(ui: Ui, path: &str, dir: bool, open: bool) -> Look {
             Look::Glyph {
                 character: character.clone(),
                 family: family_of(ui, &t, font.as_deref()),
-                color: color.as_deref().and_then(|c| Color::parse(c)),
+                color: color.as_deref().and_then(Color::parse),
                 size: size.unwrap_or(16.0),
             }
         }
@@ -440,7 +443,7 @@ fn pick(ui: Ui, send: &Send) {
     let current = s.setting.get_untracked();
     let mark = |id: &str| if id == current { "current" } else { "" };
     let mut items = vec![
-        quick::item("", "None").description(&format!("Disable File Icons {}", mark("")).trim().to_string()),
+        quick::item("", "None").description(format!("Disable File Icons {}", mark("")).trim()),
         quick::item(OWN, "Code Arena").description(mark(OWN)).group("file icon themes"),
     ];
     for t in brought(ui) {
@@ -526,7 +529,7 @@ mod tests {
     fn picture(t: &Theme, name: &str, dir: bool, open: bool, language: &str, light: bool) -> String {
         match t.icon(name, dir, open, language, light) {
             Some(Def::Picture(p)) => p.clone(),
-            Some(Def::Glyph { character, .. }) => format!("glyph {:x}", character.chars().next().unwrap() as u32),
+            Some(Def::Glyph { character, .. }) => character.chars().map(|c| format!("glyph {:x}", c as u32)).collect(),
             None => "none".into(),
         }
     }
@@ -559,6 +562,6 @@ mod tests {
         assert_eq!(&d.rgba[0..4], &[255, 0, 0, 255]);
         let last = d.rgba.len() - 4;
         assert_eq!(d.rgba[last + 3], 0, "the right half is see-through");
-        assert!(super::font(vec![1, 2, 3], "a.woff").unwrap_err().contains("WOFF"));
+        assert!(super::font(vec![1, 2, 3], "a.woff").is_err_and(|e| e.contains("WOFF")));
     }
 }

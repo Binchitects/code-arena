@@ -951,7 +951,9 @@ fn row_view(ui: Ui, send: Send, r: Row, focused: RwSignal<bool>, menu: OpenMenu)
                 .style(move |s| s.apply_if(crate::extensions_apply::hides_arrows(ui), |s| s.hide()))
                 .into_any()
         } else {
-            empty().style(move |s| s.width(16.0).apply_if(crate::extensions_apply::hides_arrows(ui), |s| s.hide())).into_any()
+            empty()
+                .style(move |s| s.width(16.0).apply_if(crate::extensions_apply::hides_arrows(ui), |s| s.hide()))
+                .into_any()
         },
         crate::extensions_apply::file_icon(ui, &r.path, r.dir, r.open).style(|s| s.margin_left(2.0)),
         label(move || name.clone()).style(move |s| {

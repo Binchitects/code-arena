@@ -252,7 +252,10 @@ pub static LANGUAGES: &[Language] = &[
 
 /// A language by its id: the window's own, else one an extension brings.
 pub fn find(id: &str) -> Option<&'static Language> {
-    LANGUAGES.iter().find(|l| l.id == id).or_else(|| BROUGHT.with(|b| b.borrow().all.iter().copied().find(|l| l.id == id)))
+    LANGUAGES
+        .iter()
+        .find(|l| l.id == id)
+        .or_else(|| BROUGHT.with(|b| b.borrow().all.iter().copied().find(|l| l.id == id)))
 }
 
 /// A language an extension brings (`contributes.languages`), or the files it adds to one the window knows: its id,
