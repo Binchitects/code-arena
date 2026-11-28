@@ -124,6 +124,11 @@ pub fn repository_of(key: &str) -> Option<(String, String)> {
     (host.contains('.') && path.contains('/')).then(|| (path.to_string(), host.to_string()))
 }
 
+/// Words put in an address's path or query as they are.
+fn escaped(words: &str) -> String {
+    url::form_urlencoded::byte_serialize(words.as_bytes()).collect()
+}
+
 impl ArenaClient {
     /// Makes a project of the person's (as the page does: theirs, active), with this repository in it when given; its id.
     pub async fn make_project(
@@ -168,6 +173,37 @@ impl ArenaClient {
     /// A project as its page shows it, as the person may see it.
     pub async fn project_view(&self, id: &str) -> Result<ProjectView, ArenaError> {
         self.get(&format!("/api/projects/{id}")).await
+    }
+
+    /// A project's page whole, as Arena's page reads it: its people, repositories, items, chats, goals and tasks.
+    pub async fn project_page(&self, id: &str) -> Result<Value, ArenaError> {
+        self.get(&format!("/api/projects/{}", escaped(id))).await
+    }
+
+    /// A project's numbers for a time window; `window` is the query's `from` and `to` (ISO times), or empty.
+    pub async fn project_report(&self, id: &str, window: &str) -> Result<Value, ArenaError> {
+        self.get(&format!("/api/projects/{}/report?{window}", escaped(id))).await
+    }
+
+    /// A project's report for a time window as a file (`pdf`, `xlsx` or `csv`), whole: its bytes as Arena gave them.
+    pub async fn project_export(&self, id: &str, format: &str, window: &str) -> Result<Vec<u8>, ArenaError> {
+        let net = |e: reqwest::Error| ArenaError::Net(ca_net::explain(&e));
+        let sep = if window.is_empty() { "" } else { "&" };
+        let path = format!("/api/projects/{}/report/export?format={}{sep}{window}", escaped(id), escaped(format));
+        let res = self
+            .untimed(Method::GET, &path)
+            .timeout(std::time::Duration::from_secs(120))
+            .send()
+            .await
+            .map_err(net)?;
+        let status = res.status();
+        if !status.is_success() {
+            let content_type =
+                res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+            let body = res.text().await.unwrap_or_default();
+            return Err(refusal(&crate::client::Raw { status, content_type, body }));
+        }
+        Ok(res.bytes().await.map_err(net)?.to_vec())
     }
 
     /// The person's active projects they may add to; `repo`: the repository's key, for the one it is in.
