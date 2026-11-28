@@ -1011,12 +1011,16 @@ fn cell_view(ui: Ui, send: &Send, book: &Rc<Book>, l: Rc<Live>) -> AnyView {
     });
     book.views.borrow_mut().insert(key, row.id());
     // A press on the cell selects it, in command mode: once what was pressed (its text, which takes the keys to
-    // copy) has done with it. One in its editor is the editor's (edit mode).
+    // copy) has done with it. One in its editor is the editor's (edit mode). The cell is not scrolled to: it is under
+    // the pointer, and moving it before the release would lose the click on what was pressed (an output's link).
     catch(row, move |_| {
         let b = b.clone();
         floem::action::exec_after(Duration::ZERO, move |_| {
             if !(b.editing.get_untracked() && b.selected.get_untracked() == Some(key)) {
-                select(&b, key);
+                if b.selected.get_untracked() != Some(key) {
+                    b.selected.set(Some(key));
+                }
+                command_mode(&b);
             }
         });
     })
