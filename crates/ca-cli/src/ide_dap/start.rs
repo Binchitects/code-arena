@@ -30,6 +30,8 @@ pub struct Member {
 /// What a start is: its configurations, and the compound's own preLaunchTask.
 pub struct Plan {
     pub compound: Option<String>,
+    /// Whether the compound's sessions stop together.
+    pub stop_all: bool,
     pub task: Option<String>,
     pub members: Vec<Member>,
 }
@@ -100,6 +102,7 @@ pub async fn asked(sh: Shared, m: Value) {
             kind: member.kind.to_string(),
             configuration: member.configuration.clone(),
             compound: plan.compound.clone(),
+            stop_all: plan.stop_all,
             client: m["client"].as_str().map(String::from),
             asked: m["asked"].clone(),
             root: sh.workspace.root().to_path_buf(),
@@ -114,6 +117,7 @@ pub async fn asked(sh: Shared, m: Value) {
                     "kind": member.kind,
                     "configuration": member.configuration,
                     "compound": plan.compound,
+                    "stop_all": plan.stop_all,
                     "notes": member.notes,
                     "path": member.found.as_ref().map(|f| f.path.clone()),
                 }),
@@ -248,7 +252,7 @@ pub fn plan_of(
             server,
         });
     }
-    Ok(Plan { compound: compound.map(|c| c.name.clone()), task, members })
+    Ok(Plan { compound: compound.map(|c| c.name.clone()), stop_all: compound.is_some_and(|c| c.stop_all), task, members })
 }
 
 /// The gdb a configuration names (cppdbg's `miDebuggerPath`): a path is the folder's, a name is looked for on

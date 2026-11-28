@@ -71,7 +71,7 @@ fn the_state_follows_the_launch_the_stops_and_the_steps() {
     r.from_adapter(json!({"type": "event", "event": "stopped", "body": {"reason": "step", "threadId": 1}}));
     let t = r.from_adapter(json!({"type": "response", "request_seq": 2, "command": "next", "success": true}));
     assert_eq!(t.state, None);
-    assert_eq!(r.state(), "stopped");
+    assert_eq!(r.state, "stopped");
     r.from_window(Some("a"), request(3, "continue"), &launch()).unwrap();
     let t = r.from_adapter(json!({"type": "response", "request_seq": 3, "command": "continue", "success": true}));
     assert_eq!(t.state, Some("running"));

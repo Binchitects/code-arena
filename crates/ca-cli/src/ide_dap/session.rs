@@ -72,6 +72,8 @@ pub struct Launch {
     pub configuration: Map<String, Value>,
     /// The compound it was started with, if any.
     pub compound: Option<String>,
+    /// Whether the compound's sessions stop together.
+    pub stop_all: bool,
     /// The window that started it, which makes its handshake.
     pub client: Option<String>,
     /// The key the window's `debug_start` was sent with.
@@ -144,10 +146,6 @@ fn event(name: &str, body: Value) -> Value {
 impl Relay {
     pub fn new() -> Relay {
         Relay { state: "starting", ..Relay::default() }
-    }
-
-    pub fn state(&self) -> &'static str {
-        self.state
     }
 
     /// A window's message with the session's number for it, as the adapter takes it; `Err` is what the window is
@@ -371,6 +369,7 @@ impl Relay {
             "adapter": launch.adapter,
             "kind": launch.kind,
             "compound": launch.compound,
+            "stop_all": launch.stop_all,
             "client": launch.client,
             "asked": launch.asked,
             "configuration": launch.configuration,

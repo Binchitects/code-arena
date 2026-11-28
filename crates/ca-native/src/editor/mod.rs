@@ -74,7 +74,7 @@ pub(super) fn focus(editor: &Editor) {
 
 /// The caret put on a line (from 1), shown in the middle once it is laid out, as VS Code shows a search's hit (a
 /// fold it is in opens).
-fn go_to_line(editor: &Editor, path: &str, line: usize) {
+pub(crate) fn go_to_line(editor: &Editor, path: &str, line: usize) {
     let at = editor.offset_of_line(line.saturating_sub(1).min(editor.last_line()));
     editor.cursor.update(|c| c.set_insert(Selection::caret(at)));
     let (e, path) = (editor.clone(), path.to_string());
