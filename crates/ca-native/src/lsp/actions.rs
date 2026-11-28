@@ -237,6 +237,11 @@ pub(crate) fn flush_diagnostics(ui: Ui) {
         crate::problems::publish(ui, &format!("lsp:{server}"), items);
     }
     let touched: Vec<String> = s.touched.with_untracked(|t| std::mem::take(&mut *t.borrow_mut()));
+    // The caret's file has other diagnostics: its line's light bulb asked for again.
+    let here = caret(ui).filter(|(p, _)| touched.contains(p) && actions_server(ui, p).is_some());
+    if here.is_some() && !cfg!(test) {
+        caret_moved(ui, here);
+    }
     mark_tags(ui, touched);
 }
 
