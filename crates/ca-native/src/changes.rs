@@ -412,8 +412,9 @@ pub fn diff_view(ui: Ui, lines: Rc<Vec<Line>>) -> impl IntoView {
     let t = ui.colors;
     let all: im::Vector<(usize, Line)> = lines.iter().cloned().enumerate().collect();
     let number = move |n: Option<usize>| {
-        label(move || n.map(|n| n.to_string()).unwrap_or_default())
-            .style(move |s| s.width(44.0).flex_shrink(0.0_f32).justify_end().padding_right(8.0).color(t.get().line_number))
+        label(move || n.map(|n| n.to_string()).unwrap_or_default()).style(move |s| {
+            s.width(44.0).flex_shrink(0.0_f32).justify_end().padding_right(8.0).color(t.get().line_number)
+        })
     };
     scroll(
         virtual_stack(
