@@ -141,13 +141,18 @@ fn next_id(ui: Ui, kind: &str) -> String {
     format!("{kind}{n}")
 }
 
-/// A byte offset of `text` as the session's ranges say it: its 0-based line and its column in characters.
-pub fn position(text: &str, offset: usize) -> (usize, usize) {
+/// A byte offset of `text` taken back to the start of the character it is in, and to the text's end at most.
+fn floor(text: &str, offset: usize) -> usize {
     let mut at = offset.min(text.len());
     while !text.is_char_boundary(at) {
         at -= 1;
     }
-    let before = &text[..at];
+    at
+}
+
+/// A byte offset of `text` as the session's ranges say it: its 0-based line and its column in characters.
+pub fn position(text: &str, offset: usize) -> (usize, usize) {
+    let before = &text[..floor(text, offset)];
     let start = before.rfind('\n').map_or(0, |i| i + 1);
     (before.matches('\n').count(), before[start..].chars().count())
 }
@@ -155,7 +160,7 @@ pub fn position(text: &str, offset: usize) -> (usize, usize) {
 /// The range Format Selection sends for a selection of `text` from `a` to `b` (byte offsets, either way round): the
 /// selection, or the caret's whole line when nothing is selected, as VS Code's.
 pub fn range_of(text: &str, a: usize, b: usize) -> Value {
-    let (mut from, mut to) = (a.min(b).min(text.len()), a.max(b).min(text.len()));
+    let (mut from, mut to) = (floor(text, a.min(b)), floor(text, a.max(b)));
     if from == to {
         from = text[..from].rfind('\n').map_or(0, |i| i + 1);
         to = text[to..].find('\n').map_or(text.len(), |i| to + i);
