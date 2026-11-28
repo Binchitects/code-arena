@@ -1360,7 +1360,10 @@ fn markdown_cell(ui: Ui, send: &Send, book: &Rc<Book>, l: &Rc<Live>) -> AnyView 
                 move |nothing| {
                     if nothing {
                         label(|| "Empty markdown cell, double-click or press Enter to edit.")
-                            .style(move |s| s.color(t.get().desc).font_style(floem::text::Style::Italic))
+                            .style(move |s| {
+                                s.color(t.get().desc)
+                                    .apply_if(*crate::widgets::ITALIC, |s| s.font_style(floem::text::Style::Italic))
+                            })
                             .into_any()
                     } else {
                         empty().into_any()

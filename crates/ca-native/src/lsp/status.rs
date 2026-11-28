@@ -110,9 +110,11 @@ fn item(ui: Ui, send: Send) -> AnyView {
             crate::statusbar::item(t, s)
                 .cursor(floem::style::CursorStyle::Pointer)
                 .apply_if(phase.is_none(), |s| s.hide())
-                .apply_if(matches!(phase, Some(Phase::Missing | Phase::Off | Phase::Restricted | Phase::Taken)), |s| {
-                    s.font_style(floem::text::Style::Italic)
-                })
+                .apply_if(
+                    *crate::widgets::ITALIC
+                        && matches!(phase, Some(Phase::Missing | Phase::Off | Phase::Restricted | Phase::Taken)),
+                    |s| s.font_style(floem::text::Style::Italic),
+                )
                 .apply_if(phase == Some(Phase::Failed), |s| {
                     s.background(c.status_warning_bg).color(c.status_warning_fg)
                 })

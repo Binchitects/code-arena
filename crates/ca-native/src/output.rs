@@ -156,6 +156,22 @@ pub fn log(ui: Ui, id: &str, name: &str, text: &str) {
     }
 }
 
+/// Whether a channel's last line is the last line of this text (a first line after its time).
+pub fn last_says(ui: Ui, id: &str, text: &str) -> bool {
+    let Some(want) = stamped("", text).pop() else { return false };
+    let s = store(ui);
+    let s = s.borrow();
+    let last = s.channels.iter().find(|c| c.id == id).and_then(|c| c.lines.back());
+    let single = !text.trim_end_matches(['\n', '\r']).contains('\n');
+    last.is_some_and(|(_, l)| {
+        if single {
+            l.split_once("] ").is_some_and(|(_, said)| said == want.trim_start_matches("[] "))
+        } else {
+            *l == want
+        }
+    })
+}
+
 /// A channel's lines, as they are now.
 #[allow(dead_code)]
 pub fn lines(ui: Ui, id: &str) -> Vec<String> {
@@ -275,7 +291,9 @@ pub fn view(ui: Ui, _send: Send) -> AnyView {
             };
             label(move || text.replace('\t', "    ")).style(move |s| {
                 let c = t.get();
+                // One line a row (the rows are of one height): a long line scrolls sideways, not wrapped.
                 s.height(ROW)
+                    .text_clip()
                     .items_center()
                     .padding_horiz(12.0)
                     .flex_shrink(0.0_f32)
