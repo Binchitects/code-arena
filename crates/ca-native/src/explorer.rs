@@ -9,6 +9,9 @@
 //! a folder (or the tree's empty part, the top) to move them, Ctrl held to copy them, and files dropped from the
 //! system are copied in. The file the editor shows is selected in the tree (`explorer.autoReveal`), its folders
 //! opened. A folder being listed shows "…" under it, one that could not be listed says why, a link is marked ↪.
+//!
+//! Each folder added to the workspace (`workspaces.rs`) is a root of its own under the project's files: a folder
+//! row named in bold with × to take it out, its entries under it named by their whole path.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -30,6 +33,7 @@ use crate::icons::icon;
 use crate::keymap::TakesKeys;
 use crate::menus::Menu;
 use crate::state::{Entry, Send, Ui};
+use crate::workspaces::Root;
 use crate::widgets::{action, bold, caps, dialog, line, popup, toast};
 
 /// VS Code's row in a tree.
@@ -66,6 +70,8 @@ struct Row {
     input: bool,
     /// The entry is a link.
     link: bool,
+    /// The row is a folder added to the workspace: its whole path.
+    root: bool,
     /// A line under an open folder instead of an entry: "…" while it is listed, or why it could not be (its path
     /// is then its folder's, a slash and a character no file's name has).
     note: Option<String>,
@@ -222,6 +228,7 @@ fn rows_of(
     expanded: &HashSet<String>,
     edit: Option<&Edit>,
     x: &Listed,
+    roots: &[Root],
 ) -> Vec<Row> {
     fn walk(
         tree: &HashMap<String, Vec<Entry>>,
@@ -244,6 +251,7 @@ fn rows_of(
             open: false,
             input: false,
             link: false,
+            root: false,
             note: None,
         };
         let input = |d: bool| Row { input: true, ..row(format!("{dir}/"), String::new(), d) };
@@ -285,6 +293,25 @@ fn rows_of(
     }
     let mut out = Vec::new();
     walk(tree, expanded, edit, x, "", 0, &mut out);
+    // Each folder added, under the project's files: its row, then its entries while it is open.
+    for r in roots {
+        let open = expanded.contains(&r.path);
+        let link = false;
+        out.push(Row {
+            depth: 0,
+            path: r.path.clone(),
+            name: r.name.clone(),
+            dir: true,
+            open,
+            input: false,
+            link,
+            root: true,
+            note: None,
+        });
+        if open {
+            walk(tree, expanded, edit, x, &r.path, 1, &mut out);
+        }
+    }
     out
 }
 
@@ -308,13 +335,15 @@ fn listed(ui: Ui, follow: bool) -> Listed {
 /// tree again.
 fn rows(ui: Ui) -> Vec<Row> {
     let l = listed(ui, true);
-    ui.tree.with(|t| ui.expanded.with(|x| ui.explorer_edit.with(|e| rows_of(t, x, e.as_ref(), &l))))
+    let roots = crate::workspaces::roots(ui);
+    ui.tree.with(|t| ui.expanded.with(|x| ui.explorer_edit.with(|e| rows_of(t, x, e.as_ref(), &l, &roots))))
 }
 
 /// The rows as they are now (the notes among them, so a row's place is where it is drawn), for the keys.
 fn rows_now(ui: Ui) -> Vec<Row> {
     let l = listed(ui, false);
-    ui.tree.with_untracked(|t| ui.expanded.with_untracked(|x| rows_of(t, x, None, &l)))
+    let roots = crate::workspaces::roots_now(ui);
+    ui.tree.with_untracked(|t| ui.expanded.with_untracked(|x| rows_of(t, x, None, &l, &roots)))
 }
 
 /// The entries shown, in the tree's order: what a range or Ctrl+A selects.
@@ -510,9 +539,22 @@ pub fn reveal(ui: Ui, send: &Send, path: &str, scroll: bool) {
     if path.is_empty() {
         return;
     }
-    let mut at = String::new();
+    // A file of a folder added is under its root: the folders from there are opened, the root's own too.
+    let roots = crate::workspaces::roots_now(ui);
+    let root = crate::workspaces::root_in(&roots, path).map(|r| r.path.clone());
+    let mut at = root.clone().unwrap_or_default();
     let mut closed = Vec::new();
-    for part in parent_of(path).split('/').filter(|p| !p.is_empty()) {
+    if let Some(r) = &root
+        && r != path
+        && !ui.expanded.with_untracked(|e| e.contains(r))
+    {
+        closed.push(r.clone());
+    }
+    let within = match &root {
+        Some(r) => parent_of(path).get(r.len()..).unwrap_or(""),
+        None => parent_of(path),
+    };
+    for part in within.split('/').filter(|p| !p.is_empty()) {
         at = join(&at, part);
         if !ui.expanded.with_untracked(|e| e.contains(&at)) {
             closed.push(at.clone());
@@ -543,7 +585,8 @@ fn scroll_to_pending(ui: Ui) {
 }
 
 fn is_dir(ui: Ui, path: &str) -> bool {
-    ui.tree.with_untracked(|t| {
+    crate::workspaces::is_root(ui, path)
+        || ui.tree.with_untracked(|t| {
         t.get(parent_of(path)).is_some_and(|es| es.iter().any(|e| e.dir && e.name == name_of(path)))
     })
 }
@@ -726,6 +769,7 @@ fn open_menu(ui: Ui, send: &Send, path: String, dir: bool, at: (f64, f64)) {
         move || begin_new(ui, &send, &folder, dir)
     };
     let place = if path.is_empty() { Menu::ExplorerEmpty } else { Menu::ExplorerRow };
+    let root = crate::workspaces::is_root(ui, &path);
     let (first, more) = crate::menus::rows_around(ui, place);
     let mut items = popup::of_rows(ui, send, first);
     if !items.is_empty() {
@@ -757,17 +801,35 @@ fn open_menu(ui: Ui, send: &Send, path: String, dir: bool, at: (f64, f64)) {
         };
         let (renamed, asked) = (path.clone(), send.clone());
         let several = selection(ui).len() > 1;
-        items.extend([
-            popup::entry("Cut", move || take_rows(ui, true)).keys("Ctrl+X").into(),
-            popup::entry("Copy", move || take_rows(ui, false)).keys("Ctrl+C").into(),
-            paste_row.into(),
-            popup::line(),
-            popup::entry("Copy Path", copy(join(&ui.folder.get_untracked(), &path))).into(),
-            popup::entry("Copy Relative Path", copy(path.clone())).into(),
-            popup::line(),
-            popup::entry("Rename...", move || begin_rename(ui, &renamed)).keys("F2").enabled(!several).into(),
-            popup::entry("Delete", move || ask_delete(ui, &asked, selection(ui))).keys("Delete").into(),
-        ]);
+        // A file of a folder added is named whole already, and relative from its root.
+        let whole = if path.starts_with('/') { path.clone() } else { join(&ui.folder.get_untracked(), &path) };
+        let relative = crate::workspaces::relative(&crate::workspaces::roots_now(ui), &path);
+        if root {
+            // A root, as VS Code's: pasted into, its paths copied, taken out of the workspace; never moved.
+            let (removed, gone) = (send.clone(), path.clone());
+            items.extend([
+                paste_row.into(),
+                popup::line(),
+                popup::entry("Copy Path", copy(whole)).into(),
+                popup::line(),
+                popup::entry("Remove Folder from Workspace", move || {
+                    crate::workspaces::remove(ui, &removed, &gone)
+                })
+                .into(),
+            ]);
+        } else {
+            items.extend([
+                popup::entry("Cut", move || take_rows(ui, true)).keys("Ctrl+X").into(),
+                popup::entry("Copy", move || take_rows(ui, false)).keys("Ctrl+C").into(),
+                paste_row.into(),
+                popup::line(),
+                popup::entry("Copy Path", copy(whole)).into(),
+                popup::entry("Copy Relative Path", copy(relative)).into(),
+                popup::line(),
+                popup::entry("Rename...", move || begin_rename(ui, &renamed)).keys("F2").enabled(!several).into(),
+                popup::entry("Delete", move || ask_delete(ui, &asked, selection(ui))).keys("Delete").into(),
+            ]);
+        }
     }
     let more = popup::of_rows(ui, send, more);
     if !more.is_empty() {
@@ -943,6 +1005,15 @@ fn row_view(ui: Ui, send: Send, r: Row, focused: RwSignal<bool>, menu: OpenMenu)
     let clipped = r.path.clone();
     let cut = create_memo(move |_| x.clip.with(|k| k.as_ref().is_some_and(|k| k.cut && k.paths.contains(&clipped))));
     let name = if r.link { format!("{} \u{21aa}", r.name) } else { r.name.clone() };
+    let root = r.root;
+    // A folder added has its × at the end, shown while the pointer is over the row, as VS Code's.
+    let hovered = create_rw_signal(false);
+    let removed = (send.clone(), r.path.clone());
+    let remove = tip(
+        action(t, "close", move || crate::workspaces::remove(ui, &removed.0, &removed.1)),
+        "Remove Folder from Workspace",
+    )
+    .style(move |s| s.margin_right(8.0).apply_if(!root || !hovered.get(), |s| s.hide()));
     let row = h_stack((
         empty().style(move |s| s.width(indent)),
         // An icon theme that hides the arrows takes their place away too.
@@ -958,6 +1029,7 @@ fn row_view(ui: Ui, send: Send, r: Row, focused: RwSignal<bool>, menu: OpenMenu)
         crate::extensions_apply::file_icon(ui, &r.path, r.dir, r.open).style(|s| s.margin_left(2.0)),
         label(move || name.clone()).style(move |s| {
             let s = s.padding_left(4.0).min_width(0.0).flex_grow(1.0_f32).text_ellipsis().selectable(false);
+            let s = if root { bold(s) } else { s };
             match decor::colour(ui, &mark.get()) {
                 Some(c) if !cut.get() => s.color(c),
                 _ => s,
@@ -978,7 +1050,10 @@ fn row_view(ui: Ui, send: Send, r: Row, focused: RwSignal<bool>, menu: OpenMenu)
                 _ => s,
             }
         }),
-    ));
+        remove,
+    ))
+    .on_event_cont(EventListener::PointerEnter, move |_| hovered.set(true))
+    .on_event_cont(EventListener::PointerLeave, move |_| hovered.set(false));
     // A press, then a move past 5 px, is a drag of the rows selected; let go without one, a click.
     let start = create_rw_signal(None::<Point>);
     let id = row.id();
@@ -1132,7 +1207,7 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
     };
     let header = h_stack((
         icon("chevron-down", 16.0),
-        label(move || ui.folder.get().rsplit('/').next().unwrap_or("").to_uppercase()).style(|s| bold(caps(s))),
+        label(move || crate::workspaces::title(ui)).style(|s| bold(caps(s))),
     ))
     .style(move |s| {
         let c = t.get();
@@ -1149,7 +1224,7 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         let (send, menu) = (send.clone(), menu.clone());
         dyn_stack(
             move || rows(ui),
-            |r: &Row| (r.path.clone(), r.open, r.input, r.link, r.note.clone()),
+            |r: &Row| (r.path.clone(), r.open, r.input, r.link, r.root, r.note.clone()),
             move |r: Row| row_view(ui, send.clone(), r, focused, menu.clone()),
         )
         .style(|s| s.flex_col().width_full())
@@ -1542,6 +1617,37 @@ mod tests {
 
     fn shown(ui: Ui) -> Vec<String> {
         rows(ui).into_iter().map(|r| if r.input { format!("[{}]", r.path) } else { r.path }).collect()
+    }
+
+    #[test]
+    fn a_folder_added_to_the_workspace_is_a_root_under_the_files_named_whole() {
+        let ui = project();
+        let (send, asked) = sender();
+        ui.take(&json!({"type": "workspace_file", "folders": [{"path": "/w/lib", "name": "lib"}]}), &send);
+        assert_eq!(shown(ui).last().map(String::as_str), Some("/w/lib"));
+        let root = rows(ui).into_iter().find(|r| r.root).expect("the root");
+        assert_eq!((root.depth, root.name.as_str(), root.dir, root.open), (0, "lib", true, false));
+        assert!(is_dir(ui, "/w/lib"));
+        // A file of it shown: the root and its folders opened and listed, from the root down only.
+        reveal(ui, &send, "/w/lib/src/a.rs", false);
+        let listed: Vec<String> =
+            asked.borrow().iter().filter(|m| m["type"] == "ls").filter_map(|m| m["path"].as_str().map(String::from)).collect();
+        assert_eq!(listed, ["/w/lib", "/w/lib/src"]);
+        let e = |name: &str, dir: bool| Entry { name: name.into(), dir };
+        ui.tree.update(|t| {
+            t.insert("/w/lib".into(), vec![e("src", true)]);
+            t.insert("/w/lib/src".into(), vec![e("a.rs", false)]);
+        });
+        let tail: Vec<(usize, String)> = rows(ui).into_iter().rev().take(3).map(|r| (r.depth, r.path)).collect();
+        assert_eq!(tail, [(2, "/w/lib/src/a.rs".into()), (1, "/w/lib/src".into()), (0, "/w/lib".into())]);
+        // Left goes up to the folder, then to the root, never above it.
+        ui.selected.set("/w/lib/src".into());
+        navigate(ui, &send, Nav::Left);
+        navigate(ui, &send, Nav::Left);
+        assert_eq!(ui.selected.get_untracked(), "/w/lib");
+        // Another folder's state lets the roots go.
+        ui.take(&json!({"type": "workspace_file", "folders": []}), &send);
+        assert!(rows(ui).iter().all(|r| !r.root));
     }
 
     #[test]
