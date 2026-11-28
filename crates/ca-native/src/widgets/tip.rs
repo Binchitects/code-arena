@@ -156,11 +156,6 @@ impl<K: Copy + PartialEq, T: Copy, O: Copy> Hover<K, T, O> {
             _ => Undo::Nothing,
         }
     }
-
-    /// The pointer left the window: whatever tip is there goes.
-    pub fn clear(&mut self) -> Undo<T, O> {
-        self.now.take().map_or(Undo::Nothing, |n| undo(n.phase))
-    }
 }
 
 /// Where a tip of `tip`'s size goes for the pointer at `at` in a window of `window`'s size: right of the pointer
@@ -365,7 +360,9 @@ impl View for Watch {
                 // One check while a tip is shown or waits, none otherwise.
                 apply(HOVER.with_borrow_mut(|h| if h.now.is_some() { h.moved(e.pos) } else { Undo::Nothing }));
             }
-            Event::PointerLeave => apply(HOVER.with_borrow_mut(|h| h.clear())),
+            // No PointerLeave here: Floem gives the root one whenever a view under the pointer keeps the move (a
+            // drag handle does), the pointer still in the window. The part itself is given the one of the pointer
+            // leaving the window.
             Event::PointerDown(_)
             | Event::PointerUp(_)
             | Event::PointerWheel(_)
@@ -479,8 +476,6 @@ mod tests {
         h.wait(1, button, Point::new(11.0, 10.0), 8);
         assert_eq!(h.gone(2), Undo::Nothing);
         assert_eq!(h.gone(1), Undo::Cancel(8));
-        h.wait(1, button, Point::new(11.0, 10.0), 9);
-        assert_eq!(h.clear(), Undo::Cancel(9));
     }
 
     #[test]
