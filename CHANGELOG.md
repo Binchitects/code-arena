@@ -122,6 +122,14 @@ Sections used:
 - **A file in an added workspace folder has a breadcrumb that starts at that folder.** Before, it
   started at the top of the disk (tmp > other > ...), and clicking a folder part did not list that
   folder.
+- **The terminal keeps up with a flood of output.** A command that prints a million lines (`yes |
+  head -n 1000000`) no longer freezes the window: output is drawn a frame's worth at a time, only
+  the rows that changed are drawn again, and keys and other views answer while it prints.
+- **A right-click in the terminal opens its menu.** It no longer pastes the clipboard into the
+  shell. As in VS Code, the menu has New Terminal, Split Terminal, Copy, Paste, Select All, Clear
+  and Kill Terminal, and the selection is kept. A terminal's tab has its own menu.
+  `terminal.integrated.rightClickBehavior` gives back copy-or-paste (copyPaste), paste, selectWord
+  or nothing.
 
 ## v0.6.0 (2026-11-28)
 
