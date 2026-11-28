@@ -107,10 +107,15 @@ fn restore(ui: Ui, v: &Value) {
         return;
     }
     me.restored.set(true);
-    let watch: Vec<String> = v["watch"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+    let watch: Vec<String> =
+        v["watch"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
     me.model.update(|m| m.watch = watch);
-    let chosen: BTreeMap<String, bool> =
-        v["exceptions"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_bool()?))).collect();
+    let chosen: BTreeMap<String, bool> = v["exceptions"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_bool()?)))
+        .collect();
     me.chosen.set(chosen);
 }
 
@@ -388,9 +393,9 @@ fn open(ui: Ui, send: &Send, id: &str) {
             choose_frame(ui, send, thread, &frame, true);
         }
     } else if let Some(t) = id.strip_prefix("more:").and_then(|t| t.parse::<i64>().ok()) {
-        let at = me.model.with_untracked(|m| {
-            Some((m.session.clone()?, m.frames.get(&t).map_or(0, |f| f.list.len()), m.generation))
-        });
+        let at = me
+            .model
+            .with_untracked(|m| Some((m.session.clone()?, m.frames.get(&t).map_or(0, |f| f.list.len()), m.generation)));
         if let Some((sid, from, generation)) = at {
             frames(ui, send, &sid, t, from, generation, false);
         }
@@ -510,30 +515,33 @@ fn set_value(ui: Ui, send: &Send, id: &str) {
         return;
     }
     let send = send.clone();
-    quick::input("Set Value").prompt(&format!("The new value of '{}'", var.name)).value(&var.value).open(ui, move |text| {
-        let Some(value) = text else { return };
-        let (command, args) = if by_variable {
-            let reference = parent.map_or(0, |p| p.reference);
-            ("setVariable", json!({"variablesReference": reference, "name": var.name, "value": value}))
-        } else {
-            ("setExpression", json!({"expression": var.evaluate, "value": value, "frameId": frame}))
-        };
-        session::request(ui, &send, &sid, command, args, move |ui, send, r| {
-            if r["success"] != true {
-                let why = r["body"]["error"]["format"].as_str().or(r["message"].as_str()).unwrap_or("it failed");
-                toast::error(ui, &format!("Could not set the value: {why}"));
-                return;
-            }
-            // What else the value changed is read again.
-            let at = state(ui).model.with_untracked(|m| {
-                let t = m.thread?;
-                m.frames.get(&t)?.list.iter().find(|f| Some(f.id) == m.frame).cloned().map(|f| (t, f))
+    quick::input("Set Value").prompt(&format!("The new value of '{}'", var.name)).value(&var.value).open(
+        ui,
+        move |text| {
+            let Some(value) = text else { return };
+            let (command, args) = if by_variable {
+                let reference = parent.map_or(0, |p| p.reference);
+                ("setVariable", json!({"variablesReference": reference, "name": var.name, "value": value}))
+            } else {
+                ("setExpression", json!({"expression": var.evaluate, "value": value, "frameId": frame}))
+            };
+            session::request(ui, &send, &sid, command, args, move |ui, send, r| {
+                if r["success"] != true {
+                    let why = r["body"]["error"]["format"].as_str().or(r["message"].as_str()).unwrap_or("it failed");
+                    toast::error(ui, &format!("Could not set the value: {why}"));
+                    return;
+                }
+                // What else the value changed is read again.
+                let at = state(ui).model.with_untracked(|m| {
+                    let t = m.thread?;
+                    m.frames.get(&t)?.list.iter().find(|f| Some(f.id) == m.frame).cloned().map(|f| (t, f))
+                });
+                if let Some((t, f)) = at {
+                    choose_frame(ui, send, t, &f, false);
+                }
             });
-            if let Some((t, f)) = at {
-                choose_frame(ui, send, t, &f, false);
-            }
-        });
-    });
+        },
+    );
 }
 
 fn copy(text: &str) {
@@ -619,9 +627,14 @@ pub fn view(ui: Ui, send: Send) -> AnyView {
         })
         .view()
         .style(|s| s.width_full().flex_grow(1.0_f32).min_height(0.0));
-    v_stack((head(ui, send.clone()), crate::debug::toolbar::docked(ui, send).style(|s| s.padding_horiz(12.0)), alert(ui), sections))
-        .style(move |s| s.size_full().flex_col().color(t.get().fg))
-        .into_any()
+    v_stack((
+        head(ui, send.clone()),
+        crate::debug::toolbar::docked(ui, send).style(|s| s.padding_horiz(12.0)),
+        alert(ui),
+        sections,
+    ))
+    .style(move |s| s.size_full().flex_col().color(t.get().fg))
+    .into_any()
 }
 
 /// The actions of a section's header, drawn while the pointer is on it.
@@ -672,7 +685,8 @@ fn value_colour(c: &crate::colors::Colors, v: &Var) -> floem::peniko::Color {
 fn named(ui: Ui, name: String, value: Option<Var>, scope: bool) -> AnyView {
     let t = ui.colors;
     let shown = value.as_ref().map(|v| v.value.replace('\n', " ")).unwrap_or_default();
-    let tip = value.as_ref().map(|v| if v.kind.is_empty() { v.value.clone() } else { format!("{}: {}", v.kind, v.value) });
+    let tip =
+        value.as_ref().map(|v| if v.kind.is_empty() { v.value.clone() } else { format!("{}: {}", v.kind, v.value) });
     let has = value.is_some() && !scope;
     let v2 = value.clone().unwrap_or_default();
     let row = h_stack((
@@ -691,7 +705,8 @@ fn named(ui: Ui, name: String, value: Option<Var>, scope: bool) -> AnyView {
         Some(tip) if has => tooltip(row, move || {
             let tip = tip.clone();
             label(move || tip.clone())
-        }).into_any(),
+        })
+        .into_any(),
         _ => row.into_any(),
     }
 }
@@ -751,9 +766,8 @@ fn row_view(ui: Ui, row: Row) -> AnyView {
             };
             let (name, subtle, label_row) = (frame.name.clone(), frame.subtle, frame.label);
             h_stack((
-                icon("debug-stackframe", 14.0).style(move |s| {
-                    s.margin_right(4.0).color(t.get().debug_step).apply_if(!chosen, |s| s.hide())
-                }),
+                icon("debug-stackframe", 14.0)
+                    .style(move |s| s.margin_right(4.0).color(t.get().debug_step).apply_if(!chosen, |s| s.hide())),
                 label(move || name.clone()).style(move |s| {
                     let c = t.get();
                     s.text_ellipsis()
@@ -791,9 +805,10 @@ fn row_view(ui: Ui, row: Row) -> AnyView {
                 row.into_any()
             } else {
                 tooltip(row, move || {
-            let tip = tip.clone();
-            label(move || tip.clone())
-        }).into_any()
+                    let tip = tip.clone();
+                    label(move || tip.clone())
+                })
+                .into_any()
             }
         }
     }
@@ -808,8 +823,11 @@ fn alert(ui: Ui) -> impl IntoView {
         move |e| match e {
             None => empty().into_any(),
             Some(e) => {
-                let title =
-                    if e.id.is_empty() { "Exception has occurred.".to_string() } else { format!("Exception has occurred: {}", e.id) };
+                let title = if e.id.is_empty() {
+                    "Exception has occurred.".to_string()
+                } else {
+                    format!("Exception has occurred: {}", e.id)
+                };
                 v_stack((
                     label(move || title.clone()).style(bold),
                     label(move || e.description.clone()).style(|s| s.min_width(0.0)),
@@ -929,9 +947,8 @@ fn head(ui: Ui, send: Send) -> impl IntoView {
     };
     let builds = h_stack((
         label(|| "Build").style(move |s| s.color(t.get().desc).font_size(12.0).margin_right(6.0)),
-        h_stack((segment("Debug", e.clone()), segment("Release", e))).style(move |s| {
-            s.border(1.0).border_radius(2.0).border_color(t.get().checkbox_border)
-        }),
+        h_stack((segment("Debug", e.clone()), segment("Release", e)))
+            .style(move |s| s.border(1.0).border_radius(2.0).border_color(t.get().checkbox_border)),
     ))
     .style(move |s| s.items_center().apply_if(build.with(Option::is_none), |s| s.hide()));
     // The chosen configuration's program, why it cannot be debugged, its notes; launch.json's errors.

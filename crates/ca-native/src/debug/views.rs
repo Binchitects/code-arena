@@ -427,10 +427,7 @@ fn thread_rows(m: &Model, out: &mut Listing, depth: usize) {
             depth
         } else {
             let open = m.is_open(&tid, stopped.is_some_and(|(s, _)| *s == t.id));
-            out.push(
-                folder(&tid, depth, open),
-                Row::Thread { id: t.id, name: t.name.clone(), state: state.clone() },
-            );
+            out.push(folder(&tid, depth, open), Row::Thread { id: t.id, name: t.name.clone(), state: state.clone() });
             if !open {
                 continue;
             }
@@ -500,9 +497,7 @@ mod tests {
 
     #[test]
     fn frames_come_a_page_at_a_time() {
-        let page = |from: i64, n: i64| {
-            json!({"stackFrames": (from..from + n).map(|i| json!({"id": i, "name": format!("f{i}"), "line": 1})).collect::<Vec<_>>()})
-        };
+        let page = |from: i64, n: i64| json!({"stackFrames": (from..from + n).map(|i| json!({"id": i, "name": format!("f{i}"), "line": 1})).collect::<Vec<_>>()});
         let mut f = Frames::default();
         f.add(&page(0, 20));
         assert!(f.more);
@@ -537,12 +532,10 @@ mod tests {
         let l = listing(&m);
         let got = ids(&l);
         let at = got.iter().position(|(id, _)| id == "s:stack").unwrap();
-        assert_eq!(got[at + 1..at + 5], [
-            ("t:1".into(), 1),
-            ("f:100".into(), 2),
-            ("more:1".into(), 2),
-            ("t:2".into(), 1)
-        ]);
+        assert_eq!(
+            got[at + 1..at + 5],
+            [("t:1".into(), 1), ("f:100".into(), 2), ("more:1".into(), 2), ("t:2".into(), 1)]
+        );
         assert_eq!(l.rows["t:2"], Row::Thread { id: 2, name: "worker".into(), state: "Running".into() });
         assert!(matches!(&l.rows["f:100"], Row::Frame { chosen: true, .. }));
         // One thread: its frames straight under the section.
@@ -578,6 +571,9 @@ mod tests {
         assert!(matches!(&l.rows["w:1"], Row::Watch { value: Some(v), .. } if v.error && v.value == "not defined"));
         assert_eq!(m.var("w:0").unwrap().value, "3");
         assert_eq!(paused_on(&json!({"reason": "breakpoint"})), "Paused on breakpoint");
-        assert_eq!(paused_on(&json!({"reason": "exception", "description": "Paused on exception"})), "Paused on exception");
+        assert_eq!(
+            paused_on(&json!({"reason": "exception", "description": "Paused on exception"})),
+            "Paused on exception"
+        );
     }
 }

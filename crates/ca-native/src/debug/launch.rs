@@ -49,12 +49,30 @@ impl crate::ext::State for Launch {
 /// One configuration of each debugger, to start from (VS Code's debuggers' first configurations).
 pub fn templates() -> Vec<(&'static str, Value)> {
     vec![
-        ("C/C++: (gdb) Launch", json!({"name": "(gdb) Launch", "type": "cppdbg", "request": "launch", "program": "${workspaceFolder}/a.out", "args": [], "stopAtEntry": false, "cwd": "${workspaceFolder}", "environment": [], "externalConsole": false, "MIMode": "gdb"})),
-        ("C/C++: (lldb) Launch", json!({"name": "(lldb) Launch", "type": "lldb", "request": "launch", "program": "${workspaceFolder}/a.out", "args": [], "cwd": "${workspaceFolder}"})),
-        (".NET: Launch Console App", json!({"name": ".NET Core Launch (console)", "type": "coreclr", "request": "launch", "preLaunchTask": "build", "program": "${workspaceFolder}/bin/Debug/<target-framework>/<project-name.dll>", "args": [], "cwd": "${workspaceFolder}", "stopAtEntry": false, "console": "internalConsole"})),
-        ("Python Debugger: Current File", json!({"name": "Python Debugger: Current File", "type": "debugpy", "request": "launch", "program": "${file}", "console": "integratedTerminal"})),
-        ("Go: Launch Package", json!({"name": "Launch Package", "type": "go", "request": "launch", "mode": "auto", "program": "${fileDirname}"})),
-        ("Node.js: Launch Program", json!({"name": "Launch Program", "type": "node", "request": "launch", "skipFiles": ["<node_internals>/**"], "program": "${workspaceFolder}/index.js"})),
+        (
+            "C/C++: (gdb) Launch",
+            json!({"name": "(gdb) Launch", "type": "cppdbg", "request": "launch", "program": "${workspaceFolder}/a.out", "args": [], "stopAtEntry": false, "cwd": "${workspaceFolder}", "environment": [], "externalConsole": false, "MIMode": "gdb"}),
+        ),
+        (
+            "C/C++: (lldb) Launch",
+            json!({"name": "(lldb) Launch", "type": "lldb", "request": "launch", "program": "${workspaceFolder}/a.out", "args": [], "cwd": "${workspaceFolder}"}),
+        ),
+        (
+            ".NET: Launch Console App",
+            json!({"name": ".NET Core Launch (console)", "type": "coreclr", "request": "launch", "preLaunchTask": "build", "program": "${workspaceFolder}/bin/Debug/<target-framework>/<project-name.dll>", "args": [], "cwd": "${workspaceFolder}", "stopAtEntry": false, "console": "internalConsole"}),
+        ),
+        (
+            "Python Debugger: Current File",
+            json!({"name": "Python Debugger: Current File", "type": "debugpy", "request": "launch", "program": "${file}", "console": "integratedTerminal"}),
+        ),
+        (
+            "Go: Launch Package",
+            json!({"name": "Launch Package", "type": "go", "request": "launch", "mode": "auto", "program": "${fileDirname}"}),
+        ),
+        (
+            "Node.js: Launch Program",
+            json!({"name": "Launch Program", "type": "node", "request": "launch", "skipFiles": ["<node_internals>/**"], "program": "${workspaceFolder}/index.js"}),
+        ),
         ("Node.js: Attach", json!({"name": "Attach", "type": "node", "request": "attach", "port": 9229})),
     ]
 }
@@ -309,13 +327,21 @@ mod tests {
         let text = "{\n  // mine\n  \"version\": \"0.2.0\",\n  \"configurations\": [\n    {\"name\": \"A\"} // the first\n  ]\n}\n";
         let out = add(text);
         assert!(out.starts_with("{\n  // mine\n"));
-        assert!(out.contains("{\"name\": \"A\"},\n    {\n      \"name\": \"B\",\n      \"type\": \"go\"\n    } // the first\n  ]"), "{out}");
+        assert!(
+            out.contains(
+                "{\"name\": \"A\"},\n    {\n      \"name\": \"B\",\n      \"type\": \"go\"\n    } // the first\n  ]"
+            ),
+            "{out}"
+        );
         // A trailing comma is kept, not doubled.
         let out = add("{\"configurations\": [{\"name\": \"A\"},\n]}");
         assert!(out.contains("{\"name\": \"A\"},\n        {") && !out.contains(",,"), "{out}");
         // An empty array, as VS Code's skeleton has it.
         let (out, at) = insert(SKELETON, &json!({"name": "B"}));
-        assert!(out.contains("\"configurations\": [\n        {\n            \"name\": \"B\"\n        }\n    ]\n}"), "{out}");
+        assert!(
+            out.contains("\"configurations\": [\n        {\n            \"name\": \"B\"\n        }\n    ]\n}"),
+            "{out}"
+        );
         assert_eq!(&out[at..at + 1], "{");
         assert_eq!(line_at(&out, at), 6);
         assert!(out.contains("// Use IntelliSense"));
