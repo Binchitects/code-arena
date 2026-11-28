@@ -275,8 +275,16 @@ pub(crate) fn key(ui: Ui, send: &Send, key: &Key, m: Modifiers) {
     }
 }
 
+/// The title bar's background and text: titleBar.active* while the window has the keys, titleBar.inactive* while
+/// another window has them.
+fn title_colors(c: &crate::colors::Colors, active: bool) -> (Color, Color) {
+    if active { (c.title_bg, c.title_fg) } else { (c.title_inactive_bg, c.title_inactive_fg) }
+}
+
 fn title_bar(ui: Ui, send: Send) -> impl IntoView {
     let t = ui.colors;
+    // Whether the window has the keys, for the title bar's colours.
+    let active = floem::reactive::create_rw_signal(true);
     let menus = h_stack((dyn_stack(
         || MENUS.into_iter().enumerate().collect::<Vec<_>>(),
         |(n, _)| *n,
@@ -340,7 +348,8 @@ fn title_bar(ui: Ui, send: Send) -> impl IntoView {
     let window = |name: &'static str, close: bool, on: std::rc::Rc<dyn Fn()>| {
         container(icon(name, 16.0)).on_click_stop(move |_| on()).style(move |s| {
             let c = t.get();
-            s.width(46.0).height_full().items_center().justify_center().color(c.title_fg).hover(move |s| {
+            let fg = title_colors(&c, active.get()).1;
+            s.width(46.0).height_full().items_center().justify_center().color(fg).hover(move |s| {
                 if close {
                     s.background(Color::rgb8(0xE8, 0x11, 0x23)).color(Color::WHITE)
                 } else {
@@ -371,9 +380,12 @@ fn title_bar(ui: Ui, send: Send) -> impl IntoView {
             }),
         ),
     ))
+    .on_event_cont(EventListener::WindowGotFocus, move |_| active.set(true))
+    .on_event_cont(EventListener::WindowLostFocus, move |_| active.set(false))
     .style(move |s| {
         let c = t.get();
-        line(s, c.title_border, 'b').height(35.0).width_full().items_center().background(c.title_bg).color(c.title_fg)
+        let (bg, fg) = title_colors(&c, active.get());
+        line(s, c.title_border, 'b').height(35.0).width_full().items_center().background(bg).color(fg)
     })
 }
 
@@ -650,6 +662,18 @@ mod tests {
         assert_eq!(title_at_point(&starts, 460.0, 15.0), None, "past Help");
         assert_eq!(title_at_point(&starts, 85.0, 200.0), None, "below the title bar");
         assert_eq!(title_at_point(&[None; 8], 85.0, 15.0), None, "not laid out yet");
+    }
+
+    #[test]
+    fn the_title_bar_dims_while_another_window_has_the_keys() {
+        let hex = |s| crate::colors::hex(s).unwrap();
+        let modern = crate::colors::Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
+        assert_eq!(title_colors(&modern, true), (hex("#181818"), hex("#CCCCCC")));
+        assert_eq!(title_colors(&modern, false), (hex("#1F1F1F"), hex("#9D9D9D")));
+        // A theme without them: the active background, and the text at VS Code's 60 %.
+        let bare = ca_themes::Theme { id: "x".into(), json: serde_json::json!({"type": "dark", "colors": {}}) };
+        let bare = crate::colors::Colors::of(&bare);
+        assert_eq!(title_colors(&bare, false), (bare.title_bg, hex("#CCCCCC99")));
     }
 
     #[test]
