@@ -113,7 +113,12 @@ impl Status {
             total: m["total"].as_u64().map(|n| n as usize).unwrap_or(files.len()),
             files,
             error: s(&m["error"]).filter(|e| !e.is_empty()),
-            ignored: m["ignored"].as_array().into_iter().flatten().filter_map(s).collect(),
+            ignored: m["ignored"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| Some(repos::full(repo, p.as_str()?)))
+                .collect(),
         }
     }
 
@@ -709,9 +714,11 @@ fn row_content(ui: Ui, node: &wt::Node) -> floem::AnyView {
             let Some(f) = f else { return empty().into_any() };
             let letter = g.letter(&f);
             let deleted = letter == 'D';
-            let name = name_of(&f.path).to_string();
+            // A folder git does not look into (a repository of its own) ends in a slash: named without it.
+            let shown = f.path.trim_end_matches('/');
+            let name = name_of(shown).to_string();
             // In a tree the folder is the row above; a renamed file still says where it came from.
-            let dir = match (f.path.rsplit_once('/'), &f.from) {
+            let dir = match (shown.rsplit_once('/'), &f.from) {
                 (_, Some(from)) => format!("{from} →"),
                 (Some(_), None) if tree::as_tree_now(ui, tree::Which::Scm) => String::new(),
                 (Some((d, _)), None) => d.to_string(),

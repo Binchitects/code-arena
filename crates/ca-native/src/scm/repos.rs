@@ -348,8 +348,10 @@ pub fn section(ui: Ui, send: Send) -> impl IntoView {
         let c = t.get();
         s.width_full().height(22.0).padding_left(12.0).items_center().font_size(11.0).font_bold().color(c.section_fg)
     });
-    let rows = dyn_stack(move || me.items.get(), |r| r.path.clone(), move |r| row(ui, send.clone(), r))
-        .style(|s| s.flex_col().width_full());
+    // Keyed by the name too: the project's own row is there, unnamed, before the driver names it.
+    let rows =
+        dyn_stack(move || me.items.get(), |r| (r.path.clone(), r.name.clone()), move |r| row(ui, send.clone(), r))
+            .style(|s| s.flex_col().width_full());
     v_stack((head, rows)).style(move |s| {
         let c = t.get();
         s.width_full()

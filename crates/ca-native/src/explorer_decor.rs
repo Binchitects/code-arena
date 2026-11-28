@@ -17,7 +17,8 @@ use serde_json::Value;
 
 use crate::colors::Colors;
 use crate::decor::Severity;
-use crate::scm::{Group, Scm, Status};
+use crate::scm::repos::Repos;
+use crate::scm::{Group, Status};
 use crate::state::{Send, Ui};
 
 /// What colours a row, the stronger after the weaker: a folder takes the strongest of what is in it.
@@ -321,11 +322,16 @@ impl crate::ext::State for Decor {
                 colors: crate::settings::flag(ui, "explorer.decorations.colors", None),
                 badges: crate::settings::flag(ui, "explorer.decorations.badges", None),
             };
-            let scm = ui.state::<Scm>();
-            let (git, ignored) = scm.status.with(|s| match s {
-                Some(s) if flags.git => (git_facts(s), s.ignored.clone()),
-                _ => (Vec::new(), Vec::new()),
-            });
+            // Every repository's files, not only those of the one picked in Source Control.
+            let (mut git, mut ignored) = (Vec::new(), Vec::new());
+            if flags.git {
+                ui.state::<Repos>().statuses.with(|all| {
+                    for s in all.values() {
+                        git.extend(git_facts(s));
+                        ignored.extend(s.ignored.iter().cloned());
+                    }
+                });
+            }
             let agent = ui.changes.with(|cs| cs.iter().map(|c| (c.path.clone(), c.letter())).collect());
             let problems = if flags.problems { crate::problems::severities(ui) } else { Vec::new() };
             Rc::new(marks(&Facts { git, ignored, agent, problems }, flags))
@@ -460,5 +466,29 @@ mod tests {
         let m = Mark { tips: vec!["1 problem in this file".into(), "Modified".into()], ..Mark::default() };
         assert_eq!(tooltip("src/a.rs", &m), "src/a.rs \u{2022} 1 problem in this file \u{2022} Modified");
         assert_eq!(tooltip("src", &Mark::default()), "src");
+    }
+
+    #[test]
+    fn every_repositorys_files_are_decorated_whichever_source_control_shows() {
+        use serde_json::json;
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        crate::scm::register(ui, &send);
+        let list = json!({"type": "git_repositories", "repo": "", "items": [{"path": "", "name": "p"},
+            {"path": "lib", "name": "lib"}]});
+        crate::scm::repos::take(ui, &list, &send);
+        for m in [
+            json!({"type": "git_status", "repo": "", "files": [{"path": "a.rs", "x": " ", "y": "M", "changed": true}]}),
+            json!({"type": "git_status", "repo": "lib", "ignored": ["out/"],
+                "files": [{"path": "b.rs", "x": " ", "y": "M", "changed": true}]}),
+        ] {
+            crate::scm::take(ui, &m, &send);
+        }
+        crate::scm::repos::select(ui, &send, "lib");
+        let marks = ui.state::<Decor>().marks.get_untracked();
+        assert_eq!(marks.of("a.rs").badge, "M");
+        assert_eq!(marks.of("lib/b.rs").badge, "M");
+        assert_eq!(marks.of("lib/out/x.o").tint, Some(Tint::Ignored));
+        assert_eq!(marks.of("b.rs").badge, "");
     }
 }

@@ -45,8 +45,10 @@ pub struct Commit {
 }
 
 impl Commit {
-    fn of(v: &Value) -> Option<Commit> {
+    /// A commit of a reply of `repo`, its paths named from the project's top.
+    fn of(repo: &str, v: &Value) -> Option<Commit> {
         let s = |k: &str| v[k].as_str().map(str::to_string);
+        let p = |k: &str| v[k].as_str().map(|p| super::repos::full(repo, p));
         Some(Commit {
             hash: s("hash")?,
             short: s("short").unwrap_or_default(),
@@ -54,8 +56,8 @@ impl Commit {
             author: s("author").unwrap_or_default(),
             at: v["at"].as_u64().unwrap_or(0),
             status: v["status"].as_str().and_then(|l| l.chars().next()),
-            path_at: s("path_at"),
-            from: s("from"),
+            path_at: p("path_at"),
+            from: p("from"),
         })
     }
 
@@ -65,9 +67,15 @@ impl Commit {
     }
 }
 
-/// The commits of a `git_log` reply.
+/// A reply's file named from the project's top.
+fn full_path(m: &Value) -> String {
+    super::repos::full(m["repo"].as_str().unwrap_or(""), m["path"].as_str().unwrap_or(""))
+}
+
+/// The commits of a `git_log` reply, their paths named from the project's top.
 pub fn commits_of(m: &Value) -> Vec<Commit> {
-    m["items"].as_array().map(|a| a.iter().filter_map(Commit::of).collect()).unwrap_or_default()
+    let repo = m["repo"].as_str().unwrap_or("");
+    m["items"].as_array().map(|a| a.iter().filter_map(|c| Commit::of(repo, c)).collect()).unwrap_or_default()
 }
 
 /// A file a commit changed: its path, git's letter, where it was (renamed).
@@ -78,7 +86,7 @@ pub struct Changed {
     pub from: Option<String>,
 }
 
-/// A commit's files, as `git_commit_files` says them.
+/// A commit's files, as `git_commit_files` says them, named from the project's top.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Files {
     pub root: bool,
@@ -87,15 +95,17 @@ pub struct Files {
 }
 
 pub fn files_of(m: &Value) -> Files {
+    let repo = m["repo"].as_str().unwrap_or("");
+    let full = |p: &str| super::repos::full(repo, p);
     let files = m["files"]
         .as_array()
         .map(|a| {
             a.iter()
                 .filter_map(|f| {
                     Some(Changed {
-                        path: f["path"].as_str()?.to_string(),
+                        path: full(f["path"].as_str()?),
                         status: f["status"].as_str().and_then(|l| l.chars().next()).unwrap_or('M'),
-                        from: f["from"].as_str().map(str::to_string),
+                        from: f["from"].as_str().map(full),
                     })
                 })
                 .collect()
@@ -231,10 +241,11 @@ fn next(me: History) -> u64 {
     n
 }
 
-/// The fold's commits asked again (only while it is open: shut, it shows none).
+/// The fold's commits, of the repository picked, asked again (only while it is open: shut, it shows none).
 fn ask_last(ui: Ui, send: &Send) {
     if state(ui).open.get_untracked() && super::has_repo(ui) {
-        send(json!({"type": "git_log", "repo": "", "limit": LAST, "key": format!("{KEY}last")}));
+        let repo = super::repos::selected(ui);
+        send(json!({"type": "git_log", "repo": repo, "limit": LAST, "key": format!("{KEY}last")}));
     }
 }
 
@@ -250,7 +261,8 @@ fn toggle(ui: Ui, send: &Send, hash: &str) {
         }
     });
     if !open && me.files.with_untracked(|f| !f.contains_key(hash)) {
-        send(json!({"type": "git_commit_files", "repo": "", "hash": hash, "key": format!("{KEY}files")}));
+        let repo = super::repos::selected(ui);
+        send(json!({"type": "git_commit_files", "repo": repo, "hash": hash, "key": format!("{KEY}files")}));
     }
 }
 
@@ -266,7 +278,8 @@ pub fn open_revs(ui: Ui, send: &Send, left: Source, right: Source) {
     let texts = (text(&left).flatten(), text(&right).flatten());
     for (i, s) in [&left, &right].into_iter().enumerate() {
         if let Source::Rev(rev, path) = s {
-            send(json!({"type": "git_show", "repo": "", "path": path, "rev": rev, "working": false,
+            let (repo, path) = super::repos::split(ui, path);
+            send(json!({"type": "git_show", "repo": repo, "path": path, "rev": rev, "working": false,
                 "key": format!("{KEY}show.{n}.{i}")}));
         }
     }
@@ -406,13 +419,17 @@ pub fn register(_ui: Ui, _send: &Send) {
     add(command("git.openFileHistory", "Git", "Open File History...", |ui, send| {
         let Some(path) = active_file(ui) else { return };
         let n = next(state(ui));
-        send(json!({"type": "git_log", "repo": "", "path": path, "limit": FILE_HISTORY, "key": format!("{KEY}file.{n}")}));
+        let (repo, path) = super::repos::split(ui, &path);
+        send(json!({"type": "git_log", "repo": repo, "path": path, "limit": FILE_HISTORY, "key": format!("{KEY}file.{n}")}));
     })
     .when(with_file));
     add(command("git.compareWithRevision", "Git", "Compare with Revision...", |ui, send| {
         let Some(path) = active_file(ui) else { return };
         let n = next(state(ui));
-        send(json!({"type": "git_log", "repo": "", "path": path, "limit": REVISIONS, "key": format!("{KEY}rev.{n}")}));
+        let (repo, path) = super::repos::split(ui, &path);
+        send(
+            json!({"type": "git_log", "repo": repo, "path": path, "limit": REVISIONS, "key": format!("{KEY}rev.{n}")}),
+        );
     })
     .when(with_file));
     add(command("git.openChange", "Git", "Open Changes", |ui, _| open_changes(ui)).when(with_file));
@@ -429,7 +446,7 @@ fn key_of(m: &Value) -> Option<(&str, &str)> {
 pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     let me = state(ui);
     let of = m["type"].as_str().unwrap_or("");
-    if matches!(of, "git_status" | "git_committed" | "git_done") && m["repo"].as_str().unwrap_or("").is_empty() {
+    if matches!(of, "git_status" | "git_committed" | "git_done") && super::repos::is_selected(ui, m) {
         ask_last(ui, send);
         return false;
     }
@@ -463,15 +480,15 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             Some(e) => {
                 toast::error(ui, e);
             }
-            None => file_history(ui, send, m["path"].as_str().unwrap_or(""), commits_of(m)),
+            None => file_history(ui, send, &full_path(m), commits_of(m)),
         },
         ("git_log", "rev") if current(n) => match m["error"].as_str() {
             Some(e) => {
                 toast::error(ui, e);
             }
             None => {
-                me.revisions.set(Some((m["path"].as_str().unwrap_or("").to_string(), commits_of(m))));
-                send(json!({"type": "git_branches", "repo": "", "key": format!("{KEY}refs.{n}")}));
+                me.revisions.set(Some((full_path(m), commits_of(m))));
+                send(json!({"type": "git_branches", "repo": m["repo"], "key": format!("{KEY}refs.{n}")}));
             }
         },
         ("git_branches", "refs") if current(n) => {
@@ -691,6 +708,14 @@ mod tests {
         assert_eq!(r[1].fold, Some(true));
         assert!(matches!(row_of("f:bbb2:src/a.rs"), Some(Row::File("bbb2", "src/a.rs"))));
         assert!(files_of(&json!({"parents": [], "files": []})).root);
+    }
+
+    #[test]
+    fn a_repository_in_a_folder_has_its_files_and_commits_named_from_the_projects_top() {
+        let f = files_of(&json!({"repo": "lib", "files": [{"path": "b.rs", "status": "R", "from": "a.rs"}]}));
+        assert_eq!((f.files[0].path.as_str(), f.files[0].from.as_deref()), ("lib/b.rs", Some("lib/a.rs")));
+        let c = commits_of(&json!({"repo": "lib", "items": [{"hash": "abc", "path_at": "old.rs"}]}));
+        assert_eq!(c[0].path_at.as_deref(), Some("lib/old.rs"));
     }
 
     #[test]
