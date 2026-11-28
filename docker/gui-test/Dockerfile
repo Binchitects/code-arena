@@ -20,3 +20,10 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgles2 libgbm1 libwayland-client0 \
       libwayland-server0 libwayland-egl1 \
  && rm -rf /var/lib/apt/lists/*
+
+# A GPU in software (Mesa's lavapipe, Vulkan on the CPU), so the window can be drawn by Floem's GPU renderer as on
+# people's desktops (scripts/ui-test.sh with UI_GPU=1): that renderer draws less than tiny-skia, and what it cannot
+# draw only shows there.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 \
+ && rm -rf /var/lib/apt/lists/*

@@ -37,11 +37,15 @@ focus='w=$(xdotool getmouselocation --shell | sed -n "s/^WINDOW=//p"); r=$(xdoto
   [ -z "$w" ] || [ "$w" = "$r" ] && w='"$main"'; xdotool windowfocus --sync "$w" 2>/dev/null || true'
 
 open_window() {
+  # Drawn by the software renderer (tiny-skia) unless UI_GPU=1: then by Floem's GPU renderer (vger) on Mesa's
+  # software GPU (lavapipe), the renderer people's windows use, which draws less than tiny-skia (no cubic curves).
+  skia='FLOEM_FORCE_TINY_SKIA=1'
+  [ "${UI_GPU:-}" = 1 ] && skia='FLOEM_ALLOW_CPU_ADAPTER=1 WGPU_BACKEND=vulkan'
   # The window's own process id is kept (a new sh's $$, kept by exec), so restart stops exactly it.
   docker exec -d -e DISPLAY=:99 -w /tmp/work "$name" sh -c 'echo $$ >/tmp/app.pid; exec env SHELL=/bin/bash \
     CODE_ARENA_HOME=/tmp/home ARENA_URL=https://arena.example ARENA_API_KEY=sk-test-only \
     ARENA_GATEWAY_URL=http://127.0.0.1:18733 ARENA_MODEL=qwen NO_PROXY=127.0.0.1 NO_COLOR=1 RUST_BACKTRACE=1 \
-    FLOEM_FORCE_TINY_SKIA=1 FONTCONFIG_FILE=/src/scripts/ui/fonts.conf XDG_RUNTIME_DIR=/tmp \
+    '"$skia"' FONTCONFIG_FILE=/src/scripts/ui/fonts.conf XDG_RUNTIME_DIR=/tmp \
     /src/target/debug/code-arena ide >/tmp/app.log 2>&1'
   i=0
   until inside '[ -n "'"$main"'" ]'; do
