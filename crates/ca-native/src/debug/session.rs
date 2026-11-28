@@ -253,7 +253,9 @@ pub fn start(ui: Ui, send: &Send, name: Option<&str>) {
             start_with(ui, send, m);
         }
         // Which there is is asked of the session.
-        None => send(json!({"type": "run_configs", "asked": format!("debug-start:{}", state(ui).client.get_untracked())})),
+        None => {
+            send(json!({"type": "run_configs", "asked": format!("debug-start:{}", state(ui).client.get_untracked())}))
+        }
     }
 }
 
@@ -795,7 +797,10 @@ mod tests {
     /// The requests sent to the adapters, by their commands.
     fn asked_of(sent: &Rc<RefCell<Vec<Value>>>) -> Vec<String> {
         let sent = sent.borrow();
-        sent.iter().filter(|m| m["type"] == "dap_send").map(|m| m["msg"]["command"].as_str().unwrap_or("").into()).collect()
+        sent.iter()
+            .filter(|m| m["type"] == "dap_send")
+            .map(|m| m["msg"]["command"].as_str().unwrap_or("").into())
+            .collect()
     }
 
     /// The last request of a command sent, for its seq.
@@ -809,9 +814,7 @@ mod tests {
     fn a_list_asked_by_another_window_is_not_this_one_s() {
         let (ui, send, sent) = window();
         let me = state(ui).client.get_untracked();
-        let list = |asked: String| {
-            json!({"type": "run_configs", "asked": asked, "configurations": [{"name": "App", "source": "launch"}]})
-        };
+        let list = |asked: String| json!({"type": "run_configs", "asked": asked, "configurations": [{"name": "App", "source": "launch"}]});
         take(ui, &list(format!("debug-start:other-{me}")), &send);
         take(ui, &list(format!("debug-start:x{me}")), &send);
         take(ui, &list("debug-start".into()), &send);

@@ -273,8 +273,12 @@ fn a_program_that_ended_by_itself_has_its_adapter_let_go() {
     let side = Arc::new(Side::new(ws, Arc::default(), out.clone(), None, &std::env::temp_dir()));
     let written = Arc::new(Mutex::new(Vec::new()));
     let (feed, said) = mpsc::channel::<Vec<u8>>();
-    let conn =
-        Conn { reader: Box::new(Feed(said, Vec::new())), writer: Box::new(Pipe(written.clone())), child: None, stderr: None };
+    let conn = Conn {
+        reader: Box::new(Feed(said, Vec::new())),
+        writer: Box::new(Pipe(written.clone())),
+        child: None,
+        stderr: None,
+    };
     let sessions = Sessions::default();
     let s = sessions.begin(launch(), conn, side, out).expect("ok");
     feed.send(framed(json!({"seq": 1, "type": "event", "event": "exited", "body": {"exitCode": 0}}))).expect("ok");
