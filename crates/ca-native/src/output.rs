@@ -275,7 +275,9 @@ pub fn view(ui: Ui, _send: Send) -> AnyView {
             };
             label(move || text.replace('\t', "    ")).style(move |s| {
                 let c = t.get();
+                // One line a row (the rows are of one height): a long line scrolls sideways, not wrapped.
                 s.height(ROW)
+                    .text_clip()
                     .items_center()
                     .padding_horiz(12.0)
                     .flex_shrink(0.0_f32)

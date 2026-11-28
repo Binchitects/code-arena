@@ -549,6 +549,10 @@ pub fn consider(ui: Ui, send: &Send, languages: &[&str]) {
             set_status(ui, Status::of(&s, Phase::Off, "Turned off in the settings."));
         } else if !s.found || s.state == "missing" {
             let why = if s.reason.is_empty() { "It is not installed." } else { &s.reason };
+            // Its log says why, once: Show Language Server Log otherwise opens an empty channel.
+            if now != Some(Phase::Missing) {
+                super::super::output::log(ui, &s.id, &s.name, why);
+            }
             set_status(ui, Status::of(&s, Phase::Missing, why));
         } else if restricted || s.state == "restricted" {
             let why = "Language servers run the folder's code: they start once you trust the folder.";
