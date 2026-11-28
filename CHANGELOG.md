@@ -48,6 +48,15 @@ Sections used:
   errors first. A line says how it went ('No problems', 'failed with exit code 2', '3 errors · 1
   warning · ran 14:03', 'No check found…'). When none of a failed check's output could be read, its
   last lines are shown. It runs only in a trusted folder and stops after 5 minutes.
+- **Ctrl+F5 runs the chosen configuration.** Run Without Debugging starts the configuration F5 would
+  start (the last one picked, else launch.json's first) at once, as VS Code does, instead of asking
+  each time; a pick is shown only when launch.json has none.
+
+### :bug: Bugs fixed
+
+- **A notebook output's link works on the first click.** Clicking "Output is truncated. View as a
+  scrollable element." (or another output control) in a cell that was not selected now acts at
+  once; before, the first click only selected the cell.
 
 ## v0.6.0 (2026-11-28)
 
