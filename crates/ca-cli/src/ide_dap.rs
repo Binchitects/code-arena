@@ -37,14 +37,13 @@ use crate::ide_ext::{Area, Rule, Shared, kind, send};
 pub struct Here;
 
 impl Area for Here {
-    const MESSAGES: &'static [(&'static str, Rule)] =
-        &[
-            ("debug_adapters", Rule::Turn),
-            ("run_configs", Rule::Turn),
-            ("processes", Rule::Turn),
-            ("run_start", Rule::Turn),
-            ("run_stop", Rule::Turn),
-        ];
+    const MESSAGES: &'static [(&'static str, Rule)] = &[
+        ("debug_adapters", Rule::Turn),
+        ("run_configs", Rule::Turn),
+        ("processes", Rule::Turn),
+        ("run_start", Rule::Turn),
+        ("run_stop", Rule::Turn),
+    ];
 
     fn start(sh: &Shared) {
         crate::ide_trust::on_revoke(&sh.kept, "ide_dap", run::stop_all);
