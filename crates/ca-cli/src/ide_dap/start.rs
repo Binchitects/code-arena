@@ -87,7 +87,7 @@ pub async fn asked(sh: Shared, m: Value) {
         let (found, server) = (member.found.clone(), member.server);
         let opened = tokio::task::spawn_blocking(move || match (server, found) {
             (Some(port), _) => session::open_server(port),
-            (None, Some(f)) => session::open(&f, &root, &super::passed_env()),
+            (None, Some(f)) => session::open(&f, &root, &super::debuggee_env()),
             (None, None) => Err(std::io::Error::other("No debug adapter was found.")),
         })
         .await;

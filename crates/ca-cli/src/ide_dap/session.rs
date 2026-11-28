@@ -743,7 +743,14 @@ fn read(s: &Arc<Session>, side: &Side, reader: Box<dyn Read + Send>, said: &Mute
                 if let Some((seq, args)) = &t.run {
                     s.run_in_terminal(side, *seq, args);
                 }
+                // The program ended by itself: the adapter, which waits for its disconnect, is let go (as VS
+                // Code does), off this thread, which reads its end.
+                let terminated = t.state == Some("ended") && !s.relay().stopping;
                 s.said(t);
+                if terminated {
+                    let s = s.clone();
+                    std::thread::spawn(move || s.stop());
+                }
             }
             Ok(None) => break None,
             Err(e) if e.kind() == io::ErrorKind::InvalidData => {
@@ -821,8 +828,8 @@ fn free_port() -> io::Result<u16> {
     Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
 }
 
-/// Starts the adapter found (or reaches it at its port), in the folder, with the harmless names of the
-/// environment and its own.
+/// Starts the adapter found (or reaches it at its port), in the folder, with the environment given and its
+/// own.
 pub fn open(found: &Found, root: &Path, env: &[(OsString, OsString)]) -> io::Result<Conn> {
     if let Some(port) = found.port {
         return tcp(connect(port, CONNECT_WAIT, || true)?, None);

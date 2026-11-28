@@ -264,3 +264,29 @@ fn a_session_relays_both_ways_and_ends_with_its_adapter() {
     assert!(s.over());
     assert_eq!(sessions.running(), 0);
 }
+
+#[test]
+fn a_program_that_ended_by_itself_has_its_adapter_let_go() {
+    let d = tempfile::tempdir().expect("ok");
+    let ws = Arc::new(ca_workspace::Workspace::open(d.path(), &[]).expect("ok"));
+    let (out, _rx) = broadcast::channel::<String>(64);
+    let side = Arc::new(Side::new(ws, Arc::default(), out.clone(), None, &std::env::temp_dir()));
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let (feed, said) = mpsc::channel::<Vec<u8>>();
+    let conn =
+        Conn { reader: Box::new(Feed(said, Vec::new())), writer: Box::new(Pipe(written.clone())), child: None, stderr: None };
+    let sessions = Sessions::default();
+    let s = sessions.begin(launch(), conn, side, out).expect("ok");
+    feed.send(framed(json!({"seq": 1, "type": "event", "event": "exited", "body": {"exitCode": 0}}))).expect("ok");
+    feed.send(framed(json!({"seq": 2, "type": "event", "event": "terminated", "body": {}}))).expect("ok");
+    let text = || String::from_utf8(written.lock().expect("ok").clone()).expect("ok");
+    let until = Instant::now() + Duration::from_secs(5);
+    while !text().contains("disconnect") && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(text().contains("\"command\":\"disconnect\"") && !text().contains("\"terminate\""), "{}", text());
+    drop(feed);
+    s.wait(Duration::from_secs(5), |r| r.over);
+    assert!(s.over() && s.snapshot()["error"].is_null());
+    assert_eq!(sessions.running(), 0);
+}

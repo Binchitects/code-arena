@@ -212,8 +212,7 @@ pub fn restart(ui: Ui, send: &Send, id: &str) {
 pub fn register(_ui: Ui, _send: &Send) {
     add(command(START, "Debug", "Start Debugging", |ui, send| start(ui, send, None)));
     add(command(SELECT_AND_START, "Debug", "Select and Start Debugging", |ui, send| {
-        send(json!({"type": "run_configs", "asked": "debug-pick"}));
-        let _ = ui;
+        send(json!({"type": "run_configs", "asked": format!("debug-pick:{}", state(ui).client.get_untracked())}));
     }));
     add(command(STOP, "Debug", "Stop", |ui, send| {
         if let Some(s) = focused(ui) {
@@ -254,7 +253,7 @@ pub fn start(ui: Ui, send: &Send, name: Option<&str>) {
             start_with(ui, send, m);
         }
         // Which there is is asked of the session.
-        None => send(json!({"type": "run_configs", "asked": "debug-start"})),
+        None => send(json!({"type": "run_configs", "asked": format!("debug-start:{}", state(ui).client.get_untracked())})),
     }
 }
 
@@ -262,7 +261,8 @@ pub fn start(ui: Ui, send: &Send, name: Option<&str>) {
 fn start_with(ui: Ui, send: &Send, mut m: Value) {
     let how = crate::settings::now(ui, "debug.saveBeforeStart", None);
     if how.as_str() != Some("none") {
-        // The saves are written by the session in the order sent, before the start reads the files.
+        // Sent before the start, so the session writes them first (a file formatted on save is sent once
+        // its formatter answered, which may be after).
         crate::save::save_all(ui, send);
     }
     let d = state(ui);
@@ -328,9 +328,12 @@ pub fn picks_of(m: &Value) -> Vec<quick::Item> {
 /// The session's messages that are this part's, taken in; none is taken away from the rest.
 pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     let d = state(ui);
-    let mine = m["client"].as_str() == Some(d.client.get_untracked().as_str());
+    let me = d.client.get_untracked();
+    let mine = m["client"].as_str() == Some(me.as_str());
+    // A list this window asked for: its key ends with the window's own name.
+    let asked = m["asked"].as_str().and_then(|a| a.strip_suffix(me.as_str())).and_then(|a| a.strip_suffix(':'));
     match m["type"].as_str().unwrap_or("") {
-        "run_configs" => match m["asked"].as_str() {
+        "run_configs" => match asked {
             Some("debug-start") => match first_of(m) {
                 Some(name) => start(ui, send, Some(&name)),
                 None => {
@@ -413,7 +416,9 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             }
         }
         "behind" => {
-            d.reattach.set(true);
+            if !d.reattach.get_untracked() {
+                d.reattach.set(true);
+            }
             send(json!({"type": "debug_sessions", "asked": d.client.get_untracked()}));
         }
         "debug_sessions"
@@ -489,7 +494,7 @@ fn handshake(ui: Ui, send: &Send, s: Session) {
         "supportsRunInTerminalRequest": true,
         "supportsStartDebuggingRequest": false,
         "supportsInvalidatedEvent": true,
-        "supportsProgressReporting": true,
+        "supportsProgressReporting": false,
         "locale": "en",
     });
     let id = s.id.clone();
@@ -579,7 +584,9 @@ fn event(ui: Ui, send: &Send, id: &str, msg: &Value) {
         }
         "stopped" => {
             s.stopped.set(Some(body.clone()));
-            state(ui).focused.set(Some(id.to_string()));
+            if state(ui).focused.with_untracked(|f| f.as_deref() != Some(id)) {
+                state(ui).focused.set(Some(id.to_string()));
+            }
             if s.start.is_object() {
                 reveal(ui, send, &s, body);
             }
