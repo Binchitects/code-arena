@@ -517,25 +517,24 @@ fn on_line(ui: Ui, path: &str, line: usize) -> Vec<(String, Problem)> {
     all
 }
 
-/// The light bulb's menu for a line (from 0) of a file: Fix with Code Arena, and the whole file's when it has
-/// more; by the line in its editor. Nothing when the editor is not on screen: the agent is asked only by a click.
-fn quick_fix_at(ui: Ui, send: &Send, path: &str, line: usize) {
+/// The light bulb's menu for a line (from 0) of a file: its language server's code actions, then Fix with Code
+/// Arena, and the whole file's when it has more; by the line in its editor. Nothing when the editor is not on
+/// screen: the agent is asked only by a click.
+pub(crate) fn quick_fix_at(ui: Ui, send: &Send, path: &str, line: usize) {
     let here = on_line(ui, path, line);
-    if here.is_empty() {
-        toast::info(ui, "No code actions available");
-        return;
-    }
     let all = of_file(ui, path);
     let Some(at) = at_line(ui, path, line) else { return };
     let (s1, s2) = (send.clone(), send.clone());
-    let mut items: Vec<popup::Item> = vec![popup::entry(FIX_TITLE, move || fix(ui, &s1, &here)).into()];
-    if all.len() > 1 {
-        let n = all.len();
-        items.push(
-            popup::entry(&format!("Fix All {n} Problems in File with Code Arena"), move || fix(ui, &s2, &all)).into(),
-        );
+    let mut items: Vec<popup::Item> = Vec::new();
+    if !here.is_empty() {
+        items.push(popup::entry(FIX_TITLE, move || fix(ui, &s1, &here)).into());
+        if all.len() > 1 {
+            let n = all.len();
+            let fix_all = move || fix(ui, &s2, &all);
+            items.push(popup::entry(&format!("Fix All {n} Problems in File with Code Arena"), fix_all).into());
+        }
     }
-    popup::open(ui, at, items);
+    crate::lsp::actions::quick_fix(ui, send, path, line, at, items);
 }
 
 /// Where a menu for a line (from 0) of the file in the live editor opens: under the line's start.
