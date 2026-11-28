@@ -630,6 +630,8 @@ fn one_tab(ui: Ui, group: Shown, tab: Tab) -> impl IntoView {
     let shut = tab.path.clone();
     let content = h_stack((
         icon(kind_icon, 16.0).style(move |s| s.apply_if(kind_icon.is_empty(), |s| s.hide())),
+        // A file's icon, when an extension's file icon theme is in force.
+        if tab.is_file() { crate::extensions_apply::tab_icon(ui, &tab.path) } else { empty().into_any() },
         label(move || super::kinds::title(ui, &named)).style(move |s| {
             s.font_size(13.0)
                 .selectable(false)

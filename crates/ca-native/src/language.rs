@@ -5,6 +5,7 @@
 //! Mode (the status bar's item, Ctrl+K M) picks another for a file's tab, which lasts until the tab is closed.
 //! What every part has (`register`, `take`) is said in `ext.rs`.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -249,9 +250,96 @@ pub static LANGUAGES: &[Language] = &[
     ),
 ];
 
-/// A language by its id.
+/// A language by its id: the window's own, else one an extension brings.
 pub fn find(id: &str) -> Option<&'static Language> {
-    LANGUAGES.iter().find(|l| l.id == id)
+    LANGUAGES
+        .iter()
+        .find(|l| l.id == id)
+        .or_else(|| BROUGHT.with(|b| b.borrow().all.iter().copied().find(|l| l.id == id)))
+}
+
+/// A language an extension brings (`contributes.languages`), or the files it adds to one the window knows: its id,
+/// its names (`aliases`, the first shown), its extensions (`.foo`), file names and patterns of them (`*.foo.txt`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Brought {
+    pub id: String,
+    pub aliases: Vec<String>,
+    pub extensions: Vec<String>,
+    pub filenames: Vec<String>,
+    pub patterns: Vec<String>,
+}
+
+/// The languages extensions bring, made `'static` as the window's own are. Each is made once for what it says, so
+/// the same list said again takes no more memory.
+#[derive(Default)]
+struct Extras {
+    said: Vec<Brought>,
+    all: Vec<&'static Language>,
+    patterns: Vec<(GlobMatcher, &'static str)>,
+    made: HashMap<String, &'static Language>,
+    /// Told on every change: associations made before it are not the ones now.
+    turn: u64,
+}
+
+thread_local! {
+    static BROUGHT: RefCell<Extras> = RefCell::new(Extras::default());
+}
+
+fn leaked(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+/// The languages extensions bring, in force at once: a file's language is found again with them. True when they
+/// are not the ones in force before.
+pub fn bring(said: Vec<Brought>) -> bool {
+    BROUGHT.with(|b| {
+        let mut b = b.borrow_mut();
+        if b.said == said {
+            return false;
+        }
+        let mut all: Vec<&'static Language> = Vec::new();
+        let mut patterns = Vec::new();
+        for l in &said {
+            if l.id.trim().is_empty() {
+                continue;
+            }
+            let lower = |v: &[String]| -> Vec<String> {
+                v.iter().map(|e| e.trim().trim_start_matches('.').to_lowercase()).filter(|e| !e.is_empty()).collect()
+            };
+            let (extensions, names) = (lower(&l.extensions), lower(&l.filenames));
+            let known = LANGUAGES.iter().find(|k| k.id == l.id).map(|k| k.name);
+            let shown = l.aliases.iter().find(|a| !a.trim().is_empty()).cloned();
+            let key = format!("{}\0{shown:?}\0{extensions:?}\0{names:?}", l.id);
+            let language = *b.made.entry(key).or_insert_with(|| {
+                let id = leaked(l.id.clone());
+                let name = match (known, shown) {
+                    (Some(k), _) => k,
+                    (None, Some(n)) => leaked(n),
+                    (None, None) => id,
+                };
+                let list = |v: Vec<String>| -> &'static [&'static str] {
+                    Box::leak(v.into_iter().map(leaked).collect::<Vec<_>>().into_boxed_slice())
+                };
+                Box::leak(Box::new(lang(id, name, list(names), list(extensions), &[], "")))
+            });
+            all.push(language);
+            for p in &l.patterns {
+                if let Ok(g) = GlobBuilder::new(p).literal_separator(true).case_insensitive(true).build() {
+                    patterns.push((g.compile_matcher(), language.id));
+                }
+            }
+        }
+        b.said = said;
+        b.all = all;
+        b.patterns = patterns;
+        b.turn += 1;
+        true
+    })
+}
+
+/// The languages extensions bring, in the order they were brought.
+fn brought() -> Vec<&'static Language> {
+    BROUGHT.with(|b| b.borrow().all.clone())
 }
 
 /// A language's name as the status bar says it: VS Code's, or its id when the window has none for it.
@@ -271,17 +359,19 @@ pub struct Associations {
     said: Vec<(String, &'static str)>,
     by_path: Vec<(GlobMatcher, &'static str)>,
     by_name: Vec<(GlobMatcher, &'static str)>,
+    /// The languages brought when they were made (an association may name one).
+    turn: u64,
 }
 
 impl PartialEq for Associations {
     fn eq(&self, other: &Self) -> bool {
-        self.said == other.said
+        self.said == other.said && self.turn == other.turn
     }
 }
 
 impl Associations {
     pub fn of(v: &Value) -> Associations {
-        let mut a = Associations::default();
+        let mut a = Associations { turn: BROUGHT.with(|b| b.borrow().turn), ..Associations::default() };
         let Some(map) = v.as_object() else { return a };
         for (pattern, id) in map {
             let Some(l) = id.as_str().and_then(find) else { continue };
@@ -321,15 +411,22 @@ pub fn detect(associations: &Associations, path: &str, first_line: impl FnOnce()
         return id;
     }
     let lower = name.to_ascii_lowercase();
-    if let Some(l) = LANGUAGES.iter().find(|l| l.names.contains(&lower.as_str())) {
-        return l.id;
+    if let Some(id) = LANGUAGES.iter().chain(brought()).find(|l| l.names.contains(&lower.as_str())).map(|l| l.id) {
+        return id;
     }
+    if let Some(id) = BROUGHT.with(|b| b.borrow().patterns.iter().find(|(g, _)| g.is_match(&lower)).map(|(_, id)| *id))
+    {
+        return id;
+    }
+    // The longest extension that is one; of two as long, the one brought last (as VS Code's later registration).
     let by_extension = LANGUAGES
         .iter()
+        .chain(brought())
         .flat_map(|l| l.extensions.iter().map(move |e| (l.id, *e)))
         .filter(|(_, e)| lower.len() > e.len() && lower.ends_with(e) && lower[..lower.len() - e.len()].ends_with('.'))
-        .max_by_key(|(_, e)| e.len());
-    if let Some((id, _)) = by_extension {
+        .max_by_key(|(_, e)| e.len())
+        .map(|(id, _)| id);
+    if let Some(id) = by_extension {
         return id;
     }
     by_first_line(&first_line()).unwrap_or(PLAIN)
@@ -364,15 +461,22 @@ pub struct Languages {
     pub associations: Memo<Rc<Associations>>,
     /// The language whose settings were asked to be configured: its block is made when the settings file comes.
     configure: RwSignal<Option<&'static str>>,
+    /// Told when the languages extensions bring change ([`bring`]), so each file's language is found again.
+    pub brought: RwSignal<u64>,
 }
 
 impl crate::ext::State for Languages {
     fn new(ui: Ui) -> Self {
         let said = crate::settings::memo(ui, "files.associations", || None);
+        let brought = ui.scope.create_rw_signal(0);
         Languages {
             chosen: ui.scope.create_rw_signal(HashMap::new()),
-            associations: ui.scope.create_memo(move |_| Rc::new(Associations::of(&said.get()))),
+            associations: ui.scope.create_memo(move |_| {
+                brought.track();
+                Rc::new(Associations::of(&said.get()))
+            }),
             configure: ui.scope.create_rw_signal(None),
+            brought,
         }
     }
 }
@@ -453,6 +557,11 @@ pub fn rows(current: &str) -> Vec<quick::Item> {
         quick::item("configure", &format!("Configure '{}' language based settings...", name(current))),
     ];
     let mut all: Vec<&Language> = LANGUAGES.iter().collect();
+    for l in brought() {
+        if !all.iter().any(|k| k.id == l.id) {
+            all.push(l);
+        }
+    }
     all.sort_by_key(|l| l.name.to_lowercase());
     rows.extend(all.into_iter().map(|l| {
         let description = if l.id == current { format!("({}) - current", l.id) } else { format!("({})", l.id) };
