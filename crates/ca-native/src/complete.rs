@@ -175,6 +175,10 @@ impl Kind {
 /// (a snippet put in with its tab stops).
 pub type Accept = Rc<dyn Fn(&Editor, Range<usize>)>;
 
+/// What makes a suggestion whole when it is focused (a language server's `completionItem/resolve`): given what to
+/// do with the suggestion made whole (its documentation, its detail).
+pub type Resolve = Rc<dyn Fn(Ui, Box<dyn FnOnce(Ui, Item)>)>;
+
 /// A suggestion.
 #[derive(Clone)]
 pub struct Item {
@@ -191,6 +195,12 @@ pub struct Item {
     /// What it is sorted by among those matched as well; empty: the label.
     pub sort: String,
     pub accept: Option<Accept>,
+    /// No longer to be used: drawn faded, as VS Code draws it struck through.
+    pub deprecated: bool,
+    /// Focused when the widget opens with it (the first such).
+    pub preselect: bool,
+    /// Asked once when it is first focused, its answer in its place.
+    pub resolve: Option<Resolve>,
 }
 
 impl Item {
@@ -204,6 +214,9 @@ impl Item {
             filter: String::new(),
             sort: String::new(),
             accept: None,
+            deprecated: false,
+            preselect: false,
+            resolve: None,
         }
     }
 
@@ -237,6 +250,21 @@ impl Item {
         self
     }
 
+    pub fn deprecated(mut self, deprecated: bool) -> Item {
+        self.deprecated = deprecated;
+        self
+    }
+
+    pub fn preselect(mut self, preselect: bool) -> Item {
+        self.preselect = preselect;
+        self
+    }
+
+    pub fn on_resolve(mut self, resolve: impl Fn(Ui, Box<dyn FnOnce(Ui, Item)>) + 'static) -> Item {
+        self.resolve = Some(Rc::new(resolve));
+        self
+    }
+
     fn inserted(&self) -> &str {
         if self.insert.is_empty() { &self.label } else { &self.insert }
     }
@@ -267,6 +295,9 @@ pub struct Ask<'a> {
     pub explicit: bool,
     /// This opening's number, to `deliver` a later answer with.
     pub seq: u64,
+    /// Only what is answered at once is used (Tab completing a word with the widget closed): nothing is to be
+    /// asked that would be delivered later.
+    pub now_only: bool,
 }
 
 type Items = Rc<dyn Fn(Ui, &Ask) -> Vec<Item>>;
@@ -469,17 +500,18 @@ fn fuzzy(pattern: &str, word: &str) -> Option<(i32, Vec<Range<usize>>)> {
     Some((score, lit))
 }
 
-/// The suggestions that match the word typed, best first (then by their sort text, then their label); a label
+/// The suggestions that match the word typed, best first (then by their sort text, then their label); a word
 /// suggested twice is shown once, as its first provider gave it.
 fn filtered<'a>(lists: impl IntoIterator<Item = &'a Rc<Item>>, prefix: &str) -> Vec<Row> {
     let mut seen = HashSet::new();
     let mut rows: Vec<Row> = lists
         .into_iter()
-        .filter(|item| seen.insert((item.label.as_str(), item.kind == Kind::Text)))
+        // Two suggestions of one label are both kept (a function's overloads, one from each module), but a word.
+        .filter(|item| item.kind != Kind::Text || seen.insert(item.label.as_str()))
         .filter_map(|item| {
             let (score, lit) = fuzzy(prefix, item.filtered())?;
             // The letters lit are in the label only when the label is what was matched.
-            let lit = if item.filter.is_empty() || item.filter == item.label { lit } else { Vec::new() };
+            let lit = if item.filter.is_empty() || item.label.starts_with(&item.filter) { lit } else { Vec::new() };
             Some(Row { item: item.clone(), lit, score, list: 0 })
         })
         .collect();
@@ -625,7 +657,7 @@ fn open(ui: Ui, explicit: bool, trigger: Option<char>) {
         s.get()
     });
     let lang = crate::language::of(ui, &path);
-    let ask = Ask { path: &path, lang, line, col, offset, word: &prefix, trigger, explicit, seq };
+    let ask = Ask { path: &path, lang, line, col, offset, word: &prefix, trigger, explicit, seq, now_only: false };
     let providers =
         PROVIDERS.with(|p| p.borrow().iter().map(|p| (p.id, p.triggers.clone(), p.items.clone())).collect::<Vec<_>>());
     let mut lists = Vec::new();
@@ -680,7 +712,7 @@ fn show(ui: Ui, again: bool) {
     if let Some(rows) = rows {
         s.rev.update(|n| *n += 1);
         let list = s.rev.get_untracked();
-        set_if(s.at, 0);
+        set_if(s.at, rows.iter().position(|r| r.item.preselect).unwrap_or(0));
         set_if(s.none, explicit && rows.is_empty());
         s.rows.set(rows.into_iter().map(|r| Row { list, ..r }).collect());
     }
@@ -689,6 +721,33 @@ fn show(ui: Ui, again: bool) {
     if is_open(ui) && ghost_shown().is_some() {
         drop_ghost(ui);
     }
+    resolve_focused(ui);
+}
+
+/// The focused suggestion made whole by its provider (once): its row takes the answer, with a view of its own.
+fn resolve_focused(ui: Ui) {
+    let s = ui.state::<Suggest>();
+    let at = s.at.get_untracked();
+    let Some(row) = s.rows.with_untracked(|r| r.get(at).cloned()) else { return };
+    let Some(resolve) = row.item.resolve.clone() else { return };
+    // Asked once: the row's suggestion no longer asks while its answer is awaited.
+    let asked = Rc::new(Item { resolve: None, ..(*row.item).clone() });
+    s.rows.update(|r| r[at].item = asked.clone());
+    resolve(
+        ui,
+        Box::new(move |ui, item| {
+            let s = ui.state::<Suggest>();
+            let Some(i) = s.rows.with_untracked(|r| r.iter().position(|x| Rc::ptr_eq(&x.item, &asked))) else {
+                return;
+            };
+            s.rev.update(|n| *n += 1);
+            let list = s.rev.get_untracked();
+            s.rows.update(|r| {
+                r[i].item = Rc::new(Item { resolve: None, ..item });
+                r[i].list = list;
+            });
+        }),
+    );
 }
 
 /// Where the widget goes for a word starting at `start`: its label under the word's, below the line, or above it
@@ -861,7 +920,7 @@ fn tab_complete(ui: Ui) -> bool {
     }
     let prefix = text[from..col].to_string();
     let seq = SEQ.with(|s| s.get());
-    let ask = Ask { path: &path, lang, line, col, offset, word: &prefix, trigger: None, explicit: false, seq };
+    let ask = Ask { path: &path, lang, line, col, offset, word: &prefix, trigger: None, explicit: false, seq, now_only: true };
     let mut items: Vec<Rc<Item>> = PROVIDERS
         .with(|p| p.borrow().iter().map(|p| p.items.clone()).collect::<Vec<_>>())
         .into_iter()
@@ -1029,6 +1088,7 @@ fn move_by(ui: Ui, by: isize) -> bool {
     let s = ui.state::<Suggest>();
     let n = s.rows.with_untracked(im::Vector::len);
     set_if(s.at, step(s.at.get_untracked(), n, by));
+    resolve_focused(ui);
     true
 }
 
@@ -1049,6 +1109,7 @@ fn label_layout(row: &Row, c: &Colors, focused: bool, size: f32, height: f64) ->
     let family: Vec<FamilyOwned> = FamilyOwned::parse_list(&MONO_FONT).collect();
     let (fg, lit) =
         if focused { (c.suggest_selected_fg, c.suggest_focus_highlight) } else { (c.suggest_fg, c.suggest_highlight) };
+    let fg = if row.item.deprecated { fg.multiply_alpha(0.66) } else { fg };
     let base = Attrs::new().family(&family).font_size(size).line_height(LineHeightValue::Px(height as f32)).color(fg);
     let mut attrs = AttrsList::new(base);
     for r in row.lit.iter().filter(|r| r.end <= row.item.label.len()) {

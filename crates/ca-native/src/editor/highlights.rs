@@ -564,7 +564,17 @@ fn marks(text: &impl RopeText, hls: &[Hl], find: &[(usize, usize)], c: &Colors) 
 /// Which editor gave highlights, of which file, and what they were (with the find matches they were made with).
 type Given = (ViewId, String, Vec<Hl>, Rc<Vec<(usize, usize)>>);
 
+/// Whether the word's other places step aside for a file: a language server highlights them there.
+type Aside = Rc<dyn Fn(Ui, &str) -> bool>;
+
+/// Where the word's other places are not looked for in the text (a language server's document highlights take
+/// their place); the language servers' client says, once.
+pub fn occurrences_aside(aside: impl Fn(Ui, &str) -> bool + 'static) {
+    OCCURRENCES_ASIDE.with(|a| *a.borrow_mut() = Some(Rc::new(aside)));
+}
+
 thread_local! {
+    static OCCURRENCES_ASIDE: RefCell<Option<Aside>> = const { RefCell::new(None) };
     /// The highlights given last: by which editor, of which file, and what they were (with the find widget's
     /// matches they were made with), so the same are not given again.
     static GIVEN: RefCell<Option<Given>> = const { RefCell::new(None) };
@@ -640,7 +650,8 @@ pub fn follow<V: IntoView + 'static>(
                 _ => MatchBrackets::Always,
             },
             colorize: settings::flag(ui, "editor.bracketPairColorization.enabled", None),
-            occurrences: settings::text(ui, "editor.occurrencesHighlight", None) != "off",
+            occurrences: settings::text(ui, "editor.occurrencesHighlight", None) != "off"
+                && !OCCURRENCES_ASIDE.with(|a| a.borrow().as_ref().is_some_and(|f| f(ui, &path_now))),
             selection: settings::flag(ui, "editor.selectionHighlight", None),
             unicode: settings::flag(ui, "editor.unicodeHighlight.ambiguousCharacters", None),
             case: ui.find_case.get(),

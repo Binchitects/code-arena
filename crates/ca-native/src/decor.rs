@@ -12,7 +12,8 @@
 //! - a mark in the overview ruler, the right edge (a squiggle's severity puts one there by itself).
 //!
 //! The pointer resting on a range shows its hover (on a glyph: its title) after VS Code's 300 ms, under the line; it
-//! goes when the pointer moves off, the editor scrolls or the caret moves.
+//! goes when the pointer moves off, the editor scrolls or the caret moves. Resting on a word also asks the hover
+//! source (`hover_source`: a language server's hover), whose Markdown is shown under the ranges' hovers.
 //!
 //! Lines and columns count from 0; a column is a byte offset in the line, as the editor's own. Marks are not moved
 //! by edits: an owner says them again when its view of the file changes, and marks past the text are left out when
@@ -287,11 +288,27 @@ pub fn rev(ui: Ui) -> RwSignal<u64> {
     ui.state::<Decor>().rev
 }
 
-/// The hover shown: what the ranges under the pointer say, and where in the window (under their line).
+/// The hover shown: what the ranges under the pointer say, the hover source's Markdown, where in the window (under
+/// their line), and the word it is about (the source is asked again only for another word).
 #[derive(Clone, Debug, PartialEq)]
 struct Shown {
     texts: Vec<String>,
+    docs: Vec<String>,
     at: Point,
+    word: Option<(String, usize, usize)>,
+}
+
+/// What asks for a word's hover: given the editor, its file, the offset under the pointer, and what to do with the
+/// answer (Markdown texts; none: nothing to say).
+pub type HoverSource = Rc<dyn Fn(Ui, &Editor, &str, usize, Box<dyn FnOnce(Ui, Vec<String>)>)>;
+
+thread_local! {
+    static HOVER_SOURCE: RefCell<Option<HoverSource>> = const { RefCell::new(None) };
+}
+
+/// Where the words' hovers come from besides the marks (the language servers' client says, once).
+pub fn hover_source(source: impl Fn(Ui, &Editor, &str, usize, Box<dyn FnOnce(Ui, Vec<String>)>) + 'static) {
+    HOVER_SOURCE.with(|h| *h.borrow_mut() = Some(Rc::new(source)));
 }
 
 #[derive(Clone, Copy)]
@@ -315,17 +332,36 @@ impl Hover {
         }
     }
 
-    /// VS Code's hover delay (`editor.hover.delay`).
-    fn ask(self, wanted: Shown) {
-        if self.shown.with_untracked(|s| s.as_ref().is_some_and(|s| s.texts == wanted.texts)) {
+    /// VS Code's hover delay (`editor.hover.delay`); then the source asked about the word, its answer shown with
+    /// the marks' hovers.
+    fn ask(self, ui: Ui, wanted: Shown, source: Option<(Editor, usize)>) {
+        if self.shown.with_untracked(|s| s.as_ref().is_some_and(|s| s.texts == wanted.texts && s.word == wanted.word)) {
             return;
         }
         self.asked.update(|n| *n += 1);
         let n = self.asked.get_untracked();
-        floem::action::exec_after(std::time::Duration::from_millis(300), move |_| {
-            if self.asked.try_get_untracked() == Some(n) {
-                self.shown.set(Some(wanted));
+        let delay = crate::settings::now(ui, "editor.hover.delay", None).as_u64().unwrap_or(300);
+        floem::action::exec_after(std::time::Duration::from_millis(delay), move |_| {
+            if self.asked.try_get_untracked() != Some(n) {
+                return;
             }
+            let ask = source.zip(HOVER_SOURCE.with(|h| h.borrow().clone())).zip(wanted.word.clone());
+            if !wanted.texts.is_empty() {
+                self.shown.set(Some(wanted.clone()));
+            }
+            let Some((((editor, offset), source), (path, ..))) = ask else { return };
+            source(
+                ui,
+                &editor,
+                &path,
+                offset,
+                Box::new(move |_, docs| {
+                    if self.asked.try_get_untracked() != Some(n) || (docs.is_empty() && wanted.texts.is_empty()) {
+                        return;
+                    }
+                    self.shown.set(Some(Shown { docs, ..wanted }));
+                }),
+            );
         });
     }
 }
@@ -337,6 +373,7 @@ fn hover_over(ui: Ui, editor: &Editor, path: &str, local: Point, win: Point) {
     let (o, v) = (editor.window_origin.get_untracked(), editor.viewport.get_untracked());
     let at = Point::new(win.x - o.x + v.x0, win.y - o.y + v.y0);
     let ((line, col), inside) = editor.line_col_of_point(Mode::Insert, at);
+    let in_text = local.x >= MARGIN && win.x >= o.x && inside;
     let texts = match of(path) {
         None => Vec::new(),
         Some(m) if local.x < MARGIN => line_at(editor, local.y)
@@ -347,24 +384,55 @@ fn hover_over(ui: Ui, editor: &Editor, path: &str, local: Point, win: Point) {
         Some(_) if win.x >= o.x && inside => hover_at(path, line, col),
         Some(_) => Vec::new(),
     };
-    if texts.is_empty() {
+    // The word under the pointer, for the hover source (`editor.hover.enabled`).
+    let asks = in_text
+        && HOVER_SOURCE.with(|h| h.borrow().is_some())
+        && crate::settings::now(ui, "editor.hover.enabled", None).as_bool() != Some(false);
+    let word = asks
+        .then(|| {
+            let text = editor.rope_text().line_content(line).to_string();
+            word_around(&text, col).map(|(a, b)| (path.to_string(), editor.offset_of_line_col(line, a), b - a))
+        })
+        .flatten();
+    if texts.is_empty() && word.is_none() {
         return hover.hide();
     }
     let height = editor.line_height(line) as f64;
     let below = o.y + ((at.y / height).floor() + 1.0) * height - v.y0;
-    hover.ask(Shown { texts, at: Point::new(win.x, below + 2.0) });
+    let offset = editor.offset_of_line_col(line, col);
+    let shown = Shown { texts, docs: Vec::new(), at: Point::new(win.x, below + 2.0), word };
+    hover.ask(ui, shown, Some((editor.clone(), offset)));
 }
 
-/// The hover's box, as VS Code's: its colours, its border, at most 500 px wide.
+/// The columns of the word (letters, digits, `_`) at a column of a line's text; none off a word.
+pub fn word_around(text: &str, col: usize) -> Option<(usize, usize)> {
+    let col = col.min(text.len());
+    if !text.is_char_boundary(col) {
+        return None;
+    }
+    let is = |c: char| c.is_alphanumeric() || c == '_';
+    let start = text[..col].char_indices().rev().take_while(|(_, c)| is(*c)).last().map_or(col, |(i, _)| i);
+    let end = text[col..].char_indices().find(|(_, c)| !is(*c)).map_or(text.len(), |(i, _)| col + i);
+    (start < end).then_some((start, end))
+}
+
+/// The hover's box, as VS Code's: its colours, its border, at most 500 px wide; the source's Markdown under the
+/// marks' texts, at most 250 px high.
 fn hover_view(ui: Ui) -> floem::AnyView {
     let hover = ui.state::<Hover>();
     let t = ui.colors;
     floem::views::dyn_container(
-        move || hover.shown.get().map(|s| s.texts),
-        move |texts| {
+        move || hover.shown.get().map(|s| (s.texts, s.docs)),
+        move |shown| {
             let c = t.get_untracked();
-            let lines = texts.unwrap_or_default().into_iter().map(|text| floem::views::label(move || text.clone()));
-            floem::views::v_stack_from_iter(lines)
+            let (texts, docs) = shown.unwrap_or_default();
+            let lines = texts.into_iter().map(|text| floem::views::label(move || text.clone()).into_any());
+            let docs = docs.into_iter().map(|md| {
+                floem::views::scroll(crate::prose::answer(ui, floem::reactive::create_rw_signal(md)))
+                    .style(|s| s.max_height(250.0).width_full())
+                    .into_any()
+            });
+            floem::views::v_stack_from_iter(lines.chain(docs))
                 .style(move |s| {
                     s.padding_vert(4.0)
                         .padding_horiz(8.0)
