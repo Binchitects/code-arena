@@ -929,6 +929,7 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
     });
     v_stack((
         filter_row(ui),
+        crate::project_check::line(ui),
         crate::security_review::line(ui),
         note,
         hid,
@@ -1041,7 +1042,8 @@ fn filter_row(ui: Ui) -> impl IntoView {
 pub fn actions(ui: Ui, send: Send) -> Option<floem::AnyView> {
     let t = ui.colors;
     let collapse = tooltip(action(t, "collapse-all", move || collapse_all(ui)), || label(|| "Collapse All"));
-    Some(h_stack((crate::security_review::action(ui, send), collapse)).style(|s| s.gap(2.0)).into_any())
+    let check = crate::project_check::action(ui, send.clone());
+    Some(h_stack((check, crate::security_review::action(ui, send), collapse)).style(|s| s.gap(2.0)).into_any())
 }
 
 /// The status bar's words for the counts' tooltip.

@@ -80,6 +80,7 @@ mod peek;
 mod plan_view;
 mod ports;
 mod problems;
+mod project_check;
 mod project_tab;
 mod projects_view;
 mod prose;
