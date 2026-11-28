@@ -5,10 +5,8 @@
 //! opened shows the last 200 lines of its output, following the end while it runs; the newest one running is open.
 
 use std::collections::{BTreeSet, HashMap};
-use std::time::Duration;
 
 use floem::IntoView;
-use floem::action::exec_after;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
 use floem::views::{Decorators, dyn_container, dyn_stack, empty, h_stack, label, scroll, v_stack};
@@ -18,8 +16,7 @@ use crate::icons::icon;
 use crate::state::{Send, Ui};
 use crate::widgets::{MONO_FONT, bold};
 
-/// How often the spinners turn; the output of an open job that runs is asked for every [`ASK_EVERY`] ticks.
-const TICK: Duration = Duration::from_millis(100);
+/// The output of an open job that runs is asked for every [`ASK_EVERY`] ticks of the window's clock.
 const ASK_EVERY: u64 = 10;
 
 /// A job as the session's tasks say it.
@@ -134,13 +131,13 @@ fn ask(send: &Send, id: u64) {
 }
 
 /// Turns the spinners while a job runs, and asks for the output of those open and running every second.
-fn clock(bar: Bar, send: Send) {
+fn clock(ui: Ui, bar: Bar, send: Send) {
     if bar.ticking.get_untracked() {
         return;
     }
     bar.ticking.set(true);
-    fn go(bar: Bar, send: Send) {
-        exec_after(TICK, move |_| {
+    fn go(ui: Ui, bar: Bar, send: Send) {
+        crate::anim::after(ui, 1, move || {
             if !bar.jobs.with_untracked(|js| js.iter().any(Job::running)) {
                 bar.ticking.set(false);
                 return;
@@ -157,10 +154,10 @@ fn clock(bar: Bar, send: Send) {
                     }
                 }
             }
-            go(bar, send);
+            go(ui, bar, send);
         });
     }
-    go(bar, send);
+    go(ui, bar, send);
 }
 
 pub(super) fn view(ui: Ui, send: Send) -> impl IntoView {
@@ -396,7 +393,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 bar.jobs.set(jobs);
             }
             if any {
-                clock(bar, send.clone());
+                clock(ui, bar, send.clone());
             }
             false
         }

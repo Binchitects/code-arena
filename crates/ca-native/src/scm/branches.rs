@@ -30,8 +30,6 @@ use super::Scm;
 
 /// How often the remotes are fetched while `git.autofetch` is on (VS Code's three minutes).
 const AUTOFETCH: Duration = Duration::from_secs(180);
-/// How often the sync item's icon turns a step.
-const TICK: Duration = Duration::from_millis(100);
 
 pub const CHECKOUT: &str = "git.checkout";
 pub const BRANCH: &str = "git.branch";
@@ -235,28 +233,28 @@ fn network(ui: Ui, send: &Send, mut m: Value) {
     m["repo"] = json!(super::repos::selected(ui));
     if me.busy.with_untracked(Option::is_none) {
         me.busy.set(Some(of));
-        turn(me);
+        turn(ui, me);
     }
     send(m);
 }
 
 /// Turns the sync item's icon while git talks to a remote, and stops once it is done.
-fn turn(me: Remote) {
+fn turn(ui: Ui, me: Remote) {
     if me.ticking.get_untracked() {
         return;
     }
     me.ticking.set(true);
-    fn go(me: Remote) {
-        exec_after(TICK, move |_| {
+    fn go(ui: Ui, me: Remote) {
+        crate::anim::after(ui, 1, move || {
             if me.busy.with_untracked(Option::is_none) {
                 me.ticking.set(false);
                 return;
             }
             me.tick.update(|n| *n += 1);
-            go(me);
+            go(ui, me);
         });
     }
-    go(me);
+    go(ui, me);
 }
 
 fn push(ui: Ui, send: &Send, force: bool) {

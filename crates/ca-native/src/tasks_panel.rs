@@ -47,8 +47,6 @@ const MOST_TITLE: usize = 80;
 /// What "May change files and run commands" means.
 const EDITS_HINT: &str =
     "As the mode allows, never asking: what it would ask is refused. One such task runs at a time.";
-/// How often a working task's seconds and spinner move.
-const SPIN: Duration = Duration::from_millis(100);
 /// How long an open task waits before its detail is asked for again as it changes.
 const DETAIL_EVERY: Duration = Duration::from_millis(700);
 
@@ -384,22 +382,22 @@ impl TasksState {
     }
 
     /// The clock moves while a task works, and stands still otherwise.
-    fn spin_on(self) {
+    fn spin_on(self, ui: Ui) {
         if self.spinning.get_untracked() || !self.working() {
             return;
         }
         self.spinning.set(true);
-        fn go(st: TasksState) {
-            exec_after(SPIN, move |_| {
+        fn go(ui: Ui, st: TasksState) {
+            crate::anim::after(ui, 1, move || {
                 if st.working() {
                     st.spin.update(|n| *n += 1);
-                    go(st);
+                    go(ui, st);
                 } else {
                     st.spinning.set(false);
                 }
             });
         }
-        go(self);
+        go(ui, self);
     }
 
     /// The open task's detail, asked for again once its news has settled a moment.
@@ -1096,13 +1094,13 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 });
                 st.ask_detail(send);
             }
-            st.spin_on();
+            st.spin_on(ui);
             true
         }
         "agent_tasks" => {
             let tasks: Vec<Task> = m["items"].as_array().into_iter().flatten().map(Task::from_json).collect();
             st.tasks.set(tasks);
-            st.spin_on();
+            st.spin_on(ui);
             true
         }
         "agent_task" => {
@@ -1112,7 +1110,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 && st.detail.with_untracked(|was| was.as_ref() != Some(&d))
             {
                 st.detail.set(Some(d));
-                st.spin_on();
+                st.spin_on(ui);
             }
             true
         }

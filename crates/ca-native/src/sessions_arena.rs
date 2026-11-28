@@ -275,7 +275,7 @@ fn turn(ui: Ui) {
         return;
     }
     st.spin.update(|n| *n = n.wrapping_add(1));
-    exec_after(Duration::from_millis(80), move |_| turn(ui));
+    crate::anim::after(ui, 1, move || turn(ui));
 }
 
 /// Every other session of the folder that Arena lacks, sent.

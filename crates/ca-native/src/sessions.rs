@@ -288,7 +288,7 @@ fn beat(ui: Ui) {
         return;
     }
     st.beat.update(|b| *b = !*b);
-    exec_after(Duration::from_millis(600), move |_| beat(ui));
+    crate::anim::after(ui, 6, move || beat(ui));
 }
 
 /// The view's own content.
