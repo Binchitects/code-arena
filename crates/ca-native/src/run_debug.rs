@@ -144,7 +144,9 @@ fn refresh(ui: Ui, send: &Send, event: bool) {
         m.sessions = sessions_now(ui);
         m.stopped = body.as_ref().and_then(|b| Some((b["threadId"].as_i64()?, views::paused_on(b))));
         m.all_stopped = body.as_ref().is_some_and(|b| b["allThreadsStopped"] == true);
-        m.filters = filters;
+        if !filters.is_empty() {
+            m.filters = filters;
+        }
         generation = m.generation;
     });
     let Some(body) = body else { return };
@@ -318,8 +320,20 @@ fn sessions_now(ui: Ui) -> Vec<(String, String, String)> {
     })
 }
 
+/// The exception filters of the session in focus, as its adapter says them (once it is initialized, before it
+/// stops), each on as chosen. They stay listed once the session ends.
+fn filters_now(ui: Ui) {
+    let Some(s) = session::focused(ui) else { return };
+    let filters = views::filters_of(&s.capabilities.get_untracked(), &state(ui).chosen.get_untracked());
+    let model = state(ui).model;
+    if !filters.is_empty() && model.with_untracked(|m| m.filters != filters) {
+        model.update(|m| m.filters = filters);
+    }
+}
+
 /// The sessions' list followed: the sections let go when none is left.
 fn sync(ui: Ui) {
+    filters_now(ui);
     let now = sessions_now(ui);
     let model = state(ui).model;
     if now.is_empty() {
@@ -407,8 +421,6 @@ fn open(ui: Ui, send: &Send, id: &str) {
         refresh(ui, send, false);
     } else if let Some(filter) = id.strip_prefix("x:") {
         toggle_filter(ui, send, filter);
-    } else if let Some(i) = id.strip_prefix("w:").and_then(|i| i.parse::<usize>().ok()) {
-        edit_watch(ui, send, Some(i));
     }
 }
 
@@ -1058,6 +1070,7 @@ pub fn register(_ui: Ui, _send: &Send) {
         let focused = session::focused(ui).is_some_and(|s| s.id == id);
         match msg["event"].as_str().unwrap_or("") {
             "stopped" if focused => refresh(ui, send, true),
+            "initialized" | "capabilities" if focused => filters_now(ui),
             "continued" if focused => resumed(ui, id),
             "thread" if focused && state(ui).model.with_untracked(|m| m.frame.is_some()) => {
                 let reason = msg["body"]["reason"].as_str().unwrap_or("");

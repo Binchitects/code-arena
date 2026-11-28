@@ -289,14 +289,13 @@ impl Model {
         self.exception = None;
     }
 
-    /// No session left: all of it let go but the watches, the filters chosen and what is folded.
+    /// No session left: all of it let go but the watches, the exception filters and what is folded.
     pub fn ended(&mut self) {
         self.resumed();
         self.session = None;
         self.sessions.clear();
         self.threads.clear();
         self.thread = None;
-        self.filters.clear();
     }
 }
 

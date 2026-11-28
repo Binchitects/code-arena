@@ -177,10 +177,9 @@ pub fn bar(ui: Ui, send: Send, now: Memo<Option<Now>>) -> impl IntoView {
         let of = move || now.with(|n| n.as_ref().map(|n| buttons(&n.state, n.attach)[at].clone()));
         // Two buttons share the first place (Continue and Pause) and the last (Stop and Disconnect): each slot
         // draws the icon of the one there now.
-        let glyph = floem::views::dyn_container(
-            move || of().map(|b| b.icon).unwrap_or("debug-pause"),
-            move |name| icon(name, 16.0).into_any(),
-        );
+        // Keyed by the icon alone: the slot is drawn again only when its icon changes.
+        let name = create_memo(move |_| of().map(|b| b.icon).unwrap_or("debug-pause"));
+        let glyph = floem::views::dyn_container(move || name.get(), move |name| icon(name, 16.0).into_any());
         let tip = move || label(move || of().map(|b| b.title).unwrap_or(""));
         tooltip(
             container(glyph)
