@@ -686,7 +686,9 @@ fn listed(ui: Ui, send: &Send, m: &Value) {
         }
     }
     // What does not run is looked at again (the trust or the settings may have changed it).
-    let keep: Vec<Status> = c.status.with_untracked(|st| st.values().filter(|s| s.phase.is_live()).cloned().collect());
+    // One that failed or was taken over stays so: only Restart, or another folder, starts it again.
+    let kept = |p: Phase| p.is_live() || p == Phase::Failed || p == Phase::Taken;
+    let keep: Vec<Status> = c.status.with_untracked(|st| st.values().filter(|s| kept(s.phase)).cloned().collect());
     let next: HashMap<String, Status> = keep.into_iter().map(|s| (s.id.clone(), s)).collect();
     if c.status.with_untracked(|st| **st != next) {
         c.status.set(Rc::new(next));
@@ -694,6 +696,8 @@ fn listed(ui: Ui, send: &Send, m: &Value) {
     if c.servers.with_untracked(|s| s.as_deref() != Some(&servers)) {
         c.servers.set(Some(Rc::new(servers)));
     }
+    // The same list again is looked at too: what it cleared is said again.
+    super::sync::again(ui, send);
 }
 
 /// The driver's answer to a start, a restart or a stop, or its word that a server ended.
@@ -950,8 +954,17 @@ pub fn register(ui: Ui, send: &Send) {
     ui.state::<crate::trust::Trust>();
     ui.scope.create_effect(move |before: Option<(bool, String, Value, Value)>| {
         let now = (crate::trust::restricted(ui), ui.folder.get(), servers.get(), enabled.get());
-        let asked = ui.state::<Clients>().asked.get_untracked();
-        if before.as_ref().is_some_and(|b| *b != now) && asked {
+        let c = ui.state::<Clients>();
+        // Another folder: what failed or was taken over in the one before is forgotten.
+        if before.as_ref().is_some_and(|b| b.1 != now.1) {
+            let live: HashMap<String, Status> = c.status.with_untracked(|st| {
+                st.iter().filter(|(_, s)| s.phase.is_live()).map(|(k, v)| (k.clone(), v.clone())).collect()
+            });
+            if c.status.with_untracked(|st| **st != live) {
+                c.status.set(Rc::new(live));
+            }
+        }
+        if before.as_ref().is_some_and(|b| *b != now) && c.asked.get_untracked() {
             list(ui, &send);
         }
         now
@@ -1059,7 +1072,7 @@ mod tests {
         let settings = json!({"rust-analyzer": {"check": {"command": "clippy"}}});
         let item = json!({"id": "rust-analyzer", "name": "rust-analyzer", "languages": ["rust"], "found": true,
             "state": "stopped", "settings": settings});
-        ui.take(&json!({"type": "lsp_servers", "items": [item], "trusted": true}), &send);
+        ui.take(&json!({"type": "lsp_servers", "items": [item.clone()], "trusted": true}), &send);
         let all = sent(&asked);
         let start = all.iter().find(|m| m["type"] == "lsp_start").expect("started");
         assert_eq!(start["client"], json!(me(ui)));
@@ -1105,6 +1118,13 @@ mod tests {
         assert_eq!(changed[0]["params"]["contentChanges"], json!([{"range": range, "text": "my_"}]));
         ui.take(&json!({"type": "saved", "path": "src/main.rs", "modified": 2}), &send);
         assert_eq!(to_server(&sent(&asked), "textDocument/didSave").len(), 1);
+        // Read again from disk, as long as it was: the server has the new text.
+        ui.take(&json!({"type": "file", "path": "src/main.rs", "text": "fn my_mann() {}\n", "modified": 3}), &send);
+        assert_eq!(ui.tab("src/main.rs").expect("open").text(), "fn my_mann() {}\n");
+        super::super::sync::flush(ui, &send, "src/main.rs");
+        let changed = to_server(&sent(&asked), "textDocument/didChange");
+        assert_eq!(changed.len(), 1, "told");
+        assert_eq!(changed[0]["params"]["textDocument"]["version"], 3);
 
         // What it asks of the window.
         let config = json!({"items": [{"section": "rust-analyzer"}]});
@@ -1132,8 +1152,26 @@ mod tests {
         assert_eq!(status_of(ui, "rust-analyzer").map(|s| s.phase), Some(Phase::Taken));
         consider(ui, &send, &["rust"]);
         assert!(!sent(&asked).iter().any(|m| m["type"] == "lsp_start"), "not taken back by itself");
+        // The same list again (another window asked for it): still taken.
+        ui.take(&json!({"type": "lsp_servers", "items": [item.clone()], "trusted": true}), &send);
+        consider(ui, &send, &["rust"]);
+        assert!(!sent(&asked).iter().any(|m| m["type"] == "lsp_start"), "not taken back by a list");
+        assert_eq!(status_of(ui, "rust-analyzer").map(|s| s.phase), Some(Phase::Taken));
         restart(ui, &send, "rust-analyzer");
         assert!(sent(&asked).iter().any(|m| m["type"] == "lsp_restart"));
+    }
+
+    #[test]
+    fn a_server_not_installed_is_said_so_whatever_lists_come() {
+        let (ui, send, _asked) = window();
+        ui.take(&json!({"type": "file", "path": "a.py", "text": "x = 1\n", "modified": 1}), &send);
+        let item = json!({"id": "pyright", "name": "Pyright", "languages": ["python"], "found": false,
+            "state": "missing", "reason": "pyright-langserver is not on the PATH.", "install": "npm i -g pyright"});
+        for _ in 0..2 {
+            ui.take(&json!({"type": "lsp_servers", "items": [item.clone()]}), &send);
+            let s = status_of(ui, "pyright").expect("said");
+            assert_eq!((s.phase, s.detail.as_str()), (Phase::Missing, "pyright-langserver is not on the PATH."));
+        }
     }
 
     #[test]

@@ -357,6 +357,8 @@ fn poll(ui: Ui, send: Send) {
 /// of the standard error while the view is shown.
 pub fn register(ui: Ui, send: &Send) {
     use crate::commands::{add, command};
+    // Made now: its memo, made inside another's run, would leave what that run reads after it unfollowed.
+    ui.state::<Output>();
     add(command(CLEAR, "Output", "Clear Output", |ui, _| clear(ui)));
     add(command(CHANNELS, "Output", "Show Output Channels...", pick_channel));
     let send = send.clone();

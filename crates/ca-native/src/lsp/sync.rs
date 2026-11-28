@@ -87,6 +87,57 @@ pub fn change_of(old: &Rope, delta: &RopeDelta) -> (Value, Rope) {
     (change, new)
 }
 
+/// LSP's position in a text as an offset: its line's start and the UTF-16 units after it (past the line's end: its
+/// end; past the last line: the text's end).
+pub fn offset(text: &Rope, pos: &Value) -> usize {
+    let line = pos["line"].as_u64().unwrap_or(0) as usize;
+    let last = text.line_of_offset(text.len());
+    if line > last {
+        return text.len();
+    }
+    let start = text.offset_of_line(line);
+    let end = if line == last { text.len() } else { text.offset_of_line(line + 1) };
+    let content = text.slice_to_cow(start..end);
+    let content = content.trim_end_matches(['\n', '\r']);
+    let mut units = pos["character"].as_u64().unwrap_or(0) as usize;
+    for (i, c) in content.char_indices() {
+        if units < c.len_utf16() {
+            return start + i;
+        }
+        units -= c.len_utf16();
+    }
+    start + content.len()
+}
+
+/// A URI of the driver's as a tab's path: a file of the folder by its path in it, one outside by its full path;
+/// none for anything else.
+pub fn path_of(uri: &str) -> Option<String> {
+    let (rel, outside) = match (uri.strip_prefix("file:///"), uri.strip_prefix("outside://")) {
+        (Some(r), _) => (r, false),
+        (_, Some(r)) => (r, true),
+        _ => return None,
+    };
+    let rel = rel.split(['#', '?']).next().unwrap_or(rel);
+    let bytes = rel.as_bytes();
+    let hex = |b: u8| (b as char).to_digit(16);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let path = String::from_utf8(out).ok()?;
+    if outside { path.starts_with('/').then_some(path) } else { Some(path) }
+}
+
 /// A file's URI as the driver takes it: `file:///` and its path in the folder, `outside://` and a full path, each
 /// percent-encoded as the driver encodes them; none for what is not a file on disk (`user:` files, a tab's own).
 pub fn uri(path: &str) -> Option<String> {
@@ -227,13 +278,15 @@ fn hook(ui: Ui, doc: &Rc<TextDocument>) {
                     d.text = now.clone();
                 }
                 How::Incremental => {
+                    let mut told = false;
                     for delta in u.deltas() {
+                        told = true;
                         let (change, new) = change_of(&d.text, delta);
                         d.changes.push(change);
                         d.text = new;
                     }
                     // Not the text as the document has it (an edit not told): the whole of it.
-                    if d.text.len() != now.len() {
+                    if !told || d.text.len() != now.len() {
                         d.changes.clear();
                         d.full = true;
                         d.text = now.clone();
@@ -315,6 +368,12 @@ fn reconcile(ui: Ui, send: &Send, want: &[(String, &'static str, Rc<TextDocument
     langs.sort_unstable();
     langs.dedup();
     client::consider(ui, send, &langs);
+}
+
+/// The files open in the servers made what the tabs say now (a list of servers taken in).
+pub fn again(ui: Ui, send: &Send) {
+    let want = wanted(ui, false);
+    reconcile(ui, send, &want);
 }
 
 /// A server is ready: the open files of its languages are opened in it.
@@ -443,6 +502,25 @@ mod tests {
         assert_eq!(sync_of(&o), Sync { how: How::Full, open_close: true, save: Some(true) });
         assert_eq!(sync_of(&json!({"textDocumentSync": {"change": 2}})).save, None);
         assert_eq!(sync_of(&json!({})).how, How::Never);
+    }
+
+    #[test]
+    fn a_position_is_an_offset_again() {
+        let text = Rope::from("ab\nhé😀x\nlast");
+        for at in [0, 2, 3, 4, 6, 10, 11, 12, 16] {
+            assert_eq!(offset(&text, &position(&text, at)), at, "at {at}");
+        }
+        assert_eq!(offset(&text, &json!({"line": 0, "character": 99})), 2);
+        assert_eq!(offset(&text, &json!({"line": 9, "character": 0})), text.len());
+    }
+
+    #[test]
+    fn a_uri_is_a_path_again() {
+        assert_eq!(path_of("file:///src/a%20b.rs").as_deref(), Some("src/a b.rs"));
+        assert_eq!(path_of("outside:///usr/include/x.h").as_deref(), Some("/usr/include/x.h"));
+        assert_eq!(path_of("file:///src/x.rs#L3").as_deref(), Some("src/x.rs"));
+        assert_eq!(path_of("https://x.y"), None);
+        assert_eq!(uri("dir/ü #.rs").and_then(|u| path_of(&u)).as_deref(), Some("dir/ü #.rs"));
     }
 
     #[test]
