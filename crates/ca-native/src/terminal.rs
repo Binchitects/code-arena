@@ -3,17 +3,17 @@
 //! colours, the keys sent as xterm's, the screen fitted to the panel. A window has several of them, each its own
 //! emulator, listed at the panel's right when there are two or more; the mouse selects in the one shown.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener as TermListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
-use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::selection::{Selection, SelectionRange, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::test::TermSize;
-use alacritty_terminal::term::{Config, Term, TermMode};
+use alacritty_terminal::term::{Config, Term, TermDamage, TermMode};
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Processor, Rgb};
 use floem::keyboard::{Key, Modifiers, NamedKey};
 use serde_json::Value;
@@ -21,11 +21,14 @@ use serde_json::Value;
 /// The native window's terminals are numbered from here, apart from the page's (which count from 1).
 pub const FIRST_ID: u64 = 1001;
 
-/// A run of cells drawn alike: its text, its colours (0xRRGGBB, the background none when it is the terminal's
+/// A run of cells drawn alike: its text, the column it begins at, its colours (0xRRGGBB, the background none when it is the terminal's
 /// own), bold, italic, underlined, and whether it is in the selection (drawn over the selection's background).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Run {
     pub text: String,
+    /// The column its first cell is in, and how many cells it takes (a wide character takes two).
+    pub column: usize,
+    pub cells: usize,
     pub fg: u32,
     pub bg: Option<u32>,
     pub bold: bool,
@@ -250,11 +253,20 @@ impl TermListener for Answers {
     }
 }
 
-/// One terminal's emulator: the output fed in, its screen read out.
+/// One terminal's emulator: the output fed in, its screen read out. Output can be kept (`pending`) to be fed a
+/// slice at a time, a frame's worth. Read out again, only the rows the output changed are read (the emulator's
+/// damage, and the caret's rows), unless something it does not count as damage changed them all: the selection,
+/// the place scrolled back to, the size (`whole`). `rows_read` counts the rows read, for the tests.
 pub struct Emulator {
     term: Term<Answers>,
     parser: Processor,
     answers: Answers,
+    pending: String,
+    /// How much of `pending` was fed already.
+    fed: usize,
+    whole: bool,
+    selection: Option<SelectionRange>,
+    pub rows_read: Cell<usize>,
 }
 
 impl Emulator {
@@ -268,7 +280,16 @@ impl Emulator {
         let answers = Answers::default();
         let config = Config { scrolling_history: scrollback, ..Config::default() };
         let term = Term::new(config, &TermSize::new(columns.max(2), lines.max(1)), answers.clone());
-        Emulator { term, parser: Processor::new(), answers }
+        Emulator {
+            term,
+            parser: Processor::new(),
+            answers,
+            pending: String::new(),
+            fed: 0,
+            whole: true,
+            selection: None,
+            rows_read: Cell::new(0),
+        }
     }
 
     /// The program's output; what the emulator answers it, to be written back.
@@ -277,10 +298,40 @@ impl Emulator {
         std::mem::take(&mut *self.answers.0.borrow_mut())
     }
 
+    /// Output kept, to be fed later (`feed_kept`).
+    pub fn keep(&mut self, text: &str) {
+        self.pending.push_str(text);
+    }
+
+    /// How much output is kept (its bytes).
+    pub fn kept(&self) -> usize {
+        self.pending.len() - self.fed
+    }
+
+    /// Up to `most` bytes of the output kept fed (to the end of a character); what the emulator answers it.
+    pub fn feed_kept(&mut self, most: usize) -> Vec<String> {
+        let mut to = self.fed + most.min(self.kept());
+        while !self.pending.is_char_boundary(to) {
+            to += 1;
+        }
+        self.parser.advance(&mut self.term, &self.pending.as_bytes()[self.fed..to]);
+        self.fed = to;
+        // What was fed let go of once it is all, or most, of what is kept.
+        if self.fed == self.pending.len() {
+            self.pending.clear();
+            self.fed = 0;
+        } else if self.fed > self.pending.len() / 2 {
+            self.pending.drain(..self.fed);
+            self.fed = 0;
+        }
+        std::mem::take(&mut *self.answers.0.borrow_mut())
+    }
+
     /// The lines kept of what scrolled off, changed (the oldest dropped when fewer).
     pub fn set_scrollback(&mut self, lines: usize) {
         self.term.set_options(Config { scrolling_history: lines, ..Config::default() });
         std::mem::take(&mut *self.answers.0.borrow_mut());
+        self.whole = true;
     }
 
     /// A line of the screen as shown: its text, and the column each of its characters starts at (a wide one takes
@@ -306,22 +357,26 @@ impl Emulator {
     pub fn scroll_to(&mut self, offset: usize) {
         let now = self.term.grid().display_offset() as i32;
         self.term.scroll_display(Scroll::Delta(offset.min(self.term.history_size()) as i32 - now));
+        self.whole = true;
     }
 
     pub fn resize(&mut self, columns: usize, lines: usize) {
         self.term.resize(TermSize::new(columns.max(2), lines.max(1)));
+        self.whole = true;
     }
 
     /// Back into what scrolled off (more lines up), or forward. Output that comes while it is scrolled back
     /// leaves the lines shown where they are (the emulator moves its offset with what scrolls off).
     pub fn scroll(&mut self, lines: i32) {
         self.term.scroll_display(Scroll::Delta(lines));
+        self.whole = true;
     }
 
     /// To the end of the output; whether it was scrolled back.
     pub fn bottom(&mut self) -> bool {
         let back = self.term.grid().display_offset() != 0;
         self.term.scroll_display(Scroll::Bottom);
+        self.whole |= back;
         back
     }
 
@@ -341,6 +396,7 @@ impl Emulator {
     pub fn select(&mut self, kind: SelectionType, line: usize, column: usize, side: Side) {
         let (p, side) = self.point(line, column, side);
         self.term.selection = Some(Selection::new(kind, p, side));
+        self.whole = true;
     }
 
     /// The selection taken as far as a cell.
@@ -348,6 +404,7 @@ impl Emulator {
         let (p, side) = self.point(line, column, side);
         if let Some(s) = &mut self.term.selection {
             s.update(p, side);
+            self.whole = true;
         }
     }
 
@@ -356,9 +413,26 @@ impl Emulator {
         self.term.selection_to_string().filter(|s| !s.is_empty())
     }
 
+    /// Every line selected, what scrolled off too (VS Code's Select All).
+    pub fn select_all(&mut self) {
+        let grid = self.term.grid();
+        let (top, bottom, last) = (grid.topmost_line(), grid.bottommost_line(), grid.last_column());
+        let mut s = Selection::new(SelectionType::Simple, Point::new(top, Column(0)), Side::Left);
+        s.update(Point::new(bottom, last), Side::Right);
+        self.term.selection = Some(s);
+        self.whole = true;
+    }
+
+    /// Whether some text is selected.
+    pub fn has_selection(&self) -> bool {
+        self.term.selection.as_ref().is_some_and(|s| !s.is_empty())
+    }
+
     /// The selection dropped; whether there was one.
     pub fn deselect(&mut self) -> bool {
-        self.term.selection.take().is_some()
+        let had = self.term.selection.take().is_some();
+        self.whole |= had;
+        had
     }
 
     /// VS Code's Terminal: Clear: what scrolled off and the lines of the screen are gone, the caret's line (the
@@ -369,6 +443,7 @@ impl Emulator {
         }
         self.term.selection = None;
         self.term.scroll_display(Scroll::Bottom);
+        self.whole = true;
         let at = self.term.grid().cursor.point;
         let (row, column) = (at.line.0.max(0) as usize, at.column.0);
         let mut text = String::new();
@@ -384,22 +459,83 @@ impl Emulator {
         self.feed(&text);
     }
 
+    /// Every row read out at the next `screen_after` (the colours changed, or another terminal's screen was shown).
+    pub fn read_whole(&mut self) {
+        self.whole = true;
+    }
+
     pub fn mode(&self) -> TermMode {
         *self.term.mode()
     }
 
+    /// The whole screen read out (what `screen_after` must come to).
+    #[cfg(test)]
     pub fn screen(&self, p: &Palette) -> Screen {
-        let grid = self.term.grid();
-        let offset = grid.display_offset() as i32;
-        let colours = self.term.colors();
+        let (cursor, selection) = self.caret_and_selection();
+        let rows = (0..self.term.screen_lines()).map(|l| self.row(p, l, cursor, selection)).collect();
+        self.screen_of(rows, cursor)
+    }
+
+    /// The screen read out again after `old` (this emulator's last, in the same colours): the rows the output
+    /// changed since are read, the others kept; every row when something changed them all.
+    pub fn screen_after(&mut self, p: &Palette, old: &Screen) -> Screen {
+        let (cursor, selection) = self.caret_and_selection();
+        let lines = self.term.screen_lines();
+        // The selection is not the emulator's damage, and the emulator itself drops or moves it (output over it).
+        let moved = std::mem::replace(&mut self.selection, selection) != selection;
+        let whole = std::mem::replace(&mut self.whole, false) || moved || old.rows.len() != lines;
+        let changed: Option<Vec<usize>> = match self.term.damage() {
+            _ if whole => None,
+            TermDamage::Full => None,
+            TermDamage::Partial(d) => Some(d.map(|b| b.line).collect()),
+        };
+        self.term.reset_damage();
+        let rows = match changed {
+            None => (0..lines).map(|l| self.row(p, l, cursor, selection)).collect(),
+            Some(mut changed) => {
+                // The caret's rows, where it was and where it is: a caret shown or hidden splits a row otherwise.
+                changed.extend(old.cursor.iter().chain(cursor.iter()).map(|c| c.0));
+                changed.sort_unstable();
+                changed.dedup();
+                let mut rows = old.rows.clone();
+                for l in changed.into_iter().filter(|l| *l < lines) {
+                    rows[l] = self.row(p, l, cursor, selection);
+                }
+                rows
+            }
+        };
+        self.screen_of(rows, cursor)
+    }
+
+    fn screen_of(&self, rows: Vec<Vec<Run>>, cursor: Option<(usize, usize)>) -> Screen {
+        Screen { rows, cursor, history: self.term.history_size(), offset: self.term.grid().display_offset() }
+    }
+
+    /// Where the caret is drawn (none when hidden, or scrolled back), and the cells selected.
+    fn caret_and_selection(&self) -> (Option<(usize, usize)>, Option<SelectionRange>) {
+        let offset = self.term.grid().display_offset();
         let content = self.term.renderable_content();
         let cursor = (content.cursor.shape != CursorShape::Hidden && offset == 0)
             .then(|| (content.cursor.point.line.0.max(0) as usize, content.cursor.point.column.0));
-        let selection = self.term.selection.as_ref().and_then(|s| s.to_range(&self.term));
-        let mut rows = Vec::with_capacity(self.term.screen_lines());
+        (cursor, self.term.selection.as_ref().and_then(|s| s.to_range(&self.term)))
+    }
+
+    /// A row of the screen as shown (`l` from the top), in runs of cells drawn alike.
+    fn row(
+        &self,
+        p: &Palette,
+        l: usize,
+        cursor: Option<(usize, usize)>,
+        selection: Option<SelectionRange>,
+    ) -> Vec<Run> {
+        self.rows_read.set(self.rows_read.get() + 1);
+        let grid = self.term.grid();
+        let offset = grid.display_offset() as i32;
+        let colours = self.term.colors();
         // The last colours made to contrast, for the cells after them (most are drawn alike).
         let mut last_contrast: Option<(u32, u32, u32)> = None;
-        for l in 0..self.term.screen_lines() as i32 {
+        let l = l as i32;
+        {
             let row = &grid[Line(l - offset)];
             let mut runs: Vec<Run> = Vec::new();
             for col in 0..self.term.columns() {
@@ -433,8 +569,11 @@ impl Emulator {
                     };
                 }
                 let ch = if cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c };
+                let cells = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
                 let run = Run {
                     text: String::new(),
+                    column: col,
+                    cells,
                     fg,
                     bg: (bg != p.bg).then_some(bg),
                     bold,
@@ -452,7 +591,8 @@ impl Emulator {
                                 == (run.fg, run.bg, run.bold, run.italic, run.underline, run.selected)
                             && cursor != Some((l as usize, col.saturating_sub(1))) =>
                     {
-                        last.text.push(ch)
+                        last.text.push(ch);
+                        last.cells += cells;
                     }
                     _ => runs.push(Run { text: ch.to_string(), ..run }),
                 }
@@ -463,9 +603,8 @@ impl Emulator {
             {
                 runs.pop();
             }
-            rows.push(runs);
+            runs
         }
-        Screen { rows, cursor, history: self.term.history_size(), offset: offset as usize }
     }
 }
 
@@ -631,6 +770,73 @@ mod tests {
         assert!(e.screen(&palette()).rows.iter().flatten().all(|r| !r.selected));
     }
 
+    /// A screen read out again from the rows the output changed is the screen read out whole, whatever the output
+    /// did: lines printed, the caret hidden and shown, a selection the output wrote over, scrolled back, a size,
+    /// the alternate screen; and an echo at the prompt reads one row.
+    #[test]
+    fn a_screen_read_out_again_from_its_changed_rows_is_the_whole_screen() {
+        let p = palette();
+        let mut e = Emulator::new(20, 6);
+        let mut old = e.screen_after(&p, &Screen::default());
+        let mut step = |e: &mut Emulator, what: &str, f: &dyn Fn(&mut Emulator)| {
+            f(e);
+            let again = e.screen_after(&p, &old);
+            assert_eq!(again, e.screen(&p), "after {what}");
+            old = again;
+        };
+        step(&mut e, "lines", &|e| {
+            e.feed("one\r\ntwo\r\n\x1b[31mthree\x1b[0m\r\n$ ");
+        });
+        let read = e.rows_read.get();
+        step(&mut e, "an echo", &|e| {
+            e.feed("l");
+        });
+        assert_eq!(e.rows_read.get() - read, 1 + 6, "the echo's row, and the whole screen to compare");
+        step(&mut e, "the caret hidden", &|e| {
+            e.feed("\x1b[?25l");
+        });
+        step(&mut e, "the caret shown", &|e| {
+            e.feed("\x1b[?25h");
+        });
+        step(&mut e, "a selection", &|e| {
+            e.select(SelectionType::Simple, 0, 1, Side::Left);
+            e.drag(2, 3, Side::Right);
+        });
+        step(&mut e, "a line erased in the selection", &|e| {
+            e.feed("\x1b7\x1b[2;1H\x1b[2K\x1b8");
+        });
+        step(&mut e, "output over the selection", &|e| {
+            e.feed("\x1b7\x1b[1;1Hxx\x1b8");
+        });
+        step(&mut e, "lines that scroll", &|e| {
+            for i in 0..10 {
+                e.feed(&format!("line {i}\r\n"));
+            }
+        });
+        step(&mut e, "scrolled back", &|e| e.scroll(3));
+        step(&mut e, "output while scrolled back", &|e| {
+            e.feed("more\r\n");
+        });
+        step(&mut e, "to the end", &|e| {
+            e.bottom();
+        });
+        step(&mut e, "a size", &|e| e.resize(30, 8));
+        step(&mut e, "the alternate screen", &|e| {
+            e.feed("\x1b[?1049h\x1b[Htop");
+        });
+        step(&mut e, "back from it", &|e| {
+            e.feed("\x1b[?1049l");
+        });
+        step(&mut e, "cleared", &|e| e.clear());
+        // A wide character takes two cells: the run after it begins two columns on.
+        step(&mut e, "wide characters", &|e| {
+            e.feed("\x1b[2J\x1b[H\u{4e2d}\u{6587}\x1b[31mx\x1b[0m");
+        });
+        let row = &old.rows[0];
+        assert_eq!((row[0].text.as_str(), row[0].column, row[0].cells), ("\u{4e2d}\u{6587}", 0, 4));
+        assert_eq!((row[1].text.as_str(), row[1].column, row[1].cells), ("x", 4, 1));
+    }
+
     #[test]
     fn output_that_streams_leaves_what_was_scrolled_back_to_where_it_is() {
         let mut e = Emulator::new(20, 4);
@@ -733,14 +939,18 @@ mod tests {
 
 // ---- The view, and what keeps the terminals while the panel shows another view. ----
 
-use std::cell::Cell;
-
+use floem::context::PaintCx;
 use floem::event::{Event, EventListener, EventPropagation};
+use floem::kurbo::Rect;
 use floem::peniko::Color;
-use floem::reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_rw_signal};
+use floem::reactive::{
+    Memo, RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith, create_effect, create_rw_signal,
+};
 use floem::style::CursorStyle;
+use floem::text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, TextLayout};
 use floem::views::{Decorators, container, dyn_stack, empty, h_stack, label, v_stack};
-use floem::{IntoView, View};
+use floem::{IntoView, View, ViewId};
+use floem_renderer::Renderer;
 use serde_json::json;
 
 use crate::icons::icon;
@@ -833,6 +1043,9 @@ impl Look {
 /// What the terminal panel keeps for a window: how it is drawn (told only when a setting of it changes), the size
 /// its screen was laid out at, the link under the pointer (its line, its first column and the one after its last),
 /// whether the blinking caret is shown, and whether the session was asked for its terminals (after `behind`).
+/// Output is fed and drawn a turn of the window's loop at a time: `due` says a turn is asked for (`flush`), `drawn`
+/// which terminal the screen was last read out of (another one's is read out whole). For the tests: `flushes`
+/// counts the turns, `fed` is what the last one fed (its bytes), `redraws` counts the screens read out.
 #[derive(Clone, Copy)]
 pub struct Panel {
     pub look: Memo<Look>,
@@ -840,6 +1053,11 @@ pub struct Panel {
     hover: RwSignal<Option<(usize, usize, usize)>>,
     blink: RwSignal<bool>,
     asked: RwSignal<bool>,
+    due: RwSignal<bool>,
+    drawn: RwSignal<Option<u64>>,
+    flushes: RwSignal<usize>,
+    fed: RwSignal<usize>,
+    redraws: RwSignal<usize>,
 }
 
 impl crate::ext::State for Panel {
@@ -850,6 +1068,11 @@ impl crate::ext::State for Panel {
             hover: ui.scope.create_rw_signal(None),
             blink: ui.scope.create_rw_signal(true),
             asked: ui.scope.create_rw_signal(false),
+            due: ui.scope.create_rw_signal(false),
+            drawn: ui.scope.create_rw_signal(None),
+            flushes: ui.scope.create_rw_signal(0),
+            fed: ui.scope.create_rw_signal(0),
+            redraws: ui.scope.create_rw_signal(0),
         }
     }
 }
@@ -981,14 +1204,74 @@ fn size(ui: Ui) -> (usize, usize) {
     }
 }
 
-/// Output of a terminal of the window's (others are the page's, or one that was killed, and not drawn here).
+/// Output of a terminal of the window's (others are the page's, or one that was killed, and not drawn here): kept,
+/// and fed at the next turn of the window's loop, a frame's worth at a time (`flush`).
 pub fn output(ui: Ui, id: u64, text: &str, send: &Send) {
-    let Some(answers) = with(id, |em| em.feed(text)) else { return };
-    for a in answers {
-        send(json!({"type": "term_in", "id": id, "data": a}));
+    if with(id, |em| em.keep(text)).is_some() {
+        soon(ui, send);
     }
-    if shown(ui) == Some(id) {
+}
+
+/// How much of the output kept a turn of the window's loop feeds, at most: slices of `SLICE` bytes until `BUDGET`
+/// has gone, as xterm.js (VS Code's terminal) writes for a while each frame, and never more than `MOST`. A key
+/// typed while a program floods the terminal (`yes`) waits a turn at most, not for the flood to be read.
+const SLICE: usize = 16 * 1024;
+const BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
+const MOST: usize = 1024 * 1024;
+
+/// The output kept fed at the next turn of the window's loop, once for all that comes before it (a program that
+/// prints fast sends hundreds of pieces a second).
+fn soon(ui: Ui, send: &Send) {
+    let due = ui.state::<Panel>().due;
+    if due.get_untracked() {
+        return;
+    }
+    due.set(true);
+    let send = send.clone();
+    floem::action::exec_after(std::time::Duration::ZERO, move |_| {
+        if due.try_get_untracked() == Some(true) {
+            flush(ui, &send);
+        }
+    });
+}
+
+/// A turn's worth of the output kept fed, the terminal shown first, what the emulators answer sent; the screen
+/// read out once if the one shown changed; another turn asked for while output is still kept.
+fn flush(ui: Ui, send: &Send) {
+    let panel = ui.state::<Panel>();
+    panel.due.set(false);
+    panel.flushes.update(|n| *n += 1);
+    let shown = shown(ui);
+    let mut ids: Vec<u64> =
+        EMULATORS.with(|e| e.borrow().iter().filter(|(_, em)| em.kept() > 0).map(|(id, _)| *id).collect());
+    ids.sort_by_key(|id| (Some(*id) != shown, *id));
+    let from = std::time::Instant::now();
+    let (mut fed, mut drawn) = (0, false);
+    for id in ids {
+        while fed < MOST && (fed == 0 || from.elapsed() < BUDGET) {
+            let Some((answers, n)) = with(id, |em| {
+                let before = em.kept();
+                let answers = em.feed_kept(SLICE.min(MOST - fed));
+                (answers, before - em.kept())
+            }) else {
+                break;
+            };
+            for a in answers {
+                send(json!({"type": "term_in", "id": id, "data": a}));
+            }
+            if n == 0 {
+                break;
+            }
+            fed += n;
+            drawn |= Some(id) == shown;
+        }
+    }
+    panel.fed.update(|f| *f = fed);
+    if drawn {
         redraw(ui);
+    }
+    if EMULATORS.with(|e| e.borrow().values().any(|em| em.kept() > 0)) {
+        soon(ui, send);
     }
 }
 
@@ -1006,10 +1289,29 @@ pub fn ended(ui: Ui, id: u64, code: Option<i64>) {
     }
 }
 
-/// The screen of the terminal shown, read out again (the rows that did not change are not drawn again).
+/// The screen of the terminal shown, read out again: only the rows its output changed, when the screen drawn is
+/// of the same terminal (the rows that did not change are not drawn again).
 fn redraw(ui: Ui) {
+    let panel = ui.state::<Panel>();
+    panel.redraws.update(|n| *n += 1);
     let p = palette(ui);
-    let s = shown(ui).and_then(|id| with(id, |em| em.screen(&p))).unwrap_or_default();
+    let id = shown(ui);
+    let again = id.is_some() && panel.drawn.get_untracked() == id;
+    let s = id
+        .and_then(|id| {
+            ui.term_screen.with_untracked(|old| {
+                with(id, |em| {
+                    if !again {
+                        em.read_whole();
+                    }
+                    em.screen_after(&p, old)
+                })
+            })
+        })
+        .unwrap_or_default();
+    if panel.drawn.get_untracked() != id {
+        panel.drawn.set(id);
+    }
     if ui.term_screen.with_untracked(|old| *old != s) {
         ui.term_screen.set(s);
     }
@@ -1170,9 +1472,17 @@ pub fn forget_all(ui: Ui, send: &Send) {
 }
 
 /// VS Code's Terminal: Clear, on the terminal shown.
-pub fn clear(ui: Ui) {
+/// The output that came before it, still kept, is fed first, so that it is cleared too.
+pub fn clear(ui: Ui, send: &Send) {
     if let Some(id) = shown(ui) {
-        with(id, Emulator::clear);
+        let answers = with(id, |em| {
+            let answers = em.feed_kept(usize::MAX);
+            em.clear();
+            answers
+        });
+        for a in answers.unwrap_or_default() {
+            send(json!({"type": "term_in", "id": id, "data": a}));
+        }
         redraw(ui);
     }
 }
@@ -1276,6 +1586,7 @@ pub fn register(ui: Ui, send: &Send) {
         if before.is_some() {
             PALETTE.with(|p| *p.borrow_mut() = None);
             EMULATORS.with(|e| e.borrow_mut().values_mut().for_each(|em| em.set_scrollback(now.scrollback)));
+            panel.drawn.set(None);
             fit(ui, &send);
             redraw(ui);
         }
@@ -1459,6 +1770,160 @@ fn scrollbar(ui: Ui) -> impl IntoView {
     })
 }
 
+/// The text of each run of a row, shaped: kept while some row shows those runs (output that scrolls moves the rows'
+/// shapes up, it shapes only the new rows), let go once none does. `shaped` counts the rows shaped, for the tests.
+/// What a row is shaped into is `T` (a test counts, the window shapes text).
+struct Shapes<T = Vec<TextLayout>> {
+    /// The font they were shaped in (its family, size and line); another shapes every row again.
+    font: Option<(String, f64, f64)>,
+    rows: HashMap<Vec<Run>, Rc<T>>,
+    shaped: usize,
+}
+
+impl<T> Default for Shapes<T> {
+    fn default() -> Self {
+        Shapes { font: None, rows: HashMap::new(), shaped: 0 }
+    }
+}
+
+impl<T> Shapes<T> {
+    /// The shapes of a screen's rows, each row shaped by `make` when no row had its runs at the last screen.
+    fn of(&mut self, screen: &Screen, look: &Look, mut make: impl FnMut(&[Run]) -> T) -> Vec<Rc<T>> {
+        let font = (look.family.clone(), look.size, look.line);
+        if self.font.as_ref() != Some(&font) {
+            self.rows.clear();
+            self.font = Some(font);
+        }
+        let mut kept: HashMap<Vec<Run>, Rc<T>> = HashMap::with_capacity(screen.rows.len());
+        let shapes = screen
+            .rows
+            .iter()
+            .map(|runs| {
+                if let Some(s) = kept.get(runs) {
+                    return s.clone();
+                }
+                let s = self.rows.remove(runs).unwrap_or_else(|| {
+                    self.shaped += 1;
+                    Rc::new(make(runs))
+                });
+                kept.insert(runs.clone(), s.clone());
+                s
+            })
+            .collect();
+        self.rows = kept;
+        shapes
+    }
+}
+
+/// The terminal's font, as text is shaped in it.
+fn font_attrs<'a>(look: &Look, family: &'a [FamilyOwned]) -> Attrs<'a> {
+    Attrs::new().family(family).font_size(look.size as f32).line_height(LineHeightValue::Px(look.line as f32))
+}
+
+/// A run's text shaped in the terminal's font, in a colour.
+fn shape(text: &str, attrs: Attrs, run: &Run, colour: Color) -> TextLayout {
+    let mut attrs = attrs.color(colour);
+    if run.bold {
+        attrs = attrs.weight(floem::text::Weight::BOLD);
+    }
+    if run.italic && *crate::widgets::ITALIC {
+        attrs = attrs.style(floem::text::Style::Italic);
+    }
+    let mut l = TextLayout::new();
+    l.set_text(text, AttrsList::new(attrs));
+    l
+}
+
+/// The screen's rows, painted in one view from their kept shapes: the runs' backgrounds and the selection under
+/// the text, underlines, and the caret over it (a caret that blinks shapes nothing; one that moves, its rows).
+struct Grid {
+    id: ViewId,
+    ui: Ui,
+    focused: RwSignal<bool>,
+    shapes: Shapes,
+}
+
+fn grid(ui: Ui, focused: RwSignal<bool>) -> impl IntoView {
+    let view = Grid { id: ViewId::new(), ui, focused, shapes: Shapes::default() };
+    let id = view.id;
+    let panel = ui.state::<Panel>();
+    create_effect(move |_| {
+        ui.term_screen.track();
+        panel.look.track();
+        ui.colors.track();
+        focused.track();
+        panel.blink.track();
+        id.request_paint();
+    });
+    view.style(|s| s.width_full().flex_grow(1.0_f32).min_height(0.0))
+}
+
+impl View for Grid {
+    fn id(&self) -> ViewId {
+        self.id
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx) {
+        let Some(size) = self.id.get_size() else { return };
+        let (ui, panel) = (self.ui, self.ui.state::<Panel>());
+        let c = ui.colors.get_untracked();
+        let look = panel.look.get_untracked();
+        let (w, h) = (cell_width(&look), look.line);
+        let shapes = &mut self.shapes;
+        let family: Vec<FamilyOwned> = FamilyOwned::parse_list(&look.family).collect();
+        let attrs = font_attrs(&look, &family);
+        cx.save();
+        cx.clip(&Rect::new(0.0, 0.0, size.width, size.height));
+        ui.term_screen.with_untracked(|s| {
+            let rows = shapes.of(s, &look, |runs| runs.iter().map(|r| shape(&r.text, attrs, r, hex(r.fg))).collect());
+            for (i, (runs, shaped)) in s.rows.iter().zip(&rows).enumerate() {
+                let y = i as f64 * h;
+                if y >= size.height {
+                    break;
+                }
+                for run in runs {
+                    let x = run.column as f64 * w;
+                    let bg = if run.selected { Some(c.terminal_selection) } else { run.bg.map(hex) };
+                    if let Some(bg) = bg {
+                        cx.fill(&Rect::new(x, y, x + run.cells as f64 * w, y + h), bg, 0.0);
+                    }
+                }
+                for (run, text) in runs.iter().zip(shaped.iter()) {
+                    let x = run.column as f64 * w;
+                    cx.draw_text(text, floem::kurbo::Point::new(x, y));
+                    if run.underline {
+                        cx.fill(&Rect::new(x, y + h - 1.0, x + run.cells as f64 * w, y + h), hex(run.fg), 0.0);
+                    }
+                }
+            }
+            // The caret: an outline while the screen has not the keys, else its shape (gone while blinked off).
+            let Some((line, column)) = s.cursor else { return };
+            let under = s.rows.get(line).and_then(|r| r.iter().find(|r| r.column == column));
+            let (x, y) = (column as f64 * w, line as f64 * h);
+            let cell = Rect::new(x, y, x + under.map_or(1, |r| r.cells.max(1)) as f64 * w, y + h);
+            if !self.focused.get_untracked() {
+                cx.stroke(&cell.inset(-0.5), c.cursor, &floem::kurbo::Stroke::new(1.0));
+                return;
+            }
+            let (caret, blinks) = (look.caret, look.blink);
+            if blinks && !panel.blink.get_untracked() {
+                return;
+            }
+            match caret {
+                Caret::Block => {
+                    cx.fill(&cell, c.cursor, 0.0);
+                    if let Some(run) = under {
+                        cx.draw_text(&shape(&run.text, attrs, run, c.terminal_bg), floem::kurbo::Point::new(x, y));
+                    }
+                }
+                Caret::Line => cx.fill(&Rect::new(x, y, x + 2.0, y + h), c.cursor, 0.0),
+                Caret::Underline => cx.fill(&Rect::new(x, y + h - 2.0, cell.x1, y + h), c.cursor, 0.0),
+            }
+        });
+        cx.restore();
+    }
+}
+
 /// The screen of the terminal shown: its rows, the keys it takes, the mouse's selection, its links, its scrollbar.
 fn screen_view(ui: Ui, send: Send) -> impl IntoView {
     let t = ui.colors;
@@ -1476,66 +1941,7 @@ fn screen_view(ui: Ui, send: Send) -> impl IntoView {
             fit(ui, &send);
         }
     };
-    let rows = dyn_stack(
-        move || {
-            let s = ui.term_screen.get();
-            let cursor = s.cursor;
-            s.rows.into_iter().enumerate().map(move |(i, r)| (i, r, cursor.filter(|c| c.0 == i))).collect::<Vec<_>>()
-        },
-        |(i, r, c): &(usize, Vec<Run>, Option<(usize, usize)>)| (*i, r.clone(), *c),
-        move |(_, runs, cursor): (usize, Vec<Run>, Option<(usize, usize)>)| {
-            let mut col = 0;
-            let cells: Vec<(Run, bool)> = runs
-                .into_iter()
-                .map(|r| {
-                    let here = cursor.is_some_and(|(_, c)| c == col);
-                    col += r.text.chars().count();
-                    (r, here)
-                })
-                .collect();
-            h_stack((dyn_stack(
-                move || cells.clone().into_iter().enumerate().collect::<Vec<_>>(),
-                |(i, _)| *i,
-                move |(_, (run, caret))| {
-                    let text = run.text.clone();
-                    label(move || text.clone()).style(move |s| {
-                        let c = t.get();
-                        let p_cursor = c.cursor;
-                        let line = panel.look.with(|l| l.line);
-                        let s = s.height(line).line_height(1.0).color(hex(run.fg)).selectable(false);
-                        let s = match (run.selected, run.bg) {
-                            (true, _) => s.background(c.terminal_selection),
-                            (_, Some(bg)) => s.background(hex(bg)),
-                            _ => s,
-                        };
-                        let s = s
-                            .apply_if(run.bold, |s| s.font_weight(floem::text::Weight::BOLD))
-                            .apply_if(run.italic && *crate::widgets::ITALIC, |s| {
-                                s.font_style(floem::text::Style::Italic)
-                            });
-                        if !caret {
-                            return s;
-                        }
-                        if !focused.get() {
-                            return s.border(1.0).border_color(p_cursor);
-                        }
-                        let (shape, blinks) = panel.look.with(|l| (l.caret, l.blink));
-                        if blinks && !panel.blink.get() {
-                            return s;
-                        }
-                        match shape {
-                            Caret::Block => s.background(p_cursor).color(c.terminal_bg),
-                            Caret::Line => s.border_left(2.0).border_color(p_cursor),
-                            Caret::Underline => s.border_bottom(2.0).border_color(p_cursor),
-                        }
-                    })
-                },
-            )
-            .style(|s| s.flex_row()),))
-            .style(move |s| s.height(panel.look.with(|l| l.line)))
-        },
-    )
-    .style(|s| s.flex_col());
+    let rows = grid(ui, focused);
     // The rows the output of an ended terminal takes (none while it runs).
     let ended_at = floem::reactive::create_memo(move |_| {
         matches!(ui.term.get(), State::Ended(..)).then(|| ui.term_screen.with(used_rows))
@@ -1755,6 +2161,7 @@ fn screen_view(ui: Ui, send: Send) -> impl IntoView {
 /// The theme changed: the screen drawn again in its colours.
 pub fn recolour(ui: Ui) {
     PALETTE.with(|p| *p.borrow_mut() = None);
+    ui.state::<Panel>().drawn.set(None);
     redraw(ui);
 }
 
@@ -1770,6 +2177,110 @@ mod window_tests {
             .first()
             .map(|r| r.iter().map(|x| x.text.as_str()).collect::<String>().trim_end().to_string())
             .unwrap_or_default()
+    }
+
+    /// The next turn of the window's loop: the output kept fed, as the timer `output` arms would (it does not run
+    /// in a test).
+    fn frame(ui: Ui, send: &Send) {
+        if ui.state::<Panel>().due.get_untracked() {
+            flush(ui, send);
+        }
+    }
+
+    /// `yes | head -n 1000000`: 3 MB of output in the pieces the shell's reads give (4 KB), all come at once. None
+    /// is fed as it comes; each turn of the window's loop feeds a slice of it (at most `MOST`, for `BUDGET`) and
+    /// reads the screen out once, so the window answers a key between turns. Then a key's echo at a prompt reads
+    /// only the caret's row. Printed (`--nocapture`): the turns and the longest; held: the work, not the clock.
+    #[test]
+    fn a_flood_of_output_is_fed_a_slice_a_turn_and_an_echo_reads_one_row() {
+        let ui = Ui::new();
+        let sent = Rc::new(Cell::new(0_usize));
+        let send: Send = {
+            let sent = sent.clone();
+            Rc::new(move |_| sent.set(sent.get() + 1))
+        };
+        new_terminal(ui, &send);
+        let id = FIRST_ID;
+        let panel = ui.state::<Panel>();
+        let sets = Rc::new(Cell::new(0_usize));
+        {
+            let sets = sets.clone();
+            create_effect(move |_| {
+                ui.term_screen.track();
+                sets.set(sets.get() + 1);
+            });
+        }
+        let (redraws, set) = (panel.redraws.get_untracked(), sets.get());
+        let flood = "y\r\n".repeat(1_000_000);
+        let pieces: Vec<&str> = flood.as_bytes().chunks(4096).map(|c| std::str::from_utf8(c).unwrap()).collect();
+        for piece in &pieces {
+            output(ui, id, piece, &send);
+        }
+        assert_eq!(panel.redraws.get_untracked(), redraws, "nothing is read out as it comes");
+        assert_eq!(with(id, |em| em.kept()), Some(flood.len()), "nothing is fed as it comes");
+        let (mut turns, mut longest, from) = (0, std::time::Duration::ZERO, std::time::Instant::now());
+        while panel.due.get_untracked() {
+            let at = std::time::Instant::now();
+            frame(ui, &send);
+            longest = longest.max(at.elapsed());
+            turns += 1;
+            let fed = panel.fed.get_untracked();
+            assert!(fed > 0 && fed <= MOST, "turn {turns} fed {fed} bytes");
+            assert_eq!(panel.redraws.get_untracked() - redraws, turns, "the screen is read out once a turn");
+        }
+        println!(
+            "{} pieces ({} bytes): {turns} turns, the longest {longest:?}, all {:?}",
+            pieces.len(),
+            flood.len(),
+            from.elapsed()
+        );
+        assert!(turns >= flood.len().div_ceil(MOST), "{turns} turns");
+        assert!(sets.get() - set <= turns);
+        assert_eq!(with(id, |em| em.kept()), Some(0));
+        assert_eq!(first(ui), "y");
+        frame(ui, &send);
+        assert_eq!(panel.redraws.get_untracked() - redraws, turns, "a turn with no output reads nothing");
+        assert_eq!(sent.get(), 1, "only the terminal's opening was sent: `yes` asks nothing");
+        // At a prompt, a key's echo changes one row: only it is read out again.
+        output(ui, id, "$ ", &send);
+        frame(ui, &send);
+        let read = with(id, |em| em.rows_read.get()).unwrap();
+        output(ui, id, "l", &send);
+        frame(ui, &send);
+        let rows = ui.term_screen.with_untracked(|s| s.rows.len());
+        assert_eq!(with(id, |em| em.rows_read.get()).unwrap() - read, 1, "of {rows} rows");
+        let caret_row = ui.term_screen.with_untracked(|s| s.cursor.unwrap().0);
+        let row_text =
+            ui.term_screen.with_untracked(|s| s.rows[caret_row].iter().map(|r| r.text.clone()).collect::<String>());
+        assert_eq!(row_text.trim_end(), "$ l");
+    }
+
+    /// Output that scrolls moves every row up a line: the rows' shapes are kept and moved with them, and only the
+    /// row the new line is on (and the caret's, below it) is shaped. A view a row (the screen as it was drawn)
+    /// built every row again, its key being the row's place and its runs.
+    #[test]
+    fn output_that_scrolls_shapes_only_its_new_rows() {
+        let p = Palette::of(&json!({}), true);
+        let look = Look::of("", 14.0, 1.0, "block", true, 1000.0, 1.0);
+        let mut e = Emulator::new(40, 20);
+        for i in 0..40 {
+            e.feed(&format!("\x1b[3{}mline {i}\x1b[0m\r\n", i % 7));
+        }
+        let mut shapes: Shapes<usize> = Shapes::default();
+        let before = e.screen(&p);
+        shapes.of(&before, &look, |runs| runs.len());
+        let first = shapes.shaped;
+        assert!(first <= before.rows.len(), "{first} rows shaped for {}", before.rows.len());
+        e.feed("line 40\r\n");
+        let after = e.screen(&p);
+        shapes.of(&after, &look, |runs| runs.len());
+        // The rows a view a row would have built again: every one whose place or runs changed.
+        let rebuilt = (0..after.rows.len()).filter(|i| before.rows.get(*i) != after.rows.get(*i)).count();
+        println!("a line of output scrolled: {} rows shaped, {rebuilt} a view a row rebuilt", shapes.shaped - first);
+        assert!(shapes.shaped - first <= 2, "{} rows shaped", shapes.shaped - first);
+        assert!(rebuilt >= 18, "{rebuilt}");
+        // Shapes of rows no longer shown are let go.
+        assert!(shapes.rows.len() <= after.rows.len());
     }
 
     #[test]
@@ -1792,8 +2303,10 @@ mod window_tests {
         assert_eq!(ui.term_focus.get_untracked(), 2);
         // Each has its own screen; the output of the one not shown is kept for when it is.
         output(ui, a, "first", &send);
+        frame(ui, &send);
         assert_eq!(first(ui), "");
         output(ui, b, "second", &send);
+        frame(ui, &send);
         assert_eq!(first(ui), "second");
         show(ui, a);
         assert_eq!((ui.term.get_untracked(), first(ui)), (State::Running(a), "first".to_string()));
@@ -1808,12 +2321,14 @@ mod window_tests {
         assert_eq!(ui.term.get_untracked(), State::Running(c));
         // Clear is the shown one's, and what was typed stays the first line.
         output(ui, c, "one\r\ntwo\r\n$ ", &send);
-        clear(ui);
+        frame(ui, &send);
+        clear(ui, &send);
         assert_eq!(first(ui), "$");
         // Killed: closed in the session, its late output not taken, the one beside it shown.
         kill(ui, &send);
         assert_eq!(of("term_close"), [b, c]);
         output(ui, c, "late", &send);
+        frame(ui, &send);
         assert_eq!((ui.term.get_untracked(), first(ui)), (State::Running(a), "first".to_string()));
         kill(ui, &send);
         assert_eq!(ui.term.get_untracked(), State::None);
@@ -1846,6 +2361,7 @@ mod window_tests {
         assert_eq!(ui.term.get_untracked(), State::Running(task));
         assert!(sent.borrow().iter().any(|v| v["type"] == "term_resize" && v["id"] == task));
         output(ui, task, "building", &send);
+        frame(ui, &send);
         assert_eq!(first(ui), "building");
         // Behind the session's messages: the window asks for its terminals and draws them again from what they
         // last showed; one the list does not have ended meanwhile. A list it did not ask for is the page's.
