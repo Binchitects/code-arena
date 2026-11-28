@@ -1447,6 +1447,9 @@ Sections used:
   blank name.
 - **Modified settings' bars stay off the text.** In the Settings editor, the blue modified bar and
   the hover gear sit in the row's left margin instead of over the description and the checkbox.
+- **Form hints wrap.** The hint under a checkbox or a choice in a form, such as New Task's 'May change
+  files and run commands', wraps inside the dialog and no longer runs past its edge.
+- **One help button in Tasks.** The Tasks view's title shows a single '?' instead of two.
 
 ## v0.5.0 (2026-11-26)
 
