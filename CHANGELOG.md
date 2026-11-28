@@ -1207,6 +1207,17 @@ Sections used:
 - **Background tasks wait for their end pattern.** A task that depends on a background task
   (`isBackground`) now starts once that task's matcher sees its `endsPattern`, as in VS Code,
   not as soon as the background task starts.
+- **Format Document and Format Selection.** Ctrl+Shift+I formats the file with the project's
+  formatter, and Ctrl+K Ctrl+F formats the selection, or the caret's line when nothing is selected.
+  Each format is one undo and the caret stays on its line. Both are also in the editor's right-click
+  menu. An error is shown with its line and column.
+- **Format Document With... and the status bar's formatter.** The status bar shows the formatter in
+  use for the file, in italic when it cannot run, with a tooltip saying why and how to install it.
+  Click it to pick another formatter, or use Configure Default Formatter... to keep one as the
+  language's editor.defaultFormatter.
+- **Format on save.** With editor.formatOnSave, Save and Save All format the file before writing it.
+  If the formatter takes longer than codeArena.formatOnSaveTimeout, the file is saved as it is. Save
+  without Formatting (Ctrl+K Ctrl+Shift+S) and auto save never format.
 
 
 ### :bug: Bugs fixed
