@@ -1223,6 +1223,15 @@ Sections used:
   and let it change files and run commands if you like (as the mode allows, never asking; not in
   plan mode, and only one such task at a time). It works in the background, shows in Tasks marked
   'yours', and its report reaches the agent with your next message.
+- **Debug adapters are found and checked.** Code Arena looks for gdb (14 or later, its own DAP),
+  lldb-dap, netcoredbg, debugpy, Delve and js-debug in the new `debugAdapters` setting, then in the
+  data folder, then on PATH, then where their usual installs put them. Each one it finds shows its
+  version. One that is missing says why and how to install it.
+- **launch.json is read as VS Code reads it.** Comments, the windows/osx/linux blocks, hidden
+  configurations, compounds, inputs, envFile and VS Code's variables (`${command:pickProcess}`
+  included) all work. Run configurations are also found in the project's own files (.NET, npm,
+  Python, Go, Cargo, CMake, Make). Each configuration is put into its adapter's words, with notes on
+  what changed; a type no adapter here serves says why.
 
 
 ### :bug: Bugs fixed
