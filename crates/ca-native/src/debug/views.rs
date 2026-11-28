@@ -488,8 +488,8 @@ mod tests {
         m.toggle(&p, false);
         m.kids.insert(p.clone(), vec![Var::of(&json!({"name": "x", "value": "3"}))]);
         assert!(ids(&listing(&m)).contains(&("v/Locals/p/x".into(), 3)));
-        assert_eq!(m.var(&format!("{locals}{SEP}n#2")).unwrap().value, "2");
-        assert_eq!(m.var(&p).unwrap().reference, 9);
+        assert_eq!(m.var(&format!("{locals}{SEP}n#2")).expect("there").value, "2");
+        assert_eq!(m.var(&p).expect("there").reference, 9);
         // The first scope folded by the person stays folded.
         m.toggle(&locals, true);
         assert!(!ids(&listing(&m)).iter().any(|(id, _)| id.starts_with("v/Locals/")));
@@ -515,7 +515,7 @@ mod tests {
             {"id": 1, "name": "libc", "presentationHint": "subtle", "source": {"path": "/lib/c.c"}},
             {"id": 2, "name": "main", "source": {"path": "/w/main.c"}, "line": 4},
         ]}));
-        assert_eq!(h.first().unwrap().id, 2);
+        assert_eq!(h.first().expect("there").id, 2);
         assert_eq!(h.list[1].source, "main.c");
     }
 
@@ -524,14 +524,12 @@ mod tests {
         let mut m = Model { session: Some("1".into()), ..Model::default() };
         m.threads = vec![Thread { id: 1, name: "main".into() }, Thread { id: 2, name: "worker".into() }];
         m.stopped = Some((1, "Paused on breakpoint".into()));
-        let mut frames = Frames::default();
-        frames.list = vec![Frame { id: 100, name: "main".into(), ..Frame::default() }];
-        frames.more = true;
+        let frames = Frames { list: vec![Frame { id: 100, name: "main".into(), ..Frame::default() }], more: true };
         m.frames.insert(1, frames.clone());
         m.frame = Some(100);
         let l = listing(&m);
         let got = ids(&l);
-        let at = got.iter().position(|(id, _)| id == "s:stack").unwrap();
+        let at = got.iter().position(|(id, _)| id == "s:stack").expect("there");
         assert_eq!(
             got[at + 1..at + 5],
             [("t:1".into(), 1), ("f:100".into(), 2), ("more:1".into(), 2), ("t:2".into(), 1)]
@@ -545,15 +543,14 @@ mod tests {
         // Several sessions: each listed, the threads under the one in focus.
         m.sessions = vec![("1".into(), "A".into(), "stopped".into()), ("2".into(), "B".into(), "running".into())];
         let got = ids(&listing(&m));
-        let at = got.iter().position(|(id, _)| id == "s:stack").unwrap();
+        let at = got.iter().position(|(id, _)| id == "s:stack").expect("there");
         assert_eq!(got[at + 1..at + 4], [("p:1".into(), 1), ("f:100".into(), 2), ("more:1".into(), 2)]);
         assert_eq!(got[at + 4], ("p:2".into(), 1));
     }
 
     #[test]
     fn watches_and_filters_are_listed() {
-        let mut m = Model::default();
-        m.watch = vec!["a + 1".into(), "obj".into()];
+        let mut m = Model { watch: vec!["a + 1".into(), "obj".into()], ..Model::default() };
         m.watched.insert(0, Var::of_eval("a + 1", &json!({"success": true, "body": {"result": "3"}})));
         m.watched.insert(1, Var::of_eval("obj", &json!({"success": false, "message": "not defined"})));
         let caps = json!({"exceptionBreakpointFilters": [
@@ -569,7 +566,7 @@ mod tests {
         let got = ids(&l);
         assert!(got.contains(&("w:0".into(), 1)) && got.contains(&("x:uncaught".into(), 1)));
         assert!(matches!(&l.rows["w:1"], Row::Watch { value: Some(v), .. } if v.error && v.value == "not defined"));
-        assert_eq!(m.var("w:0").unwrap().value, "3");
+        assert_eq!(m.var("w:0").expect("there").value, "3");
         assert_eq!(paused_on(&json!({"reason": "breakpoint"})), "Paused on breakpoint");
         assert_eq!(
             paused_on(&json!({"reason": "exception", "description": "Paused on exception"})),

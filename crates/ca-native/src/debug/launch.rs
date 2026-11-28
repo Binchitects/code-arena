@@ -356,7 +356,7 @@ mod tests {
         // No configurations yet: they are added to the object.
         let out = add("{\n    \"version\": \"0.2.0\"\n}");
         assert!(out.contains("\"0.2.0\",\n    \"configurations\": [\n        {"), "{out}");
-        let v: Value = serde_json::from_str(&out).unwrap();
+        let v: Value = serde_json::from_str(&out).expect("json");
         assert_eq!(v["configurations"][0]["name"], "B");
         // Not an object: the skeleton with it.
         assert!(add("").contains("\"version\": \"0.2.0\""));
