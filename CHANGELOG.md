@@ -1255,6 +1255,22 @@ Sections used:
   cannot run, and a Run shows the Restricted Mode toast with Trust. Taking trust back stops the
   folder's kernels. Each cell keeps up to 2 MB of text and 20 MB of pictures, and says what it left
   out. At most 10 kernels run at once.
+- **Language servers in the native window.** Opening a file in a trusted folder now starts the
+  language server the driver lists for its language. The window initializes it, sends its settings,
+  and keeps the open files in sync: edits go out as UTF-16 ranges (or the whole text, a moment after
+  typing), and saves, closes and file changes on disk go out too. It answers the server's
+  `workspace/configuration`, `workspaceFolders` and progress requests. A server that crashes after
+  it started is restarted; one that another window took over waits for Restart.
+- **Language server status item.** The status bar now shows the server for the file in view, with
+  its state (starting, ready with its progress, failed, off until the folder is trusted, in use by
+  another window, not installed, off). Clicking it offers Restart Language Server, Show Language
+  Server Log, Manage Workspace Trust, or a copy of the install command.
+- **Output view.** The Output panel (Ctrl+Shift+U) has one channel per language server: when it
+  started, its log messages, why it ended, and the last lines it wrote to stderr. Clear Output,
+  Restart and Show Output Channels... are in its title. Server messages show as notifications, and a
+  message that asks something gets its buttons.
+- **Word suggestions make way for a server's.** Once a language server provides completions, the
+  word suggestions from open files step aside in its files.
 
 
 ### :bug: Bugs fixed
