@@ -41,6 +41,13 @@ Sections used:
 - **Debug sources outside the folder.** A file outside the folder named by the adapter opens
   read-only, at the line where the program stopped. A window that fell behind takes its debug
   sessions up again from their snapshots.
+- **Run the project's check from the Problems view.** Click Run check in the view's title (or run
+  Problems: Run check from the palette) to run `codeArena.checkCommand`, or the first check the
+  folder calls for (dotnet build, tsc, npm run lint, cargo check, go vet, ruff check). The button
+  pulses while it runs. Its errors and warnings for the folder's files show under Project Check,
+  errors first. A line says how it went ('No problems', 'failed with exit code 2', '3 errors · 1
+  warning · ran 14:03', 'No check found…'). When none of a failed check's output could be read, its
+  last lines are shown. It runs only in a trusted folder and stops after 5 minutes.
 
 ## v0.6.0 (2026-11-28)
 
