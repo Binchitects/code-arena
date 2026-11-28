@@ -1019,8 +1019,11 @@ fn new_task_host(ui: Ui, send: Send) -> AnyView {
     let (t, nt) = (ui.colors, ui.state::<NewTask>());
     let f = nt.form;
     let go = move || start(ui, &send);
-    let prompt =
-        f.named(ui, "What to do", f.input(ui, nt.prompt, "Find where the config is read, and what reads it.", go.clone()));
+    let prompt = f.named(
+        ui,
+        "What to do",
+        f.input(ui, nt.prompt, "Find where the config is read, and what reads it.", go.clone()),
+    );
     let title = f.named(ui, "Its name", f.input(ui, nt.title, "A few words for this list (optional)", go.clone()));
     let arena = crate::assistants::state(ui);
     let assistants = create_memo(move |_| {

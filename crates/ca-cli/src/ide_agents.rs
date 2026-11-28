@@ -38,13 +38,12 @@ use crate::ide_ext::{Area, Ctx, Rule, Shared, send};
 pub struct Here;
 
 impl Area for Here {
-    const MESSAGES: &'static [(&'static str, Rule)] =
-        &[
-            ("agent_tasks", Rule::Turn),
-            ("agent_task", Rule::Turn),
-            ("agent_task_stop", Rule::Turn),
-            ("agent_task_new", Rule::Turn),
-        ];
+    const MESSAGES: &'static [(&'static str, Rule)] = &[
+        ("agent_tasks", Rule::Turn),
+        ("agent_task", Rule::Turn),
+        ("agent_task_stop", Rule::Turn),
+        ("agent_task_new", Rule::Turn),
+    ];
 
     fn shared(sh: &Shared, m: &Value) -> bool {
         let book = sh.kept.of::<Book>();
@@ -636,14 +635,21 @@ mod tests {
         let mut b = Vec::new();
         let edits = Asked { prompt: "Fix it.".into(), title: "Fix".into(), assistant: None, edits: true };
         let reads = Asked { edits: false, ..edits.clone() };
-        assert!(admit(&mut b, "s1", "yours-1", &edits, "plan").unwrap_err().starts_with("Not in plan mode"));
+        assert!(admit(&mut b, "s1", "yours-1", &edits, "plan").expect_err("refused").starts_with("Not in plan mode"));
         assert!(admit(&mut b, "s1", "yours-1", &reads, "plan").is_ok());
         assert!(admit(&mut b, "s1", "yours-2", &edits, "auto-edit").is_ok());
-        assert!(admit(&mut b, "s1", "yours-3", &edits, "ask").unwrap_err().contains("one such task runs at a time"));
+        assert!(
+            admit(&mut b, "s1", "yours-3", &edits, "ask")
+                .expect_err("refused")
+                .contains("one such task runs at a time")
+        );
         assert!(admit(&mut b, "s2", "yours-4", &edits, "ask").is_ok());
         assert!(admit(&mut b, "s1", "yours-5", &reads, "ask").is_ok());
         let r = row(&b[1]);
-        assert_eq!((r["status"].as_str(), r["yours"].as_bool(), r["edits"].as_bool()), (Some("working"), Some(true), Some(true)));
+        assert_eq!(
+            (r["status"].as_str(), r["yours"].as_bool(), r["edits"].as_bool()),
+            (Some("working"), Some(true), Some(true))
+        );
         b[1].status = "done";
         assert!(admit(&mut b, "s1", "yours-6", &edits, "ask").is_ok());
     }
