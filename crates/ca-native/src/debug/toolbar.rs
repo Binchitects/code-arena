@@ -297,4 +297,29 @@ mod tests {
         assert_eq!(buttons(STOPPED, true)[5].icon, "debug-disconnect");
         assert_eq!(buttons(STOPPED, false)[5].title, "Stop (Shift+F5)");
     }
+
+    #[test]
+    fn a_step_the_adapter_took_lets_go_of_the_stop_though_no_continued_event_comes() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let ui = Ui::new();
+        let sent = Rc::new(RefCell::new(Vec::<Value>::new()));
+        let seen = sent.clone();
+        let send: Send = Rc::new(move |v| seen.borrow_mut().push(v));
+        let me = session::client(ui);
+        let take = |m: Value| session::take(ui, &m, &send);
+        take(json!({"type": "debug_started", "client": me, "id": "s1", "name": "App", "kind": "debugpy",
+            "configuration": {"request": "launch"}}));
+        take(json!({"type": "debug_state", "id": "s1", "state": STOPPED}));
+        take(json!({"type": "dap_msg", "id": "s1",
+            "msg": {"type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1}}}));
+        let s = session::focused(ui).expect("focused");
+        assert!(s.stopped.with_untracked(Option::is_some));
+        resume(ui, &send, "next");
+        let asked = sent.borrow().iter().rev().find(|m| m["msg"]["command"] == "next").cloned().expect("next");
+        assert_eq!(asked["msg"]["arguments"]["threadId"], 1);
+        take(json!({"type": "dap_msg", "client": me, "id": "s1",
+            "msg": {"type": "response", "request_seq": asked["msg"]["seq"], "success": true, "body": {}}}));
+        assert!(s.stopped.with_untracked(Option::is_none), "the stopped line goes");
+    }
 }
