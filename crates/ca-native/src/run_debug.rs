@@ -120,12 +120,12 @@ fn current(ui: Ui, generation: u64) -> bool {
     state(ui).model.with_untracked(|m| m.generation == generation)
 }
 
-/// The program stopped (or the session in focus changed): its threads, the thread that stopped and its top frame
-/// read again.
-fn refresh(ui: Ui, send: &Send) {
+/// The program stopped (`event`: its stopped event, which comes before the session's state says so), or the
+/// session in focus changed: its threads, the thread that stopped and its top frame read again.
+fn refresh(ui: Ui, send: &Send, event: bool) {
     let Some(s) = session::focused(ui) else { return };
     let me = state(ui);
-    let body = s.stopped.get_untracked().filter(|_| s.state.get_untracked() == STOPPED);
+    let body = s.stopped.get_untracked().filter(|_| event || s.state.get_untracked() == STOPPED);
     let filters = views::filters_of(&s.capabilities.get_untracked(), &me.chosen.get_untracked());
     let mut generation = 0;
     let id = s.id.clone();
@@ -324,6 +324,9 @@ fn sync(ui: Ui) {
         return;
     }
     let focused = session::focused(ui).map(|s| s.id);
+    if model.with_untracked(|m| m.sessions == now && m.session == focused) {
+        return;
+    }
     model.update(|m| {
         m.sessions = now;
         if m.session != focused {
@@ -396,7 +399,7 @@ fn open(ui: Ui, send: &Send, id: &str) {
         if d.focused.with_untracked(|f| f.as_deref() != Some(sid)) {
             d.focused.set(Some(sid.to_string()));
         }
-        refresh(ui, send);
+        refresh(ui, send, false);
     } else if let Some(filter) = id.strip_prefix("x:") {
         toggle_filter(ui, send, filter);
     } else if let Some(i) = id.strip_prefix("w:").and_then(|i| i.parse::<usize>().ok()) {
@@ -1037,7 +1040,7 @@ pub fn register(_ui: Ui, _send: &Send) {
     session::on_event(|ui, send, id, msg| {
         let focused = session::focused(ui).is_some_and(|s| s.id == id);
         match msg["event"].as_str().unwrap_or("") {
-            "stopped" if focused => refresh(ui, send),
+            "stopped" if focused => refresh(ui, send, true),
             "continued" if focused => resumed(ui, id),
             "thread" if focused && state(ui).model.with_untracked(|m| m.frame.is_some()) => {
                 let reason = msg["body"]["reason"].as_str().unwrap_or("");
