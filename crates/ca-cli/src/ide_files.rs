@@ -1005,16 +1005,42 @@ impl Side {
         let cwd = asked.as_deref().unwrap_or(self.ws.cwd()).to_path_buf();
         let path = std::env::var_os("PATH").map(|p| p.to_string_lossy().into_owned());
         let shell = shell_for(m["shell"].as_str(), self.shell.as_deref(), path.as_deref());
-        self.term_spawn(id, &shell, &[], &cwd, (cols, rows), None);
+        self.term_spawn(id, &shell, &[], &cwd, (cols, rows), None, None);
     }
 
     /// A terminal the driver starts itself (a task, a run, a debuggee: `kind` is "task", "run" or "debug"): every
     /// face is told with `term_started{id, title, kind}` before its first output, so the window shows it at once.
     /// Its number, from [`FIRST_DRIVER_TERM`].
     pub fn term_start(&self, title: &str, kind: &str, program: &Path, args: &[String], cwd: &Path) -> u64 {
+        self.term_started(title, kind, program, args, cwd, None)
+    }
+
+    /// [`Side::term_start`], its output also given to `tap` as it comes, every piece of it (a task's problem
+    /// matchers read it so): `tap` is let go once the output has ended, before `term_exit` is sent.
+    pub fn term_start_read(
+        &self,
+        title: &str,
+        kind: &str,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        tap: std::sync::mpsc::Sender<String>,
+    ) -> u64 {
+        self.term_started(title, kind, program, args, cwd, Some(tap))
+    }
+
+    fn term_started(
+        &self,
+        title: &str,
+        kind: &str,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        tap: Option<std::sync::mpsc::Sender<String>>,
+    ) -> u64 {
         let id = NEXT_DRIVER_TERM.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         send(&self.out, json!({"type": "term_started", "id": id, "title": title, "kind": kind}));
-        self.term_spawn(id, program, args, cwd, (80, 24), Some((title.to_string(), kind.to_string())));
+        self.term_spawn(id, program, args, cwd, (80, 24), Some((title.to_string(), kind.to_string())), tap);
         id
     }
 
@@ -1029,6 +1055,7 @@ impl Side {
         shell_for(None, self.shell.as_deref(), path.as_deref())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn term_spawn(
         &self,
         id: u64,
@@ -1037,6 +1064,7 @@ impl Side {
         cwd: &Path,
         (cols, rows): (u16, u16),
         made: Option<(String, String)>,
+        tap: Option<std::sync::mpsc::Sender<String>>,
     ) {
         let env = vec![
             ("TERM".to_string(), "xterm-256color".to_string()),
@@ -1074,12 +1102,16 @@ impl Side {
                     Ok(n) => {
                         let text = ca_pty::utf8_text(&mut carry, &buf[..n]);
                         if !text.is_empty() {
+                            if let Some(tap) = &tap {
+                                let _ = tap.send(text.clone());
+                            }
                             keep_screen(&screen, &text);
                             send(&out, json!({"type": "term_out", "id": id, "data": text}));
                         }
                     }
                 }
             }
+            drop(tap);
             let code = terms.lock().ok().and_then(|mut t| t.remove(&id)).and_then(|mut t| {
                 t.pty.stop();
                 t.pty.ended().flatten()
