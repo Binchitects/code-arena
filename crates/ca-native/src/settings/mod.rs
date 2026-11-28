@@ -80,6 +80,9 @@ pub struct Said {
     pub user_file: String,
     pub project_file: String,
     pub workspace_file: String,
+    /// The defaults extensions bring (`configurationDefaults`): a setting's, or a language's own in a `[lang]`
+    /// block. Kept by the window, not said by the session.
+    pub brought: Map<String, Value>,
 }
 
 impl Said {
@@ -100,15 +103,25 @@ impl Said {
             user_file: text(&m["files"]["user"]),
             project_file: text(&m["files"]["project"]),
             workspace_file: text(&m["files"]["workspace"]),
+            brought: Map::new(),
         }
     }
 
     /// A setting's value: the language's own when it has one, else the value for every language, else (nothing
-    /// said yet) the schema's default. Null for a key that is no setting.
+    /// said yet) the schema's default. Null for a key that is no setting. An extension's default stands where the
+    /// default would: a language's own of an extension wins over a value for every language, as VS Code's do.
     #[allow(dead_code)] // Read by the parts to come.
     pub fn value(&self, key: &str, language: Option<&str>) -> Value {
         if let Some(own) = language.and_then(|id| self.by_lang.get(id)).and_then(|own| own.get(key)) {
             return own.clone();
+        }
+        if let Some(own) = language.and_then(|id| self.brought.get(&format!("[{id}]"))).and_then(|own| own.get(key)) {
+            return own.clone();
+        }
+        if !self.sources.contains_key(key)
+            && let Some(v) = self.brought.get(key)
+        {
+            return v.clone();
         }
         match self.values.get(key) {
             Some(v) => v.clone(),
@@ -178,6 +191,14 @@ pub fn text(ui: Ui, key: &str, language: Option<&str>) -> String {
 #[allow(dead_code)] // Read by the parts to come.
 pub fn memo(ui: Ui, key: &'static str, language: impl Fn() -> Option<String> + 'static) -> Memo<Value> {
     ui.scope.create_memo(move |_| setting(ui, key, language().as_deref()))
+}
+
+/// The defaults extensions bring (`configurationDefaults`, merged), in force at once where nothing else sets them.
+pub fn bring(ui: Ui, defaults: Map<String, Value>) {
+    let said = ui.state::<Settings>().said;
+    if said.with_untracked(|s| s.brought != defaults) {
+        said.update(|s| Rc::make_mut(s).brought = defaults);
+    }
 }
 
 /// What the settings files hold that was not taken, as the session said last. Followed.
@@ -394,8 +415,8 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         "state" => send(json!({"type": "settings"})),
         "settings" => {
             let state = ui.state::<Settings>();
-            let said = Said::from_json(m);
             let before = state.said.get_untracked();
+            let said = Said { brought: before.brought.clone(), ..Said::from_json(m) };
             if *before != said {
                 // What was not taken is said in the status bar when it is news, and unsaid when it is put right.
                 if before.problems != said.problems {

@@ -304,7 +304,12 @@ pub fn read_user(text: &str, os: Os) -> Read {
 }
 
 /// The rules in force: those given, in order, then the person's, each `-id` taking away what it names before it.
-pub fn with_user(mut rules: Vec<Rule>, user: &[UserRule]) -> Vec<Rule> {
+pub fn with_user(rules: Vec<Rule>, user: &[UserRule]) -> Vec<Rule> {
+    layered(rules, user, Source::User)
+}
+
+/// Rules of a layer (the extensions', the person's) put after those given, as `with_user` says.
+fn layered(mut rules: Vec<Rule>, user: &[UserRule], source: Source) -> Vec<Rule> {
     for u in user {
         if let Some(gone) = u.command.strip_prefix('-') {
             rules.retain(|r| {
@@ -321,7 +326,7 @@ pub fn with_user(mut rules: Vec<Rule>, user: &[UserRule]) -> Vec<Rule> {
                 command: u.command.clone(),
                 when: u.when.clone(),
                 when_text: u.when_text.clone(),
-                source: Source::User,
+                source,
                 written: None,
             });
         }
@@ -345,6 +350,8 @@ struct Table {
     /// The rules whose first key it is, by their places, in order.
     by_first: HashMap<Chord, Vec<usize>>,
     by_command: HashMap<String, Vec<usize>>,
+    /// The rules extensions bring (`contributes.keybindings`): after the defaults, before the person's.
+    extension: Vec<UserRule>,
     user: Vec<UserRule>,
     /// Commands or rules were added since the table was made: it is made again before a key is looked up.
     stale: bool,
@@ -355,7 +362,7 @@ impl Table {
         if !std::mem::take(&mut self.stale) {
             return;
         }
-        self.rules = with_user(given(os()), &self.user);
+        self.rules = with_user(layered(given(os()), &self.extension, Source::Extension), &self.user);
         self.by_first.clear();
         self.by_command.clear();
         for (at, r) in self.rules.iter().enumerate() {
@@ -432,6 +439,16 @@ pub fn set_user(rules: Vec<UserRule>) {
     TABLE.with(|t| {
         let mut t = t.borrow_mut();
         t.user = rules;
+        t.stale = true;
+    });
+}
+
+/// The rules extensions bring, in force from the next key on (a `-id` among them is not taken: an extension adds
+/// keys, it does not take the window's away).
+pub fn set_extension(rules: Vec<UserRule>) {
+    TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        t.extension = rules.into_iter().filter(|r| !r.command.starts_with('-') && r.keys.is_some()).collect();
         t.stale = true;
     });
 }

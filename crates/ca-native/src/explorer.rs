@@ -945,12 +945,15 @@ fn row_view(ui: Ui, send: Send, r: Row, focused: RwSignal<bool>, menu: OpenMenu)
     let name = if r.link { format!("{} \u{21aa}", r.name) } else { r.name.clone() };
     let row = h_stack((
         empty().style(move |s| s.width(indent)),
+        // An icon theme that hides the arrows takes their place away too.
         if r.dir {
-            icon(if r.open { "chevron-down" } else { "chevron-right" }, 16.0).into_any()
+            icon(if r.open { "chevron-down" } else { "chevron-right" }, 16.0)
+                .style(move |s| s.apply_if(crate::extensions_apply::hides_arrows(ui), |s| s.hide()))
+                .into_any()
         } else {
-            empty().style(|s| s.width(16.0)).into_any()
+            empty().style(move |s| s.width(16.0).apply_if(crate::extensions_apply::hides_arrows(ui), |s| s.hide())).into_any()
         },
-        icon(icon_of(&r.name, r.dir, r.open), 16.0).style(|s| s.margin_left(2.0)),
+        crate::extensions_apply::file_icon(ui, &r.path, r.dir, r.open).style(|s| s.margin_left(2.0)),
         label(move || name.clone()).style(move |s| {
             let s = s.padding_left(4.0).min_width(0.0).flex_grow(1.0_f32).text_ellipsis().selectable(false);
             match decor::colour(ui, &mark.get()) {

@@ -118,7 +118,8 @@ pub fn tokens_of(path: &str) -> Tokens {
         "html" | "htm" | "xml" | "svg" | "md" | "markdown" | "vue" | "xaml" | "csproj" => (None, Some(("<!--", "-->"))),
         "bat" | "cmd" => (Some("@REM"), None),
         "vb" => (Some("'"), None),
-        _ => (None, None),
+        // A language an extension brings says its own in its language configuration.
+        _ => return crate::extensions_apply::comments_of(path).unwrap_or(Tokens { line: None, block: None }),
     };
     Tokens { line, block }
 }
