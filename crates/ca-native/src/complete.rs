@@ -323,8 +323,11 @@ thread_local! {
     /// Each document's words, by path, as of its text's revision.
     static WORDS: RefCell<HashMap<String, Words>> = RefCell::new(HashMap::new());
     /// Whether the words step aside for a file: a language server suggests there.
-    static ASIDE: RefCell<Option<Rc<dyn Fn(Ui, &str) -> bool>>> = const { RefCell::new(None) };
+    static ASIDE: RefCell<Option<Aside>> = const { RefCell::new(None) };
 }
+
+/// Whether the words step aside for a file.
+type Aside = Rc<dyn Fn(Ui, &str) -> bool>;
 
 /// Where the words of the open documents step aside (a language server's suggestions take their place); the
 /// language servers' client says, once.

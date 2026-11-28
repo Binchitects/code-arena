@@ -253,7 +253,7 @@ pub fn view(ui: Ui, _send: Send) -> AnyView {
         let s = o.store.get_untracked();
         let s = s.borrow();
         let ch = id.as_ref().and_then(|p| s.channels.iter().find(|c| c.id == *p)).or(s.channels.first());
-        let Some(ch) = ch else { return None };
+        let ch = ch?;
         let lines: Vec<(u64, String)> = ch.lines.iter().cloned().collect();
         let err = o.stderr.with(|e| e.get(&ch.id).cloned());
         Some(rows(&lines, err.as_deref()))

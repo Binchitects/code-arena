@@ -268,11 +268,12 @@ pub fn base_capabilities() -> Value {
 
 /// What is done with a request's answer: its result, or its error.
 pub type Done = Box<dyn FnOnce(Ui, &Send, Result<Value, Value>)>;
+type AddCapabilities = Rc<dyn Fn(&mut Value)>;
 type OnNotification = Rc<dyn Fn(Ui, &Send, &str, &Value)>;
 type OnRequest = Rc<dyn Fn(Ui, &Send, &str, &Value, &Value)>;
 
 thread_local! {
-    static CAPABILITIES: RefCell<Vec<Rc<dyn Fn(&mut Value)>>> = const { RefCell::new(Vec::new()) };
+    static CAPABILITIES: RefCell<Vec<AddCapabilities>> = const { RefCell::new(Vec::new()) };
     static NOTIFICATIONS: RefCell<Vec<(&'static str, OnNotification)>> = const { RefCell::new(Vec::new()) };
     static REQUESTS: RefCell<Vec<(&'static str, OnRequest)>> = const { RefCell::new(Vec::new()) };
     static WINDOWS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
