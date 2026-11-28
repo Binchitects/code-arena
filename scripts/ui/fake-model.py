@@ -138,7 +138,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         def call(name, args):
             ev({"tool_calls": [{"index": 0, "id": f"c{n[0]}", "function": {"name": name, "arguments": json.dumps(args)}}]}, "tool_calls")
 
-        if last["role"] == "tool" and "survey" in json.dumps(body["messages"][1:2]).lower():
+        system = json.dumps(body["messages"][:1])
+        if last["role"] == "user" and ("# You review code changes" in system or "# You check a code review" in system):
+            # The code reviewer (and its checker): a verdict and two findings, as JSON.
+            review = {"verdict": "changes", "summary": "The greeting is fine, but the cart's total can overflow.",
+                      "findings": [
+                          {"path": "src/lib.rs", "line": 6, "end_line": 8, "severity": "error",
+                           "title": "total overflows on a large cart",
+                           "why": "Summing u32 values panics in debug builds when the sum passes u32::MAX.",
+                           "fix": "Sum into a u64, or use checked_add and report the overflow."},
+                          {"path": "src/main.rs", "line": 2, "severity": "info", "title": "The greeting has no subject",
+                           "why": "It prints a bare hello.", "fix": "Greet the world.",
+                           "replacement": {"old": "    println!(\"hello\");", "new": "    println!(\"hello, world\");"}}]}
+            for word in ("Reading the changes. ```json\n" + json.dumps(review) + "\n```").split(" "):
+                ev({"content": word + " "})
+                time.sleep(0.02)
+            ev({}, "stop")
+        elif last["role"] == "tool" and "survey" in json.dumps(body["messages"][1:2]).lower():
             # A sub-agent's call came back: it reports, slowly.
             for word in "## Findings\nsrc/main.rs prints a greeting and nothing else.".split(" "):
                 ev({"content": word + " "})
