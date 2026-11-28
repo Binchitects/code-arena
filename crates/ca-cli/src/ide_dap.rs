@@ -144,7 +144,12 @@ pub fn passed_env() -> Vec<(OsString, OsString)> {
 /// The environment a debug adapter runs in, and the program it starts with it: the person's, as a terminal's is,
 /// without the keys Code Arena reads (`ide_vars::NEVER`).
 pub fn debuggee_env() -> Vec<(OsString, OsString)> {
-    std::env::vars_os().filter(|(k, _)| k.to_str().is_none_or(|k| !crate::ide_vars::NEVER.contains(&k))).collect()
+    debuggee_env_of(std::env::vars_os())
+}
+
+/// [`debuggee_env`] of the environment given.
+fn debuggee_env_of(env: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    env.filter(|(k, _)| k.to_str().is_none_or(|k| !crate::ide_vars::NEVER.contains(&k))).collect()
 }
 
 /// The `debugAdapters` setting (the person's own only: a project's settings never name a program to run).

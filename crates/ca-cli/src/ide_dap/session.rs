@@ -554,7 +554,8 @@ impl Session {
         let launched = self.launch.launched();
         let terminate = {
             let mut r = self.relay();
-            if r.over {
+            // Stopped once: a second stop (the person's, while the ended program's runs) waits for nothing.
+            if r.over || r.stopping {
                 return;
             }
             r.stopping = true;
