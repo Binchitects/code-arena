@@ -27,6 +27,20 @@ Sections used:
   lines (with a link to show them all in a box that scrolls). An error shows its traceback with
   `ename: evalue` under it. HTML shows its text, and Open in Browser opens it as a page in the
   system browser.
+- **Start Debugging (F5).** Starts the chosen launch configuration (the last one picked, else
+  launch.json's first, else the first one found in the project). Files are saved first as
+  debug.saveBeforeStart says, and its preLaunchTask runs. A compound starts all its configurations
+  together. Adapters work over stdio or TCP (debugServer too), up to 8 sessions at a time, with VS
+  Code's handshake: initialize, launch or attach, then breakpoints and exception filters, then
+  configurationDone.
+- **Select and Start Debugging, Stop (Shift+F5) and Restart (Ctrl+Shift+F5).** These are in the Run
+  menu and the command palette. A program that ends by itself ends its session. A compound with
+  stopAll stops together.
+- **runInTerminal.** A debug adapter that asks for an integrated terminal gets one, named as it
+  asks. The program gets your environment without the API keys Code Arena reads.
+- **Debug sources outside the folder.** A file outside the folder named by the adapter opens
+  read-only, at the line where the program stopped. A window that fell behind takes its debug
+  sessions up again from their snapshots.
 
 ## v0.6.0 (2026-11-28)
 
