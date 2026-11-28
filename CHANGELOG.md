@@ -14,6 +14,15 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :sparkles: New features & Enhancements
+
+- **Run Without Debugging (Ctrl+F5).** Run a launch configuration as a plain program in a terminal
+  tab of its own, after its preLaunchTask and before its postDebugTask, with its variables and
+  inputs; one configuration runs at once, several are offered in a pick. Attach configurations are
+  refused with the reason, and Restricted Mode asks first. Also in the Run menu.
+
 ## v0.6.0 (2026-11-28)
 
 The IDE is a native app. `code-arena ide` opens a window of its own, drawn on the GPU and laid
