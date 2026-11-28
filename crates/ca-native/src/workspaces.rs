@@ -296,6 +296,8 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             });
             if st.roots.with_untracked(|r| *r != roots) {
                 st.roots.set(roots);
+                // Source Control shows the repositories of the folders as they now are.
+                crate::scm::repos::ask(ui, send, true);
             }
             let file = m["path"].as_str().map(|p| (p.to_string(), m["name"].as_str().unwrap_or("").to_string()));
             if st.file.with_untracked(|f| *f != file) {
