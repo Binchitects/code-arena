@@ -77,6 +77,8 @@ pub struct Context {
     pub call: Option<String>,
     /// Who asks the person for a virtual machine's guest sign-in; `None` where nobody can be asked.
     pub vm_login: Option<vm::Asker>,
+    /// The folder's code index the code tools read; `None` makes one in memory for the workspace's root.
+    pub index: Option<Arc<code_index::CodeIndex>>,
 }
 
 impl Context {
@@ -100,6 +102,7 @@ impl Context {
             planning: false,
             call: None,
             vm_login: None,
+            index: None,
         }
     }
 }
@@ -145,6 +148,9 @@ pub fn builtin() -> Vec<Arc<dyn Tool>> {
         Arc::new(StopCommand),
         Arc::new(Git),
         Arc::new(plan::PlanTool),
+        Arc::new(code_index::tools::CodeSearch),
+        Arc::new(code_index::tools::CodeSymbol),
+        Arc::new(code_index::tools::CodeOutline),
     ];
     // The VM tools, only when a hypervisor is installed.
     all.extend(vm::tools());
