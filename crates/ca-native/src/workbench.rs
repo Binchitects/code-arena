@@ -637,23 +637,44 @@ fn status_bar(ui: Ui, send: Send) -> impl IntoView {
     let t = ui.colors;
     let side = |side: Side| {
         let send = send.clone();
-        h_stack_from_iter(items(side).into_iter().map(move |i| (i.view)(ui, send.clone()))).style(|s| s.height_full())
+        let mut all = items(side);
+        // The right side is laid out from the window's edge (see `status_side`), so its last item comes first.
+        if side == Side::Right {
+            all.reverse();
+        }
+        h_stack_from_iter(all.into_iter().map(move |i| (i.view)(ui, send.clone()))).style(move |s| status_side(s, side))
     };
     // While a session is debugged, VS Code's debugging colours.
     let debugging = crate::debug::toolbar::now(ui);
     let debugging = floem::reactive::create_memo(move |_| debugging.with(Option::is_some));
-    h_stack((side(Side::Left), empty().style(|s| s.flex_grow(1.0_f32)), side(Side::Right))).style(move |s| {
+    h_stack((side(Side::Left), side(Side::Right))).style(move |s| {
         let c = t.get();
         let on = debugging.get();
-        line(s, c.status_border, 't')
-            .height(22.0)
-            .width_full()
-            .items_center()
+        line(status_row(s), c.status_border, 't')
             .font_size(12.0)
             .background(if on { c.status_debugging_bg } else { c.status_bg })
             .color(if on { c.status_debugging_fg } else { c.status_fg })
             .selectable(false)
     })
+}
+
+/// The status bar's row: 22 px, as wide as the window and never wider.
+fn status_row(s: floem::style::Style) -> floem::style::Style {
+    s.height(22.0).width_full().min_width(0.0).items_center()
+}
+
+/// A side of the status bar, as VS Code lays its out (`.left-items` and `.right-items`): the left one takes the room
+/// left over, the right one is laid out from the window's edge, and the items that do not fit wrap onto a line under
+/// the bar, out of the window, whole. In one row of all the items, those that did not fit ran past the window's
+/// edge, cut in two, and the right side's last (the notifications bell) was never seen in a narrow window or at a
+/// large scale.
+fn status_side(s: floem::style::Style, side: crate::statusbar::Side) -> floem::style::Style {
+    use floem::style::{AlignContent, FlexDirection, FlexWrap};
+    let s = s.height_full().min_width(0.0).flex_wrap(FlexWrap::Wrap).align_content(Some(AlignContent::FlexStart));
+    match side {
+        crate::statusbar::Side::Left => s.flex_grow(1.0_f32),
+        crate::statusbar::Side::Right => s.flex_direction(FlexDirection::RowReverse),
+    }
 }
 
 #[cfg(test)]
@@ -735,6 +756,72 @@ mod tests {
     }
 
     #[test]
+    fn a_status_bar_with_more_items_than_room_drops_whole_items_and_keeps_the_last() {
+        use crate::statusbar::Side;
+        use floem::style::Style;
+        use floem::taffy::prelude::{FlexDirection, NodeId, Size, TaffyMaxContent, TaffyTree, length};
+        // A window 300 px wide; the bar under its parts, with 5 items of 60 px on the left and 4 on the right.
+        let laid = |row: Style, side: &dyn Fn(Style, Side) -> Style| {
+            let mut t: TaffyTree<()> = TaffyTree::new();
+            let mut item = || {
+                let s = floem::taffy::Style {
+                    size: Size { width: length(60.0_f32), height: length(22.0_f32) },
+                    ..Default::default()
+                };
+                t.new_leaf(s).unwrap()
+            };
+            let left: Vec<NodeId> = (0..5).map(|_| item()).collect();
+            let right: Vec<NodeId> = (0..4).map(|_| item()).collect();
+            let l = t.new_with_children(side(Style::new(), Side::Left).to_taffy_style(), &left).unwrap();
+            let r = t.new_with_children(side(Style::new(), Side::Right).to_taffy_style(), &right).unwrap();
+            let bar = t.new_with_children(row.to_taffy_style(), &[l, r]).unwrap();
+            let parts = t
+                .new_leaf(floem::taffy::Style {
+                    size: Size { width: length(300.0_f32), height: length(100.0_f32) },
+                    ..Default::default()
+                })
+                .unwrap();
+            // As the window's root holds them: a stack (a row) with the column of rows in it, `size_full`.
+            let rows =
+                t.new_with_children(Style::new().flex_col().size_full().to_taffy_style(), &[parts, bar]).unwrap();
+            let window = floem::taffy::Style {
+                flex_direction: FlexDirection::Row,
+                size: Size { width: length(300.0_f32), height: length(122.0_f32) },
+                ..Default::default()
+            };
+            let window = t.new_with_children(window, &[rows]).unwrap();
+            t.compute_layout(window, Size::MAX_CONTENT).unwrap();
+            let at = |n: NodeId, parent: NodeId| {
+                let (p, o) = (t.layout(parent).unwrap().location, t.layout(n).unwrap());
+                (p.x + o.location.x, o.location.y, o.size.width)
+            };
+            // The items on the bar's line (the others wrapped under it, out of the window): those within the
+            // window, those past its edge, and whether the right side's last (the bell, put first) is within it.
+            let on_bar = |n: &NodeId, p: NodeId| Some(at(*n, p)).filter(|(_, y, _)| *y < 22.0);
+            let within = |(x, _, w): &(f32, f32, f32)| *x >= 0.0 && x + w <= 300.0;
+            let all: Vec<_> =
+                left.iter().filter_map(|n| on_bar(n, l)).chain(right.iter().filter_map(|n| on_bar(n, r))).collect();
+            let bell = |n: &NodeId| on_bar(n, r).is_some_and(|i| within(&i));
+            (
+                all.iter().filter(|i| within(i)).count(),
+                all.iter().filter(|i| !within(i)).count(),
+                bell(&right[0]) || bell(&right[3]),
+            )
+        };
+        // Before: one row of all the items, as wide as they are: the right side's ran past the window's edge.
+        let floem = laid(Style::new().height(22.0).width_full().items_center(), &|s, _| s.height_full());
+        let ours = laid(status_row(Style::new()), &status_side);
+        println!(
+            "status bar in a 300 px window, 9 items of 60 px: {floem:?} before, {ours:?} now (items within the window, past its edge, bell shown)"
+        );
+        assert_eq!(floem, (5, 4, false));
+        // Now as many as fit, whole, the bell among them; none past the edge.
+        assert!((4..9).contains(&ours.0));
+        assert_eq!(ours.1, 0);
+        assert!(ours.2);
+    }
+
+    #[test]
     fn a_scroll_view_in_a_column_is_as_tall_as_the_column_and_not_as_its_rows() {
         use floem::style::{Style, StyleClass};
         use floem::taffy::prelude::{FlexDirection, Size, TaffyMaxContent, TaffyTree, length};
@@ -743,18 +830,18 @@ mod tests {
         // The Explorer's: a column 100 px tall, and in it a scroll view that takes what is left, over 50 rows of 22.
         let laid = |root: Style| {
             let view = root.clone().apply_classes_from_context(&[ScrollClass::class_ref()], &root);
-            let view = view.apply(Style::new().flex_grow(1.0).flex_basis(0.0).width_full()).to_taffy_style();
+            let view = view.apply(Style::new().flex_grow(1.0_f32).flex_basis(0.0).width_full()).to_taffy_style();
             let mut t: TaffyTree<()> = TaffyTree::new();
             let rows = t
                 .new_leaf(floem::taffy::Style {
-                    size: Size { width: length(200.0), height: length(1100.0) },
+                    size: Size { width: length(200.0_f32), height: length(1100.0_f32) },
                     ..Default::default()
                 })
                 .unwrap();
             let scroll = t.new_with_children(view, &[rows]).unwrap();
             let column = floem::taffy::Style {
                 flex_direction: FlexDirection::Column,
-                size: Size { width: length(200.0), height: length(100.0) },
+                size: Size { width: length(200.0_f32), height: length(100.0_f32) },
                 ..Default::default()
             };
             let column = t.new_with_children(column, &[scroll]).unwrap();
