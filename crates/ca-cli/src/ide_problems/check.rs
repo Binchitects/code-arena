@@ -99,8 +99,10 @@ fn kill(_pid: u32) {}
 pub fn get(sh: &Shared, m: &Value) {
     let kept = sh.kept.of::<Kept>();
     let key = key_of(m);
-    let said = lock(&kept.said).clone().unwrap_or_else(|| json!({"type": "problems", "source": SOURCE, "items": [],
-        "command": Value::Null, "exit": Value::Null, "ran_at": Value::Null}));
+    let said = lock(&kept.said).clone().unwrap_or_else(|| {
+        json!({"type": "problems", "source": SOURCE, "items": [],
+        "command": Value::Null, "exit": Value::Null, "ran_at": Value::Null})
+    });
     send(&sh.out, keyed(said, &key));
     if lock(&kept.running).is_some() {
         send(&sh.out, keyed(json!({"type": "problems_running", "running": true}), &key));
@@ -209,7 +211,10 @@ async fn checked(root: &Path, command: String, started: impl FnOnce(Option<u32>)
     let pid = child.id();
     started(pid);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    fn pipe(mut r: impl tokio::io::AsyncRead + Unpin + Send + 'static, tx: tokio::sync::mpsc::UnboundedSender<Vec<u8>>) {
+    fn pipe(
+        mut r: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+        tx: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    ) {
         tokio::spawn(async move {
             let mut buf = vec![0u8; 16 * 1024];
             while let Ok(n) = r.read(&mut buf).await {
@@ -285,8 +290,9 @@ struct Output {
 impl Output {
     fn new(root: &Path) -> Output {
         let r = root.display().to_string();
-        let watch = Watch::new(&matchers(), root, |b| PathBuf::from(b.replace("${workspaceFolder}", &r).replace("${cwd}", &r)))
-            .first_wins();
+        let watch =
+            Watch::new(&matchers(), root, |b| PathBuf::from(b.replace("${workspaceFolder}", &r).replace("${cwd}", &r)))
+                .first_wins();
         Output { watch, lines: Lines::default(), tail: VecDeque::new(), carry: Vec::new() }
     }
 
@@ -356,7 +362,14 @@ fn matchers() -> Vec<Matcher> {
     let ruff = own(
         r"^(.+?):(\d+):(\d+): ([A-Z]+[0-9]+) (?:\[\*\] )?(.*)$",
         Some("warning"),
-        Pattern { file: Some(1), line: Some(2), column: Some(3), code: Some(4), message: Some(5), ..Pattern::default() },
+        Pattern {
+            file: Some(1),
+            line: Some(2),
+            column: Some(3),
+            code: Some(4),
+            message: Some(5),
+            ..Pattern::default()
+        },
     );
     let mut all: Vec<Matcher> = ["$tsc", "$msCompile"].into_iter().filter_map(named).collect();
     all.push(rustc);
@@ -417,7 +430,8 @@ pub fn detect(root: &Path) -> Option<String> {
     if has("go.mod") {
         return Some("go vet ./...".into());
     }
-    if ["pyproject.toml", "ruff.toml", ".ruff.toml", "setup.py", "setup.cfg", "requirements.txt"].iter().any(|n| has(n)) {
+    if ["pyproject.toml", "ruff.toml", ".ruff.toml", "setup.py", "setup.cfg", "requirements.txt"].iter().any(|n| has(n))
+    {
         return Some("ruff check --output-format=concise .".into());
     }
     None
@@ -435,8 +449,14 @@ mod tests {
             .iter()
             .map(|v| {
                 let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-                (s("path"), v["line"].as_u64().unwrap_or(0) as usize, v["col"].as_u64().unwrap_or(0) as usize,
-                    s("severity"), s("code"), s("message"))
+                (
+                    s("path"),
+                    v["line"].as_u64().unwrap_or(0) as usize,
+                    v["col"].as_u64().unwrap_or(0) as usize,
+                    s("severity"),
+                    s("code"),
+                    s("message"),
+                )
             })
             .collect()
     }
@@ -460,10 +480,7 @@ mod tests {
         );
         assert_eq!(one("a.ts(1,2): error TS2322: no\n"), (s("a.ts"), 1, 2, s("error"), s("2322"), s("no")));
         assert_eq!(one("a.ts:1:2 - error TS2322: no\n"), (s("a.ts"), 1, 2, s("error"), s("2322"), s("no")));
-        assert_eq!(
-            one("/w/App/P.cs(4,9): warning CS0168: unused [/w/App/App.csproj]\n").0,
-            "App/P.cs",
-        );
+        assert_eq!(one("/w/App/P.cs(4,9): warning CS0168: unused [/w/App/App.csproj]\n").0, "App/P.cs",);
         assert_eq!(one("a.c:7:1: error: boom\n"), (s("a.c"), 7, 1, s("error"), s(""), s("boom")));
         assert_eq!(
             one("/w/a.js: line 2, col 3, Warning - Unexpected var (no-var)\n"),

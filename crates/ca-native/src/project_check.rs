@@ -96,7 +96,8 @@ fn ran_of(m: &Value) -> Option<Ran> {
     let at = m["ran_at"].as_str()?;
     let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
     let items = m["items"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let count = |sev: &[&str]| items.iter().filter(|i| sev.contains(&i["severity"].as_str().unwrap_or("error"))).count();
+    let count =
+        |sev: &[&str]| items.iter().filter(|i| sev.contains(&i["severity"].as_str().unwrap_or("error"))).count();
     let unparsed: Vec<&str> = m["unparsed"].as_str().unwrap_or("").lines().collect();
     let from = unparsed.len().saturating_sub(MOST_LINES);
     Some(Ran {
@@ -187,12 +188,16 @@ pub fn line(ui: Ui) -> impl IntoView {
     let unparsed = create_memo(move |_| ran.with(|r| r.as_ref().map(|r| r.unparsed.clone()).unwrap_or_default()));
     let head = h_stack((icon("checklist", 14.0).style(|s| s.flex_shrink(0.0_f32).margin_top(1.0)), words))
         .style(|s| s.gap(6.0).items_start());
-    let output = scroll(label(move || unparsed.get()).style(move |s| {
-        s.font_family(MONO_FONT.to_string()).font_size(12.0).color(t.get().side_fg).padding(4.0)
-    }))
+    let output = scroll(
+        label(move || unparsed.get())
+            .style(move |s| s.font_family(MONO_FONT.to_string()).font_size(12.0).color(t.get().side_fg).padding(4.0)),
+    )
     .style(move |s| {
         let c = t.get();
-        s.max_height(160.0).width_full().background(c.preformat_bg).border_radius(2.0)
+        s.max_height(160.0)
+            .width_full()
+            .background(c.preformat_bg)
+            .border_radius(2.0)
             .apply_if(unparsed.with(String::is_empty), |s| s.hide())
     });
     v_stack((head, output)).style(move |s| {
@@ -269,7 +274,9 @@ mod tests {
         let at = local_time("2026-11-02T10:00:00Z");
         let item = |s: &str| json!({"path": "a.c", "line": 1, "severity": s});
         assert_eq!(
-            ran(json!({"command": "cargo check", "exit": 101, "items": [item("error"), item("error"), item("warning")]})),
+            ran(
+                json!({"command": "cargo check", "exit": 101, "items": [item("error"), item("error"), item("warning")]})
+            ),
             format!("2 errors \u{b7} 1 warning \u{b7} ran {at}")
         );
         assert_eq!(ran(json!({"command": "go vet", "exit": 0, "items": []})), "No problems");

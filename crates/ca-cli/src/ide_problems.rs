@@ -20,11 +20,8 @@ use crate::ide_ext::{Area, Rule, Shared, kind};
 pub struct Here;
 
 impl Area for Here {
-    const MESSAGES: &'static [(&'static str, Rule)] = &[
-        ("problems_run", Rule::Turn),
-        ("problems_get", Rule::Turn),
-        ("security_review", Rule::Turn),
-    ];
+    const MESSAGES: &'static [(&'static str, Rule)] =
+        &[("problems_run", Rule::Turn), ("problems_get", Rule::Turn), ("security_review", Rule::Turn)];
 
     fn start(sh: &Shared) {
         check::start(sh);
