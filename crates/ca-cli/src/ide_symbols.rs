@@ -53,7 +53,12 @@ impl Area for Here {
                 return;
             }
             loop {
-                let s = code.sync(Some(CAP));
+                let mut s = code.sync(Some(CAP));
+                if !s.whole && !s.changed {
+                    // Even looking at what is already read takes longer than a step: the rest is read in one go,
+                    // or each step would stop at the same place.
+                    s = code.sync(None);
+                }
                 let (asked, done) = index.step(s.whole);
                 if let Some((q, limit)) = asked.filter(|_| s.changed || done) {
                     answer(&q, limit);
@@ -99,9 +104,9 @@ impl Index {
         self.code.get_or_init(|| code_index::shared(side.workspace().root(), Some(&side.data))).clone()
     }
 
-    /// Whether more may come: a scan runs, or the last was cut.
+    /// Whether more may come: a scan runs (it runs on until it has read every file).
     fn building(&self) -> bool {
-        self.held().scanning || self.code.get().is_some_and(|c| !c.state().whole)
+        self.held().scanning
     }
 
     /// Whether a scan is to be begun now by the one asking (none runs, and the last is old or was cut). A question
@@ -188,5 +193,10 @@ mod tests {
         let names: Vec<String> =
             kept.with(|f| code_index::tools::find(f, "rta", 5)).into_iter().map(|(_, s)| s.name).collect();
         assert_eq!(names, ["run_tools_async"]);
+        // A window opened again, asked before any symbol: what is kept, and nothing being read.
+        let (out, mut rx) = tokio::sync::broadcast::channel(16);
+        let again = Side::new(ws, Arc::default(), out, None, data.path());
+        assert!(again.handle(&json!({"type": "index_state", "key": "k"})));
+        assert_eq!(next(&mut rx).await, json!({"type": "index_state", "key": "k", "files": 1, "building": false}));
     }
 }

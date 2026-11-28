@@ -7,6 +7,8 @@ fn folder() -> (tempfile::TempDir, tempfile::TempDir) {
     std::fs::write(d.path().join(".gitignore"), "gen/\n").expect("w");
     std::fs::create_dir_all(d.path().join("gen")).expect("dir");
     std::fs::write(d.path().join("gen/run.rs"), "fn run_tools() {}\n").expect("w");
+    // Not text: kept as unread, so that it is not read again (nor the index written again) each time.
+    std::fs::write(d.path().join("src/blob.c"), [0x66, 0xff, 0xfe]).expect("w");
     (d, tempfile::tempdir().expect("data"))
 }
 

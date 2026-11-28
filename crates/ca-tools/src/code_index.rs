@@ -35,6 +35,8 @@ pub struct Entry {
     pub hash: u64,
     /// A secret's file (by its name or its text): nothing else of it is kept.
     pub secret: bool,
+    /// Not text, or not readable: nothing else of it is kept (and it is not read again until it changes).
+    pub unread: bool,
     pub symbols: Vec<Sym>,
     pub imports: Vec<String>,
     /// The identifiers it uses, sorted.
@@ -56,6 +58,7 @@ impl Entry {
             modified,
             hash,
             secret: false,
+            unread: false,
             symbols: declarations(rel, text),
             imports: parse::imports(rel, text),
             names,
@@ -159,7 +162,7 @@ impl CodeIndex {
     pub fn state(&self) -> State {
         let h = self.held();
         State {
-            files: h.files.values().filter(|e| !e.secret).count(),
+            files: h.files.values().filter(|e| !e.secret && !e.unread).count(),
             symbols: h.files.values().map(|e| e.symbols.len()).sum(),
             whole: h.whole,
             off: self.is_off(),
@@ -277,13 +280,20 @@ impl CodeIndex {
                 files.insert(rel, Arc::new(Entry { size, modified, secret: true, ..Entry::default() }));
                 continue;
             }
-            let Ok(bytes) = std::fs::read(e.path()) else { continue };
+            let unread = || Arc::new(Entry { size, modified, unread: true, ..Entry::default() });
+            let Ok(bytes) = std::fs::read(e.path()) else {
+                files.insert(rel, unread());
+                continue;
+            };
             let hash = fnv(&bytes);
-            if let Some(was) = was.filter(|w| w.hash == hash && !w.secret) {
+            if let Some(was) = was.filter(|w| w.hash == hash && !w.secret && !w.unread) {
                 files.insert(rel, Arc::new(Entry { size, modified, ..(**was).clone() }));
                 continue;
             }
-            let Ok(text) = String::from_utf8(bytes) else { continue };
+            let Ok(text) = String::from_utf8(bytes) else {
+                files.insert(rel, unread());
+                continue;
+            };
             files.insert(rel.clone(), Arc::new(Entry::of(&rel, &text, size, modified)));
         }
         if whole {

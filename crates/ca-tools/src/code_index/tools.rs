@@ -345,8 +345,8 @@ impl Tool for CodeOutline {
             Some(e) if e.secret => {
                 Output::error(format!("{rel} is kept out of the code index: it looks like a secret's."))
             }
-            Some(e) => Output::ok(outline(&rel, &e)),
-            None => Output::error(format!(
+            Some(e) if !e.unread => Output::ok(outline(&rel, &e)),
+            _ => Output::error(format!(
                 "{rel} is not in the code index: it is missing, ignored by git, over 1 MB, not text, or in a language it does not read."
             )),
         }
