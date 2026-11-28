@@ -560,9 +560,7 @@ pub(crate) fn regions_of(path: &str, editor: &Editor) -> Rc<Vec<(usize, usize)>>
 
 /// A file's regions in its text, found again only when the text is another.
 fn regions_in(path: &str, text: &Rope) -> Rc<Vec<(usize, usize)>> {
-    if let Some(r) =
-        FILES.with(|f| f.borrow().get(path).and_then(|f| f.regions.clone())).filter(|r| r.0.ptr_eq(text))
-    {
+    if let Some(r) = FILES.with(|f| f.borrow().get(path).and_then(|f| f.regions.clone())).filter(|r| r.0.ptr_eq(text)) {
         return r.1;
     }
     SCANS.with(|s| s.set(s.get() + 1));
@@ -1205,7 +1203,17 @@ mod tests {
         assert_eq!(scans() - before, 2, "edited: looked for again once");
         // How long a long file's regions take to find (printed: an edit has them found once).
         let lines = if cfg!(debug_assertions) { 9_999 } else { 99_999 };
-        let long: String = (0..lines).map(|i| if i % 3 == 2 { "}\n" } else if i % 3 == 0 { "fn a() {\n" } else { "  b\n" }).collect();
+        let long: String = (0..lines)
+            .map(|i| {
+                if i % 3 == 2 {
+                    "}\n"
+                } else if i % 3 == 0 {
+                    "fn a() {\n"
+                } else {
+                    "  b\n"
+                }
+            })
+            .collect();
         let big = Rc::new(TextDocument::new(ui.scope, &long));
         attach(ui, "big.rs", &big);
         let at = std::time::Instant::now();

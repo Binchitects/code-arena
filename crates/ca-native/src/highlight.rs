@@ -1496,12 +1496,17 @@ mod tests {
             ("a character typed", Selection::caret(offset(10, 0)), "x", 2),
             ("a line broken", Selection::caret(offset(20, 3)), "\n", 3),
             ("a line taken away", Selection::region(offset(30, 0), offset(31, 0)), "", 2),
-            ("two carets typed", {
-                let mut s = Selection::new();
-                s.add_region(SelRegion::caret(offset(40, 0)));
-                s.add_region(SelRegion::caret(offset(50, 0)));
-                s
-            }, "y", 12),
+            (
+                "two carets typed",
+                {
+                    let mut s = Selection::new();
+                    s.add_region(SelRegion::caret(offset(40, 0)));
+                    s.add_region(SelRegion::caret(offset(50, 0)));
+                    s
+                },
+                "y",
+                12,
+            ),
             ("a comment opened", Selection::caret(offset(60, 0)), "/*", u64::MAX),
             ("the comment closed", Selection::caret(offset(70, 0)), "*/", u64::MAX),
         ];
