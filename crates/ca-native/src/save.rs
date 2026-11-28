@@ -38,6 +38,8 @@ pub enum How {
     Auto,
     /// Overwrite: over whatever is on disk now.
     Overwrite,
+    /// The Save of Exit's question: as Asked, but not formatted, since the window does not wait for a formatter.
+    Exiting,
 }
 
 /// What saving keeps while the window is open.
@@ -164,9 +166,20 @@ pub fn save(ui: Ui, path: &str, send: &Send, how: How) {
     if !tab.is_file() {
         return;
     }
-    if how == How::Asked {
+    if matches!(how, How::Asked | How::Exiting) {
         participants(ui, &tab);
     }
+    // Format on save (`format.rs`) sends the file itself once its formatter answered, or its time is up.
+    if how == How::Asked && crate::format::before_save(ui, &tab, send) {
+        return;
+    }
+    write(ui, path, send, how);
+}
+
+/// A file tab's text sent to be saved as it is now, with when it was read: what `save` ends with, after what is
+/// done to a file as it is saved.
+pub fn write(ui: Ui, path: &str, send: &Send, how: How) {
+    let Some(tab) = ui.tab(path).filter(|t| t.is_file()) else { return };
     let text = tab.text();
     ui.state::<Saves>().sent.update(|s| {
         s.insert(path.to_string(), (hash_of(&text), how == How::Auto));
@@ -319,7 +332,7 @@ fn exit(ui: Ui, send: &Send) {
         .open(ui, move |a| match a.button {
             Some(0) => {
                 for p in &dirty {
-                    save(ui, p, &send, How::Asked);
+                    save(ui, p, &send, How::Exiting);
                 }
                 floem::action::exec_after(Duration::from_millis(300), |_| floem::quit_app());
             }
