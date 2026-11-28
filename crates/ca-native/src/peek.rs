@@ -129,7 +129,7 @@ pub fn close(ui: Ui) {
         crate::decor::clear(ui, "peek", &key_of(&path));
     }
     p.preview.set(None);
-    if let Some(id) = s.editor.editor_view_id.get_untracked() {
+    if let Some(id) = s.editor.editor_view_id.try_get_untracked().flatten() {
         id.request_focus();
     }
 }
@@ -209,8 +209,8 @@ fn said(line: &str, p: &Place) -> (String, (usize, usize)) {
 }
 
 /// A line of a file the peek can read (its tab's, or the copy read for it).
-fn line_of(ui: Ui, send: &Send, path: &str, n: usize) -> Option<String> {
-    let (doc, _) = navigate::doc_of(ui, send, path)?;
+fn line_of(ui: Ui, path: &str, n: usize) -> Option<String> {
+    let (doc, _) = navigate::have(ui, path, false)?;
     let rope = doc.rope_text();
     (n <= rope.last_line()).then(|| rope.line_content(n).to_string())
 }
@@ -229,7 +229,8 @@ fn layer(ui: Ui, send: Send) -> floem::AnyView {
         None => s.hide(),
         Some(sh) => {
             let e = &sh.editor;
-            let (o, v) = (e.window_origin.get(), e.viewport.get());
+            // Its editor gone (its view built again): nothing to stand under.
+            let (Some(o), Some(v)) = (e.window_origin.try_get(), e.viewport.try_get()) else { return s.hide() };
             let line_h = f64::from(e.line_height(0));
             let (_, bottom) = e.points_of_offset(sh.offset, CursorAffinity::Forward);
             // At the editor's whole width, gutter too: the first view around its text that begins left of it.
@@ -264,6 +265,14 @@ fn body(ui: Ui, send: Send, s: Rc<Shown>) -> impl IntoView {
     let nav = ui.state::<navigate::Nav>();
     let t = ui.colors;
     let places = Rc::new(s.places.clone());
+    // Each file without a tab asked for once, as the peek opens (the list only looks; the preview asks again).
+    let mut asked: Vec<&str> = Vec::new();
+    for pl in places.iter() {
+        if !asked.contains(&pl.path.as_str()) {
+            asked.push(&pl.path);
+            navigate::doc_of(ui, &send, &pl.path);
+        }
+    }
     let current: Memo<Option<Place>> = {
         let places = places.clone();
         create_memo(move |_| places.get(p.at.get()).cloned())
@@ -317,6 +326,9 @@ fn body(ui: Ui, send: Send, s: Rc<Shown>) -> impl IntoView {
         if path != c.path {
             return;
         }
+        if e.cursor.try_get_untracked().is_none() {
+            return;
+        }
         let rope = e.text();
         let at = crate::lsp::sync::offset(&rope, &serde_json::json!({"line": c.from.0, "character": c.from.1}));
         e.cursor.update(|cur| cur.set_insert(Selection::caret(at)));
@@ -329,10 +341,10 @@ fn body(ui: Ui, send: Send, s: Rc<Shown>) -> impl IntoView {
     });
     // The list.
     let row_list: Memo<im::Vector<Row>> = {
-        let (places, send) = (places.clone(), send.clone());
+        let places = places.clone();
         create_memo(move |_| {
             nav.came.track();
-            let lines = |f: &str, n: usize| line_of(ui, &send, f, n);
+            let lines = |f: &str, n: usize| line_of(ui, f, n);
             p.closed.with(|c| rows(&places, c, &lines)).into_iter().collect()
         })
     };
@@ -577,7 +589,7 @@ pub fn rename_box(ui: Ui, send: Send, r: Rc<Renaming>, t: RwSignal<crate::colors
     let _ = send;
     v_stack((field, hint)).style(move |s| {
         let c = t.get();
-        let (o, v) = (e.window_origin.get(), e.viewport.get());
+        let (Some(o), Some(v)) = (e.window_origin.try_get(), e.viewport.try_get()) else { return s.hide() };
         let (top, bottom) = e.points_of_offset(from, CursorAffinity::Forward);
         s.absolute()
             .inset_left(o.x + top.x - v.x0 - 6.0)
@@ -605,6 +617,10 @@ pub fn register(ui: Ui, _send: &Send) {
         let active = ui.active.get();
         if last.is_some_and(|l| l != active) {
             close(ui);
+            let nav = ui.state::<navigate::Nav>();
+            if nav.rename.with_untracked(Option::is_some) {
+                nav.rename.set(None);
+            }
         }
         active
     });

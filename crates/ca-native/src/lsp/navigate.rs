@@ -379,22 +379,29 @@ pub fn forget(path: &str) {
     FILES.with(|f| f.borrow_mut().waiting.remove(path));
 }
 
-/// The document a peek shows a file from: its tab's (true: it may be edited there), else the one kept from reading
-/// it; none while it is being read (asked for here; `Nav::came` is counted once it has come).
-pub fn doc_of(ui: Ui, send: &Send, path: &str) -> Option<(Rc<TextDocument>, bool)> {
+/// A file's document as `doc_of` finds it, never asked for: its tab's, else the one kept (made the last used when
+/// `touch`).
+pub fn have(ui: Ui, path: &str, touch: bool) -> Option<(Rc<TextDocument>, bool)> {
     if let Some(tab) = ui.tab(path).filter(|t| t.is_file()) {
         return Some((tab.doc.clone(), true));
     }
-    let kept = FILES.with(|f| {
+    FILES.with(|f| {
         let mut f = f.borrow_mut();
         let at = f.kept.iter().position(|(p, _)| p == path)?;
-        let k = f.kept.remove(at);
-        let doc = k.1.clone();
-        f.kept.push(k);
-        Some(doc)
-    });
-    if let Some(k) = kept {
-        return Some((k.doc.clone(), false));
+        let doc = f.kept[at].1.doc.clone();
+        if touch {
+            let k = f.kept.remove(at);
+            f.kept.push(k);
+        }
+        Some((doc, false))
+    })
+}
+
+/// The document a peek shows a file from: its tab's (true: it may be edited there), else the one kept from reading
+/// it; none while it is being read (asked for here; `Nav::came` is counted once it has come).
+pub fn doc_of(ui: Ui, send: &Send, path: &str) -> Option<(Rc<TextDocument>, bool)> {
+    if let Some(found) = have(ui, path, true) {
+        return Some(found);
     }
     if FILES.with(|f| f.borrow().waiting.contains_key(path)) {
         return None;
@@ -630,7 +637,7 @@ pub fn close_box(ui: Ui) {
     let nav = ui.state::<Nav>();
     let Some(r) = nav.rename.get_untracked() else { return };
     nav.rename.set(None);
-    if let Some(id) = r.editor.editor_view_id.get_untracked() {
+    if let Some(id) = r.editor.editor_view_id.try_get_untracked().flatten() {
         id.request_focus();
     }
 }
@@ -838,9 +845,12 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             }
             true
         }
-        "saved" | "stats" | "changed" => {
-            let path = m["path"].as_str().unwrap_or("");
-            FILES.with(|f| f.borrow_mut().kept.retain(|(p, _)| p != path));
+        "saved" | "stats" | "created" | "deleted" | "renamed" => {
+            let mut gone = sync::watched(m);
+            if let Some(p) = m["path"].as_str() {
+                gone.push((p.to_string(), 2));
+            }
+            FILES.with(|f| f.borrow_mut().kept.retain(|(p, _)| !gone.iter().any(|(g, _)| g == p)));
             false
         }
         _ => false,
