@@ -39,11 +39,6 @@ pub const READY: bool = true;
 
 /// The view, while the session has started no task.
 const NONE_YET: &str = "No tasks in this session yet.";
-/// What the help says.
-const HELP: &str = "When the agent hands a piece of work to a sub-agent, the sub-agent works here in a context of its \
-                    own and reports back; the agent reads its report. Several run at once. Open one to see what it \
-                    was asked, its steps and its report, or stop it. With + you start a task of your own: it works in \
-                    the background, and its report reaches the agent with your next message.";
 /// "New Task…".
 pub const NEW_TASK: &str = "codeArena.tasks.new";
 /// The most of what a task of the person's is to do, and of its name.
@@ -903,7 +898,7 @@ pub fn crew(ui: Ui, send: Send, tools: RwSignal<Vec<Tool>>, start: usize, len: M
     .style(|s| s.gap(4.0).width_full().min_width(0.0))
 }
 
-/// The actions in its title: how many are at work, and the help.
+/// The actions in its title: how many are at work, and New Task (the '?' is every view's, from help.rs).
 pub fn actions(ui: Ui, send: Send) -> Option<AnyView> {
     let (t, st) = (ui.colors, state(ui));
     let add = tooltip(action(t, "add", move || new_task(ui, &send)), || label(|| "New Task…"));
@@ -911,13 +906,7 @@ pub fn actions(ui: Ui, send: Send) -> Option<AnyView> {
     let count = label(move || format!("{} at work", working.get())).style(move |s| {
         s.font_size(11.0).color(t.get().desc).margin_right(4.0).apply_if(working.get() == 0, |s| s.hide())
     });
-    let help = tooltip(
-        action(t, "question", move || {
-            dialog::ask("Tasks").detail(HELP).kind(dialog::Kind::Info).button("OK").no_cancel().open(ui, |_| {})
-        }),
-        || label(|| "About Tasks"),
-    );
-    Some(h_stack((count, add, help)).style(|s| s.items_center()).into_any())
+    Some(h_stack((count, add)).style(|s| s.items_center()).into_any())
 }
 
 /// The form a task of the person's own starts from.
