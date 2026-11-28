@@ -270,7 +270,7 @@ mod tests {
         // Once only, and never the project's top.
         w.add_folder(&other).expect("again");
         w.add_folder(&d.path().join("project")).expect("the top");
-        assert_eq!(wider.folders(), [real.clone()]);
+        assert_eq!(wider.folders(), std::slice::from_ref(&real));
         assert!(wider.resolve(&other.join("b.rs").to_string_lossy()).is_ok());
         assert_eq!(w.folder_of(&real.join("b.rs")), Some(real.clone()));
         assert_eq!(w.folder_of(&outer.join("project")), None);

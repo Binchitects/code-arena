@@ -580,7 +580,7 @@ mod tests {
         let other = Arc::new(ws.widened(&project).expect("ok"));
         let missing = restore(&[ws.clone(), other], &data, "/p");
         assert_eq!(missing, [d.path().join("gone").to_string_lossy().into_owned()]);
-        assert_eq!(ws.folders(), [lib.clone()]);
+        assert_eq!(ws.folders(), std::slice::from_ref(&lib));
         let v = told(&ws, &kept, &json!("k"), &missing, None);
         assert_eq!(v["folders"], json!([{"path": lib.to_string_lossy(), "name": "Library"}]));
         assert_eq!(
