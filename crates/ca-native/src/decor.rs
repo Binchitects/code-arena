@@ -97,6 +97,8 @@ pub enum Phantom {
     /// After the line's end with no gap of its own, as a CodeLens's commands (`editorCodeLens.foreground`): the owner
     /// finds a click on it with `Editor::line_col_of_point_with_phantom`.
     Lens,
+    /// After the line's end, as a debugger's inline values (`editor.inlineValuesForeground`).
+    Value,
 }
 
 /// A range's look; what is none is left as it is.
@@ -245,6 +247,7 @@ pub fn merge<'a>(owners: impl IntoIterator<Item = &'a [Mark]>, c: &Colors) -> Me
                         Phantom::EndOfLine(None) => c.desc,
                         Phantom::Ghost => c.ghost_text,
                         Phantom::Lens => c.code_lens,
+                        Phantom::Value => c.inline_values_fg,
                     };
                     m.lines.entry(*line).or_default().texts.push((*col, text.clone(), *at, on_editor(color, c)));
                 }
@@ -304,11 +307,62 @@ pub type HoverSource = Rc<dyn Fn(Ui, &Editor, &str, usize, Box<dyn FnOnce(Ui, Ve
 
 thread_local! {
     static HOVER_SOURCE: RefCell<Option<HoverSource>> = const { RefCell::new(None) };
+    static HOVER_FIRST: RefCell<Option<HoverSource>> = const { RefCell::new(None) };
+    static MARGIN_PRESS: RefCell<Option<MarginPress>> = const { RefCell::new(None) };
 }
 
 /// Where the words' hovers come from besides the marks (the language servers' client says, once).
 pub fn hover_source(source: impl Fn(Ui, &Editor, &str, usize, Box<dyn FnOnce(Ui, Vec<String>)>) + 'static) {
     HOVER_SOURCE.with(|h| *h.borrow_mut() = Some(Rc::new(source)));
+}
+
+/// The source asked before the other (the debugger's values while the program is stopped): what it says is shown
+/// in place of the other's; when it says nothing, the other is asked.
+pub fn hover_source_first(source: impl Fn(Ui, &Editor, &str, usize, Box<dyn FnOnce(Ui, Vec<String>)>) + 'static) {
+    HOVER_FIRST.with(|h| *h.borrow_mut() = Some(Rc::new(source)));
+}
+
+/// The hover sources in the order they are asked.
+fn hover_sources() -> Vec<HoverSource> {
+    let first = HOVER_FIRST.with(|h| h.borrow().clone());
+    first.into_iter().chain(HOVER_SOURCE.with(|h| h.borrow().clone())).collect()
+}
+
+/// Asks the sources in turn: the first that says something is the answer.
+fn ask_sources(
+    ui: Ui,
+    sources: Vec<HoverSource>,
+    editor: Editor,
+    path: String,
+    offset: usize,
+    done: Box<dyn FnOnce(Ui, Vec<String>)>,
+) {
+    let mut rest = sources.into_iter();
+    let Some(source) = rest.next() else { return done(ui, Vec::new()) };
+    let rest: Vec<HoverSource> = rest.collect();
+    let (again, at) = (editor.clone(), path.clone());
+    source(
+        ui,
+        &editor,
+        &path,
+        offset,
+        Box::new(move |ui, docs| {
+            if docs.is_empty() && !rest.is_empty() {
+                ask_sources(ui, rest, again, at, offset, done);
+            } else {
+                done(ui, docs);
+            }
+        }),
+    );
+}
+
+/// What a press in the glyph margin does where the glyph there has no click of its own (none there, or a
+/// right-click): given the file, the line (from 0), and for a right-click where its menu opens.
+pub type MarginPress = Rc<dyn Fn(Ui, &Send, &str, usize, Option<crate::widgets::popup::At>)>;
+
+/// What a press in the glyph margin does (the breakpoints say, once).
+pub fn on_margin_press(f: impl Fn(Ui, &Send, &str, usize, Option<crate::widgets::popup::At>) + 'static) {
+    MARGIN_PRESS.with(|m| *m.borrow_mut() = Some(Rc::new(f)));
 }
 
 #[derive(Clone, Copy)]
@@ -349,15 +403,17 @@ impl Hover {
             if self.asked.try_get_untracked() != Some(n) {
                 return;
             }
-            let ask = source.zip(HOVER_SOURCE.with(|h| h.borrow().clone())).zip(wanted.word.clone());
+            let sources = hover_sources();
+            let ask = source.filter(|_| !sources.is_empty()).zip(wanted.word.clone());
             if !wanted.texts.is_empty() {
                 self.shown.set(Some(wanted.clone()));
             }
-            let Some((((editor, offset), source), (path, ..))) = ask else { return };
-            source(
+            let Some(((editor, offset), (path, ..))) = ask else { return };
+            ask_sources(
                 ui,
-                &editor,
-                &path,
+                sources,
+                editor,
+                path,
                 offset,
                 Box::new(move |_, docs| {
                     if self.asked.try_get_untracked() != Some(n) || (docs.is_empty() && wanted.texts.is_empty()) {
@@ -390,7 +446,7 @@ fn hover_over(ui: Ui, editor: &Editor, path: &str, local: Point, win: Point) {
     };
     // The word under the pointer, for the hover source (`editor.hover.enabled`).
     let asks = in_text
-        && HOVER_SOURCE.with(|h| h.borrow().is_some())
+        && !hover_sources().is_empty()
         && crate::settings::now(ui, "editor.hover.enabled", None).as_bool() != Some(false);
     let word = asks
         .then(|| {
@@ -535,6 +591,7 @@ pub fn phantoms(path: &str, line: usize, len: usize) -> Vec<PhantomText> {
                 // VS Code leaves a gap after the line's text.
                 Phantom::EndOfLine(_) => (PhantomTextKind::Diagnostic, len, format!("    {text}"), None),
                 Phantom::Lens => (PhantomTextKind::Diagnostic, len, text.clone(), None),
+                Phantom::Value => (PhantomTextKind::Diagnostic, len, format!("  {text}"), None),
                 Phantom::Ghost => {
                     (PhantomTextKind::Completion, (*col).min(len), text.clone(), Some(CursorAffinity::Backward))
                 }
@@ -747,17 +804,26 @@ pub fn around<V: IntoView + 'static>(ui: Ui, view: V, editor: &Editor, path: &st
     let (hovered, hover_path) = (editor.clone(), path.to_string());
     let shown = editor.clone();
     let path = path.to_string();
+    let margin_id = margin.id;
     let margin = margin
         .on_event(EventListener::PointerDown, move |e| {
             let Event::PointerDown(p) = e else { return EventPropagation::Continue };
             let Some(line) = line_at(&shown, p.pos.y) else { return EventPropagation::Continue };
             let glyph = of(&path).and_then(|m| m.lines.get(&line).and_then(|l| l.glyph.clone()));
-            match (glyph.and_then(|g| g.click), ui.out.get_untracked()) {
-                (Some(click), Some(send)) => {
-                    click(ui, &send, line);
+            let Some(send) = ui.out.get_untracked() else { return EventPropagation::Continue };
+            let right = p.button.is_secondary();
+            if let Some(click) = glyph.and_then(|g| g.click).filter(|_| !right) {
+                click(ui, &send, line);
+                return EventPropagation::Stop;
+            }
+            let press = MARGIN_PRESS.with(|m| m.borrow().clone());
+            match press.filter(|_| p.button.is_primary() || right) {
+                Some(press) => {
+                    let at = right.then(|| crate::widgets::popup::At::pointer(margin_id, e));
+                    press(ui, &send, &path, line, at);
                     EventPropagation::Stop
                 }
-                _ => EventPropagation::Continue,
+                None => EventPropagation::Continue,
             }
         })
         .style(|s| s.absolute().inset_left(0.0).inset_top(0.0).width(MARGIN).height_full());

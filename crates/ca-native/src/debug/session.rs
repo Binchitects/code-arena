@@ -100,7 +100,11 @@ pub type Configure = Rc<dyn Fn(Ui, &Session) -> Vec<(String, Value)>>;
 thread_local! {
     static LISTENERS: RefCell<Vec<Listener>> = const { RefCell::new(Vec::new()) };
     static CONFIGURE: RefCell<Vec<Configure>> = const { RefCell::new(Vec::new()) };
+    static CONFIGURED: RefCell<Vec<Configured>> = const { RefCell::new(Vec::new()) };
 }
+
+/// What hears the answers to the configuration's requests: the session, the command, its arguments, the response.
+pub type Configured = Rc<dyn Fn(Ui, &Send, &Session, &str, &Value, &Value)>;
 
 /// This part's state in a window.
 #[derive(Clone, Copy)]
@@ -174,6 +178,11 @@ pub fn on_configure(f: impl Fn(Ui, &Session) -> Vec<(String, Value)> + 'static) 
     CONFIGURE.with(|c| c.borrow_mut().push(Rc::new(f)));
 }
 
+/// Hears the responses to the requests sent before configurationDone (the breakpoints verified, or not).
+pub fn on_configured(f: impl Fn(Ui, &Send, &Session, &str, &Value, &Value) + 'static) {
+    CONFIGURED.with(|c| c.borrow_mut().push(Rc::new(f)));
+}
+
 /// A request to a session's adapter; `reply` gets its response.
 pub fn request(
     ui: Ui,
@@ -189,6 +198,12 @@ pub fn request(
     d.pending.with_untracked(|p| p.borrow_mut().insert((id.to_string(), seq), Box::new(reply)));
     let msg = json!({"seq": seq, "type": "request", "command": command, "arguments": arguments});
     send(json!({"type": "dap_send", "id": id, "client": d.client.get_untracked(), "msg": msg}));
+}
+
+/// This window, as the driver tells the windows apart (the `client` of its requests).
+#[allow(dead_code)] // For the parts' tests, and the views, which build on this.
+pub fn client(ui: Ui) -> String {
+    state(ui).client.get_untracked()
 }
 
 /// Stops a session (and the others of its compound, when it stops them all).
@@ -549,7 +564,12 @@ fn configure(ui: Ui, send: &Send, s: &Session) {
     }
     for (command, args) in asks {
         let (left, finish) = (left.clone(), finish.clone());
-        request(ui, send, &s.id, &command, args, move |ui, send, _| {
+        let (session, asked) = (s.clone(), args.clone());
+        let heard = command.clone();
+        request(ui, send, &s.id, &command, args, move |ui, send, r| {
+            for f in CONFIGURED.with(|c| c.borrow().clone()) {
+                f(ui, send, &session, &heard, &asked, r);
+            }
             left.set(left.get().saturating_sub(1));
             if left.get() == 0 {
                 finish(ui, send);
