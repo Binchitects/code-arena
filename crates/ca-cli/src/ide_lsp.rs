@@ -204,7 +204,7 @@ fn sandbox(sh: &Shared, settings: &Settings) -> Result<Option<ca_tools::sandbox:
             Ok(Some(ca_tools::sandbox::Sandbox::new(
                 kind,
                 false,
-                sh.workspace.allowed(),
+                &sh.workspace.allowed(),
                 &extra,
                 dirs::home_dir().as_deref(),
                 &own,

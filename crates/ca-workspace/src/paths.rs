@@ -1,7 +1,13 @@
 //! What the agent's tools may touch: the working directory and the folders added beside it, nothing else. A link
 //! is followed as the system follows it, so a link inside that leads outside counts as outside.
+//!
+//! Besides the folders given at the start (`--add-dir`, `tools.allowedPaths`), the IDE's window adds folders to the
+//! workspace while it runs (Add Folder to Workspace, a `.code-workspace` file opened). Those are shared by every
+//! copy of the workspace and every one made from it with [`Workspace::widened`], so a folder added for the window
+//! is one the agent's tools may use at once.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 /// A path the tools may not use, and why.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -17,8 +23,17 @@ pub struct Workspace {
     cwd: PathBuf,
     /// The repository's root (the folder holding `.git`), else the working directory.
     root: PathBuf,
-    /// The working directory and the folders added, links resolved.
+    /// The working directory and the folders given at the start, links resolved.
     allowed: Vec<PathBuf>,
+    /// The folders the window added while it runs, and the `.code-workspace` file they came from.
+    added: Arc<RwLock<Added>>,
+}
+
+/// The workspace's folders added while it runs: each a whole real path, in the order added.
+#[derive(Debug, Default)]
+struct Added {
+    folders: Vec<PathBuf>,
+    file: Option<PathBuf>,
 }
 
 /// More links than this on one path is a loop, as the system says (ELOOP).
@@ -33,7 +48,59 @@ impl Workspace {
             let p = if a.is_absolute() { a.clone() } else { cwd.join(a) };
             allowed.push(std::fs::canonicalize(&p)?);
         }
-        Ok(Self { cwd, root, allowed })
+        Ok(Self { cwd, root, allowed, added: Arc::default() })
+    }
+
+    /// This workspace with one more folder given at the start, its added folders still shared with this one.
+    pub fn widened(&self, also: &Path) -> std::io::Result<Self> {
+        let mut w = self.clone();
+        w.allowed.push(std::fs::canonicalize(also)?);
+        Ok(w)
+    }
+
+    /// A folder added to the workspace (once; never the project's own top): its real path.
+    pub fn add_folder(&self, dir: &Path) -> std::io::Result<PathBuf> {
+        let real = std::fs::canonicalize(dir)?;
+        if !real.is_dir() {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotADirectory, "not a folder"));
+        }
+        if real != self.root
+            && let Ok(mut a) = self.added.write()
+            && !a.folders.contains(&real)
+        {
+            a.folders.push(real.clone());
+        }
+        Ok(real)
+    }
+
+    /// A folder taken out of the workspace; false when it was not in it.
+    pub fn remove_folder(&self, dir: &Path) -> bool {
+        let Ok(mut a) = self.added.write() else { return false };
+        let before = a.folders.len();
+        a.folders.retain(|f| f != dir);
+        a.folders.len() != before
+    }
+
+    /// The folders added while it runs, in the order added.
+    pub fn folders(&self) -> Vec<PathBuf> {
+        self.added.read().map(|a| a.folders.clone()).unwrap_or_default()
+    }
+
+    /// The added folder a real path is in (the folder itself too), when it is in one.
+    pub fn folder_of(&self, real: &Path) -> Option<PathBuf> {
+        self.added.read().ok()?.folders.iter().find(|f| real.starts_with(f)).cloned()
+    }
+
+    /// The `.code-workspace` file the folders came from, when one is open.
+    pub fn file(&self) -> Option<PathBuf> {
+        self.added.read().ok()?.file.clone()
+    }
+
+    /// The `.code-workspace` file open (none: the folders are not kept in one).
+    pub fn set_file(&self, file: Option<PathBuf>) {
+        if let Ok(mut a) = self.added.write() {
+            a.file = file;
+        }
     }
 
     pub fn cwd(&self) -> &Path {
@@ -49,8 +116,11 @@ impl Workspace {
         self.root.join(".git").exists()
     }
 
-    pub fn allowed(&self) -> &[PathBuf] {
-        &self.allowed
+    /// The working directory, the folders given at the start and those added since.
+    pub fn allowed(&self) -> Vec<PathBuf> {
+        let mut all = self.allowed.clone();
+        all.extend(self.folders());
+        all
     }
 
     /// A tool's path (relative to the working directory, or whole) as the real path it names, when that is inside.
@@ -65,7 +135,7 @@ impl Workspace {
         let given = git_bash_path(path);
         let joined = if given.is_absolute() { given } else { self.cwd.join(given) };
         let real = real_path(&joined, 0).map_err(|e| outside(&e))?;
-        if self.allowed.iter().any(|a| real.starts_with(a)) { Ok(real) } else { Err(outside("it leads out of them")) }
+        if self.allowed().iter().any(|a| real.starts_with(a)) { Ok(real) } else { Err(outside("it leads out of them")) }
     }
 
     /// A real path as people read it: relative to the working directory when inside it.
@@ -185,6 +255,32 @@ mod tests {
         let (d, _w, outer) = ws();
         let w = Workspace::open(&d.path().join("project"), &[d.path().to_path_buf()]).expect("open");
         assert_eq!(w.resolve("../secret.txt").expect("allowed"), outer.join("secret.txt"));
+    }
+
+    #[test]
+    fn a_folder_added_while_it_runs_is_inside_for_every_copy_until_it_is_taken_out() {
+        let (d, w, outer) = ws();
+        let other = d.path().join("other");
+        std::fs::create_dir_all(&other).expect("mkdir");
+        std::fs::write(other.join("b.rs"), "").expect("write");
+        let wider = w.widened(d.path().join("project").as_path()).expect("widened");
+        assert!(w.resolve(&other.join("b.rs").to_string_lossy()).is_err());
+        let real = w.add_folder(&other).expect("added");
+        assert_eq!(real, outer.join("other"));
+        // Once only, and never the project's top.
+        w.add_folder(&other).expect("again");
+        w.add_folder(&d.path().join("project")).expect("the top");
+        assert_eq!(wider.folders(), [real.clone()]);
+        assert!(wider.resolve(&other.join("b.rs").to_string_lossy()).is_ok());
+        assert_eq!(w.folder_of(&real.join("b.rs")), Some(real.clone()));
+        assert_eq!(w.folder_of(&outer.join("project")), None);
+        assert!(w.add_folder(&other.join("b.rs")).is_err(), "a file is no folder");
+        assert!(w.add_folder(&d.path().join("gone")).is_err());
+        w.set_file(Some(outer.join("x.code-workspace")));
+        assert_eq!(wider.file(), Some(outer.join("x.code-workspace")));
+        assert!(wider.remove_folder(&real));
+        assert!(!w.remove_folder(&real));
+        assert!(w.resolve(&other.join("b.rs").to_string_lossy()).is_err());
     }
 
     #[test]
