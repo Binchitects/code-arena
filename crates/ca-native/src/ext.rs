@@ -212,6 +212,7 @@ pub const MODULES: &[Module] = &[
     module!(scm::quick_diff),
     module!(scm::repos),
     module!(scm::tree),
+    module!(security_review),
     module!(sessions),
     module!(sessions_arena),
     module!(settings),
