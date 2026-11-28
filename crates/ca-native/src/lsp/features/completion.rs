@@ -400,6 +400,61 @@ mod tests {
     }
 
     #[test]
+    fn the_server_is_asked_at_the_caret_and_a_suggestion_taken_is_resolved_for_its_import_and_command() {
+        use super::super::tests::{from_server, ready, to_server};
+        let caps = json!({"textDocumentSync": 2, "completionProvider": {"resolveProvider": true, "triggerCharacters": ["."]},
+            "executeCommandProvider": {"commands": ["ra.applied"]}});
+        let (ui, send, asked, client, told, editor) = ready("fn main() { foo.ba }\n", caps);
+        assert_eq!(told["textDocument"]["completion"]["completionItem"]["snippetSupport"], true);
+        assert_eq!(triggers(ui, "src/main.rs"), vec!['.']);
+        editor.cursor.update(|c| c.set_insert(Selection::caret(18)));
+        let a = Ask {
+            path: "src/main.rs",
+            lang: Some("rust"),
+            line: 0,
+            col: 18,
+            offset: 18,
+            word: "ba",
+            trigger: Some('.'),
+            explicit: false,
+            seq: 1,
+            now_only: false,
+        };
+        ask(ui, &send, &a);
+        let sent = to_server(&asked, "textDocument/completion");
+        assert_eq!(sent[0]["params"]["position"], at(0, 18));
+        assert_eq!(sent[0]["params"]["context"], json!({"triggerKind": 2, "triggerCharacter": "."}));
+        // Asked again: the first is cancelled.
+        ask(ui, &send, &a);
+        assert_eq!(to_server(&asked, "$/cancelRequest")[0]["params"]["id"], sent[0]["id"]);
+
+        let asked_about = Rc::new(Asked {
+            server: "rust-analyzer".into(),
+            path: "src/main.rs".into(),
+            text: editor.doc().text(),
+            caret: 18,
+            word_start: 16,
+            defaults: Value::Null,
+            resolves: true,
+        });
+        let raw = json!({"label": "bar", "kind": 2, "data": 7,
+            "textEdit": {"range": {"start": at(0, 16), "end": at(0, 18)}, "newText": "bar()"}});
+        let item = make(ui, &send, &asked_about, raw, false);
+        assert!(item.resolve.is_some(), "resolved when focused: it has no documentation");
+        (item.accept.clone().expect("taken"))(&editor, 16..18);
+        assert_eq!(editor.doc().text().to_string(), "fn main() { foo.bar() }\n");
+        let resolve = to_server(&asked, "completionItem/resolve");
+        assert_eq!(resolve[0]["params"]["data"], 7);
+        let import = json!({"range": {"start": at(0, 0), "end": at(0, 0)}, "newText": "use x::bar;\n"});
+        let answer = json!({"label": "bar", "additionalTextEdits": [import], "command": {"command": "ra.applied", "title": ""}});
+        from_server(ui, &send, &client, json!({"id": resolve[0]["id"], "result": answer}));
+        assert_eq!(editor.doc().text().to_string(), "use x::bar;\nfn main() { foo.bar() }\n");
+        // The caret stays after the suggestion.
+        assert_eq!(editor.cursor.with_untracked(|c| c.offset()), 12 + 21);
+        assert_eq!(to_server(&asked, "workspace/executeCommand")[0]["params"]["command"], "ra.applied");
+    }
+
+    #[test]
     fn a_resolved_suggestion_has_the_servers_fields_in_place_of_its_own() {
         let raw = json!({"label": "a", "data": 1});
         assert_eq!(merged(raw, json!({"documentation": "d", "data": 2})), json!({"label": "a", "data": 2, "documentation": "d"}));
