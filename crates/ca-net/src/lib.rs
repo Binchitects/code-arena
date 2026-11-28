@@ -114,10 +114,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_connection_is_said() {
-        // A port nothing listens on: bind one, then let it go.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
+        // A port that is ours but never listened on: the kernel refuses whoever knocks, and while the socket is held
+        // no one else can take the port and answer (a port bound and let go could be).
+        let held = tokio::net::TcpSocket::new_v4().expect("socket");
+        held.bind("127.0.0.1:0".parse().expect("addr")).expect("bind");
+        let port = held.local_addr().expect("addr").port();
         let err =
             client(None).expect("client").get(format!("http://127.0.0.1:{port}/")).send().await.expect_err("refused");
+        drop(held);
         assert!(matches!(explain(&err), NetError::Connect { .. }), "{:?}", explain(&err));
     }
 }
