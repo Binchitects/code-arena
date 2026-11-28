@@ -51,6 +51,12 @@ Sections used:
 - **Ctrl+F5 runs the chosen configuration.** Run Without Debugging starts the configuration F5 would
   start (the last one picked, else launch.json's first) at once, as VS Code does, instead of asking
   each time; a pick is shown only when launch.json has none.
+- **Debug Console.** The Debug Console panel tab (Ctrl+Shift+Y) shows the focused session's output:
+  the program's standard error in the error colour, the adapter's own messages in the warning
+  colour, escape sequences taken out, the last 5000 lines kept. Type an expression and press Enter
+  to evaluate it in the frame where the program stopped. Up and Down go back through what you
+  evaluated. With gdb, `-exec` runs a gdb command. Clear Console empties it. The console opens as
+  `debug.internalConsoleOptions` says, and Run and Debug shows as `debug.openDebug` says.
 
 ### :bug: Bugs fixed
 
