@@ -186,11 +186,7 @@ pub fn flush(ui: Ui, send: &Send, path: &str) {
             return;
         }
         d.version += 1;
-        let changes = if d.full {
-            vec![json!({"text": d.text.to_string()})]
-        } else {
-            std::mem::take(&mut d.changes)
-        };
+        let changes = if d.full { vec![json!({"text": d.text.to_string()})] } else { std::mem::take(&mut d.changes) };
         d.changes.clear();
         d.full = false;
         let params = json!({"textDocument": {"uri": d.uri, "version": d.version}, "contentChanges": changes});
@@ -394,10 +390,8 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     if changed.is_empty() {
         return false;
     }
-    let changes: Vec<Value> = changed
-        .iter()
-        .filter_map(|(p, kind)| Some(json!({"uri": uri(p)?, "type": kind})))
-        .collect();
+    let changes: Vec<Value> =
+        changed.iter().filter_map(|(p, kind)| Some(json!({"uri": uri(p)?, "type": kind}))).collect();
     for server in client::ready_servers(ui) {
         if client::registered(ui, &server, "workspace/didChangeWatchedFiles") {
             client::notify(ui, send, &server, "workspace/didChangeWatchedFiles", json!({"changes": changes}));
@@ -441,7 +435,10 @@ mod tests {
 
     #[test]
     fn a_servers_sync_is_a_number_or_an_object() {
-        assert_eq!(sync_of(&json!({"textDocumentSync": 2})), Sync { how: How::Incremental, open_close: true, save: Some(false) });
+        assert_eq!(
+            sync_of(&json!({"textDocumentSync": 2})),
+            Sync { how: How::Incremental, open_close: true, save: Some(false) }
+        );
         let o = json!({"textDocumentSync": {"openClose": true, "change": 1, "save": {"includeText": true}}});
         assert_eq!(sync_of(&o), Sync { how: How::Full, open_close: true, save: Some(true) });
         assert_eq!(sync_of(&json!({"textDocumentSync": {"change": 2}})).save, None);
@@ -458,9 +455,13 @@ mod tests {
 
     #[test]
     fn the_files_changed_on_disk_are_said_with_their_kinds() {
-        let stats = json!({"type": "stats", "items": [{"path": "a.rs", "modified": 3}, {"path": "b.rs", "gone": true}]});
+        let stats =
+            json!({"type": "stats", "items": [{"path": "a.rs", "modified": 3}, {"path": "b.rs", "gone": true}]});
         assert_eq!(watched(&stats), vec![("a.rs".into(), 2), ("b.rs".into(), 3)]);
-        assert_eq!(watched(&json!({"type": "renamed", "path": "a", "to": "b"})), vec![("a".into(), 3), ("b".into(), 1)]);
+        assert_eq!(
+            watched(&json!({"type": "renamed", "path": "a", "to": "b"})),
+            vec![("a".into(), 3), ("b".into(), 1)]
+        );
         assert!(watched(&json!({"type": "created", "path": "a", "error": "no"})).is_empty());
     }
 }

@@ -28,14 +28,19 @@ pub fn icon_of(s: &Status) -> &'static str {
 
 /// The item's words: the server's name, and what it does while it is ready.
 pub fn text_of(s: &Status) -> String {
-    if s.phase == Phase::Ready && !s.progress.is_empty() { format!("{}: {}", s.name, s.progress) } else { s.name.clone() }
+    if s.phase == Phase::Ready && !s.progress.is_empty() {
+        format!("{}: {}", s.name, s.progress)
+    } else {
+        s.name.clone()
+    }
 }
 
 /// Its tooltip: the name and version, the state and why.
 pub fn tip_of(s: &Status) -> String {
     let version = if s.version.is_empty() { String::new() } else { format!(" {}", s.version) };
     let detail = if s.detail.is_empty() { String::new() } else { format!(". {}", s.detail) };
-    let install = if s.phase == Phase::Missing && !s.install.is_empty() { format!(" {}", s.install) } else { String::new() };
+    let install =
+        if s.phase == Phase::Missing && !s.install.is_empty() { format!(" {}", s.install) } else { String::new() };
     format!("{}{version}: {}{detail}{install}", s.name, s.words())
 }
 
@@ -43,7 +48,9 @@ pub fn tip_of(s: &Status) -> String {
 pub fn choices(s: &Status) -> Vec<quick::Item> {
     let mut rows = Vec::new();
     if s.phase == Phase::Restricted {
-        rows.push(quick::item("trust", "Manage Workspace Trust").description("its language servers run the folder's code"));
+        rows.push(
+            quick::item("trust", "Manage Workspace Trust").description("its language servers run the folder's code"),
+        );
     }
     if s.phase == Phase::Missing && !s.install.is_empty() {
         rows.push(quick::item("install", "Copy how to install it").description(&s.install));

@@ -64,7 +64,13 @@ impl Server {
         Server {
             id: s("id"),
             name: if s("name").is_empty() { s("id") } else { s("name") },
-            languages: v["languages"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).map(String::from).collect(),
+            languages: v["languages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|l| l.as_str())
+                .map(String::from)
+                .collect(),
             found: v["found"].as_bool().unwrap_or(false),
             path: s("path"),
             version: s("version"),
@@ -715,10 +721,14 @@ fn state(ui: Ui, send: &Send, m: &Value) {
     if let Some(k) = m["kind"].as_str() {
         gone(ui, send, id, error);
         let (phase, why) = match k {
-            "not_trusted" => (Phase::Restricted, "Language servers run the folder's code: they start once you trust the folder."),
+            "not_trusted" => {
+                (Phase::Restricted, "Language servers run the folder's code: they start once you trust the folder.")
+            }
             "missing" => (Phase::Missing, if error.is_empty() { "It is not installed." } else { error }),
             "off" => (Phase::Off, "Turned off in the settings."),
-            "too_many" => (Phase::Failed, if error.is_empty() { "Too many language servers are running." } else { error }),
+            "too_many" => {
+                (Phase::Failed, if error.is_empty() { "Too many language servers are running." } else { error })
+            }
             _ => (Phase::Failed, if error.is_empty() { "It did not start." } else { error }),
         };
         super::super::output::log(ui, id, &s.name, why);
@@ -738,8 +748,8 @@ fn ended(ui: Ui, send: &Send, id: &str, p: &Value) {
     let Some(s) = server(ui, id) else { return };
     let reason = p["reason"].as_str().unwrap_or("It ended.").to_string();
     // A restart asked for here: what ended is the run before it (the next one's start is coming).
-    let restarting = status_of(ui, id).is_some_and(|st| st.phase == Phase::Starting)
-        && !conns(ui).borrow().by.contains_key(id);
+    let restarting =
+        status_of(ui, id).is_some_and(|st| st.phase == Phase::Starting) && !conns(ui).borrow().by.contains_key(id);
     super::super::output::log(ui, id, &s.name, &reason);
     gone(ui, send, id, &reason);
     if restarting {
@@ -851,8 +861,7 @@ fn told(ui: Ui, send: &Send, id: &str, method: &str, params: &Value) {
         }
         "$/progress" => progress(ui, id, params),
         _ => {
-            let handler =
-                NOTIFICATIONS.with(|n| n.borrow().iter().find(|(m, _)| *m == method).map(|(_, f)| f.clone()));
+            let handler = NOTIFICATIONS.with(|n| n.borrow().iter().find(|(m, _)| *m == method).map(|(_, f)| f.clone()));
             if let Some(f) = handler {
                 f(ui, send, id, params);
             }
@@ -1031,7 +1040,10 @@ mod tests {
     }
 
     fn to_server(all: &[Value], method: &str) -> Vec<Value> {
-        all.iter().filter(|m| m["type"] == "lsp_send" && m["msg"]["method"] == method).map(|m| m["msg"].clone()).collect()
+        all.iter()
+            .filter(|m| m["type"] == "lsp_send" && m["msg"]["method"] == method)
+            .map(|m| m["msg"].clone())
+            .collect()
     }
 
     fn from_server(ui: Ui, send: &Send, msg: Value) {
@@ -1059,10 +1071,13 @@ mod tests {
         // Asked before it is ready: sent once it is.
         let answer = Rc::new(RefCell::new(None));
         let got = answer.clone();
-        request(ui, &send, "rust-analyzer", "textDocument/hover", json!({}), move |_, _, r| *got.borrow_mut() = Some(r));
+        request(ui, &send, "rust-analyzer", "textDocument/hover", json!({}), move |_, _, r| {
+            *got.borrow_mut() = Some(r)
+        });
         assert!(to_server(&sent(&asked), "textDocument/hover").is_empty());
 
-        let caps = json!({"textDocumentSync": {"openClose": true, "change": 2, "save": true}, "completionProvider": {}});
+        let caps =
+            json!({"textDocumentSync": {"openClose": true, "change": 2, "save": true}, "completionProvider": {}});
         from_server(ui, &send, json!({"id": init[0]["id"], "result": {"capabilities": caps}}));
         let all = sent(&asked);
         assert_eq!(to_server(&all, "initialized").len(), 1);
@@ -1123,9 +1138,7 @@ mod tests {
     #[test]
     fn a_folder_not_trusted_starts_nothing_and_a_refused_start_says_why() {
         let (ui, send, asked) = window();
-        let item = |state: &str| {
-            json!({"id": "rust-analyzer", "name": "rust-analyzer", "languages": ["rust"], "found": true, "state": state})
-        };
+        let item = |state: &str| json!({"id": "rust-analyzer", "name": "rust-analyzer", "languages": ["rust"], "found": true, "state": state});
         ui.take(&json!({"type": "lsp_servers", "items": [item("restricted")]}), &send);
         consider(ui, &send, &["rust"]);
         assert_eq!(status_of(ui, "rust-analyzer").map(|s| s.phase), Some(Phase::Restricted));

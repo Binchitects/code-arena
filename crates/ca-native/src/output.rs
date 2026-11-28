@@ -218,11 +218,14 @@ fn pick_channel(ui: Ui, send: &Send) {
     let items = names.iter().map(|(id, name)| quick::item(id, name)).collect();
     let current = shown(ui).unwrap_or_default();
     let send = send.clone();
-    quick::pick("").placeholder("Select the output channel to show").items(items).active(&current).open(ui, move |it| {
-        if let Some(it) = it {
-            show(ui, &send, Some(&it.id));
-        }
-    });
+    quick::pick("").placeholder("Select the output channel to show").items(items).active(&current).open(
+        ui,
+        move |it| {
+            if let Some(it) = it {
+                show(ui, &send, Some(&it.id));
+            }
+        },
+    );
 }
 
 /// The rows of a channel: its lines, then its server's standard error (why its start was refused, how it ended).
@@ -289,9 +292,8 @@ pub fn view(ui: Ui, _send: Send) -> AnyView {
             100.0
         })
         .style(move |s| s.size_full().apply_if(all.with(|a| a.is_none()), |s| s.hide()));
-    let empty = label(|| EMPTY).style(move |s| {
-        s.padding(12.0).color(t.get().desc).apply_if(all.with(|a| a.is_some()), |s| s.hide())
-    });
+    let empty = label(|| EMPTY)
+        .style(move |s| s.padding(12.0).color(t.get().desc).apply_if(all.with(|a| a.is_some()), |s| s.hide()));
     stack((filled, empty)).style(move |s| s.size_full().flex_col().background(t.get().panel_bg)).into_any()
 }
 
