@@ -11,16 +11,24 @@
 //!   steps, each a list of pieces `{kind: thinking | text | notice | tool, …}`), or `agent_task{id, error}`.
 //! - `agent_task_stop{id}` [T]: the sub-agent stops where it is; answered by `agent_task_stop{id, text | error}`,
 //!   and its `agent` event follows once it has.
+//! - `agent_task_new{prompt, title?, assistant?, edits}` [T]: a background task of the person's own, run as a
+//!   sub-agent beside the session (as one of Arena's assistants, by its id, or as Code Arena's own). It reads only,
+//!   or with `edits` changes files and runs commands as the session's mode allows, never asking: what it would ask is
+//!   refused (not in plan mode, and one such task at a time). Answered by `agent_task_new{id, text}` once it is in
+//!   the list, or `agent_task_new{error}`; its `agent` events follow, and its report reaches the agent with the
+//!   person's next message.
 //!
 //! Event: `agent{id, call_id, title, assistant, status: working | done | failed | stopped, now, began, ms, tokens,
 //! calls, model, edits, yours}`, when a sub-agent begins, at each piece of its work (at most every
 //! `ca_agent::task::SAY_EVERY` while it streams) and when it ends. `now` is what it is doing ("" once it ended),
 //! `began` when it began (milliseconds since 1970), `ms` how long it has worked, `tokens` how full its window got.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ca_agent::task::{Begun, End, Stop, SubEvent, Work};
+use ca_tools::Tool;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
@@ -30,8 +38,12 @@ use crate::ide_ext::{Area, Ctx, Rule, Shared, send};
 pub struct Here;
 
 impl Area for Here {
-    const MESSAGES: &'static [(&'static str, Rule)] =
-        &[("agent_tasks", Rule::Turn), ("agent_task", Rule::Turn), ("agent_task_stop", Rule::Turn)];
+    const MESSAGES: &'static [(&'static str, Rule)] = &[
+        ("agent_tasks", Rule::Turn),
+        ("agent_task", Rule::Turn),
+        ("agent_task_stop", Rule::Turn),
+        ("agent_task_new", Rule::Turn),
+    ];
 
     fn shared(sh: &Shared, m: &Value) -> bool {
         let book = sh.kept.of::<Book>();
@@ -40,6 +52,7 @@ impl Area for Here {
             "agent_tasks" => book.with(|b| list(b, &sh.session)),
             "agent_task" => book.with(|b| detail(b, &sh.session, id)),
             "agent_task_stop" => book.with(|b| stop(b, &sh.session, id)),
+            "agent_task_new" => new_task(sh, m),
             _ => return false,
         };
         send(&sh.out, reply);
@@ -62,6 +75,11 @@ const MOST_AT_ONCE: usize = 4;
 const MOST_KEPT: usize = 200;
 /// The most of a prompt, a report or a run of thinking or words kept.
 const MOST_TEXT: usize = 20_000;
+
+/// The most of a task's own name.
+const MOST_TITLE: usize = 80;
+/// What the ids of the person's own tasks begin with: never a model's call id.
+const YOURS: &str = "yours-";
 
 /// The sub-agents the driver heard of, in every session it ran.
 #[derive(Default)]
@@ -100,6 +118,8 @@ pub struct Task {
     /// Its last step's answer is complete: its calls are still that step's, its next words begin another.
     step_ended: bool,
     stop: Arc<Stop>,
+    /// One of the person's own tasks, not the agent's.
+    yours: bool,
 }
 
 /// The watch the session's crew is given for a turn: each sub-agent's news, kept and told.
@@ -130,8 +150,15 @@ fn hear(book: &mut Vec<Task>, session: &str, e: SubEvent) -> Option<Value> {
     };
     match e {
         SubEvent::Started(b) => {
-            book.retain(|t| !(t.id == b.call && t.session == session));
-            book.push(begun(b, session));
+            // One of the person's own was put in the book as it was asked for: it keeps its name and assistant.
+            let was = book.iter().position(|t| t.id == b.call && t.session == session).map(|i| book.remove(i));
+            let mut t = begun(b, session);
+            if let Some(was) = was.filter(|w| w.yours) {
+                // What it may do is what the person said, not what its tools could (the mode refuses the rest).
+                (t.title, t.assistant, t.yours, t.edits, t.began, t.began_at) =
+                    (was.title, was.assistant, true, was.edits, was.began, was.began_at);
+            }
+            book.push(t);
             while book.len() > MOST_KEPT {
                 match book.iter().position(|t| t.status != "working") {
                     Some(i) => book.remove(i),
@@ -173,6 +200,7 @@ fn begun(b: Begun, session: &str) -> Task {
         work: vec![vec![]],
         step_ended: false,
         stop: b.stop,
+        yours: false,
     }
 }
 
@@ -256,7 +284,7 @@ fn row(t: &Task) -> Value {
         "calls": t.calls,
         "model": t.model,
         "edits": t.edits,
-        "yours": false,
+        "yours": t.yours,
     })
 }
 
@@ -298,6 +326,166 @@ fn stop(book: &[Task], session: &str, id: &str) -> Value {
         Some(_) => json!({"type": "agent_task_stop", "id": id, "error": "That task has ended already."}),
         None => json!({"type": "agent_task_stop", "id": id, "error": "There is no such task in this session."}),
     }
+}
+
+/// A task of the person's own, as they asked for it: checked, and cut to its limits.
+#[derive(Debug, Clone, PartialEq)]
+struct Asked {
+    prompt: String,
+    title: String,
+    /// One of Arena's assistants, by its id.
+    assistant: Option<String>,
+    edits: bool,
+}
+
+fn asked_of(m: &Value) -> Result<Asked, String> {
+    let prompt = m["prompt"].as_str().unwrap_or("").trim();
+    if prompt.is_empty() {
+        return Err("Say what the task is to do.".into());
+    }
+    let prompt: String = prompt.chars().take(MOST_TEXT).collect();
+    let title = match m["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => t.chars().take(MOST_TITLE).collect(),
+        None => {
+            let first = prompt.lines().next().unwrap_or("").trim();
+            match first.char_indices().nth(60) {
+                Some((i, _)) => format!("{}…", first[..i].trim_end()),
+                None => first.to_string(),
+            }
+        }
+    };
+    let assistant = m["assistant"].as_str().map(str::trim).filter(|a| !a.is_empty()).map(str::to_string);
+    Ok(Asked { prompt, title, assistant, edits: m["edits"] == true })
+}
+
+/// The person's own task put in the book as it was asked for, so that it is listed (and opens) before its
+/// sub-agent begins; or why it may not start.
+fn admit(book: &mut Vec<Task>, session: &str, id: &str, asked: &Asked, mode: &str) -> Result<(), String> {
+    if asked.edits && mode == "plan" {
+        return Err("Not in plan mode: a task that may change files starts once the session is out of it.".into());
+    }
+    if asked.edits && book.iter().any(|t| t.session == session && t.yours && t.edits && t.status == "working") {
+        return Err("A task of yours that may change files is at work already: one such task runs at a time.".into());
+    }
+    let mut t = begun(
+        Begun {
+            call: id.to_string(),
+            name: "sub-agent".into(),
+            description: asked.title.clone(),
+            prompt: asked.prompt.clone(),
+            tools: vec![],
+            model: String::new(),
+            edits: asked.edits,
+            stop: Arc::default(),
+        },
+        session,
+    );
+    t.yours = true;
+    book.push(t);
+    Ok(())
+}
+
+/// `agent_task_new`: the task listed, and its sub-agent begun beside the session.
+fn new_task(sh: &Shared, m: &Value) -> Value {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let asked = match asked_of(m) {
+        Ok(a) => a,
+        Err(e) => return json!({"type": "agent_task_new", "error": e}),
+    };
+    let Some(crew) = sh.crew.lock().ok().and_then(|c| c.clone()) else {
+        return json!({"type": "agent_task_new", "error": "Sub-agents are not set up in this session."});
+    };
+    let id = format!("{YOURS}{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let book = sh.kept.of::<Book>();
+    if let Err(e) = book.with(|b| admit(b, &sh.session, &id, &asked, &sh.was.mode)) {
+        return json!({"type": "agent_task_new", "error": e});
+    }
+    if let Some(r) = book.with(|b| b.iter().find(|t| t.id == id && t.session == sh.session).map(row)) {
+        send(&sh.out, r);
+    }
+    let mode = ca_agent::Mode::parse(&sh.was.mode).unwrap_or(crew.policy.mode);
+    let text = format!("{} started.", asked.title);
+    tokio::spawn(run_own(sh.clone(), crew, id.clone(), asked, mode));
+    json!({"type": "agent_task_new", "id": id, "text": text})
+}
+
+/// The person's task at work: as their assistant (when they chose one), reading only or as the mode allows, never
+/// asking. Its report waits for the person's next message.
+async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: Asked, mode: ca_agent::Mode) {
+    let book = sh.kept.of::<Book>();
+    let end = |status: &'static str, error: String| {
+        let r = book.with(|b| {
+            let t = b.iter_mut().find(|t| t.id == id && t.session == sh.session)?;
+            ended(t, End { status, report: String::new(), error: Some(error) });
+            Some(row(t))
+        });
+        if let Some(r) = r {
+            send(&sh.out, r);
+        }
+    };
+    if let Some(wanted) = &asked.assistant {
+        let found = match &sh.arena {
+            Some(arena) => arena.assistants().await.map_err(|e| format!("Arena did not list its assistants: {e}")),
+            None => Err("Sign in to Arena to work as one of its assistants.".into()),
+        }
+        .and_then(|list| {
+            list.into_iter().find(|a| a.id == *wanted).ok_or_else(|| "Arena has no such assistant now.".to_string())
+        });
+        match found {
+            Ok(a) => {
+                if let Some(m) = a.model.filter(|m| !m.is_empty()) {
+                    crew.model = m;
+                }
+                if let Some(t) = a.thinking.filter(|t| !t.is_empty()) {
+                    crew.thinking = ca_llm::Thinking::parse(&t);
+                }
+                crew.system = format!(
+                    "{}\n\n# You work as the person's assistant \"{}\"\n\n{}",
+                    crew.system,
+                    a.name,
+                    a.instructions.unwrap_or_default()
+                );
+                book.with(|b| {
+                    if let Some(t) = b.iter_mut().find(|t| t.id == id && t.session == sh.session) {
+                        t.assistant = a.name.clone();
+                    }
+                });
+            }
+            Err(e) => return end("failed", e),
+        }
+    }
+    let asked_stop = book.with(|b| b.iter().find(|t| t.id == id && t.session == sh.session).map(|t| t.stop.asked()));
+    if asked_stop != Some(false) {
+        return end("stopped", "Stopped by you.".into());
+    }
+    crew.policy.mode = if asked.edits { mode } else { ca_agent::Mode::Plan };
+    crew.approver = Arc::new(ca_agent::NoAsking);
+    crew.say = Arc::new(|_| {});
+    crew.watch = Some(watch(book.clone(), sh.out.clone(), sh.session.clone()));
+    let mut ctx = crew.ctx.clone();
+    ctx.call = Some(id.clone());
+    let tool = ca_agent::task::TaskTool::new(Arc::new(Mutex::new(Some(crew))));
+    let o = tool.run(json!({"description": asked.title, "prompt": asked.prompt}), &ctx).await;
+    // It ended before its sub-agent began (no crew, no model): no news of it came.
+    if book.with(|b| b.iter().any(|t| t.id == id && t.session == sh.session && t.status == "working")) {
+        end("failed", o.text.clone());
+    }
+    let first = report_line(&o.text);
+    if let Ok(mut q) = sh.loop_reports.lock() {
+        q.push(format!("(Code Arena: your background task \"{}\" ({id}) reports:\n{})", asked.title, o.text));
+    }
+    if let Ok(mut q) = sh.notices.lock() {
+        q.push((o.is_error, format!("Your task {} ended: {first}", asked.title)));
+    }
+}
+
+/// A report's first line of words, short: after the line that says who reports ("sub-agent reports (…):").
+fn report_line(text: &str) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty()).peekable();
+    if lines.peek().is_some_and(|l| l.contains(" reports (") && l.ends_with(':')) {
+        lines.next();
+    }
+    lines.next().unwrap_or("").trim_start_matches('#').trim().chars().take(120).collect()
 }
 
 #[cfg(test)]
@@ -427,5 +615,68 @@ mod tests {
         );
         assert_eq!(stop(&b, "s1", "c1")["error"], "That task has ended already.");
         assert_eq!(stop(&b, "s1", "zz")["error"], "There is no such task in this session.");
+    }
+
+    #[test]
+    fn a_task_of_your_own_is_asked_for_within_its_limits() {
+        assert_eq!(asked_of(&json!({"prompt": "  "})), Err("Say what the task is to do.".into()));
+        let a = asked_of(&json!({"prompt": "Find where the config is read.\nThen say.", "edits": true})).expect("ok");
+        assert_eq!((a.title.as_str(), a.assistant, a.edits), ("Find where the config is read.", None, true));
+        let long = "x".repeat(30_000);
+        let a = asked_of(&json!({"prompt": long, "title": "t".repeat(100), "assistant": "a1"})).expect("ok");
+        assert_eq!((a.prompt.chars().count(), a.title.chars().count()), (MOST_TEXT, MOST_TITLE));
+        assert_eq!((a.assistant.as_deref(), a.edits), (Some("a1"), false));
+        let a = asked_of(&json!({"prompt": "y".repeat(70)})).expect("ok");
+        assert_eq!(a.title, format!("{}…", "y".repeat(60)));
+    }
+
+    #[test]
+    fn one_task_of_yours_that_may_change_files_runs_at_a_time_and_none_in_plan_mode() {
+        let mut b = Vec::new();
+        let edits = Asked { prompt: "Fix it.".into(), title: "Fix".into(), assistant: None, edits: true };
+        let reads = Asked { edits: false, ..edits.clone() };
+        assert!(admit(&mut b, "s1", "yours-1", &edits, "plan").expect_err("refused").starts_with("Not in plan mode"));
+        assert!(admit(&mut b, "s1", "yours-1", &reads, "plan").is_ok());
+        assert!(admit(&mut b, "s1", "yours-2", &edits, "auto-edit").is_ok());
+        assert!(
+            admit(&mut b, "s1", "yours-3", &edits, "ask")
+                .expect_err("refused")
+                .contains("one such task runs at a time")
+        );
+        assert!(admit(&mut b, "s2", "yours-4", &edits, "ask").is_ok());
+        assert!(admit(&mut b, "s1", "yours-5", &reads, "ask").is_ok());
+        let r = row(&b[1]);
+        assert_eq!(
+            (r["status"].as_str(), r["yours"].as_bool(), r["edits"].as_bool()),
+            (Some("working"), Some(true), Some(true))
+        );
+        b[1].status = "done";
+        assert!(admit(&mut b, "s1", "yours-6", &edits, "ask").is_ok());
+    }
+
+    #[test]
+    fn a_task_of_yours_keeps_its_name_and_assistant_once_its_sub_agent_begins() {
+        let mut b = Vec::new();
+        let asked = Asked { prompt: "Read it.".into(), title: "Mine".into(), assistant: None, edits: false };
+        admit(&mut b, "s1", "yours-1", &asked, "ask").expect("ok");
+        b[0].assistant = "Reviewer".into();
+        let e = hear(&mut b, "s1", started("yours-1")).expect("told");
+        assert_eq!(b.len(), 1);
+        assert_eq!(
+            (e["title"].as_str(), e["assistant"].as_str(), e["yours"].as_bool(), e["model"].as_str()),
+            (Some("Mine"), Some("Reviewer"), Some(true), Some("qwen"))
+        );
+        // The agent's own sub-agent is not the person's.
+        assert_eq!(hear(&mut b, "s1", started("c9")).expect("told")["yours"], false);
+        assert_eq!(report_line("\n  Found it: src/a.rs:3\nmore"), "Found it: src/a.rs:3");
+        assert_eq!(report_line("sub-agent reports (Mine, 1 steps):\n## What I found\nmore"), "What I found");
+        let mut b = Vec::new();
+        let reads = Asked { prompt: "Read it.".into(), title: "Mine".into(), assistant: None, edits: false };
+        admit(&mut b, "s1", "yours-2", &reads, "ask").expect("ok");
+        let mut s = started("yours-2");
+        if let SubEvent::Started(b) = &mut s {
+            b.edits = true;
+        }
+        assert_eq!(hear(&mut b, "s1", s).expect("told")["edits"], false);
     }
 }
