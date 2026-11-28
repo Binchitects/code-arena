@@ -153,7 +153,7 @@ pub struct Book {
 }
 
 impl Book {
-    fn find(&self, label: &str) -> Option<&Task> {
+    pub(crate) fn find(&self, label: &str) -> Option<&Task> {
         self.tasks.iter().find(|t| t.label == label)
     }
 }
@@ -407,7 +407,7 @@ pub fn choose(tasks: &[Task], group: &str) -> Chosen {
 }
 
 /// An argument as the shell is to read it.
-fn quoted(a: &Arg) -> String {
+pub(crate) fn quoted(a: &Arg) -> String {
     const SPECIAL: &[char] = &[
         ' ', '\t', '\n', '\'', '"', '\\', '$', '`', '!', '*', '?', ';', '&', '|', '<', '>', '(', ')', '[', ']', '{',
         '}', '#', '~',
@@ -816,7 +816,7 @@ fn list_message(sh: &Shared, m: &Value) -> Value {
 
 /// What a run reads its variables from, owned, so that it may go into the tasks that run the dependencies.
 #[derive(Clone, Default)]
-struct Context {
+pub(crate) struct Context {
     folder: PathBuf,
     file: Option<String>,
     line: Option<u64>,
@@ -829,7 +829,24 @@ struct Context {
 }
 
 impl Context {
-    fn expand<R>(&self, f: impl FnOnce(&ide_vars::Ctx) -> R) -> R {
+    /// The folder's, with the editor's `{file, line, selected}` (`file` from the project's top) and the answers.
+    pub(crate) fn of(sh: &Shared, build: String, inputs: Map<String, Value>, c: &Value) -> Context {
+        let root = sh.workspace.root();
+        // The editor's file is named from the project's top, as the window names its tabs.
+        let file = c["file"].as_str().filter(|f| !f.is_empty()).map(|f| root.join(f).display().to_string());
+        Context {
+            folder: root.to_path_buf(),
+            file,
+            line: c["line"].as_u64(),
+            selected: c["selected"].as_str().unwrap_or("").to_string(),
+            build,
+            inputs,
+            shell: sh.side.default_shell(),
+            settings: Some(crate::ide_settings::current(sh)),
+        }
+    }
+
+    pub(crate) fn expand<R>(&self, f: impl FnOnce(&ide_vars::Ctx) -> R) -> R {
         // Only the IDE's own settings, as VS Code's `${config:}` reads its own: never the connection's.
         let config = |key: &str| {
             let setting = ca_settings::ide_schema::ALL.iter().find(|s| s.key == key)?;
@@ -886,24 +903,10 @@ async fn run_asked(sh: Shared, m: Value) {
         return failed("label", &label, &format!("The task '{label}' is already active."));
     }
     let given = m["inputs"].as_object().cloned().unwrap_or_default();
-    let mut needed: Vec<Value> = Vec::new();
-    for id in chain.iter().filter_map(|l| book.find(l)).flat_map(inputs_of) {
-        if given.contains_key(&id) || needed.iter().any(|n| n["id"] == id.as_str()) {
-            continue;
-        }
-        match book.inputs.iter().find(|i| i["id"] == id.as_str()) {
-            Some(i) if matches!(i["type"].as_str(), Some("promptString" | "pickString")) => needed.push(i.clone()),
-            Some(i) => {
-                let kind = i["type"].as_str().unwrap_or("");
-                return failed(
-                    "label",
-                    &label,
-                    &format!("The input '{id}' is of the type '{kind}', which is not read."),
-                );
-            }
-            None => return failed("label", &label, &format!("The input '{id}' is not in tasks.json's \"inputs\".")),
-        }
-    }
+    let needed = match needs(&book, &chain, &given) {
+        Ok(n) => n,
+        Err(e) => return failed("label", &label, &e),
+    };
     if !needed.is_empty() {
         send(&sh.out, json!({"type": "task_needs", "label": label, "inputs": needed}));
         return;
@@ -913,22 +916,36 @@ async fn run_asked(sh: Shared, m: Value) {
         send(&sh.out, json!({"type": "task_untrusted", "label": label, "commands": commands}));
         return;
     }
-    let c = &m["context"];
-    // The editor's file is named from the project's top, as the window names its tabs.
-    let file = c["file"].as_str().filter(|f| !f.is_empty()).map(|f| root.join(f).display().to_string());
-    let cx = Context {
-        folder: root,
-        file,
-        line: c["line"].as_u64(),
-        selected: c["selected"].as_str().unwrap_or("").to_string(),
-        build,
-        inputs: given,
-        shell: sh.side.default_shell(),
-        settings: Some(crate::ide_settings::current(&sh)),
-    };
+    let cx = Context::of(&sh, build, given, &m["context"]);
     if let Err(e) = run_one(sh.clone(), Arc::new(book), Arc::new(cx), label.clone()).await {
         failed("label", &label, &e);
     }
+}
+
+/// The inputs the tasks of `chain` ask for that are not in `given` (tasks.json's, as written), or why one cannot
+/// be asked.
+pub(crate) fn needs(book: &Book, chain: &[String], given: &Map<String, Value>) -> Result<Vec<Value>, String> {
+    let mut needed: Vec<Value> = Vec::new();
+    for id in chain.iter().filter_map(|l| book.find(l)).flat_map(inputs_of) {
+        if given.contains_key(&id) || needed.iter().any(|n| n["id"] == id.as_str()) {
+            continue;
+        }
+        match book.inputs.iter().find(|i| i["id"] == id.as_str()) {
+            Some(i) if matches!(i["type"].as_str(), Some("promptString" | "pickString")) => needed.push(i.clone()),
+            Some(i) => {
+                let kind = i["type"].as_str().unwrap_or("");
+                return Err(format!("The input '{id}' is of the type '{kind}', which is not read."));
+            }
+            None => return Err(format!("The input '{id}' is not in tasks.json's \"inputs\".")),
+        }
+    }
+    Ok(needed)
+}
+
+/// A task run for another area (a launch configuration's preLaunchTask or postDebugTask), its dependencies
+/// first: `Ok` once it ended well (a background one, once it is ready). One that is active already is waited for.
+pub(crate) async fn run_for(sh: &Shared, book: Book, cx: Context, label: &str) -> Result<(), String> {
+    run_one(sh.clone(), Arc::new(book), Arc::new(cx), label.to_string()).await
 }
 
 type Running = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
@@ -1155,7 +1172,7 @@ fn verdict(label: &str, code: Option<i64>, stopped: bool) -> Result<(), String> 
 }
 
 /// The exit code of a terminal, once it has ended (none: it gave none, or it was closed).
-async fn ended(sh: &Shared, rx: &mut tokio::sync::broadcast::Receiver<String>, id: u64) -> Option<i64> {
+pub(crate) async fn ended(sh: &Shared, rx: &mut tokio::sync::broadcast::Receiver<String>, id: u64) -> Option<i64> {
     let mine = |s: &str| -> Option<Option<i64>> {
         if !s.contains("\"term_exit\"") {
             return None;
