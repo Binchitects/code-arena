@@ -8,6 +8,11 @@
 //! time, tokens and model) that opens it here, and two or more in a row are one group ("3 sub-agents · 2 working").
 //! The session's side is the driver's `ide_agents.rs`: `agent_tasks`, `agent_task{id}`, `agent_task_stop{id}` and
 //! its `agent` events.
+//!
+//! "+" in its title (or "New Task…") opens the form a task of the person's own starts from: what to do, its name, as
+//! which of Arena's assistants, and whether it may change files and run commands (as the mode allows, never asking;
+//! not in plan mode, and one such task at a time). Start sends `agent_task_new` and opens the task once it is
+//! listed; its report reaches the agent with the person's next message.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -20,10 +25,13 @@ use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
 
 use crate::colors::Colors;
+use crate::commands::{self, command};
 use crate::icons::icon;
+use crate::layers::{self, Place};
 use crate::layout::View;
 use crate::model::Tool;
 use crate::state::{Send, Ui};
+use crate::widgets::form::{self, Form};
 use crate::widgets::{MONO_FONT, Theme, action, bold, button, caps, dialog, toast};
 
 /// Whether the view is in the window.
@@ -34,7 +42,16 @@ const NONE_YET: &str = "No tasks in this session yet.";
 /// What the help says.
 const HELP: &str = "When the agent hands a piece of work to a sub-agent, the sub-agent works here in a context of its \
                     own and reports back; the agent reads its report. Several run at once. Open one to see what it \
-                    was asked, its steps and its report, or stop it.";
+                    was asked, its steps and its report, or stop it. With + you start a task of your own: it works in \
+                    the background, and its report reaches the agent with your next message.";
+/// "New Task…".
+pub const NEW_TASK: &str = "codeArena.tasks.new";
+/// The most of what a task of the person's is to do, and of its name.
+const MOST_PROMPT: usize = 20_000;
+const MOST_TITLE: usize = 80;
+/// What "May change files and run commands" means.
+const EDITS_HINT: &str =
+    "As the mode allows, never asking: what it would ask is refused. One such task runs at a time.";
 /// How often a working task's seconds and spinner move.
 const SPIN: Duration = Duration::from_millis(100);
 /// How long an open task waits before its detail is asked for again as it changes.
@@ -887,8 +904,9 @@ pub fn crew(ui: Ui, send: Send, tools: RwSignal<Vec<Tool>>, start: usize, len: M
 }
 
 /// The actions in its title: how many are at work, and the help.
-pub fn actions(ui: Ui, _send: Send) -> Option<AnyView> {
+pub fn actions(ui: Ui, send: Send) -> Option<AnyView> {
     let (t, st) = (ui.colors, state(ui));
+    let add = tooltip(action(t, "add", move || new_task(ui, &send)), || label(|| "New Task…"));
     let working = create_memo(move |_| st.tasks.with(|ts| ts.iter().filter(|t| t.working()).count()));
     let count = label(move || format!("{} at work", working.get())).style(move |s| {
         s.font_size(11.0).color(t.get().desc).margin_right(4.0).apply_if(working.get() == 0, |s| s.hide())
@@ -899,11 +917,158 @@ pub fn actions(ui: Ui, _send: Send) -> Option<AnyView> {
         }),
         || label(|| "About Tasks"),
     );
-    Some(h_stack((count, help)).style(|s| s.items_center()).into_any())
+    Some(h_stack((count, add, help)).style(|s| s.items_center()).into_any())
 }
 
-/// What it adds to the window's registries, once at start.
-pub fn register(_ui: Ui, _send: &Send) {}
+/// The form a task of the person's own starts from.
+#[derive(Clone, Copy)]
+struct NewTask {
+    form: Form,
+    prompt: RwSignal<String>,
+    title: RwSignal<String>,
+    /// One of Arena's assistants, by its id ("": Code Arena's own).
+    assistant: RwSignal<String>,
+    edits: RwSignal<bool>,
+    /// Started, and not yet answered.
+    busy: RwSignal<bool>,
+}
+
+impl crate::ext::State for NewTask {
+    fn new(ui: Ui) -> Self {
+        NewTask {
+            form: Form::new(ui),
+            prompt: ui.scope.create_rw_signal(String::new()),
+            title: ui.scope.create_rw_signal(String::new()),
+            assistant: ui.scope.create_rw_signal(String::new()),
+            edits: ui.scope.create_rw_signal(false),
+            busy: ui.scope.create_rw_signal(false),
+        }
+    }
+}
+
+/// The form opened (Arena's assistants asked for again, when it is signed in to).
+fn new_task(ui: Ui, send: &Send) {
+    if crate::assistants::state(ui).managed.get_untracked() {
+        send(json!({"type": "assistants"}));
+    }
+    ui.state::<NewTask>().form.show(None);
+}
+
+/// What Start sends, from what was typed: none while there is nothing to do.
+fn start_message(prompt: &str, title: &str, assistant: &str, edits: bool) -> Option<Value> {
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        return None;
+    }
+    let mut m = json!({"type": "agent_task_new", "prompt": prompt.chars().take(MOST_PROMPT).collect::<String>(),
+                       "edits": edits});
+    let title = title.trim();
+    if !title.is_empty() {
+        m["title"] = json!(title.chars().take(MOST_TITLE).collect::<String>());
+    }
+    if !assistant.is_empty() {
+        m["assistant"] = json!(assistant);
+    }
+    Some(m)
+}
+
+fn start(ui: Ui, send: &Send) {
+    let nt = ui.state::<NewTask>();
+    if nt.busy.get_untracked() {
+        return;
+    }
+    let edits = nt.edits.get_untracked() && ui.mode.with_untracked(|m| m != "plan");
+    let typed = (nt.prompt.get_untracked(), nt.title.get_untracked(), nt.assistant.get_untracked());
+    if let Some(m) = start_message(&typed.0, &typed.1, &typed.2, edits) {
+        nt.busy.set(true);
+        send(m);
+    }
+}
+
+/// One of the assistants to work as, chosen while it is marked.
+fn assistant_chip(ui: Ui, id: String, name: String) -> impl IntoView {
+    let (t, nt) = (ui.colors, ui.state::<NewTask>());
+    let on = {
+        let id = id.clone();
+        create_memo(move |_| nt.assistant.with(|a| *a == id))
+    };
+    label(move || name.clone())
+        .on_click_stop(move |_| {
+            if !on.get_untracked() {
+                nt.assistant.set(id.clone());
+            }
+        })
+        .style(move |s| {
+            let c = t.get();
+            let on = on.get();
+            s.padding_horiz(8.0)
+                .padding_vert(3.0)
+                .border(1.0)
+                .border_radius(4.0)
+                .font_size(12.0)
+                .selectable(false)
+                .cursor(CursorStyle::Pointer)
+                .border_color(if on { c.focus } else { c.input_border })
+                .background(if on { c.button_bg } else { c.input_bg })
+                .color(if on { c.button_fg } else { c.input_fg })
+        })
+}
+
+/// The New Task form: what to do, its name, as which assistant, whether it may change files; Cancel and Start.
+fn new_task_host(ui: Ui, send: Send) -> AnyView {
+    let (t, nt) = (ui.colors, ui.state::<NewTask>());
+    let f = nt.form;
+    let go = move || start(ui, &send);
+    let prompt =
+        f.named(ui, "What to do", f.input(ui, nt.prompt, "Find where the config is read, and what reads it.", go.clone()));
+    let title = f.named(ui, "Its name", f.input(ui, nt.title, "A few words for this list (optional)", go.clone()));
+    let arena = crate::assistants::state(ui);
+    let assistants = create_memo(move |_| {
+        arena.assistants.with(|a| {
+            let items = a.as_ref().and_then(|a| a.items.as_ref());
+            items.map(|i| i.iter().map(|a| (a.id.clone(), a.name.clone())).collect::<Vec<_>>()).unwrap_or_default()
+        })
+    });
+    let chips = dyn_stack(
+        move || {
+            let mut all = vec![(String::new(), "None: Code Arena's own".to_string())];
+            all.extend(assistants.get());
+            all
+        },
+        |(id, name)| format!("{id}|{name}"),
+        move |(id, name)| assistant_chip(ui, id, name),
+    )
+    .style(|s| s.flex_row().gap(4.0).flex_wrap(floem::style::FlexWrap::Wrap));
+    let assistant = container(f.named(ui, "As an assistant", chips.into_any()))
+        .style(move |s| s.width_full().apply_if(assistants.with(Vec::is_empty), |s| s.hide()));
+    let plan = create_memo(move |_| ui.mode.with(|m| m == "plan"));
+    let edits = container(f.checkbox(ui, nt.edits, "May change files and run commands", EDITS_HINT))
+        .style(move |s| s.apply_if(plan.get(), |s| s.hide()));
+    let not_now = label(|| "May change files and run commands: not in plan mode.")
+        .style(move |s| s.font_size(12.0).color(t.get().desc).apply_if(!plan.get(), |s| s.hide()));
+    let ready = move || !nt.busy.get() && nt.prompt.with(|p| !p.trim().is_empty());
+    let buttons = form::buttons(vec![
+        form::button(ui, || "Cancel".into(), false, || true, move || f.close()),
+        form::button(ui, || "Start".into(), true, ready, go),
+    ]);
+    f.host(
+        ui,
+        || "New Task".into(),
+        || {
+            "A task of your own, worked on in the background by a sub-agent in a context of its own: its report \
+             reaches the agent with your next message."
+                .into()
+        },
+        vec![prompt, title, assistant.into_any(), edits.into_any(), not_now.into_any()],
+        buttons,
+    )
+}
+
+/// What it adds to the window's registries, once at start: "New Task…" and its form.
+pub fn register(_ui: Ui, _send: &Send) {
+    commands::add(command(NEW_TASK, "Tasks", "New Task…", new_task));
+    layers::add(Place::Over, "tasks.new", 30, |ui, send| new_task_host(ui, send).into_any());
+}
 
 /// The session's messages that are this part's, taken in; true takes one away from the parts after it.
 pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
@@ -965,6 +1130,32 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             }
             true
         }
+        // Started: the form closes and the task opens; else it stays, and says why.
+        "agent_task_new" => {
+            let nt = ui.state::<NewTask>();
+            if nt.busy.get_untracked() {
+                nt.busy.set(false);
+            }
+            match (m["error"].as_str(), m["id"].as_str()) {
+                (Some(e), _) => {
+                    toast::error(ui, e);
+                }
+                (None, Some(id)) => {
+                    nt.form.close();
+                    for s in [nt.prompt, nt.title] {
+                        if s.with_untracked(|s| !s.is_empty()) {
+                            s.set(String::new());
+                        }
+                    }
+                    if nt.edits.get_untracked() {
+                        nt.edits.set(false);
+                    }
+                    open(ui, send, id, None);
+                }
+                _ => {}
+            }
+            true
+        }
         _ => false,
     }
 }
@@ -972,6 +1163,19 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_sends_what_was_typed_within_its_limits() {
+        assert_eq!(start_message("  ", "t", "", true), None);
+        assert_eq!(
+            start_message(" Find it. ", " ", "", false),
+            Some(json!({"type": "agent_task_new", "prompt": "Find it.", "edits": false}))
+        );
+        let m = start_message(&"x".repeat(25_000), &"n".repeat(90), "a1", true).expect("sent");
+        assert_eq!(m["prompt"].as_str().map(|p| p.chars().count()), Some(MOST_PROMPT));
+        assert_eq!(m["title"].as_str().map(|p| p.chars().count()), Some(MOST_TITLE));
+        assert_eq!((m["assistant"].as_str(), m["edits"].as_bool()), (Some("a1"), Some(true)));
+    }
 
     fn tool(done: bool, ok: bool, text: &str) -> Tool {
         Tool {
