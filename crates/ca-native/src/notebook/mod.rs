@@ -55,6 +55,7 @@ use crate::state::{Send, Ui};
 use crate::widgets::{MONO_FONT, Theme, quick, toast};
 use model::{Change, History, Kind, Notebook};
 
+mod kernel;
 pub mod model;
 pub mod outputs;
 
@@ -78,7 +79,6 @@ fn tab_of(path: &str) -> String {
 }
 
 /// Where a cell's run is.
-#[allow(dead_code)] // Queued, Running and Done are the notebook kernel part's to say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Run {
     Idle,
@@ -172,7 +172,6 @@ thread_local! {
 }
 
 /// The kernel that runs the cells (from its part's `register`).
-#[allow(dead_code)] // Set by the notebook kernel's part.
 pub fn set_kernel(k: Kernel) {
     KERNEL.with(|s| *s.borrow_mut() = Some(k));
 }
@@ -928,7 +927,8 @@ fn view(ui: Ui, send: Send, path: &str) -> AnyView {
     )
     .style(|s| s.width_full().flex_grow(1.0_f32).flex_basis(0.0_f32).min_height(0.0));
     let bar = toolbar(ui, &send, &book);
-    v_stack((bar, body)).style(move |s| s.size_full().background(t.get().editor_bg)).into_any()
+    let restricted = kernel::notice(ui, &send);
+    v_stack((bar, restricted, body)).style(move |s| s.size_full().background(t.get().editor_bg)).into_any()
 }
 
 fn cells_view(ui: Ui, send: &Send, book: &Rc<Book>) -> AnyView {
@@ -1511,7 +1511,6 @@ fn strip_ansi(text: &str) -> String {
 // --- What a kernel tells -----------------------------------------------------------------------------------
 
 /// Where a cell's run is (`[*]` while it runs), as the kernel says.
-#[allow(dead_code)] // Called by the notebook kernel's part.
 pub fn set_run(ui: Ui, path: &str, key: u64, run: Run) {
     if let Some(l) = book(ui, path).and_then(|b| b.live(key))
         && l.run.get_untracked() != run
@@ -1521,7 +1520,6 @@ pub fn set_run(ui: Ui, path: &str, key: u64, run: Run) {
 }
 
 /// A cell's outputs and count, as the kernel says them: the notebook has changes.
-#[allow(dead_code)] // Called by the notebook kernel's part.
 pub fn set_outputs(ui: Ui, path: &str, key: u64, outputs: Vec<Value>, count: Option<u64>) {
     let Some(b) = book(ui, path) else { return };
     let Some(l) = b.live(key) else { return };
@@ -1572,7 +1570,8 @@ fn reopen_with(ui: Ui, send: &Send) {
 }
 
 /// What it adds to the window's registries, once at start.
-pub fn register(_ui: Ui, _send: &Send) {
+pub fn register(ui: Ui, send: &Send) {
+    kernel::register(ui, send);
     kinds::add(
         kinds::kind(KIND, |_ui, rest| name_of(rest).to_string(), |ui, send, tab| view(ui, send, &tab.file))
             .icon("notebook")
@@ -1636,6 +1635,8 @@ pub fn register(_ui: Ui, _send: &Send) {
 /// notebook, and the `saved` of a notebook written; both taken away from the parts after this one, as theirs is
 /// the text editor's.
 pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
+    // The kernel's part takes nothing away: it reads the notebooks' files too (to ask about their kernels).
+    kernel::take(ui, m, send);
     let path = m["path"].as_str().unwrap_or("");
     match m["type"].as_str().unwrap_or("") {
         // A notebook whose tab waits for its file that could not be read: its tab goes, and the editor says why.
