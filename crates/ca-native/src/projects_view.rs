@@ -320,7 +320,9 @@ fn row(ui: Ui, send: Send, r: Row) -> floem::AnyView {
     let put = action(t, "arrow-right", move || assistants::put_in(&go, &id));
     let put = container(floem::views::tooltip(put, || label(|| PUT)))
         .style(move |s| s.flex_shrink(0.0_f32).apply_if(!may || !over.get(), |s| s.hide()));
+    let (id, name) = (p.id.clone(), p.name.clone());
     h_stack((words, put))
+        .on_click_stop(move |_| crate::project_tab::open(ui, &id, &name))
         .on_event_cont(EventListener::PointerEnter, move |_| over.set(true))
         .on_event_cont(EventListener::PointerLeave, move |_| over.set(false))
         .style(move |s| {
