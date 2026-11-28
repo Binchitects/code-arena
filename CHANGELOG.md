@@ -1191,6 +1191,12 @@ Sections used:
   each part off.
 - **Ignored files dimmed.** What the repository ignores (a whole ignored folder and all in it) is
   dimmed in the Explorer and its tooltip says Ignored.
+- **Security review in Problems.** The Problems view shows Arena's latest security review of the
+  folder's repository at its branch: critical and high findings as errors, medium as warnings, low
+  as infos, each with its CWE. A line names the review, with its open findings, its date and an
+  'in Arena' link. Read the security review again (in the view's title and the palette) asks Arena
+  once more. Fix with Code Arena on a finding gives the agent Arena's own words: the weakness, its
+  path, its data flow and the references.
 
 
 ### :bug: Bugs fixed
