@@ -405,8 +405,8 @@ struct File {
     text: Rope,
     /// The document whose edits move the folds (its address).
     doc: usize,
-    /// The regions, with the document's `cache_rev` they were found at.
-    regions: Option<(u64, Regions)>,
+    /// The regions, with the text they were found in (lines laid out again for a decoration do not change it).
+    regions: Option<(Rope, Regions)>,
 }
 
 /// A file's regions, each its first and last line (from 0).
@@ -414,6 +414,8 @@ type Regions = Rc<Vec<(usize, usize)>>;
 
 thread_local! {
     static FILES: RefCell<HashMap<String, File>> = RefCell::new(HashMap::new());
+    /// How many times a file's text was gone through for its regions (the tests count the work by it).
+    static SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// A file's fold map (none: nothing folded).
@@ -553,16 +555,23 @@ fn change(ui: Ui, path: &str, f: impl FnOnce(&mut Vec<(usize, usize)>)) {
 
 /// A file's regions, found again when its text changed since.
 pub(crate) fn regions_of(path: &str, editor: &Editor) -> Rc<Vec<(usize, usize)>> {
-    let rev = editor.doc().cache_rev().get_untracked();
-    if let Some(r) = FILES.with(|f| f.borrow().get(path).and_then(|f| f.regions.clone())).filter(|r| r.0 == rev) {
+    regions_in(path, &editor.doc().text())
+}
+
+/// A file's regions in its text, found again only when the text is another.
+fn regions_in(path: &str, text: &Rope) -> Rc<Vec<(usize, usize)>> {
+    if let Some(r) =
+        FILES.with(|f| f.borrow().get(path).and_then(|f| f.regions.clone())).filter(|r| r.0.ptr_eq(text))
+    {
         return r.1;
     }
-    let text = editor.doc().text().to_string();
-    let lines: Vec<&str> = text.split('\n').collect();
+    SCANS.with(|s| s.set(s.get() + 1));
+    let whole = text.to_string();
+    let lines: Vec<&str> = whole.split('\n').collect();
     let found = Rc::new(regions(&lines, 4, off_side(path)));
     FILES.with(|f| {
         if let Some(file) = f.borrow_mut().get_mut(path) {
-            file.regions = Some((rev, found.clone()));
+            file.regions = Some((text.clone(), found.clone()));
         }
     });
     found
@@ -1173,5 +1182,26 @@ mod tests {
         let at = doc.text().offset_of_line(6);
         doc.edit_single(Selection::caret(at), "y", EditType::InsertChars);
         assert!(folds("f.rs").is_empty() && map("f.rs").is_none());
+    }
+
+    /// The caret moved (its word's occurrences lit, so the lines laid out again): the regions are not looked for
+    /// again; an edit has them looked for again once.
+    #[test]
+    fn a_files_regions_are_looked_for_again_only_when_its_text_changed() {
+        use floem::views::editor::core::editor::EditType;
+        use floem::views::editor::core::selection::Selection;
+        let ui = Ui::new();
+        let doc = Rc::new(TextDocument::new(ui.scope, "a {\n  b\n}\n"));
+        attach(ui, "r.rs", &doc);
+        let scans = || SCANS.with(std::cell::Cell::get);
+        let before = scans();
+        assert_eq!(*regions_in("r.rs", &doc.text()), vec![(0, 1)]);
+        doc.cache_rev().update(|r| *r += 1);
+        assert_eq!(*regions_in("r.rs", &doc.text()), vec![(0, 1)]);
+        assert_eq!(scans() - before, 1, "laid out again: not looked for again");
+        doc.edit_single(Selection::caret(0), "x {\n  y\n}\n", EditType::InsertChars);
+        assert_eq!(*regions_in("r.rs", &doc.text()), vec![(0, 1), (3, 4)]);
+        regions_in("r.rs", &doc.text());
+        assert_eq!(scans() - before, 2, "edited: looked for again once");
     }
 }
