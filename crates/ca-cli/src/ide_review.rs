@@ -189,7 +189,8 @@ fn bases(sh: &Shared) {
         let listed = git(&dir, &["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"], None)
             .map(|o| String::from_utf8_lossy(&o).into_owned())
             .unwrap_or_default();
-        let items: Vec<&str> = listed.lines().map(str::trim).filter(|l| !l.is_empty() && !l.ends_with("/HEAD")).collect();
+        let items: Vec<&str> =
+            listed.lines().map(str::trim).filter(|l| !l.is_empty() && !l.ends_with("/HEAD")).collect();
         send(&out, json!({"type": "review_bases", "items": items, "branch": current_branch(&dir)}));
     });
 }
@@ -256,7 +257,14 @@ fn mark(sh: &Shared, m: &Value) {
 }
 
 /// A review run: the diff read, the reviewer's pass, the checker's, the findings told. At most `LIMIT` long.
-async fn review(out: broadcast::Sender<String>, k: Arc<Kept>, dir: PathBuf, run: u64, base: Option<String>, crew: Crew) {
+async fn review(
+    out: broadcast::Sender<String>,
+    k: Arc<Kept>,
+    dir: PathBuf,
+    run: u64,
+    base: Option<String>,
+    crew: Crew,
+) {
     let b = base.clone();
     let diff = tokio::task::spawn_blocking(move || diff_of(&dir, b.as_deref()))
         .await
@@ -266,16 +274,25 @@ async fn review(out: broadcast::Sender<String>, k: Arc<Kept>, dir: PathBuf, run:
         Ok(diff) => {
             let work = async {
                 let base = base.as_deref();
-                let said = pass(&out, &k, run, &crew, engine::REVIEWER, engine::prompt(base, &diff), "Review the changes")
-                    .await?;
+                let said =
+                    pass(&out, &k, run, &crew, engine::REVIEWER, engine::prompt(base, &diff), "Review the changes")
+                        .await?;
                 let first = engine::parse(&said)?;
                 if first.findings.is_empty() || lock(&k).stop_asked {
                     return Ok(first);
                 }
                 told(&out, &k, run, "Checking each finding again".into());
-                let checked = pass(&out, &k, run, &crew, engine::CHECKER, engine::check_prompt(base, &diff, &first), "Check the findings")
-                    .await
-                    .and_then(|s| engine::parse(&s));
+                let checked = pass(
+                    &out,
+                    &k,
+                    run,
+                    &crew,
+                    engine::CHECKER,
+                    engine::check_prompt(base, &diff, &first),
+                    "Check the findings",
+                )
+                .await
+                .and_then(|s| engine::parse(&s));
                 // A checker that could not answer leaves the reviewer's findings as they were.
                 Ok(checked.unwrap_or(first))
             };
@@ -393,7 +410,8 @@ fn current_branch(dir: &Path) -> Option<String> {
 /// The branch a branch review is over by default: the remote's default branch (as a local branch when there is
 /// one), else main, master, trunk or develop, whichever is there.
 fn default_base(dir: &Path) -> Option<String> {
-    if let Some(r) = said(dir, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]).filter(|r| !r.is_empty())
+    if let Some(r) =
+        said(dir, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]).filter(|r| !r.is_empty())
     {
         let local = r.strip_prefix("origin/").unwrap_or(&r);
         return Some(if has_ref(dir, &format!("refs/heads/{local}")) { local.to_string() } else { r.clone() });
@@ -416,10 +434,8 @@ fn added(path: &str, text: &[u8]) -> Option<String> {
     }
     let text = String::from_utf8_lossy(&text[..text.len().min(MOST_NEW)]);
     let lines: Vec<&str> = text.lines().collect();
-    let mut d = format!(
-        "diff --git a/{path} b/{path}\nnew file\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n",
-        lines.len()
-    );
+    let mut d =
+        format!("diff --git a/{path} b/{path}\nnew file\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n", lines.len());
     for l in &lines {
         d.push('+');
         d.push_str(l);
@@ -498,11 +514,17 @@ mod tests {
 
     #[test]
     fn the_reply_counts_the_open_findings_and_problems_has_only_those() {
-        let st = done(vec![finding("a.rs", 4, "error", "Panics"), finding("b.rs", 9, "info", "Name")], &["open", "dismissed"]);
+        let st = done(
+            vec![finding("a.rs", 4, "error", "Panics"), finding("b.rs", 9, "info", "Name")],
+            &["open", "dismissed"],
+        );
         let st = St { default_base: Some("main".into()), branch: Some("feature".into()), ..st };
         let r = reply(&st);
         assert_eq!((r["open"].as_u64(), r["total"].as_u64(), r["status"].as_str()), (Some(1), Some(2), Some("done")));
-        assert_eq!((r["findings"][1]["index"].as_u64(), r["findings"][1]["state"].as_str()), (Some(1), Some("dismissed")));
+        assert_eq!(
+            (r["findings"][1]["index"].as_u64(), r["findings"][1]["state"].as_str()),
+            (Some(1), Some("dismissed"))
+        );
         assert_eq!((r["default_base"].as_str(), r["branch"].as_str()), (Some("main"), Some("feature")));
         let p = problems(&st);
         assert_eq!(p["source"], "review");

@@ -323,7 +323,8 @@ fn pick_base(ui: Ui, m: &Value) {
             if Some(b) == current.as_deref() { it.description("current base") } else { it }
         })
         .collect();
-    let mut p = quick::pick("Review This Branch Over").placeholder("Select a branch to compare this branch with").items(items);
+    let mut p =
+        quick::pick("Review This Branch Over").placeholder("Select a branch to compare this branch with").items(items);
     if let Some(c) = &current {
         p = p.active(c);
     }
@@ -360,7 +361,8 @@ pub fn register(_ui: Ui, _send: &Send) {
         Some("state") => ask_again(ui, send),
         Some("file") => {
             let st = state(ui);
-            let waiting = st.pending.with_untracked(|p| p.as_ref().is_some_and(|f| m["path"].as_str() == Some(&f.path)));
+            let waiting =
+                st.pending.with_untracked(|p| p.as_ref().is_some_and(|f| m["path"].as_str() == Some(&f.path)));
             if waiting && let Some(f) = st.pending.get_untracked() {
                 st.pending.set(None);
                 apply_now(ui, send, &f);
@@ -383,7 +385,8 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
                     shown.branch.clone_from(&s.branch);
                 }
             });
-            let steps: Vec<String> = m["steps"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+            let steps: Vec<String> =
+                m["steps"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
             if st.shown.with_untracked(|s| s.run != shown.run) && !st.unfolded.with_untracked(HashSet::is_empty) {
                 st.unfolded.set(HashSet::new());
             }
@@ -437,7 +440,12 @@ pub fn actions(ui: Ui, send: Send) -> Option<floem::AnyView> {
 /// Wrapped words in a colour of the theme's.
 fn words(t: Theme, w: String, colour: fn(&Colors) -> Color) -> impl IntoView {
     label(move || w.clone()).style(move |s| {
-        s.font_size(12.0).line_height(1.4).color(colour(&t.get())).text_overflow(TextOverflow::Wrap).min_width(0.0).max_width_full()
+        s.font_size(12.0)
+            .line_height(1.4)
+            .color(colour(&t.get()))
+            .text_overflow(TextOverflow::Wrap)
+            .min_width(0.0)
+            .max_width_full()
     })
 }
 
@@ -468,7 +476,12 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
 }
 
 /// A choice of what is reviewed, as a radio.
-fn radio(t: Theme, on: impl Fn() -> bool + 'static, words: impl IntoView + 'static, pick: impl Fn() + 'static) -> impl IntoView {
+fn radio(
+    t: Theme,
+    on: impl Fn() -> bool + 'static,
+    words: impl IntoView + 'static,
+    pick: impl Fn() + 'static,
+) -> impl IntoView {
     let on = std::rc::Rc::new(on);
     let off = on.clone();
     h_stack((
@@ -541,7 +554,12 @@ fn running(ui: Ui) -> impl IntoView {
         |(i, s)| format!("{i}:{s}"),
         move |(_, s)| {
             label(move || s.clone()).style(move |st| {
-                st.font_size(12.0).font_family(MONO_FONT.to_string()).color(t.get().desc).text_ellipsis().min_width(0.0).max_width_full()
+                st.font_size(12.0)
+                    .font_family(MONO_FONT.to_string())
+                    .color(t.get().desc)
+                    .text_ellipsis()
+                    .min_width(0.0)
+                    .max_width_full()
             })
         },
     )
@@ -569,7 +587,12 @@ fn done(ui: Ui, send: Send) -> impl IntoView {
     );
     let summary = label(move || st.shown.with(|s| s.summary.clone())).style(move |s| {
         let none = st.shown.with(|s| s.summary.is_empty());
-        s.font_size(12.0).line_height(1.4).color(t.get().desc).text_overflow(TextOverflow::Wrap).min_width(0.0).apply_if(none, |s| s.hide())
+        s.font_size(12.0)
+            .line_height(1.4)
+            .color(t.get().desc)
+            .text_overflow(TextOverflow::Wrap)
+            .min_width(0.0)
+            .apply_if(none, |s| s.hide())
     });
     let rows = dyn_stack(
         move || st.shown.with(|s| rows_of(&s.findings)),
@@ -580,11 +603,8 @@ fn done(ui: Ui, send: Send) -> impl IntoView {
         },
     )
     .style(|s| s.flex_col().width_full().margin_top(6.0));
-    v_stack((
-        v_stack((head, summary)).style(|s| s.gap(6.0).padding_horiz(20.0).padding_vert(4.0).width_full()),
-        rows,
-    ))
-    .style(|s| s.width_full())
+    v_stack((v_stack((head, summary)).style(|s| s.gap(6.0).padding_horiz(20.0).padding_vert(4.0).width_full()), rows))
+        .style(|s| s.width_full())
 }
 
 /// A file's row: its name, its folder dimmed, its count.
@@ -597,13 +617,21 @@ fn file_row(ui: Ui, path: String, n: usize) -> impl IntoView {
     h_stack((
         icon("file", 16.0).style(|s| s.flex_shrink(0.0_f32)),
         label(move || name.clone()).style(|s| s.font_size(13.0).flex_shrink(0.0_f32)),
-        label(move || dir.clone()).style(move |s| s.font_size(12.0).color(t.get().desc).text_ellipsis().min_width(0.0).flex_shrink(1.0_f32)),
+        label(move || dir.clone())
+            .style(move |s| s.font_size(12.0).color(t.get().desc).text_ellipsis().min_width(0.0).flex_shrink(1.0_f32)),
         label(move || n.to_string()).style(move |s| {
             let c = t.get();
-            s.font_size(11.0).padding_horiz(6.0).border_radius(9.0).background(c.widget_border).color(c.fg).margin_left(4.0)
+            s.font_size(11.0)
+                .padding_horiz(6.0)
+                .border_radius(9.0)
+                .background(c.widget_border)
+                .color(c.fg)
+                .margin_left(4.0)
         }),
     ))
-    .style(|s| s.gap(6.0).items_center().height(22.0).padding_left(12.0).padding_right(12.0).width_full().min_width(0.0))
+    .style(|s| {
+        s.gap(6.0).items_center().height(22.0).padding_left(12.0).padding_right(12.0).width_full().min_width(0.0)
+    })
 }
 
 /// A finding's row, and what it unfolds.
@@ -622,12 +650,15 @@ fn finding_row(ui: Ui, send: Send, f: Finding) -> impl IntoView {
     let line = h_stack((
         container(icon("chevron-right", 16.0).style(move |s| s.apply_if(open.get(), |s| s.hide())))
             .style(|s| s.flex_shrink(0.0_f32)),
-        container(icon("chevron-down", 16.0)).style(move |s| s.flex_shrink(0.0_f32).apply_if(!open.get(), |s| s.hide())),
+        container(icon("chevron-down", 16.0))
+            .style(move |s| s.flex_shrink(0.0_f32).apply_if(!open.get(), |s| s.hide())),
         icon(severity_of(&sev, &t.get_untracked()).0, 16.0)
             .style(move |s| s.color(severity_of(&sev, &t.get()).1).flex_shrink(0.0_f32)),
         label(move || title.clone()).style(|s| s.font_size(13.0).text_ellipsis().min_width(40.0).flex_shrink(1.0_f32)),
         label(move || place.clone()).style(move |s| s.font_size(12.0).color(t.get().desc).flex_shrink(0.0_f32)),
-        label(move || state_word).style(move |s| s.font_size(12.0).color(t.get().desc).flex_shrink(0.0_f32).apply_if(state_word.is_empty(), |s| s.hide())),
+        label(move || state_word).style(move |s| {
+            s.font_size(12.0).color(t.get().desc).flex_shrink(0.0_f32).apply_if(state_word.is_empty(), |s| s.hide())
+        }),
     ))
     .on_click_stop(move |_| {
         let unfold = !st.unfolded.with_untracked(|u| u.contains(&index));
@@ -716,13 +747,20 @@ fn v_stack_from(t: Theme, lines: Vec<(bool, String)>) -> impl IntoView {
     }))
     .style(move |s| {
         let c = t.get();
-        s.flex_col().width_full().min_width(0.0).border(1.0).border_color(c.widget_border).border_radius(3.0).background(c.widget)
+        s.flex_col()
+            .width_full()
+            .min_width(0.0)
+            .border(1.0)
+            .border_color(c.widget_border)
+            .border_radius(3.0)
+            .background(c.widget)
     })
 }
 
 fn h_stack_from(parts: Vec<floem::AnyView>) -> impl IntoView {
-    floem::views::stack_from_iter(parts)
-        .style(|s| s.flex_row().gap(6.0).row_gap(6.0).flex_wrap(floem::style::FlexWrap::Wrap).min_width(0.0).max_width_full())
+    floem::views::stack_from_iter(parts).style(|s| {
+        s.flex_row().gap(6.0).row_gap(6.0).flex_wrap(floem::style::FlexWrap::Wrap).min_width(0.0).max_width_full()
+    })
 }
 
 #[cfg(test)]
@@ -730,14 +768,28 @@ mod tests {
     use super::*;
 
     fn finding(i: usize, path: &str, line: usize) -> Finding {
-        Finding { index: i, path: path.into(), line, severity: "warning".into(), title: "T".into(), state: "open".into(), ..Finding::default() }
+        Finding {
+            index: i,
+            path: path.into(),
+            line,
+            severity: "warning".into(),
+            title: "T".into(),
+            state: "open".into(),
+            ..Finding::default()
+        }
     }
 
     #[test]
     fn a_fix_is_put_where_its_lines_are_nearest_and_refused_when_they_are_gone() {
         let text = "let a = 1;\nlet b = 2;\nlet a = 1;\n";
-        assert_eq!(applied(text, "let a = 1;", "let a = 3;", 3).as_deref(), Some("let a = 1;\nlet b = 2;\nlet a = 3;\n"));
-        assert_eq!(applied(text, "let a = 1;", "let a = 3;", 1).as_deref(), Some("let a = 3;\nlet b = 2;\nlet a = 1;\n"));
+        assert_eq!(
+            applied(text, "let a = 1;", "let a = 3;", 3).as_deref(),
+            Some("let a = 1;\nlet b = 2;\nlet a = 3;\n")
+        );
+        assert_eq!(
+            applied(text, "let a = 1;", "let a = 3;", 1).as_deref(),
+            Some("let a = 3;\nlet b = 2;\nlet a = 1;\n")
+        );
         assert_eq!(applied(text, "let c = 1;", "x", 1), None);
         assert_eq!(applied(text, "", "x", 1), None);
         // The file's own line ends are kept.

@@ -92,11 +92,7 @@ pub fn prompt(base: Option<&str>, diff: &str) -> String {
     } else {
         ""
     };
-    format!(
-        "Review {}.\n\n```diff\n{}\n```{more}\n\n{SCHEMA}",
-        scope_words(base),
-        shown.trim_end()
-    )
+    format!("Review {}.\n\n```diff\n{}\n```{more}\n\n{SCHEMA}", scope_words(base), shown.trim_end())
 }
 
 /// The checker's task: the reviewer's findings, and the changes they are of.
@@ -222,7 +218,12 @@ pub fn order(findings: &mut [Finding]) {
     };
     let file_rank = |p: &str| worst.iter().find(|(q, _)| q == p).map(|(_, r)| *r).unwrap_or(2);
     findings.sort_by(|a, b| {
-        (file_rank(&a.path), &a.path, rank(&a.severity), a.line).cmp(&(file_rank(&b.path), &b.path, rank(&b.severity), b.line))
+        (file_rank(&a.path), &a.path, rank(&a.severity), a.line).cmp(&(
+            file_rank(&b.path),
+            &b.path,
+            rank(&b.severity),
+            b.line,
+        ))
     });
 }
 
@@ -231,7 +232,9 @@ mod tests {
     use super::*;
 
     fn answer(findings: &str, verdict: &str) -> String {
-        format!("I read it.\n\n```json\n{{\"verdict\": \"{verdict}\", \"summary\": \" Fine. \", \"findings\": [{findings}]}}\n```\n")
+        format!(
+            "I read it.\n\n```json\n{{\"verdict\": \"{verdict}\", \"summary\": \" Fine. \", \"findings\": [{findings}]}}\n```\n"
+        )
     }
 
     #[test]
