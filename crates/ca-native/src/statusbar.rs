@@ -108,7 +108,10 @@ mod tests {
                 if ["fn ", "pub fn ", "pub(crate) fn ", "pub(super) fn "].iter().any(|f| line.starts_with(f)) {
                     item = None;
                 }
-                if line.contains("statusbar::add(")|| line.contains("add(\"status.") || line.contains("fn status_item(") {
+                if line.contains("statusbar::add(")
+                    || line.contains("add(\"status.")
+                    || line.contains("fn status_item(")
+                {
                     item = Some(n);
                 }
                 let near = item.is_some_and(|at| n - at < 40);

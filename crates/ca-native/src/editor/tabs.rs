@@ -569,11 +569,7 @@ pub(super) fn tabs(ui: Ui, group: Shown) -> impl IntoView {
         })
         .style(move |s| {
             let c = t.get();
-            s.height(35.0)
-                .width_full()
-                .background(c.tabs_bg)
-                .items_center()
-                .apply_if(empty(), |s| s.hide())
+            s.height(35.0).width_full().background(c.tabs_bg).items_center().apply_if(empty(), |s| s.hide())
         })
 }
 

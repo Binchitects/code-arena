@@ -161,7 +161,8 @@ pub fn rings(ui: Ui, s: Style) -> Style {
 /// border while it has the keys and keeps its own background under the pointer (Floem's turns near white).
 pub fn rings_of(c: &crate::colors::Colors, strong: bool, s: Style) -> Style {
     let (focus, width) = (c.focus, if strong { 2.0 } else { 1.0 });
-    let ring = move |s: Style| s.outline_color(focus).focus(|s| s.border_color(focus)).focus_visible(|s| s.outline(width));
+    let ring =
+        move |s: Style| s.outline_color(focus).focus(|s| s.border_color(focus)).focus_visible(|s| s.outline(width));
     let input = c.input_bg;
     use floem::views::{
         ButtonClass, CheckboxClass, LabeledCheckboxClass, LabeledRadioButtonClass, ListItemClass, RadioButtonClass,

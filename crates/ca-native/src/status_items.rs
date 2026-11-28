@@ -234,7 +234,8 @@ pub fn register(ui: Ui, _send: &Send) {
         let t = ui.colors;
         let line = create_memo(move |_| me.last.with(|u| u.as_ref().map(last_turn_line).unwrap_or_default()));
         clickable(
-            h_stack((icon("pulse", crate::statusbar::ICON), label(move || line.get()))).style(|s| s.gap(4.0).items_center()),
+            h_stack((icon("pulse", crate::statusbar::ICON), label(move || line.get())))
+                .style(|s| s.gap(4.0).items_center()),
             move || {
                 commands::run(ui, &send, crate::workbench::SHOW_AGENT);
             },
@@ -251,7 +252,8 @@ pub fn register(ui: Ui, _send: &Send) {
         let mode = create_memo(move |_| crate::agent::pickers::shown(ui, Picker::Mode));
         let yolo = move || mode.with(|m| m.eq_ignore_ascii_case("yolo"));
         clickable(
-            h_stack((icon("shield", crate::statusbar::ICON), label(move || mode.get()))).style(|s| s.gap(4.0).items_center()),
+            h_stack((icon("shield", crate::statusbar::ICON), label(move || mode.get())))
+                .style(|s| s.gap(4.0).items_center()),
             move || {
                 commands::run(ui, &send, PICK_MODE);
             },
