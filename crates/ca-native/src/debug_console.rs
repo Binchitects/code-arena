@@ -529,9 +529,9 @@ pub fn actions(ui: Ui, _send: Send) -> Option<AnyView> {
     Some(tooltip(action(t, "clear-all", move || clear(ui)), || label(|| "Clear Console")).into_any())
 }
 
-/// What a setting says, as text.
-fn setting(ui: Ui, key: &str) -> String {
-    crate::settings::now(ui, key, None).as_str().unwrap_or("").to_string()
+/// What a setting said, as text.
+fn text_of(v: Value) -> String {
+    v.as_str().unwrap_or("").to_string()
 }
 
 /// A session this window started started: the console and Run and Debug shown as the settings say.
@@ -540,11 +540,11 @@ fn started(ui: Ui, id: &str) {
         return;
     }
     let first = !std::mem::replace(&mut store(ui).borrow_mut().started, true);
-    let console = setting(ui, "debug.internalConsoleOptions");
+    let console = text_of(crate::settings::now(ui, "debug.internalConsoleOptions", None));
     if console == "openOnSessionStart" || (console == "openOnFirstSessionStart" || console.is_empty()) && first {
         ui.reveal(View::DebugConsole);
     }
-    if setting(ui, "debug.openDebug") == "openOnSessionStart" {
+    if text_of(crate::settings::now(ui, "debug.openDebug", None)) == "openOnSessionStart" {
         ui.reveal(View::Run);
     }
 }
@@ -570,7 +570,10 @@ fn on_event(ui: Ui, id: &str, msg: &Value) {
                 c.frame.set(None);
             }
             let mine = session::find(ui, id).is_some_and(|s| s.start.is_object());
-            if msg["event"] == "stopped" && mine && setting(ui, "debug.openDebug") == "openOnDebugBreak" {
+            if msg["event"] == "stopped"
+                && mine
+                && text_of(crate::settings::now(ui, "debug.openDebug", None)) == "openOnDebugBreak"
+            {
                 ui.reveal(View::Run);
             }
         }
