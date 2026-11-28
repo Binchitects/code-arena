@@ -172,9 +172,9 @@ pub fn register(_ui: Ui, _send: &Send) {
                 move || kind.get(),
                 |k| {
                     match k {
-                        2 => icon("cloud-download", 16.0),
-                        3 => icon("debug-restart", 16.0),
-                        _ => icon("arrow-circle-up", 16.0),
+                        2 => icon("cloud-download", crate::statusbar::ICON),
+                        3 => icon("debug-restart", crate::statusbar::ICON),
+                        _ => icon("arrow-circle-up", crate::statusbar::ICON),
                     }
                     .into_any()
                 },

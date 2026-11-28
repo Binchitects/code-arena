@@ -559,7 +559,7 @@ fn register_status() {
     use crate::statusbar::{Side, add, item};
     add("status.remote", Side::Left, 90, |ui, _| {
         let t = ui.colors;
-        container(icon("remote", 16.0))
+        container(icon("remote", crate::statusbar::ICON))
             .style(move |s| {
                 let c = t.get();
                 s.height_full().padding_horiz(10.0).items_center().background(c.remote_bg).color(c.remote_fg)
@@ -568,13 +568,13 @@ fn register_status() {
     });
     add("status.branch", Side::Left, 100, |ui, _| {
         let t = ui.colors;
-        h_stack((icon("git-branch", 16.0), label(move || ui.branch.get())))
+        h_stack((icon("git-branch", crate::statusbar::ICON), label(move || ui.branch.get())))
             .style(move |s| item(t, s).apply_if(ui.branch.with(|b| b.is_empty()), |s| s.hide()))
             .into_any()
     });
     add("status.problems", Side::Left, 120, |ui, _| {
         let t = ui.colors;
-        h_stack((icon("error", 16.0), label(|| "0"), icon("warning", crate::statusbar::ICON), label(|| "0")))
+        h_stack((icon("error", crate::statusbar::ICON), label(|| "0"), icon("warning", crate::statusbar::ICON), label(|| "0")))
             .style(move |s| item(t, s))
             .into_any()
     });

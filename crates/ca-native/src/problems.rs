@@ -1065,11 +1065,11 @@ pub fn register(ui: Ui, _send: &Send) {
         let infos = move || c.get().infos == 0;
         tooltip(
             h_stack((
-                icon("error", 16.0),
+                icon("error", crate::statusbar::ICON),
                 n(|c| c.errors),
-                icon("warning", 16.0).style(|s| s.margin_left(4.0)),
+                icon("warning", crate::statusbar::ICON).style(|s| s.margin_left(4.0)),
                 n(|c| c.warnings),
-                icon("info", 16.0).style(move |s| s.margin_left(4.0).apply_if(infos(), |s| s.hide())),
+                icon("info", crate::statusbar::ICON).style(move |s| s.margin_left(4.0).apply_if(infos(), |s| s.hide())),
                 n(|c| c.infos).style(move |s| s.apply_if(infos(), |s| s.hide())),
             ))
             .style(|s| s.gap(3.0).items_center())
