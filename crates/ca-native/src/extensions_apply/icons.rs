@@ -279,7 +279,7 @@ pub(super) fn came(ui: Ui, send: &Send, key: &Key) {
                 sig.set(Some(p));
             }
         }
-        Some(Got::Font(_)) => s.fonts.update(|n| *n += 1),
+        Some(Got::Font(_) | Got::Failed) => s.fonts.update(|n| *n += 1),
         _ => {}
     }
 }
@@ -310,15 +310,18 @@ fn picture_of(ui: Ui, extension: &str, path: &str) -> Option<Rc<Picture>> {
     sig.get()
 }
 
-/// The family a theme's font was loaded as.
-fn family_of(ui: Ui, t: &Theme, font: Option<&str>) -> Option<Rc<str>> {
+/// The family a theme's font was loaded as: none while it is read, an error when it cannot be (a WOFF font, or no
+/// font of that id).
+fn family_of(ui: Ui, t: &Theme, font: Option<&str>) -> Result<Option<Rc<str>>, &'static str> {
     let path = match font {
         Some(id) => t.fonts.iter().find(|(f, _)| f == id),
         None => t.fonts.first(),
-    }?;
+    }
+    .ok_or("no such font")?;
     match store(ui).borrow().files.get(&(t.extension.clone(), path.1.clone())) {
-        Some(Got::Font(f)) => Some(f.clone()),
-        _ => None,
+        Some(Got::Font(f)) => Ok(Some(f.clone())),
+        Some(_) => Err("it cannot be read"),
+        None => Ok(None),
     }
 }
 
@@ -340,9 +343,13 @@ fn look(ui: Ui, path: &str, dir: bool, open: bool) -> Look {
         Some(Def::Picture(p)) => Look::Picture(picture_of(ui, &t.extension, p)),
         Some(Def::Glyph { character, color, font, size }) => {
             s.fonts.track();
+            let Ok(family) = family_of(ui, &t, font.as_deref()) else {
+                // A font that cannot be read: Code Arena's own icon instead of an empty place.
+                return Look::Codicon(crate::explorer::icon_of(name, dir, open));
+            };
             Look::Glyph {
                 character: character.clone(),
-                family: family_of(ui, &t, font.as_deref()),
+                family,
                 color: color.as_deref().and_then(Color::parse),
                 size: size.unwrap_or(16.0),
             }
@@ -465,13 +472,17 @@ fn pick(ui: Ui, send: &Send) {
             }
         })
         .open(ui, move |picked| {
-            if let Some(i) = &picked
-                && i.id != current
-            {
-                send(json!({"type": "set_setting", "key": "workbench.iconTheme", "value": i.id}));
+            // The one picked stays shown until the settings say it; the one in force again, nothing is held.
+            let held = match picked {
+                Some(i) if i.id != current => {
+                    send(json!({"type": "set_setting", "key": "workbench.iconTheme", "value": i.id}));
+                    Some(i.id)
+                }
+                _ => None,
+            };
+            if s.preview.get_untracked() != held {
+                s.preview.set(held);
             }
-            // The one picked stays shown until the settings say it.
-            s.preview.set(picked.map(|i| i.id));
             make(ui, &after);
         });
 }
@@ -490,6 +501,15 @@ pub(super) fn register(ui: Ui, send: &Send) {
         }
         make(ui, &send);
     });
+}
+
+/// A file icon theme the settings refused to keep: the one picked is let go, and the setting's shown again.
+pub(super) fn refused(ui: Ui, send: &Send, m: &Value) {
+    let s = ui.state::<Icons>();
+    if m["key"] == "workbench.iconTheme" && s.preview.get_untracked().is_some() {
+        s.preview.set(None);
+        make(ui, send);
+    }
 }
 
 #[cfg(test)]

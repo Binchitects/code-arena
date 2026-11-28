@@ -445,7 +445,9 @@ fn came(ui: Ui, m: &Value, send: &Send) {
             Read::Json(v) => Got::Json(Rc::new(v)),
             Read::Snippets(l) => Got::Snippets(Rc::new(l)),
             Read::Picture(d) => {
-                let hash = format!("ext-icon\0{}\0{}", key.0, key.1).into_bytes();
+                // The version in it: an updated extension's picture of the same path is not drawn from the old.
+                let version = store(ui).borrow().versions.get(&key.0).cloned().unwrap_or_default();
+                let hash = format!("ext-icon\0{}\0{version}\0{}", key.0, key.1).into_bytes();
                 Got::Picture(Rc::new(Picture::of(d, 0, hash)))
             }
             Read::Font(f) => Got::Font(f.into()),
@@ -491,6 +493,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             }
         }
         "ext_contributions" => contributions(ui, m, send),
+        "setting_refused" => icons::refused(ui, send, m),
         // The Extensions view asks for files too (its icons): only those asked here are taken in, and none away.
         "ext_file" => came(ui, m, send),
         _ => {}
@@ -594,6 +597,28 @@ mod tests {
         COMMENTS.with(|m| m.borrow_mut().insert("lisp".into(), lisp));
         assert_eq!(crate::editor::editing::tokens_of("x/core.lisp").line, Some(";;"));
         assert_eq!(crate::editor::editing::tokens_of("main.rs").line, Some("//"));
+    }
+
+    #[test]
+    fn an_extension_key_comes_after_the_window_s_and_before_the_person_s() {
+        use crate::keymap::{Os, Source as From, read_user, rules, set_extension, set_user};
+        let said = json!({"keybindings": [
+            {"command": "test.ext.one", "key": "ctrl+alt+f9", "extension": "a.one"},
+            {"command": "-test.ext.gone", "key": "ctrl+alt+f8", "extension": "a.one"},
+        ]});
+        set_extension(keys_of(&said));
+        set_user(read_user(r#"[{"key": "ctrl+alt+f9", "command": "test.user.one"}]"#, Os::Linux).rules);
+        let all = rules();
+        let at = |c: &str| all.iter().position(|r| r.command == c);
+        let (ext, user) = (at("test.ext.one").expect("brought"), at("test.user.one").expect("the person's"));
+        assert_eq!(all[ext].source, From::Extension);
+        assert!(ext < user, "the person's rule is later, so it wins");
+        assert!(all.iter().all(|r| !r.command.starts_with('-')));
+        let last_default = all.iter().rposition(|r| r.source == From::Default);
+        assert!(last_default < Some(ext), "the window's own rules are before it, so it wins over them");
+        set_extension(Vec::new());
+        set_user(Vec::new());
+        assert_eq!(rules().iter().position(|r| r.command == "test.ext.one"), None);
     }
 
     #[test]
