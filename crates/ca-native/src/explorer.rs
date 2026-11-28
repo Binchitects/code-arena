@@ -584,7 +584,8 @@ fn scroll_to_pending(ui: Ui) {
     }
 }
 
-fn is_dir(ui: Ui, path: &str) -> bool {
+/// Whether a row is a folder: a root, or a folder its parent lists.
+pub(crate) fn is_dir(ui: Ui, path: &str) -> bool {
     crate::workspaces::is_root(ui, path)
         || ui.tree.with_untracked(|t| {
             t.get(parent_of(path)).is_some_and(|es| es.iter().any(|e| e.dir && e.name == name_of(path)))

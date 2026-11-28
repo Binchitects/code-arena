@@ -61,14 +61,17 @@ pub struct Crumb {
     pub part: Part,
 }
 
-/// The parts of a file's path: its folders (when `folders` is on), then the file.
-pub fn path_crumbs(file: &str, folders: bool) -> Vec<Crumb> {
+/// The parts of a file's path: its folders (when `folders` is on) from the `from`th on, then the file. A file of a
+/// folder added to the workspace is named whole, and its parts begin at that folder, as VS Code's do.
+pub fn path_crumbs(file: &str, folders: bool, from: usize) -> Vec<Crumb> {
     let names: Vec<&str> = file.split('/').filter(|n| !n.is_empty()).collect();
     let Some((last, before)) = names.split_last() else { return Vec::new() };
+    let whole = if file.starts_with('/') { "/" } else { "" };
     let mut out = Vec::new();
     if folders {
-        for n in 0..before.len() {
-            out.push(Crumb { text: before[n].to_string(), icon: "folder", part: Part::Folder(before[..=n].join("/")) });
+        for n in from.min(before.len())..before.len() {
+            let part = Part::Folder(format!("{whole}{}", before[..=n].join("/")));
+            out.push(Crumb { text: before[n].to_string(), icon: "folder", part });
         }
     }
     out.push(Crumb {
@@ -205,7 +208,10 @@ pub(super) fn breadcrumbs(ui: Ui, active: Memo<Option<String>>, focused: Memo<bo
 fn bar(ui: Ui, path: String, file: String, folders: bool, focused: Memo<bool>) -> impl IntoView {
     let t = ui.colors;
     let c = ui.state::<Crumbs>();
-    let parts = path_crumbs(&file, folders);
+    // A folder added: its parts begin at its own name.
+    let from = crate::workspaces::root_in(&crate::workspaces::roots_now(ui), &file)
+        .map_or(0, |r| r.path.split('/').filter(|n| !n.is_empty()).count().saturating_sub(1));
+    let parts = path_crumbs(&file, folders, from);
     let first = parts.len();
     let keyed_parts = parts.clone();
     // The symbols the caret is in, while this bar's file is the one with the keys (the caret and the symbols are
@@ -705,7 +711,7 @@ mod tests {
 
     #[test]
     fn a_files_path_is_its_folders_then_the_file() {
-        let all = path_crumbs("src/ui/app.rs", true);
+        let all = path_crumbs("src/ui/app.rs", true, 0);
         let parts: Vec<_> = all.iter().map(|c| (c.text.as_str(), c.part.clone())).collect();
         assert_eq!(
             parts,
@@ -718,9 +724,14 @@ mod tests {
         assert_eq!(all[0].icon, "folder");
         assert_eq!(all[2].icon, "file-code");
         // breadcrumbs.filePath off: the file alone.
-        assert_eq!(path_crumbs("src/ui/app.rs", false).len(), 1);
-        assert_eq!(path_crumbs("top.md", true)[0].part, Part::File("top.md".into()));
-        assert!(path_crumbs("", true).is_empty());
+        assert_eq!(path_crumbs("src/ui/app.rs", false, 0).len(), 1);
+        assert_eq!(path_crumbs("top.md", true, 0)[0].part, Part::File("top.md".into()));
+        assert!(path_crumbs("", true, 0).is_empty());
+        // A file of a folder added (/tmp/other): its parts begin at that folder, and a folder's part is whole.
+        let added = path_crumbs("/tmp/other/lib/a.py", true, 1);
+        let texts: Vec<&str> = added.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, ["other", "lib", "a.py"]);
+        assert_eq!(added[1].part, Part::Folder("/tmp/other/lib".into()));
         assert_eq!(folder_of("src/ui/app.rs"), "src/ui");
         assert_eq!(folder_of("top.md"), "");
     }

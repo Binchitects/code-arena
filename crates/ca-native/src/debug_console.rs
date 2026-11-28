@@ -286,7 +286,6 @@ fn store(ui: Ui) -> Rc<RefCell<Store>> {
 
 /// Sets the frame expressions are evaluated in (the Call Stack's choice); none goes back to the top frame of the
 /// thread that stopped. It is let go when the program goes on.
-#[allow(dead_code)] // For the Call Stack, which builds on this.
 pub fn choose_frame(ui: Ui, session: &str, frame: Option<i64>) {
     let next = frame.map(|f| (session.to_string(), f));
     let c = ui.state::<Console>();
@@ -340,10 +339,18 @@ pub fn lines(ui: Ui, id: &str) -> Vec<(u64, Line)> {
     with_lines(ui, id, |l| l.all())
 }
 
+/// The session whose lines the console shows: the focused one, else the last (its lines stay after it ended, as
+/// VS Code's do, until the next session starts).
+fn kept(ui: Ui) -> Option<String> {
+    session::focused(ui)
+        .map(|s| s.id)
+        .or_else(|| session::state(ui).sessions.with_untracked(|all| all.last().map(|s| s.id.clone())))
+}
+
 /// Clear Console: the focused session's lines emptied.
 pub fn clear(ui: Ui) {
-    let Some(s) = session::focused(ui) else { return };
-    with_lines(ui, &s.id, |l| l.lines.clear());
+    let Some(id) = kept(ui) else { return };
+    with_lines(ui, &id, |l| l.lines.clear());
     ui.state::<Console>().rev.update(|r| *r += 1);
 }
 
@@ -404,9 +411,15 @@ fn shown(ui: Ui) -> Option<(String, String)> {
 pub fn view(ui: Ui, send: Send) -> AnyView {
     let (t, c) = (ui.colors, ui.state::<Console>());
     let session = ui.scope.create_memo(move |_| shown(ui));
+    // The lines stay after the program ended, as VS Code's do, until the next session starts.
+    let of = ui.scope.create_memo(move |_| {
+        session
+            .with(|s| s.as_ref().map(|(id, _)| id.clone()))
+            .or_else(|| session::state(ui).sessions.with(|all| all.last().map(|s| s.id.clone())))
+    });
     let all = ui.scope.create_memo(move |_| {
         c.rev.track();
-        let (id, _) = session.get()?;
+        let id = of.get()?;
         Some(lines(ui, &id))
     });
     let list = virtual_stack(
@@ -720,6 +733,9 @@ mod tests {
         session::take(ui, &reply(&asked, json!({"result": "42", "variablesReference": 0})), &send);
         let got: Vec<(Kind, String)> = lines(ui, "s1").into_iter().map(|(_, l)| (l.kind, l.text)).collect();
         assert_eq!(got, vec![(Kind::Out, "hello".into()), (Kind::Input, "x".into()), (Kind::Value, "42".into())]);
+        // The program ended: its lines are still the ones shown, and Clear Console empties them.
+        session::take(ui, &json!({"type": "debug_state", "id": "s1", "state": session::ENDED}), &send);
+        assert_eq!(kept(ui).as_deref(), Some("s1"));
         clear(ui);
         assert!(lines(ui, "s1").is_empty());
     }
