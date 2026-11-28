@@ -16,7 +16,6 @@ ca-settings.workspace = true
 ca-themes.workspace = true
 # A snippet's CURRENT_* variables: the date and time where the person is.
 chrono.workspace = true
-crossbeam-channel = "0.5"
 floem = "0.2"
 # Floem's own drawing (fills, strokes, text) for the views this crate paints itself: the editor's margin, the
 # overview ruler, and a picture decoded off the window's thread (floem's own `img` decodes where it is

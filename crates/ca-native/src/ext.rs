@@ -486,26 +486,29 @@ mod tests {
 
     #[test]
     fn a_message_that_comes_in_is_taken_once_whatever_taking_it_reads() {
-        use floem::reactive::create_rw_signal;
-
         use crate::layout::View;
         let ui = Ui::new();
         let send: Send = Rc::new(|_| {});
-        let incoming = create_rw_signal(None::<Value>);
-        crate::take_incoming(ui, send, incoming);
+        let inbox = crate::inbox::Inbox::default();
+        let trigger = crate::take_incoming(ui, send, inbox.clone());
+        // A message comes in and the window's loop pulls the trigger, as it does when one is waiting.
+        let incoming = |m: Value| {
+            inbox.put(m);
+            trigger.notify();
+        };
         // A part that reads a signal while it takes a message in, as one that asks whether a view is there does.
         after("test.reads", |ui, m, _| {
             if m["type"] == "test-read" && ui.available(View::Files) {
                 ui.message.update(|t| t.push('.'));
             }
         });
-        incoming.set(Some(json!({"type": "test-read"})));
+        incoming(json!({"type": "test-read"}));
         assert_eq!(ui.message.get_untracked(), ".");
         // The signal it read is set: the message is not taken again.
         ui.withhold(View::Outline, true);
         assert_eq!(ui.message.get_untracked(), ".");
         // The same message said again by the session is another message.
-        incoming.set(Some(json!({"type": "test-read"})));
+        incoming(json!({"type": "test-read"}));
         assert_eq!(ui.message.get_untracked(), "..");
         after("test.reads", |_, _, _| {});
     }
