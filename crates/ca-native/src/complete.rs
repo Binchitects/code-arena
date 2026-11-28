@@ -322,6 +322,19 @@ thread_local! {
     static KEYED: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
     /// Each document's words, by path, as of its text's revision.
     static WORDS: RefCell<HashMap<String, Words>> = RefCell::new(HashMap::new());
+    /// Whether the words step aside for a file: a language server suggests there.
+    static ASIDE: RefCell<Option<Rc<dyn Fn(Ui, &str) -> bool>>> = const { RefCell::new(None) };
+}
+
+/// Where the words of the open documents step aside (a language server's suggestions take their place); the
+/// language servers' client says, once.
+pub fn words_aside(aside: impl Fn(Ui, &str) -> bool + 'static) {
+    ASIDE.with(|a| *a.borrow_mut() = Some(Rc::new(aside)));
+}
+
+/// Whether a provider of that id was added.
+pub fn provided(id: &str) -> bool {
+    PROVIDERS.with(|p| p.borrow().iter().any(|q| q.id == id))
 }
 
 /// Adds a provider of suggestions; the same id again takes the first's place. `triggers` are the characters that
@@ -552,7 +565,8 @@ fn caret_of(editor: &Editor) -> usize {
 fn word_items(ui: Ui, path: &str, lang: Option<&str>, editor: &Editor, offset: usize) -> Vec<Item> {
     let how = crate::settings::now(ui, "editor.wordBasedSuggestions", lang);
     let how = how.as_str().unwrap_or("matchingDocuments");
-    if how == "off" {
+    let aside = ASIDE.with(|a| a.borrow().clone());
+    if how == "off" || aside.is_some_and(|f| f(ui, path)) {
         return Vec::new();
     }
     let mut words: Vec<String> = Vec::new();
