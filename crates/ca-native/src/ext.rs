@@ -490,7 +490,7 @@ mod tests {
         let ui = Ui::new();
         let send: Send = Rc::new(|_| {});
         let inbox = crate::inbox::Inbox::default();
-        let trigger = crate::take_incoming(ui, send, inbox.clone());
+        let trigger = crate::take_incoming(ui, send, inbox.clone(), Rc::new(|_, _| {}), crate::inbox::BUDGET);
         // A message comes in and the window's loop pulls the trigger, as it does when one is waiting.
         let incoming = |m: Value| {
             inbox.put(m);

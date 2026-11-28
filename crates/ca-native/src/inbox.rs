@@ -25,6 +25,13 @@ struct Queue {
     joined: usize,
 }
 
+/// What a slice of the waiting messages took: how many, and whether some are left for after the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slice {
+    pub taken: usize,
+    pub left: bool,
+}
+
 /// The queue between the thread that reads the session's messages and the window, shared by both.
 #[derive(Clone, Default)]
 pub struct Inbox(Arc<Mutex<Queue>>);
@@ -38,8 +45,10 @@ impl Inbox {
     pub fn set_wake(&self, wake: impl Fn() + std::marker::Send + 'static) {
         let mut q = self.queue();
         q.wake = Some(Box::new(wake));
-        if q.called {
-            q.wake.as_ref().map(|w| w());
+        if q.called
+            && let Some(w) = &q.wake
+        {
+            w();
         }
     }
 
@@ -52,15 +61,18 @@ impl Inbox {
         } else {
             q.waiting.push_back(m);
         }
-        if !std::mem::replace(&mut q.called, true) {
-            q.wake.as_ref().map(|w| w());
+        if !std::mem::replace(&mut q.called, true)
+            && let Some(w) = &q.wake
+        {
+            w();
         }
     }
 
     /// Takes the waiting messages in order, one to `each` at a time, while `more` says there is time left (always
-    /// at least one). When some are still waiting the window is called again, to take them after a frame; when none
-    /// are, the next message that comes in calls it. How many were taken.
-    pub fn take(&self, mut more: impl FnMut() -> bool, mut each: impl FnMut(Value)) -> usize {
+    /// at least one). When some are still waiting the slice says so, and the window takes them after a frame (the
+    /// reading thread does not call it meanwhile: it is on its way); when none are, the next message that comes in
+    /// calls it.
+    pub fn take(&self, mut more: impl FnMut() -> bool, mut each: impl FnMut(Value)) -> Slice {
         let mut taken = 0;
         loop {
             // The lock is let go while a message is taken in, so the reading thread queues meanwhile.
@@ -70,7 +82,7 @@ impl Inbox {
                     Some(m) => m,
                     None => {
                         q.called = false;
-                        return taken;
+                        return Slice { taken, left: false };
                     }
                 }
             };
@@ -78,20 +90,17 @@ impl Inbox {
             taken += 1;
             if !more() {
                 let mut q = self.queue();
-                if q.waiting.is_empty() {
-                    q.called = false;
-                } else {
-                    q.wake.as_ref().map(|w| w());
-                }
-                return taken;
+                let left = !q.waiting.is_empty();
+                q.called = left;
+                return Slice { taken, left };
             }
         }
     }
 
-    /// Takes the waiting messages for at most `BUDGET`, by the clock.
-    pub fn take_for_a_frame(&self, each: impl FnMut(Value)) -> usize {
+    /// Takes the waiting messages for at most `budget` (the window's is `BUDGET`), by the clock.
+    pub fn take_for(&self, budget: Duration, each: impl FnMut(Value)) -> Slice {
         let start = Instant::now();
-        self.take(|| start.elapsed() < BUDGET, each)
+        self.take(|| start.elapsed() < budget, each)
     }
 
     /// How many messages are waiting.
@@ -168,7 +177,8 @@ mod tests {
         inbox.put(json!({"type": "text", "delta": "end"}));
         assert_eq!(calls.load(Ordering::SeqCst), 1, "called once for the whole burst");
         let mut seen = Vec::new();
-        let taken = inbox.take(|| true, |m| seen.push(m));
+        let Slice { taken, left } = inbox.take(|| true, |m| seen.push(m));
+        assert!(!left);
         println!("inbox: 704 messages put, {taken} taken in, {} joined", inbox.joined());
         assert_eq!(taken, 6);
         assert_eq!(inbox.joined(), 698);
@@ -213,18 +223,22 @@ mod tests {
             )
         };
         let mut seen = Vec::new();
-        assert_eq!(slice(&inbox, &mut seen), 3);
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "called again for the rest");
+        // The rest is said to be left, for the window to take after a frame: the window is not called again at
+        // once (on some systems that would take the next slice before the frame is drawn).
+        assert_eq!(slice(&inbox, &mut seen), Slice { taken: 3, left: true });
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "not called again for the rest");
         assert_eq!(inbox.waiting(), 7);
         // No time at all: one is still taken.
-        assert_eq!(inbox.take(|| false, |m| seen.push(m)), 1);
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
-        // What comes in meanwhile does not call it a second time: it is on its way.
+        assert_eq!(inbox.take(|| false, |m| seen.push(m)), Slice { taken: 1, left: true });
+        // What comes in meanwhile does not call it: it is on its way.
         inbox.put(json!({"type": "notice", "text": 10}));
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
-        while inbox.waiting() > 0 {
-            slice(&inbox, &mut seen);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let mut slices = 1;
+        while slice(&inbox, &mut seen).left {
+            slices += 1;
         }
+        assert_eq!(slices, 3, "the seven left, three at a time");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
         let order: Vec<i64> = seen.iter().map(|m| m["text"].as_i64().expect("a number")).collect();
         assert_eq!(order, (0..=10).collect::<Vec<_>>());
         // The last slice found it empty after the last message: the next one calls the window.

@@ -169,10 +169,7 @@ type Later = Rc<dyn Fn(std::time::Duration, Then)>;
 /// The layout and the parts' sizes kept for the folder when they change: a moment after the last change (a sash
 /// dragged sends one, not one a pixel), and after the turn when one is running (the driver keeps it then).
 fn keep_view_state(ui: Ui, send: Send) {
-    let later: Later = Rc::new(|after, then| {
-        floem::action::exec_after(after, move |_| then());
-    });
-    keep_view_state_by(ui, send, later);
+    keep_view_state_by(ui, send, window_later());
 }
 
 fn keep_view_state_by(ui: Ui, send: Send, later: Later) {
@@ -231,21 +228,38 @@ fn watch_disk(ui: Ui, send: Send) {
 }
 
 /// Each message that comes in is taken in, once, a slice of them a frame (`inbox`): the window is called by a trigger
-/// when some are waiting, takes them for a few milliseconds and, when some are left, is called again after the frame.
-/// What taking them reads is not followed: were it, a signal a part read while it took a message would have the
-/// messages taken again the next time that signal is set (an answer's words written twice). The trigger, for a
-/// test to pull as the window's loop does.
-fn take_incoming(ui: Ui, send: Send, inbox: inbox::Inbox) -> floem::reactive::Trigger {
+/// when some are waiting and takes them for `budget`; when some are left it takes them on the window's timer, which
+/// comes after the frame is drawn and the keys and clicks waiting are read (called again at once, the window would
+/// on some systems take the next slice before it draws). What taking them reads is not followed: were it, a signal a
+/// part read while it took a message would have the messages taken again the next time that signal is set (an
+/// answer's words written twice). The trigger, for a test to pull as the window's loop does.
+fn take_incoming(
+    ui: Ui,
+    send: Send,
+    inbox: inbox::Inbox,
+    later: Later,
+    budget: std::time::Duration,
+) -> floem::reactive::Trigger {
     let trigger = ui.scope.create_trigger();
     {
         let inbox = inbox.clone();
         create_effect(move |_| {
             trigger.track();
-            floem::reactive::untrack(|| inbox.take_for_a_frame(|m| ui.take(&m, &send)));
+            let slice = floem::reactive::untrack(|| inbox.take_for(budget, |m| ui.take(&m, &send)));
+            if slice.left {
+                later(std::time::Duration::ZERO, Box::new(move || trigger.notify()));
+            }
         });
     }
     inbox.set_wake(move || floem::ext_event::register_ext_trigger(trigger));
     trigger
+}
+
+/// The window's timer.
+fn window_later() -> Later {
+    Rc::new(|after, then| {
+        floem::action::exec_after(after, move |_| then());
+    })
 }
 
 fn app(out: tokio::sync::mpsc::UnboundedSender<(u64, Value)>, inbox: inbox::Inbox) -> impl IntoView {
@@ -253,7 +267,7 @@ fn app(out: tokio::sync::mpsc::UnboundedSender<(u64, Value)>, inbox: inbox::Inbo
     let send: Send = Rc::new(move |v: Value| {
         let _ = out.send((NATIVE, v));
     });
-    take_incoming(ui, send.clone(), inbox);
+    take_incoming(ui, send.clone(), inbox, window_later(), inbox::BUDGET);
     ui.out.set(Some(send.clone()));
     send(json!({"type": "hello"}));
     docking::set_send(send.clone());
@@ -333,7 +347,7 @@ mod tests {
         let ui = Ui::new();
         let send: Send = Rc::new(|_| {});
         let inbox = inbox::Inbox::default();
-        let trigger = take_incoming(ui, send, inbox.clone());
+        let trigger = take_incoming(ui, send, inbox.clone(), Rc::new(|_, _| {}), inbox::BUDGET);
         inbox.put(json!({"type": "user", "text": "why", "q": 1}));
         inbox.put(json!({"type": "text", "delta": "A"}));
         trigger.notify();
@@ -354,13 +368,13 @@ mod tests {
         }
         let start = (written.get(), taken.get());
         // The model streams 500 words and a command prints 300 lines before the window is free to take them.
+        let clock = std::time::Instant::now();
         for n in 0..500 {
             inbox.put(json!({"type": "text", "delta": format!(" w{n}")}));
         }
         for n in 0..300 {
             inbox.put(json!({"type": "term_out", "id": 7, "data": format!("line {n}\r\n")}));
         }
-        let clock = std::time::Instant::now();
         let mut slices = 0;
         while inbox.waiting() > 0 {
             trigger.notify();
@@ -376,5 +390,50 @@ mod tests {
         assert_eq!(written, 1);
         assert!(answer.text.get_untracked().ends_with(" w499"));
         ext::after("test.burst", |_, _, _| {});
+    }
+
+    #[test]
+    fn what_a_slice_leaves_is_taken_on_the_windows_timer_one_slice_a_frame() {
+        use std::cell::{Cell, RefCell};
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        let inbox = inbox::Inbox::default();
+        // The moments later, run when the test says a frame has passed.
+        let timers: Rc<RefCell<Vec<Then>>> = Rc::default();
+        let later: Later = {
+            let to = timers.clone();
+            Rc::new(move |_, then| to.borrow_mut().push(then))
+        };
+        // No time at all: a slice takes one message.
+        let trigger = take_incoming(ui, send, inbox.clone(), later, std::time::Duration::ZERO);
+        let taken = Rc::new(Cell::new(0));
+        {
+            let taken = taken.clone();
+            ext::after("test.slice", move |_, m, _| {
+                if m["type"] == "test-slice" {
+                    taken.set(taken.get() + 1);
+                }
+            });
+        }
+        // Five messages that say five things (none is joined to another).
+        for n in 0..5 {
+            inbox.put(json!({"type": "test-slice", "n": n}));
+        }
+        trigger.notify();
+        let mut armed = 0;
+        let mut each_frame = vec![taken.get()];
+        while !timers.borrow().is_empty() {
+            let due: Vec<Then> = timers.borrow_mut().drain(..).collect();
+            armed += due.len();
+            assert_eq!(due.len(), 1, "one timer for what is left");
+            let before = taken.get();
+            due.into_iter().for_each(|then| then());
+            each_frame.push(taken.get() - before);
+        }
+        println!("5 messages with no time to spare: taken {each_frame:?} a frame, {armed} timers armed");
+        assert_eq!(each_frame, [1, 1, 1, 1, 1]);
+        assert_eq!(armed, 4, "none armed after the last slice, which leaves nothing");
+        assert_eq!(inbox.waiting(), 0);
+        ext::after("test.slice", |_, _, _| {});
     }
 }
