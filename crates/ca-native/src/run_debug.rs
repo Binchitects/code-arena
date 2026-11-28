@@ -230,6 +230,11 @@ fn choose_frame(ui: Ui, send: &Send, thread: i64, f: &Frame, reveal: bool) {
         m.thread = Some(thread);
         m.frame = Some(frame);
     });
+    // A frame row lit in the Call Stack follows the frame chosen (the top one after a step), as VS Code's does.
+    let row = format!("f:{frame}");
+    if me.tree.sel.with_untracked(|s| s.focus.as_deref().is_some_and(|f| f.starts_with("f:") && f != row)) {
+        me.tree.sel.set(tree::Sel::one(&row));
+    }
     if reveal && let Some(path) = &f.path {
         session::open_source(ui, send, &id, path, f.line.max(1) as usize);
         // The editor draws it green and reads its values for the hover and the inline values.
