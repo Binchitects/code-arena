@@ -347,7 +347,8 @@ pub fn summary(tools: &[Tool]) -> String {
     if read > 0 {
         parts.push(format!("read {}", plural(read, "1 file", "files")));
     }
-    let searched = count(&["grep", "glob", "list_dir", "search_sessions", "session_search"]);
+    let searched =
+        count(&["grep", "glob", "list_dir", "search_sessions", "session_search", "code_search", "code_symbol", "code_outline"]);
     if searched > 0 {
         parts.push(format!("searched {}", plural(searched, "once", "times")));
     }
@@ -375,6 +376,9 @@ pub fn summary(tools: &[Tool]) -> String {
         "list_dir",
         "search_sessions",
         "session_search",
+        "code_search",
+        "code_symbol",
+        "code_outline",
         "run_shell",
         "edit_file",
         "write_file",
