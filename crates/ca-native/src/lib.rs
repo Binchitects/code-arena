@@ -100,6 +100,7 @@ mod state;
 mod status_items;
 mod statusbar;
 mod tasks_panel;
+mod run_plain;
 mod tasks_run;
 mod terminal;
 mod theme_menu;

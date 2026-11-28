@@ -78,7 +78,7 @@ pub fn register(_ui: Ui, _send: &Send) {
 }
 
 /// The editor's file, caret line and selection, for the variables that read them.
-fn context(ui: Ui) -> Value {
+pub(crate) fn context(ui: Ui) -> Value {
     let Some((path, e)) = ui.live.get_untracked() else { return json!({}) };
     let Some(tab) = ui.tab(&path).filter(|t| t.is_file()) else { return json!({}) };
     let offset = e.cursor.with_untracked(|c| c.offset());

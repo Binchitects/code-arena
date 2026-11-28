@@ -206,6 +206,7 @@ pub const MODULES: &[Module] = &[
     module!(quick_modes),
     module!(review),
     module!(run_debug),
+    module!(run_plain),
     module!(scm),
     module!(scm::branches),
     module!(scm::history),

@@ -447,3 +447,121 @@ pub async fn start(sh: Shared, m: Value) {
         let _ = ide_tasks::run_for(&sh, book, cx, &label).await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(c: Value, root: &Path) -> Result<Plain, String> {
+        plain(c.as_object().expect("an object"), root)
+    }
+
+    fn line(c: Value) -> String {
+        run(c, Path::new("/w")).map(|p| p.line()).unwrap_or_else(|e| format!("refused: {e}"))
+    }
+
+    #[test]
+    fn an_attach_and_an_unknown_type_are_refused_with_the_reason() {
+        assert_eq!(line(json!({"type": "python", "request": "attach"})), "refused: attaching needs the debugger.");
+        assert_eq!(
+            line(json!({"type": "php", "request": "launch"})),
+            "refused: a php configuration runs only with its debugger, not here yet."
+        );
+        assert_eq!(line(json!({"type": "node", "request": "launch"})), "refused: it names no program.");
+        let remote = json!({"type": "go", "program": ".", "mode": "remote"});
+        assert_eq!(line(remote), "refused: its mode remote needs the debugger.");
+    }
+
+    #[test]
+    fn each_type_runs_as_its_own_command_line() {
+        assert_eq!(line(json!({"type": "coreclr", "program": "/w/bin/a.dll", "args": ["x"]})), "dotnet /w/bin/a.dll x");
+        assert_eq!(line(json!({"type": "coreclr", "program": "/w/bin/a"})), "/w/bin/a");
+        assert_eq!(
+            line(json!({"type": "node", "program": "/w/main.js", "runtimeArgs": ["--inspect=0"], "args": ["a b"]})),
+            "node --inspect=0 /w/main.js 'a b'"
+        );
+        let npm = json!({"type": "pwa-node", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev"]});
+        assert_eq!(line(npm), "npm run dev");
+        assert_eq!(line(json!({"type": "debugpy", "module": "app", "args": ["-v"]})), "python3 -m app -v");
+        assert_eq!(
+            line(json!({"type": "python", "program": "/w/a.py", "python": ["/usr/bin/python3", "-X", "dev"],
+                "pythonArgs": ["-O"]})),
+            "/usr/bin/python3 -X dev -O /w/a.py"
+        );
+        let tags = json!({"type": "go", "program": "/w/cmd/x", "buildFlags": "-tags 'a b'"});
+        assert_eq!(line(tags), "go run -tags 'a b' /w/cmd/x");
+        let test = json!({"type": "go", "program": "/w/x", "mode": "test", "args": ["-v"]});
+        assert_eq!(line(test), "go test /w/x -args -v");
+        assert_eq!(line(json!({"type": "go", "program": "/w/bin/x", "mode": "exec"})), "/w/bin/x");
+        assert_eq!(
+            line(json!({"type": "lldb", "cargo": {"args": ["build", "--bin=x"]}, "args": ["y"]})),
+            "cargo run --bin=x -- y"
+        );
+        assert_eq!(line(json!({"type": "lldb", "cargo": {}})), "cargo run");
+        assert_eq!(line(json!({"type": "cppdbg", "program": "build/app"})), "/w/build/app");
+        assert_eq!(line(json!({"type": "gdb", "target": "/w/a.out"})), "/w/a.out");
+    }
+
+    #[test]
+    fn the_cwd_and_a_program_without_a_folder_are_read_from_the_folder() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("sub")).expect("sub");
+        std::fs::write(root.join("sub/tool"), "").expect("tool");
+        let p = run(json!({"type": "cppdbg", "program": "tool", "cwd": "sub"}), root).expect("runs");
+        assert_eq!((p.program, p.cwd), (root.join("sub/tool").display().to_string(), root.join("sub")));
+        // One not in the cwd is the PATH's.
+        assert_eq!(run(json!({"type": "cppdbg", "program": "ls"}), root).expect("runs").program, "ls");
+        // A Go package's folder runs from there, as go run .
+        let go = run(json!({"type": "go", "program": "sub"}), root).expect("runs");
+        assert_eq!((go.line(), go.cwd), ("go run .".to_string(), root.join("sub")));
+        // The project's virtual environment's Python, when there is one.
+        let bin = if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" };
+        std::fs::create_dir_all(root.join(".venv").join(bin).parent().expect("bin")).expect("venv");
+        std::fs::write(root.join(".venv").join(bin), "").expect("python");
+        let py = run(json!({"type": "python", "program": "a.py"}), root).expect("runs");
+        assert_eq!(py.program, root.join(".venv").join(bin).display().to_string());
+    }
+
+    #[test]
+    fn its_variables_are_set_over_the_terminals_and_the_keys_never_pass() {
+        let c = json!({"type": "cppdbg", "program": "/bin/app", "args": ["a"],
+            "env": {"A": "1", "GONE": null, "N": 2, "ARENA_API_KEY": "fake"},
+            "environment": [{"name": "B", "value": "x y"}, {"name": "OPENAI_API_KEY", "value": "fake"}]});
+        let p = run(c, Path::new("/w")).expect("runs");
+        assert_eq!(
+            p.env,
+            vec![
+                ("A".to_string(), Some("1".to_string())),
+                ("GONE".into(), None),
+                ("N".into(), Some("2".into())),
+                ("B".into(), Some("x y".into()))
+            ]
+        );
+        let (program, args) = p.command();
+        assert_eq!(program, PathBuf::from("env"));
+        assert_eq!(args, ["A=1", "-u", "GONE", "N=2", "B=x y", "/bin/app", "a"]);
+        // The line the person reads is the program's own.
+        assert_eq!(p.line(), "/bin/app a");
+        let bare = run(json!({"type": "gdb", "program": "/bin/app"}), Path::new("/w")).expect("runs");
+        assert_eq!(bare.command(), (PathBuf::from("/bin/app"), Vec::new()));
+    }
+
+    #[test]
+    fn a_command_line_is_split_as_a_shell_splits_it() {
+        assert_eq!(words(r#" -tags 'a b' -x="c d"  '' e"#), ["-tags", "a b", "-x=c d", "", "e"]);
+    }
+
+    #[test]
+    fn a_run_is_claimed_once_until_it_ends() {
+        let r = Runs::default();
+        assert_eq!(r.claim("app"), Ok(None));
+        assert_eq!(r.claim("app"), Err(None), "starting: its preLaunchTask runs");
+        r.set("app", Run { terminal: Some(7), running: true });
+        assert_eq!(r.claim("app"), Err(Some(7)));
+        assert_eq!(r.of_terminal(7).as_deref(), Some("app"));
+        r.set("app", Run { terminal: Some(7), running: false });
+        assert_eq!(r.of_terminal(7), None);
+        assert_eq!(r.claim("app"), Ok(Some(7)), "the ended terminal it takes the place of");
+    }
+}
