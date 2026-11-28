@@ -9,10 +9,12 @@ of one with a text box on screen.
 - `src/views/editor/mod.rs`: an editor's caret blinks only while its view has the keyboard focus (`CursorInfo` gets
   a `focused` signal, set from the editor's `editor_view_focused` and `editor_view_focus_lost` triggers, and a
   `stop()` that draws the caret still and drops its pending blink). Every editor used to blink from the moment it
-  was made, hidden or not typed in: the Find and Replace boxes, the chat's box, each editor group.
+  was made, hidden or not typed in: the Find and Replace boxes, the chat's box, each editor group. A blink's timer,
+  come due, is handled by `blinked()`, which arms the next only if the caret was not stopped as it changed (a caret
+  set not to blink is stopped right then, and used to be armed again).
 - `src/views/text_input.rs`: a text box asks for its caret's next blink only while it has the focus, and only when
-  none is pending. Every paint of every text box on screen used to ask for one, focused or not, so the repaints
-  echoed forever and grew with each box shown.
+  none is pending (`ask_for_blink()`, called at the end of each paint). Every paint of every text box on screen
+  used to ask for one, focused or not, so the repaints echoed forever and grew with each box shown.
 - `src/action.rs`: `timers_armed()`, the number of timers `exec_after` has armed on this thread, so the app's tests
   can count the timers a part of the window keeps running.
 

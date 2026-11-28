@@ -1625,14 +1625,23 @@ impl CursorInfo {
             let blink_timer = info.blink_timer;
             let timer_token =
                 exec_after(Duration::from_millis(blink_interval), move |timer_token| {
-                    if info.blink_timer.try_get_untracked() == Some(timer_token) {
-                        info.hidden.update(|hide| {
-                            *hide = !*hide;
-                        });
-                        info.blink();
-                    }
+                    info.blinked(timer_token)
                 });
             blink_timer.set(timer_token);
+        }
+    }
+
+    /// Code Arena: a blink's timer come due. The next blink is armed only if no one stopped this one while the
+    /// caret was shown or hidden (a caret that does not blink is stopped right then, and used to be armed again).
+    #[doc(hidden)]
+    pub fn blinked(&self, timer_token: TimerToken) {
+        if self.blink_timer.try_get_untracked() == Some(timer_token) {
+            self.hidden.update(|hide| {
+                *hide = !*hide;
+            });
+            if self.blink_timer.get_untracked() == timer_token {
+                self.blink();
+            }
         }
     }
 

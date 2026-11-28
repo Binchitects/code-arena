@@ -564,8 +564,12 @@ mod tests {
         let doc = Rc::new(floem::views::editor::text_document::TextDocument::new(ui.scope, ""));
         let _view = follow(ui, floem::views::empty(), &ed, Colours::new(doc, ""), o);
         ed.editor_view_focused.notify();
-        ed.cursor_info.hidden.set(true);
-        assert!(!armed(&ed) && !ed.cursor_info.hidden.get_untracked(), "a solid caret keeps blinking");
+        let (token, before) = (ed.cursor_info.blink_timer.get_untracked(), floem::action::timers_armed());
+        ed.cursor_info.blinked(token);
+        let rearmed = floem::action::timers_armed() - before;
+        println!("blink timers armed again by a solid caret's first blink: {rearmed}");
+        assert!(rearmed == 0 && !armed(&ed), "a solid caret keeps blinking");
+        assert!(!ed.cursor_info.hidden.get_untracked(), "a solid caret is hidden");
     }
 
     #[test]
