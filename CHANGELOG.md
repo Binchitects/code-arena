@@ -1281,6 +1281,14 @@ Sections used:
   suggested, their languages are detected (extensions, file names, patterns) and listed in Change
   Language Mode, with their comment tokens for Toggle Comment. Their keybindings sit between the
   window's and yours. Their configurationDefaults apply where you set nothing.
+- **Review view.** You can have a reviewer agent that only reads review the changes not yet
+  committed, or this branch over main (or another branch you pick). Review / Review again / Stop;
+  while it runs you see 'Reviewing…' and its last 10 steps, and it stops by itself after 20 minutes.
+  A second pass tries to refute each finding before it is shown. You get a verdict (Looks good,
+  Comments, Changes needed, 'N of M open'), a summary and the findings by file, worst first. Click
+  one to open its lines and see why, the fix and the replacement, then Apply fix in the editor (one
+  undo; it refuses when the lines have changed), Ask the agent to fix it, or Dismiss / Open again.
+  Open findings also show in Problems under Code Review.
 
 
 ### :bug: Bugs fixed
