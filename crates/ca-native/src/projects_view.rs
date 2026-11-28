@@ -3,8 +3,8 @@
 //! has its name (bold for the one the session counts to), whether it is global or archived, the person's role in
 //! it, and a line of how far it is: how much of its goals are done, this month's spend against its budget, whether
 //! this session counts to it and whether this folder's repository is in it. The pointer on a row the session may go
-//! in shows "Put this session in it". New Project (global when the person may make one so) and Refresh are in the
-//! view's title.
+//! in shows "Put this session in it"; a click opens the project in its tab (`project_tab.rs`). New Project (global
+//! when the person may make one so) and Refresh are in the view's title.
 //!
 //! What the session said of the projects is `assistants.rs`'s, which takes the replies in; this view only draws it.
 //! It is not in the window of the edition without Arena.
@@ -287,7 +287,8 @@ fn find_box(t: Theme, value: RwSignal<String>) -> impl IntoView {
     .style(|s| s.width_full().padding_horiz(12.0).padding_vert(8.0))
 }
 
-/// A project's row: its icon and name, its tags, its progress line, and "Put this session in it" on hover.
+/// A project's row: its icon and name, its tags, its progress line, and "Put this session in it" on hover; a click
+/// opens its tab.
 fn row(ui: Ui, send: Send, r: Row) -> floem::AnyView {
     let t = ui.colors;
     let over = create_rw_signal(false);

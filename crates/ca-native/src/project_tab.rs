@@ -133,7 +133,7 @@ fn open_session_project(ui: Ui, send: &Send) {
 /// Dollars as Arena's page writes them: two decimals with thousands' commas, tiny amounts with three digits.
 pub fn money(v: f64) -> String {
     if v != 0.0 && v.abs() < 0.01 {
-        return format!("${}", format!("{:.3e}", v).parse::<f64>().unwrap_or(v));
+        return format!("${}", format!("{:.2e}", v).parse::<f64>().unwrap_or(v));
     }
     let cents = (v.abs() * 100.0).round() as u64;
     let sign = if v < 0.0 { "-" } else { "" };
@@ -560,7 +560,7 @@ fn overview(ui: Ui, send: Send, id: &str, reply: &Value) -> floem::AnyView {
     }
     let budget = budget_line(r).map(|(line, percent)| {
         let fill = (percent / 100.0).clamp(0.0, 1.0);
-        let over = percent >= r["budget"]["alert"].as_f64().unwrap_or(80.0);
+        let over = percent >= r["budget"]["alert"].as_f64().filter(|a| *a > 0.0).unwrap_or(80.0);
         card(
             t,
             v_stack((
