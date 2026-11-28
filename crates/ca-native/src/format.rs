@@ -93,6 +93,8 @@ struct Job {
     /// The hash of the text sent: an answer for another text is dropped.
     hash: u64,
     why: Why,
+    /// The range sent, for Format Selection.
+    range: Option<Value>,
 }
 
 /// What a listing was asked for, besides the status bar.
@@ -197,14 +199,14 @@ fn request(ui: Ui, send: &Send, tab: &Tab, range: Option<Value>, formatter: Opti
         "options": {"tabSize": indent.size, "insertSpaces": indent.spaces},
         "id": id,
     });
-    if let Some(range) = range {
-        m["range"] = range;
+    if let Some(range) = &range {
+        m["range"] = range.clone();
     }
     if let Some(f) = formatter {
         m["formatter"] = json!(f);
     }
     ui.state::<Formats>().jobs.update(|j| {
-        j.insert(id.clone(), Job { path: tab.path.clone(), hash: hash_of(&text), why });
+        j.insert(id.clone(), Job { path: tab.path.clone(), hash: hash_of(&text), why, range });
     });
     send(m);
     id
@@ -236,7 +238,8 @@ pub fn before_save(ui: Ui, tab: &Tab, send: &Send) -> bool {
     }
     // A language known to have no formatter that runs is saved at once, as VS Code saves it.
     let s = ui.state::<Formats>();
-    if s.listings.with_untracked(|l| l.get(lang).is_some_and(|l| !l.items.iter().any(|f| f.available))) {
+    let none = s.listings.with_untracked(|l| l.get(lang).is_some_and(|l| !l.items.iter().any(|f| f.available)));
+    if none && !crate::lsp::actions::can_format(ui, &tab.path) {
         return false;
     }
     // A save asked for again while the first waits takes its place.
@@ -287,6 +290,17 @@ fn formatted(ui: Ui, m: &Value, send: &Send) {
     s.jobs.update(|j| {
         j.remove(id);
     });
+    // The project has no formatter for it: its language server formats it, when it can (the job waits for its
+    // answer, which comes back here).
+    if m["kind"] == "not_found"
+        && m["error"].is_string()
+        && crate::lsp::actions::format_instead(ui, send, &job.path, job.range.as_ref(), id)
+    {
+        s.jobs.update(|j| {
+            j.insert(id.to_string(), job);
+        });
+        return;
+    }
     let tab = ui.tab(&job.path);
     match (m["error"].as_str(), m["text"].as_str(), &tab) {
         (Some(_), _, _) => {

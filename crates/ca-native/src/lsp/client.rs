@@ -588,6 +588,7 @@ fn gone(ui: Ui, send: &Send, id: &str, why: &str) {
         done(ui, send, Err(error.clone()));
     }
     super::sync::ended(ui, id);
+    super::actions::ended(ui, id);
 }
 
 /// The server runs for this window: it is initialized, with what comes before it sent after.
@@ -989,6 +990,25 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         _ => {}
     }
     false
+}
+
+/// A server brought to ready for a test: listed, started, initialized with these capabilities, `file` opened (its
+/// `didOpen` sent). What was sent is left in the window's out.
+#[cfg(test)]
+pub(crate) fn ready_for_test(ui: Ui, send: &Send, server: &str, language: &str, caps: Value) {
+    let item = json!({"id": server, "name": server, "languages": [language], "found": true, "state": "stopped",
+        "settings": {}});
+    ui.take(&json!({"type": "lsp_servers", "items": [item], "trusted": true}), send);
+    ui.take(&json!({"type": "lsp_state", "server": server, "client": me(ui), "state": "running"}), send);
+    let init = conns(ui).borrow().by.get(server).map(|c| c.next - 1).unwrap_or(0);
+    let answer = json!({"id": init, "result": {"capabilities": caps}});
+    ui.take(&json!({"type": "lsp_msg", "server": server, "client": me(ui), "msg": answer}), send);
+}
+
+/// A server's message to this window, for a test.
+#[cfg(test)]
+pub(crate) fn from_server_for_test(ui: Ui, send: &Send, server: &str, msg: Value) {
+    ui.take(&json!({"type": "lsp_msg", "server": server, "client": me(ui), "msg": msg}), send);
 }
 
 #[cfg(test)]
