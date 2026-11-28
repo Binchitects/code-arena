@@ -168,6 +168,9 @@ colors! {
     tab_inactive_fg: ["tab.inactiveForeground"], "#FFFFFF80", "#33333380";
     tab_border: ["tab.border"], "#252526", "#F3F3F3";
     tab_top: ["tab.activeBorderTop"], "#00000000", "#00000000";
+    tab_unfocused_top: ["tab.unfocusedActiveBorderTop"], "#00000000", "#00000000";
+    tab_active_border: ["tab.activeBorder"], "#00000000", "#00000000";
+    tab_unfocused_active_border: ["tab.unfocusedActiveBorder"], "#00000000", "#00000000";
     tab_hover: ["tab.hoverBackground", "tab.inactiveBackground"], "#2D2D2D", "#ECECEC";
     group_border: ["editorGroup.border"], "#444444", "#E7E7E7";
     breadcrumb: ["breadcrumb.foreground"], "#CCCCCCCC", "#616161CC";

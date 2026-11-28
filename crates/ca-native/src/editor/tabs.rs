@@ -36,7 +36,7 @@ use crate::commands::{self, command};
 use crate::icons::icon;
 use crate::menus::{self, Menu, item};
 use crate::state::{Send, Tab, Ui};
-use crate::widgets::{action, button, line, popup, toast};
+use crate::widgets::{action, button, popup, toast};
 
 /// The tabs' own state: each group's preview, the pinned tabs, the files asked for as previews, the tabs to close
 /// once saved, the tab dragged.
@@ -486,6 +486,12 @@ pub(super) fn tabs(ui: Ui, group: Shown) -> impl IntoView {
     });
     let strip_width = create_rw_signal(0.0);
     let strip = h_stack((
+        // The strip's bottom line (editorGroupHeader.tabsBorder), under the tabs: each tab draws its own piece of it,
+        // so the open one can draw tab.activeBorder there instead and run into the editor below, as in VS Code (the
+        // strip's border was drawn over its tabs, the open one's too).
+        floem::views::empty().style(move |s| {
+            s.absolute().inset_left(0.0).inset_right(0.0).inset_bottom(0.0).height(1.0).background(t.get().tabs_border)
+        }),
         scroll(
             dyn_stack(tabs, |tab: &Tab| tab.path.clone(), move |tab: Tab| one_tab(ui, group, tab))
                 .style(|s| s.flex_row().height_full()),
@@ -563,13 +569,26 @@ pub(super) fn tabs(ui: Ui, group: Shown) -> impl IntoView {
         })
         .style(move |s| {
             let c = t.get();
-            line(s, c.tabs_border, 'b')
-                .height(35.0)
+            s.height(35.0)
                 .width_full()
                 .background(c.tabs_bg)
                 .items_center()
                 .apply_if(empty(), |s| s.hide())
         })
+}
+
+/// A tab's top and bottom edges, as VS Code draws them: the open tab's top in tab.activeBorderTop (in a group
+/// without the keys, tab.unfocusedActiveBorderTop), and its bottom in tab.activeBorder over the strip's line
+/// (tab.unfocusedActiveBorder); every other tab's bottom is the strip's line (editorGroupHeader.tabsBorder), as is
+/// the open one's when the theme gives it no border of its own.
+fn edges(c: &crate::colors::Colors, active: bool, focused: bool) -> (floem::peniko::Color, floem::peniko::Color) {
+    let none = floem::peniko::Color::TRANSPARENT;
+    if !active {
+        return (none, c.tabs_border);
+    }
+    let (top, bottom) =
+        if focused { (c.tab_top, c.tab_active_border) } else { (c.tab_unfocused_top, c.tab_unfocused_active_border) };
+    (top, if bottom.a == 0 { c.tabs_border } else { bottom })
 }
 
 /// Whether a tab is an SVG file's text.
@@ -603,8 +622,6 @@ fn one_tab(ui: Ui, group: Shown, tab: Tab) -> impl IntoView {
             }
         });
     }
-    // The open tab's top border is the focused group's only (tab.unfocusedActiveBorderTop is none).
-    let top = move || is_active.get() && group.focused.get();
     // A tab of a kind has its kind's icon before its name, and its name from its kind (a file's has none).
     let kind_icon = super::kinds::icon(&tab);
     let named = tab.clone();
@@ -661,12 +678,15 @@ fn one_tab(ui: Ui, group: Shown, tab: Tab) -> impl IntoView {
     ))
     .style(|s| s.flex_grow(1.0_f32).items_center().gap(4.0).padding_left(10.0).padding_right(4.0));
     let view = v_stack((
-        // The open tab's top border (tab.activeBorderTop).
+        // The open tab's top border (tab.activeBorderTop, tab.unfocusedActiveBorderTop in a group without the keys).
         empty().style(move |s| {
-            let c = t.get();
-            s.height(1.0).width_full().background(if top() { c.tab_top } else { floem::peniko::Color::TRANSPARENT })
+            s.height(1.0).width_full().background(edges(&t.get(), is_active.get(), group.focused.get()).0)
         }),
         content,
+        // Its piece of the strip's bottom line, the open tab's in tab.activeBorder.
+        empty().style(move |s| {
+            s.height(1.0).width_full().background(edges(&t.get(), is_active.get(), group.focused.get()).1)
+        }),
     ));
     let id = view.id();
     let key = (group.id, tab.path.clone());
@@ -1167,6 +1187,29 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn the_open_tab_runs_into_the_editor_and_the_others_sit_on_the_strips_line() {
+        use crate::colors::{Colors, hex};
+        let modern = Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
+        let (none, line) = (floem::peniko::Color::TRANSPARENT, hex("#2B2B2B").unwrap());
+        assert_eq!(modern.tabs_border, line, "editorGroupHeader.tabsBorder");
+        // Dark Modern's open tab: the blue top and, over the strip's line, its own background's colour.
+        assert_eq!(edges(&modern, true, true), (hex("#0078D4").unwrap(), hex("#1F1F1F").unwrap()));
+        assert_eq!(edges(&modern, true, true).1, modern.tab_active_bg, "no line under the open tab");
+        // In a group without the keys: tab.unfocusedActiveBorderTop and tab.unfocusedActiveBorder.
+        assert_eq!(edges(&modern, true, false), (line, hex("#1F1F1F").unwrap()));
+        // Any other tab: no top, the strip's line.
+        assert_eq!(edges(&modern, false, true), (none, line));
+        assert_eq!(edges(&modern, false, false), (none, line));
+        // A theme without tab.activeBorder keeps the line under the open tab too, as VS Code does.
+        let bare = ca_themes::Theme {
+            id: "x".into(),
+            json: json!({"type": "dark", "colors": {"editorGroupHeader.tabsBorder": "#FF0000"}}),
+        };
+        let bare = Colors::of(&bare);
+        assert_eq!(edges(&bare, true, true), (none, hex("#FF0000").unwrap()));
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|p| p.to_string()).collect()
