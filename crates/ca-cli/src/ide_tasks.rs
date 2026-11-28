@@ -18,7 +18,13 @@
 //!
 //! A task runs in its own terminal (`term_started{kind: "task"}`, titled "Task - LABEL"); one that is still active
 //! is not run twice. Its dependencies run first, one after another (`dependsOrder: "sequence"`) or together; one
-//! that fails stops those that depend on it. A background task (`isBackground`) counts as done once started.
+//! that fails stops those that depend on it. A background task (`isBackground`) counts as done once its problem
+//! matcher's `endsPattern` is seen, or once started when it has no such matcher.
+//!
+//! A task's `problemMatcher` (`ide_matchers`) reads its output as it comes, off its terminal's own reader, and says
+//! what it found as `problems{source: "task:<label>", items}`: an empty list as the run starts (the last run's let
+//! go), the list as it grows, and the whole of it before `task_ended`. A matcher that cannot be read is in the
+//! list's `errors`.
 //!
 //! One of the IDE's areas: `ide_ext` says how an area joins the driver.
 
@@ -1238,6 +1244,25 @@ mod tests {
         assert_eq!(lint.depends_on, vec!["build"]);
         assert_eq!(lint.group.as_deref(), Some("test"));
         assert_eq!(lint.args[0].quoting, Some(Quoting::Escape));
+    }
+
+    #[test]
+    fn a_tasks_problem_matchers_are_read_and_those_that_cannot_be_are_said() {
+        let b = parsed(
+            r#"{"version": "2.0.0", "tasks": [
+                {"label": "cc", "command": "make", "problemMatcher": ["$gcc", "$eslint-stylish"]},
+                {"label": "tw", "type": "typescript", "tsconfig": "tsconfig.json", "option": "watch"},
+                {"label": "none", "type": "typescript", "tsconfig": "tsconfig.json", "problemMatcher": []},
+                {"label": "odd", "command": "x", "problemMatcher": "$what"}]}"#,
+        );
+        let names = |i: usize| b.tasks[i].matchers.iter().map(|m| m.name.as_str()).collect::<Vec<_>>();
+        assert_eq!((names(0), names(1), names(2), names(3)), (vec!["$gcc"], vec!["$tsc-watch"], vec![], vec![]));
+        assert_eq!(b.errors.len(), 2, "{:?}", b.errors);
+        assert!(b.errors[0].starts_with("tasks.json, task 'cc': the problem matcher '$eslint-stylish'"), "{:?}", b.errors);
+        assert!(b.errors[1].contains("'$what' is not known"), "{:?}", b.errors);
+        let d = tempfile::tempdir().expect("dir");
+        std::fs::write(d.path().join("go.mod"), "module x\n").expect("go.mod");
+        assert_eq!(detect(d.path(), "Debug")[0].matchers[0].name, "$go");
     }
 
     #[test]
