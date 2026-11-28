@@ -222,7 +222,9 @@ while True:
             ok = True
         else:
             tb = None if isinstance(e, SyntaxError) else ours(e.__traceback__)
-            send("error", ename=type(e).__name__, evalue=str(e), traceback=traceback.format_exception(type(e), e, tb))
+            # A line each, without its line end, as Jupyter's kernel gives a traceback.
+            lines = "".join(traceback.format_exception(type(e), e, tb)).rstrip("\n").split("\n")
+            send("error", ename=type(e).__name__, evalue=str(e), traceback=lines)
     running = False
     drain()
     try:
