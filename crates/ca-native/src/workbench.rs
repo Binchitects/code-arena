@@ -105,10 +105,15 @@ pub(crate) fn hovers(c: &crate::colors::Colors) -> floem::style::Style {
 /// 10 px square slider in scrollbarSlider.background, lighter under the pointer and while dragged, over no track.
 /// Only the slider's own class is styled, never the scroll view's hover, so moving the pointer in or out of a long
 /// list does not restyle everything in it.
+///
+/// A scroll view may also be made smaller than what it holds, as VS Code's (overflow hidden) are: Taffy gives a flex
+/// item at least its content's size unless told otherwise, so a scroll view without its own minimum grew as tall
+/// as its rows, was cut off by the part around it, and never scrolled (the Explorer's).
 pub(crate) fn scrollbars(c: &crate::colors::Colors) -> floem::style::Style {
-    use floem::views::scroll::{Handle, ScrollCustomStyle, Track};
+    use floem::views::scroll::{Handle, ScrollClass, ScrollCustomStyle, Track};
     let c = *c;
     floem::style::Style::new()
+        .class(ScrollClass, |s| s.min_width(0.0).min_height(0.0))
         .apply_custom(
             ScrollCustomStyle::new()
                 .handle_thickness(SCROLLBAR)
@@ -116,9 +121,7 @@ pub(crate) fn scrollbars(c: &crate::colors::Colors) -> floem::style::Style {
                 .handle_border_radius(0.0)
                 .handle_background(c.scrollbar),
         )
-        .class(Handle, |s| {
-            s.hover(|s| s.background(c.scrollbar_hover)).active(|s| s.background(c.scrollbar_active))
-        })
+        .class(Handle, |s| s.hover(|s| s.background(c.scrollbar_hover)).active(|s| s.background(c.scrollbar_active)))
         .class(Track, |s| s.background(Color::TRANSPARENT).hover(|s| s.background(Color::TRANSPARENT)))
 }
 
@@ -586,9 +589,14 @@ fn register_status() {
     });
     add("status.problems", Side::Left, 120, |ui, _| {
         let t = ui.colors;
-        h_stack((icon("error", crate::statusbar::ICON), label(|| "0"), icon("warning", crate::statusbar::ICON), label(|| "0")))
-            .style(move |s| item(t, s))
-            .into_any()
+        h_stack((
+            icon("error", crate::statusbar::ICON),
+            label(|| "0"),
+            icon("warning", crate::statusbar::ICON),
+            label(|| "0"),
+        ))
+        .style(move |s| item(t, s))
+        .into_any()
     });
     add("status.message", Side::Left, 170, |ui, _| {
         let t = ui.colors;
@@ -681,7 +689,7 @@ mod tests {
         use floem::peniko::Brush;
         use floem::style::{Background, BorderRadius, Style, StyleSelector};
         use floem::unit::{Px, PxPct};
-        use floem::views::scroll::{Handle, Rounded, ScrollCustomStyle, Thickness, Track};
+        use floem::views::scroll::{Handle, Rounded, ScrollClass, ScrollCustomStyle, Thickness, Track};
         let c = crate::colors::Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
         // Floem's theme as it styles the bars (floem theme.rs), which the window keeps under its root.
         let floem = Style::new()
@@ -693,7 +701,8 @@ mod tests {
                     .handle_rounded(false),
             )
             .class(Handle, |s| {
-                s.active(|s| s.background(Color::rgb8(166, 166, 166))).hover(|s| s.background(Color::rgb8(184, 184, 184)))
+                s.active(|s| s.background(Color::rgb8(166, 166, 166)))
+                    .hover(|s| s.background(Color::rgb8(184, 184, 184)))
             })
             .class(Track, |s| s.hover(|s| s.background(Color::rgba8(166, 166, 166, 30))));
         // A scroll view's style below the root: Floem's, then what the root gives every view below it.
@@ -722,6 +731,44 @@ mod tests {
         assert_eq!(editor.get(Thickness), Px(14.0));
         assert_eq!(fill(&editor), Some(Brush::Solid(c.scrollbar)));
         // Not one selector on the scroll view itself: moving the pointer over it restyles nothing below it.
-        assert!(!format!("{:?}", hovers(&c).apply_class(floem::views::scroll::ScrollClass)).contains("Hover"));
+        assert!(!format!("{:?}", hovers(&c).apply_class(ScrollClass)).contains("Hover"));
+    }
+
+    #[test]
+    fn a_scroll_view_in_a_column_is_as_tall_as_the_column_and_not_as_its_rows() {
+        use floem::style::{Style, StyleClass};
+        use floem::taffy::prelude::{FlexDirection, Size, TaffyMaxContent, TaffyTree, length};
+        use floem::views::scroll::ScrollClass;
+        let c = crate::colors::Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
+        // The Explorer's: a column 100 px tall, and in it a scroll view that takes what is left, over 50 rows of 22.
+        let laid = |root: Style| {
+            let view = root.clone().apply_classes_from_context(&[ScrollClass::class_ref()], &root);
+            let view = view.apply(Style::new().flex_grow(1.0).flex_basis(0.0).width_full()).to_taffy_style();
+            let mut t: TaffyTree<()> = TaffyTree::new();
+            let rows = t
+                .new_leaf(floem::taffy::Style {
+                    size: Size { width: length(200.0), height: length(1100.0) },
+                    ..Default::default()
+                })
+                .unwrap();
+            let scroll = t.new_with_children(view, &[rows]).unwrap();
+            let column = floem::taffy::Style {
+                flex_direction: FlexDirection::Column,
+                size: Size { width: length(200.0), height: length(100.0) },
+                ..Default::default()
+            };
+            let column = t.new_with_children(column, &[scroll]).unwrap();
+            t.compute_layout(column, Size::MAX_CONTENT).unwrap();
+            t.layout(scroll).unwrap().size.height
+        };
+        let floem = laid(Style::new());
+        let ours = laid(hovers(&c));
+        println!(
+            "scroll view in a 100 px column over 1100 px of rows: {floem} px under Floem's style, {ours} px under the window's"
+        );
+        // Floem's own: as tall as its rows, cut off by the column, and nothing to scroll.
+        assert_eq!(floem, 1100.0);
+        // The window's: the column's height, and the rest scrolls.
+        assert_eq!(ours, 100.0);
     }
 }
