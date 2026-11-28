@@ -114,6 +114,15 @@ colors! {
     light_bulb: ["editorLightBulb.foreground"], "#FFCC00", "#DDB100";
     code_lens: ["editorCodeLens.foreground"], "#999999", "#919191";
     ghost_text: ["editorGhostText.foreground"], "#FFFFFF56", "#00000077";
+    breakpoint: ["debugIcon.breakpointForeground"], "#E51400", "#E51400";
+    breakpoint_disabled: ["debugIcon.breakpointDisabledForeground"], "#848484", "#848484";
+    breakpoint_unverified: ["debugIcon.breakpointUnverifiedForeground"], "#848484", "#848484";
+    breakpoint_stackframe: ["debugIcon.breakpointCurrentStackframeForeground"], "#FFCC00", "#BE8700";
+    breakpoint_focused_frame: ["debugIcon.breakpointStackframeForeground"], "#89D185", "#89D185";
+    stack_frame_bg: ["editor.stackFrameHighlightBackground"], "#FFFF0033", "#FFFF6673";
+    focused_frame_bg: ["editor.focusedStackFrameHighlightBackground"], "#7ABD7A4D", "#CEE7CE73";
+    inline_values_fg: ["editor.inlineValuesForeground"], "#FFFFFF80", "#00000080";
+    inline_values_bg: ["editor.inlineValuesBackground"], "#FFC80033", "#FFC80033";
     inlay_fg: ["editorInlayHint.foreground"], "#969696", "#969696";
     fold_bg: ["editor.foldBackground"], "#264F784D", "#ADD6FF4D";
     folding_control: ["editorGutter.foldingControlForeground", "icon.foreground"], "#C5C5C5", "#424242";
