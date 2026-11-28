@@ -38,7 +38,7 @@ use floem::reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith, creat
 use floem::style::CursorStyle;
 use floem::views::{
     Decorators, VirtualDirection, VirtualItemSize, VirtualVector, container, empty, h_stack, h_stack_from_iter, label,
-    scroll, tooltip, virtual_stack,
+    scroll, virtual_stack,
 };
 use floem::{AnyView, IntoView, View, ViewId};
 use serde_json::Value;
@@ -46,6 +46,7 @@ use serde_json::Value;
 use crate::icons::icon;
 use crate::state::{Send, Ui};
 use crate::widgets::popup::At;
+use crate::widgets::tip::tooltip;
 
 /// VS Code's row, how much further in each level is, and the room before the first level.
 pub const ROW: f64 = 22.0;

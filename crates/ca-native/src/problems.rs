@@ -44,7 +44,7 @@ use floem::peniko::Color;
 use floem::reactive::{RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith, create_memo, create_rw_signal};
 use floem::style::{CursorStyle, TextOverflow};
 use floem::views::editor::core::cursor::CursorAffinity;
-use floem::views::{Decorators, container, h_stack, label, text_input, tooltip, v_stack};
+use floem::views::{Decorators, container, h_stack, label, text_input, v_stack};
 use floem::{AnyView, IntoView};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde_json::{Value, json};
@@ -58,6 +58,7 @@ use crate::icons::icon;
 use crate::layout::View;
 use crate::menus::Menu;
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::tree::{self, Node};
 use crate::widgets::{action, popup, toast};
 

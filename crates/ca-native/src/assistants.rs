@@ -15,7 +15,7 @@
 use floem::IntoView;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::CursorStyle;
-use floem::views::{Decorators, h_stack, label, tooltip};
+use floem::views::{Decorators, h_stack, label};
 use serde_json::{Value, json};
 
 use crate::commands::{self, command};
@@ -23,6 +23,7 @@ use crate::icons::icon;
 use crate::layout::View;
 use crate::state::{Send, Ui};
 use crate::statusbar::{self, Side};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{popup, quick, toast};
 
 /// The commands: work as an assistant, and put the session in a project (each a quick pick).

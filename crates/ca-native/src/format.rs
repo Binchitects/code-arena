@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::icons::icon;
 use crate::state::{Send, Tab, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{quick, toast};
 
 pub const FORMAT_DOCUMENT: &str = "editor.action.formatDocument";

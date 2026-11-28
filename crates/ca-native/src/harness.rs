@@ -546,7 +546,7 @@ fn perms_body(ui: Ui, send: Send) -> floem::AnyView {
             let send = send.clone();
             let rule = p.rule.clone();
             let gone = action(t, "close", move || send(json!({"type": "permission_set", "rule": rule, "allow": null})));
-            let gone = floem::views::tooltip(gone, || label(|| "Remove for This Session")).into_any();
+            let gone = crate::widgets::tip::tooltip(gone, || label(|| "Remove for This Session")).into_any();
             let under = if p.allow { "Allowed without asking" } else { "Refused in every mode" };
             row(
                 t,
@@ -621,9 +621,9 @@ fn plugins_body(ui: Ui, send: Send) -> floem::AnyView {
             let tick = container(checkbox(t, p.on))
                 .on_click_stop(move |_| on_send(json!({"type": "plugin_set", "name": name, "on": !on})))
                 .style(|s| s.cursor(CursorStyle::Pointer).margin_top(1.0));
-            let tick = floem::views::tooltip(tick, move || label(move || if on { "Disable" } else { "Enable" }));
+            let tick = crate::widgets::tip::tooltip(tick, move || label(move || if on { "Disable" } else { "Enable" }));
             let gone = action(t, "trash", move || remove_plugin(ui, &gone_send, &gone_name));
-            let gone = floem::views::tooltip(gone, || label(|| "Remove")).into_any();
+            let gone = crate::widgets::tip::tooltip(gone, || label(|| "Remove")).into_any();
             let top = if p.description.is_empty() {
                 p.name.clone()
             } else {
@@ -741,7 +741,7 @@ fn doctor_view(ui: Ui, send: Send, _tab: &Tab) -> floem::AnyView {
     let top = h_stack((
         label(|| "Doctor").style(move |s| bold(s).font_size(13.0)),
         empty().style(|s| s.flex_grow(1.0_f32)),
-        floem::views::tooltip(
+        crate::widgets::tip::tooltip(
             action(t, "refresh", move || {
                 state(ui).doctor.set(None);
                 again(json!({"type": "doctor"}));

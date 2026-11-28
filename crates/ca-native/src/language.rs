@@ -647,7 +647,7 @@ fn status(ui: Ui, send: Send) -> AnyView {
                 .apply_if(file == Some(false), |s| s.hover(|s| s.background(floem::peniko::Color::TRANSPARENT)))
                 .apply_if(file == Some(true), |s| s.cursor(floem::style::CursorStyle::Pointer))
         });
-    floem::views::tooltip(item, || label(|| "Select Language Mode")).into_any()
+    crate::widgets::tip::tooltip(item, || label(|| "Select Language Mode")).into_any()
 }
 
 /// What it adds to the window's registries, once at start: the status bar's language, Change Language Mode, and

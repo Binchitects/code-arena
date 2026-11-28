@@ -309,7 +309,7 @@ fn buttons(ui: Ui) -> impl IntoView {
         },
     );
     let tip = if keys.is_empty() { "Reply quoting this".to_string() } else { format!("Reply quoting this ({keys})") };
-    let reply = floem::views::tooltip(reply, move || {
+    let reply = crate::widgets::tip::tooltip(reply, move || {
         label({
             let tip = tip.clone();
             move || tip.clone()
@@ -409,7 +409,7 @@ fn chip(ui: Ui) -> impl IntoView {
     });
     let shown =
         create_memo(move |_| now.with(|q| q.as_ref().map(|q| super::question::two_lines(&q.text)).unwrap_or_default()));
-    let x = floem::views::tooltip(
+    let x = crate::widgets::tip::tooltip(
         floem::views::container(icon("close", 14.0)).on_click_stop(move |_| me.quote.set(None)).style(move |s| {
             s.padding(3.0)
                 .border_radius(4.0)

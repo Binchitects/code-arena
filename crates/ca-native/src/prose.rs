@@ -20,7 +20,7 @@ use floem::reactive::{
 use floem::style::{CursorStyle, FlexDirection, Position, TextOverflow};
 use floem::text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, Style as Slant, TextLayout, Weight};
 use floem::views::{
-    Decorators, container, dyn_stack, empty, h_stack, label, rich_text, scroll, stack, text_input, tooltip, v_stack,
+    Decorators, container, dyn_stack, empty, h_stack, label, rich_text, scroll, stack, text_input, v_stack,
 };
 use floem::{AnyView, IntoView, View};
 
@@ -28,6 +28,7 @@ use crate::citations::{self, Target};
 use crate::highlight::{Line, Snippet};
 use crate::markdown::{Block, Text, parse};
 use crate::state::Ui;
+use crate::widgets::tip::tooltip;
 use crate::widgets::{MONO_FONT, UI_FONT};
 
 static UI: LazyLock<Vec<FamilyOwned>> = LazyLock::new(|| FamilyOwned::parse_list(&UI_FONT).collect());

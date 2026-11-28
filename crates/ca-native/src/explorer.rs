@@ -24,7 +24,7 @@ use floem::kurbo::{Point, Rect};
 use floem::peniko::{Brush, Color};
 use floem::reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal};
 use floem::style::{CursorStyle, TextOverflow};
-use floem::views::{Decorators, container, dyn_stack, empty, h_stack, label, scroll, text_input, tooltip, v_stack};
+use floem::views::{Decorators, container, dyn_stack, empty, h_stack, label, scroll, text_input, v_stack};
 use floem::{AnyView, IntoView, View};
 use serde_json::{Value, json};
 
@@ -33,6 +33,7 @@ use crate::icons::icon;
 use crate::keymap::TakesKeys;
 use crate::menus::Menu;
 use crate::state::{Entry, Send, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{action, bold, caps, dialog, line, popup, toast};
 use crate::workspaces::Root;
 

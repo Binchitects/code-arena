@@ -21,7 +21,7 @@ use floem::kurbo::Stroke;
 use floem::peniko::Brush;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
-use floem::views::{Decorators, dyn_container, empty, h_stack, label, text_input, tooltip, v_stack};
+use floem::views::{Decorators, dyn_container, empty, h_stack, label, text_input, v_stack};
 use floem::{AnyView, IntoView, View};
 use serde_json::{Value, json};
 
@@ -29,6 +29,7 @@ use crate::ext::State;
 use crate::icons::icon;
 use crate::model::{Item, Kind, Question};
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 
 /// What a queued message says when the session could not change or take it back: the answer read it first.
 pub const NOT_CHANGED: &str = "The message could not be changed.";

@@ -383,7 +383,7 @@ fn row(ui: Ui, send: Send, r: Row) -> floem::AnyView {
             .style(|s| s.gap(6.0).flex_grow(1.0_f32).min_width(0.0));
             let own = i.own;
             let gone = action(t, "close", move || forget(ui, &send, &i));
-            let gone = container(floem::views::tooltip(gone, || label(|| "Forget")))
+            let gone = container(crate::widgets::tip::tooltip(gone, || label(|| "Forget")))
                 .style(move |s| s.flex_shrink(0.0_f32).apply_if(!own || !over.get(), |s| s.hide()));
             h_stack((pin, words, gone))
                 .on_event_cont(EventListener::PointerEnter, move |_| over.set(true))

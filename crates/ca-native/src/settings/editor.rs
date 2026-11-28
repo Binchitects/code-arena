@@ -974,7 +974,7 @@ fn targets(ui: Ui, send: Send) -> impl IntoView {
                 .cursor(CursorStyle::Pointer)
                 .hover(|s| s.background(c.toolbar_hover))
         });
-    let open_json = floem::views::tooltip(open_json, || label(|| "Open Settings (JSON)"));
+    let open_json = crate::widgets::tip::tooltip(open_json, || label(|| "Open Settings (JSON)"));
     let from = link(ui, "From VS Code", move || from_send(json!({"type": "vscode_settings"})))
         .style(move |st| st.margin_right(8.0).font_size(12.0).apply_if(s.target.get() != Target::User, |s| s.hide()));
     h_stack((

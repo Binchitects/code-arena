@@ -18,7 +18,7 @@ use floem::reactive::{RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith
 use floem::style::{CursorStyle, FlexWrap};
 use floem::views::editor::core::buffer::rope_text::{RopeText, RopeTextRef};
 use floem::views::editor::core::cursor::CursorMode;
-use floem::views::{Decorators, dyn_stack, h_stack, label, tooltip};
+use floem::views::{Decorators, dyn_stack, h_stack, label};
 use serde_json::{Value, json};
 
 use super::slots::{self, Slot};
@@ -27,6 +27,7 @@ use crate::commands::{self, command};
 use crate::icons::icon;
 use crate::menus::{self, Menu, item};
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 
 pub const ADD: &str = "codeArena.addToChat";
 pub const EXPLAIN: &str = "codeArena.explainThis";

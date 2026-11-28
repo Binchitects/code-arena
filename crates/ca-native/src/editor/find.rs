@@ -15,11 +15,12 @@ use floem::views::editor::core::selection::Selection;
 use floem::views::editor::keypress::KeypressMap;
 use floem::views::editor::keypress::key::KeyInput;
 use floem::views::editor::text::{Document, SimpleStyling, WrapMethod};
-use floem::views::{Decorators, TextEditor, h_stack, label, text_editor_keys, tooltip, v_stack};
+use floem::views::{Decorators, TextEditor, h_stack, label, text_editor_keys, v_stack};
 
 use super::keys::default_key;
 use super::{focus, live};
 use crate::state::Ui;
+use crate::widgets::tip::tooltip;
 use crate::widgets::{UI_FONT, action, action_lit, line, toggle};
 
 /// How what is looked for is looked for: in its case only (Match Case), as a whole word only (Match Whole Word), as

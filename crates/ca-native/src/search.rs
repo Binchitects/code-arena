@@ -358,7 +358,7 @@ fn icon_button(ui: Ui, name: &'static str, tip: &'static str, run: impl Fn() + '
             .color(c.side_fg)
             .hover(|s| s.background(c.toolbar_hover))
     });
-    floem::views::tooltip(b, move || label(move || tip))
+    crate::widgets::tip::tooltip(b, move || label(move || tip))
 }
 
 pub fn view(ui: Ui, send: Send) -> impl IntoView {

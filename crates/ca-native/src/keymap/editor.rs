@@ -1203,7 +1203,7 @@ fn view(ui: Ui, send: Send) -> AnyView {
     )
     .style(|s| s.position(Position::Absolute).inset_top(60.0).width_full().justify_center());
     let json = crate::widgets::action(t, "go-to-file", move || crate::settings::open_user(ui, &send_j, super::FILE));
-    let json = floem::views::tooltip(json, || label(|| "Open Keyboard Shortcuts (JSON)"));
+    let json = crate::widgets::tip::tooltip(json, || label(|| "Open Keyboard Shortcuts (JSON)"));
     let body = floem::views::v_stack((
         h_stack((search_box(ui, count), json.style(|s| s.margin_left(2.0)))).style(|s| s.width_full().items_center()),
         warning,

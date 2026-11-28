@@ -9,7 +9,7 @@ use std::time::Duration;
 use floem::action::exec_after;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
-use floem::views::{Decorators, dyn_stack, h_stack, h_stack_from_iter, label, tooltip, v_stack};
+use floem::views::{Decorators, dyn_stack, h_stack, h_stack_from_iter, label, v_stack};
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
 
@@ -18,6 +18,7 @@ use crate::icons::icon;
 use crate::layers::{self, Place};
 use crate::state::{Send, Ui};
 use crate::widgets::form::{self, Form};
+use crate::widgets::tip::tooltip;
 
 /// "Loops…".
 pub const LOOPS: &str = "codeArena.chat.loops";

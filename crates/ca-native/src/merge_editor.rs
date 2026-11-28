@@ -791,10 +791,10 @@ fn result_view(ui: Ui, send: &Send, e: &Rc<Entry>, tab: &Tab) -> (Editor, AnyVie
     let (p1, p2, p3, p4) = (e.path.clone(), e.path.clone(), e.path.clone(), e.path.clone());
     let send = send.clone();
     let actions = h_stack((
-        floem::views::tooltip(crate::widgets::action(t, "arrow-up", move || go(ui, &p1, false)), || {
+        crate::widgets::tip::tooltip(crate::widgets::action(t, "arrow-up", move || go(ui, &p1, false)), || {
             label(|| "Previous Conflict")
         }),
-        floem::views::tooltip(crate::widgets::action(t, "arrow-down", move || go(ui, &p2, true)), || {
+        crate::widgets::tip::tooltip(crate::widgets::action(t, "arrow-down", move || go(ui, &p2, true)), || {
             label(|| "Next Conflict")
         }),
         word(ui, "Reset", move || reset(ui, &p3)),

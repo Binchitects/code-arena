@@ -52,7 +52,7 @@ fn chosen(ui: Ui) -> Option<String> {
 }
 
 fn tip(v: impl IntoView + 'static, text: &'static str) -> AnyView {
-    floem::views::tooltip(v, move || label(move || text)).into_any()
+    crate::widgets::tip::tooltip(v, move || label(move || text)).into_any()
 }
 
 /// The toolbar of a compare.

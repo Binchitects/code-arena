@@ -4,13 +4,13 @@
 //! Server, Show Language Server Log. What every part has (`register`, `take`) is said in `ext.rs`.
 
 use floem::prelude::*;
-use floem::views::tooltip;
 use floem::{AnyView, IntoView};
 use serde_json::Value;
 
 use super::client::{self, Phase, Status};
 use crate::icons::icon;
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{quick, toast};
 
 /// The item's codicon for a status.

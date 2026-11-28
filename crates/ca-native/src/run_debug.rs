@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use floem::reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::CursorStyle;
-use floem::views::{Decorators, container, dyn_container, empty, h_stack, label, tooltip, v_stack, v_stack_from_iter};
+use floem::views::{Decorators, container, dyn_container, empty, h_stack, label, v_stack, v_stack_from_iter};
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
 
@@ -26,6 +26,7 @@ use crate::debug::views::{self, Frame, Listing, Model, Row, Thread, Var};
 use crate::icons::icon;
 use crate::state::{Send, Ui};
 use crate::widgets::popup::{self, entry};
+use crate::widgets::tip::tooltip;
 use crate::widgets::tree::{self, act};
 use crate::widgets::{action, bold, button, caps, quick, toast};
 

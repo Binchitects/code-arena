@@ -49,6 +49,8 @@ fn ctrl_shift_letter(press: &KeyPress) -> bool {
 /// the suggest widget's (`complete::key`), the find widget's (`find::find_key`: Ctrl+H, F3 and Shift+F3, its toggles, Escape), Ctrl+F finds, Ctrl+S saves,
 /// Ctrl+W closes the tab.
 pub(crate) fn editor_key(ui: Ui, press: &KeyPress, mods: Modifiers) -> bool {
+    // A key typed puts the tooltip away, as in VS Code (the root never sees the keys the editor keeps).
+    crate::widgets::tip::hide();
     let KeyInput::Keyboard(key, _) = &press.key else { return false };
     // The second key of a chord begun is the workbench's, whatever the editor would do with it (Ctrl+K Ctrl+S is
     // not a save, Ctrl+K Enter no new line, Ctrl+K X types no x), unless it ends one of the editor's own chords.

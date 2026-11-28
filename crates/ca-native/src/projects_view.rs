@@ -319,7 +319,7 @@ fn row(ui: Ui, send: Send, r: Row) -> floem::AnyView {
     let id = p.id.clone();
     let go = send.clone();
     let put = action(t, "arrow-right", move || assistants::put_in(&go, &id));
-    let put = container(floem::views::tooltip(put, || label(|| PUT)))
+    let put = container(crate::widgets::tip::tooltip(put, || label(|| PUT)))
         .style(move |s| s.flex_shrink(0.0_f32).apply_if(!may || !over.get(), |s| s.hide()));
     let (id, name) = (p.id.clone(), p.name.clone());
     h_stack((words, put))

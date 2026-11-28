@@ -11,7 +11,7 @@ use floem::views::editor::Editor;
 use floem::views::editor::core::editor::EditType;
 use floem::views::editor::core::selection::Selection;
 use floem::views::{
-    Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, scroll, text_editor, tooltip, v_stack,
+    Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, scroll, text_editor, v_stack,
 };
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
@@ -21,6 +21,7 @@ use crate::keymap::{Focus, TakesKeys};
 use crate::layers::{self, Place};
 use crate::state::{Send, Ui};
 use crate::widgets::form::{self, Form};
+use crate::widgets::tip::tooltip;
 use crate::widgets::{Theme, action, bold, button, caps, dialog, toast};
 
 /// An item of the checklist on.

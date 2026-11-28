@@ -21,7 +21,7 @@ use floem::IntoView;
 use floem::keyboard::{Key, Modifiers};
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::{CursorStyle, FlexWrap, Position, TextOverflow};
-use floem::views::{Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, tooltip, v_stack};
+use floem::views::{Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, v_stack};
 use serde_json::{Value, json};
 
 use super::slots::{self, ItemSlot, Slot};
@@ -30,6 +30,7 @@ use crate::icons::icon;
 use crate::media::{Picture, drawn, small_picture};
 use crate::model::{Attachment, Kind};
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 
 /// The most files one message carries.
 pub const MOST_FILES: usize = 10;

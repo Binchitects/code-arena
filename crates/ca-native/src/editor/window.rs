@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use floem::event::{Event, EventListener};
 use floem::reactive::{SignalGet, SignalWith, create_memo};
-use floem::views::{Decorators, empty, h_stack, label, stack, tooltip, v_stack};
+use floem::views::{Decorators, empty, h_stack, label, stack, v_stack};
 use floem::window::WindowId;
 use serde_json::Value;
 
@@ -21,6 +21,7 @@ use crate::commands::{self, command};
 use crate::menus::{self, Menu, item};
 use crate::state::{Send, Ui};
 use crate::widgets::action;
+use crate::widgets::tip::tooltip;
 
 /// VS Code's command that moves the tab into a new window, and the one that moves it back.
 pub const MOVE_TO_WINDOW: &str = "workbench.action.moveEditorToNewWindow";
@@ -135,7 +136,7 @@ fn open(ui: Ui, id: u64) {
             let body = super::group_view(ui, groups::shown_of(ui, id))
                 .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0).width_full());
             let over = super::tabs::close_question(ui, here);
-            stack((v_stack((bar, body)).style(|s| s.size_full()), over))
+            crate::widgets::tip::window(ui.colors, stack((v_stack((bar, body)).style(|s| s.size_full()), over)))
                 .window_title(move || {
                     let name = title.get();
                     if name.is_empty() { "Code Arena".to_string() } else { format!("{name} — Code Arena") }
@@ -143,6 +144,7 @@ fn open(ui: Ui, id: u64) {
                 .on_event_cont(EventListener::PointerDown, move |_| groups::focus(ui, id))
                 .on_event_cont(EventListener::KeyDown, move |e| {
                     if let Event::KeyDown(k) = e {
+                        crate::widgets::tip::hide();
                         let pad = crate::accessibility::numpad(&k.key.logical_key, k.key.location);
                         crate::workbench::key(ui, &keys, pad.as_ref().unwrap_or(&k.key.logical_key), k.modifiers);
                     }

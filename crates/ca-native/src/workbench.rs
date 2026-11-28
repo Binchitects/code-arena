@@ -48,7 +48,8 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
     ];
     all.extend(crate::layers::views(ui, &send, crate::layers::Place::Over));
     all.push(resize_edges().into_any());
-    stack_from_iter(all)
+    // The root sees every pointer move first, so a tooltip goes once the pointer leaves its part (`widgets/tip.rs`).
+    crate::widgets::tip::window(ui.colors, stack_from_iter(all))
         .on_resize(move |r| {
             ui.window.set((r.width(), r.height()));
             // Once the parts are laid out at the window's new size, they are fitted into it.
@@ -61,6 +62,7 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         })
         .on_event_cont(EventListener::KeyDown, move |e| {
             if let Event::KeyDown(k) = e {
+                crate::widgets::tip::hide();
                 // A key of the number pad by its own name (Ctrl+Numpad0 is not Ctrl+0).
                 let pad = crate::accessibility::numpad(&k.key.logical_key, k.key.location);
                 key(ui, &keys, pad.as_ref().unwrap_or(&k.key.logical_key), k.modifiers);
@@ -78,26 +80,11 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         })
 }
 
-/// VS Code's hovers and placeholders, in place of Floem's own light ones (for a window's root).
+/// VS Code's placeholders, in place of Floem's own light ones (for a window's root; the tooltips are
+/// `widgets/tip.rs`'s).
 pub(crate) fn hovers(c: &crate::colors::Colors) -> floem::style::Style {
     let c = *c;
-    floem::style::Style::new()
-        .class(floem::views::TooltipClass, |s| {
-            s.border(1.0)
-                .border_color(c.widget_border)
-                .border_radius(4.0)
-                .padding_horiz(8.0)
-                .padding_vert(4.0)
-                .margin(6.0)
-                .background(c.widget)
-                .color(c.fg)
-                .font_size(12.0)
-                .box_shadow_blur(8.0)
-                .box_shadow_h_offset(0.0)
-                .box_shadow_v_offset(2.0)
-                .box_shadow_color(c.shadow)
-        })
-        .class(floem::views::PlaceholderTextClass, |s| s.color(c.placeholder).font_size(13.0))
+    floem::style::Style::new().class(floem::views::PlaceholderTextClass, |s| s.color(c.placeholder).font_size(13.0))
 }
 
 /// The ids of the workbench's own commands that other parts name (VS Code's, and the old Code Arena's where only it

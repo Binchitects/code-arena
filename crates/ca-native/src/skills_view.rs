@@ -15,12 +15,13 @@ use std::rc::Rc;
 
 use floem::IntoView;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
-use floem::views::{Decorators, container, h_stack, label, tooltip};
+use floem::views::{Decorators, container, h_stack, label};
 use serde_json::{Value, json};
 
 use crate::icons::icon;
 use crate::layout::View;
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::tree::{self, Node};
 use crate::widgets::{quick, toast};
 

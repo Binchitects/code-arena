@@ -14,12 +14,13 @@ use std::rc::Rc;
 use floem::IntoView;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::CursorStyle;
-use floem::views::{Decorators, empty, h_stack, label, tooltip, v_stack};
+use floem::views::{Decorators, empty, h_stack, label, v_stack};
 use serde_json::{Value, json};
 
 use crate::compare::{self, Source};
 use crate::icons::icon;
 use crate::state::{Send, Ui};
+use crate::widgets::tip::tooltip;
 use crate::widgets::tree as wt;
 use crate::widgets::{quick, toast};
 

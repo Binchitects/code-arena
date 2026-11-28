@@ -15,13 +15,14 @@ use std::collections::HashMap;
 use floem::IntoView;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal};
 use floem::style::CursorStyle;
-use floem::views::{Decorators, container, dyn_stack, empty, h_stack, label, tooltip, v_stack};
+use floem::views::{Decorators, container, dyn_stack, empty, h_stack, label, v_stack};
 use serde_json::{Value, json};
 
 use super::{Scm, Status};
 use crate::icons::icon;
 use crate::state::{Send, Ui};
 use crate::widgets::quick;
+use crate::widgets::tip::tooltip;
 
 /// A repository Source Control shows: its folder from the project's top (empty: the project's own), its name.
 #[derive(Clone, Debug, Default, PartialEq)]

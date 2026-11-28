@@ -627,7 +627,10 @@ fn open_window(ui: Ui, v: View) {
                 action(t, "layout-sidebar-right", move || ui.dock_view(v, EDITOR, Side::Right)),
             ))
             .style(|s| s.height(35.0).width_full().items_center().gap(2.0).padding_right(8.0).selectable(false));
-            v_stack((title, v.body(ui, send).style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0))))
+            let body =
+                v_stack((title, v.body(ui, send).style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0))));
+            crate::widgets::tip::window(ui.colors, body)
+                .on_event_cont(EventListener::KeyDown, |_| crate::widgets::tip::hide())
                 .on_event_cont(EventListener::WindowClosed, move |_| {
                     // Closed by its frame: back in the tree (unless docked already, which closed it).
                     if WINDOWS.with(|w| w.borrow_mut().remove(&v)).is_some() {
