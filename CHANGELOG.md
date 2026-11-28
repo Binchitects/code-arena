@@ -1398,6 +1398,15 @@ Sections used:
   was drawn in a monospaced font; it now reads like every other notification.
 - **Scrolling stays put.** A scrolled editor no longer jumps back to its caret when its
   decorations change. Word wrap stops at the minimap's edge.
+- **The minimap hides the text under it.** A long line's end no longer shows again in the strip
+  right of the minimap, under the overview ruler.
+- **Inline diffs keep their gutter.** In an inline compare (a commit's file, Open File History, the
+  working tree's changes), lines wider than the view no longer squeeze both line numbers together or
+  push the text left.
+- **Configure Tools' description field stays inside its border.** A tool's long description, shown
+  greyed as the field's hint, is now cut at the field's edge instead of running over it.
+- **A run_code card shows Python.** The program a code-mode call runs is labelled and highlighted as
+  python instead of plain text.
 
 ## v0.5.0 (2026-11-26)
 
