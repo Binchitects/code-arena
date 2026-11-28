@@ -312,6 +312,8 @@ colors! {
     word_highlight_strong: ["editor.wordHighlightStrongBackground"], "#004972B8", "#0E639C40";
     word_highlight_text: ["editor.wordHighlightTextBackground", "editor.wordHighlightBackground"], "#575757B8", "#57575740";
     hover_highlight: ["editorHoverWidget.highlightForeground", "list.highlightForeground"], "#2AAAFF", "#0066BF";
+    ruler_word_highlight: ["editorOverviewRuler.wordHighlightForeground"], "#A0A0A0CC", "#A0A0A0CC";
+    ruler_word_highlight_strong: ["editorOverviewRuler.wordHighlightStrongForeground"], "#C0A0C0CC", "#C0A0C0CC";
     selection_highlight: ["editor.selectionHighlightBackground"], "#ADD6FF26", "#ADD6FF80";
     find_match: ["editor.findMatchBackground"], "#515C6A", "#A8AC94";
     find_match_highlight: ["editor.findMatchHighlightBackground"], "#EA5C0055", "#EA5C0055";
