@@ -796,27 +796,28 @@ fn row_view(ui: Ui, send: Send, e: Entry, odd: bool) -> AnyView {
     let on_menu = e.clone();
     let on_pick = e.clone();
     let send2 = send.clone();
-    h_stack((
+    let row = h_stack((
         action,
         cell(title, 0),
         cell(keys, 1),
         cell(label(move || when.clone()).style(|s| s.text_ellipsis().min_width(0.0)), 2),
         cell(label(move || source), 3),
-    ))
-    .on_click_stop(move |_| {
+    ));
+    let row_id = row.id();
+    row.on_click_stop(move |_| {
         if s.selected.with_untracked(|p| p.as_ref() != Some(&on_pick)) {
             s.selected.set(Some(on_pick.clone()));
         }
         focus(s.table);
     })
     .on_double_click_stop(move |_| define(ui, false))
-    .on_secondary_click_stop(move |_| {
+    .on_secondary_click_stop(move |e| {
         if s.selected.with_untracked(|p| p.as_ref() != Some(&on_menu)) {
             s.selected.set(Some(on_menu.clone()));
         }
         let Some(id) = s.table.get_untracked() else { return };
-        let (x, y) = ui.pointer.get_untracked();
-        menu(ui, &send2, &on_menu, popup::At::point(id, x, y).back(id));
+        // Where the pointer is now: the event's point, in the window.
+        menu(ui, &send2, &on_menu, popup::At::pointer(row_id, e).back(id));
     })
     .style(move |s| {
         let c = t.get();

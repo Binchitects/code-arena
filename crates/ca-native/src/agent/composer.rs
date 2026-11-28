@@ -638,6 +638,35 @@ fn cards(ui: Ui, send: Send, at_first: impl Fn() -> bool + Copy + 'static) -> im
 /// The box: its text, with what is sent with the message over it and its toolbar under it; under the box the
 /// hints and, while there is no thread, the cards. With it comes the view the keys go back to when a picker's
 /// menu closes.
+/// The box's menu, as VS Code's chat input: Cut and Copy (dimmed with nothing selected), Paste (a file's path
+/// pasted as an attachment, as Ctrl+V does), Select All.
+pub fn menu_of(ui: Ui, send: &Send, editor: &Editor) -> Vec<crate::widgets::popup::Item> {
+    use crate::widgets::popup::entry;
+    use floem::views::editor::command::Command;
+    use floem::views::editor::core::command::{EditCommand, MultiSelectionCommand};
+    let run = |cmd: Command| {
+        let editor = editor.clone();
+        move || {
+            editor.doc().run_command(&editor, &cmd, Some(1), Modifiers::empty());
+        }
+    };
+    let selected = editor.cursor.with_untracked(|c| c.get_selection().is_some_and(|(a, z)| a != z));
+    let (send, pasted) = (send.clone(), run(Command::Edit(EditCommand::ClipboardPaste)));
+    vec![
+        entry("Cut", run(Command::Edit(EditCommand::ClipboardCut))).keys("Ctrl+X").enabled(selected).into(),
+        entry("Copy", run(Command::Edit(EditCommand::ClipboardCopy))).keys("Ctrl+C").enabled(selected).into(),
+        entry("Paste", move || {
+            if !chat_bridge::key(ui, &send, &Key::Character("v".into()), Modifiers::CONTROL) {
+                pasted();
+            }
+        })
+        .keys("Ctrl+V")
+        .into(),
+        crate::widgets::popup::line(),
+        entry("Select All", run(Command::MultiSelection(MultiSelectionCommand::SelectAll))).keys("Ctrl+A").into(),
+    ]
+}
+
 pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, ViewId) {
     let t = ui.colors;
     let me = ui.state::<Composer>();
@@ -746,6 +775,14 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
     if me.focus_wanted.get_untracked() {
         floem::action::exec_after(Duration::from_millis(30), move |_| focus_now(ui));
     }
+    // Its right-click menu, opened as the pointer's other button goes down (the editor takes the press).
+    let (menu_send, menu_editor, field_id) = (send.clone(), editor.clone(), field.id());
+    let field = field.on_event_cont(floem::event::EventListener::PointerDown, move |e| {
+        if matches!(e, floem::event::Event::PointerDown(p) if p.button.is_secondary()) {
+            let at = crate::widgets::popup::At::pointer(field_id, e).back(back);
+            crate::widgets::popup::open(ui, at, menu_of(ui, &menu_send, &menu_editor));
+        }
+    });
     let field = field.on_cleanup(move || {
         // Gone from the screen (and not for the next one, which is drawn before this one goes).
         if me.live.with_untracked(|l| l.as_ref().is_some_and(|e| e.id() == id)) {
@@ -1330,5 +1367,24 @@ mod tests {
         ui.draft.set("two words".into());
         editor.cursor.update(|c| c.set_insert(Selection::region(0, 3)));
         assert!(place_in(&editor, None).is_none());
+    }
+
+    #[test]
+    fn the_boxs_menu_cuts_and_copies_only_a_selection_and_selects_all() {
+        // A font for the editor's lines to be laid out in.
+        crate::icons::load();
+        use crate::widgets::popup;
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        let ed = floem::views::text_editor("fix the cart");
+        let editor = ed.editor().clone();
+        assert_eq!(
+            popup::said(&menu_of(ui, &send, &editor)),
+            ["Cut Ctrl+X (dimmed)", "Copy Ctrl+C (dimmed)", "Paste Ctrl+V", "-", "Select All Ctrl+A"]
+        );
+        popup::choose(&menu_of(ui, &send, &editor), "Select All");
+        let all = editor.cursor.with_untracked(|c| c.get_selection());
+        assert_eq!(all.map(|(a, z)| (a.min(z), a.max(z))), Some((0, 12)));
+        assert_eq!(popup::said(&menu_of(ui, &send, &editor))[..2], ["Cut Ctrl+X", "Copy Ctrl+C"]);
     }
 }

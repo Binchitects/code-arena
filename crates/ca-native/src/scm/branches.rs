@@ -354,7 +354,7 @@ fn undo(ui: Ui, send: &Send) {
 }
 
 /// The name of a new branch asked, then the branch made from `from` (none: what is checked out) and checked out.
-fn create(ui: Ui, send: &Send, refs: &[Ref], from: Option<String>) {
+pub(super) fn create(ui: Ui, send: &Send, refs: &[Ref], from: Option<String>) {
     let taken: Vec<String> = refs.iter().filter(|r| r.kind == Kind::Local).map(|r| r.name.clone()).collect();
     let send = send.clone();
     quick::input("Branch name")

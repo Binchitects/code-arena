@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use crate::icons::icon;
 use crate::layout::View;
 use crate::state::{Found, Hit, Send, Ui};
-use crate::widgets::{bold, dialog, toast, toggle};
+use crate::widgets::{bold, dialog, popup, toast, toggle};
 
 pub const FIND_IN_FILES: &str = "workbench.action.findInFiles";
 pub const REPLACE_IN_FILES: &str = "workbench.action.replaceInFiles";
@@ -503,8 +503,13 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         items,
         |(g, i, row): &(u64, usize, Row)| (*g, *i, matches!(row, Row::File { folded: true, .. })),
         move |(_, _, row): (u64, usize, Row)| match row {
-            Row::File { path, count, folded } => file_row(ui, send.clone(), path, count, folded).into_any(),
-            Row::Match(h) => match_row(ui, send.clone(), h, numbers).into_any(),
+            Row::File { path, count, folded } => {
+                let row = Row::File { path: path.clone(), count, folded };
+                on_menu(ui, send.clone(), row, file_row(ui, send.clone(), path, count, folded)).into_any()
+            }
+            Row::Match(h) => {
+                on_menu(ui, send.clone(), Row::Match(h.clone()), match_row(ui, send.clone(), h, numbers)).into_any()
+            }
         },
     )
     .style(|s| s.flex_col().width_full());
@@ -516,6 +521,76 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         scroll(results).style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).width_full()),
     ))
     .style(move |s| s.size_full().min_height(0.0).color(t.get().side_fg))
+}
+
+/// A match as Copy gives it, as VS Code's: its line and column, then its line.
+pub fn match_text(h: &Hit) -> String {
+    format!("{},{}: {}", h.line, h.col + 1, h.text.trim())
+}
+
+/// A file's matches as Copy gives them: its path, then each match on a line of its own, two spaces in.
+pub fn file_text(path: &str, hits: &[Hit]) -> String {
+    let mut out = path.to_string();
+    for h in hits {
+        out.push_str("\n  ");
+        out.push_str(&match_text(h));
+    }
+    out
+}
+
+/// Every file's matches as Copy All gives them, a blank line between two files.
+pub fn all_text(hits: &[Hit]) -> String {
+    by_file(hits).iter().map(|(p, hs)| file_text(p, hs)).collect::<Vec<_>>().join("\n\n")
+}
+
+/// A file's matches, or one match, taken out of the results (Dismiss), and the rows drawn again.
+fn dismiss(ui: Ui, path: &str, hit: Option<&Hit>) {
+    ui.search.update(|r| {
+        if let Some(r) = r {
+            r.hits.retain(|h| h.path != path || hit.is_some_and(|x| x != h));
+        }
+    });
+    state(ui).generation.update(|g| *g += 1);
+}
+
+/// The menu of a row of the results, as VS Code's: Replace or Replace All while replacing, Dismiss; Copy (the row's
+/// matches), Copy Path (of a file's row), Copy All.
+pub fn menu_of(ui: Ui, send: &Send, row: &Row) -> Vec<popup::Item> {
+    let replacing = state(ui).replacing.get_untracked();
+    let hits = ui.search.with_untracked(|r| r.as_ref().map(|r| r.hits.clone()).unwrap_or_default());
+    let all = all_text(&hits);
+    let mut items: Vec<popup::Item> = Vec::new();
+    let (path, hit) = match row {
+        Row::File { path, .. } => (path.clone(), None),
+        Row::Match(h) => (h.path.clone(), Some(h.clone())),
+    };
+    if replacing {
+        let (send, path, hit) = (send.clone(), path.clone(), hit.clone());
+        let name = if hit.is_some() { "Replace" } else { "Replace All" };
+        items.push(popup::entry(name, move || replace_some(ui, &send, &path, hit.as_ref())).into());
+    }
+    let (gone, gone_hit) = (path.clone(), hit.clone());
+    items.push(popup::entry("Dismiss", move || dismiss(ui, &gone, gone_hit.as_ref())).into());
+    items.push(popup::line());
+    let copied = match &hit {
+        Some(h) => match_text(h),
+        None => file_text(&path, &hits.iter().filter(|h| h.path == path).cloned().collect::<Vec<_>>()),
+    };
+    items.push(popup::entry("Copy", move || popup::copy(ui, copied.clone())).into());
+    if hit.is_none() {
+        let folder = ui.folder.get_untracked();
+        let full = if folder.is_empty() { path.clone() } else { format!("{}/{path}", folder.trim_end_matches('/')) };
+        items.push(popup::entry("Copy Path", move || popup::copy(ui, full.clone())).into());
+    }
+    items.push(popup::entry("Copy All", move || popup::copy(ui, all.clone())).into());
+    items
+}
+
+/// A row's menu opened where it was right-clicked.
+fn on_menu<V: IntoView + 'static>(ui: Ui, send: Send, row: Row, v: V) -> impl IntoView {
+    let v = v.into_view();
+    let id = v.id();
+    v.on_secondary_click_stop(move |e| popup::open(ui, popup::At::pointer(id, e), menu_of(ui, &send, &row)))
 }
 
 fn file_row(ui: Ui, send: Send, path: String, count: usize, folded: bool) -> impl IntoView {
@@ -883,5 +958,42 @@ mod tests {
         assert_eq!(Asked::of(&a.message("search")), a);
         let other = json!({"type": "search", "query": "q", "word": false, "include": "*.rs"});
         assert_ne!(Asked::of(&other), a);
+    }
+
+    #[test]
+    fn a_results_rows_menu_dismisses_it_and_copies_its_matches_their_path_and_all_as_vs_code_does() {
+        let ui = Ui::new();
+        let (send, said) = sender();
+        let at = |p: &str, line: usize, col: usize, text: &str| Hit { col, text: text.into(), ..hit(p, line) };
+        let hits = vec![at("a.rs", 3, 4, "  let cart = 1;"), at("a.rs", 9, 0, "cart()"), at("b.rs", 1, 2, "a cart")];
+        ui.search.set(Some(Found { hits: hits.clone(), ..Found::default() }));
+        let file = Row::File { path: "a.rs".into(), count: 2, folded: false };
+        let menu = menu_of(ui, &send, &file);
+        assert_eq!(popup::said(&menu), ["Dismiss", "-", "Copy", "Copy Path", "Copy All"]);
+        popup::choose(&menu, "Copy");
+        assert_eq!(popup::copied().as_deref(), Some("a.rs\n  3,5: let cart = 1;\n  9,1: cart()"));
+        popup::choose(&menu, "Copy All");
+        assert_eq!(
+            popup::copied().as_deref(),
+            Some("a.rs\n  3,5: let cart = 1;\n  9,1: cart()\n\nb.rs\n  1,3: a cart")
+        );
+        // A match's: no path; while replacing, Replace first.
+        state(ui).replacing.set(true);
+        let one = Row::Match(hits[1].clone());
+        let menu = menu_of(ui, &send, &one);
+        assert_eq!(popup::said(&menu), ["Replace", "Dismiss", "-", "Copy", "Copy All"]);
+        let generation = state(ui).generation.get_untracked();
+        popup::choose(&menu, "Dismiss");
+        let left = ui.search.with_untracked(|r| r.as_ref().map(|r| r.hits.len()));
+        assert_eq!(
+            (left, state(ui).generation.get_untracked()),
+            (Some(2), generation + 1),
+            "one gone, rows drawn again"
+        );
+        popup::choose(&menu_of(ui, &send, &file), "Dismiss");
+        let left =
+            ui.search.with_untracked(|r| r.as_ref().map(|r| r.hits.iter().map(|h| h.path.clone()).collect::<Vec<_>>()));
+        assert_eq!(left, Some(vec!["b.rs".to_string()]));
+        assert!(said.borrow().iter().all(|m| m["type"] != "replace"), "nothing replaced by the menu's opening");
     }
 }

@@ -1097,8 +1097,10 @@ pub fn register(ui: Ui, _send: &Send) {
         let apart = |ui: Ui| groups::groups(ui).model.with_untracked(|m| m.is_apart(m.focused));
         menus::add(Menu::EditorTab, item(id).title(title).group(group).order(order).when(move |ui| !apart(ui)));
     };
-    main("workbench.action.splitEditorRight", "Split Right", "5_split", 10);
+    main("workbench.action.splitEditorUp", "Split Up", "5_split", 10);
     main("workbench.action.splitEditorDown", "Split Down", "5_split", 20);
+    main("workbench.action.splitEditorLeft", "Split Left", "5_split", 30);
+    main("workbench.action.splitEditorRight", "Split Right", "5_split", 40);
     main("workbench.action.moveEditorToNextGroup", "Move to Next Group", "6_move", 10);
     main("workbench.action.moveEditorToPreviousGroup", "Move to Previous Group", "6_move", 20);
 
@@ -1330,5 +1332,15 @@ mod tests {
         ] {
             assert!(commands::parse_keys(k).is_some(), "{k}");
         }
+    }
+
+    #[test]
+    fn a_tabs_menu_splits_it_up_down_left_and_right_as_vs_code_does() {
+        let (ui, send, _) = window();
+        groups::register(ui, &send);
+        file(ui, &send, "/w/a.rs");
+        let titles: Vec<String> =
+            popup::said(&tab_menu(ui, &send)).into_iter().filter(|t| t.starts_with("Split ")).collect();
+        assert_eq!(titles, ["Split Up", "Split Down", "Split Left", "Split Right"]);
     }
 }

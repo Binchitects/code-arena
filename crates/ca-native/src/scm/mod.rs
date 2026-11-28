@@ -1023,6 +1023,135 @@ pub fn empty_of(s: Option<&Status>) -> Empty {
     }
 }
 
+/// The files a file's menu is about: those selected in its group (the tree has made the row right-clicked one of
+/// them, or the only one), in git's order; the row's own file when none is.
+fn picked_in(ui: Ui, g: Group, path: &str) -> Vec<File> {
+    let picked = state(ui).tree.sel.with_untracked(|s| s.picked.clone());
+    let all = files_of(ui, g);
+    let mut out: Vec<File> = all.iter().filter(|f| picked.contains(&file_row(g, &f.path))).cloned().collect();
+    if !out.iter().any(|f| f.path == path) {
+        out = all.into_iter().filter(|f| f.path == path).collect();
+    }
+    out
+}
+
+/// A file's path from the window's folder, as Copy Path gives it.
+fn full_path(ui: Ui, path: &str) -> String {
+    let folder = ui.folder.get_untracked();
+    if folder.is_empty() { path.to_string() } else { format!("{}/{path}", folder.trim_end_matches('/')) }
+}
+
+/// A row that runs `run`.
+fn act(label: &str, run: impl Fn() + 'static) -> popup::Item {
+    popup::entry(label, run).into()
+}
+
+/// Reveal in Explorer View: the Explorer shown, the path lit in it.
+fn reveal_row(ui: Ui, send: &Send, path: &str) -> popup::Item {
+    let (send, path) = (send.clone(), path.to_string());
+    act("Reveal in Explorer View", move || {
+        ui.reveal(View::Files);
+        crate::explorer::reveal(ui, &send, &path, true);
+    })
+}
+
+/// The menu of a row, as VS Code's: a group's Stage All, Unstage All or Discard All; a folder's its group's for
+/// the files under it; a file's Open Changes and Open File, its group's stage, unstage or discard (of every file
+/// selected in the group), Reveal in Explorer View, Copy Path and Copy Relative Path; then the items the window's
+/// parts registered (`Menu::ScmRow`). The tree's empty part has the view's title menu.
+pub fn menu_of(ui: Ui, send: &Send, id: Option<&str>) -> Vec<popup::Item> {
+    let s = send.clone();
+    let mut items: Vec<popup::Item> = match id.and_then(row_of) {
+        None => {
+            let title = crate::menus::Menu::ViewTitle(View::Scm);
+            return popup::of_rows(ui, send, crate::menus::rows(ui, title));
+        }
+        Some(Row::Group(g)) => {
+            let files = move || files_of(ui, g);
+            let (d, st) = (s.clone(), s.clone());
+            match g {
+                Group::Merge => vec![act("Stage All Merge Changes", move || stage(ui, &st, &files()))],
+                Group::Staged => vec![act("Unstage All Changes", move || unstage(ui, &st, &files()))],
+                Group::Changes => vec![
+                    act("Discard All Changes", move || discard(ui, &d, files())),
+                    act("Stage All Changes", move || stage(ui, &st, &files())),
+                ],
+            }
+        }
+        Some(Row::Folder(g, path)) => {
+            let folder = path.to_string();
+            let files = move || files_under(ui, g, &folder);
+            let (d, st, f2) = (s.clone(), s.clone(), files.clone());
+            let mut out = match g {
+                Group::Merge => vec![act("Stage Changes", move || stage(ui, &st, &files()))],
+                Group::Staged => vec![act("Unstage Changes", move || unstage(ui, &st, &files()))],
+                Group::Changes => vec![
+                    act("Discard Changes", move || discard(ui, &d, f2())),
+                    act("Stage Changes", move || stage(ui, &st, &files())),
+                ],
+            };
+            out.extend([popup::line(), reveal_row(ui, send, path)]);
+            out
+        }
+        Some(Row::File(g, path)) => {
+            let files = picked_in(ui, g, path);
+            let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+            // A file that is gone on its side has no file to open.
+            let there: Vec<String> = files
+                .iter()
+                .filter(|f| if g == Group::Staged { f.x != 'D' } else { f.y != 'D' })
+                .map(|f| f.path.clone())
+                .collect();
+            let mut out = vec![];
+            // A file in conflict, or one git does not track, has no changes to open but itself.
+            if g != Group::Merge && !files.iter().all(|f| f.untracked) {
+                let (oc, changes) = (s.clone(), paths.clone());
+                out.push(act("Open Changes", move || {
+                    for p in &changes {
+                        open_row(ui, &oc, &file_row(g, p));
+                    }
+                }));
+            }
+            let (o, opened) = (s.clone(), there.clone());
+            let open_file = popup::entry("Open File", move || {
+                for p in &opened {
+                    ui.open(p, &o);
+                }
+            });
+            out.extend([open_file.enabled(!there.is_empty()).into(), popup::line()]);
+            let (d, st, f2, f3) = (s.clone(), s.clone(), files.clone(), files.clone());
+            match g {
+                Group::Merge => {
+                    let (m, p) = (s.clone(), path.to_string());
+                    out.push(act("Resolve in Merge Editor", move || crate::merge_editor::open(ui, &m, &p)));
+                    out.push(act("Stage Changes", move || stage(ui, &st, &f2)));
+                }
+                Group::Staged => out.push(act("Unstage Changes", move || unstage(ui, &st, &f2))),
+                Group::Changes => {
+                    out.push(act("Discard Changes", move || discard(ui, &d, f3.clone())));
+                    out.push(act("Stage Changes", move || stage(ui, &st, &f2)));
+                }
+            }
+            let full = paths.iter().map(|p| full_path(ui, p)).collect::<Vec<_>>().join("\n");
+            let relative = paths.join("\n");
+            out.extend([
+                popup::line(),
+                reveal_row(ui, send, path),
+                popup::line(),
+                act("Copy Path", move || popup::copy(ui, full.clone())),
+                act("Copy Relative Path", move || popup::copy(ui, relative.clone())),
+            ]);
+            out
+        }
+    };
+    let more = popup::of_rows(ui, send, crate::menus::rows(ui, crate::menus::Menu::ScmRow));
+    if !more.is_empty() {
+        items.push(popup::line());
+        items.extend(more);
+    }
+    items
+}
+
 /// The view's own content.
 pub fn view(ui: Ui, send: Send) -> floem::AnyView {
     let t = ui.colors;
@@ -1032,7 +1161,7 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
         let look = look_of(ui);
         me.status.with(|s| s.as_ref().map(|s| rows(s, &me.folded.get(), &look)).unwrap_or_default())
     });
-    let (acting, opened) = (send.clone(), send.clone());
+    let (acting, opened, menu) = (send.clone(), send.clone(), send.clone());
     let changes = wt::tree(ui, me.tree, move || rows_now.get())
         .content(move |n| row_content(ui, n))
         .decoration(move |n| row_decoration(ui, n))
@@ -1049,6 +1178,7 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
             _ => {}
         })
         .on_open(move |id| open_row(ui, &opened, id))
+        .on_menu(move |id, at| popup::open(ui, at, menu_of(ui, &menu, id)))
         .view()
         .style(move |s| {
             s.flex_grow(1.0_f32)
@@ -1439,6 +1569,62 @@ mod tests {
         assert_eq!((me.message.get_untracked().as_str(), toast::count(ui)), ("Fix the cart", toasts + 1));
         take(ui, &json!({"type": "git_committed", "repo": "", "hash": "abc1234"}), &none);
         assert_eq!((me.message.get_untracked().as_str(), toast::count(ui)), ("", toasts + 2));
+        crate::layout::also_ready(&[]);
+    }
+
+    #[test]
+    fn a_rows_menu_is_vs_codes_and_acts_on_the_files_selected_in_its_group() {
+        let ui = Ui::new();
+        crate::layout::also_ready(&[View::Scm]);
+        let sent = Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
+        let log = sent.clone();
+        let send: Send = Rc::new(move |m| log.borrow_mut().push(m));
+        register(ui, &send);
+        let _ = view(ui, send.clone());
+        let changed = |p: &str| json!({"path": p, "x": " ", "y": "M", "changed": true});
+        let m = json!({"type": "git_status", "repo": "", "root": "/r", "branch": "main", "files": [
+            changed("a.rs"), changed("b.rs"), changed("c.rs"),
+            {"path": "s.rs", "x": "M", "y": " ", "staged": true},
+            {"path": "n.txt", "x": "?", "y": "?", "untracked": true}]});
+        take(ui, &m, &send);
+        let said = |id: Option<&str>| popup::said(&menu_of(ui, &send, id));
+        let tail = ["-", "Reveal in Explorer View", "-", "Copy Path", "Copy Relative Path"];
+        let with_tail = |head: &[&str]| head.iter().chain(tail.iter()).map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            said(Some("f:changes:a.rs")),
+            with_tail(&["Open Changes", "Open File", "-", "Discard Changes", "Stage Changes"])
+        );
+        assert_eq!(said(Some("f:staged:s.rs")), with_tail(&["Open Changes", "Open File", "-", "Unstage Changes"]));
+        // A file git does not track has no changes to open but itself.
+        assert_eq!(said(Some("f:changes:n.txt")), with_tail(&["Open File", "-", "Discard Changes", "Stage Changes"]));
+        assert_eq!(said(Some("g:changes")), ["Discard All Changes", "Stage All Changes"]);
+        assert_eq!(said(Some("g:staged")), ["Unstage All Changes"]);
+        // The empty part: the view's title menu, not nothing.
+        let empty = said(None);
+        assert!(empty.contains(&"Commit".to_string()) && empty.contains(&"Refresh".to_string()), "{empty:?}");
+
+        // Two selected and one of them right-clicked: the menu is about both (the tree keeps the selection).
+        let me = state(ui);
+        let picked = |ids: &[&str]| wt::Sel {
+            focus: ids.last().map(|s| s.to_string()),
+            anchor: ids.first().map(|s| s.to_string()),
+            picked: ids.iter().map(|s| s.to_string()).collect(),
+        };
+        let right_click = |id: &str| me.tree.sel.update(|sel| wt::point(sel, id));
+        me.tree.sel.set(picked(&["f:changes:a.rs", "f:changes:b.rs", "f:staged:s.rs"]));
+        right_click("f:changes:b.rs");
+        assert_eq!(me.tree.sel.with_untracked(|s| s.picked.len()), 3, "a selected row keeps the selection");
+        let menu = menu_of(ui, &send, Some("f:changes:b.rs"));
+        popup::choose(&menu, "Stage Changes");
+        let last = sent.borrow().last().cloned().expect("sent");
+        assert_eq!((last["type"].as_str(), last["paths"].clone()), (Some("git_stage"), json!(["a.rs", "b.rs"])));
+        popup::choose(&menu, "Copy Relative Path");
+        assert_eq!(popup::copied().as_deref(), Some("a.rs\nb.rs"));
+        // One not selected: it alone is selected, and the menu is about it alone.
+        right_click("f:changes:c.rs");
+        assert_eq!(me.tree.sel.get_untracked(), wt::Sel::one("f:changes:c.rs"));
+        popup::choose(&menu_of(ui, &send, Some("f:changes:c.rs")), "Stage Changes");
+        assert_eq!(sent.borrow().last().map(|m| m["paths"].clone()), Some(json!(["c.rs"])));
         crate::layout::also_ready(&[]);
     }
 }

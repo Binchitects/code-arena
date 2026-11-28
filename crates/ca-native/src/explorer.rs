@@ -894,7 +894,7 @@ fn ask_delete(ui: Ui, send: &Send, paths: Vec<String>) {
     });
 }
 
-type OpenMenu = Rc<dyn Fn(String, bool)>;
+type OpenMenu = Rc<dyn Fn(String, bool, (f64, f64))>;
 
 /// The inline input, in a row of the tree: Enter asks the session, Escape or the focus lost gives it up. What is
 /// wrong with the name is said under it, as VS Code says it.
@@ -1129,12 +1129,14 @@ fn row_view(ui: Ui, send: Send, r: Row, focused: RwSignal<bool>, menu: OpenMenu)
                 None => {}
             }
         })
-        .on_secondary_click_stop(move |_| {
+        .on_secondary_click_stop(move |e| {
             // A row among those selected keeps them; another is selected alone.
             if !selection(ui).contains(&target) {
                 select_one(ui, &target);
             }
-            menu(target.clone(), r.dir);
+            // Where the pointer is now: the event's point, in the window.
+            let p = at(e.point().unwrap_or_default());
+            menu(target.clone(), r.dir, (p.x, p.y));
         })
         .style(move |s| {
             let c = t.get();
@@ -1202,15 +1204,13 @@ fn drop_folder(rows: &[Row], i: f64, dir: impl Fn(&str) -> bool) -> String {
 
 pub fn view(ui: Ui, send: Send) -> impl IntoView {
     let t = ui.colors;
-    // The tree has the keys; the row to keep in sight after a key (how far down it is); and where the pointer is
-    // in the window, for a menu opened by a right-click.
+    // The tree has the keys; the row to keep in sight after a key (how far down it is).
     let focused = create_rw_signal(false);
     let x = me(ui);
     let reveal = x.reveal;
-    let pointer = create_rw_signal((0.0_f64, 0.0_f64));
     let menu: OpenMenu = {
         let send = send.clone();
-        Rc::new(move |path, dir| open_menu(ui, &send, path, dir, pointer.get_untracked()))
+        Rc::new(move |path, dir, at| open_menu(ui, &send, path, dir, at))
     };
     let header =
         h_stack((icon("chevron-down", 16.0), label(move || crate::workspaces::title(ui)).style(|s| bold(caps(s)))))
@@ -1302,10 +1302,12 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         // The tree's empty part: a click selects nothing (a new file then goes in the project's top), a right-click
         // opens the menu for the top.
         .on_click_stop(move |_| select_one(ui, ""))
-        .on_secondary_click_stop(move |_| {
+        .on_secondary_click_stop(move |e| {
             // The menu's rows that the window's parts registered act on what is selected: here, the top.
             select_one(ui, "");
-            menu(String::new(), true)
+            let o = ui.explorer_tree.get_untracked().map(|t| t.layout_rect().origin()).unwrap_or_default();
+            let p = e.point().unwrap_or_default();
+            menu(String::new(), true, (o.x + p.x, o.y + p.y))
         })
         // Files dropped from the system: copied into the folder under the pointer (one there of that name is
         // replaced only after a question).
@@ -1323,17 +1325,7 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
             s.flex_grow(1.0_f32).flex_basis(0.0).width_full().apply_if(top, |s| s.background(t.get().drop_bg))
         });
     ui.explorer_tree.set(Some(tree.id()));
-    let whole = v_stack((header, tree));
-    let id = whole.id();
-    whole
-        .on_event_cont(EventListener::PointerMove, move |e| {
-            if let Event::PointerMove(p) = e {
-                // The event's point is this view's own: with the view's place in the window, the window's.
-                let o = id.layout_rect().origin();
-                pointer.set((o.x + p.pos.x, o.y + p.pos.y));
-            }
-        })
-        .style(|s| s.size_full().min_height(0.0))
+    v_stack((header, tree)).style(|s| s.size_full().min_height(0.0))
 }
 
 /// What the session could not do, said in the status bar as before, and as the old Code Arena says it: a
@@ -1376,6 +1368,16 @@ fn follow(ui: Ui, from: &str, to: Option<&str>) {
 
 /// What it adds to the window's registries, once at start: its commands, and the file the editor shows followed in
 /// the tree (`explorer.autoReveal`).
+/// The folder that holds a row (a root: itself) opened in the system's file manager. The session opens it, as it
+/// runs where the files are (`media_open`, as a picture's "open with the system" is).
+fn open_containing(ui: Ui, send: &Send, path: &str) {
+    let folder = if crate::workspaces::is_root(ui, path) { path } else { parent_of(path) };
+    send(json!({"type": "media_open", "path": folder}));
+}
+
+/// VS Code's Open Containing Folder (Reveal in File Explorer on Windows, Reveal in Finder on a Mac).
+pub const OPEN_CONTAINING: &str = "revealFileInOS";
+
 pub fn register(ui: Ui, send: &Send) {
     use crate::commands::{add, command};
     add(command("filesExplorer.cut", "File", "Cut", |ui, _| take_rows(ui, true)));
@@ -1398,6 +1400,11 @@ pub fn register(ui: Ui, send: &Send) {
         let folder = folder_of(ui, &ui.selected.get_untracked());
         open_terminal(ui, send, &folder);
     }));
+    // As VS Code's on Linux: the folder that holds the row, in the system's file manager.
+    add(command(OPEN_CONTAINING, "File", "Open Containing Folder", |ui, send| {
+        open_containing(ui, send, &ui.selected.get_untracked())
+    }));
+    crate::menus::add(Menu::ExplorerRow, crate::menus::item(OPEN_CONTAINING).group("navigation").order(20));
     let send = send.clone();
     // The tabs are followed too (the file's tab may come after it is the one shown); a file is revealed once each
     // time it comes to be shown.
@@ -2016,6 +2023,24 @@ mod tests {
         let got = asked.borrow().clone();
         let open = got.iter().find(|m| m["type"] == "term_open").expect("term_open");
         assert_eq!(open["cwd"], "src/in");
+    }
+
+    #[test]
+    fn open_containing_folder_is_after_open_to_the_side_and_opens_the_folder_that_holds_the_row() {
+        let ui = project();
+        let (send, asked) = sender();
+        register(ui, &send);
+        crate::editor::groups::register(ui, &send);
+        // A file right-clicked (Open to the Side is offered on a file).
+        ui.selected.set("z.txt".to_string());
+        let (first, _) = crate::menus::rows_around(ui, Menu::ExplorerRow);
+        let titles: Vec<String> = popup::said(&popup::of_rows(ui, &send, first));
+        assert_eq!(titles, ["Open to the Side", "Open Containing Folder"]);
+        for (row, folder) in [("src/in/deep.rs", "src/in"), ("src/in", "src"), ("z.txt", "")] {
+            ui.selected.set(row.to_string());
+            crate::commands::run(ui, &send, OPEN_CONTAINING);
+            assert_eq!(asked.borrow().last(), Some(&json!({"type": "media_open", "path": folder})), "{row}");
+        }
     }
 
     #[test]

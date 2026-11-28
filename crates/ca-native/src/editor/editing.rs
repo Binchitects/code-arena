@@ -905,6 +905,30 @@ pub fn edit_with(ui: Ui, kind: EditType, work: impl FnOnce(&str, &Rope, &[Sel]) 
     }
 }
 
+/// A text put in place of each selection (Insert at Cursor), a caret after each.
+pub fn insert_text(sels: &[Sel], with: &str) -> Change {
+    let mut spans: Vec<(usize, usize)> = sels.iter().map(|s| (s.anchor.min(s.head), s.anchor.max(s.head))).collect();
+    spans.sort_unstable();
+    spans.dedup();
+    let mut shift = 0isize;
+    let mut carets = Vec::new();
+    for (a, z) in &spans {
+        carets.push(Sel::caret((*a as isize + shift) as usize + with.len()));
+        shift += with.len() as isize - (z - a) as isize;
+    }
+    Change { edits: spans.into_iter().map(|(a, z)| (a, z, with.to_string())).collect(), sels: carets }
+}
+
+/// Whether there is an editor to insert into.
+pub fn has_editor(ui: Ui) -> bool {
+    ui.live.with_untracked(Option::is_some)
+}
+
+/// A text put in the editor of the focused group, in place of its selections (a chat's code block, inserted).
+pub fn insert_at_cursor(ui: Ui, text: &str) {
+    edit_with(ui, EditType::InsertChars, |_, _, sels| Some(insert_text(sels, text)));
+}
+
 /// The command ids, VS Code's.
 pub const COMMENT_LINE: &str = "editor.action.commentLine";
 pub const ADD_COMMENT: &str = "editor.action.addCommentLine";
@@ -1427,5 +1451,12 @@ mod tests {
         assert_eq!(commands::parse_keys("Ctrl+/"), Some(vec![slash]));
         let bar = Chord::of(&Key::Character("|".into()), Modifiers::CONTROL | Modifiers::SHIFT).expect("a chord");
         assert_eq!(commands::parse_keys("Ctrl+Shift+\\"), Some(vec![bar]));
+    }
+
+    #[test]
+    fn a_text_inserted_takes_each_selections_place_with_a_caret_after_it() {
+        let text = "ab cd ef";
+        let c = insert_text(&[Sel::new(3, 5), Sel::caret(0), Sel::new(8, 6)], "XY");
+        assert_eq!(run(text, Some(c)), ("XYab XY XY".to_string(), vec![Sel::caret(2), Sel::caret(7), Sel::caret(10)]));
     }
 }

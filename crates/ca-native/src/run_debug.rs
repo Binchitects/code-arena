@@ -575,25 +575,55 @@ fn set_value(ui: Ui, send: &Send, id: &str) {
     );
 }
 
-fn copy(text: &str) {
-    if !cfg!(test) {
-        let _ = floem::Clipboard::set_contents(text.to_string());
-    }
+/// A thread's frames as Copy Call Stack gives them, one a line, as VS Code's: the frame's name, then its source and
+/// line in brackets (the labels between frames left out).
+pub fn call_stack_text(frames: &[Frame]) -> String {
+    frames
+        .iter()
+        .filter(|f| !f.label)
+        .map(|f| {
+            let source = f.path.clone().unwrap_or_else(|| f.source.clone());
+            if source.is_empty() { f.name.clone() } else { format!("{} ({source}:{})", f.name, f.line) }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-/// A row's menu, as VS Code's.
-fn menu(ui: Ui, send: &Send, id: Option<&str>, at: popup::At) {
+/// A frame asked to run again from its start (the adapter stops at it again, which reads the stack anew).
+fn restart_frame(ui: Ui, send: &Send, frame: i64) {
+    let Some(sid) = state(ui).model.with_untracked(|m| m.session.clone()) else { return };
+    session::request(ui, send, &sid, "restartFrame", json!({"frameId": frame}), move |ui, _, r| {
+        if r["success"] != true {
+            let why = r["body"]["error"]["format"].as_str().or(r["message"].as_str()).unwrap_or("it failed");
+            toast::error(ui, &format!("Could not restart the frame: {why}"));
+        }
+    });
+}
+
+/// Whether the session in focus can restart a frame.
+fn restarts_frames(ui: Ui) -> bool {
+    let sid = state(ui).model.with_untracked(|m| m.session.clone());
+    sid.and_then(|sid| session::find(ui, &sid))
+        .is_some_and(|s| s.capabilities.with_untracked(|c| c["supportsRestartFrame"] == true))
+}
+
+/// A row's menu, as VS Code's: a variable's Set Value, Copy Value, Copy as Expression and Add to Watch; a watch's
+/// Add, Edit and Remove Expression and Remove All Expressions; a frame's Restart Frame and Copy Call Stack, a
+/// thread's Copy Call Stack; a section's header, its title's actions.
+pub fn menu_items(ui: Ui, send: &Send, id: Option<&str>) -> Vec<popup::Item> {
     let rows = state(ui).model.with_untracked(|m| id.map(|id| (id.to_string(), m.var(id))));
     let s = send.clone();
     let mut items: Vec<popup::Item> = Vec::new();
+    let me = state(ui);
+    let stack_of = move |thread: i64| me.model.with_untracked(|m| m.frames.get(&thread).map(|f| f.list.clone()));
     match rows {
         Some((id, Some(var))) if id.starts_with('v') || id.contains(views::SEP) => {
             let (a, b, c) = (send.clone(), id.clone(), var.clone());
             items.push(popup::Item::Entry(entry("Set Value", move || set_value(ui, &a, &b))));
-            items.push(popup::Item::Entry(entry("Copy Value", move || copy(&c.value))));
+            items.push(popup::Item::Entry(entry("Copy Value", move || popup::copy(ui, c.value.clone()))));
             if let Some(e) = var.evaluate.clone() {
                 let e2 = e.clone();
-                items.push(popup::Item::Entry(entry("Copy as Expression", move || copy(&e))));
+                items.push(popup::Item::Entry(entry("Copy as Expression", move || popup::copy(ui, e.clone()))));
                 items.push(popup::Item::Entry(entry("Add to Watch", move || {
                     state(ui).model.update(|m| m.watch.push(e2.clone()));
                     watches(ui, &s);
@@ -610,9 +640,57 @@ fn menu(ui: Ui, send: &Send, id: Option<&str>, at: popup::At) {
             items.push(popup::line());
             items.push(popup::Item::Entry(entry("Remove All Expressions", move || remove_watch(ui, &s, None))));
         }
-        _ => return,
+        Some((id, _)) if id.starts_with("f:") => {
+            let Some(frame) = id[2..].parse::<i64>().ok() else { return items };
+            let thread = me.model.with_untracked(|m| {
+                m.frames.iter().find_map(|(t, fs)| fs.list.iter().any(|f| f.id == frame).then_some(*t))
+            });
+            let restart = entry("Restart Frame", move || restart_frame(ui, &s, frame)).enabled(restarts_frames(ui));
+            let text = thread.and_then(stack_of).map(|f| call_stack_text(&f)).unwrap_or_default();
+            items.push(restart.into());
+            items.push(popup::line());
+            items.push(entry("Copy Call Stack", move || popup::copy(ui, text.clone())).into());
+        }
+        Some((id, _)) if id.starts_with("t:") => {
+            let text = id[2..].parse::<i64>().ok().and_then(stack_of).map(|f| call_stack_text(&f));
+            let copy = entry("Copy Call Stack", {
+                let text = text.clone().unwrap_or_default();
+                move || popup::copy(ui, text.clone())
+            });
+            items.push(copy.enabled(text.is_some()).into());
+        }
+        // The Breakpoints' filters, their header, and the empty part under them (VS Code's view of them is last).
+        Some((id, _)) if id.starts_with("x:") || id == "s:breakpoints" => items.extend(breakpoints_menu(ui, send)),
+        None => items.extend(breakpoints_menu(ui, send)),
+        // A section's header: the actions its title has while the pointer is on it.
+        Some((id, _)) if id.starts_with("s:") => {
+            for a in section_actions(ui, send, &id) {
+                let run = a.run.clone();
+                items.push(entry(&a.tip, move || run()).into());
+            }
+        }
+        _ => {}
     }
-    popup::open(ui, at, items);
+    items
+}
+
+/// The Breakpoints' menu, as VS Code's: every breakpoint enabled, disabled or removed, each offered while it would
+/// change one.
+fn breakpoints_menu(ui: Ui, send: &Send) -> Vec<popup::Item> {
+    use crate::debug::editor as marks;
+    let (on, off) =
+        marks::state(ui).list.with_untracked(|l| (l.iter().any(|b| b.enabled), l.iter().any(|b| !b.enabled)));
+    let (a, b, c) = (send.clone(), send.clone(), send.clone());
+    vec![
+        entry("Enable All Breakpoints", move || marks::set_all_enabled(ui, &a, true)).enabled(off).into(),
+        entry("Disable All Breakpoints", move || marks::set_all_enabled(ui, &b, false)).enabled(on).into(),
+        entry("Remove All Breakpoints", move || marks::remove_all(ui, &c)).enabled(on || off).into(),
+    ]
+}
+
+/// A row's menu opened (none: the row has no menu).
+fn menu(ui: Ui, send: &Send, id: Option<&str>, at: popup::At) {
+    popup::open(ui, at, menu_items(ui, send, id));
 }
 
 // The view.
@@ -692,6 +770,11 @@ fn section_actions(ui: Ui, send: &Send, id: &str) -> Vec<tree::Action> {
             ]
         }
         "s:stack" => vec![collapse("t:")],
+        // Always there, as the Watch's Remove All Expressions (a row's actions are made once, with the row).
+        "s:breakpoints" => {
+            let send = send.clone();
+            vec![act("close-all", "Remove All Breakpoints", move || crate::debug::editor::remove_all(ui, &send))]
+        }
         _ => Vec::new(),
     }
 }
@@ -1162,5 +1245,71 @@ mod tests {
         assert_eq!(kept(ui), json!({"watch": ["a", "b.c"], "exceptions": {"raised": true}}));
         restore(ui, &json!({"watch": []}));
         assert_eq!(state(ui).model.with_untracked(|m| m.watch.len()), 2);
+    }
+
+    #[test]
+    fn a_frames_menu_restarts_it_and_copies_its_threads_call_stack_and_a_headers_has_its_actions() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let mut frames = views::Frames::default();
+        frames.add(&json!({"totalFrames": 3, "stackFrames": [
+            {"id": 11, "name": "main", "line": 3, "source": {"path": "/src/a.rs"}},
+            {"id": 12, "name": "[Async]", "presentationHint": "label"},
+            {"id": 13, "name": "start", "line": 9, "source": {"name": "libc.so"}}]}));
+        state(ui).model.update(|m| {
+            m.session = Some("s1".into());
+            m.frames.insert(1, frames);
+        });
+        // The session is not one this window knows: it cannot be asked to restart a frame.
+        let menu = menu_items(ui, &send, Some("f:13"));
+        assert_eq!(popup::said(&menu), ["Restart Frame (dimmed)", "-", "Copy Call Stack"]);
+        popup::choose(&menu, "Copy Call Stack");
+        assert_eq!(popup::copied().as_deref(), Some("main (/src/a.rs:3)\nstart (libc.so:9)"));
+        assert_eq!(popup::said(&menu_items(ui, &send, Some("t:1"))), ["Copy Call Stack"]);
+        assert_eq!(popup::said(&menu_items(ui, &send, Some("t:2"))), ["Copy Call Stack (dimmed)"]);
+        assert_eq!(
+            popup::said(&menu_items(ui, &send, Some("s:watch"))),
+            ["Add Expression", "Collapse All", "Remove All Expressions"]
+        );
+        assert_eq!(popup::said(&menu_items(ui, &send, Some("s:stack"))), ["Collapse All"]);
+    }
+
+    #[test]
+    fn the_breakpoints_menu_enables_disables_and_removes_them_all_on_a_filter_the_header_and_under_them() {
+        use crate::debug::editor as marks;
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let all = ["Enable All Breakpoints", "Disable All Breakpoints", "Remove All Breakpoints"];
+        let dimmed = |t: &str| format!("{t} (dimmed)");
+        // None yet: each is there, dimmed, on a filter, on the header and under them.
+        for id in [Some("x:uncaught"), Some("s:breakpoints"), None] {
+            assert_eq!(popup::said(&menu_items(ui, &send, id)), all.map(dimmed), "{id:?}");
+        }
+        let mark = |id: u64, path: &str, line: usize, enabled: bool| marks::Breakpoint {
+            id,
+            path: path.into(),
+            line,
+            enabled,
+            condition: None,
+            hit: None,
+            log: None,
+        };
+        marks::state(ui).list.set(vec![mark(1, "a.rs", 1, true), mark(2, "a.rs", 4, true), mark(3, "b.rs", 2, false)]);
+        let menu = menu_items(ui, &send, None);
+        assert_eq!(popup::said(&menu), all);
+        popup::choose(&menu, "Disable All Breakpoints");
+        let enabled = || marks::state(ui).list.with_untracked(|l| l.iter().map(|b| b.enabled).collect::<Vec<_>>());
+        assert_eq!(enabled(), [false, false, false]);
+        assert_eq!(popup::said(&menu_items(ui, &send, None)), [all[0].to_string(), dimmed(all[1]), all[2].to_string()]);
+        popup::choose(&menu_items(ui, &send, Some("x:uncaught")), "Enable All Breakpoints");
+        assert_eq!(enabled(), [true, true, true]);
+        popup::choose(&menu_items(ui, &send, Some("s:breakpoints")), "Remove All Breakpoints");
+        assert!(marks::state(ui).list.with_untracked(Vec::is_empty));
+        // The header's action under the pointer.
+        let actions = section_actions(ui, &send, "s:breakpoints");
+        assert_eq!(actions.iter().map(|a| a.tip.as_str()).collect::<Vec<_>>(), ["Remove All Breakpoints"]);
+        marks::state(ui).list.set(vec![mark(4, "c.rs", 0, true)]);
+        (actions[0].run)();
+        assert!(marks::state(ui).list.with_untracked(Vec::is_empty));
     }
 }
