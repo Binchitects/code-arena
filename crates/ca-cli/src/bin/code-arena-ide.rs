@@ -11,6 +11,8 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, IsTerminal, Write};
+use std::ffi::OsString;
+use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
 /// How many of the last lines of stderr are kept for the message.
@@ -26,7 +28,7 @@ fn main() -> ExitCode {
     };
     let program = me.with_file_name(if cfg!(windows) { "code-arena.exe" } else { "code-arena" });
     let mut cmd = Command::new(&program);
-    cmd.arg("ide").args(std::env::args_os().skip(1)).stdin(Stdio::null()).stderr(Stdio::piped());
+    cmd.arg("ide").args(ide_args(std::env::args_os().skip(1).collect(), |a| Path::new(a).is_dir())).stdin(Stdio::null()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -59,6 +61,15 @@ fn main() -> ExitCode {
         show(&text);
     }
     ExitCode::from(code.unwrap_or(1).clamp(1, 255) as u8)
+}
+
+/// What `code-arena ide` is given: what this was, but a folder given alone (a desktop's "Open With" on it) is the
+/// folder to work in (`-C FOLDER`).
+fn ide_args(args: Vec<OsString>, is_dir: impl Fn(&OsString) -> bool) -> Vec<OsString> {
+    match args.as_slice() {
+        [one] if !one.to_string_lossy().starts_with('-') && is_dir(one) => vec!["-C".into(), one.clone()],
+        _ => args,
+    }
 }
 
 /// A line kept at the end of `tail`, the oldest let go past [`TAIL`]; blank lines are not kept.
@@ -159,5 +170,15 @@ mod tests {
         assert!(text.starts_with("Code Arena stopped with an error (exit code 101).\n\nline 10\n"), "{text}");
         assert!(text.ends_with("error: no GPU adapter\nThe log: C:\\Code Arena\\code-arena.log"), "{text}");
         assert!(failure_text(None, &[]).contains("Run code-arena ide in a terminal"));
+    }
+
+    #[test]
+    fn a_folder_given_alone_is_the_one_to_work_in() {
+        let dir = |a: &OsString| a == "/work";
+        let args = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(ide_args(args(&["/work"]), dir), args(&["-C", "/work"]));
+        assert_eq!(ide_args(args(&["/file.txt"]), dir), args(&["/file.txt"]));
+        assert_eq!(ide_args(args(&["-C", "/work"]), dir), args(&["-C", "/work"]));
+        assert_eq!(ide_args(args(&[]), dir), args(&[]));
     }
 }

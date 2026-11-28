@@ -218,6 +218,11 @@ enum Command {
     },
     /// The version, the licence and the source.
     Version,
+    /// Code Arena in the desktop: its shortcuts (the desktop, the Start menu or applications menu) and "Open in Code
+    /// Arena" on folders in the file manager (Explorer, GNOME Files, Dolphin, Nemo, Caja, Thunar), for you only.
+    Install,
+    /// Takes away what install added to the desktop.
+    Uninstall,
 }
 
 fn main() {
@@ -400,6 +405,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Search { words, limit }) => {
             index_cli::search(&app, cli_common.cwd.as_deref(), &words.join(" "), limit)
         }
+        Some(Command::Install) => desktop::command(true),
+        Some(Command::Uninstall) => desktop::command(false),
         Some(Command::Version) => {
             let edition = match app.edition() {
                 ca_settings::Edition::None => String::new(),
