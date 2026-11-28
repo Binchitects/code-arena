@@ -1232,6 +1232,17 @@ Sections used:
   included) all work. Run configurations are also found in the project's own files (.NET, npm,
   Python, Go, Cargo, CMake, Make). Each configuration is put into its adapter's words, with notes on
   what changed; a type no adapter here serves says why.
+- **A code index that lasts between runs.** The folder's symbols are kept in the data folder,
+  readable by you only: each one's kind, qualified name, lines, signature and doc line, plus each
+  file's imports, the names it uses and its search words. Only changed files are read again (size
+  and change time, then the hash), and secret files are left out. Go to Symbol in Workspace (Ctrl+T)
+  answers from it at once when the window opens.
+- **The agent's code tools.** code_search finds symbols and files by words, names or initials.
+  code_symbol says where a symbol is declared, its signature and doc line, and which files use it.
+  code_outline gives a file's imports and its nested declarations.
+- **code-arena index and code-arena search.** Bring the folder's index up to date (--rebuild reads
+  it all again) and search it from the terminal. In a conversation, /index shows what the index
+  holds, and /index off|on|rebuild turns it off or on for the session or reads it again.
 
 
 ### :bug: Bugs fixed
