@@ -98,7 +98,32 @@ pub(crate) fn hovers(c: &crate::colors::Colors) -> floem::style::Style {
                 .box_shadow_color(c.shadow)
         })
         .class(floem::views::PlaceholderTextClass, |s| s.color(c.placeholder).font_size(13.0))
+        .apply(scrollbars(&c))
 }
+
+/// VS Code's scroll bars for every scroll view below a window's root, in place of Floem's 16 px light grey ones: a
+/// 10 px square slider in scrollbarSlider.background, lighter under the pointer and while dragged, over no track.
+/// Only the slider's own class is styled, never the scroll view's hover, so moving the pointer in or out of a long
+/// list does not restyle everything in it.
+pub(crate) fn scrollbars(c: &crate::colors::Colors) -> floem::style::Style {
+    use floem::views::scroll::{Handle, ScrollCustomStyle, Track};
+    let c = *c;
+    floem::style::Style::new()
+        .apply_custom(
+            ScrollCustomStyle::new()
+                .handle_thickness(SCROLLBAR)
+                .handle_rounded(false)
+                .handle_border_radius(0.0)
+                .handle_background(c.scrollbar),
+        )
+        .class(Handle, |s| {
+            s.hover(|s| s.background(c.scrollbar_hover)).active(|s| s.background(c.scrollbar_active))
+        })
+        .class(Track, |s| s.background(Color::TRANSPARENT).hover(|s| s.background(Color::TRANSPARENT)))
+}
+
+/// A scroll bar's thickness, VS Code's in lists and trees (the editor's is the overview ruler's).
+pub(crate) const SCROLLBAR: f64 = 10.0;
 
 /// The ids of the workbench's own commands that other parts name (VS Code's, and the old Code Arena's where only it
 /// has the command).
@@ -549,7 +574,7 @@ fn register_status() {
     });
     add("status.problems", Side::Left, 120, |ui, _| {
         let t = ui.colors;
-        h_stack((icon("error", 16.0), label(|| "0"), icon("warning", 16.0), label(|| "0")))
+        h_stack((icon("error", 16.0), label(|| "0"), icon("warning", crate::statusbar::ICON), label(|| "0")))
             .style(move |s| item(t, s))
             .into_any()
     });
@@ -625,5 +650,54 @@ mod tests {
         assert_eq!(title_at_point(&starts, 460.0, 15.0), None, "past Help");
         assert_eq!(title_at_point(&starts, 85.0, 200.0), None, "below the title bar");
         assert_eq!(title_at_point(&[None; 8], 85.0, 15.0), None, "not laid out yet");
+    }
+
+    #[test]
+    fn a_scroll_bar_below_the_root_is_vs_codes_and_not_floems() {
+        use floem::peniko::Brush;
+        use floem::style::{Background, BorderRadius, Style, StyleSelector};
+        use floem::unit::{Px, PxPct};
+        use floem::views::scroll::{Handle, Rounded, ScrollCustomStyle, Thickness, Track};
+        let c = crate::colors::Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
+        // Floem's theme as it styles the bars (floem theme.rs), which the window keeps under its root.
+        let floem = Style::new()
+            .apply_custom(
+                ScrollCustomStyle::new()
+                    .handle_border_radius(4.0)
+                    .handle_background(Color::rgba8(166, 166, 166, 140))
+                    .handle_thickness(16.0)
+                    .handle_rounded(false),
+            )
+            .class(Handle, |s| {
+                s.active(|s| s.background(Color::rgb8(166, 166, 166))).hover(|s| s.background(Color::rgb8(184, 184, 184)))
+            })
+            .class(Track, |s| s.hover(|s| s.background(Color::rgba8(166, 166, 166, 30))));
+        // A scroll view's style below the root: Floem's, then what the root gives every view below it.
+        let below = |own: Style| floem.clone().apply(hovers(&c)).apply(own);
+        let bar = |own: Style, at: &[StyleSelector]| below(own).apply_class(Handle).apply_selectors(at);
+        let track = |at: &[StyleSelector]| below(Style::new()).apply_class(Track).apply_selectors(at);
+        let fill = |s: &Style| s.get(Background);
+        let still = bar(Style::new(), &[]);
+        assert_eq!(still.get(Thickness), Px(SCROLLBAR));
+        assert_eq!(SCROLLBAR, 10.0, "VS Code's list and tree bars");
+        assert!(!still.get(Rounded));
+        assert_eq!(still.get(BorderRadius), PxPct::Px(0.0));
+        assert_eq!(fill(&still), Some(Brush::Solid(c.scrollbar)));
+        assert_eq!(c.scrollbar, crate::colors::hex("#79797966").unwrap(), "scrollbarSlider.background");
+        let hovered = bar(Style::new(), &[StyleSelector::Hover]);
+        assert_eq!(fill(&hovered), Some(Brush::Solid(c.scrollbar_hover)));
+        let dragged = bar(Style::new(), &[StyleSelector::Active]);
+        assert_eq!(fill(&dragged), Some(Brush::Solid(c.scrollbar_active)));
+        assert_eq!(c.scrollbar_active, crate::colors::hex("#BFBFBF66").unwrap(), "scrollbarSlider.activeBackground");
+        // No track is drawn, under the pointer or not.
+        for at in [&[][..], &[StyleSelector::Hover]] {
+            assert_eq!(fill(&track(at)), Some(Brush::Solid(Color::TRANSPARENT)));
+        }
+        // The editor's own, over its overview ruler, is thicker and keeps the colours.
+        let editor = bar(ScrollCustomStyle::new().handle_thickness(crate::decor::RULER).into(), &[]);
+        assert_eq!(editor.get(Thickness), Px(14.0));
+        assert_eq!(fill(&editor), Some(Brush::Solid(c.scrollbar)));
+        // Not one selector on the scroll view itself: moving the pointer over it restyles nothing below it.
+        assert!(!format!("{:?}", hovers(&c).apply_class(floem::views::scroll::ScrollClass)).contains("Hover"));
     }
 }
