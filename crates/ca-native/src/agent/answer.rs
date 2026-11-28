@@ -282,6 +282,71 @@ pub fn footer_line(model: &str, u: &Usage) -> String {
 /// How often the thinking's seconds are looked at (they are set only when they change).
 const TICK: Duration = Duration::from_millis(250);
 
+/// A thinking text's paragraphs (its pieces between blank lines, trimmed), read again as it streams from the
+/// paragraph being written on, those before it being settled. Each has a number that changes when its words do, so
+/// a word streamed lays out its own paragraph and not those before it.
+#[derive(Default)]
+struct Paragraphs {
+    /// The text read last.
+    text: String,
+    /// Where its last paragraph begins.
+    last: usize,
+    words: Vec<String>,
+    marks: Vec<u64>,
+    next: u64,
+    /// How many bytes were split (for the tests).
+    #[cfg(test)]
+    split: usize,
+}
+
+impl Paragraphs {
+    /// The text as it is now read: each paragraph's number.
+    fn read(&mut self, r: &str) -> Vec<u64> {
+        if r.starts_with(self.text.as_str()) {
+            self.text.push_str(&r[self.text.len()..]);
+        } else {
+            // Another text than the one before grown: read whole, under numbers not given before.
+            self.text = r.to_string();
+            self.last = 0;
+            self.words.clear();
+            self.marks.clear();
+        }
+        let tail = &r[self.last..];
+        #[cfg(test)]
+        {
+            self.split += tail.len();
+        }
+        // Split as `str::split` does, from the last paragraph's beginning (where a blank line before it ended).
+        let mut pieces = Vec::new();
+        let mut start = 0;
+        for (at, _) in tail.match_indices("\n\n") {
+            pieces.push(start..at);
+            start = at + 2;
+        }
+        pieces.push(start..tail.len());
+        let from = self.words.len().saturating_sub(1);
+        for (k, piece) in pieces.iter().enumerate() {
+            let words = tail[piece.clone()].trim();
+            match self.words.get_mut(from + k) {
+                Some(w) if w == words => {}
+                Some(w) => {
+                    w.clear();
+                    w.push_str(words);
+                    self.next += 1;
+                    self.marks[from + k] = self.next;
+                }
+                None => {
+                    self.words.push(words.to_string());
+                    self.next += 1;
+                    self.marks.push(self.next);
+                }
+            }
+        }
+        self.last += start;
+        self.marks.clone()
+    }
+}
+
 /// The answer's thinking: hidden while it has none. Its title ticks while the model thinks, and the block is open
 /// then with its newest words in view; when the answer begins it folds, and opens again on a click.
 fn thinking(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
@@ -363,9 +428,19 @@ fn thinking(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
             .hover(|s| s.color(c.fg))
     });
     // Its words a paragraph a view, so a word streamed lays out its own paragraph again and not those before.
-    let paragraphs = create_memo(move |_| reasoning.with(|r| r.split("\n\n").count()));
+    let split = Rc::new(std::cell::RefCell::new(Paragraphs::default()));
+    let marks = {
+        let split = split.clone();
+        create_memo(move |_| reasoning.with(|r| split.borrow_mut().read(r)))
+    };
+    let paragraphs = create_memo(move |_| marks.with(Vec::len));
     let paragraph = move |n: usize| {
-        let words = create_memo(move |_| reasoning.with(|r| r.split("\n\n").nth(n).unwrap_or("").trim().to_string()));
+        let mark = create_memo(move |_| marks.with(|m| m.get(n).copied()));
+        let split = split.clone();
+        let words = create_memo(move |_| {
+            mark.with(|_| ());
+            split.borrow().words.get(n).cloned().unwrap_or_default()
+        });
         // On the right when its first strong letter is, each of its lines laid out by its own words (drawn again
         // only when whether it has a right-to-left line changes).
         let rtl = create_memo(move |_| words.with(|w| crate::bidi::rtl(w)));
@@ -474,6 +549,32 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+
+    #[test]
+    fn streamed_thinking_is_split_from_the_paragraph_being_written_and_marks_only_that_one_changed() {
+        let all: String = (0..100).map(|n| format!("Thinking step {n}: weigh the options again.\n\n")).collect();
+        let mut split = Paragraphs::default();
+        let mut marks: Vec<u64> = Vec::new();
+        let mut end = 0;
+        let mut pieces = 0;
+        while end < all.len() {
+            end = (end + 9).min(all.len());
+            let now = split.read(&all[..end]);
+            let words: Vec<&str> = all[..end].split("\n\n").map(str::trim).collect();
+            assert_eq!(split.words, words, "at {end}");
+            // Only the paragraph written on (and one begun after it) has a new mark.
+            let changed = now.iter().zip(&marks).filter(|(a, b)| a != b).count() + now.len() - marks.len();
+            assert!(changed <= 2, "{changed} paragraphs marked changed at {end}");
+            marks = now;
+            pieces += 1;
+        }
+        println!("thinking of {} bytes streamed in {pieces} pieces: {} bytes split", all.len(), split.split);
+        assert!(split.split < all.len() * 2, "{} bytes split for a text of {}", split.split, all.len());
+        // Another text than the one before grown: read whole, every paragraph marked anew.
+        let old = split.read("a\n\nb");
+        assert_eq!(split.words, ["a", "b"]);
+        assert!(old.iter().all(|m| !marks.contains(m)));
+    }
 
     #[test]
     fn times_and_thinking_titles_read_as_the_chat_says_them() {

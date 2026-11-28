@@ -199,12 +199,46 @@ fn item(rest: &str) -> Option<(String, Option<u64>, &str)> {
 
 /// The text read into its blocks.
 pub fn parse(src: &str) -> Vec<Block> {
+    read(src, Vec::new()).0
+}
+
+/// A place in a text the reading can go on from with no word to come changing the blocks before it: where a line
+/// begins (its offset in the text read), how many blocks are before it, and the indents of the lists open there.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Settled {
+    at: usize,
+    blocks: usize,
+    levels: Vec<usize>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many bytes were read into blocks (for the tests).
+    static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The text read into its blocks, from a place where the lists open had these indents (none: from a text's
+/// beginning); and the last place in it the reading can go on from. A place is settled when nothing is being
+/// gathered there (no paragraph, item or quote open) and the line before it was read without looking at its line,
+/// or its line is whole (a line break after it): then the text after it cannot change the blocks before it.
+fn read(src: &str, levels: Vec<usize>) -> (Vec<Block>, Option<Settled>) {
+    #[cfg(test)]
+    READ.with(|r| r.set(r.get() + src.len()));
     let mut out = Vec::new();
     let mut open: Option<(Open, String)> = None;
     // The indents of the lists open, the outermost first.
-    let mut levels: Vec<usize> = Vec::new();
+    let mut levels = levels;
+    let mut settled = None;
+    // The line read last looked at the one after it (a table's).
+    let mut looked = false;
     let mut lines = src.lines();
     while let Some(line) = lines.next() {
+        let at = line.as_ptr() as usize - src.as_ptr() as usize;
+        let whole = src[at + line.len()..].starts_with(['\n', '\r']);
+        if open.is_none() && (!looked || whole) {
+            settled = Some(Settled { at, blocks: out.len(), levels: levels.clone() });
+        }
+        looked = false;
         let rest = line.trim_start();
         let indent = line[..line.len() - rest.len()].bytes().map(|c| if c == b'\t' { 4 } else { 1 }).sum::<usize>();
         if rest.is_empty() {
@@ -212,8 +246,9 @@ pub fn parse(src: &str) -> Vec<Block> {
             continue;
         }
         // A table: a row of cells and, under it, its delimiter row with as many.
-        if rest.contains('|')
-            && !matches!(open, Some((Open::Quote | Open::Item { .. }, _)))
+        let maybe_table = rest.contains('|') && !matches!(open, Some((Open::Quote | Open::Item { .. }, _)));
+        looked |= maybe_table;
+        if maybe_table
             && let Some(align) = lines.clone().next().and_then(delimiter)
             && cells(rest).len() == align.len()
         {
@@ -325,7 +360,39 @@ pub fn parse(src: &str) -> Vec<Block> {
         }
     }
     close(&mut open, &mut out);
-    out
+    (out, settled)
+}
+
+/// A text written a piece at a time (an answer as it streams) read into its blocks each time it grows: the blocks
+/// no word to come can change are kept as they were read (the same blocks, so what compares them finds them the
+/// same at once), and only the text after them is read again. A text that is not the one before grown is read
+/// whole.
+#[derive(Default)]
+pub struct Stream {
+    /// The text read last.
+    text: String,
+    /// The blocks before `from.at`, settled.
+    kept: Vec<std::rc::Rc<Block>>,
+    from: Settled,
+}
+
+impl Stream {
+    pub fn read(&mut self, src: &str) -> Vec<std::rc::Rc<Block>> {
+        if src.starts_with(self.text.as_str()) {
+            self.text.push_str(&src[self.text.len()..]);
+        } else {
+            *self = Stream { text: src.to_string(), ..Stream::default() };
+        }
+        let (blocks, settled) = read(&src[self.from.at..], self.from.levels.clone());
+        let blocks: Vec<std::rc::Rc<Block>> = blocks.into_iter().map(std::rc::Rc::new).collect();
+        let mut all = self.kept.clone();
+        all.extend(blocks.iter().cloned());
+        if let Some(s) = settled {
+            self.kept.extend(blocks[..s.blocks].iter().cloned());
+            self.from = Settled { at: self.from.at + s.at, blocks: self.kept.len(), levels: s.levels };
+        }
+        all
+    }
 }
 
 /// A block's text read: its marks taken out, the runs they made kept.
@@ -775,5 +842,80 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Texts that make every kind of block, and the turns a later line takes with an earlier one: an underline
+    /// making a paragraph a heading, a delimiter row making a row a table, nested lists going on after a blank line,
+    /// a fence swallowing what follows until it is closed, a quote and a paragraph going on over lines.
+    const STREAMED: &[&str] = &[
+        "# Plan\n\nFirst we **read** the `tokens`.\nThen we parse\nthem.\n\nTitle\n=====\n\nSub\n--\n\n---\n\nend",
+        "- one\n- two\n  - deep\n    more of it\n\n  still two\n- three\n\n1. a\n2. b\n\n10. c\nafter",
+        "a | b\n|---|:-:|\n| 1 | 2 |\n| 3 | 4 |\n\nnot | a table\nreally\n\n| x |\n| - |\nrow | here\n",
+        "```rust\nfn main() {}\n\n# not a heading\n```\n\n~~~\nopen fence to the end\n\n- not a list",
+        "> quoted\n> more\n>\n> after a break\n\nplain\r\nwith CRLF\r\n\r\n* star\r\n\r\n  ```\r\n  code\r\n  ```\r\n",
+        "Ünïcødé **größer** 太字 `héllo`\n\n\t- tabbed item\n\n  - in\n\n|a|b|\n|-|-|",
+    ];
+
+    #[test]
+    fn a_text_read_as_it_streams_reads_as_the_whole_text_does_at_every_point() {
+        for &all in STREAMED {
+            let mut stream = Stream::default();
+            for end in (0..=all.len()).filter(|n| all.is_char_boundary(*n)) {
+                let now: Vec<Block> = stream.read(&all[..end]).into_iter().map(|b| (*b).clone()).collect();
+                assert_eq!(now, parse(&all[..end]), "at {end} of {all:?}");
+            }
+            // Pieces of other sizes, as a model streams them.
+            for step in [3, 7, 16] {
+                let mut stream = Stream::default();
+                let mut end = 0;
+                while end < all.len() {
+                    end = (end + step).min(all.len());
+                    while !all.is_char_boundary(end) {
+                        end += 1;
+                    }
+                    let now: Vec<Block> = stream.read(&all[..end]).into_iter().map(|b| (*b).clone()).collect();
+                    assert_eq!(now, parse(&all[..end]), "at {end} of {all:?}");
+                }
+            }
+        }
+        // Another text than the one before grown is read whole.
+        let mut stream = Stream::default();
+        stream.read("# one\n\npara");
+        assert_eq!(
+            stream.read("other\n\nwords").into_iter().map(|b| (*b).clone()).collect::<Vec<_>>(),
+            parse("other\n\nwords")
+        );
+    }
+
+    #[test]
+    fn a_streamed_answer_reads_only_what_is_after_its_settled_blocks_and_keeps_them_the_same() {
+        // An answer of 200 paragraphs, a list and code among them, streamed 20 bytes at a time.
+        let all: String = (0..200)
+            .map(|n| match n % 10 {
+                3 => format!("- item {n} of the list\n- and its next\n\n"),
+                7 => format!("```rust\nlet n = {n};\n```\n\n"),
+                _ => format!("Paragraph {n} says **something** about `code` and goes on a while.\n\n"),
+            })
+            .collect();
+        let mut stream = Stream::default();
+        let before = READ.with(std::cell::Cell::get);
+        let mut deltas = 0;
+        let mut end = 0;
+        let mut last: Vec<std::rc::Rc<Block>> = Vec::new();
+        while end < all.len() {
+            end = (end + 20).min(all.len());
+            let now = stream.read(&all[..end]);
+            // The blocks read before and settled are the very same blocks.
+            let same = last.iter().zip(&now).take_while(|(a, b)| std::rc::Rc::ptr_eq(a, b)).count();
+            assert!(same + 2 >= last.len(), "at most the last two blocks read again, at {end}");
+            last = now;
+            deltas += 1;
+        }
+        let read = READ.with(std::cell::Cell::get) - before;
+        println!("streamed {} bytes in {deltas} pieces: {read} bytes read into blocks", all.len());
+        assert_eq!(last.into_iter().map(|b| (*b).clone()).collect::<Vec<_>>(), parse(&all));
+        // Each piece reads the block being written, not the whole answer again: some 2 to 3 times the text, where
+        // reading it whole each time is some {deltas}/2 times.
+        assert!(read < all.len() * 4, "{read} bytes read for a text of {}", all.len());
     }
 }
