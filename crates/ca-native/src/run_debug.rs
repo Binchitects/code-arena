@@ -649,6 +649,9 @@ pub fn menu_items(ui: Ui, send: &Send, id: Option<&str>) -> Vec<popup::Item> {
             });
             items.push(copy.enabled(text.is_some()).into());
         }
+        // The Breakpoints' filters, their header, and the empty part under them (VS Code's view of them is last).
+        Some((id, _)) if id.starts_with("x:") || id == "s:breakpoints" => items.extend(breakpoints_menu(ui, send)),
+        None => items.extend(breakpoints_menu(ui, send)),
         // A section's header: the actions its title has while the pointer is on it.
         Some((id, _)) if id.starts_with("s:") => {
             for a in section_actions(ui, send, &id) {
@@ -659,6 +662,20 @@ pub fn menu_items(ui: Ui, send: &Send, id: Option<&str>) -> Vec<popup::Item> {
         _ => {}
     }
     items
+}
+
+/// The Breakpoints' menu, as VS Code's: every breakpoint enabled, disabled or removed, each offered while it would
+/// change one.
+fn breakpoints_menu(ui: Ui, send: &Send) -> Vec<popup::Item> {
+    use crate::debug::editor as marks;
+    let (on, off) =
+        marks::state(ui).list.with_untracked(|l| (l.iter().any(|b| b.enabled), l.iter().any(|b| !b.enabled)));
+    let (a, b, c) = (send.clone(), send.clone(), send.clone());
+    vec![
+        entry("Enable All Breakpoints", move || marks::set_all_enabled(ui, &a, true)).enabled(off).into(),
+        entry("Disable All Breakpoints", move || marks::set_all_enabled(ui, &b, false)).enabled(on).into(),
+        entry("Remove All Breakpoints", move || marks::remove_all(ui, &c)).enabled(on || off).into(),
+    ]
 }
 
 /// A row's menu opened (none: the row has no menu).
@@ -743,6 +760,15 @@ fn section_actions(ui: Ui, send: &Send, id: &str) -> Vec<tree::Action> {
             ]
         }
         "s:stack" => vec![collapse("t:")],
+        "s:breakpoints" => {
+            let send = send.clone();
+            let any = crate::debug::editor::state(ui).list.with_untracked(|l| !l.is_empty());
+            if any {
+                vec![act("close-all", "Remove All Breakpoints", move || crate::debug::editor::remove_all(ui, &send))]
+            } else {
+                Vec::new()
+            }
+        }
         _ => Vec::new(),
     }
 }
@@ -1240,5 +1266,43 @@ mod tests {
             ["Add Expression", "Collapse All", "Remove All Expressions"]
         );
         assert_eq!(popup::said(&menu_items(ui, &send, Some("s:stack"))), ["Collapse All"]);
+    }
+
+    #[test]
+    fn the_breakpoints_menu_enables_disables_and_removes_them_all_on_a_filter_the_header_and_under_them() {
+        use crate::debug::editor as marks;
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let all = ["Enable All Breakpoints", "Disable All Breakpoints", "Remove All Breakpoints"];
+        let dimmed = |t: &str| format!("{t} (dimmed)");
+        // None yet: each is there, dimmed, on a filter, on the header and under them.
+        for id in [Some("x:uncaught"), Some("s:breakpoints"), None] {
+            assert_eq!(popup::said(&menu_items(ui, &send, id)), all.map(dimmed), "{id:?}");
+        }
+        let mark = |id: u64, path: &str, line: usize, enabled: bool| marks::Breakpoint {
+            id,
+            path: path.into(),
+            line,
+            enabled,
+            condition: None,
+            hit: None,
+            log: None,
+        };
+        marks::state(ui).list.set(vec![mark(1, "a.rs", 1, true), mark(2, "a.rs", 4, true), mark(3, "b.rs", 2, false)]);
+        let menu = menu_items(ui, &send, None);
+        assert_eq!(popup::said(&menu), all);
+        popup::choose(&menu, "Disable All Breakpoints");
+        let enabled = || marks::state(ui).list.with_untracked(|l| l.iter().map(|b| b.enabled).collect::<Vec<_>>());
+        assert_eq!(enabled(), [false, false, false]);
+        assert_eq!(popup::said(&menu_items(ui, &send, None)), [all[0].to_string(), dimmed(all[1]), all[2].to_string()]);
+        popup::choose(&menu_items(ui, &send, Some("x:uncaught")), "Enable All Breakpoints");
+        assert_eq!(enabled(), [true, true, true]);
+        popup::choose(&menu_items(ui, &send, Some("s:breakpoints")), "Remove All Breakpoints");
+        assert!(marks::state(ui).list.with_untracked(Vec::is_empty));
+        // The header's action under the pointer: Remove All Breakpoints, while there is one.
+        let tips = |ui| section_actions(ui, &send, "s:breakpoints").iter().map(|a| a.tip.clone()).collect::<Vec<_>>();
+        assert!(tips(ui).is_empty());
+        marks::state(ui).list.set(vec![mark(4, "c.rs", 0, true)]);
+        assert_eq!(tips(ui), ["Remove All Breakpoints"]);
     }
 }

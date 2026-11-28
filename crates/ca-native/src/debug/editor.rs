@@ -44,6 +44,9 @@ pub const CONDITIONAL: &str = "editor.debug.action.conditionalBreakpoint";
 pub const LOGPOINT: &str = "editor.debug.action.addLogPoint";
 pub const RUN_TO_CURSOR: &str = "editor.debug.action.runToCursor";
 pub const JUMP_TO_CURSOR: &str = "debug.jumpToCursor";
+pub const ENABLE_ALL: &str = "workbench.debug.viewlet.action.enableAllBreakpoints";
+pub const DISABLE_ALL: &str = "workbench.debug.viewlet.action.disableAllBreakpoints";
+pub const REMOVE_ALL: &str = "workbench.debug.viewlet.action.removeAllBreakpoints";
 
 /// The decorations' owner: breakpoints and stack frames as one, so the line's glyph is the one chosen here.
 const OWNER: &str = "debug";
@@ -570,6 +573,38 @@ pub fn remove(ui: Ui, send: &Send, id: u64) {
     changed(ui, send, &path);
 }
 
+/// Every breakpoint enabled, or disabled: each file whose breakpoints changed is sent again, once.
+pub fn set_all_enabled(ui: Ui, send: &Send, on: bool) {
+    let b = state(ui);
+    let paths: BTreeSet<String> =
+        b.list.with_untracked(|l| l.iter().filter(|x| x.enabled != on).map(|x| x.path.clone()).collect());
+    if paths.is_empty() {
+        return;
+    }
+    b.list.update(|l| l.iter_mut().for_each(|x| x.enabled = on));
+    for path in &paths {
+        changed(ui, send, path);
+    }
+}
+
+/// Every breakpoint taken away: each file that had one is sent again, with none.
+pub fn remove_all(ui: Ui, send: &Send) {
+    let b = state(ui);
+    let paths: BTreeSet<String> = b.list.with_untracked(|l| l.iter().map(|x| x.path.clone()).collect());
+    if paths.is_empty() {
+        return;
+    }
+    b.list.set(Vec::new());
+    for path in &paths {
+        changed(ui, send, path);
+    }
+}
+
+/// Whether a breakpoint passes `test`.
+fn any(ui: Ui, test: impl Fn(&Breakpoint) -> bool) -> bool {
+    state(ui).list.with_untracked(|l| l.iter().any(test))
+}
+
 /// The quick input for a condition, a hit count or a log message, with what the breakpoint has.
 pub fn ask(ui: Ui, send: &Send, path: &str, line: usize, field: Field) {
     let had = at(ui, path, line);
@@ -1012,6 +1047,11 @@ pub fn register(ui: Ui, _send: &Send) {
             ask(ui, send, &path, line, Field::Log);
         }
     }));
+    add(command(ENABLE_ALL, "Debug", "Enable All Breakpoints", |ui, send| set_all_enabled(ui, send, true))
+        .enabled(|ui| any(ui, |b| !b.enabled)));
+    add(command(DISABLE_ALL, "Debug", "Disable All Breakpoints", |ui, send| set_all_enabled(ui, send, false))
+        .enabled(|ui| any(ui, |b| b.enabled)));
+    add(command(REMOVE_ALL, "Debug", "Remove All Breakpoints", remove_all).enabled(|ui| any(ui, |_| true)));
     add(command(RUN_TO_CURSOR, "Debug", "Run to Cursor", run_to_cursor).enabled(is_stopped));
     add(command(JUMP_TO_CURSOR, "Debug", "Jump to Cursor", jump_to_cursor).enabled(can_jump));
     menus::add(Menu::EditorContext, item(RUN_TO_CURSOR).group("debug").order(2).when(is_stopped));
@@ -1020,6 +1060,9 @@ pub fn register(ui: Ui, _send: &Send) {
     menus::add(run, item(TOGGLE).group("4_new_breakpoint").order(1));
     menus::add(run, item(CONDITIONAL).group("4_new_breakpoint").order(2).title("Conditional Breakpoint..."));
     menus::add(run, item(LOGPOINT).group("4_new_breakpoint").order(3).title("Logpoint..."));
+    menus::add(run, item(ENABLE_ALL).group("5_breakpoints").order(1));
+    menus::add(run, item(DISABLE_ALL).group("5_breakpoints").order(2));
+    menus::add(run, item(REMOVE_ALL).group("5_breakpoints").order(3));
     decor::on_margin_press(|ui, send, path, line, at| {
         if !ui.tab(path).is_some_and(|t| t.is_file()) {
             return false;
