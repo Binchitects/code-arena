@@ -262,7 +262,7 @@ impl Form {
                 on.update(|o| *o = !*o);
                 self.hold();
             })
-            .style(|s| s.gap(8.0).items_start().cursor(CursorStyle::Pointer))
+            .style(|s| s.gap(8.0).width_full().min_width(0.0).items_start().cursor(CursorStyle::Pointer))
             .into_any()
     }
 
@@ -303,7 +303,7 @@ impl Form {
                 }
                 self.hold();
             })
-            .style(|s| s.gap(8.0).items_start().cursor(CursorStyle::Pointer))
+            .style(|s| s.gap(8.0).width_full().min_width(0.0).items_start().cursor(CursorStyle::Pointer))
             .into_any()
     }
 
@@ -383,7 +383,9 @@ fn said(ui: Ui, words: &'static str, hint: &'static str) -> impl IntoView {
     v_stack((
         label(move || words).style(|s| s.selectable(false)),
         label(move || hint).style(move |s| {
-            s.font_size(12.0)
+            s.width_full()
+                .min_width(0.0)
+                .font_size(12.0)
                 .line_height(1.4)
                 .color(t.get().desc)
                 .text_overflow(TextOverflow::Wrap)
