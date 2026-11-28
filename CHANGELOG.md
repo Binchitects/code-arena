@@ -1289,6 +1289,17 @@ Sections used:
   one to open its lines and see why, the fix and the replacement, then Apply fix in the editor (one
   undo; it refuses when the lines have changed), Ask the agent to fix it, or Dismiss / Open again.
   Open findings also show in Problems under Code Review.
+- **Terminals on Windows.** The IDE's terminals run on Windows' own pseudo console (ConPTY), with
+  PowerShell 7 (pwsh) first, then Windows PowerShell, then cmd, as VS Code does. Shell tasks run
+  through cmd with /d /c and through PowerShell with -Command.
+- **code-arena-ide opens no console window on Windows.** When the IDE stops with an error, a message
+  box shows its last words and where its log is (on Linux: zenity or kdialog, when no terminal is
+  there). A folder given to it alone opens as the folder to work in.
+- **code-arena install and code-arena uninstall.** install adds Code Arena's shortcuts (the desktop,
+  the Start menu or the applications menu) and Open in Code Arena on folders in Explorer, GNOME
+  Files, Dolphin, Nemo, Caja and Thunar, for you only. uninstall takes away only what install added.
+  Your own Thunar actions are kept.
+- **Packages carry code-arena-ide.** Their README says how to add Code Arena to the desktop.
 
 
 ### :bug: Bugs fixed
