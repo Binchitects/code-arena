@@ -1258,7 +1258,11 @@ mod tests {
         let names = |i: usize| b.tasks[i].matchers.iter().map(|m| m.name.as_str()).collect::<Vec<_>>();
         assert_eq!((names(0), names(1), names(2), names(3)), (vec!["$gcc"], vec!["$tsc-watch"], vec![], vec![]));
         assert_eq!(b.errors.len(), 2, "{:?}", b.errors);
-        assert!(b.errors[0].starts_with("tasks.json, task 'cc': the problem matcher '$eslint-stylish'"), "{:?}", b.errors);
+        assert!(
+            b.errors[0].starts_with("tasks.json, task 'cc': the problem matcher '$eslint-stylish'"),
+            "{:?}",
+            b.errors
+        );
         assert!(b.errors[1].contains("'$what' is not known"), "{:?}", b.errors);
         let d = tempfile::tempdir().expect("dir");
         std::fs::write(d.path().join("go.mod"), "module x\n").expect("go.mod");

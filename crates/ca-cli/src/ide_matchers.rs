@@ -110,7 +110,9 @@ pub fn named(name: &str) -> Option<Matcher> {
                 severity: Some(3),
                 code: Some(4),
                 message: Some(5),
-                ..p(r"^(?:\s*\d+>)?(\S.*)\((\d+|\d+,\d+|\d+,\d+,\d+,\d+)\)\s*:\s+((?:fatal +)?error|warning|info)\s+(\w+\d+)\s*:\s*(.*)$")
+                ..p(
+                    r"^(?:\s*\d+>)?(\S.*)\((\d+|\d+,\d+|\d+,\d+,\d+,\d+)\)\s*:\s+((?:fatal +)?error|warning|info)\s+(\w+\d+)\s*:\s*(.*)$",
+                )
             },
         ),
         "$tsc" => m("typescript", Locate::Relative, "${cwd}", tsc),
@@ -149,7 +151,13 @@ pub fn named(name: &str) -> Option<Matcher> {
             "go",
             Locate::Relative,
             ws,
-            Pattern { file: Some(2), line: Some(4), column: Some(6), message: Some(7), ..p(r"^([^:]*: )?((.:)?[^:]*):(\d+)(:(\d+))?: (.*)$") },
+            Pattern {
+                file: Some(2),
+                line: Some(4),
+                column: Some(6),
+                message: Some(7),
+                ..p(r"^([^:]*: )?((.:)?[^:]*):(\d+)(:(\d+))?: (.*)$")
+            },
         ),
         _ => return None,
     })
@@ -369,7 +377,8 @@ impl Live {
         let num = |i: Option<usize>| group(i).and_then(|g| g.parse::<usize>().ok());
         let file = group(p.file).filter(|f| !f.is_empty())?;
         let message = group(p.message).unwrap_or("").to_string();
-        let (mut line, mut col, mut end_line, mut end_col) = (num(p.line), num(p.column), num(p.end_line), num(p.end_column));
+        let (mut line, mut col, mut end_line, mut end_col) =
+            (num(p.line), num(p.column), num(p.end_line), num(p.end_column));
         if let Some(loc) = group(p.location) {
             let n: Vec<usize> = loc.split([',', ':']).filter_map(|s| s.trim().parse().ok()).collect();
             line = n.first().copied();
@@ -599,7 +608,10 @@ mod tests {
 
         let f = one("$tsc", "src/a.ts(4,10): error TS2322: Type 'string' is not assignable to type 'number'.");
         assert_eq!((f.path.as_str(), f.line, f.col, f.code.as_str()), ("app/src/a.ts", 4, 10, "2322"));
-        let f = one("$tsc", "\x1b[96msrc/a.ts\x1b[0m:\x1b[93m4\x1b[0m:\x1b[93m10\x1b[0m - \x1b[91merror\x1b[0m TS2322: Bad.");
+        let f = one(
+            "$tsc",
+            "\x1b[96msrc/a.ts\x1b[0m:\x1b[93m4\x1b[0m:\x1b[93m10\x1b[0m - \x1b[91merror\x1b[0m TS2322: Bad.",
+        );
         assert_eq!((f.path.as_str(), f.line, f.col, f.message.as_str()), ("app/src/a.ts", 4, 10, "Bad."));
 
         let f = one("$msCompile", "  1>C:/w/P.cs(10,5): warning CS0168: The variable 'e' is declared but never used");
@@ -607,7 +619,8 @@ mod tests {
         let f = one("$msCompile", "/w/P.cs(1,2,3,4): fatal error CS1: Broken");
         assert_eq!((f.path.as_str(), f.end_line, f.end_col, f.severity), ("P.cs", Some(3), Some(4), "error"));
 
-        let f = one("$eslint-compact", "/w/web/a.js: line 7, col 3, Warning - Unexpected console statement. (no-console)");
+        let f =
+            one("$eslint-compact", "/w/web/a.js: line 7, col 3, Warning - Unexpected console statement. (no-console)");
         assert_eq!((f.path.as_str(), f.line, f.col, f.severity), ("web/a.js", 7, 3, "warning"));
         assert_eq!((f.message.as_str(), f.code.as_str()), ("Unexpected console statement.", "no-console"));
 
@@ -648,7 +661,9 @@ mod tests {
         w.feed("../top.txt|3|look here\n");
         assert_eq!(
             w.items(),
-            vec![json!({"path": "top.txt", "line": 3, "col": 0, "severity": "warning", "code": "", "message": "look here"})]
+            vec![
+                json!({"path": "top.txt", "line": 3, "col": 0, "severity": "warning", "code": "", "message": "look here"})
+            ]
         );
         assert_eq!(read(Some(&json!("$tsc-watch"))).0[0].background.as_ref().map(|b| b.active_begin), Some(true));
     }
