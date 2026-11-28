@@ -43,7 +43,7 @@ use floem::views::editor::view::{
     LineInfo, LineRegion, ScreenLines, ScreenLinesBase, cursor_caret, editor_gutter, editor_view,
 };
 use floem::views::editor::visual_line::RVLine;
-use floem::views::{Decorators, container, scroll, stack};
+use floem::views::{Decorators, scroll, stack};
 use floem::{IntoView, View, ViewId};
 use floem_renderer::Renderer;
 use serde_json::Value;
@@ -799,7 +799,9 @@ fn content<K: Fn(RwSignal<Editor>, &KeyPress, Modifiers) -> CommandExecuted + 's
     });
     let caret_path = path.to_string();
     let kept = Rc::new(RefCell::new(None));
-    scroll(container(text).style(move |s| {
+    let clip = Clip { id: ViewId::new(), editor: ed.clone() };
+    clip.id.set_children(vec![text.into_any()]);
+    scroll(clip.style(move |s| {
         let (w, h) = size.get();
         // Out of the flow, as Floem's own editor puts its text: in it, its size made the scroll view as wide as
         // the longest line, so a long line was cut at the group's edge with nothing to scroll.
@@ -847,6 +849,32 @@ fn content<K: Fn(RwSignal<Editor>, &KeyPress, Modifiers) -> CommandExecuted + 's
         }
     })
     .style(|s| s.size_pct(100.0, 100.0))
+}
+
+/// The text scrolled, cut at a minimap's left when one is at the right: past it the overview ruler is, and a long
+/// line's end showed again under the ruler, right of the minimap, as VS Code's never does.
+struct Clip {
+    id: ViewId,
+    editor: Editor,
+}
+
+impl View for Clip {
+    fn id(&self) -> ViewId {
+        self.id
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx) {
+        let room = super::minimap::room_now(&self.editor);
+        if room <= 0.0 {
+            cx.paint_children(self.id);
+            return;
+        }
+        let vp = self.editor.viewport.get_untracked();
+        cx.save();
+        cx.clip(&Rect::new(vp.x0, vp.y0, (vp.x1 - crate::decor::RULER - room).max(vp.x0), vp.y1));
+        cx.paint_children(self.id);
+        cx.restore();
+    }
 }
 
 /// The caret shown in the middle of an editor (Go to Line, a search's hit): at its row with the folds.

@@ -183,6 +183,32 @@ pub fn steady_input(s: Style, background: Color, border: Option<Color>) -> Style
     })
 }
 
+/// A view drawn only inside its own bounds: floem's text input draws a placeholder longer than itself on past its
+/// border, over what is beside it.
+pub fn clipped(view: impl IntoView + 'static) -> Clipped {
+    let id = ViewId::new();
+    id.set_children(vec![view.into_any()]);
+    Clipped { id }
+}
+
+pub struct Clipped {
+    id: ViewId,
+}
+
+impl View for Clipped {
+    fn id(&self) -> ViewId {
+        self.id
+    }
+
+    fn paint(&mut self, cx: &mut floem::context::PaintCx) {
+        let Some(size) = self.id.get_size() else { return };
+        cx.save();
+        cx.clip(&floem::kurbo::Rect::from_origin_size(Point::ZERO, size));
+        cx.paint_children(self.id);
+        cx.restore();
+    }
+}
+
 pub fn bold(s: Style) -> Style {
     s.font_weight(Weight::BOLD)
 }

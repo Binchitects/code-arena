@@ -561,7 +561,7 @@ fn dropdown(t: Theme, words: String, width: f64, choices: impl Fn() -> Vec<popup
 fn input(ui: Ui, text: RwSignal<String>, hint: String, mono: bool) -> AnyView {
     let t = ui.colors;
     let focused = floem::reactive::create_rw_signal(false);
-    text_input(text)
+    let field = text_input(text)
         .placeholder(hint)
         .on_event_cont(EventListener::FocusGained, move |_| focused.set(true))
         .on_event_cont(EventListener::FocusLost, move |_| focused.set(false))
@@ -582,8 +582,9 @@ fn input(ui: Ui, text: RwSignal<String>, hint: String, mono: bool) -> AnyView {
                 .cursor_color(Brush::Solid(c.cursor))
                 .apply_if(mono, |s| s.font_family(MONO_FONT.clone()).font_size(12.0));
             crate::widgets::steady_input(s, c.input_bg, Some(c.focus))
-        })
-        .into_any()
+        });
+    // A tool's own words, its description's hint, are often longer than the field.
+    crate::widgets::clipped(field).style(|s| s.width_full().min_width(0.0)).into_any()
 }
 
 /// A small square button with a codicon.
