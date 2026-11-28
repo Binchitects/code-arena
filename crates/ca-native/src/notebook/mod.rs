@@ -181,7 +181,6 @@ fn kernel() -> Option<Kernel> {
 }
 
 /// How outputs are drawn (from the output renderers' part's `register`).
-#[allow(dead_code)] // Set by the notebook output renderers' part.
 pub fn set_outputs_view(f: OutputsView) {
     OUTPUTS.with(|s| *s.borrow_mut() = Some(f));
 }
