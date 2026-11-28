@@ -112,6 +112,19 @@ fn pick_shell(asked: Option<&str>, env_shell: Option<&Path>, path: Option<&str>,
     }
 }
 
+/// What goes before a command line for `shell` to run it and end, as VS Code's tasks do: `/d /c` for cmd,
+/// `-Command` for PowerShell, `-c` for the others.
+pub(crate) fn shell_run_args(shell: &Path) -> Vec<String> {
+    // Its last part after either slash, so that a Windows path reads the same everywhere.
+    let full = shell.to_string_lossy().to_lowercase();
+    let name = full.rsplit(['/', '\\']).next().unwrap_or_default();
+    match name.strip_suffix(".exe").unwrap_or(name) {
+        "cmd" => vec!["/d".into(), "/c".into()],
+        "pwsh" | "powershell" => vec!["-Command".into()],
+        _ => vec!["-c".into()],
+    }
+}
+
 /// The name of the shell a terminal opened without asking for one runs ("bash", "zsh"), for the faces' tabs: the
 /// one [`shell_for`] finds, so the tab says what runs even when `$SHELL` is not set.
 pub(crate) fn default_shell_name(env_shell: Option<&str>) -> String {
@@ -2197,6 +2210,14 @@ mod tests {
             }
         }
         assert!(text.contains("hello-42"), "{text}");
+    }
+
+    #[test]
+    fn each_shell_is_told_to_run_a_line_its_own_way() {
+        assert_eq!(shell_run_args(Path::new(r"C:\Windows\system32\cmd.exe")), ["/d", "/c"]);
+        assert_eq!(shell_run_args(Path::new("pwsh.exe")), ["-Command"]);
+        assert_eq!(shell_run_args(Path::new("/usr/bin/powershell")), ["-Command"]);
+        assert_eq!(shell_run_args(Path::new("/bin/bash")), ["-c"]);
     }
 
     #[test]
