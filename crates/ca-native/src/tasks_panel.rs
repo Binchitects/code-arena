@@ -32,7 +32,7 @@ use crate::layout::View;
 use crate::model::Tool;
 use crate::state::{Send, Ui};
 use crate::widgets::form::{self, Form};
-use crate::widgets::{MONO_FONT, Theme, action, bold, button, caps, dialog, toast};
+use crate::widgets::{MONO_FONT, Theme, action, bold, button, caps, toast};
 
 /// Whether the view is in the window.
 pub const READY: bool = true;
