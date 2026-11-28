@@ -149,8 +149,9 @@ pub fn line(ui: Ui) -> impl IntoView {
     let t = ui.colors;
     let k = kept(ui);
     let review = create_memo(move |_| k.review.get());
-    let words = label(move || review.with(|r| r.as_ref().map(line_text).unwrap_or_default()))
-        .style(move |s| s.color(t.get().desc).text_overflow(TextOverflow::Wrap).min_width(0.0).flex_grow(1.0_f32).flex_basis(0.0));
+    let words = label(move || review.with(|r| r.as_ref().map(line_text).unwrap_or_default())).style(move |s| {
+        s.color(t.get().desc).text_overflow(TextOverflow::Wrap).min_width(0.0).flex_grow(1.0_f32).flex_basis(0.0)
+    });
     let url = move || review.with(|r| if let Some(Review::Read { url, .. }) = r { url.clone() } else { String::new() });
     let link = h_stack((label(|| "in Arena"), icon("link-external", 12.0)))
         .on_click_stop(move |_| {
@@ -161,18 +162,22 @@ pub fn line(ui: Ui) -> impl IntoView {
         })
         .style(move |s| {
             let c = t.get();
-            s.gap(2.0).flex_shrink(0.0_f32).items_center().color(c.link).cursor(CursorStyle::Pointer).apply_if(url().is_empty(), |s| s.hide())
+            s.gap(2.0)
+                .flex_shrink(0.0_f32)
+                .items_center()
+                .color(c.link)
+                .cursor(CursorStyle::Pointer)
+                .apply_if(url().is_empty(), |s| s.hide())
         });
-    h_stack((icon("shield", 14.0).style(|s| s.flex_shrink(0.0_f32).margin_top(1.0)), words, link))
-        .style(move |s| {
-            s.gap(6.0)
-                .items_start()
-                .padding_horiz(20.0)
-                .padding_vert(3.0)
-                .font_size(12.0)
-                .color(t.get().desc)
-                .apply_if(review.with(Option::is_none), |s| s.hide())
-        })
+    h_stack((icon("shield", 14.0).style(|s| s.flex_shrink(0.0_f32).margin_top(1.0)), words, link)).style(move |s| {
+        s.gap(6.0)
+            .items_start()
+            .padding_horiz(20.0)
+            .padding_vert(3.0)
+            .font_size(12.0)
+            .color(t.get().desc)
+            .apply_if(review.with(Option::is_none), |s| s.hide())
+    })
 }
 
 /// Read the security review again, in the view's title.
@@ -180,11 +185,16 @@ pub fn action(ui: Ui, send: Send) -> impl IntoView {
     let t = ui.colors;
     let k = kept(ui);
     let asking = create_memo(move |_| k.asking.get());
-    let button = crate::widgets::action_dim(t, "refresh", move || asking.get(), move || {
-        if !k.asking.get_untracked() {
-            refresh(ui, &send);
-        }
-    });
+    let button = crate::widgets::action_dim(
+        t,
+        "refresh",
+        move || asking.get(),
+        move || {
+            if !k.asking.get_untracked() {
+                refresh(ui, &send);
+            }
+        },
+    );
     tooltip(button, || label(|| REFRESH_TITLE))
 }
 
@@ -242,7 +252,7 @@ mod tests {
 
     #[test]
     fn the_review_is_said_on_its_line() {
-        let r = review_of(&answer()["review"]).unwrap();
+        let r = review_of(&answer()["review"]).expect("in the test");
         assert_eq!(line_text(&r), "Security review of pay/api at main: 2 open findings, 2026-11-02");
         let one = Review::Read { name: "g/p".into(), url: String::new(), at: String::new(), count: 1 };
         assert_eq!(line_text(&one), "Security review of g/p: 1 open finding");
@@ -269,10 +279,10 @@ mod tests {
         };
         let plain = |ps: &[(String, Problem)]| format!("plain {}", ps.len());
         let finding = (SOURCE.to_string(), p("src/db.rs", 4, "SQL injection"));
-        let words = fix_words(ui, std::slice::from_ref(&finding), plain).unwrap();
+        let words = fix_words(ui, std::slice::from_ref(&finding), plain).expect("in the test");
         assert!(words.starts_with("Fix this security weakness in src/db.rs"));
         let other = ("check".to_string(), p("src/db.rs", 4, "SQL injection"));
-        let both = fix_words(ui, &[finding, other.clone()], plain).unwrap();
+        let both = fix_words(ui, &[finding, other.clone()], plain).expect("in the test");
         assert!(both.ends_with("\n\n---\n\nplain 1"));
         assert_eq!(fix_words(ui, &[other], plain), None);
         // No fix of its own: the plain words.
@@ -289,7 +299,7 @@ mod tests {
         take(ui, &state("main"), &send);
         take(ui, &state("main"), &send);
         take(ui, &state("dev"), &send);
-        let asked: Vec<bool> = sent.borrow().iter().map(|v| v["refresh"].as_bool().unwrap()).collect();
+        let asked: Vec<bool> = sent.borrow().iter().map(|v| v["refresh"].as_bool().expect("in the test")).collect();
         assert_eq!(asked, vec![false, true]);
         refresh(ui, &send);
         assert!(kept(ui).asking.get_untracked());

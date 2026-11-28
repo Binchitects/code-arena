@@ -100,13 +100,10 @@ impl ArenaClient {
         match raw.status {
             s if s.is_success() => {
                 let text = if raw.body.trim().is_empty() { "{}" } else { raw.body.as_str() };
-                serde_json::from_str(text)
-                    .map_err(|e| ArenaError::Parse { path, message: e.to_string() }.into())
+                serde_json::from_str(text).map_err(|e| ArenaError::Parse { path, message: e.to_string() }.into())
             }
             StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED => Err(ReviewError::Older),
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::BAD_REQUEST => {
-                Err(refusal(&raw).into())
-            }
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::BAD_REQUEST => Err(refusal(&raw).into()),
             s => Err(ReviewError::Status(s.as_u16())),
         }
     }
@@ -132,8 +129,8 @@ mod tests {
             })))
             .mount(&s)
             .await;
-        let c = ArenaClient::new(&s.uri(), Some(Secret::new("fake")), None).unwrap();
-        let l = c.latest_security_review("g/p", Some("main")).await.unwrap();
+        let c = ArenaClient::new(&s.uri(), Some(Secret::new("fake")), None).expect("in the test");
+        let l = c.latest_security_review("g/p", Some("main")).await.expect("in the test");
         assert_eq!(l.findings.len(), 1);
         assert!(matches!(c.latest_security_review("g/q", None).await, Err(ReviewError::Older)));
     }
@@ -153,13 +150,13 @@ mod tests {
             "severity":"high","exploited":true,"cwe":"CWE-89","rule":null,"title":"SQL injection","ask":"Fix it"},
             {"id":"f2","path":"b.rs"}]}"#,
         )
-        .unwrap();
-        let s = l.scan.unwrap();
+        .expect("in the test");
+        let s = l.scan.expect("in the test");
         assert_eq!((s.branch.as_deref(), s.link.as_str()), (Some("main"), "/code/security/s1"));
         assert_eq!(l.findings[0].cwe, "CWE-89");
         assert!(l.findings[0].exploited);
         assert_eq!((l.findings[1].line, l.findings[1].severity.as_str()), (0, ""));
-        let none: Latest = serde_json::from_str(r#"{"scan":null,"findings":[]}"#).unwrap();
+        let none: Latest = serde_json::from_str(r#"{"scan":null,"findings":[]}"#).expect("in the test");
         assert!(none.scan.is_none());
     }
 }

@@ -188,7 +188,11 @@ pub fn reply(latest: &Latest, project: &str, branch: Option<&str>, prefix: &str,
         Some(b) if !b.is_empty() => format!("{} at {b}", scan.project),
         _ => scan.project.clone(),
     };
-    let url = if scan.link.starts_with('/') { format!("{}{}", base.trim_end_matches('/'), scan.link) } else { scan.link.clone() };
+    let url = if scan.link.starts_with('/') {
+        format!("{}{}", base.trim_end_matches('/'), scan.link)
+    } else {
+        scan.link.clone()
+    };
     json!({"type": "problems", "source": "security", "items": items,
         "review": {"name": name, "url": url, "at": scan.finished_at, "count": latest.findings.len()}})
 }
@@ -266,7 +270,7 @@ mod tests {
             ],
         };
         let r = reply(&latest, "pay/api", Some("main"), "srv/", "https://arena.test/");
-        let items = r["items"].as_array().unwrap();
+        let items = r["items"].as_array().expect("in the test");
         assert_eq!(items.len(), 3);
         assert_eq!(items[0]["path"], "a.rs");
         assert_eq!(items[0]["line"], 1);
@@ -284,7 +288,12 @@ mod tests {
     fn no_review_yet_is_said() {
         let r = reply(&Latest::default(), "pay/api", Some("dev"), "", "https://arena.test");
         assert_eq!(r["items"], json!([]));
-        assert!(r["review"]["said"].as_str().unwrap().starts_with("No security review of pay/api at dev in Arena yet"));
+        assert!(
+            r["review"]["said"]
+                .as_str()
+                .expect("in the test")
+                .starts_with("No security review of pay/api at dev in Arena yet")
+        );
         assert_eq!(keyed(r, &json!(7))["key"], 7);
     }
 }
