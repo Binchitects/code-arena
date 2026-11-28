@@ -320,7 +320,7 @@ pub fn stop(sh: &Shared, m: &Value) {
 /// What a start needs, read off the loop.
 enum Ready {
     /// Ready to run: the program, the tasks around it, what their variables read.
-    Go { plain: Plain, book: Book, cx: Context, before: Option<String>, after: Option<String> },
+    Go { plain: Plain, book: Book, cx: Box<Context>, before: Option<String>, after: Option<String> },
     /// A message to send back instead (needs, untrusted, failed).
     Answer(Value),
 }
@@ -400,7 +400,7 @@ fn ready(sh: &Shared, name: &str, m: &Value) -> Ready {
         return failed(cannot(format!("its cwd {} is not a folder.", plain.cwd.display())));
     }
     let own = |t: Option<&str>| t.map(str::to_string);
-    Ready::Go { plain, book, cx, before: own(before), after: own(after) }
+    Ready::Go { plain, book, cx: Box::new(cx), before: own(before), after: own(after) }
 }
 
 /// `run_start`: whether the configuration can run, its preLaunchTask, its program, then its postDebugTask.
@@ -417,7 +417,7 @@ pub async fn start(sh: Shared, m: Value) {
     let Ok(got) = got else { return };
     let (plain, book, cx, before, after) = match got {
         Ready::Answer(v) => return send(&sh.out, v),
-        Ready::Go { plain, book, cx, before, after } => (plain, book, cx, before, after),
+        Ready::Go { plain, book, cx, before, after } => (plain, book, *cx, before, after),
     };
     let r = runs(&sh);
     let replaces = match r.claim(&name) {
