@@ -1366,6 +1366,16 @@ fn follow(ui: Ui, from: &str, to: Option<&str>) {
 
 /// What it adds to the window's registries, once at start: its commands, and the file the editor shows followed in
 /// the tree (`explorer.autoReveal`).
+/// The folder that holds a row (a root: itself) opened in the system's file manager. The session opens it, as it
+/// runs where the files are (`media_open`, as a picture's "open with the system" is).
+fn open_containing(ui: Ui, send: &Send, path: &str) {
+    let folder = if crate::workspaces::is_root(ui, path) { path } else { parent_of(path) };
+    send(json!({"type": "media_open", "path": folder}));
+}
+
+/// VS Code's Open Containing Folder (Reveal in File Explorer on Windows, Reveal in Finder on a Mac).
+pub const OPEN_CONTAINING: &str = "revealFileInOS";
+
 pub fn register(ui: Ui, send: &Send) {
     use crate::commands::{add, command};
     add(command("filesExplorer.cut", "File", "Cut", |ui, _| take_rows(ui, true)));
@@ -1388,6 +1398,11 @@ pub fn register(ui: Ui, send: &Send) {
         let folder = folder_of(ui, &ui.selected.get_untracked());
         open_terminal(ui, send, &folder);
     }));
+    // As VS Code's on Linux: the folder that holds the row, in the system's file manager.
+    add(command(OPEN_CONTAINING, "File", "Open Containing Folder", |ui, send| {
+        open_containing(ui, send, &ui.selected.get_untracked())
+    }));
+    crate::menus::add(Menu::ExplorerRow, crate::menus::item(OPEN_CONTAINING).group("navigation").order(20));
     let send = send.clone();
     // The tabs are followed too (the file's tab may come after it is the one shown); a file is revealed once each
     // time it comes to be shown.
@@ -2006,6 +2021,22 @@ mod tests {
         let got = asked.borrow().clone();
         let open = got.iter().find(|m| m["type"] == "term_open").expect("term_open");
         assert_eq!(open["cwd"], "src/in");
+    }
+
+    #[test]
+    fn open_containing_folder_is_after_open_to_the_side_and_opens_the_folder_that_holds_the_row() {
+        let ui = project();
+        let (send, asked) = sender();
+        register(ui, &send);
+        crate::editor::groups::register(ui, &send);
+        let (first, _) = crate::menus::rows_around(ui, Menu::ExplorerRow);
+        let titles: Vec<String> = popup::said(&popup::of_rows(ui, &send, first));
+        assert_eq!(titles, ["Open to the Side", "Open Containing Folder"]);
+        for (row, folder) in [("src/in/deep.rs", "src/in"), ("src/in", "src"), ("z.txt", "")] {
+            ui.selected.set(row.to_string());
+            crate::commands::run(ui, &send, OPEN_CONTAINING);
+            assert_eq!(asked.borrow().last(), Some(&json!({"type": "media_open", "path": folder})), "{row}");
+        }
     }
 
     #[test]
