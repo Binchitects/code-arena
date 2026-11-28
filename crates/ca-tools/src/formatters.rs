@@ -958,8 +958,21 @@ impl Runner<'_> {
             .stderr(Stdio::piped());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        let mut child =
-            cmd.spawn().map_err(|e| Failure::new("failed", format!("{} could not be started: {e}", plan.name)))?;
+        // A program just written may still be open in a process another thread is starting (ETXTBSY): asked again
+        // a few times.
+        let mut tries = 0;
+        let mut child = loop {
+            match cmd.spawn() {
+                Err(e) if e.raw_os_error() == Some(26) && tries < 10 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                got => {
+                    break got
+                        .map_err(|e| Failure::new("failed", format!("{} could not be started: {e}", plan.name)))?;
+                }
+            }
+        };
         let stdin = child.stdin.take();
         let input = text.to_string();
         // Written and read at once: a large file would fill a pipe and stop both ends.
