@@ -1411,6 +1411,26 @@ fn create_view_effects(cx: Scope, ed: &Editor) {
         });
     }
 
+    // Code Arena: blink while the editor's view has the focus, and stop when it goes.
+    {
+        let (cursor_info, gained) = (ed.cursor_info.clone(), ed.editor_view_focused);
+        cx.create_effect(move |before: Option<()>| {
+            gained.track();
+            if before.is_some() {
+                cursor_info.focused.set(true);
+                cursor_info.reset();
+            }
+        });
+        let (cursor_info, lost) = (ed.cursor_info.clone(), ed.editor_view_focus_lost);
+        cx.create_effect(move |before: Option<()>| {
+            lost.track();
+            if before.is_some() {
+                cursor_info.focused.set(false);
+                cursor_info.stop();
+            }
+        });
+    }
+
     let update_screen_lines = |ed: &Editor| {
         // This function should not depend on the viewport signal directly.
 
@@ -1579,6 +1599,9 @@ pub struct CursorInfo {
     pub hidden: RwSignal<bool>,
 
     pub blink_timer: RwSignal<TimerToken>,
+    /// Code Arena: whether the editor's view has the keyboard focus. The caret blinks only then: each blink
+    /// repaints the window, and an editor out of sight or not typed in used to blink forever.
+    pub focused: RwSignal<bool>,
     // TODO: should these just be rwsignals?
     pub should_blink: Rc<dyn Fn() -> bool + 'static>,
     pub blink_interval: Rc<dyn Fn() -> u64 + 'static>,
@@ -1589,6 +1612,7 @@ impl CursorInfo {
             hidden: cx.create_rw_signal(false),
 
             blink_timer: cx.create_rw_signal(TimerToken::INVALID),
+            focused: cx.create_rw_signal(false),
             should_blink: Rc::new(|| true),
             blink_interval: Rc::new(|| 500),
         }
@@ -1597,7 +1621,7 @@ impl CursorInfo {
     pub fn blink(&self) {
         let info = self.clone();
         let blink_interval = (info.blink_interval)();
-        if blink_interval > 0 && (info.should_blink)() {
+        if blink_interval > 0 && info.focused.get_untracked() && (info.should_blink)() {
             let blink_timer = info.blink_timer;
             let timer_token =
                 exec_after(Duration::from_millis(blink_interval), move |timer_token| {
@@ -1620,5 +1644,13 @@ impl CursorInfo {
         self.blink_timer.set(TimerToken::INVALID);
 
         self.blink();
+    }
+
+    /// Code Arena: the caret drawn and still, its pending blink dropped.
+    pub fn stop(&self) {
+        if self.hidden.get_untracked() {
+            self.hidden.set(false);
+        }
+        self.blink_timer.set(TimerToken::INVALID);
     }
 }

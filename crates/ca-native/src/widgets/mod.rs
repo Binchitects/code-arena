@@ -369,4 +369,28 @@ mod tests {
         assert_eq!(mix(fg, bg, 7.0), bg, "no further than the other colour");
         assert_eq!(mix(Color::rgba8(0, 0, 0, 0), Color::rgba8(0, 0, 0, 255), 0.5).a, 128);
     }
+
+    #[test]
+    fn a_text_box_asks_for_its_carets_blink_only_with_the_focus_and_once_at_a_time() {
+        use floem::action::timers_armed;
+        use floem::reactive::create_rw_signal;
+
+        // The Problems filter, the commit message and the Search box sit on screen unfocused, painted with the rest
+        // of the window: each paint used to arm a repaint half a second on, so the window never went still.
+        let boxes: Vec<_> = (0..4).map(|_| floem::views::text_input(create_rw_signal(String::new()))).collect();
+        let start = timers_armed();
+        for _ in 0..10 {
+            boxes.iter().for_each(|b| b.ask_for_blink(false));
+        }
+        let unfocused = timers_armed() - start;
+        println!("blink timers armed by 10 paints of 4 unfocused text boxes: {unfocused}");
+        assert_eq!(unfocused, 0, "unfocused text boxes keep the window repainting");
+        // The one with the focus blinks with one timer, however often it is painted before the blink comes.
+        for _ in 0..10 {
+            boxes[0].ask_for_blink(true);
+        }
+        let focused = timers_armed() - start;
+        println!("blink timers armed by 10 paints of the focused one: {focused}");
+        assert_eq!(focused, 1, "each paint of the focused box arms its own timer");
+    }
 }

@@ -110,6 +110,8 @@ pub struct TextInput {
     is_focused: bool,
     last_pointer_down: Point,
     last_cursor_action_on: Instant,
+    /// Code Arena: whether a repaint for the caret's next blink is pending.
+    blink_pending: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -166,6 +168,7 @@ pub fn text_input(buffer: RwSignal<String>) -> TextInput {
         is_focused: false,
         last_pointer_down: Point::ZERO,
         last_cursor_action_on: Instant::now(),
+        blink_pending: Default::default(),
     }
     .keyboard_navigable()
     .on_event_stop(EventListener::FocusGained, move |_| {
@@ -1275,10 +1278,24 @@ impl View for TextInput {
             self.paint_selection_rect(&node_layout, cx);
         }
 
-        let id = self.id();
-        exec_after(Duration::from_millis(CURSOR_BLINK_INTERVAL_MS), move |_| {
-            id.request_paint();
-        });
+        self.ask_for_blink(cx.app_state.is_focused(&self.id()));
+    }
+}
+
+impl TextInput {
+    /// Code Arena: after a paint, the repaint for the caret's next blink, asked for only while the input has the
+    /// focus and only when none is pending. Every paint of every input on screen used to ask for one, focused or
+    /// not, so the window repainted forever and more often the more inputs it showed.
+    #[doc(hidden)]
+    pub fn ask_for_blink(&self, focused: bool) {
+        if focused && !self.blink_pending.get() {
+            self.blink_pending.set(true);
+            let (id, pending) = (self.id(), self.blink_pending.clone());
+            exec_after(Duration::from_millis(CURSOR_BLINK_INTERVAL_MS), move |_| {
+                pending.set(false);
+                id.request_paint();
+            });
+        }
     }
 }
 

@@ -115,6 +115,16 @@ impl TimerToken {
     }
 }
 
+thread_local! {
+    static TIMERS_ARMED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Code Arena: how many timers `exec_after` has armed on this thread, so a test can count the timers a piece of
+/// the window keeps running.
+pub fn timers_armed() -> u64 {
+    TIMERS_ARMED.with(|n| n.get())
+}
+
 /// Execute a callback after a specified duration
 pub fn exec_after(duration: Duration, action: impl FnOnce(TimerToken) + 'static) -> TimerToken {
     let view = get_current_view();
@@ -126,6 +136,7 @@ pub fn exec_after(duration: Duration, action: impl FnOnce(TimerToken) + 'static)
     };
 
     let token = TimerToken::next();
+    TIMERS_ARMED.with(|n| n.set(n.get() + 1));
     let deadline = Instant::now() + duration;
     add_app_update_event(AppUpdateEvent::RequestTimer {
         timer: Timer {
