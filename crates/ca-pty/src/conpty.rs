@@ -124,8 +124,10 @@ mod imp {
         }
 
         pub fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
-            let Some(c) = self.console.lock().ok().and_then(|c| *c) else { return Ok(()) };
-            // SAFETY: c is an open pseudo console (it is taken out of the lock before it is closed).
+            // Held across the call: the waiting thread takes the pseudo console out under it before closing it.
+            let Ok(held) = self.console.lock() else { return Ok(()) };
+            let Some(c) = *held else { return Ok(()) };
+            // SAFETY: c is an open pseudo console: it cannot be taken out and closed while `held` is.
             #[allow(unsafe_code)]
             hresult(unsafe { ResizePseudoConsole(c, size(cols, rows)) })
         }

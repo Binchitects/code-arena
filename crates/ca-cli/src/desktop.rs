@@ -76,7 +76,9 @@ pub fn command(install: bool) -> anyhow::Result<i32> {
 /// `code-arena-ide`, beside this program.
 fn ide_program() -> anyhow::Result<PathBuf> {
     let me = std::env::current_exe().context("this program's own path")?;
-    let me = me.canonicalize().unwrap_or(me);
+    // A link to code-arena is followed on Unix; Windows' canonical form (`\\?\C:\…`) is not one Explorer and
+    // shortcuts take, so the path is kept as it is there.
+    let me = if cfg!(windows) { me } else { me.canonicalize().unwrap_or(me) };
     let ide = me.with_file_name(if cfg!(windows) { "code-arena-ide.exe" } else { "code-arena-ide" });
     Ok(ide)
 }
@@ -151,7 +153,7 @@ pub fn dolphin_menu(ide: &Path) -> String {
 pub fn nemo_action(ide: &Path) -> String {
     format!(
         "[Nemo Action]\n# {MADE_BY}\nName={OPEN}\nComment=Open this folder in Code Arena\nExec={}\n\
-         Icon-Name=utilities-terminal\nSelection=s\nExtensions=dir;\n",
+         Icon-Name=utilities-terminal\nSelection=s\nExtensions=dir;\nQuote=double\n",
         exec_line(ide, &["-C", "%F"])
     )
 }

@@ -45,20 +45,31 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // Read as it comes (the IDE runs for hours): only the last lines are kept.
-    let mut tail = VecDeque::new();
-    if let Some(err) = child.stderr.take() {
-        let mut out = std::io::stderr();
-        for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
-            let _ = writeln!(out, "{line}");
-            keep(&mut tail, line);
-        }
-    }
+    // Read as it comes (the IDE runs for hours), on a thread of its own: what code-arena started (a browser) may
+    // keep its stderr open after it has ended, so its end is waited for, not that of stderr.
+    let tail = std::sync::Arc::new(std::sync::Mutex::new(VecDeque::new()));
+    let reader = child.stderr.take().map(|err| {
+        let tail = tail.clone();
+        std::thread::spawn(move || {
+            let mut out = std::io::stderr();
+            for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+                let _ = writeln!(out, "{line}");
+                if let Ok(mut t) = tail.lock() {
+                    keep(&mut t, line);
+                }
+            }
+        })
+    });
     let code = child.wait().ok().and_then(|s| s.code());
     if code == Some(0) {
         return ExitCode::SUCCESS;
     }
-    let tail: Vec<String> = tail.into();
+    // Its last words, given a moment to arrive.
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while reader.as_ref().is_some_and(|r| !r.is_finished()) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let tail: Vec<String> = tail.lock().map(|t| t.iter().cloned().collect()).unwrap_or_default();
     let text = failure_text(code, &tail);
     if cfg!(windows) || !std::io::stderr().is_terminal() {
         show(&text);
