@@ -64,6 +64,71 @@ pub fn inputs_in(text: &str) -> Vec<String> {
     ids
 }
 
+/// `${command:pickProcess}`: the process the person picks, given among the answers under this name.
+pub const PICK_PROCESS: &str = "command:pickProcess";
+
+/// A launch configuration's keys whose variables are not put in: what names it and what runs around it.
+#[allow(dead_code)] // For a debug session's start (`debug_start`), which builds on this.
+pub const AS_WRITTEN: &[&str] =
+    &["name", "type", "request", "preLaunchTask", "postDebugTask", "presentation", "internalConsoleOptions"];
+
+/// What a value's texts ask the person for, each once in the order they come: the ids of `${input:id}`, and
+/// [`PICK_PROCESS`] for `${command:pickProcess}`. The top object's keys in `skip` are not looked in.
+#[allow(dead_code)] // For a debug session's start (`debug_start`), which builds on this.
+pub fn asked_in_value(v: &Value, skip: &[&str]) -> Vec<String> {
+    fn walk(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => {
+                for name in names(s) {
+                    let id = match name.strip_prefix("input:") {
+                        Some(id) => id,
+                        None if name == PICK_PROCESS => name,
+                        None => continue,
+                    };
+                    if !out.iter().any(|i| i == id) {
+                        out.push(id.to_string());
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            Value::Object(o) => o.values().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    match v {
+        Value::Object(o) => o.iter().filter(|(k, _)| !skip.contains(&k.as_str())).for_each(|(_, x)| walk(x, &mut out)),
+        _ => walk(v, &mut out),
+    }
+    out
+}
+
+/// A value with every text's variables in their places, its shape kept; the top object's keys in `skip` are left
+/// as written. The first variable that cannot be given is the error.
+#[allow(dead_code)] // For a debug session's start (`debug_start`), which builds on this.
+pub fn expand_value(v: &Value, cx: &Ctx, skip: &[&str]) -> Result<Value, String> {
+    fn walk(v: &Value, cx: &Ctx) -> Result<Value, String> {
+        Ok(match v {
+            Value::String(s) => Value::String(expand(s, cx)?),
+            Value::Array(a) => Value::Array(a.iter().map(|x| walk(x, cx)).collect::<Result<_, _>>()?),
+            Value::Object(o) => {
+                Value::Object(o.iter().map(|(k, x)| Ok((k.clone(), walk(x, cx)?))).collect::<Result<_, String>>()?)
+            }
+            other => other.clone(),
+        })
+    }
+    match v {
+        Value::Object(o) => {
+            let mut out = Map::new();
+            for (k, x) in o {
+                out.insert(k.clone(), if skip.contains(&k.as_str()) { x.clone() } else { walk(x, cx)? });
+            }
+            Ok(Value::Object(out))
+        }
+        _ => walk(v, cx),
+    }
+}
+
 /// Every `${...}` of a text, the words inside.
 fn names(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
@@ -111,6 +176,9 @@ fn value(name: &str, cx: &Ctx) -> Result<Option<String>, String> {
         return Ok(Some((cx.env)(var).unwrap_or_default()));
     }
     if let Some(key) = name.strip_prefix("config:") {
+        if key == "codeArena.buildConfiguration" {
+            return Ok(Some(cx.build.to_string()));
+        }
         return Ok(Some(match (cx.config)(key) {
             Some(Value::String(s)) => s,
             Some(Value::Null) | None => String::new(),
@@ -122,6 +190,13 @@ fn value(name: &str, cx: &Ctx) -> Result<Option<String>, String> {
             Some(Value::String(s)) => Ok(Some(s.clone())),
             Some(v) if !v.is_null() => Ok(Some(v.to_string())),
             _ => Err(format!("Input variable '{id}' was not given.")),
+        };
+    }
+    if name == PICK_PROCESS {
+        return match cx.inputs.get(name) {
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(v) if !v.is_null() => Ok(Some(v.to_string())),
+            _ => Err("No process was picked to attach to.".to_string()),
         };
     }
     if name.starts_with("workspaceFolder:") {
