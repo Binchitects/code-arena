@@ -352,9 +352,9 @@ fn launch(
     // Its own process group: a Ctrl+C in the terminal the driver runs in is not the kernel's.
     #[cfg(unix)]
     cmd.process_group(0);
-    let mut child = cmd.spawn().map_err(|e| {
-        format!("Could not start {python} ({e}): install Python 3, or make the project's .venv.")
-    })?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Could not start {python} ({e}): install Python 3, or make the project's .venv."))?;
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(format!("Could not start {python}: it has no pipes."));
     };
@@ -502,7 +502,10 @@ async fn pump(out: broadcast::Sender<String>, kernels: Arc<Kernels>, k: Arc<Kern
     }
     now.current = None;
     for run in std::mem::take(&mut now.waiting) {
-        send(&out, json!({"type": "nb_done", "path": k.path, "run": run, "ok": false, "count": now.count, "error": why}));
+        send(
+            &out,
+            json!({"type": "nb_done", "path": k.path, "run": run, "ok": false, "count": now.count, "error": why}),
+        );
     }
     now.ending.get_or_insert(why);
     drop(now);
@@ -612,7 +615,9 @@ mod tests {
     fn displays_results_and_errors_are_nbformat() {
         let mut o = Outs::default();
         o.add(&json!({"type": "execute_result", "count": 3, "data": {"text/plain": "42"}, "metadata": {}}));
-        o.add(&json!({"type": "error", "ename": "ZeroDivisionError", "evalue": "division by zero", "traceback": ["t"]}));
+        o.add(
+            &json!({"type": "error", "ename": "ZeroDivisionError", "evalue": "division by zero", "traceback": ["t"]}),
+        );
         assert_eq!(
             o.pending[0],
             json!({"output_type": "execute_result", "execution_count": 3, "data": {"text/plain": "42"}, "metadata": {}})
@@ -647,7 +652,8 @@ mod tests {
     async fn replies(rx: &mut broadcast::Receiver<String>, run: &str) -> Vec<Value> {
         let mut got = Vec::new();
         loop {
-            let line = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("in time").expect("a reply");
+            let line =
+                tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("in time").expect("a reply");
             let v: Value = serde_json::from_str(&line).expect("json");
             if v["run"] != run {
                 continue;

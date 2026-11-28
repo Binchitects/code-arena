@@ -199,15 +199,15 @@ fn interrupt(ui: Ui, send: &Send, path: &str) {
 
 fn restart(ui: Ui, send: &Send, path: &str) {
     let (send, path) = (send.clone(), path.to_string());
-    dialog::ask("Do you want to restart the kernel?")
-        .detail("All variables will be lost.")
-        .button("Restart")
-        .open(ui, move |a| {
+    dialog::ask("Do you want to restart the kernel?").detail("All variables will be lost.").button("Restart").open(
+        ui,
+        move |a| {
             if a.yes() {
                 clear(ui, &path);
                 send(json!({"type": "nb_restart", "path": path}));
             }
-        });
+        },
+    );
 }
 
 /// What the toolbar says of a notebook's kernel.
