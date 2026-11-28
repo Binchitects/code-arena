@@ -1218,6 +1218,11 @@ Sections used:
 - **Format on save.** With editor.formatOnSave, Save and Save All format the file before writing it.
   If the formatter takes longer than codeArena.formatOnSaveTimeout, the file is saved as it is. Save
   without Formatting (Ctrl+K Ctrl+Shift+S) and auto save never format.
+- **Background tasks of your own.** The + in the Tasks view (or New Task… in the command palette)
+  starts a task of your own: say what to do, give it a name, pick one of Arena's assistants for it,
+  and let it change files and run commands if you like (as the mode allows, never asking; not in
+  plan mode, and only one such task at a time). It works in the background, shows in Tasks marked
+  'yours', and its report reaches the agent with your next message.
 
 
 ### :bug: Bugs fixed
