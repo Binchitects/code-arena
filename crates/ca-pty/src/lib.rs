@@ -1,21 +1,23 @@
 //! A program on a pseudo-terminal: its output read as it comes, what is typed written to it, its size changed, and it
-//! stopped when the terminal is closed. Unix only for now (Windows' ConPTY comes later): elsewhere `spawn` says so.
+//! stopped when the terminal is closed: openpty on Unix, the pseudo console (ConPTY) on Windows ([`conpty`]). And
+//! the little Windows asks of a program that has no console: [`message_box`].
 //!
 //! The only `unsafe` in Code Arena is here, each with why: the child's new session and controlling terminal (between
-//! fork and exec, where only such calls are safe), and the terminal's size.
+//! fork and exec, where only such calls are safe), the terminal's size, and Windows' calls.
 
 use std::io::{Read, Write};
 use std::path::Path;
 
-// Windows' own calls, for its pseudo-terminal: named here until that is written.
-#[cfg(windows)]
-use windows_sys as _;
+mod conpty;
 
 /// A program running on a pseudo-terminal.
 pub struct Pty {
     #[cfg(unix)]
     master: std::fs::File,
+    #[cfg(unix)]
     child: std::process::Child,
+    #[cfg(windows)]
+    con: conpty::Conpty,
 }
 
 impl Pty {
@@ -76,36 +78,36 @@ impl Pty {
         Ok(Pty { master: std::fs::File::from(pair.master), child })
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     pub fn spawn_without(
-        _program: &Path,
-        _args: &[String],
-        _cwd: &Path,
-        _env: &[(String, String)],
-        _without: &[&str],
-        _cols: u16,
-        _rows: u16,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        env: &[(String, String)],
+        without: &[&str],
+        cols: u16,
+        rows: u16,
     ) -> std::io::Result<Pty> {
-        Err(std::io::Error::other("the IDE's terminals are not on Windows yet"))
+        Ok(Pty { con: conpty::Conpty::spawn(program, args, cwd, env, without, cols, rows)? })
     }
 
     /// Where its output is read from (blocking reads; the end of it when the program ends).
     pub fn reader(&self) -> std::io::Result<Box<dyn Read + Send>> {
         #[cfg(unix)]
         return Ok(Box::new(self.master.try_clone()?));
-        #[cfg(not(unix))]
-        Err(std::io::Error::other("no terminal"))
+        #[cfg(windows)]
+        return Ok(Box::new(self.con.reader()?));
     }
 
     /// Where what is typed is written.
     pub fn writer(&self) -> std::io::Result<Box<dyn Write + Send>> {
         #[cfg(unix)]
         return Ok(Box::new(self.master.try_clone()?));
-        #[cfg(not(unix))]
-        Err(std::io::Error::other("no terminal"))
+        #[cfg(windows)]
+        return Ok(Box::new(self.con.writer()?));
     }
 
-    /// The terminal's new size; the program is told (SIGWINCH).
+    /// The terminal's new size; the program is told (SIGWINCH on Unix).
     pub fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
         #[cfg(unix)]
         {
@@ -118,14 +120,17 @@ impl Pty {
                 return Err(std::io::Error::last_os_error());
             }
         }
-        #[cfg(not(unix))]
-        let _ = (cols, rows);
+        #[cfg(windows)]
+        self.con.resize(cols, rows)?;
         Ok(())
     }
 
     /// Its exit code, once it has ended (`None` while it runs, or ended by a signal).
     pub fn ended(&mut self) -> Option<Option<i32>> {
-        self.child.try_wait().ok().flatten().map(|s| s.code())
+        #[cfg(unix)]
+        return self.child.try_wait().ok().flatten().map(|s| s.code());
+        #[cfg(windows)]
+        return self.con.ended();
     }
 
     /// Stops it (its whole session: what it started too).
@@ -134,10 +139,30 @@ impl Pty {
         {
             let pid = nix::unistd::Pid::from_raw(-(self.child.id() as i32));
             let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGHUP);
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        #[cfg(windows)]
+        self.con.stop();
     }
+}
+
+/// A message in a box of the system's own, for a program with no console to say why it stopped (Windows); elsewhere
+/// it is written to stderr.
+pub fn message_box(title: &str, text: &str) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (text, title) = (wide(text), wide(title));
+        // SAFETY: both strings are NUL-ended and live for the call; no owner window.
+        #[allow(unsafe_code)]
+        unsafe {
+            MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
+        }
+    }
+    #[cfg(not(windows))]
+    eprintln!("{title}: {text}");
 }
 
 impl Drop for Pty {
