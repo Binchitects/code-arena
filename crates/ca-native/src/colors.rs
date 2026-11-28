@@ -272,7 +272,7 @@ colors! {
     list_warning_fg: ["list.warningForeground"], "#CCA700", "#855F00";
     scm_count_bg: ["badge.background"], "#4D4D4D", "#C4C4C4";
     scm_count_fg: ["badge.foreground"], "#FFFFFF", "#333333";
-    terminal_bg: ["terminal.background", "panel.background"], "#1E1E1E", "#FFFFFF";
+    terminal_bg: ["terminal.background", "panel.background", "editor.background"], "#1E1E1E", "#FFFFFF";
     terminal_fg: ["terminal.foreground"], "#CCCCCC", "#333333";
     terminal_selection: ["terminal.selectionBackground", "editor.selectionBackground"], "#264F78", "#ADD6FF";
 
@@ -365,5 +365,12 @@ mod tests {
         assert_eq!(modern.tab_top, Color::rgb8(0, 0x78, 0xD4));
         let bare = ca_themes::Theme { id: "x".into(), json: serde_json::json!({"type": "dark", "colors": {}}) };
         assert_eq!(Colors::of(&bare).status_bg, Color::rgb8(0, 0x7A, 0xCC));
+    }
+
+    #[test]
+    fn a_theme_that_names_only_the_editors_background_gives_it_to_the_terminal_too() {
+        let json = serde_json::json!({"type": "dark", "colors": {"editor.background": "#1a1030"}});
+        let c = Colors::of(&ca_themes::Theme { id: "x".into(), json });
+        assert_eq!((c.panel_bg, c.terminal_bg), (Color::rgb8(0x1a, 0x10, 0x30), Color::rgb8(0x1a, 0x10, 0x30)));
     }
 }

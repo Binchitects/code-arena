@@ -43,6 +43,18 @@ pub struct Here;
 /// Said when nothing is signed in to Arena.
 const SIGNED_OUT_ASSISTANTS: &str = "Sign in to Arena to work as one of your assistants.";
 const SIGNED_OUT_PROJECTS: &str = "Sign in to Arena to see your projects and put this session in one.";
+/// Said when Arena is signed in to but the session's chat is not kept there, so no project can hold it.
+const NOT_SYNCED: &str = "This session's chat is not kept in Arena (arena.syncChats is off), so it cannot be put in a \
+                          project.";
+
+/// The session's chat in Arena, else why there is none: not signed in, or chats not kept there.
+fn sync_of(ctx: &Ctx<'_>) -> Result<Arc<ChatSync>, String> {
+    match (&ctx.p.sync, &ctx.sh.arena) {
+        (Some(sync), _) => Ok(sync.clone()),
+        (None, Some(_)) => Err(NOT_SYNCED.into()),
+        (None, None) => Err(SIGNED_OUT_PROJECTS.into()),
+    }
+}
 
 /// The assistant a session works as: the session's id, the assistant's id and name.
 #[derive(Default)]
@@ -336,7 +348,7 @@ async fn chosen_project(ctx: &mut Ctx<'_>, words: &str) -> Result<Option<String>
 
 /// The session's chat put in this project (by its id), or in none: what is said of it.
 async fn set_project(ctx: &mut Ctx<'_>, id: Option<&str>) -> Result<String, String> {
-    let Some(sync) = ctx.p.sync.clone() else { return Err(SIGNED_OUT_PROJECTS.into()) };
+    let sync = sync_of(ctx)?;
     let Some(id) = id else { return crate::projects::put_in(ctx.p, &sync, None).await };
     let key = ca_memory::keys::project_key(ctx.p.agent.ctx.workspace.root());
     let list = sync.arena().projects(Some(&key)).await.map_err(|e| e.to_string())?.projects;
@@ -350,7 +362,7 @@ async fn set_project(ctx: &mut Ctx<'_>, id: Option<&str>) -> Result<String, Stri
 
 /// The session's chat taken out of this project: only when it is in it (another project's tab takes nothing out).
 async fn take_out(ctx: &mut Ctx<'_>, id: &str) -> Result<String, String> {
-    let Some(sync) = ctx.p.sync.clone() else { return Err(SIGNED_OUT_PROJECTS.into()) };
+    let sync = sync_of(ctx)?;
     let work = match sync.chat_id() {
         Some(chat) => sync.arena().project_work(&chat).await.map_err(|e| e.to_string())?,
         None => None,
@@ -363,7 +375,7 @@ async fn take_out(ctx: &mut Ctx<'_>, id: &str) -> Result<String, String> {
 
 /// A project of the person's made, with this folder's repository and this session in it.
 async fn new_project(ctx: &mut Ctx<'_>, words: &str, global: bool) -> Result<String, String> {
-    let Some(sync) = ctx.p.sync.clone() else { return Err(SIGNED_OUT_PROJECTS.into()) };
+    let sync = sync_of(ctx)?;
     let key = ca_memory::keys::project_key(ctx.p.agent.ctx.workspace.root());
     let arena = sync.arena().clone();
     crate::projects::make_global(ctx.p, &arena, &sync, &key, words, global).await
