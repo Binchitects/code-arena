@@ -155,8 +155,9 @@ fn hear(book: &mut Vec<Task>, session: &str, e: SubEvent) -> Option<Value> {
             let was = book.iter().position(|t| t.id == b.call && t.session == session).map(|i| book.remove(i));
             let mut t = begun(b, session);
             if let Some(was) = was.filter(|w| w.yours) {
-                (t.title, t.assistant, t.yours, t.began, t.began_at) =
-                    (was.title, was.assistant, true, was.began, was.began_at);
+                // What it may do is what the person said, not what its tools could (the mode refuses the rest).
+                (t.title, t.assistant, t.yours, t.edits, t.began, t.began_at) =
+                    (was.title, was.assistant, true, was.edits, was.began, was.began_at);
             }
             book.push(t);
             while book.len() > MOST_KEPT {
@@ -479,9 +480,13 @@ async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: 
     }
 }
 
-/// A report's first line of words, short.
+/// A report's first line of words, short: after the line that says who reports ("sub-agent reports (…):").
 fn report_line(text: &str) -> String {
-    text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(120).collect()
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty()).peekable();
+    if lines.peek().is_some_and(|l| l.contains(" reports (") && l.ends_with(':')) {
+        lines.next();
+    }
+    lines.next().unwrap_or("").trim_start_matches('#').trim().chars().take(120).collect()
 }
 
 #[cfg(test)]
@@ -658,5 +663,14 @@ mod tests {
         // The agent's own sub-agent is not the person's.
         assert_eq!(hear(&mut b, "s1", started("c9")).expect("told")["yours"], false);
         assert_eq!(report_line("\n  Found it: src/a.rs:3\nmore"), "Found it: src/a.rs:3");
+        assert_eq!(report_line("sub-agent reports (Mine, 1 steps):\n## What I found\nmore"), "What I found");
+        let mut b = Vec::new();
+        let reads = Asked { prompt: "Read it.".into(), title: "Mine".into(), assistant: None, edits: false };
+        admit(&mut b, "s1", "yours-2", &reads, "ask").expect("ok");
+        let mut s = started("yours-2");
+        if let SubEvent::Started(b) = &mut s {
+            b.edits = true;
+        }
+        assert_eq!(hear(&mut b, "s1", s).expect("told")["edits"], false);
     }
 }

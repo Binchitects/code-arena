@@ -1043,7 +1043,7 @@ fn new_task_host(ui: Ui, send: Send) -> AnyView {
         .style(move |s| s.width_full().apply_if(assistants.with(Vec::is_empty), |s| s.hide()));
     let plan = create_memo(move |_| ui.mode.with(|m| m == "plan"));
     let edits = container(f.checkbox(ui, nt.edits, "May change files and run commands", EDITS_HINT))
-        .style(move |s| s.apply_if(plan.get(), |s| s.hide()));
+        .style(move |s| s.width_full().min_width(0.0).apply_if(plan.get(), |s| s.hide()));
     let not_now = label(|| "May change files and run commands: not in plan mode.")
         .style(move |s| s.font_size(12.0).color(t.get().desc).apply_if(!plan.get(), |s| s.hide()));
     let ready = move || !nt.busy.get() && nt.prompt.with(|p| !p.trim().is_empty());
