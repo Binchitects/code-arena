@@ -16,6 +16,14 @@
 //!   (`suggested`, an id). Answered while a turn runs too.
 //! - `project_set{id | "none"}`, `project_new{name, global}`: kept for the turn's end. What is said of it is a
 //!   `notice{of, text, error}` (with Arena's words when it refused), and `projects` is said again.
+//! - `project_view{id, window: 24h | 7d | 30d | 90d | all}` -> `project_view{id, window, url, project, report,
+//!   problem, report_problem}`: a project's page for its tab (its people, repositories, items, chats and sessions,
+//!   goals and tasks: `page_json`) and its numbers over the window (`report_json`). Answered while a turn runs too.
+//! - `project_export{id, format: pdf | xlsx | csv, window, to}`: the report for the window saved as a file, at `to`
+//!   or (empty) in the Downloads folder under a name not taken; `notice{of: "project_export", id, format, path,
+//!   text, error}`. Answered while a turn runs too.
+//! - `project_put_session{id, on}`: the session's chat put in that project, or (on false) taken out of it when it is
+//!   in it; kept for the turn's end. `notice{of: "project_put_session", id, text, error}`, then `projects` again.
 //! - `/assistant [N | NAME | none]`, `/projects`, `/project [show | N | NAME | none | new NAME]`: as in the
 //!   terminal, between turns.
 
@@ -86,6 +94,9 @@ impl Area for Here {
         ("projects", Rule::Turn),
         ("project_set", Rule::Queue),
         ("project_new", Rule::Queue),
+        ("project_view", Rule::Turn),
+        ("project_export", Rule::Turn),
+        ("project_put_session", Rule::Queue),
     ];
 
     /// The lists: asked of Arena away from the driver's loop, then said.
@@ -98,6 +109,32 @@ impl Area for Here {
             "projects" => {
                 let (scope, query) = scope_and_query(m);
                 tokio::spawn(async move { send(&asked.out, projects_reply(&asked, &scope, &query).await) });
+            }
+            "project_view" => {
+                let (id, window) = (m["id"].as_str().unwrap_or("").to_string(), window_of(m));
+                tokio::spawn(async move { send(&asked.out, view_reply(&asked, &id, window).await) });
+            }
+            "project_export" => {
+                let id = m["id"].as_str().unwrap_or("").to_string();
+                let format = match m["format"].as_str() {
+                    Some("pdf") => "pdf",
+                    Some("xlsx") => "xlsx",
+                    _ => "csv",
+                };
+                let (window, to) = (window_of(m), m["to"].as_str().unwrap_or("").trim().to_string());
+                tokio::spawn(async move {
+                    let said = export(&asked, &id, format, window, &to).await;
+                    let error = said.is_err();
+                    let (path, text) = match said {
+                        Ok(path) => (path.clone(), format!("The report is saved in {path}.")),
+                        Err(e) => (String::new(), e),
+                    };
+                    send(
+                        &asked.out,
+                        json!({"type": "notice", "of": "project_export", "id": id, "format": format,
+                                            "path": path, "text": text, "error": error}),
+                    );
+                });
             }
             _ => return false,
         }
@@ -120,6 +157,21 @@ impl Area for Here {
                 let id = m["id"].as_str().filter(|i| !i.is_empty() && *i != "none");
                 let said = set_project(ctx, id).await;
                 tell_project(ctx, "project_set", said).await;
+            }
+            "project_put_session" => {
+                let id = m["id"].as_str().unwrap_or("").to_string();
+                let said = match (m["on"].as_bool().unwrap_or(true), id.is_empty()) {
+                    (_, true) => Err("Name the project.".to_string()),
+                    (true, false) => set_project(ctx, Some(&id)).await,
+                    (false, false) => take_out(ctx, &id).await,
+                };
+                let error = said.is_err();
+                send(
+                    &out,
+                    json!({"type": "notice", "of": "project_put_session", "id": id,
+                                  "text": said.unwrap_or_else(|e| e), "error": error}),
+                );
+                send(&out, projects_reply(&Asked::of(ctx.sh), "all", "").await);
             }
             "project_new" => {
                 let name = m["name"].as_str().unwrap_or("").trim().to_string();
@@ -296,6 +348,19 @@ async fn set_project(ctx: &mut Ctx<'_>, id: Option<&str>) -> Result<String, Stri
     crate::projects::put_in(ctx.p, &sync, Some((id, &name))).await
 }
 
+/// The session's chat taken out of this project: only when it is in it (another project's tab takes nothing out).
+async fn take_out(ctx: &mut Ctx<'_>, id: &str) -> Result<String, String> {
+    let Some(sync) = ctx.p.sync.clone() else { return Err(SIGNED_OUT_PROJECTS.into()) };
+    let work = match sync.chat_id() {
+        Some(chat) => sync.arena().project_work(&chat).await.map_err(|e| e.to_string())?,
+        None => None,
+    };
+    if work.is_none_or(|w| w.project.id != id) {
+        return Err("This session is not in that project.".into());
+    }
+    crate::projects::put_in(ctx.p, &sync, None).await
+}
+
 /// A project of the person's made, with this folder's repository and this session in it.
 async fn new_project(ctx: &mut Ctx<'_>, words: &str, global: bool) -> Result<String, String> {
     let Some(sync) = ctx.p.sync.clone() else { return Err(SIGNED_OUT_PROJECTS.into()) };
@@ -379,6 +444,181 @@ async fn projects_reply(asked: &Asked, scope: &str, query: &str) -> Value {
     v
 }
 
+/// The time window a project's tab asks for: the last day, week, month or three months, or all time (30 days when
+/// it says none it knows).
+fn window_of(m: &Value) -> &'static str {
+    match m["window"].as_str() {
+        Some("24h") => "24h",
+        Some("7d") => "7d",
+        Some("90d") => "90d",
+        Some("all") => "all",
+        _ => "30d",
+    }
+}
+
+/// A window as the query Arena's report takes: `from` and `to` as ISO times ending now; all time says none.
+fn window_query(window: &str, now: chrono::DateTime<chrono::Utc>) -> String {
+    let hours = match window {
+        "24h" => 24,
+        "7d" => 7 * 24,
+        "90d" => 90 * 24,
+        "all" => return String::new(),
+        _ => 30 * 24,
+    };
+    let at = |t: chrono::DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    format!("from={}&to={}", at(now - chrono::Duration::hours(hours)), at(now))
+}
+
+/// The `project_view` reply: the page and the numbers, asked of Arena at once.
+async fn view_reply(asked: &Asked, id: &str, window: &str) -> Value {
+    let mut v = json!({"type": "project_view", "id": id, "window": window, "url": null, "project": null,
+                       "report": null, "problem": null, "report_problem": null});
+    let Some(arena) = &asked.arena else {
+        v["problem"] = json!(SIGNED_OUT_PROJECTS);
+        return v;
+    };
+    v["url"] = json!(format!("{}/projects/{id}", arena.base()));
+    let query = window_query(window, chrono::Utc::now());
+    let (page, report) = tokio::join!(arena.project_page(id), arena.project_report(id, &query));
+    let chat = asked.sync.as_ref().and_then(|s| s.chat_id());
+    match page {
+        Ok(page) => v["project"] = page_json(&page, arena.base(), chat.as_deref()),
+        Err(e) => v["problem"] = json!(format!("Arena did not show the project: {e}")),
+    }
+    match report {
+        Ok(report) => v["report"] = report_json(&report),
+        Err(e) => v["report_problem"] = json!(format!("Arena did not give its numbers: {e}")),
+    }
+    v
+}
+
+/// A project's page as its tab draws it: its words and settings, its people, what is in it (a room opens in Arena,
+/// at `url`; the session's own chat is `now`), and its goals each with its tasks, then the tasks of no goal.
+fn page_json(p: &Value, base: &str, chat: Option<&str>) -> Value {
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let task = |t: &Value| {
+        json!({"id": t["id"], "title": text(&t["title"]), "done": t["done"] == true,
+                                  "assignee": t["assignee"].as_str()})
+    };
+    let tasks = list(&p["tasks"]);
+    let goals: Vec<Value> = list(&p["goals"])
+        .iter()
+        .map(|g| {
+            let of: Vec<Value> =
+                tasks.iter().filter(|t| t["goalId"] == g["id"] && !g["id"].is_null()).map(task).collect();
+            json!({"id": g["id"], "title": text(&g["title"]), "status": g["status"].as_str().unwrap_or("planned"),
+                   "due_on": g["dueOn"].as_str(), "tasks": of})
+        })
+        .collect();
+    let goal_ids: Vec<Value> = list(&p["goals"]).iter().map(|g| g["id"].clone()).collect();
+    let loose: Vec<Value> =
+        tasks.iter().filter(|t| t["goalId"].is_null() || !goal_ids.contains(&t["goalId"])).map(task).collect();
+    let chats: Vec<Value> = list(&p["chats"])
+        .iter()
+        .map(|c| {
+            let kind = c["kind"].as_str().unwrap_or("chat");
+            let id = text(&c["id"]);
+            json!({"id": id, "title": text(&c["title"]), "kind": kind, "mine": c["mine"] == true,
+                   "place": c["place"].as_str(), "now": chat == Some(id.as_str()),
+                   "url": (kind == "room").then(|| format!("{base}/chat/{id}"))})
+        })
+        .collect();
+    json!({
+        "name": text(&p["name"]), "description": text(&p["description"]),
+        "status": p["status"].as_str().unwrap_or("active"), "role": p["role"].as_str().unwrap_or("viewer"),
+        "owner": p["isOwner"] == true || p["role"] == "owner", "global": p["global"] == true,
+        "owner_name": p["owner"].as_str(), "starts_on": p["startsOn"].as_str(), "due_on": p["dueOn"].as_str(),
+        "budget": p["monthlyBudget"].as_f64(), "alert_percent": p["alertPercent"].as_f64(),
+        "stop_at_budget": p["stopAtBudget"] == true,
+        "members": list(&p["members"]).iter().map(|m| json!({"name": text(&m["name"]),
+            "role": m["role"].as_str().unwrap_or("viewer"), "email": m["email"].as_str(),
+            "group": !m["groupId"].is_null()})).collect::<Vec<_>>(),
+        "repositories": list(&p["repositories"]).iter().map(|r| match r["host"].as_str() {
+            Some(h) if !h.is_empty() => format!("{h}/{}", text(&r["path"])),
+            _ => text(&r["path"]),
+        }).collect::<Vec<_>>(),
+        "items": list(&p["items"]).iter().map(|i| json!({"kind": i["kind"].as_str().unwrap_or("app"),
+            "name": text(&i["name"])})).collect::<Vec<_>>(),
+        "chats": chats,
+        "others": list(&p["otherChats"]).iter().map(|o| json!({"person": text(&o["person"]),
+            "count": o["count"].as_u64().unwrap_or(0)})).collect::<Vec<_>>(),
+        "goals": goals, "tasks": loose,
+    })
+}
+
+/// A project's numbers over a window as its Overview draws them: money in dollars, times in seconds, and the
+/// tasks counted with their steps (as Arena's page counts them).
+fn report_json(r: &Value) -> Value {
+    let (t, g) = (&r["totals"], &r["progress"]);
+    let n = |v: &Value| v.as_f64().unwrap_or(0.0);
+    let uses = |v: &Value| {
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|u| {
+                        let tokens = if u["tokens"].is_number() {
+                            n(&u["tokens"])
+                        } else {
+                            n(&u["input"]) + n(&u["cached"]) + n(&u["output"])
+                        };
+                        json!({"name": u["name"].as_str().unwrap_or(""), "requests": n(&u["requests"]),
+                               "tokens": tokens, "cost": n(&u["cost"])})
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    let budget = r["budget"].is_object().then(|| {
+        let b = &r["budget"];
+        json!({"monthly": n(&b["monthly"]), "spent": n(&b["spent"]), "percent": n(&b["percent"]),
+               "alert": n(&b["alertPercent"])})
+    });
+    json!({
+        "cost": n(&t["cost"]), "input": n(&t["input"]), "cached": n(&t["cached"]), "output": n(&t["output"]),
+        "requests": n(&t["requests"]), "people": n(&t["people"]), "messages": n(&t["messages"]),
+        "active": n(&t["activeSeconds"]), "agent": n(&t["agentSeconds"]), "waiting": n(&t["waitingSeconds"]),
+        "goals": n(&g["goals"]), "goals_done": n(&g["goalsDone"]),
+        "tasks": n(&g["tasks"]) + n(&g["steps"]), "tasks_done": n(&g["tasksDone"]) + n(&g["stepsDone"]),
+        "tasks_in_range": n(&g["tasksDoneInRange"]),
+        "merged": r["merged"].as_array().map_or(0, Vec::len),
+        "models": uses(&r["models"]), "surfaces": uses(&r["surfaces"]), "people_rows": uses(&r["people"]),
+        "people_hidden": r["peopleHidden"] == true, "budget": budget,
+    })
+}
+
+/// The report for a window saved as a file: at `to`, or in the Downloads folder (the home folder without one)
+/// under a name not taken. Its path.
+async fn export(asked: &Asked, id: &str, format: &str, window: &str, to: &str) -> Result<String, String> {
+    let Some(arena) = &asked.arena else { return Err(SIGNED_OUT_PROJECTS.into()) };
+    let bytes = arena
+        .project_export(id, format, &window_query(window, chrono::Utc::now()))
+        .await
+        .map_err(|e| format!("Arena did not export the report: {e}"))?;
+    let path = if to.is_empty() {
+        let dir = dirs::download_dir().or_else(dirs::home_dir).ok_or("There is no Downloads folder to save it in.")?;
+        free_name(&dir, &format!("project-report-{window}"), format, |p| p.exists())
+    } else {
+        std::path::PathBuf::from(to)
+    };
+    std::fs::write(&path, bytes).map_err(|e| format!("The report could not be saved in {}: {e}", path.display()))?;
+    Ok(path.display().to_string())
+}
+
+/// A file's name in a folder that is not taken: `stem.ext`, else `stem (2).ext`, `stem (3).ext`…
+fn free_name(
+    dir: &std::path::Path,
+    stem: &str,
+    ext: &str,
+    taken: impl Fn(&std::path::Path) -> bool,
+) -> std::path::PathBuf {
+    let first = dir.join(format!("{stem}.{ext}"));
+    if !taken(&first) {
+        return first;
+    }
+    (2..).map(|n| dir.join(format!("{stem} ({n}).{ext}"))).find(|p| !taken(p)).unwrap_or(first)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,5 +680,53 @@ mod tests {
         let r = ProjectRow { status: Some("archived".into()), goals: 4, goals_done: 1, ..row("Payments", true, false) };
         let v = row_json(&r);
         assert_eq!((v["archived"].clone(), v["goals_done"].clone()), (json!(true), json!(1)));
+    }
+
+    #[test]
+    fn a_window_is_a_day_to_three_months_ending_now_or_all_time() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-28T12:00:00Z").expect("a time").to_utc();
+        assert_eq!(window_query("7d", now), "from=2026-11-21T12:00:00.000Z&to=2026-11-28T12:00:00.000Z");
+        assert_eq!(window_query("all", now), "");
+        assert_eq!(window_of(&json!({"window": "24h"})), "24h");
+        assert_eq!(window_of(&json!({"window": "forever"})), "30d");
+    }
+
+    #[test]
+    fn a_page_puts_each_task_under_its_goal_marks_the_sessions_chat_and_links_rooms() {
+        let page = json!({"name": "Payments", "isOwner": true, "role": "owner", "status": "active",
+            "repositories": [{"path": "team/pay", "host": "git.example.com"}],
+            "members": [{"name": "Ana", "role": "owner", "email": "ana@example.com", "groupId": null}],
+            "chats": [{"id": "c1", "title": "Fix it", "kind": "session", "mine": true},
+                      {"id": "r1", "title": "Standup", "kind": "room", "mine": false}],
+            "goals": [{"id": "g1", "title": "Ship", "status": "doing"}],
+            "tasks": [{"id": "t1", "title": "Tests", "goalId": "g1", "done": true},
+                      {"id": "t2", "title": "Docs", "goalId": null, "done": false}]});
+        let v = page_json(&page, "https://arena.example.com", Some("c1"));
+        assert_eq!(v["goals"][0]["tasks"][0]["title"], "Tests");
+        assert_eq!(v["tasks"].as_array().map(Vec::len), Some(1));
+        assert_eq!((v["chats"][0]["now"].clone(), v["chats"][1]["now"].clone()), (json!(true), json!(false)));
+        assert_eq!(v["chats"][1]["url"], "https://arena.example.com/chat/r1");
+        assert_eq!(v["repositories"][0], "git.example.com/team/pay");
+        assert_eq!((v["owner"].clone(), v["members"][0]["group"].clone()), (json!(true), json!(false)));
+    }
+
+    #[test]
+    fn a_report_counts_tokens_and_tasks_with_their_steps() {
+        let r = json!({"totals": {"cost": 1.5, "input": 10, "cached": 5, "output": 2, "requests": 3},
+            "progress": {"goals": 2, "goalsDone": 1, "tasks": 3, "tasksDone": 1, "steps": 2, "stepsDone": 2},
+            "people": [{"name": "Ana", "requests": 3, "input": 10, "cached": 5, "output": 2, "cost": 1.5}],
+            "merged": [{}], "budget": null});
+        let v = report_json(&r);
+        assert_eq!((v["tasks"].clone(), v["tasks_done"].clone()), (json!(5.0), json!(3.0)));
+        assert_eq!(v["people_rows"][0]["tokens"], json!(17.0));
+        assert_eq!((v["merged"].clone(), v["budget"].clone()), (json!(1), Value::Null));
+    }
+
+    #[test]
+    fn an_export_takes_a_name_not_taken() {
+        let dir = std::path::Path::new("/d");
+        let taken = |p: &std::path::Path| p.ends_with("r.csv") || p.ends_with("r (2).csv");
+        assert_eq!(free_name(dir, "r", "csv", taken), dir.join("r (3).csv"));
+        assert_eq!(free_name(dir, "r", "pdf", taken), dir.join("r.pdf"));
     }
 }
