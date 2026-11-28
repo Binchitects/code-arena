@@ -301,8 +301,7 @@ pub fn windows_reg_adds(ide: &Path) -> Vec<Vec<String>> {
 
 /// The keys of [`windows_reg_adds`], which `uninstall` deletes.
 pub fn windows_keys() -> [String; 2] {
-    [r"Directory\shell", r"Directory\Background\shell"]
-        .map(|k| format!(r"HKCU\Software\Classes\{k}\{WINDOWS_KEY}"))
+    [r"Directory\shell", r"Directory\Background\shell"].map(|k| format!(r"HKCU\Software\Classes\{k}\{WINDOWS_KEY}"))
 }
 
 fn run(program: &str, args: &[String]) -> anyhow::Result<()> {

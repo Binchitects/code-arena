@@ -106,12 +106,7 @@ mod imp {
                             close(c);
                         }
                     });
-                    Ok(Conpty {
-                        console,
-                        process,
-                        input: File::from(in_write),
-                        output: File::from(out_read),
-                    })
+                    Ok(Conpty { console, process, input: File::from(in_write), output: File::from(out_read) })
                 }
                 Err(e) => {
                     close(console);

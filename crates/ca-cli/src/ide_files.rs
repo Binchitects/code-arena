@@ -101,10 +101,9 @@ fn pick_shell(asked: Option<&str>, env_shell: Option<&Path>, path: Option<&str>,
     };
     let asked = asked.map(str::trim).and_then(found);
     match windows {
-        Some(comspec) => asked
-            .or_else(|| found("pwsh"))
-            .or_else(|| found("powershell"))
-            .unwrap_or_else(|| PathBuf::from(comspec)),
+        Some(comspec) => {
+            asked.or_else(|| found("pwsh")).or_else(|| found("powershell")).unwrap_or_else(|| PathBuf::from(comspec))
+        }
         None => asked
             .or_else(|| env_shell.filter(|p| p.is_file()).map(Path::to_path_buf))
             .or_else(|| found("bash"))

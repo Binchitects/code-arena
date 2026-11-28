@@ -10,8 +10,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::collections::VecDeque;
-use std::io::{BufRead, IsTerminal, Write};
 use std::ffi::OsString;
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
@@ -28,7 +28,10 @@ fn main() -> ExitCode {
     };
     let program = me.with_file_name(if cfg!(windows) { "code-arena.exe" } else { "code-arena" });
     let mut cmd = Command::new(&program);
-    cmd.arg("ide").args(ide_args(std::env::args_os().skip(1).collect(), |a| Path::new(a).is_dir())).stdin(Stdio::null()).stderr(Stdio::piped());
+    cmd.arg("ide")
+        .args(ide_args(std::env::args_os().skip(1).collect(), |a| Path::new(a).is_dir()))
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
