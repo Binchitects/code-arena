@@ -62,6 +62,7 @@ pub const BUILTINS: &[Builtin] = &[
     b("/output-style", "Set how the agent talks: default, explanatory, learning, or yours"),
     b("/jobs", "Show the commands run in the background; stop N stops one"),
     b("/tools", "Show the tools by group; turn one on or off for this session"),
+    b("/index", "Show the code index; off, on or rebuild it"),
     b("/permissions", "Show the kept rules; allow or deny one for this session"),
     b("/compact-at", "Set when the session compacts, and what it keeps"),
     b("/sandbox", "Show what commands in the sandbox may do"),

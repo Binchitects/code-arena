@@ -675,6 +675,7 @@ name = "ca-tools"
 version = "0.5.0"
 dependencies = [
  "async-trait",
+ "bincode",
  "ca-llm",
  "ca-workspace",
  "chrono",

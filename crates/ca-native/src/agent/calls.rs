@@ -93,6 +93,8 @@ pub fn icon_of(name: &str) -> &'static str {
         "write_file" => "new-file",
         "grep" => "search",
         "glob" => "search-fuzzy",
+        "code_search" => "search",
+        "code_symbol" | "code_outline" => "symbol-class",
         "list_dir" => "folder",
         "run_shell" | "run_steps" => "terminal",
         "command_output" => "output",
