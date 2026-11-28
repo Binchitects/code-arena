@@ -229,9 +229,8 @@ fn layer(ui: Ui, send: Send) -> floem::AnyView {
             let (o, v) = (e.window_origin.get(), e.viewport.get());
             let line_h = f64::from(e.line_height(0));
             let (_, bottom) = e.points_of_offset(sh.offset, CursorAffinity::Forward);
-            // At the editor's whole width, gutter too (the view around its text).
-            let rect = e.editor_view_id.get_untracked().and_then(|id| id.parent()).map(|id| id.layout_rect());
-            let (x, w) = rect.map_or((o.x, v.width()), |r| (r.x0, r.width()));
+            // At the editor's whole width, gutter too: the first view around its text that begins left of it.
+            let (x, w) = whole_width(e).unwrap_or((o.x, v.width()));
             let window = ui.window.get();
             let top = o.y + bottom.y - v.y0;
             let height = (LINES * line_h + HEAD).min((window.1 - top - 24.0).max(120.0));
@@ -239,6 +238,21 @@ fn layer(ui: Ui, send: Send) -> floem::AnyView {
         }
     })
     .into_any()
+}
+
+/// Where an editor begins, its gutter with it, and how wide it is (in the window).
+fn whole_width(e: &Editor) -> Option<(f64, f64)> {
+    let text = e.editor_view_id.get_untracked()?;
+    let left = text.layout_rect().x0;
+    let mut id = text.parent();
+    for _ in 0..6 {
+        let r = id?.layout_rect();
+        if r.x0 < left - 1.0 && r.width() > 0.0 {
+            return Some((r.x0, r.width()));
+        }
+        id = id?.parent();
+    }
+    None
 }
 
 /// The peek drawn: its title, the preview and the list.
