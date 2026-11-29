@@ -250,7 +250,10 @@ def flush():
     X.XFlush(d)
 
 
-NAMES = {"ctrl": "Control_L", "shift": "Shift_L", "alt": "Alt_L", " ": "space", ";": "semicolon", "/": "slash"}
+NAMES = {"ctrl": "Control_L", "shift": "Shift_L", "alt": "Alt_L", " ": "space", ";": "semicolon", "/": "slash",
+         "-": "minus", ".": "period", ",": "comma", "=": "equal"}
+# Characters typed with Shift on a US keyboard (the virtual screen's), by the key's own name.
+SHIFTED = {"|": "bar", "_": "underscore", ">": "greater", "<": "less", "&": "ampersand", "*": "asterisk"}
 
 
 def key(combo):
@@ -264,7 +267,12 @@ def key(combo):
 
 def type_text(s, gap=0.02):
     for ch in s:
-        key(ch)
+        if ch in SHIFTED:
+            key("shift+" + SHIFTED[ch])
+        elif ch.isupper():
+            key("shift+" + ch)
+        else:
+            key(ch)
         time.sleep(gap)
 
 
