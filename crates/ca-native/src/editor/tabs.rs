@@ -1188,13 +1188,16 @@ mod tests {
     fn the_open_tab_runs_into_the_editor_and_the_others_sit_on_the_strips_line() {
         use crate::colors::{Colors, hex};
         let modern = Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
-        let (none, line) = (floem::peniko::Color::TRANSPARENT, hex("#2B2B2B").unwrap());
+        let (none, line) = (floem::peniko::Color::TRANSPARENT, hex("#2B2B2B").expect("a hex colour"));
         assert_eq!(modern.tabs_border, line, "editorGroupHeader.tabsBorder");
         // Dark Modern's open tab: the blue top and, over the strip's line, its own background's colour.
-        assert_eq!(edges(&modern, true, true), (hex("#0078D4").unwrap(), hex("#1F1F1F").unwrap()));
+        assert_eq!(
+            edges(&modern, true, true),
+            (hex("#0078D4").expect("a hex colour"), hex("#1F1F1F").expect("a hex colour"))
+        );
         assert_eq!(edges(&modern, true, true).1, modern.tab_active_bg, "no line under the open tab");
         // In a group without the keys: tab.unfocusedActiveBorderTop and tab.unfocusedActiveBorder.
-        assert_eq!(edges(&modern, true, false), (line, hex("#1F1F1F").unwrap()));
+        assert_eq!(edges(&modern, true, false), (line, hex("#1F1F1F").expect("a hex colour")));
         // Any other tab: no top, the strip's line.
         assert_eq!(edges(&modern, false, true), (none, line));
         assert_eq!(edges(&modern, false, false), (none, line));
@@ -1204,7 +1207,7 @@ mod tests {
             json: json!({"type": "dark", "colors": {"editorGroupHeader.tabsBorder": "#FF0000"}}),
         };
         let bare = Colors::of(&bare);
-        assert_eq!(edges(&bare, true, true), (none, hex("#FF0000").unwrap()));
+        assert_eq!(edges(&bare, true, true), (none, hex("#FF0000").expect("a hex colour")));
     }
 
     fn s(v: &[&str]) -> Vec<String> {

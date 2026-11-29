@@ -412,7 +412,7 @@ mod tests {
     #[test]
     fn dark_moderns_buttons_options_and_inactive_title_are_read() {
         let modern = Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
-        let h = |s| hex(s).unwrap();
+        let h = |s| hex(s).expect("a hex colour");
         assert_eq!(modern.button_border, h("#FFFFFF12"));
         assert_eq!((modern.option_bg, modern.option_border), (h("#2489DB82"), h("#2488DB")));
         assert_eq!((modern.title_inactive_bg, modern.title_inactive_fg), (h("#1F1F1F"), h("#9D9D9D")));

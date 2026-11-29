@@ -650,7 +650,11 @@ mod tests {
     #[test]
     fn the_focused_row_is_outlined_while_the_list_has_the_keys_selected_or_not() {
         let c = crate::colors::Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
-        assert_eq!(c.list_outline, crate::colors::hex("#0078D4").unwrap(), "focusBorder, as list.focusOutline");
+        assert_eq!(
+            c.list_outline,
+            crate::colors::hex("#0078D4").expect("a hex colour"),
+            "focusBorder, as list.focusOutline"
+        );
         // The one row selected and focused (a click on it in the Explorer) is outlined too, as in VS Code.
         assert_eq!(outline(&c, true, true), c.list_outline);
         // Without the keys, or another row: none.

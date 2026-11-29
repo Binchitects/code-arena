@@ -695,7 +695,7 @@ mod tests {
 
     #[test]
     fn the_title_bar_dims_while_another_window_has_the_keys() {
-        let hex = |s| crate::colors::hex(s).unwrap();
+        let hex = |s| crate::colors::hex(s).expect("a hex colour");
         let modern = crate::colors::Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
         assert_eq!(title_colors(&modern, true), (hex("#181818"), hex("#CCCCCC")));
         assert_eq!(title_colors(&modern, false), (hex("#1F1F1F"), hex("#9D9D9D")));
@@ -737,12 +737,16 @@ mod tests {
         assert!(!still.get(Rounded));
         assert_eq!(still.get(BorderRadius), PxPct::Px(0.0));
         assert_eq!(fill(&still), Some(Brush::Solid(c.scrollbar)));
-        assert_eq!(c.scrollbar, crate::colors::hex("#79797966").unwrap(), "scrollbarSlider.background");
+        assert_eq!(c.scrollbar, crate::colors::hex("#79797966").expect("a hex colour"), "scrollbarSlider.background");
         let hovered = bar(Style::new(), &[StyleSelector::Hover]);
         assert_eq!(fill(&hovered), Some(Brush::Solid(c.scrollbar_hover)));
         let dragged = bar(Style::new(), &[StyleSelector::Active]);
         assert_eq!(fill(&dragged), Some(Brush::Solid(c.scrollbar_active)));
-        assert_eq!(c.scrollbar_active, crate::colors::hex("#BFBFBF66").unwrap(), "scrollbarSlider.activeBackground");
+        assert_eq!(
+            c.scrollbar_active,
+            crate::colors::hex("#BFBFBF66").expect("a hex colour"),
+            "scrollbarSlider.activeBackground"
+        );
         // No track is drawn, under the pointer or not.
         for at in [&[][..], &[StyleSelector::Hover]] {
             assert_eq!(fill(&track(at)), Some(Brush::Solid(Color::TRANSPARENT)));
@@ -768,31 +772,36 @@ mod tests {
                     size: Size { width: length(60.0_f32), height: length(22.0_f32) },
                     ..Default::default()
                 };
-                t.new_leaf(s).unwrap()
+                t.new_leaf(s).expect("laid out by Taffy")
             };
             let left: Vec<NodeId> = (0..5).map(|_| item()).collect();
             let right: Vec<NodeId> = (0..4).map(|_| item()).collect();
-            let l = t.new_with_children(side(Style::new(), Side::Left).to_taffy_style(), &left).unwrap();
-            let r = t.new_with_children(side(Style::new(), Side::Right).to_taffy_style(), &right).unwrap();
-            let bar = t.new_with_children(row.to_taffy_style(), &[l, r]).unwrap();
+            let l =
+                t.new_with_children(side(Style::new(), Side::Left).to_taffy_style(), &left).expect("laid out by Taffy");
+            let r = t
+                .new_with_children(side(Style::new(), Side::Right).to_taffy_style(), &right)
+                .expect("laid out by Taffy");
+            let bar = t.new_with_children(row.to_taffy_style(), &[l, r]).expect("laid out by Taffy");
             let parts = t
                 .new_leaf(floem::taffy::Style {
                     size: Size { width: length(300.0_f32), height: length(100.0_f32) },
                     ..Default::default()
                 })
-                .unwrap();
+                .expect("laid out by Taffy");
             // As the window's root holds them: a stack (a row) with the column of rows in it, `size_full`.
-            let rows =
-                t.new_with_children(Style::new().flex_col().size_full().to_taffy_style(), &[parts, bar]).unwrap();
+            let rows = t
+                .new_with_children(Style::new().flex_col().size_full().to_taffy_style(), &[parts, bar])
+                .expect("laid out by Taffy");
             let window = floem::taffy::Style {
                 flex_direction: FlexDirection::Row,
                 size: Size { width: length(300.0_f32), height: length(122.0_f32) },
                 ..Default::default()
             };
-            let window = t.new_with_children(window, &[rows]).unwrap();
-            t.compute_layout(window, Size::MAX_CONTENT).unwrap();
+            let window = t.new_with_children(window, &[rows]).expect("laid out by Taffy");
+            t.compute_layout(window, Size::MAX_CONTENT).expect("laid out by Taffy");
             let at = |n: NodeId, parent: NodeId| {
-                let (p, o) = (t.layout(parent).unwrap().location, t.layout(n).unwrap());
+                let (p, o) =
+                    (t.layout(parent).expect("laid out by Taffy").location, t.layout(n).expect("laid out by Taffy"));
                 (p.x + o.location.x, o.location.y, o.size.width)
             };
             // The items on the bar's line (the others wrapped under it, out of the window): those within the
@@ -837,16 +846,16 @@ mod tests {
                     size: Size { width: length(200.0_f32), height: length(1100.0_f32) },
                     ..Default::default()
                 })
-                .unwrap();
-            let scroll = t.new_with_children(view, &[rows]).unwrap();
+                .expect("laid out by Taffy");
+            let scroll = t.new_with_children(view, &[rows]).expect("laid out by Taffy");
             let column = floem::taffy::Style {
                 flex_direction: FlexDirection::Column,
                 size: Size { width: length(200.0_f32), height: length(100.0_f32) },
                 ..Default::default()
             };
-            let column = t.new_with_children(column, &[scroll]).unwrap();
-            t.compute_layout(column, Size::MAX_CONTENT).unwrap();
-            t.layout(scroll).unwrap().size.height
+            let column = t.new_with_children(column, &[scroll]).expect("laid out by Taffy");
+            t.compute_layout(column, Size::MAX_CONTENT).expect("laid out by Taffy");
+            t.layout(scroll).expect("laid out by Taffy").size.height
         };
         let floem = laid(Style::new());
         let ours = laid(hovers(&c));
