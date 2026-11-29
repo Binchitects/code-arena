@@ -102,10 +102,19 @@ pub fn near_end(top: f64, seen: f64, content: f64) -> bool {
     content - (top + seen) <= NEAR_END
 }
 
-/// Whether the thread still follows after its viewport changed: decided again only when its top moved (the person
-/// scrolled); a viewport that only changed size (a bar shown over the box, the window made smaller) keeps it.
+/// Whether the thread still follows after its viewport changed. A viewport that only changed size (a bar shown over
+/// the box, the window made smaller) keeps it. Moved up, it follows no more, however near the end: one wheel step up
+/// while an answer streams is the person reading back, and the next piece must not pull them down again (only a top
+/// held at the very end by the content shrinking under it is not a step up). Moved down, it follows again once
+/// within [`NEAR_END`] of the end.
 pub fn stays(stick: bool, old_top: f64, top: f64, seen: f64, content: f64) -> bool {
-    if stick && (top - old_top).abs() < 0.5 { true } else { near_end(top, seen, content) }
+    if (top - old_top).abs() < 0.5 {
+        stick || near_end(top, seen, content)
+    } else if top < old_top {
+        stick && content - (top + seen) <= 1.0
+    } else {
+        near_end(top, seen, content)
+    }
 }
 
 /// Where the viewport goes when the content's height changes from `old` to `new`: kept by what was put above
@@ -506,6 +515,13 @@ mod tests {
         assert!(stays(true, 1000.0, 1000.0, 380.0, 1500.0));
         assert!(!stays(true, 1000.0, 700.0, 500.0, 1500.0));
         assert!(stays(false, 700.0, 960.0, 500.0, 1500.0), "back down at the end: followed again");
+        // One wheel step up (40 px) while following, still within 80 px of the end: it follows no more, so the next
+        // streamed piece does not pull the reader down again.
+        assert!(!stays(true, 1000.0, 960.0, 500.0, 1500.0));
+        // The content shrank under a followed thread, its top held at the very end: still followed.
+        assert!(stays(true, 1000.0, 900.0, 500.0, 1400.0));
+        // Scrolled up, more streamed below: not followed until the reader comes back down.
+        assert!(!stays(false, 960.0, 960.0, 500.0, 1800.0));
     }
 
     #[test]
