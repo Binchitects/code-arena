@@ -188,6 +188,35 @@ async fn a_turn_that_fails_after_a_refusal_is_an_error_and_still_names_the_call(
 }
 
 #[tokio::test]
+async fn a_sub_agent_that_fails_after_a_refusal_still_names_the_call() {
+    // One step a turn: the sub-agent is refused the edit and stops at its limit; then so does the session's agent.
+    let g = gateway(vec![
+        calls("t1", "task", json!({"description": "write x", "prompt": "write x.txt"})),
+        writes("w1", "x.txt"),
+        says("unused"),
+    ])
+    .await;
+    let home = tempfile::tempdir().expect("home");
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).expect("config");
+    std::fs::write(config.join("settings.json"), json!({"agent.maxSteps": 1}).to_string()).expect("settings");
+    let folder = tempfile::tempdir().expect("folder");
+    let mut c = code_arena(home.path());
+    c.args(["-p", "write x.txt", "--mode", "ask", "--output", "json", "-C"]).arg(folder.path());
+    signed_in(&mut c, &g.uri());
+    let out = c.output().expect("runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(v["is_error"], true, "{v}");
+    assert_eq!(
+        (&v["needs_decision"][0]["tool"], &v["needs_decision"][0]["subject"]),
+        (&json!("write_file"), &json!("x.txt")),
+        "{v}"
+    );
+}
+
+#[tokio::test]
 async fn an_error_before_the_answer_is_a_json_result_too() {
     let home = tempfile::tempdir().expect("home");
     let folder = tempfile::tempdir().expect("folder");
@@ -216,6 +245,17 @@ async fn an_error_before_the_answer_is_a_json_result_too() {
     let last = stdout.lines().last().expect("a line");
     let v: Value = serde_json::from_str(last).expect("json");
     assert_eq!((&v["type"], &v["is_error"]), (&json!("result"), &json!(true)), "{v}");
+
+    // A bad goal is told before the session begins: one result line, no start line.
+    let mut c = code_arena(home.path());
+    c.args(["-p", "hi", "--goal", "make it --check", "--output", "stream-json", "-C"]).arg(folder.path());
+    signed_in(&mut c, &g.uri());
+    let out = c.output().expect("runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!((out.status.code(), stdout.lines().count()), (Some(1), 1), "{stdout}");
+    let v: Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!((&v["type"], &v["is_error"], &v["session"]), (&json!("result"), &json!(true), &Value::Null), "{v}");
+    assert!(v["result"].as_str().is_some_and(|r| r.contains("--check")), "{v}");
 
     // Text output keeps stdout empty.
     let out = code_arena(home.path()).args(["-p", "hi", "-C"]).arg(folder.path()).output().expect("runs");
