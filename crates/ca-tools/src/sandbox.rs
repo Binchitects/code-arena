@@ -704,7 +704,8 @@ mod tests {
             Some(_) => std::process::Command::new(prog),
             None => std::process::Command::new(&args[dash + 1]),
         };
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        // Cargo names itself to the crates it compiles, so the build is read, not the environment.
+        let cargo = option_env!("CARGO").unwrap_or("cargo");
         cmd.env("CARGO", cargo)
             .env("XDG_RUNTIME_DIR", &run)
             .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/bus", run.display()))
