@@ -992,6 +992,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
                     &own,
                     runtime.as_deref(),
                 );
+                // Code run with no network may be said "always" to (run_code).
+                agent.policy.contained = !s.network;
                 agent.ctx.sandbox = Some(Arc::new(s));
             }
             Err(why) if sandbox_mode == "on" => bail!("tools.sandbox is on, but {why}"),

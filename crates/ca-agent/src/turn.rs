@@ -1144,7 +1144,9 @@ impl Agent {
             Decision::Ask => {
                 events.tool_waiting(said);
                 // A question that would come back anyway offers no "always".
-                let always = policy::always_text(said.name, kind, said.subject)
+                let always = self
+                    .policy
+                    .always_text(said.name, kind, said.subject)
                     .filter(|_| !forced && !risk.is_some_and(|r| r.asks()));
                 let title = policy::title(said.name, kind);
                 let (timeless, background, _) = policy::waits(said.subject);

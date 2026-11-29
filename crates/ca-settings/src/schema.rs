@@ -236,7 +236,7 @@ pub static PERMISSIONS: Setting = Setting {
     key: "permissions",
     kind: Kind::Object,
     default: r#"{"allow": [], "deny": []}"#,
-    description: "Kept rules: allow lets calls run without asking, deny refuses them in every mode. A rule is a tool's name with an optional pattern: run_shell(npm test*), read_file(.env*). A project's file may only deny.",
+    description: "Kept rules: allow lets calls run without asking, deny refuses them in every mode. A rule is a tool's name with an optional pattern: run_shell(npm test*), read_file(.env*). An allow rule passes a command only when every part of it matches and nothing else runs inside it ($(), backticks, sh -c, redirects, a lone &). Deny rules are best-effort: they look inside a command, but a command can still reach what they name another way, so the sandbox is the real boundary. A project's file may only deny.",
     scope: Scope::Project,
     env: None,
     section: "Permissions",
