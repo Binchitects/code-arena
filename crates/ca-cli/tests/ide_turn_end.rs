@@ -1,6 +1,6 @@
-//! How a turn ended is kept with it: a turn stopped, one that failed and one the IDE was killed during are each
-//! read back so, in the thread a face is given again and after the IDE starts again, and a stopped answer keeps the
-//! words it got to.
+//! How a turn ended is kept with it: a turn stopped, one that failed, one the IDE quit during and one it was killed
+//! during are each read back so, in the thread a face is given again and after the IDE starts again, and a stopped
+//! answer keeps the words it got to. A turn of `-p` ends as well, so it is not read back as interrupted.
 
 use std::io::BufRead;
 use std::path::Path;
@@ -24,22 +24,27 @@ impl Drop for Kill {
     }
 }
 
-/// The IDE started on a folder with `args` before it, and a page connected to it.
-async fn ide(home: &Path, folder: &Path, gateway: &str, args: &[&str]) -> (Kill, Page) {
+/// Code Arena with this home and the model at `gateway`.
+fn code_arena(home: &Path, gateway: &str) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
     c.env("CODE_ARENA_HOME", home).env("NO_COLOR", "1").env("NO_PROXY", "127.0.0.1,localhost");
     for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE"] {
         c.env_remove(v);
     }
-    let mut child = c
+    c.env("ARENA_URL", "https://arena.example")
+        .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_GATEWAY_URL", gateway)
+        .env("ARENA_MODEL", "qwen");
+    c
+}
+
+/// The IDE started on a folder with `args` before it, and a page connected to it.
+async fn ide(home: &Path, folder: &Path, gateway: &str, args: &[&str]) -> (Kill, Page) {
+    let mut child = code_arena(home, gateway)
         .args(["ide", "--no-open"])
         .args(args)
         .arg("-C")
         .arg(folder)
-        .env("ARENA_URL", "https://arena.example")
-        .env("ARENA_API_KEY", "sk-test-only")
-        .env("ARENA_GATEWAY_URL", gateway)
-        .env("ARENA_MODEL", "qwen")
         .stderr(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .spawn()
@@ -319,4 +324,56 @@ async fn a_turn_the_ide_was_killed_during_is_read_back_as_interrupted() {
     let messages = thread(page).await;
     assert_eq!(ended(&messages, "explain the tests").0, "interrupted");
     assert_eq!(ended(&messages, "carry on").0, "ok");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_the_ide_quits_during_keeps_the_words_it_got_to_and_is_read_back_as_interrupted() {
+    let (gateway, _seen) = model().await;
+    let home = home();
+    let folder = tempfile::tempdir().expect("folder");
+    {
+        let (child, mut page) = ide(home.path(), folder.path(), &gateway, &[]).await;
+        until(&mut page, |v| v["type"] == "state").await;
+        say(&mut page, json!({"type": "send", "text": "explain the docs"})).await;
+        until(&mut page, |v| v["type"] == "text").await;
+        say(&mut page, json!({"type": "quit"})).await;
+        // Its end, not its `bye`: the page may lose the last words of a process that has gone.
+        let mut child = child;
+        let exit = tokio::task::spawn_blocking(move || child.0.wait());
+        let exit = tokio::time::timeout(Duration::from_secs(30), exit).await.expect("in time");
+        assert!(exit.expect("joined").expect("waited").success());
+    }
+
+    let (_child, mut page) = ide(home.path(), folder.path(), &gateway, &["-c"]).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+    let messages = thread(page).await;
+    assert_eq!(ended(&messages, "explain the docs").0, "interrupted", "the IDE ended it, not the person");
+    let turn = turn_of(&messages, "explain the docs");
+    assert!(turn.iter().any(|m| m["role"] == "assistant" && m["text"] == HALF), "{}", json!(turn));
+    assert!(messages.iter().all(|m| !m["text"].as_str().unwrap_or("").contains("closed before")), "{}", json!(turn));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_of_a_run_with_p_ends_as_it_ended_and_is_not_read_back_as_interrupted() {
+    let (gateway, _seen) = model().await;
+    let home = home();
+    let folder = tempfile::tempdir().expect("folder");
+    for words in ["say hello", "fail now"] {
+        let gateway = gateway.clone();
+        let (home, folder) = (home.path().to_path_buf(), folder.path().to_path_buf());
+        tokio::task::spawn_blocking(move || {
+            code_arena(&home, &gateway).args(["-p", words, "-c", "-C"]).arg(&folder).output().expect("runs")
+        })
+        .await
+        .expect("joined");
+    }
+
+    let (_child, mut page) = ide(home.path(), folder.path(), &gateway, &["-c"]).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+    let messages = thread(page).await;
+    assert_eq!(ended(&messages, "say hello").0, "ok", "{}", json!(messages));
+    let (how, error) = ended(&messages, "fail now");
+    assert!(how == "failed" && error.as_str().is_some_and(|e| e.contains("refuses this request")), "{error}");
 }
