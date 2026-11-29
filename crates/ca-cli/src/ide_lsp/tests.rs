@@ -246,3 +246,22 @@ fn initialize_is_given_the_folder_and_the_options() {
     assert_eq!(m["params"]["workspaceFolders"], json!([{"uri": "file:///w/proj", "name": "proj"}]));
     assert_eq!(m["params"]["initializationOptions"], json!({"o": 1}));
 }
+
+#[cfg(unix)]
+#[test]
+fn as_the_ide_ends_every_server_has_ended_when_the_stop_returns() {
+    let d = tempfile::tempdir().expect("temp");
+    let (out, mut rx) = broadcast::channel(256);
+    let servers = Arc::new(Servers::default());
+    let cat = json!({"command": ["cat"], "languages": ["plaintext"]});
+    let setting = json!({"a": cat, "b": cat});
+    for id in ["a", "b"] {
+        servers.start(id, None, setup(d.path(), setting.clone(), true, &[]), &out);
+        let r = heard(&mut rx, |v| v["type"] == "lsp_state").remove(0);
+        assert_eq!(r["state"], "running", "{id}: {r}");
+    }
+    let clock = Instant::now();
+    servers.stop_all_ended("Code Arena is closing.");
+    assert!(servers.running().is_empty(), "both stopped and waited for");
+    assert!(clock.elapsed() < relay::STOP_WAIT * 2, "side by side: {:?}", clock.elapsed());
+}
