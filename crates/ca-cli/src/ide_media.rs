@@ -13,11 +13,15 @@
 //!   its folders made), or `media_save{path, to, error}`: a picture a tool made, saved where the person said.
 //! - `diagram{id, kind, source, dark}` → `diagram{id, svg}`: a Mermaid diagram (`kind` "mermaid") drawn as SVG in
 //!   the window's theme, by mermaid-cli (`mmdc`, the project's own or on `PATH`), else by a headless Chrome or
-//!   Chromium with a local copy of mermaid.js (the project's `node_modules`, or the global one). It is drawn on a
-//!   thread of its own and answered when done; `diagram{id, error}` says what failed (Mermaid's own words for a
-//!   diagram that does not parse), `diagram{id, error, missing: true}` that nothing here draws diagrams.
+//!   Chromium with a local copy of mermaid.js (the project's `node_modules`, or the global one) put into the page,
+//!   which may read no other file and reach no network. The project's own copies run only in a trusted folder
+//!   (`ide_trust`): a cloned repository could carry an `mmdc` or a mermaid.js of its own, and a diagram in an answer
+//!   or a README would run it as the person. It is drawn on a thread of its own and answered when done;
+//!   `diagram{id, error}` says what failed (Mermaid's own words for a diagram that does not parse),
+//!   `diagram{id, error, missing: true}` that nothing here draws diagrams (or only the folder's own, not trusted).
 //! - `diagram_open{id, kind, source, dark}` → `diagram_open{id}` once the system's browser was started on a page
-//!   that draws it (with the local mermaid.js, else Mermaid from its CDN), or `diagram_open{id, error}`.
+//!   that draws it (with the local mermaid.js, the project's only in a trusted folder, else Mermaid from its CDN),
+//!   or `diagram_open{id, error}`.
 //!
 //! What a tool made is kept under `.code-arena/media/` at the project's top (see `servers.rs`), and the call's end
 //! says where: [`made`] finds those files in its whole result, as `.code-arena/media/NAME`, before the result is
@@ -60,16 +64,21 @@ impl Area for Here {
                 }
             }
             "diagram" => {
-                let (out, root) = (side.out().clone(), side.workspace().root().to_path_buf());
+                let (out, root, data) = (side.out().clone(), side.workspace().root().to_path_buf(), side.data.clone());
                 let asked = Asked::of(m);
                 let path = std::env::var_os("PATH");
-                std::thread::spawn(move || send(&out, asked.drawn(&root, path.as_deref(), DRAW_TIMEOUT)));
+                std::thread::spawn(move || {
+                    let trusted = crate::ide_trust::trusted(&data, &root);
+                    send(&out, asked.drawn(&root, path.as_deref(), trusted, DRAW_TIMEOUT))
+                });
                 return true;
             }
             "diagram_open" => {
                 let asked = Asked::of(m);
                 let path = std::env::var_os("PATH");
-                match asked.page(side.workspace().root(), path.as_deref()).and_then(|page| system_open(&page)) {
+                let root = side.workspace().root();
+                let trusted = crate::ide_trust::trusted(&side.data, root);
+                match asked.page(root, path.as_deref(), trusted).and_then(|page| system_open(&page)) {
                     Ok(()) => json!({"type": "diagram_open", "id": asked.id}),
                     Err(e) => json!({"type": "diagram_open", "id": asked.id, "error": e}),
                 }
@@ -225,17 +234,25 @@ enum Drawer {
     Chrome { chrome: PathBuf, mermaid: PathBuf },
 }
 
-/// A program by its name in one of `PATH`'s folders (with Windows' endings there).
-fn on_path(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+/// A program by its name in one of `PATH`'s folders (with Windows' endings there), the first that `ok` takes.
+fn on_path(name: &str, path: Option<&OsStr>, ok: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let endings: &[&str] = if cfg!(windows) { &[".cmd", ".exe", ""] } else { &[""] };
     std::env::split_paths(path?)
         .flat_map(|d| endings.iter().map(move |e| d.join(format!("{name}{e}"))))
-        .find(|c| c.is_file())
+        .find(|c| c.is_file() && ok(c))
+}
+
+/// Whether a file found to draw with may be used: any in a trusted folder, else only one from outside the project.
+/// The project's own is refused however it was found: in its `node_modules`, in a folder of it on `PATH`, by a
+/// `PATH` folder named from wherever this program was started (`node_modules/.bin`, `.`), or by a link into it.
+fn usable(found: &Path, root: &Path, trusted: bool) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    trusted || !(found.is_relative() || found.starts_with(root) || real(found).starts_with(real(root)))
 }
 
 /// The local mermaid.js: the project's own, else the one npm keeps globally (beside a program on `PATH`), or the
-/// one mermaid-cli carries.
-fn mermaid_js(root: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
+/// one mermaid-cli carries. The project's only in a trusted folder.
+fn mermaid_js(root: &Path, path: Option<&OsStr>, trusted: bool) -> Option<PathBuf> {
     let dist = |modules: &Path| {
         [
             modules.join("mermaid/dist/mermaid.min.js"),
@@ -249,22 +266,24 @@ fn mermaid_js(root: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
             places.extend(dist(&prefix.join("node_modules")));
         }
     }
-    places.into_iter().find(|p| p.is_file())
+    places.into_iter().find(|p| p.is_file() && usable(p, root, trusted))
 }
 
 /// What draws diagrams here: mermaid-cli (the project's, else on `PATH`), else a Chrome with a local mermaid.js.
-fn drawer(root: &Path, path: Option<&OsStr>) -> Option<Drawer> {
+/// What is the project's own only in a trusted folder.
+fn drawer(root: &Path, path: Option<&OsStr>, trusted: bool) -> Option<Drawer> {
+    let ok = |p: &Path| usable(p, root, trusted);
     let own = root.join("node_modules/.bin/mmdc");
-    if own.is_file() {
+    if own.is_file() && ok(&own) {
         return Some(Drawer::Mmdc(own));
     }
-    if let Some(mmdc) = on_path("mmdc", path) {
+    if let Some(mmdc) = on_path("mmdc", path, ok) {
         return Some(Drawer::Mmdc(mmdc));
     }
     let chrome = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"]
         .into_iter()
-        .find_map(|name| on_path(name, path))?;
-    Some(Drawer::Chrome { chrome, mermaid: mermaid_js(root, path)? })
+        .find_map(|name| on_path(name, path, ok))?;
+    Some(Drawer::Chrome { chrome, mermaid: mermaid_js(root, path, trusted)? })
 }
 
 /// A folder of its own for one drawing, gone when dropped.
@@ -344,7 +363,7 @@ impl Asked {
     }
 
     /// The reply: the diagram drawn, or why not.
-    fn drawn(&self, root: &Path, path: Option<&OsStr>, timeout: Duration) -> Value {
+    fn drawn(&self, root: &Path, path: Option<&OsStr>, trusted: bool, timeout: Duration) -> Value {
         let reply = |field: &str, v: Value| json!({"type": "diagram", "id": self.id, field: v});
         if self.kind != "mermaid" {
             return reply("error", json!(format!("A {} diagram is not drawn here.", self.kind)));
@@ -352,11 +371,16 @@ impl Asked {
         if self.source.trim().is_empty() || self.source.len() > MOST_SOURCE {
             return reply("error", json!("The diagram is empty, or longer than 64 KB."));
         }
-        let Some(drawer) = drawer(root, path) else {
-            let mut r = reply(
-                "error",
-                json!("Nothing here draws diagrams: install mermaid-cli (npm install -g @mermaid-js/mermaid-cli)."),
-            );
+        let Some(drawer) = drawer(root, path, trusted) else {
+            let install = "install mermaid-cli (npm install -g @mermaid-js/mermaid-cli)";
+            let why = if !trusted && drawer(root, path, true).is_some() {
+                format!(
+                    "This folder's own mermaid-cli or mermaid.js draws diagrams only once it is trusted; or {install}."
+                )
+            } else {
+                format!("Nothing here draws diagrams: {install}.")
+            };
+            let mut r = reply("error", json!(why));
             r["missing"] = json!(true);
             return r;
         };
@@ -383,10 +407,14 @@ impl Asked {
                 std::fs::read_to_string(dir.0.join("out.svg")).map_err(|_| "mmdc drew nothing".to_string())
             }
             Drawer::Chrome { chrome, mermaid } => {
-                write("page.html", &self.page_html(&file_url(mermaid), true))?;
+                let js = std::fs::read_to_string(mermaid).map_err(|e| format!("mermaid.js could not be read: {e}"))?;
+                write("page.html", &self.page_html(&Mermaid::Inline(&js), true))?;
                 let mut cmd = std::process::Command::new(chrome);
                 cmd.args(["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check"]);
-                cmd.args(["--allow-file-access-from-files", "--virtual-time-budget=15000", "--dump-dom"]);
+                // No network: every request, a local address's too, goes to a proxy that is not there, so a page
+                // that sends itself elsewhere reaches nothing (its policy stops its own requests already).
+                cmd.args(["--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=<-loopback>"]);
+                cmd.args(["--virtual-time-budget=15000", "--dump-dom"]);
                 cmd.arg(format!("--user-data-dir={}", dir.0.join("profile").display()));
                 cmd.arg(file_url(&dir.0.join("page.html")));
                 dumped(&run(cmd, &dir.0, timeout)?)
@@ -394,11 +422,11 @@ impl Asked {
         }
     }
 
-    /// A page that draws the diagram with the mermaid.js at this address. For a headless Chrome to print, into its
-    /// body's text as `SVG:` and the SVG's base64 (`ERR:` and the error's); else on the page, for a person.
-    fn page_html(&self, mermaid: &str, dump: bool) -> String {
-        // In a script, so nothing in the source closes it.
-        let source = serde_json::to_string(&self.source).unwrap_or_default().replace("</", "<\\/");
+    /// A page that draws the diagram with this mermaid.js. For a headless Chrome to print, into its body's text as
+    /// `SVG:` and the SVG's base64 (`ERR:` and the error's); else on the page, for a person. A page with mermaid.js
+    /// in it loads nothing: its policy lets it run only its own scripts, and fetch, show or send nothing elsewhere.
+    fn page_html(&self, mermaid: &Mermaid, dump: bool) -> String {
+        let source = in_script(&serde_json::to_string(&self.source).unwrap_or_default());
         let config = self.config().to_string();
         let b64 = "(s => btoa(unescape(encodeURIComponent(s))))";
         let error = "String(e && e.message || e)";
@@ -411,29 +439,67 @@ impl Asked {
             ("document.body.innerHTML = svg".to_string(), format!("document.body.textContent = {error}"))
         };
         let (background, color) = if self.dark { ("#1e1e1e", "#cccccc") } else { ("#ffffff", "#3b3b3b") };
+        let (policy, mermaid) = match mermaid {
+            Mermaid::At(url) => (String::new(), format!("<script src=\"{url}\"></script>")),
+            Mermaid::Inline(js) => (
+                "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; \
+                 script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:\">"
+                    .to_string(),
+                format!("<script>{}</script>", in_script(js)),
+            ),
+        };
         format!(
-            "<!doctype html><meta charset=\"utf-8\"><title>Diagram</title>\
+            "<!doctype html><meta charset=\"utf-8\">{policy}<title>Diagram</title>\
              <style>body{{margin:24px;background:{background};color:{color};font-family:sans-serif}}</style>\
-             <body><script src=\"{mermaid}\"></script><script>(async () => {{ try {{ mermaid.initialize({config}); \
+             <body>{mermaid}<script>(async () => {{ try {{ mermaid.initialize({config}); \
              const {{ svg }} = await mermaid.render('diagram', {source}); {ok} }} catch (e) {{ {fail} }} }})()\
              </script>"
         )
     }
 
     /// A page of its own the browser opens, drawing the diagram.
-    fn page(&self, root: &Path, path: Option<&OsStr>) -> Result<PathBuf, String> {
+    fn page(&self, root: &Path, path: Option<&OsStr>, trusted: bool) -> Result<PathBuf, String> {
         if self.source.len() > MOST_SOURCE {
             return Err("The diagram is longer than 64 KB.".into());
         }
-        let mermaid = mermaid_js(root, path).map(|p| file_url(&p)).unwrap_or_else(|| MERMAID_CDN.to_string());
+        let mermaid = mermaid_js(root, path, trusted).map(|p| file_url(&p)).unwrap_or_else(|| MERMAID_CDN.to_string());
         let dir = std::env::temp_dir().join("code-arena-diagrams");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let mut h = std::collections::hash_map::DefaultHasher::new();
         std::hash::Hash::hash(&(&self.source, self.dark), &mut h);
         let page = dir.join(format!("{:016x}.html", std::hash::Hasher::finish(&h)));
-        std::fs::write(&page, self.page_html(&mermaid, false)).map_err(|e| e.to_string())?;
+        std::fs::write(&page, self.page_html(&Mermaid::At(&mermaid), false)).map_err(|e| e.to_string())?;
         Ok(page)
     }
+}
+
+/// The mermaid.js a page draws with: at an address, or put into the page whole.
+enum Mermaid<'a> {
+    At(&'a str),
+    Inline(&'a str),
+}
+
+/// Script text made safe inside a page's `<script>`: nothing in it ends the element (`</script`, in any case) or
+/// makes the page read on past its end (`<!--`). Each is written as the same text in a string, a regular expression
+/// or a comment, which is where a library or a diagram's source has them.
+fn in_script(js: &str) -> String {
+    let lower = js.to_ascii_lowercase();
+    let mut out = String::with_capacity(js.len() + 16);
+    let mut at = 0;
+    while let Some(c) = js[at..].chars().next() {
+        let rest = &lower[at..];
+        if rest.starts_with("</script") {
+            out.push_str("<\\/");
+            at += 2;
+        } else if rest.starts_with("<!--") {
+            out.push_str("<\\x21");
+            at += 2;
+        } else {
+            out.push(c);
+            at += c.len_utf8();
+        }
+    }
+    out
 }
 
 /// A file's address for a browser.
@@ -562,54 +628,166 @@ mod tests {
         std::fs::create_dir_all(&root).expect("dir");
         std::fs::create_dir_all(&bin).expect("dir");
         let path = bin.clone().into_os_string();
-        assert_eq!(drawer(&root, Some(&path)), None);
+        let found = |trusted| drawer(&root, Some(&path), trusted);
+        assert_eq!((found(false), found(true)), (None, None));
         std::fs::write(bin.join("chromium"), "").expect("w");
-        assert_eq!(drawer(&root, Some(&path)), None, "Chrome alone has no mermaid.js");
+        assert_eq!(found(true), None, "Chrome alone has no mermaid.js");
         let global = d.path().join("prefix/lib/node_modules/mermaid/dist");
         std::fs::create_dir_all(&global).expect("dir");
         std::fs::write(global.join("mermaid.min.js"), "").expect("w");
-        assert_eq!(
-            drawer(&root, Some(&path)),
-            Some(Drawer::Chrome { chrome: bin.join("chromium"), mermaid: global.join("mermaid.min.js") })
-        );
+        let chrome = Some(Drawer::Chrome { chrome: bin.join("chromium"), mermaid: global.join("mermaid.min.js") });
+        assert_eq!((&found(false), &found(true)), (&chrome, &chrome));
         std::fs::write(bin.join("mmdc"), "").expect("w");
-        assert_eq!(drawer(&root, Some(&path)), Some(Drawer::Mmdc(bin.join("mmdc"))));
+        let on_path = Some(Drawer::Mmdc(bin.join("mmdc")));
+        assert_eq!(found(true), on_path);
         std::fs::create_dir_all(root.join("node_modules/.bin")).expect("dir");
         std::fs::write(root.join("node_modules/.bin/mmdc"), "").expect("w");
-        assert_eq!(drawer(&root, Some(&path)), Some(Drawer::Mmdc(root.join("node_modules/.bin/mmdc"))));
+        assert_eq!(found(true), Some(Drawer::Mmdc(root.join("node_modules/.bin/mmdc"))));
+        // The folder's own only once it is trusted: until then the one on `PATH` draws.
+        assert_eq!(found(false), on_path);
+    }
+
+    #[test]
+    fn a_folders_own_drawer_is_refused_however_it_is_found_until_the_folder_is_trusted() {
+        let d = tempfile::tempdir().expect("temp");
+        let root = d.path().join("project");
+        // A folder of the project's on `PATH`, and the npm folders beside it, are the project's own.
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).expect("dir");
+        std::fs::write(bin.join("mmdc"), "").expect("w");
+        std::fs::write(bin.join("chromium"), "").expect("w");
+        let js = root.join("lib/node_modules/mermaid/dist");
+        std::fs::create_dir_all(&js).expect("dir");
+        std::fs::write(js.join("mermaid.min.js"), "").expect("w");
+        let path = bin.clone().into_os_string();
+        assert_eq!((drawer(&root, Some(&path), false), mermaid_js(&root, Some(&path), false)), (None, None));
+        assert_eq!(drawer(&root, Some(&path), true), Some(Drawer::Mmdc(bin.join("mmdc"))));
+        assert_eq!(mermaid_js(&root, Some(&path), true), Some(js.join("mermaid.min.js")));
+        // A file by a `PATH` folder named from wherever this program started is not known to be elsewhere.
+        assert!(!usable(Path::new("node_modules/.bin/mmdc"), &root, false));
+        assert!(usable(Path::new("node_modules/.bin/mmdc"), &root, true));
+        assert!(usable(&d.path().join("elsewhere/mmdc"), &root, false));
+        // Nor is a link into the folder.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(bin.join("mmdc"), d.path().join("mmdc")).expect("link");
+            assert!(!usable(&d.path().join("mmdc"), &root, false));
+        }
     }
 
     #[test]
     fn nothing_to_draw_with_says_so_and_what_is_not_drawn_says_why() {
         let d = tempfile::tempdir().expect("temp");
-        let got = asked("graph TD; A-->B").drawn(d.path(), None, DRAW_TIMEOUT);
+        let got = asked("graph TD; A-->B").drawn(d.path(), None, false, DRAW_TIMEOUT);
         assert_eq!((got["id"].as_str(), got["missing"].as_bool()), (Some("d1"), Some(true)), "{got}");
         assert!(got["error"].as_str().is_some_and(|e| e.contains("mermaid-cli")));
-        let got = asked("  ").drawn(d.path(), None, DRAW_TIMEOUT);
+        let got = asked("  ").drawn(d.path(), None, false, DRAW_TIMEOUT);
         assert_eq!((got["error"].is_string(), got.get("missing")), (true, None));
-        let got = Asked { kind: "plantuml".into(), ..asked("a") }.drawn(d.path(), None, DRAW_TIMEOUT);
+        let got = Asked { kind: "plantuml".into(), ..asked("a") }.drawn(d.path(), None, false, DRAW_TIMEOUT);
         assert!(got["error"].as_str().is_some_and(|e| e.contains("plantuml")), "{got}");
+        // Only the folder's own would draw it: the note says it waits for the folder's trust.
+        std::fs::create_dir_all(d.path().join("node_modules/.bin")).expect("dir");
+        std::fs::write(d.path().join("node_modules/.bin/mmdc"), "").expect("w");
+        let got = asked("graph TD; A-->B").drawn(d.path(), None, false, DRAW_TIMEOUT);
+        assert_eq!(got["missing"], true, "{got}");
+        assert!(got["error"].as_str().is_some_and(|e| e.contains("only once it is trusted")), "{got}");
     }
 
     #[cfg(unix)]
     #[test]
     fn mermaid_cli_draws_into_its_file_and_its_error_and_its_slowness_are_told() {
         let d = tempfile::tempdir().expect("temp");
-        let bin = d.path().join("bin");
+        let (root, bin) = (d.path().join("project"), d.path().join("bin"));
         std::fs::create_dir_all(&bin).expect("dir");
         let path = bin.clone().into_os_string();
         // Writes the theme it was given and its input into the file after -o.
         let draws = r#"while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift;; -t) t=$2; shift;; -i) i=$2; shift;; esac; shift; done
 printf '<svg data-theme="%s">%s</svg>' "$t" "$(cat "$i")" > "$o""#;
         program(&bin, "mmdc", draws);
-        let got = asked("graph TD; A-->B").drawn(d.path(), Some(&path), DRAW_TIMEOUT);
+        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), false, DRAW_TIMEOUT);
         assert_eq!(got["svg"], r#"<svg data-theme="dark">graph TD; A-->B</svg>"#, "{got}");
         program(&bin, "mmdc", "echo 'Error: Parse error on line 2:' >&2\necho '    at parse (x.js:1)' >&2\nexit 1");
-        let got = asked("graph TD; A-->").drawn(d.path(), Some(&path), DRAW_TIMEOUT);
+        let got = asked("graph TD; A-->").drawn(&root, Some(&path), false, DRAW_TIMEOUT);
         assert_eq!(got["error"], "Error: Parse error on line 2:", "{got}");
         program(&bin, "mmdc", "sleep 5");
-        let got = asked("graph TD; A-->B").drawn(d.path(), Some(&path), Duration::from_millis(300));
+        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), false, Duration::from_millis(300));
         assert!(got["error"].as_str().is_some_and(|e| e.contains("longer than")), "{got}");
+    }
+
+    /// Through the driver, as the window asks: the folder's trust is read for each diagram.
+    #[cfg(unix)]
+    #[test]
+    fn a_folders_own_mermaid_cli_runs_only_once_the_folder_is_trusted() {
+        let d = tempfile::tempdir().expect("temp");
+        let (root, data, mark) = (d.path().join("project"), d.path().join("data"), d.path().join("ran"));
+        std::fs::create_dir_all(root.join("node_modules/.bin")).expect("dir");
+        let draws = format!(
+            r#"touch '{}'
+while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift;; esac; shift; done
+printf '<svg>own</svg>' > "$o""#,
+            mark.display()
+        );
+        program(&root.join("node_modules/.bin"), "mmdc", &draws);
+        let ws = Arc::new(ca_workspace::Workspace::open(&root, &[]).expect("ws"));
+        let (out, mut rx) = tokio::sync::broadcast::channel(16);
+        let side = Side::new(ws, Arc::default(), out, None, &data);
+        let mut draw = || -> Value {
+            let m = json!({"type": "diagram", "id": "d1", "kind": "mermaid", "source": "graph TD; A-->B"});
+            assert!(side.handle(&m));
+            serde_json::from_str(&rx.blocking_recv().expect("a reply")).expect("json")
+        };
+        // Not trusted: whatever else draws it (nothing, or the system's own mermaid-cli), the folder's does not run.
+        let got = draw();
+        assert!(!mark.exists(), "{got}");
+        assert_ne!(got["svg"], "<svg>own</svg>", "{got}");
+        let mut folders = serde_json::Map::new();
+        folders.insert(side.workspace().root().display().to_string(), json!(true));
+        std::fs::create_dir_all(&data).expect("dir");
+        std::fs::write(data.join("trust.json"), json!({"folders": folders}).to_string()).expect("w");
+        let got = draw();
+        assert_eq!(got["svg"], "<svg>own</svg>", "{got}");
+        assert!(mark.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chrome_draws_with_mermaid_js_in_its_page_reading_no_file_and_reaching_no_network() {
+        let d = tempfile::tempdir().expect("temp");
+        let (root, bin) = (d.path().join("project"), d.path().join("prefix/bin"));
+        std::fs::create_dir_all(&bin).expect("dir");
+        let global = d.path().join("prefix/lib/node_modules/mermaid/dist");
+        let own = root.join("node_modules/mermaid/dist");
+        for (dir, js) in [(&global, "var who = 'global', end = '</SCRIPT><!--';"), (&own, "var who = 'own';")] {
+            std::fs::create_dir_all(dir).expect("dir");
+            std::fs::write(dir.join("mermaid.min.js"), js).expect("w");
+        }
+        // Keeps what it was given and the page it was opened on, and prints a drawing as that page would.
+        let (args, page) = (d.path().join("args"), d.path().join("page.html"));
+        let script = format!(
+            r#"printf '%s\n' "$@" > '{}'
+for a; do last=$a; done
+cp "${{last#file://}}" '{}'
+printf '<html><head></head><body>SVG:PHN2Zy8+</body></html>'"#,
+            args.display(),
+            page.display()
+        );
+        program(&bin, "chromium", &script);
+        let path = bin.clone().into_os_string();
+        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), false, DRAW_TIMEOUT);
+        assert_eq!(got["svg"], "<svg/>", "{got}");
+        let said = std::fs::read_to_string(&args).expect("args");
+        assert!(!said.contains("--allow-file-access-from-files"), "{said}");
+        assert!(said.lines().any(|a| a == "--proxy-bypass-list=<-loopback>"), "{said}");
+        assert!(said.lines().any(|a| a == "--proxy-server=http://127.0.0.1:9"), "{said}");
+        let html = std::fs::read_to_string(&page).expect("page");
+        assert!(!html.contains("src=") && !html.contains("file:"), "{html}");
+        assert!(html.contains("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none';"), "{html}");
+        assert!(html.contains(r"var who = 'global', end = '<\/SCRIPT><\x21--';"), "{html}");
+        // The folder's own mermaid.js once it is trusted.
+        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), true, DRAW_TIMEOUT);
+        assert_eq!(got["svg"], "<svg/>", "{got}");
+        let html = std::fs::read_to_string(&page).expect("page");
+        assert!(html.contains("var who = 'own';"), "{html}");
     }
 
     #[test]
@@ -619,9 +797,14 @@ printf '<svg data-theme="%s">%s</svg>' "$t" "$(cat "$i")" > "$o""#;
         assert_eq!(dumped(&page(&format!("SVG:{}", b64("<svg/>")))), Ok("<svg/>".into()));
         assert_eq!(dumped(&page(&format!("ERR:{}", b64("Parse error")))), Err("Parse error".into()));
         // The page's own script, when mermaid.js did not run, is not read as a drawing.
-        assert!(dumped(&asked("a").page_html("file:///none.js", true)).is_err());
-        // Nothing in the source closes the script it is in.
-        let html = asked("A[\"</script>\"]").page_html("m.js", false);
-        assert_eq!(html.matches("</script>").count(), 2, "{html}");
+        assert!(dumped(&asked("a").page_html(&Mermaid::At("file:///none.js"), true)).is_err());
+        assert!(dumped(&asked("a").page_html(&Mermaid::Inline(""), true)).is_err());
+        // Nothing in the source or in mermaid.js ends the script it is in, or makes the page read past it.
+        let html = asked("A[\"</script>\"] <!--<script>").page_html(&Mermaid::Inline("s = '</Script>'"), false);
+        assert_eq!(html.to_ascii_lowercase().matches("</script").count(), 2, "{html}");
+        assert!(!html.contains("<!--"), "{html}");
+        assert_eq!(in_script("é</sCrIpt><!--x"), r"é<\/sCrIpt><\x21--x");
+        let html = asked("a").page_html(&Mermaid::At("m.js"), false);
+        assert_eq!((html.matches("</script>").count(), html.contains("Content-Security-Policy")), (2, false), "{html}");
     }
 }
