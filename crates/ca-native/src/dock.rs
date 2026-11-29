@@ -901,7 +901,7 @@ mod tests {
         assert_eq!(parts(&d), parts(&kept), "no group of their own");
         assert!(
             matches!(d.find(2), Some(Node::Tabs { views, .. })
-                if *views == [Files, Search, Scm, Changes, Problems, Sessions, Outline]),
+                if *views == [Files, Search, Scm, Sessions, Changes, Problems, Outline]),
             "{d:?}"
         );
         let terminal = d.group_of(Terminal).expect("there");
