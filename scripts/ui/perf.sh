@@ -69,7 +69,8 @@
 #   yes.*                      `yes | head -c 2G` in the terminal: Ctrl+C 20 s in (PERF_YES_CTRLC) to the terminal's
 #                              output ended (the prompt) and to `yes` gone; then the whole 2 GiB (PERF_YES_MAX, 900 s
 #                              at most): the peak memory (sampled each second, and the process's VmHWM), keys in the
-#                              editor (3 to 11 s) and the chat box (15 to 21 s), how long it took, whether the container's
+#                              editor (3 to 11 s) and the chat box (15 to 21 s), how long it took (or, not over in
+#                              time, how much `head` had written: bytes_printed, mib_per_s), whether the container's
 #                              memory limit killed the window (oom_kills, window_alive_at_end), and keys at rest after
 set -eu
 u=scripts/ui-test.sh
@@ -1056,6 +1057,19 @@ if mode == "yes":
     CMD = "clear; yes | head -c 2G"
     WL = "`yes | head -c 2G` in the terminal (notes.txt open in the editor, one message in the thread)"
 
+    def printed():
+        """The bytes `head` has written to the terminal so far (its /proc io's wchar), None with no `head` running."""
+        for p in os.listdir("/proc"):
+            if p.isdigit():
+                try:
+                    if open(f"/proc/{p}/comm").read().strip() == "head":
+                        for l in open(f"/proc/{p}/io"):
+                            if l.startswith("wchar:"):
+                                return int(l.split()[1])
+                except OSError:
+                    pass
+        return None
+
     def start_flood():
         click(*TERM_AT)
         time.sleep(0.3)
@@ -1069,6 +1083,7 @@ if mode == "yes":
     start_flood()
     time.sleep(ctrlc_after)
     rss_flooding = status(pid).get("VmRSS")
+    printed_before_key = printed()
     if procs_named("yes") == 0:
         log("ctrl-c: the flood was over before the key")
         prompt = gone = None
@@ -1100,7 +1115,8 @@ if mode == "yes":
         key("Return")
         alive_after = wait_until(TERM_R, lambda raw: zlib.crc32(raw) != before, 3) is not None
     emit_value("yes.ctrl_c.prompt_ms", prompt, WL + f", Ctrl+C {ctrlc_after:g} s in; until the terminal's output ended "
-               "(the prompt drawn)", "ms", {"rss_kb_while_flooding": rss_flooding, "shell_answers_after": alive_after})
+               "(the prompt drawn)", "ms", {"rss_kb_while_flooding": rss_flooding, "shell_answers_after": alive_after,
+                "bytes_printed_before_the_key": printed_before_key})
     emit_value("yes.ctrl_c.process_gone_ms", gone, WL + f", Ctrl+C {ctrlc_after:g} s in; until no `yes` is left",
                "ms")
     time.sleep(1.0)
@@ -1134,6 +1150,9 @@ if mode == "yes":
             break
         time.sleep(0.2)
     killed = oom_kills() - oom0
+    # How far the flood got: 2 GiB when it ended, else what `head` had written when the time was up.
+    bytes_out = 2 * 1024 ** 3 if done is not None else printed()
+    secs = done if done is not None else time.perf_counter() - t0
     window = bool(status(pid))
     st = status(pid)
     peak = max([v for _, v in trace if v] + [st.get("VmHWM") or 0])
@@ -1141,6 +1160,7 @@ if mode == "yes":
     emit_value("yes.rss_kb.peak", peak, WL + ", left to run (to its end, or " + f"{max_secs} s)", "kB",
                {"rss_kb_each_second": trace, "vmhwm_kb": st.get("VmHWM"), "rss_before_kb": rss_flooding,
                 "finished_s": done and round(done, 1), "window_alive_at_end": window, "oom_kills": killed,
+                "bytes_printed": bytes_out, "mib_per_s": bytes_out and round(bytes_out / secs / 2 ** 20, 2),
                 "cgroup_memory_peak_bytes": int(cgroup("memory.peak").strip() or 0) or None,
                 "cgroup_memory_max": cgroup("memory.max").strip() or None})
     emit("yes.editor.during_ms", [t for _, t in ed],
