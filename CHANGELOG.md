@@ -180,6 +180,16 @@ Sections used:
   two.
 - **The Agent welcome stays in its place.** When the Agent view is short, its 'What should we work
   on?' words are cut at their place instead of being drawn over the view's title.
+- **An idle window no longer repaints.** Carets and text boxes blink only while they have the focus;
+  before, every editor, Find box, chat box and text box on screen kept redrawing the whole window,
+  even hidden or unfocused. A window left alone now uses no CPU, where it used up to two thirds of a
+  core after the Search view had been shown.
+- **A caret set not to blink stays still.** With `editor.cursorBlinking` set to solid, the caret no
+  longer redraws the window twice a second.
+- **Spinners turn in step.** The status bar's, the tool calls', the jobs', the tasks', the sync
+  item's and the sessions' spinners, the chat's blinking block and the sessions' beating dot all
+  move on one window clock. A turn redraws the window once a tick instead of once for each, and
+  nothing ticks once nothing is running.
 
 ## v0.6.0 (2026-11-28)
 
