@@ -14,6 +14,16 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v0.6.3 (2026-11-29)
+
+A hotfix for the native window on a GPU: in 0.6.1 and 0.6.2 it stopped drawing as soon as a message was sent.
+
+### :bug: Bugs fixed
+
+- **The window keeps drawing once a turn begins.** The GPU renderer cut the busy spinner's ring into an endless
+  number of pieces, so its first paint never ended: after a message was sent the picture froze and one core
+  stayed busy. The ring is now cut into a few pieces, as fills already were. The CPU renderer was not affected.
+
 ## v0.6.2 (2026-11-29)
 
 Packages for every system: macOS (Apple silicon and Intel), Windows (x64 and arm64) and Linux (x64 and arm64,
