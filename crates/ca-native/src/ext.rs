@@ -170,6 +170,7 @@ pub const MODULES: &[Module] = &[
     module!(help_text),
     module!(indent),
     module!(inline_complete),
+    module!(jobs),
     module!(keymap),
     module!(keymap::defaults),
     module!(keymap::editor),

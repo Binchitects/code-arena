@@ -1,0 +1,472 @@
+//! Every job the IDE follows, in one list: the agent's commands, the tasks and runs of the folder, the debug
+//! sessions, the sub-agents, the schedules' runs, the Arena agents' runs it started and the loops, each as a
+//! `ca_core::job::Job`. Each kind keeps its own store; this area only reads them (it keeps no list of its own), and
+//! a stop goes to each store's own.
+//!
+//! The stores that end with the IDE and are not on disk already keep each job's record in the data folder's
+//! `jobs/` as it begins and as it ends (the sub-agents, from `ide_agents`; the Arena runs, here): one file per job,
+//! with the process that ran it. A record still running whose process has ended reads interrupted, and is written so
+//! when a driver starts. The schedules' runs have records of their own (`schedules.rs`).
+//!
+//! One of the IDE's areas: `ide_ext` says how an area joins the driver.
+//!
+//! Messages, all answered while a turn runs too:
+//! - `jobs` [T]: answered by `jobs{items}`, every job (newest first) as `{id, kind, title, scope: {mode, folder,
+//!   edits}, state, owner, started_ms, ended_ms, result, question}`. `kind` is shell | task | debug | sub-agent |
+//!   schedule | arena | loop; `state` running | waiting | completed | failed | interrupted | stopped.
+//! - `job_stop{id}` [T]: the job stopped by its own store; answered by `job_stop{id, text | error}`, then `jobs`.
+//!   Arena has no way to stop a run (it goes on there), and a schedule's run is stopped where it runs.
+//! - `job_open{id}` [T]: where the job is shown, answered by `job_open{id, kind, …}` with one of `job` (the
+//!   agent's command: `job_output{id}`), `terminal`, `debug_session`, `agent_task` (`agent_task{id}`), `log` (a
+//!   schedule run's output), `arena_run` (`arena_agent_run_get{run}`) or `loop`; or `job_open{id, error}`.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use ca_core::job::{Job, Kind, State};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::ide_ext::{Area, Rule, Shared, kind, send};
+use crate::schedules::{self, Outcome, Proc};
+
+/// This area in the driver.
+pub struct Here;
+
+/// Whether this driver has written its records of those before it (once for its life).
+#[derive(Default)]
+struct Swept(AtomicBool);
+
+impl Area for Here {
+    const MESSAGES: &'static [(&'static str, Rule)] =
+        &[("jobs", Rule::Turn), ("job_stop", Rule::Turn), ("job_open", Rule::Turn)];
+
+    fn start(sh: &Shared) {
+        if sh.kept.of::<Swept>().0.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let dir = sh.paths.jobs_dir();
+        tokio::task::spawn_blocking(move || sweep(&dir));
+    }
+
+    fn shared(sh: &Shared, m: &Value) -> bool {
+        let (sh, m) = (sh.clone(), m.clone());
+        let id = m["id"].as_str().unwrap_or("").to_string();
+        match kind(&m) {
+            "jobs" => {
+                tokio::task::spawn_blocking(move || send(&sh.out, message(&sh)));
+            }
+            "job_stop" => {
+                tokio::task::spawn_blocking(move || {
+                    let reply = match stop(&sh, &id) {
+                        Ok(text) => json!({"type": "job_stop", "id": id, "text": text}),
+                        Err(e) => json!({"type": "job_stop", "id": id, "error": e}),
+                    };
+                    send(&sh.out, reply);
+                    send(&sh.out, message(&sh));
+                });
+            }
+            "job_open" => {
+                tokio::task::spawn_blocking(move || send(&sh.out, open(&sh, &id)));
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// Now, in milliseconds since 1970.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The `jobs` reply.
+fn message(sh: &Shared) -> Value {
+    json!({"type": "jobs", "items": list(sh)})
+}
+
+/// Every job, newest first: each store's own, read as it is now.
+pub fn list(sh: &Shared) -> Vec<Job> {
+    let mut all = shell_jobs(sh);
+    all.extend(crate::ide_tasks::jobs(sh));
+    all.extend(crate::ide_dap::jobs(sh));
+    all.extend(crate::ide_agents::jobs(sh));
+    all.extend(crate::ide_goal::loop_jobs(sh));
+    all.extend(schedule_jobs(&sh.paths.config));
+    merged(all, recorded(&sh.paths.jobs_dir()))
+}
+
+/// What the stores hold, and the records of those they no longer hold (an IDE before this one ran them), newest
+/// first.
+fn merged(mut all: Vec<Job>, records: Vec<Job>) -> Vec<Job> {
+    for r in records {
+        if !all.iter().any(|j| j.id == r.id) {
+            all.push(r);
+        }
+    }
+    all.sort_by_key(|j| std::cmp::Reverse(j.started_ms));
+    all
+}
+
+/// The agent's commands of the session (`shell:N`).
+fn shell_jobs(sh: &Shared) -> Vec<Job> {
+    let Some(jobs) = &sh.jobs else { return vec![] };
+    jobs.list()
+        .into_iter()
+        .map(|i| {
+            let (state, result) = match i.exit {
+                _ if i.running => (State::Running, i.background.then(|| "in the background".to_string())),
+                _ if i.stopped => (State::Stopped, None),
+                Some(0) => (State::Completed, None),
+                Some(c) => (State::Failed, Some(format!("exit code {c}"))),
+                None => (State::Failed, Some("ended without an exit code".to_string())),
+            };
+            let mut j = Job::new(Kind::Shell, &i.id.to_string(), i.command.clone(), state);
+            j.scope = ca_core::job::Scope { mode: sh.was.mode.clone(), folder: sh.folder.clone(), edits: true };
+            j.owner = Some(sh.session.clone());
+            (j.started_ms, j.ended_ms, j.result) = (Some(i.started_ms), i.ended_ms, result);
+            j
+        })
+        .collect()
+}
+
+/// The schedules' kept runs (`schedule:NAME/RUN`): a run marked running whose processes have all ended was
+/// interrupted.
+fn schedule_jobs(config: &Path) -> Vec<Job> {
+    let Ok(all) = schedules::load(config) else { return vec![] };
+    let now = schedules::now();
+    let mut jobs = Vec::new();
+    for s in &all {
+        for r in schedules::runs(config, &s.name) {
+            jobs.push(schedule_job(s, &r, now));
+        }
+    }
+    jobs
+}
+
+fn schedule_job(s: &schedules::Schedule, r: &schedules::Run, now: i64) -> Job {
+    let (state, result) = match r.outcome {
+        Outcome::Running if r.live(now) => (State::Running, None),
+        Outcome::Running | Outcome::Interrupted => (State::Interrupted, None),
+        Outcome::Ok => (State::Completed, None),
+        Outcome::Failed { .. } => (State::Failed, Some(r.words(now))),
+        Outcome::Stopped => (State::Stopped, None),
+    };
+    let mut j = Job::new(Kind::Schedule, &format!("{}/{}", s.name, r.id), s.name.clone(), state);
+    let mode = s.mode.clone();
+    j.scope = ca_core::job::Scope { edits: mode != "plan", mode, folder: s.folder.display().to_string() };
+    j.owner = r.session.clone();
+    j.started_ms = u64::try_from(r.started).ok().map(|t| t * 1000);
+    j.ended_ms = r.ended.and_then(|t| u64::try_from(t).ok()).map(|t| t * 1000);
+    j.result = result;
+    j
+}
+
+/// `job_stop`: the job stopped by its own store. What it said, or why it was not.
+fn stop(sh: &Shared, id: &str) -> Result<String, String> {
+    let Some(job) = list(sh).into_iter().find(|j| j.id == id) else {
+        return Err("There is no such job.".into());
+    };
+    if job.state.ended() {
+        return Err("That job has ended already.".into());
+    }
+    let Some((kind, own)) = Job::own_id(id) else { return Err("There is no such job.".into()) };
+    match kind {
+        Kind::Shell => {
+            let n = own.parse::<u32>().map_err(|_| "There is no such job.".to_string())?;
+            match sh.jobs.as_ref().is_some_and(|j| j.stop(n)) {
+                true => Ok(format!("Stopped {}.", job.title)),
+                false => Err("That job has ended already.".into()),
+            }
+        }
+        Kind::Task => {
+            crate::ide_tasks::stop(sh, own);
+            Ok(format!("Stopped the task {own}."))
+        }
+        Kind::Debug => match own.split_once(':') {
+            Some(("run", name)) => {
+                crate::ide_dap::run::stop(sh, &json!({"terminal": crate::ide_dap::run::terminal_of(sh, name)}));
+                Ok(format!("Stopped {name}."))
+            }
+            Some(("session", s)) if sh.kept.of::<crate::ide_dap::session::Sessions>().stop(s) => {
+                Ok(format!("Stopped the debug session {}.", job.title))
+            }
+            _ => Err("That job has ended already.".into()),
+        },
+        Kind::SubAgent => crate::ide_agents::stop_job(sh, own),
+        Kind::Loop => {
+            // The loops are the session's: stopped between turns, as the Loops form stops one.
+            let n = own.parse::<u32>().map_err(|_| "There is no such job.".to_string())?;
+            sh.post(json!({"type": "loop_stop", "id": n}));
+            Ok(format!("Stopping loop {n}."))
+        }
+        Kind::Schedule => {
+            Err("A schedule's run is stopped where it runs (its terminal, or the system's timer): not here yet.".into())
+        }
+        Kind::Arena => Err("Arena has no way to stop a run from here: it goes on in Arena.".into()),
+    }
+}
+
+/// `job_open`: where the job is shown.
+fn open(sh: &Shared, id: &str) -> Value {
+    let no = |e: &str| json!({"type": "job_open", "id": id, "error": e});
+    let Some((kind, own)) = Job::own_id(id) else { return no("There is no such job.") };
+    let mut v = json!({"type": "job_open", "id": id, "kind": kind});
+    let (key, at) = match kind {
+        Kind::Shell => ("job", own.parse::<u64>().map(Value::from).unwrap_or_default()),
+        Kind::Task => ("terminal", json!(crate::ide_tasks::terminal_of(sh, own))),
+        Kind::Debug => match own.split_once(':') {
+            Some(("run", name)) => ("terminal", json!(crate::ide_dap::run::terminal_of(sh, name))),
+            Some(("session", s)) => ("debug_session", json!(s)),
+            _ => return no("There is no such job."),
+        },
+        Kind::SubAgent => ("agent_task", json!(own.split_once('/').map_or(own, |(_, call)| call))),
+        Kind::Schedule => {
+            let (name, run) = own.split_once('/').unwrap_or((own, ""));
+            let found = schedules::runs(&sh.paths.config, name).into_iter().find(|r| r.id == run);
+            ("log", json!(found.map(|r| r.log.display().to_string())))
+        }
+        Kind::Arena => ("arena_run", json!(own)),
+        Kind::Loop => ("loop", own.parse::<u64>().map(Value::from).unwrap_or_default()),
+    };
+    if at.is_null() {
+        return no("There is nothing of that job's to show now.");
+    }
+    v[key] = at;
+    v
+}
+
+// Records
+
+/// The most records kept: the oldest that ended go first.
+const MOST_RECORDS: usize = 200;
+
+/// A job's record: the job as it was last told, and the process that ran it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Record {
+    #[serde(flatten)]
+    job: Job,
+    runner: Proc,
+}
+
+/// The file a job's record is kept in: its id, as hex (ids hold `/` and `:`).
+fn file_of(dir: &Path, id: &str) -> PathBuf {
+    let hex: String = id.bytes().map(|b| format!("{b:02x}")).collect();
+    dir.join(format!("{hex}.json"))
+}
+
+/// A job's record written, as run by this process (through a temporary file, then renamed over it).
+pub fn keep(dir: &Path, job: &Job) {
+    write(dir, &Record { job: job.clone(), runner: Proc::of(std::process::id()) });
+}
+
+fn write(dir: &Path, r: &Record) {
+    let f = file_of(dir, &r.job.id);
+    let tmp = f.with_extension(format!("{}.tmp", std::process::id()));
+    let Ok(text) = serde_json::to_string(r) else { return };
+    let _ = std::fs::create_dir_all(dir);
+    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &f).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn records(dir: &Path) -> Vec<Record> {
+    let Ok(d) = std::fs::read_dir(dir) else { return vec![] };
+    d.flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter_map(|p| serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok())
+        .collect()
+}
+
+/// What a job that its runner left at work says: the IDE ended first.
+fn interrupted(job: &mut Job) {
+    job.state = State::Interrupted;
+    job.question = None;
+    job.result = Some(match job.kind {
+        Kind::Arena => "The IDE that followed it closed: it may go on in Arena.".into(),
+        _ => "The IDE that ran it closed before it ended.".into(),
+    });
+}
+
+/// The records, as they read now: one at work whose runner has ended was interrupted.
+fn recorded(dir: &Path) -> Vec<Job> {
+    records(dir)
+        .into_iter()
+        .map(|mut r| {
+            if !r.job.state.ended() && r.runner.alive() == Some(false) {
+                interrupted(&mut r.job);
+            }
+            r.job
+        })
+        .collect()
+}
+
+/// When a driver starts: the records at work whose runner has ended written interrupted (where processes are not
+/// looked at, every one at work: the IDE before this one ended), and the oldest past the most let go.
+fn sweep(dir: &Path) {
+    let mut all = records(dir);
+    let now = now_ms();
+    for r in all.iter_mut() {
+        if !r.job.state.ended() && r.runner.alive() != Some(true) {
+            interrupted(&mut r.job);
+            r.job.ended_ms = Some(now);
+            write(dir, r);
+        }
+    }
+    all.sort_by_key(|r| std::cmp::Reverse(r.job.ended_ms.or(r.job.started_ms)));
+    for r in all.iter().filter(|r| r.job.state.ended()).skip(MOST_RECORDS) {
+        let _ = std::fs::remove_file(file_of(dir, &r.job.id));
+    }
+}
+
+/// An Arena agent's run started from the IDE: its record, at work.
+pub fn arena_started(sh: &Shared, agent: &str, run: &str, text: &str) {
+    let title = if text.trim().is_empty() { agent.to_string() } else { format!("{agent}: {}", text.trim()) };
+    let mut j = Job::new(Kind::Arena, run, title.chars().take(120).collect::<String>(), State::Running);
+    j.owner = Some(sh.session.clone());
+    j.started_ms = Some(now_ms());
+    keep(&sh.paths.jobs_dir(), &j);
+}
+
+/// An Arena run as it was read: its record, when the IDE started it, brought up to date (`status`: Arena's
+/// running | waiting | done | failed | stopped).
+pub fn arena_seen(sh: &Shared, run: &str, status: &str, said: &str) {
+    let dir = sh.paths.jobs_dir();
+    let Ok(text) = std::fs::read_to_string(file_of(&dir, &format!("arena:{run}"))) else { return };
+    let Ok(mut r) = serde_json::from_str::<Record>(&text) else { return };
+    let state = match status {
+        "done" => State::Completed,
+        "failed" => State::Failed,
+        "stopped" => State::Stopped,
+        "waiting" => State::Waiting,
+        _ => State::Running,
+    };
+    if r.job.state == state {
+        return;
+    }
+    r.job.state = state;
+    r.job.question = (state == State::Waiting).then(|| said.to_string());
+    r.job.result = (state != State::Waiting).then(|| said.to_string());
+    if state.ended() {
+        r.job.ended_ms = Some(now_ms());
+    }
+    r.runner = Proc::of(std::process::id());
+    write(&dir, &r);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(kind: Kind, own: &str, state: State, started: u64) -> Job {
+        let mut j = Job::new(kind, own, own, state);
+        j.started_ms = Some(started);
+        j
+    }
+
+    /// A process that has ended: a child waited for.
+    #[cfg(target_os = "linux")]
+    fn gone() -> Proc {
+        let mut c = std::process::Command::new("true").spawn().expect("runs");
+        let p = Proc::of(c.id());
+        c.wait().expect("ends");
+        p
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_record_left_at_work_by_an_ide_that_ended_is_interrupted_and_one_of_a_running_ide_is_not() {
+        let d = tempfile::tempdir().expect("temp");
+        let dir = d.path().join("jobs");
+        let gone = gone();
+        let mine = Proc::of(std::process::id());
+        let at_work = |own: &str, runner: &Proc| Record {
+            job: job(Kind::SubAgent, own, State::Running, 1),
+            runner: runner.clone(),
+        };
+        write(&dir, &at_work("s/left", &gone));
+        write(&dir, &at_work("s/alive", &mine));
+        write(&dir, &Record { job: job(Kind::SubAgent, "s/done", State::Completed, 2), runner: gone.clone() });
+        write(&dir, &Record { job: job(Kind::Arena, "r1", State::Waiting, 3), runner: gone });
+        let state = |all: &[Job], id: &str| all.iter().find(|j| j.id == id).map(|j| j.state);
+        // Read before any driver swept: told apart already.
+        let read = recorded(&dir);
+        assert_eq!(state(&read, "sub-agent:s/left"), Some(State::Interrupted));
+        assert_eq!(state(&read, "sub-agent:s/alive"), Some(State::Running));
+        assert_eq!(state(&read, "sub-agent:s/done"), Some(State::Completed));
+        // A driver starts: what was left is written interrupted, with when it was found so.
+        sweep(&dir);
+        let after: Vec<Record> = records(&dir);
+        let left = after.iter().find(|r| r.job.id == "sub-agent:s/left").expect("kept");
+        assert_eq!(left.job.state, State::Interrupted);
+        assert!(left.job.ended_ms.is_some());
+        let arena = after.iter().find(|r| r.job.id == "arena:r1").expect("kept");
+        assert_eq!((arena.job.state, arena.job.question.as_deref()), (State::Interrupted, None));
+        assert!(arena.job.result.as_deref().is_some_and(|r| r.contains("go on in Arena")), "{:?}", arena.job.result);
+        assert_eq!(after.iter().find(|r| r.job.id == "sub-agent:s/alive").map(|r| r.job.state), Some(State::Running));
+    }
+
+    #[test]
+    fn a_job_its_store_holds_is_listed_once_and_the_newest_first() {
+        let held = vec![job(Kind::SubAgent, "s/a", State::Running, 5), job(Kind::Shell, "1", State::Completed, 9)];
+        let records =
+            vec![job(Kind::SubAgent, "s/a", State::Interrupted, 5), job(Kind::SubAgent, "s/b", State::Failed, 7)];
+        let all = merged(held, records);
+        let ids: Vec<(&str, State)> = all.iter().map(|j| (j.id.as_str(), j.state)).collect();
+        assert_eq!(
+            ids,
+            [("shell:1", State::Completed), ("sub-agent:s/b", State::Failed), ("sub-agent:s/a", State::Running)]
+        );
+    }
+
+    #[test]
+    fn the_oldest_ended_records_are_let_go() {
+        let d = tempfile::tempdir().expect("temp");
+        let mine = Proc::of(std::process::id());
+        for i in 0..MOST_RECORDS + 3 {
+            let mut j = job(Kind::SubAgent, &format!("s/{i}"), State::Completed, i as u64);
+            j.ended_ms = Some(i as u64);
+            write(d.path(), &Record { job: j, runner: mine.clone() });
+        }
+        sweep(d.path());
+        let left = records(d.path());
+        assert_eq!(left.len(), MOST_RECORDS);
+        assert!(!left.iter().any(|r| r.job.id == "sub-agent:s/0" || r.job.id == "sub-agent:s/2"));
+    }
+
+    #[test]
+    fn a_schedules_run_is_a_job_with_its_outcome() {
+        let s = schedules::Schedule {
+            name: "nightly".into(),
+            prompt: "p".into(),
+            folder: PathBuf::from("/w"),
+            every: 86400,
+            at: None,
+            mode: "auto-edit".into(),
+            model: None,
+            added: 0,
+            off: false,
+            last: None,
+        };
+        let run = |outcome| schedules::Run {
+            id: "20261129-090000.000".into(),
+            runner: Proc { pid: u32::MAX, start: Some(1) },
+            pid: None,
+            started: 100,
+            ended: Some(160),
+            outcome,
+            session: Some("s9".into()),
+            log: PathBuf::from("/l.log"),
+        };
+        let j = schedule_job(&s, &run(Outcome::Failed { code: Some(2) }), 200);
+        assert_eq!((j.id.as_str(), j.state), ("schedule:nightly/20261129-090000.000", State::Failed));
+        assert_eq!(j.result.as_deref(), Some("failed (exit code 2)"));
+        assert_eq!((j.started_ms, j.ended_ms, j.owner.as_deref()), (Some(100_000), Some(160_000), Some("s9")));
+        assert_eq!(j.scope, ca_core::job::Scope { mode: "auto-edit".into(), folder: "/w".into(), edits: true });
+        assert_eq!(schedule_job(&s, &run(Outcome::Ok), 200).state, State::Completed);
+        assert_eq!(schedule_job(&s, &run(Outcome::Stopped), 200).state, State::Stopped);
+        #[cfg(unix)]
+        assert_eq!(schedule_job(&s, &run(Outcome::Running), 200).state, State::Interrupted, "its runner is gone");
+    }
+}

@@ -259,6 +259,13 @@ struct Run {
     /// None while its preLaunchTask runs.
     terminal: Option<u64>,
     running: bool,
+    /// Its exit code, once it ended with one; and whether it ended before its program began (its preLaunchTask
+    /// failed).
+    code: Option<i64>,
+    failed: bool,
+    /// When it began and ended (milliseconds since 1970).
+    began_ms: u64,
+    ended_ms: Option<u64>,
 }
 
 /// The folder's runs, by configuration name.
@@ -277,7 +284,10 @@ impl Runs {
         match all.get(name).copied() {
             Some(r) if r.running => Err(r.terminal),
             was => {
-                all.insert(name.to_string(), Run { terminal: None, running: true });
+                all.insert(
+                    name.to_string(),
+                    Run { running: true, began_ms: crate::ide_jobs::now_ms(), ..Run::default() },
+                );
                 Ok(was.and_then(|r| r.terminal))
             }
         }
@@ -285,6 +295,11 @@ impl Runs {
 
     fn set(&self, name: &str, run: Run) {
         self.all().insert(name.to_string(), run);
+    }
+
+    /// The run of `name` as it stands (as a new one when there is none).
+    fn get(&self, name: &str) -> Run {
+        self.all().get(name).copied().unwrap_or_default()
     }
 
     /// The run whose program runs in `terminal`.
@@ -295,6 +310,35 @@ impl Runs {
 
 fn runs(sh: &Shared) -> std::sync::Arc<Runs> {
     sh.side.kept.of::<Runs>()
+}
+
+/// The folder's configurations' last runs, as jobs (`debug:run:NAME`).
+pub fn jobs(sh: &Shared) -> Vec<ca_core::job::Job> {
+    use ca_core::job::{Job, Kind, State};
+    let all = runs(sh).all().clone();
+    let folder = sh.workspace.root().display().to_string();
+    all.into_iter()
+        .map(|(name, r)| {
+            let (state, result) = match r.code {
+                _ if r.running => (State::Running, None),
+                _ if r.failed => (State::Failed, Some("its preLaunchTask failed".to_string())),
+                Some(0) => (State::Completed, None),
+                Some(c) => (State::Failed, Some(format!("exit code {c}"))),
+                // Its terminal closed: Stop, or the tab closed.
+                None => (State::Stopped, None),
+            };
+            let mut j = Job::new(Kind::Debug, &format!("run:{name}"), name.clone(), state);
+            j.scope.folder = folder.clone();
+            j.started_ms = Some(r.began_ms);
+            (j.ended_ms, j.result) = (r.ended_ms, result);
+            j
+        })
+        .collect()
+}
+
+/// The terminal a configuration's run runs in, or ran in last.
+pub fn terminal_of(sh: &Shared, name: &str) -> Option<u64> {
+    runs(sh).all().get(name).and_then(|r| r.terminal)
 }
 
 /// Every run's program ended: the folder's trust was taken back.
@@ -431,19 +475,21 @@ pub async fn start(sh: Shared, m: Value) {
     if let Some(label) = &before
         && let Err(e) = ide_tasks::run_for(&sh, book.clone(), cx.clone(), label).await
     {
-        r.set(&name, Run { terminal: replaces, running: false });
+        let ended_ms = Some(crate::ide_jobs::now_ms());
+        r.set(&name, Run { terminal: replaces, running: false, failed: true, ended_ms, ..r.get(&name) });
         send(&sh.out, json!({"type": "run_failed", "name": name, "error": e}));
         return;
     }
     let mut rx = sh.out.subscribe();
     let (program, args) = plain.command();
     let terminal = sh.side.term_start(&name, "run", &program, &args, &plain.cwd);
-    r.set(&name, Run { terminal: Some(terminal), running: true });
+    r.set(&name, Run { terminal: Some(terminal), ..r.get(&name) });
     let started = json!({"type": "run_started", "name": name, "terminal": terminal, "command": plain.line(),
         "replaces": replaces});
     send(&sh.out, started);
     let code = ide_tasks::ended(&sh, &mut rx, terminal).await;
-    r.set(&name, Run { terminal: Some(terminal), running: false });
+    let ended_ms = Some(crate::ide_jobs::now_ms());
+    r.set(&name, Run { terminal: Some(terminal), running: false, code, ended_ms, ..r.get(&name) });
     send(&sh.out, json!({"type": "run_ended", "name": name, "terminal": terminal, "code": code}));
     if let Some(label) = after {
         // Nobody waits on it: its own terminal says how it went.
@@ -560,10 +606,10 @@ mod tests {
         let r = Runs::default();
         assert_eq!(r.claim("app"), Ok(None));
         assert_eq!(r.claim("app"), Err(None), "starting: its preLaunchTask runs");
-        r.set("app", Run { terminal: Some(7), running: true });
+        r.set("app", Run { terminal: Some(7), running: true, ..Run::default() });
         assert_eq!(r.claim("app"), Err(Some(7)));
         assert_eq!(r.of_terminal(7).as_deref(), Some("app"));
-        r.set("app", Run { terminal: Some(7), running: false });
+        r.set("app", Run { terminal: Some(7), running: false, ..Run::default() });
         assert_eq!(r.of_terminal(7), None);
         assert_eq!(r.claim("app"), Ok(Some(7)), "the ended terminal it takes the place of");
     }

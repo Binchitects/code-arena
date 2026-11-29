@@ -720,12 +720,17 @@ pub fn set_build(data: &Path, root: &Path, value: &str) -> Result<(), String> {
 // Runs
 
 /// A task's last run in this folder.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Run {
     terminal: u64,
     running: bool,
     /// Ended by Terminate Task (or trust taken back), not by itself.
     stopped: bool,
+    /// Its exit code, once it ended with one.
+    code: Option<i64>,
+    /// When it began and ended (milliseconds since 1970).
+    began_ms: u64,
+    ended_ms: Option<u64>,
 }
 
 /// The folder's runs, by label.
@@ -759,7 +764,8 @@ impl Runs {
             was => {
                 let replaces = was.map(|r| r.terminal);
                 let terminal = start();
-                all.insert(label.to_string(), Run { terminal, running: true, stopped: false });
+                let began_ms = crate::ide_jobs::now_ms();
+                all.insert(label.to_string(), Run { terminal, running: true, began_ms, ..Run::default() });
                 Claim::Started { terminal, replaces }
             }
         }
@@ -1085,7 +1091,9 @@ async fn run_fresh(
                 }
                 let r = runs(&sh);
                 let stopped = r.get(&label).is_some_and(|r| r.stopped && r.terminal == terminal);
-                r.set(&label, Run { terminal, running: false, stopped });
+                let began_ms = r.get(&label).filter(|r| r.terminal == terminal).map_or(0, |r| r.began_ms);
+                let ended_ms = Some(crate::ide_jobs::now_ms());
+                r.set(&label, Run { terminal, running: false, stopped, code, began_ms, ended_ms });
                 send(
                     &sh.out,
                     json!({"type": "task_ended", "label": label, "terminal": terminal, "code": code, "stopped": stopped}),
@@ -1240,8 +1248,36 @@ pub(crate) async fn ended(sh: &Shared, rx: &mut tokio::sync::broadcast::Receiver
     }
 }
 
+/// The folder's tasks' last runs, as jobs (`task:LABEL`).
+pub(crate) fn jobs(sh: &Shared) -> Vec<ca_core::job::Job> {
+    use ca_core::job::{Job, Kind, State};
+    let all = runs(sh).0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let folder = sh.workspace.root().display().to_string();
+    all.into_iter()
+        .map(|(label, r)| {
+            let (state, result) = match r.code {
+                _ if r.running => (State::Running, None),
+                _ if r.stopped => (State::Stopped, None),
+                Some(0) => (State::Completed, None),
+                Some(c) => (State::Failed, Some(format!("exit code {c}"))),
+                None => (State::Failed, Some("ended without an exit code".to_string())),
+            };
+            let mut j = Job::new(Kind::Task, &label, label.clone(), state);
+            j.scope.folder = folder.clone();
+            j.started_ms = Some(r.began_ms);
+            (j.ended_ms, j.result) = (r.ended_ms, result);
+            j
+        })
+        .collect()
+}
+
+/// The terminal a task runs in, or ran in last.
+pub(crate) fn terminal_of(sh: &Shared, label: &str) -> Option<u64> {
+    runs(sh).get(label).map(|r| r.terminal)
+}
+
 /// Terminate Task: the task's terminal closed (its program ends), the tab left with what it showed.
-fn stop(sh: &Shared, label: &str) {
+pub(crate) fn stop(sh: &Shared, label: &str) {
     let r = runs(sh);
     let Some(run) = r.get(label).filter(|r| r.running) else {
         send(
@@ -1520,7 +1556,7 @@ mod tests {
         assert_eq!(runs.claim("build", || start(7)), Claim::Started { terminal: 7, replaces: None });
         assert_eq!(runs.claim("build", || start(8)), Claim::Running(7));
         assert_eq!(started.get(), 1);
-        runs.set("build", Run { terminal: 7, running: false, stopped: false });
+        runs.set("build", Run { terminal: 7, ..Run::default() });
         assert_eq!(runs.claim("build", || start(9)), Claim::Started { terminal: 9, replaces: Some(7) });
         assert_eq!(runs.running(), vec![("build".to_string(), 9)]);
     }

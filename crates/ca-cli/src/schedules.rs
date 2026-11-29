@@ -459,6 +459,14 @@ pub fn last(config: &Path, name: &str) -> Option<Run> {
     serde_json::from_str(&std::fs::read_to_string(newest).ok()?).ok()
 }
 
+/// A schedule's runs that are kept, oldest first.
+pub fn runs(config: &Path, name: &str) -> Vec<Run> {
+    records(&runs_folder(config, name))
+        .into_iter()
+        .filter_map(|f| serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok())
+        .collect()
+}
+
 /// A run's record written (through a temporary file, then renamed over it).
 fn record(dir: &Path, r: &Run) -> anyhow::Result<()> {
     let f = dir.join(format!("{}.json", r.id));

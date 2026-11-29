@@ -168,6 +168,26 @@ fn debuggee_env_of(env: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsSt
     env.filter(|(k, _)| k.to_str().is_none_or(|k| !crate::ide_vars::NEVER.contains(&k))).collect()
 }
 
+/// The folder's runs and the debug sessions, as jobs: `debug:run:NAME` and `debug:session:ID`.
+pub(crate) fn jobs(sh: &Shared) -> Vec<ca_core::job::Job> {
+    use ca_core::job::{Job, Kind, State};
+    let mut all = run::jobs(sh);
+    for s in sh.kept.of::<Sessions>().list() {
+        let v = s.snapshot();
+        let (state, result) = match (v["state"].as_str(), v["error"].as_str(), v["exit_code"].as_i64()) {
+            (Some("ended"), Some(e), _) => (State::Failed, Some(e.to_string())),
+            (Some("ended"), None, Some(c)) if c != 0 => (State::Failed, Some(format!("exit code {c}"))),
+            (Some("ended"), _, _) => (State::Completed, None),
+            _ => (State::Running, None),
+        };
+        let mut j = Job::new(Kind::Debug, &format!("session:{}", s.id), v["name"].as_str().unwrap_or(""), state);
+        j.scope.folder = s.launch.root.display().to_string();
+        j.result = result;
+        all.push(j);
+    }
+    all
+}
+
 /// The `debugAdapters` setting (the person's own only: a project's settings never name a program to run).
 pub fn setting(sh: &Shared) -> Value {
     crate::ide_settings::current(sh).ide("debugAdapters", None)

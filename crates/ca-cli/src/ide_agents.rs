@@ -60,7 +60,8 @@ impl Area for Here {
     }
 
     async fn before_turn(ctx: &mut Ctx<'_>, _message: &str) {
-        let watch = watch(ctx.sh.kept.of::<Book>(), ctx.sh.out.clone(), ctx.p.session.clone());
+        let kept = Record::of(ctx.sh, ctx.p.agent.policy.mode);
+        let watch = watch(ctx.sh.kept.of::<Book>(), ctx.sh.out.clone(), ctx.p.session.clone(), kept);
         if let Ok(mut c) = ctx.p.crew.lock()
             && let Some(crew) = c.as_mut()
         {
@@ -120,12 +121,87 @@ pub struct Task {
     stop: Arc<Stop>,
     /// One of the person's own tasks, not the agent's.
     yours: bool,
+    /// The mode it works in (`plan`, `auto-edit`, ...); empty until it is known.
+    mode: String,
 }
 
-/// The watch the session's crew is given for a turn: each sub-agent's news, kept and told.
-fn watch(book: Arc<Book>, out: broadcast::Sender<String>, session: String) -> ca_agent::task::Watch {
+/// Where a sub-agent's job is kept on disk as it begins and as it ends (`ide_jobs`), so that how it ended is known
+/// after the IDE closed: the jobs' folder, the session's folder and the mode it works in.
+#[derive(Clone)]
+struct Record {
+    dir: std::path::PathBuf,
+    folder: String,
+    mode: String,
+}
+
+impl Record {
+    fn of(sh: &Shared, mode: ca_agent::Mode) -> Record {
+        Record { dir: sh.paths.jobs_dir(), folder: sh.folder.clone(), mode: mode.name().to_string() }
+    }
+
+    /// The task as its job, kept.
+    fn keep(&self, t: &mut Task) {
+        if t.mode.is_empty() {
+            t.mode.clone_from(&self.mode);
+        }
+        crate::ide_jobs::keep(&self.dir, &job_of(t, &self.folder));
+    }
+}
+
+/// A task as its job: `sub-agent:SESSION/ID`.
+fn job_of(t: &Task, folder: &str) -> ca_core::job::Job {
+    use ca_core::job::{Job, Kind, State};
+    let state = match t.status {
+        "working" => State::Running,
+        "done" => State::Completed,
+        "stopped" => State::Stopped,
+        _ => State::Failed,
+    };
+    let mut j = Job::new(Kind::SubAgent, &format!("{}/{}", t.session, t.id), t.title.clone(), state);
+    j.scope = ca_core::job::Scope { mode: t.mode.clone(), folder: folder.to_string(), edits: t.edits };
+    j.owner = Some(t.session.clone());
+    j.started_ms = Some(t.began_at);
+    if t.status != "working" {
+        j.ended_ms = Some(t.began_at + t.ms);
+        j.result = t.error.clone().or_else(|| (!t.report.is_empty()).then(|| report_line(&t.report)));
+    } else if !t.now.is_empty() {
+        j.result = Some(t.now.clone());
+    }
+    j
+}
+
+/// The sub-agents of every session the driver ran, as jobs.
+pub(crate) fn jobs(sh: &Shared) -> Vec<ca_core::job::Job> {
+    sh.kept.of::<Book>().with(|b| b.iter().map(|t| job_of(t, &sh.folder)).collect())
+}
+
+/// `job_stop` of a sub-agent (`SESSION/ID`): its stop asked for. What it said, or why not.
+pub(crate) fn stop_job(sh: &Shared, own: &str) -> Result<String, String> {
+    let (session, id) = own.split_once('/').unwrap_or((&sh.session, own));
+    let said = sh.kept.of::<Book>().with(|b| stop(b, session, id));
+    match said["error"].as_str() {
+        Some(e) => Err(e.to_string()),
+        None => Ok(said["text"].as_str().unwrap_or("").to_string()),
+    }
+}
+
+/// The watch the session's crew is given for a turn: each sub-agent's news, kept and told; its job kept on disk as
+/// it begins and as it ends (not at each piece of its work).
+fn watch(book: Arc<Book>, out: broadcast::Sender<String>, session: String, kept: Record) -> ca_agent::task::Watch {
     Arc::new(move |e: SubEvent| {
-        if let Some(event) = book.with(|b| hear(b, &session, e)) {
+        let (call, turns) = match &e {
+            SubEvent::Started(b) => (b.call.clone(), true),
+            SubEvent::Ended { call, .. } => (call.clone(), true),
+            SubEvent::Step { call, .. } => (call.clone(), false),
+        };
+        let event = book.with(|b| {
+            let event = hear(b, &session, e);
+            if turns && let Some(t) = b.iter_mut().find(|t| t.id == call && t.session == session) {
+                kept.keep(t);
+            }
+            event
+        });
+        if let Some(event) = event {
             send(&out, event);
         }
     })
@@ -155,8 +231,8 @@ fn hear(book: &mut Vec<Task>, session: &str, e: SubEvent) -> Option<Value> {
             let mut t = begun(b, session);
             if let Some(was) = was.filter(|w| w.yours) {
                 // What it may do is what the person said, not what its tools could (the mode refuses the rest).
-                (t.title, t.assistant, t.yours, t.edits, t.began, t.began_at) =
-                    (was.title, was.assistant, true, was.edits, was.began, was.began_at);
+                (t.title, t.assistant, t.yours, t.edits, t.began, t.began_at, t.mode) =
+                    (was.title, was.assistant, true, was.edits, was.began, was.began_at, was.mode);
             }
             book.push(t);
             while book.len() > MOST_KEPT {
@@ -201,6 +277,7 @@ fn begun(b: Begun, session: &str) -> Task {
         step_ended: false,
         stop: b.stop,
         yours: false,
+        mode: String::new(),
     }
 }
 
@@ -379,6 +456,7 @@ fn admit(book: &mut Vec<Task>, session: &str, id: &str, asked: &Asked, mode: ca_
         session,
     );
     t.yours = true;
+    t.mode = crate::loops::unattended(mode, asked.edits).name().to_string();
     book.push(t);
     Ok(())
 }
@@ -400,7 +478,13 @@ fn new_task(sh: &Shared, m: &Value) -> Value {
     if let Err(e) = book.with(|b| admit(b, &sh.session, &id, &asked, mode)) {
         return json!({"type": "agent_task_new", "error": e});
     }
-    if let Some(r) = book.with(|b| b.iter().find(|t| t.id == id && t.session == sh.session).map(row)) {
+    let kept = Record::of(sh, mode);
+    let r = book.with(|b| {
+        let t = b.iter_mut().find(|t| t.id == id && t.session == sh.session)?;
+        kept.keep(t);
+        Some(row(t))
+    });
+    if let Some(r) = r {
         send(&sh.out, r);
     }
     let text = format!("{} started.", asked.title);
@@ -412,10 +496,15 @@ fn new_task(sh: &Shared, m: &Value) -> Value {
 /// (`loops::unattended`), never asking. Its report waits for the person's next message.
 async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: Asked, mode: ca_agent::Mode) {
     let book = sh.kept.of::<Book>();
+    let kept = Record::of(&sh, mode);
     let end = |status: &'static str, error: String| {
         let r = book.with(|b| {
             let t = b.iter_mut().find(|t| t.id == id && t.session == sh.session)?;
+            let was = t.status;
             ended(t, End { status, report: String::new(), error: Some(error) });
+            if was == "working" {
+                kept.keep(t);
+            }
             Some(row(t))
         });
         if let Some(r) = r {
@@ -460,7 +549,7 @@ async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: 
     crew.policy.mode = crate::loops::unattended(mode, asked.edits);
     crew.approver = Arc::new(ca_agent::NoAsking);
     crew.say = Arc::new(|_| {});
-    crew.watch = Some(watch(book.clone(), sh.out.clone(), sh.session.clone()));
+    crew.watch = Some(watch(book.clone(), sh.out.clone(), sh.session.clone(), kept.clone()));
     let mut ctx = crew.ctx.clone();
     ctx.call = Some(id.clone());
     let tool = ca_agent::task::TaskTool::new(Arc::new(Mutex::new(Some(crew))));

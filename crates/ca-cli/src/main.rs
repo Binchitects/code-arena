@@ -28,6 +28,7 @@ mod ide_format;
 mod ide_git;
 mod ide_goal;
 mod ide_harness;
+mod ide_jobs;
 mod ide_lsp;
 mod ide_matchers;
 mod ide_media;

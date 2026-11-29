@@ -54,6 +54,7 @@ mod icons_table;
 mod inbox;
 mod indent;
 mod inline_complete;
+mod jobs;
 mod keymap;
 mod keys_hook;
 mod language;

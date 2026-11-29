@@ -299,6 +299,30 @@ fn set_seen(sh: &Shared, seen: Vec<Seen>) {
     }
 }
 
+/// The session's loops, as jobs (`loop:N`): each runs until it is stopped, its runs counted in its result.
+pub(crate) fn loop_jobs(sh: &Shared) -> Vec<ca_core::job::Job> {
+    use ca_core::job::{Job, Kind, State};
+    let seen = sh.kept.of::<LoopsSeen>().0.lock().map(|s| s.clone()).unwrap_or_default();
+    let session = ca_agent::Mode::parse(&sh.was.mode).unwrap_or(ca_agent::Mode::Ask);
+    seen.iter()
+        .map(|l| {
+            let mut j = Job::new(Kind::Loop, &l.id.to_string(), l.prompt.clone(), State::Running);
+            let mode = crate::loops::unattended(session, l.edits).name().to_string();
+            j.scope = ca_core::job::Scope { mode, folder: sh.folder.clone(), edits: l.edits };
+            j.owner = Some(sh.session.clone());
+            let last = match l.last.load(Ordering::Relaxed) {
+                1 => ", the last ok",
+                2 => ", the last failed",
+                _ => "",
+            };
+            let runs = l.runs.load(Ordering::Relaxed);
+            let every = crate::schedules::interval_words(l.every);
+            j.result = Some(format!("every {every}: {runs} {}{last}", if runs == 1 { "run" } else { "runs" }));
+            j
+        })
+        .collect()
+}
+
 /// The loops changed: kept as seen, and the faces told.
 fn loops_changed(ctx: &mut Ctx<'_>) {
     let seen = ctx

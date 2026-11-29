@@ -146,7 +146,7 @@ impl Area for Here {
                 });
             }
             "arena_agent_run" => {
-                let (out, arena) = (sh.out.clone(), sh.arena.clone());
+                let (sh, arena) = (sh.clone(), sh.arena.clone());
                 let (id, text) =
                     (m["id"].as_str().unwrap_or("").to_string(), m["text"].as_str().unwrap_or("").to_string());
                 tokio::spawn(async move {
@@ -154,21 +154,27 @@ impl Area for Here {
                         None => json!({"type": "arena_agent_run", "id": id, "error": NO_ARENA}),
                         Some(a) => started(&a, &id, &text).await,
                     };
-                    send(&out, keyed(v, &key));
+                    if let Some(run) = v["run"].as_str() {
+                        crate::ide_jobs::arena_started(&sh, &id, run, &text);
+                    }
+                    send(&sh.out, keyed(v, &key));
                 });
             }
             "arena_agent_run_get" => {
-                let (out, arena) = (sh.out.clone(), sh.arena.clone());
+                let (sh, arena) = (sh.clone(), sh.arena.clone());
                 let run = m["run"].as_str().unwrap_or("").to_string();
                 tokio::spawn(async move {
                     let v = match arena {
                         None => json!({"type": "arena_agent_run_get", "run": run, "error": NO_ARENA}),
                         Some(a) => match a.agent_run(&run).await {
-                            Ok(r) => run_of(&r),
+                            Ok(r) => {
+                                crate::ide_jobs::arena_seen(&sh, &r.id, &r.status, &crate::automation::told(&r));
+                                run_of(&r)
+                            }
                             Err(e) => json!({"type": "arena_agent_run_get", "run": run, "error": e.to_string()}),
                         },
                     };
-                    send(&out, keyed(v, &key));
+                    send(&sh.out, keyed(v, &key));
                 });
             }
             "arena_task_run" => {

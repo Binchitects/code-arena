@@ -40,6 +40,12 @@ impl Paths {
         self.data.join("sessions")
     }
 
+    /// The records of the jobs whose own stores end with the IDE (its sub-agents, the Arena runs it follows), so
+    /// that how each ended is known after it closed.
+    pub fn jobs_dir(&self) -> PathBuf {
+        self.data.join("jobs")
+    }
+
     pub fn logs_dir(&self) -> PathBuf {
         self.data.join("logs")
     }

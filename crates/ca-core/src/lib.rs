@@ -1,6 +1,8 @@
-//! Code Arena's shared ground: its version, where it keeps things, and the `Secret` type that is never printed.
+//! Code Arena's shared ground: its version, where it keeps things, the `Secret` type that is never printed, and the
+//! `Job` every kind of work is told to the faces as.
 
 pub mod compat;
+pub mod job;
 pub mod paths;
 pub mod secret;
 
