@@ -356,6 +356,12 @@ pub fn cancel(ui: Ui) {
     answer(ui, None);
 }
 
+/// The open dialog answered with its button at `button`, as a click on it answers it.
+#[cfg(test)]
+pub fn choose(ui: Ui, button: usize) {
+    answer(ui, Some(button));
+}
+
 /// The dialog's box: the icon and the question, what follows from it, the box to tick, the buttons at the right.
 fn body(ui: Ui, state: Open, d: Dialog, buttons: Vec<Button>, b: Buttons, window: f64) -> impl IntoView {
     let t = ui.colors;

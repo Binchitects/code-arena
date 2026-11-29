@@ -53,7 +53,7 @@ impl Area for Here {
     ];
 
     fn start(sh: &Shared) {
-        crate::ide_trust::on_revoke(&sh.kept, "ide_tasks", stop_all);
+        crate::ide_trust::on_stop(&sh.kept, "ide_tasks", |sh, _| stop_all(sh));
     }
 
     fn shared(sh: &Shared, m: &Value) -> bool {
@@ -1291,7 +1291,7 @@ pub(crate) fn stop(sh: &Shared, label: &str) {
     send(&sh.out, json!({"type": "task_stop", "label": label}));
 }
 
-/// Every task that runs, stopped: the folder's trust was taken back.
+/// Every task that runs, stopped: the folder's trust was taken back, or the IDE ends.
 fn stop_all(sh: &Shared) {
     for (label, _) in runs(sh).running() {
         stop(sh, &label);

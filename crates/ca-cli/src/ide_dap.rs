@@ -76,13 +76,16 @@ impl Area for Here {
         ("debug_source", Rule::Turn),
     ];
 
-    /// The runs and the sessions stop when the folder's trust is taken back, and the sessions of another folder
-    /// when one is opened.
+    /// The runs and the sessions stop when the folder's trust is taken back or the IDE ends (which waits for the
+    /// sessions to end), and the sessions of another folder when one is opened.
     fn start(sh: &Shared) {
-        crate::ide_trust::on_revoke(&sh.kept, "ide_dap", run::stop_all);
-        crate::ide_trust::on_revoke(&sh.kept, "dap", |sh: &Shared| {
+        crate::ide_trust::on_stop(&sh.kept, "ide_dap", |sh, _| run::stop_all(sh));
+        crate::ide_trust::on_stop(&sh.kept, "dap", |sh: &Shared, why| {
             let s = sh.kept.of::<Sessions>();
-            std::thread::spawn(move || s.stop_all(None));
+            match why {
+                crate::ide_trust::Why::Quit => s.stop_all(None),
+                crate::ide_trust::Why::Revoked => drop(std::thread::spawn(move || s.stop_all(None))),
+            }
         });
         let (s, root) = (sh.kept.of::<Sessions>(), sh.workspace.root().to_path_buf());
         std::thread::spawn(move || s.stop_all(Some(&root)));

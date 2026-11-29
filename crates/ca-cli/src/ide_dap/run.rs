@@ -341,7 +341,7 @@ pub fn terminal_of(sh: &Shared, name: &str) -> Option<u64> {
     runs(sh).all().get(name).and_then(|r| r.terminal)
 }
 
-/// Every run's program ended: the folder's trust was taken back.
+/// Every run's program ended: the folder's trust was taken back, or the IDE ends.
 pub fn stop_all(sh: &Shared) {
     let terminals: Vec<u64> = runs(sh).all().values().filter(|r| r.running).filter_map(|r| r.terminal).collect();
     for terminal in terminals {

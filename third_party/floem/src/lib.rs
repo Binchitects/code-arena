@@ -226,7 +226,7 @@ pub use peniko::kurbo;
 pub use screen_layout::ScreenLayout;
 pub use taffy;
 pub use view::{recursively_layout_view, AnyView, IntoView, View};
-pub use window::{close_window, new_window};
+pub use window::{close_window, new_window, on_close_requested};
 pub use window_id::{Urgency, WindowIdExt};
 
 pub mod prelude {

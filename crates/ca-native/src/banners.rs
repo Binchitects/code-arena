@@ -3,7 +3,8 @@
 //! the skeleton until the session's first `state`, and "Opening <folder>…" while another folder is opened.
 //!
 //! - `driver_stopped` (said by the window itself when the session's messages end): a banner that stays; the editor
-//!   and its unsaved text stay as they are.
+//!   and its unsaved text stay as they are, the chat's box keeps what is typed in it (nothing is sent), and Exit
+//!   keeps nothing aside (`session_stopped`).
 //! - `state`: `no_model` and `signed_out` (the no-model banner, which the person may close), `broadcasts`.
 //! - `broadcasts{items: [{id, level, text}]}`: Arena's, the newest first; X sends `broadcast_dismiss{id}`, a
 //!   critical one has none.
@@ -108,8 +109,16 @@ fn set_if_new<T: PartialEq + 'static>(s: RwSignal<T>, v: T) {
     }
 }
 
+/// Whether the session's messages have ended: nothing sent reaches it any more.
+pub fn session_stopped(ui: Ui) -> bool {
+    ui.state::<Banners>().stopped.get_untracked()
+}
+
 /// What it adds to the window's registries, once at start.
 pub fn register(_ui: Ui, _send: &Send) {
+    // A message typed once the session has stopped stays in the box: it would reach nobody.
+    let ready = |ui: Ui| !ui.state::<Banners>().stopped.get();
+    crate::chat_bridge::sent_with("banners.stopped", 0, crate::chat_bridge::with(|_, _| {}).ready(ready));
     layers::add(Place::Banner, "banners.stopped", 0, |ui, _| stopped(ui).into_any());
     layers::add(Place::Banner, "banners.no-model", 10, |ui, _| no_model_banner(ui).into_any());
     layers::add(Place::Banner, "banners.broadcasts", 20, |ui, send| broadcasts_banner(ui, send).into_any());
@@ -320,6 +329,17 @@ mod tests {
         assert!(me.stopped.get_untracked());
         assert_eq!(me.opening.get_untracked(), None);
         assert_eq!(ui.draft.get_untracked(), "unsaved words");
+    }
+
+    #[test]
+    fn once_the_session_has_stopped_the_chats_box_sends_nothing() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        assert!(crate::chat_bridge::ready(ui));
+        take(ui, &json!({"type": "driver_stopped"}), &send);
+        assert!(!crate::chat_bridge::ready(ui), "what is typed stays in the box");
+        assert!(session_stopped(ui));
     }
 
     #[test]

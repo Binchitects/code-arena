@@ -161,7 +161,7 @@ pub fn launch(hub: Hub) {
     });
     // VS Code's own title bar, drawn by the app (the system's frame is off), as VS Code's "custom" title bar.
     let config = WindowConfig::default().title("Code Arena").size((1280.0, 800.0)).undecorated(true);
-    floem::Application::new().window(move |_| app(out, inbox), Some(config)).run();
+    floem::Application::new().window(move |main| app(out, inbox, main), Some(config)).run();
 }
 
 /// A thing to do a moment later, and what does it then: the window's timer (a test has its own).
@@ -264,7 +264,31 @@ fn window_later() -> Later {
     })
 }
 
-fn app(out: tokio::sync::mpsc::UnboundedSender<(u64, Value)>, inbox: inbox::Inbox) -> impl IntoView {
+/// The system's close of the main window (Alt+F4, the window manager's Close) is File > Exit: the window goes once
+/// Exit has asked what it asks and the session has ended what it started (`save.rs`). A floating view's window closes
+/// as asked. Exit runs on the window's next turn, not inside the system's event.
+fn close_is_exit(ui: Ui, send: Send, main: floem::window::WindowId) {
+    let close = ui.scope.create_trigger();
+    ui.scope.create_effect(move |first: Option<()>| {
+        close.track();
+        if first.is_some() {
+            floem::reactive::untrack(|| commands::run(ui, &send, workbench::QUIT));
+        }
+    });
+    floem::on_close_requested(move |id| {
+        if id != main {
+            return true;
+        }
+        floem::ext_event::register_ext_trigger(close);
+        false
+    });
+}
+
+fn app(
+    out: tokio::sync::mpsc::UnboundedSender<(u64, Value)>,
+    inbox: inbox::Inbox,
+    main: floem::window::WindowId,
+) -> impl IntoView {
     let ui = Ui::new();
     let send: Send = Rc::new(move |v: Value| {
         let _ = out.send((NATIVE, v));
@@ -277,6 +301,7 @@ fn app(out: tokio::sync::mpsc::UnboundedSender<(u64, Value)>, inbox: inbox::Inbo
     ext::register(ui, &send);
     keep_view_state(ui, send.clone());
     watch_disk(ui, send.clone());
+    close_is_exit(ui, send.clone(), main);
     workbench::view(ui, send)
 }
 

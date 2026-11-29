@@ -5,7 +5,7 @@
 //!   run, and whether the person has answered for it (or for a folder it is in) already, so a face asks only once.
 //! - `trust_set{trusted, parent?}` [T] keeps the answer for the folder (for the folder it is in, with `parent`) and
 //!   says `trust{folder, trusted, asked}` to every face. Taking trust back calls what the areas gave
-//!   [`on_revoke`], so the servers the folder's programs run stop.
+//!   [`on_stop`], so the servers the folder's programs run stop. The IDE ending calls them too ([`stop_all`]).
 //!
 //! The other areas ask [`trusted`] before they run anything of the folder's, and refuse with `kind: "not_trusted"`
 //! in their reply when it is not: the window shows that as a toast with "Trust".
@@ -43,7 +43,7 @@ impl Area for Here {
                     let was = trusted(&data, &root);
                     let kept = set(&data, &root, on, parent);
                     if was && !trusted(&data, &root) {
-                        revoked(&sh);
+                        stop_all(&sh, Why::Revoked);
                     }
                     let mut reply = message(&data, &root);
                     if let Err(e) = kept {
@@ -69,27 +69,38 @@ pub fn message(data: &Path, root: &Path) -> Value {
     json!({"type": "trust", "folder": root.display().to_string(), "trusted": kept.unwrap_or(false), "asked": kept.is_some()})
 }
 
-/// What an area stops when the folder's trust is taken back (its servers), by the area's name: given again from
-/// `start`, it takes the place of the one before.
-pub fn on_revoke(kept: &Kept, area: &'static str, stop: impl Fn(&Shared) + Send + Sync + 'static) {
+/// Why the programs an area runs stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// The folder's trust was taken back: the area says so, and the IDE goes on.
+    Revoked,
+    /// The IDE ends: what the area stops has ended (or been killed) when its stop returns, since the process is
+    /// about to end and a program in a group of its own would outlive it.
+    Quit,
+}
+
+/// What an area stops when the folder's trust is taken back or the IDE ends (its servers, its runs), by the area's
+/// name: given again from `start`, it takes the place of the one before.
+pub fn on_stop(kept: &Kept, area: &'static str, stop: impl Fn(&Shared, Why) + Send + Sync + 'static) {
     let stops = kept.of::<Stops>();
     let mut all = stops.0.lock().unwrap_or_else(|e| e.into_inner());
     all.retain(|(name, _)| *name != area);
     all.push((area, Arc::new(stop)));
 }
 
-/// What the areas gave [`on_revoke`].
+/// What the areas gave [`on_stop`].
 #[derive(Default)]
 struct Stops(Mutex<Vec<(&'static str, Stop)>>);
 
 /// What an area stops.
-type Stop = Arc<dyn Fn(&Shared) + Send + Sync>;
+type Stop = Arc<dyn Fn(&Shared, Why) + Send + Sync>;
 
-fn revoked(sh: &Shared) {
+/// Every area's programs stopped, one area after another (a blocking call: `Why::Quit` waits for them to end).
+pub fn stop_all(sh: &Shared, why: Why) {
     let all: Vec<_> =
         sh.kept.of::<Stops>().0.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(_, f)| f.clone()).collect();
     for stop in all {
-        stop(sh);
+        stop(sh, why);
     }
 }
 

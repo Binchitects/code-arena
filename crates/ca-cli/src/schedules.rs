@@ -532,26 +532,30 @@ pub enum When {
     Now,
 }
 
-/// What asks a run started from the command line to stop: Ctrl+C, a TERM, its terminal closed (on Windows Ctrl+C or
-/// Ctrl+Break). Its `code-arena -p` leads a group of its own, out of their reach, so its runner, which waits for it,
-/// passes them on to that group. The command line runs one schedule at a time, so one `-p` is followed.
+/// What asks this process's runs to stop. From the command line: Ctrl+C, a TERM, its terminal closed (on Windows
+/// Ctrl+C or Ctrl+Break). Its `code-arena -p` leads a group of its own, out of their reach, so its runner, which
+/// waits for it, passes them on to that group. In the IDE: the IDE ending ([`stop_runs`]). The command line runs one
+/// schedule at a time, the IDE several: each `-p` this process started is followed, and none another process did.
 struct Stop {
-    /// Listened for: in `schedule run` and `due` only. The IDE runs several at once and follows none here.
-    listening: bool,
     /// The signal that asked it.
     asked: Option<i32>,
-    /// The `-p` running now.
-    pid: Option<u32>,
+    /// The `-p`s running now.
+    pids: Vec<u32>,
+    /// The runs begun in this process whose end is not recorded yet.
+    runs: usize,
 }
 
-static STOP: std::sync::Mutex<Stop> = std::sync::Mutex::new(Stop { listening: false, asked: None, pid: None });
+static STOP: std::sync::Mutex<Stop> = std::sync::Mutex::new(Stop { asked: None, pids: Vec::new(), runs: 0 });
+
+/// Told each time a run's end is recorded.
+static RECORDED: std::sync::Condvar = std::sync::Condvar::new();
 
 fn stop() -> std::sync::MutexGuard<'static, Stop> {
     STOP.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The signal that asked this process to stop, once one did.
-fn asked() -> Option<i32> {
+/// The signal that asked this process to stop, once one did: no run begins after it.
+pub(crate) fn asked() -> Option<i32> {
     stop().asked
 }
 
@@ -584,34 +588,58 @@ fn listen() -> std::io::Result<()> {
             }
         });
     }
-    stop().listening = true;
     Ok(())
 }
 
-/// Asked to stop by `sig`: the `-p` running now is too.
+/// Asked to stop by `sig`: the `-p`s running now are too.
 fn stopped_by(sig: i32) {
     let mut s = stop();
     s.asked = Some(sig);
-    if let Some(pid) = s.pid {
-        end_group(pid, sig);
+    for pid in &s.pids {
+        end_group(*pid, sig);
+    }
+}
+
+/// The IDE ends (the person's Decision 1): each `-p` it started is asked to stop with a TERM to its group, no run
+/// begins after, and the ends of its runs are waited for to be recorded (interrupted), `within` at most. The runs of
+/// other processes (the system's timer, `schedule run`) are not followed here, and go on.
+pub fn stop_runs(within: std::time::Duration) {
+    const TERM: i32 = 15;
+    stopped_by(TERM);
+    let s = stop();
+    let _ = RECORDED.wait_timeout_while(s, within, |s| s.runs > 0);
+}
+
+/// A run begun in this process, counted until its end is recorded (or could not be).
+struct Begun;
+
+impl Begun {
+    fn new() -> Begun {
+        stop().runs += 1;
+        Begun
+    }
+}
+
+impl Drop for Begun {
+    fn drop(&mut self) {
+        stop().runs -= 1;
+        RECORDED.notify_all();
     }
 }
 
 /// A started `-p` followed while it runs: asked to stop at once when this process was asked before it began.
 fn follow(pid: u32) {
     let mut s = stop();
-    if s.listening {
-        s.pid = Some(pid);
-        if let Some(sig) = s.asked {
-            end_group(pid, sig);
-        }
+    s.pids.push(pid);
+    if let Some(sig) = s.asked {
+        end_group(pid, sig);
     }
 }
 
 /// The `-p` ended (and was waited for): no longer followed. Whether this process was asked to stop meanwhile.
-fn unfollow() -> bool {
+fn unfollow(pid: u32) -> bool {
     let mut s = stop();
-    s.pid = None;
+    s.pids.retain(|p| *p != pid);
     s.asked.is_some()
 }
 
@@ -680,6 +708,7 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
         log: dir.join(format!("{id}.log")),
         id,
     };
+    let _begun = Begun::new();
     record(&dir, &r)?;
     began();
     // Recorded running: from here on, whatever happens, how it ended is recorded.
@@ -721,7 +750,7 @@ fn started(exe: &Path, s: &Schedule, dir: &Path, r: &mut Run) -> std::io::Result
         });
     }
     let ended = child.wait();
-    let asked = unfollow();
+    let asked = unfollow(child.id());
     Ok(match ended.ok().map(|st| st.code()) {
         // Asked to stop, however it then ended.
         _ if asked => Outcome::Interrupted,

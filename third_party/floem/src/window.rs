@@ -376,3 +376,22 @@ pub fn new_window<V: IntoView + 'static>(
 pub fn close_window(window_id: WindowId) {
     add_app_update_event(AppUpdateEvent::CloseWindow { window_id });
 }
+
+// Code Arena: what a window's close request (the system's close button, Alt+F4, the window manager's Close) does,
+// when the app takes it: `false` keeps the window open, so the app may ask first and quit itself.
+type OnCloseRequested = Box<dyn Fn(WindowId) -> bool>;
+
+thread_local! {
+    static ON_CLOSE_REQUESTED: std::cell::RefCell<Option<OnCloseRequested>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Code Arena: `decide` is asked about each window's close request; the window closes only when it says `true`.
+/// Without it, every close request closes its window.
+pub fn on_close_requested(decide: impl Fn(WindowId) -> bool + 'static) {
+    ON_CLOSE_REQUESTED.with(|f| *f.borrow_mut() = Some(Box::new(decide)));
+}
+
+/// Code Arena: whether a window's close request closes it.
+pub(crate) fn close_requested(window_id: WindowId) -> bool {
+    ON_CLOSE_REQUESTED.with(|f| f.borrow().as_ref().map_or(true, |decide| decide(window_id)))
+}

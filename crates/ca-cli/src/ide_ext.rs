@@ -144,6 +144,7 @@ pub const TAKEN: &[&str] = &[
     "refused",
     "deferred",
     "behind",
+    "bye",
     "file",
     "saved",
     "created",

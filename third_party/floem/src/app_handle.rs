@@ -191,7 +191,10 @@ impl ApplicationHandle {
                 window_handle.position(point);
             }
             WindowEvent::CloseRequested => {
-                self.close_window(window_id, event_loop);
+                // Code Arena: the app may take the request and close the window itself (`on_close_requested`).
+                if crate::window::close_requested(window_id) {
+                    self.close_window(window_id, event_loop);
+                }
             }
             WindowEvent::Destroyed => {
                 self.close_window(window_id, event_loop);

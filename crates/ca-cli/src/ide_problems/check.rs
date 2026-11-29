@@ -75,7 +75,7 @@ pub fn start(sh: &Shared) {
         *lock(&kept.said) = None;
         stop(&kept);
     }
-    crate::ide_trust::on_revoke(&sh.kept, "ide_problems", |sh: &Shared| stop(&sh.kept.of::<Kept>()));
+    crate::ide_trust::on_stop(&sh.kept, "ide_problems", |sh: &Shared, _| stop(&sh.kept.of::<Kept>()));
 }
 
 /// The run going on, stopped: its whole process group.

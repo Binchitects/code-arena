@@ -93,6 +93,8 @@ enum Cmd {
         why: String,
         reply: bool,
         client: Option<String>,
+        /// Let go of once the server has ended: what waits for that hears it.
+        ended: Option<mpsc::Sender<()>>,
     },
     /// Its process's output ended (the run of this number).
     Ended {
@@ -185,7 +187,7 @@ impl Servers {
 
     /// Stops a server; `reply`: its `lsp_state` is said.
     pub fn stop(self: &Arc<Self>, id: &str, client: Option<String>, out: &broadcast::Sender<String>) {
-        let _ = self.thread(id, out).send(Cmd::Stop { why: "Stopped.".into(), reply: true, client });
+        let _ = self.thread(id, out).send(Cmd::Stop { why: "Stopped.".into(), reply: true, client, ended: None });
     }
 
     /// A window's message for a server; a request to one that does not run is answered with an error.
@@ -201,13 +203,31 @@ impl Servers {
 
     /// Stops every server, or those of another folder than `keep`, their windows told why.
     pub fn stop_all(&self, why: &str, keep: Option<&Path>) {
+        self.stopping(why, keep);
+    }
+
+    /// Stops every server and waits until each has ended (or been killed): the IDE ends, and a server, which leads a
+    /// group of its own, would outlive it. A server's stop takes `STOP_WAIT` at most, and they stop side by side.
+    pub fn stop_all_ended(&self, why: &str) {
+        let until = Instant::now() + STOP_WAIT + Duration::from_secs(1);
+        for ended in self.stopping(why, None) {
+            let _ = ended.recv_timeout(until.saturating_duration_since(Instant::now()));
+        }
+    }
+
+    /// What `stop_all` asks: each server's thread told to stop it, and what hears each one's end.
+    fn stopping(&self, why: &str, keep: Option<&Path>) -> Vec<mpsc::Receiver<()>> {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all = Vec::new();
         for (id, tx) in &inner.threads {
             let running = inner.info.get(id).and_then(|i| i.running.as_ref());
             if running.is_some_and(|(_, root)| keep != Some(root.as_path())) {
-                let _ = tx.send(Cmd::Stop { why: why.to_string(), reply: false, client: None });
+                let (ended, heard) = mpsc::channel();
+                let _ = tx.send(Cmd::Stop { why: why.to_string(), reply: false, client: None, ended: Some(ended) });
+                all.push(heard);
             }
         }
+        all
     }
 
     /// The ids running.
@@ -308,7 +328,8 @@ impl Worker {
             match cmd {
                 Cmd::Start { client, setup, restart } => self.start(client, setup, restart),
                 Cmd::Send { client, msg } => self.relay(client, msg),
-                Cmd::Stop { why, reply, client } => {
+                // `_ended` is let go of when this is done: the server has ended by then.
+                Cmd::Stop { why, reply, client, ended: _ended } => {
                     let was = self.run.as_ref().map(|r| r.client.clone());
                     if self.run.is_some() {
                         self.stop(&why, false);

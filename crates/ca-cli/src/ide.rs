@@ -5,6 +5,10 @@
 //! This is the driver's one loop and its own messages (the session's state, a turn, its questions, the model,
 //! the mode, a setting). Everything else the IDE asks is an area's, in a file of its own: `ide_ext` says how an
 //! area joins the loop, and what becomes of a message that comes while a turn runs.
+//!
+//! `quit` (the window's Exit, its close, a face that ends the IDE) and the faces' messages ending both end the
+//! driver as a handshake: the turn is stopped as Stop stops it, what the session and the areas started is stopped,
+//! what Arena lacks of the session is sent, then `bye` says the window may go.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -32,6 +36,7 @@ pub const MESSAGES: &[(&str, Rule)] = &[
     ("answer", Rule::Turn),
     ("stop", Rule::Turn),
     ("skip", Rule::Turn),
+    ("quit", Rule::Turn),
     ("stop_job", Rule::Turn),
     ("job_output", Rule::Turn),
     ("themes", Rule::Turn),
@@ -817,6 +822,8 @@ struct Wires {
     own: mpsc::UnboundedReceiver<Value>,
     pending: Pending,
     jobs: JobWires,
+    /// The faces said the IDE ends (`quit`), or are gone: no turn begins any more, and the loop ends.
+    quit: bool,
 }
 
 /// The session's jobs as the loop hears them: those with no time limit that ended (the model carries on from
@@ -1122,7 +1129,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         };
     let (post, own) = mpsc::unbounded_channel();
     let jobs = JobWires::new(&p.agent.ctx.jobs);
-    let mut w = Wires { from_page, own, pending, jobs };
+    let mut w = Wires { from_page, own, pending, jobs, quit: false };
     let mut drv = Driver {
         out: out.clone(),
         post,
@@ -1138,6 +1145,10 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
     let mut sh = Shared::of(&p, app, &drv, &side);
     ide_ext::start(&sh);
     loop {
+        // What waits for the turn's end, and what the session would carry on with, is not begun once the IDE ends.
+        if w.quit {
+            break;
+        }
         w.jobs.follow(&p.agent.ctx.jobs);
         // What waited for a turn to end comes first, in the order it was asked; then what the session runs next
         // by itself; then what the faces say.
@@ -1214,6 +1225,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                         turn(&mut w, &mut p, app, &mut drv, &mut side, &mut sh, sent, How::Typed).await;
                     }
                 }
+                "quit" => w.quit = true,
                 // A running turn's alone: there is none.
                 "answer" | "stop" | "skip" => {}
                 _ => {
@@ -1253,11 +1265,24 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
             }
         }
     }
-    // The window closed: what Arena lacks of the session goes before the driver ends (a few seconds at most).
+    shutdown(&p, &sh).await;
+    Ok(0)
+}
+
+/// The IDE ends (`quit`, or the faces are gone), the turn stopped already: what the session and the areas started
+/// is stopped and has ended (the jobs, the tasks, the language and debug servers, the kernels, the schedule runs
+/// begun here), what Arena lacks of the session goes (a few seconds at most), then the faces are told `bye`. A save
+/// or a backup sent before `quit` was answered before it was read: they come in order, and are answered at once.
+async fn shutdown(p: &Prepared, sh: &Shared) {
+    if let Some(j) = &p.agent.ctx.jobs {
+        j.stop_all();
+    }
+    let areas = sh.clone();
+    let _ = tokio::task::spawn_blocking(move || crate::ide_trust::stop_all(&areas, crate::ide_trust::Why::Quit)).await;
     if let Some(s) = &p.sync {
         s.flush(std::time::Duration::from_secs(5)).await;
     }
-    Ok(0)
+    send(&sh.out, json!({"type": "bye"}));
 }
 
 /// A message that came while a turn runs: answered now, kept for the turn's end or refused, by its rule.
@@ -1400,12 +1425,15 @@ async fn turn(
         loop {
             let m = tokio::select! {
                 r = &mut running => break Some(r),
-                Some((_, m)) = w.from_page.recv() => {
-                    if ide_ext::kind(&m).starts_with('_') {
-                        continue;
+                m = w.from_page.recv() => match m {
+                    Some((_, m)) if !ide_ext::kind(&m).starts_with('_') => m,
+                    Some(_) => continue,
+                    // The faces are gone: the IDE ends, the turn first.
+                    None => {
+                        w.quit = true;
+                        break None;
                     }
-                    m
-                }
+                },
                 Some(m) = w.own.recv() => m,
                 () = replay.next(), if !replay.closed => continue,
                 // A job's end: the bars are told now; one with no time limit is carried on from after the turn.
@@ -1429,6 +1457,11 @@ async fn turn(
                 send(&out, tasks(sh));
                 cut_shown |= replay.kept.cut();
                 continue;
+            }
+            // The IDE ends: the turn is stopped as Stop stops it, and no other begins.
+            if ide_ext::kind(&m) == "quit" {
+                w.quit = true;
+                break None;
             }
             if during(&m, sh, drv, &w.pending) {
                 break None;

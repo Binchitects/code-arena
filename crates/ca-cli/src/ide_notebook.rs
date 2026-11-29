@@ -59,6 +59,7 @@ const REVOKED: &str = "The folder is no longer trusted: its notebooks' kernels w
 /// What a kernel is not to see of the driver's environment (as a terminal's shell is not).
 const NOT_IN_KERNELS: &[&str] = &["ARENA_API_KEY"];
 const ANOTHER_FOLDER: &str = "Another folder was opened: the kernel was stopped.";
+const CLOSING: &str = "Code Arena is closing: the kernel was stopped.";
 
 /// This area in the driver.
 pub struct Here;
@@ -72,11 +73,12 @@ impl Area for Here {
     ];
 
     fn start(sh: &Shared) {
-        crate::ide_trust::on_revoke(&sh.kept, "ide_notebook", |sh| {
+        crate::ide_trust::on_stop(&sh.kept, "ide_notebook", |sh, why| {
             let kernels = sh.kept.of::<Kernels>();
             for k in kernels.take(|_| true) {
-                k.stop(REVOKED);
-                send(&sh.out, k.info(false));
+                let revoked = why == crate::ide_trust::Why::Revoked;
+                k.stop(if revoked { REVOKED } else { CLOSING });
+                send(&sh.out, k.info(!revoked));
             }
         });
         let root = sh.workspace.root().to_path_buf();

@@ -44,6 +44,12 @@ use crate::schedules::{self, New, Schedule};
 const TICK: Duration = Duration::from_secs(60);
 
 /// Said when no Arena is signed in to.
+/// How long the IDE, as it ends, waits for the runs it started to have stopped and been recorded.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+
+/// Why no run begins once the IDE ends.
+const CLOSING: &str = "Code Arena is closing: no schedule runs now.";
+
 const NO_ARENA: &str = "Sign in to Arena to see your agents and scheduled tasks there.";
 
 /// This area in the driver.
@@ -68,6 +74,12 @@ impl Area for Here {
     ];
 
     fn start(sh: &Shared) {
+        // The IDE ends: the runs it started stop with it, those of the system's timer go on (`stop_runs`).
+        crate::ide_trust::on_stop(&sh.kept, "ide_automation", |_, why| {
+            if why == crate::ide_trust::Why::Quit {
+                schedules::stop_runs(STOP_WAIT);
+            }
+        });
         if cfg!(test) || sh.kept.of::<Ticking>().0.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -348,6 +360,9 @@ fn removed(config: &Path, name: &str) -> Result<String, String> {
 /// Runs one now (it blocks until its run ends), unless another process runs it; `began` once it is recorded
 /// running. How it ended.
 fn run_one(config: &Path, exe: &Path, name: &str, began: impl FnOnce()) -> Result<String, String> {
+    if schedules::asked().is_some() {
+        return Err(CLOSING.into());
+    }
     let s =
         loaded(config)?.into_iter().find(|s| s.name == name).ok_or_else(|| format!("There is no schedule {name}"))?;
     let r = schedules::run(config, exe, &s.name, schedules::When::Now, began)
@@ -372,6 +387,10 @@ fn run_due(config: &Path, exe: &Path) -> (usize, Vec<String>) {
     let t = schedules::now();
     let (mut ran, mut failed) = (0, Vec::new());
     for s in all.into_iter().filter(|s| s.due(t)) {
+        // The IDE ends: none begins.
+        if schedules::asked().is_some() {
+            break;
+        }
         match schedules::run(config, exe, &s.name, schedules::When::Due, || {}) {
             Ok(Some(_)) => ran += 1,
             Ok(None) => {}

@@ -109,10 +109,17 @@ impl Area for Here {
         true
     }
 
-    /// The servers stop when the folder's trust is taken back, and those of another folder when one is opened.
+    /// The servers stop when the folder's trust is taken back or the IDE ends (which waits for them to end), and
+    /// those of another folder when one is opened.
     fn start(sh: &Shared) {
-        crate::ide_trust::on_revoke(&sh.kept, "lsp", |sh: &Shared| {
-            sh.kept.of::<Servers>().stop_all("The folder is no longer trusted: its language servers stopped.", None);
+        crate::ide_trust::on_stop(&sh.kept, "lsp", |sh: &Shared, why| {
+            let servers = sh.kept.of::<Servers>();
+            match why {
+                crate::ide_trust::Why::Revoked => {
+                    servers.stop_all("The folder is no longer trusted: its language servers stopped.", None);
+                }
+                crate::ide_trust::Why::Quit => servers.stop_all_ended("Code Arena is closing."),
+            }
         });
         sh.kept.of::<Servers>().stop_all("Another folder was opened.", Some(sh.workspace.root()));
     }

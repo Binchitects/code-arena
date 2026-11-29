@@ -381,6 +381,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 let (to_ui, _) = tokio::sync::broadcast::channel(4096);
                 let recv = to_ui.subscribe();
                 let args = ide::IdeArgs { opts, resume, face: ide::Face::Native { from_ui, to_ui } };
+                let (ended, driver_ended) = std::sync::mpsc::channel::<()>();
                 std::thread::spawn(move || {
                     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build();
                     match rt {
@@ -389,11 +390,20 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                                 log::line(&format_error(&e));
                                 eprintln!("{}", format_error(&e));
                             }
+                            // Said before the runtime goes, which waits for its blocking work.
+                            let _ = ended.send(());
+                            rt.shutdown_background();
                         }
                         Err(e) => eprintln!("code-arena could not start the session: {e}"),
                     }
                 });
+                let quit = to_driver.clone();
                 tokio::task::block_in_place(|| ca_native::launch(ca_native::Hub { send: to_driver, recv }));
+                // The window has gone, on the driver's `bye` or without it (it waited no longer, or was closed another
+                // way): the driver is told the IDE ends (a second `quit` is not read) and what it started is let end
+                // before this process does, for a while at most (an idle command it is still awaiting holds it).
+                let _ = quit.send((0, serde_json::json!({"type": "quit"})));
+                let _ = tokio::task::block_in_place(|| driver_ended.recv_timeout(std::time::Duration::from_secs(15)));
                 return Ok(0);
             }
             #[cfg(not(feature = "native"))]

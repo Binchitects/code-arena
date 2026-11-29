@@ -4,6 +4,11 @@
 //! aside by the session a second after typing stops, dropped when it is saved or let go of, and put back into its
 //! tab at the next start, as one edit over what is on disk.
 //!
+//! Exit (File > Exit, the title bar's X, the system's close of the window) asks first whether to stop a turn or jobs
+//! that run, then about the changes not saved when hot exit is off or the session has stopped (which keeps nothing
+//! aside), then tells the session `quit`: the window goes when the session answers `bye`, once what it started has
+//! ended, or BYE_WAIT later, or at once when the session is gone.
+//!
 //! A save sends `save{path, text, modified}` with the time the file was read, so the session refuses it with
 //! `saved{error:"changed"}` when the disk moved since; Overwrite sends it again with `force`. A tab is marked saved
 //! only when its text is still what was sent (keys typed while a save is on its way keep it unsaved).
@@ -59,7 +64,14 @@ pub struct Saves {
     typed: RwSignal<u64>,
     /// The files auto save was paused for, said once each.
     paused: RwSignal<HashSet<String>>,
+    /// Exit told the session `quit`: the window goes at its `bye`.
+    quitting: RwSignal<bool>,
+    /// The window was told to go (once).
+    left: RwSignal<bool>,
 }
+
+/// How long the window waits for the session's `bye` before it goes all the same.
+const BYE_WAIT: Duration = Duration::from_secs(3);
 
 impl crate::ext::State for Saves {
     fn new(ui: Ui) -> Self {
@@ -71,6 +83,8 @@ impl crate::ext::State for Saves {
             waiting: ui.scope.create_rw_signal(false),
             typed: ui.scope.create_rw_signal(0),
             paused: ui.scope.create_rw_signal(HashSet::new()),
+            quitting: ui.scope.create_rw_signal(false),
+            left: ui.scope.create_rw_signal(false),
         }
     }
 }
@@ -241,9 +255,15 @@ pub fn discarded(ui: Ui, path: &str, send: &Send) {
     send(json!({"type": "backup_drop", "path": path}));
 }
 
+/// Whether the texts not saved are kept aside for the next start: hot exit is on, and the session that keeps them
+/// is there (once it has stopped, what is sent reaches nobody).
+fn hot_exit(ui: Ui) -> bool {
+    settings::now(ui, "files.hotExit", None) != "off" && !crate::banners::session_stopped(ui)
+}
+
 /// Hot exit: the text of each tab not saved that changed since it was last kept aside, sent to be kept.
 fn back_up(ui: Ui) {
-    if settings::now(ui, "files.hotExit", None) == "off" {
+    if !hot_exit(ui) {
         return;
     }
     let s = ui.state::<Saves>();
@@ -300,17 +320,76 @@ fn watcher(ui: Ui, _send: Send) -> AnyView {
         .into_any()
 }
 
-/// Exit: with changes not saved and hot exit off, asked first; else what is not kept aside yet is sent, then the
-/// window goes.
+/// Exit: with a turn or jobs running, asked first whether to stop them; then `exit_saving`. Once the session was
+/// told `quit`, another Exit (a second Alt+F4) does nothing more.
 fn exit(ui: Ui, send: &Send) {
-    let dirty = dirty_files(ui);
-    if dirty.is_empty() {
-        floem::quit_app();
+    if ui.state::<Saves>().quitting.get_untracked() {
         return;
     }
-    if settings::now(ui, "files.hotExit", None) != "off" {
+    let (running, jobs) = (ui.running.get_untracked(), ui.jobs.with_untracked(Vec::len));
+    if !(running || jobs > 0) || crate::banners::session_stopped(ui) {
+        exit_saving(ui, send);
+        return;
+    }
+    let send = send.clone();
+    dialog::ask(&running_question(running, jobs))
+        .detail("Code Arena stops them as it closes, with what they started.")
+        .kind(dialog::Kind::Warning)
+        .button("Stop and Exit")
+        .open(ui, move |a| {
+            if a.button == Some(0) {
+                exit_saving(ui, &send);
+            }
+        });
+}
+
+/// What Exit asks when a turn or jobs run.
+fn running_question(running: bool, jobs: usize) -> String {
+    let jobs_run = match jobs {
+        1 => "a job is running".to_string(),
+        n => format!("{n} jobs are running"),
+    };
+    match (running, jobs) {
+        (true, 0) => "An answer is being written. Do you want to stop it and exit?".into(),
+        (true, _) => format!("An answer is being written and {jobs_run}. Do you want to stop them and exit?"),
+        (false, 1) => "A job is running. Do you want to stop it and exit?".into(),
+        (false, _) => format!("{}. Do you want to stop them and exit?", capital(&jobs_run)),
+    }
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// Exit's changes not saved: with hot exit on, what is not kept aside yet is sent; with it off, asked first. When the
+/// session has stopped nothing can be saved or kept aside, and Exit says so before the changes go. Then `quit`.
+fn exit_saving(ui: Ui, send: &Send) {
+    let dirty = dirty_files(ui);
+    if dirty.is_empty() {
+        quit(ui, send);
+        return;
+    }
+    if hot_exit(ui) {
         back_up(ui);
-        floem::action::exec_after(Duration::from_millis(300), |_| floem::quit_app());
+        quit(ui, send);
+        return;
+    }
+    if crate::banners::session_stopped(ui) {
+        let what = match dirty.as_slice() {
+            [one] => format!("your changes to {}", name_of(one)),
+            _ => format!("your changes to {} files", dirty.len()),
+        };
+        dialog::ask(&format!("Code Arena's session has stopped: {what} cannot be saved."))
+            .detail("Copy what you want to keep before you exit.")
+            .kind(dialog::Kind::Warning)
+            .button("Exit Without Saving")
+            .destructive()
+            .open(ui, move |a| {
+                if a.button == Some(0) {
+                    leave(ui);
+                }
+            });
         return;
     }
     let send = send.clone();
@@ -334,16 +413,41 @@ fn exit(ui: Ui, send: &Send) {
                 for p in &dirty {
                     save(ui, p, &send, How::Exiting);
                 }
-                floem::action::exec_after(Duration::from_millis(300), |_| floem::quit_app());
+                quit(ui, &send);
             }
             Some(1) => {
                 for p in &dirty {
                     discarded(ui, p, &send);
                 }
-                floem::action::exec_after(Duration::from_millis(100), |_| floem::quit_app());
+                quit(ui, &send);
             }
             _ => {}
         });
+}
+
+/// The session told the IDE ends (`quit`), after the saves and backups Exit sent, which it answers first: the window
+/// goes at its `bye`, when it is gone, or BYE_WAIT later; at once when it has stopped already.
+fn quit(ui: Ui, send: &Send) {
+    let s = ui.state::<Saves>();
+    if s.quitting.get_untracked() {
+        return;
+    }
+    s.quitting.set(true);
+    if crate::banners::session_stopped(ui) {
+        leave(ui);
+        return;
+    }
+    send(json!({"type": "quit"}));
+    floem::action::exec_after(BYE_WAIT, move |_| leave(ui));
+}
+
+/// The window goes, with every window of the app.
+fn leave(ui: Ui) {
+    let s = ui.state::<Saves>();
+    if !s.left.get_untracked() {
+        s.left.set(true);
+        floem::quit_app();
+    }
 }
 
 /// VS Code's question when a save found the file changed on disk since it was read.
@@ -466,6 +570,8 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     let text = |k: &str| m[k].as_str().unwrap_or("").to_string();
     match m["type"].as_str().unwrap_or("") {
         "saved" => saved(ui, m),
+        // The session has ended what it started, or is gone: the window Exit kept open goes.
+        "bye" | "driver_stopped" if s.quitting.get_untracked() => leave(ui),
         // Only the answer to this window's own asking, once: another would put older texts over newer typing.
         "backups" if s.waiting.get_untracked() => {
             s.waiting.set(false);
@@ -680,6 +786,73 @@ mod tests {
         // Let go of (Don't Save): what was kept goes too.
         ui.close_now("a.rs");
         assert!(of(&asked, "backup_drop").iter().any(|m| m["path"] == "a.rs"));
+    }
+
+    #[test]
+    fn exit_tells_the_session_quit_once_and_the_window_goes_at_its_bye() {
+        let (ui, send, asked) = window();
+        let timers = floem::action::timers_armed();
+        exit(ui, &send);
+        assert_eq!(of(&asked, "quit").len(), 1);
+        assert!(!ui.state::<Saves>().left.get_untracked(), "it waits for the session");
+        assert_eq!(floem::action::timers_armed(), timers + 1, "and for BYE_WAIT at most");
+        // A second close while the session ends asks nothing and says nothing more.
+        exit(ui, &send);
+        assert_eq!(of(&asked, "quit").len(), 1);
+        assert!(!dialog::is_open(ui));
+        ui.take(&json!({"type": "bye"}), &send);
+        assert!(ui.state::<Saves>().left.get_untracked());
+    }
+
+    #[test]
+    fn a_bye_or_a_stop_the_window_did_not_wait_for_does_not_close_it_and_a_stop_while_it_waits_does() {
+        let (ui, send, _) = window();
+        ui.take(&json!({"type": "bye"}), &send);
+        assert!(!ui.state::<Saves>().left.get_untracked());
+        let (ui, send, asked) = window();
+        exit(ui, &send);
+        assert_eq!(of(&asked, "quit").len(), 1);
+        ui.take(&json!({"type": "driver_stopped"}), &send);
+        assert!(ui.state::<Saves>().left.get_untracked(), "the session is gone: nothing more to wait for");
+    }
+
+    #[test]
+    fn exit_asks_first_while_a_turn_or_jobs_run_and_quits_only_when_told_to_stop_them() {
+        let (ui, send, asked) = window();
+        ui.running.set(true);
+        ui.jobs.set(vec![(2, "npm run dev".into())]);
+        exit(ui, &send);
+        assert!(dialog::is_open(ui));
+        assert!(of(&asked, "quit").is_empty());
+        dialog::cancel(ui);
+        assert!(of(&asked, "quit").is_empty(), "cancelled: the IDE goes on");
+        exit(ui, &send);
+        dialog::choose(ui, 0);
+        assert_eq!(of(&asked, "quit").len(), 1, "Stop and Exit");
+        assert_eq!(
+            running_question(true, 1),
+            "An answer is being written and a job is running. Do you want to stop them and exit?"
+        );
+        assert_eq!(running_question(true, 0), "An answer is being written. Do you want to stop it and exit?");
+        assert_eq!(running_question(false, 1), "A job is running. Do you want to stop it and exit?");
+        assert_eq!(running_question(false, 3), "3 jobs are running. Do you want to stop them and exit?");
+    }
+
+    #[test]
+    fn once_the_session_has_stopped_nothing_is_kept_aside_and_exit_says_the_changes_cannot_be_saved() {
+        let (ui, send, asked) = window();
+        ui.take(&json!({"type": "file", "path": "a.rs", "text": "one\n", "modified": 5}), &send);
+        type_in(ui, "a.rs", "x");
+        ui.running.set(true);
+        ui.take(&json!({"type": "driver_stopped"}), &send);
+        back_up(ui);
+        assert!(of(&asked, "backup").is_empty(), "hot exit is off: nothing would keep it");
+        exit(ui, &send);
+        // Asked about the changes, not about the turn the session can no longer stop.
+        assert!(dialog::is_open(ui));
+        dialog::choose(ui, 0);
+        assert!(of(&asked, "backup").is_empty() && of(&asked, "save").is_empty() && of(&asked, "quit").is_empty());
+        assert!(ui.state::<Saves>().left.get_untracked(), "Exit Without Saving");
     }
 
     #[test]
