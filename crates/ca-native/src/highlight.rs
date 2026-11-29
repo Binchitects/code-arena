@@ -1415,7 +1415,7 @@ mod tests {
         let scope = floem::reactive::Scope::new();
         let colours = Colours::new(Rc::new(TextDocument::new(scope, text)), path);
         colours.set_theme(theme_of(&ui.theme_json()));
-        (0..text.lines().count()).map(|l| colours.runs(l).0).collect()
+        (0..text.split('\n').count()).map(|l| colours.runs(l).0).collect()
     }
 
     /// The person's case: a 100,000-line file opened, scrolled to its end, typed in, and its tab left and come
@@ -1648,7 +1648,7 @@ mod tests {
         use floem::views::editor::core::selection::Selection;
         let ui = crate::state::Ui::new();
         let path = "mixed/a.rs";
-        let colours = opened(ui, path, &rust_file(600));
+        let colours = opened(ui, path, &rust_file(1_500));
         let doc = ui.tab(path).expect("open").doc;
         let mut seed = 0x2545_f491_4f6c_dd1d_u64;
         let mut next = |below: usize| {
@@ -1656,12 +1656,12 @@ mod tests {
             ((seed >> 33) as usize) % below.max(1)
         };
         let (mut drawn, mut slices) = (0, 0);
-        for step in 0..300 {
+        for step in 0..400 {
             let text = doc.rope_text();
             let (len, lines) = (text.len(), text.last_line() + 1);
             let at = next(len);
             let edit = |sel: Selection, what: &str| doc.edit_single(sel, what, EditType::InsertChars);
-            match next(8) {
+            match next(9) {
                 0 => edit(Selection::caret(at), "q"),
                 1 if len > 1 => edit(Selection::region(at.min(len - 1), at.min(len - 1) + 1), ""),
                 2 => edit(Selection::caret(at), "\n"),
@@ -1669,8 +1669,8 @@ mod tests {
                     let end = text.offset_of_line(next(lines - 1) + 1) - 1;
                     edit(Selection::region(end, end + 1), "");
                 }
-                4 => edit(Selection::caret(at), "/*"),
-                5 => edit(Selection::caret(at), "*/"),
+                4 => edit(Selection::caret(text.offset_of_line(next(lines))), "/*"),
+                5 => edit(Selection::caret(text.offset_of_line(next(lines))), "*/"),
                 6 => {
                     let top = next(lines);
                     let screen: Vec<_> = (top..(top + SCREEN).min(lines)).map(|l| (l, colours.runs(l))).collect();
@@ -1683,6 +1683,8 @@ mod tests {
                     }
                     drawn += 1;
                 }
+                // The whole file drawn (scrolled through), so the parse is past what is edited next.
+                8 => (0..lines).for_each(|l| colours.shown(l)),
                 _ => {
                     for _ in 0..next(4) + 1 {
                         colours.catch_up(Duration::ZERO);
