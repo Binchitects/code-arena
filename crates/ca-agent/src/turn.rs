@@ -19,6 +19,10 @@ const CARRY_ON: usize = 8;
 /// What the model is told of a call the person said no to (a session read back knows such a call by it).
 pub const SAID_NO: &str = "The person said no to this call";
 
+/// What the model is told of a call that never gave a result: its turn was stopped, or Code Arena closed, while it
+/// ran or waited for the person.
+pub const NOT_ENDED: &str = "This call did not end: the turn was stopped, or Code Arena closed, before it gave a result. It may not have run, or may have run only in part: check before relying on it.";
+
 /// A call of a tool, as a turn's events say it: its number as the model gave it, its name, what it is about (a
 /// path, a command) and what it runs with (null: arguments that could not be read).
 #[derive(Debug, Clone, Copy)]
@@ -384,6 +388,9 @@ impl Agent {
         if let Some(why) = said.block.or(said.stop) {
             return Err(TurnError::Blocked(format!("A hook blocked the message: {why}")));
         }
+        // A call the last turn left open (Code Arena closed during it, or a stop that did not close it) gets its result
+        // before the person's message, which a model would refuse after a call with none.
+        self.close_open_calls();
         let mut asked = Message::user(crate::mentions::attach(text, &self.ctx.workspace) + &attached.section);
         asked.images = attached.images;
         let seq = self.add(asked, true).unwrap_or(self.history.len() as i64);
@@ -1252,6 +1259,54 @@ impl Agent {
         seq
     }
 
+    /// Gives each call that no result answers (its turn was stopped, or Code Arena closed, while it ran or waited for
+    /// the person) a result saying so, right after the results of the answer that made it. One whose place is the end
+    /// of what the session keeps is kept by the recorder too; one further back (a session damaged before) is only the
+    /// model's, as a note, since the store only appends. Gives how many it gave.
+    pub fn close_open_calls(&mut self) -> usize {
+        self.sync_notes();
+        let mut given = 0;
+        let mut i = 0;
+        while i < self.history.len() {
+            if self.history[i].role != ca_llm::Role::Assistant || self.history[i].tool_calls.is_empty() {
+                i += 1;
+                continue;
+            }
+            // Its results are the tool messages before the next answer (ids may repeat in later answers).
+            let next = (i + 1..self.history.len())
+                .find(|&j| self.history[j].role == ca_llm::Role::Assistant)
+                .unwrap_or(self.history.len());
+            let answered: Vec<&str> = self.history[i + 1..next]
+                .iter()
+                .filter(|m| m.role == ca_llm::Role::Tool)
+                .filter_map(|m| m.tool_call_id.as_deref())
+                .collect();
+            let open: Vec<String> = self.history[i]
+                .tool_calls
+                .iter()
+                .filter(|c| !answered.contains(&c.id.as_str()))
+                .map(|c| c.id.clone())
+                .collect();
+            let mut at = i + 1;
+            while at < self.history.len() && self.history[at].role == ca_llm::Role::Tool {
+                at += 1;
+            }
+            let last = self.notes[at..].iter().all(|n| *n);
+            for id in open {
+                let m = Message::tool(id, NOT_ENDED);
+                if last && let Some(r) = self.recorder.as_mut() {
+                    r.record(&m, false);
+                }
+                self.history.insert(at, m);
+                self.notes.insert(at, !last);
+                at += 1;
+                given += 1;
+            }
+            i = at;
+        }
+        given
+    }
+
     /// A note of Code Arena's for the model: not kept in the session, not shown.
     pub fn note(&mut self, text: String) {
         self.sync_notes();
@@ -1862,5 +1917,112 @@ mod tests {
         let seen = seen.lock().expect("seen");
         assert_eq!(seen.len(), 4, "the reading once, then one more step");
         assert!(seen[3].to_string().contains("a second reading of your plan"));
+    }
+
+    /// A recorder that keeps what it is given, in order.
+    struct Records(Arc<std::sync::Mutex<Vec<Message>>>);
+    impl Recorder for Records {
+        fn record(&mut self, m: &Message, _begins_turn: bool) -> Option<i64> {
+            let mut k = self.0.lock().expect("lock");
+            k.push(m.clone());
+            Some(k.len() as i64 - 1)
+        }
+    }
+
+    fn calls_of(ids: &[&str]) -> Message {
+        let mut m = Message::assistant("");
+        m.tool_calls = ids
+            .iter()
+            .map(|id| ToolCall { id: id.to_string(), name: "write_file".into(), arguments: "{}".into() })
+            .collect();
+        m
+    }
+
+    #[tokio::test]
+    async fn a_call_left_without_a_result_gets_one_kept_before_the_next_message() {
+        let (_s, mut a, _d, seen) = agent(vec![say("Ok.", "stop")], Mode::Ask).await;
+        a.history = vec![Message::user("first"), calls_of(&["c-x"])];
+        // A note of Code Arena's said between the turns: the result goes before it, beside its call.
+        a.note("(Code Arena: a note)".into());
+        let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+        a.recorder = Some(Box::new(Records(kept.clone())));
+        a.turn("next", &mut Quiet).await.expect("turn");
+        let sent = seen.lock().expect("lock")[0]["messages"].clone();
+        let roles: Vec<&str> =
+            sent.as_array().expect("messages").iter().map(|m| m["role"].as_str().unwrap_or("")).collect();
+        assert_eq!(roles, ["system", "user", "assistant", "tool", "user", "user"], "{sent}");
+        assert_eq!(sent[3]["tool_call_id"], "c-x");
+        assert!(sent[3]["content"].as_str().unwrap_or("").contains("did not end"), "{sent}");
+        let kept = kept.lock().expect("lock");
+        assert_eq!(kept.len(), 3, "the result, the person's message, the answer");
+        assert_eq!((kept[0].role, kept[0].tool_call_id.as_deref()), (ca_llm::Role::Tool, Some("c-x")));
+        assert_eq!(kept[1].role, ca_llm::Role::User);
+    }
+
+    /// A person who is asked and never answers; `asked` is told when the question comes.
+    struct Away {
+        asked: tokio::sync::Notify,
+    }
+    #[async_trait::async_trait]
+    impl crate::policy::Approver for Away {
+        async fn ask(&self, _q: &Question<'_>) -> Option<Answer> {
+            self.asked.notify_one();
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_dropped_while_a_question_waits_closes_the_open_call_and_keeps_the_one_that_ended() {
+        let two = serde_json::json!({"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "id": "r", "function": {"name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}},
+            {"index": 1, "id": "w", "function": {"name": "write_file", "arguments": "{\"path\":\"x.txt\",\"content\":\"hi\"}"}}
+        ]}, "finish_reason": "tool_calls"}]});
+        let (_s, mut a, d, _) = agent(vec![format!("data: {two}\n\ndata: [DONE]\n\n")], Mode::Ask).await;
+        let away = Arc::new(Away { asked: tokio::sync::Notify::new() });
+        a.approver = away.clone();
+        let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+        a.recorder = Some(Box::new(Records(kept.clone())));
+        {
+            let mut quiet = Quiet;
+            let turn = a.turn("edit x", &mut quiet);
+            tokio::pin!(turn);
+            tokio::select! {
+                _ = &mut turn => panic!("the turn waits for the person"),
+                () = away.asked.notified() => {}
+            }
+        }
+        assert_eq!(a.close_open_calls(), 1);
+        assert_eq!(a.close_open_calls(), 0, "a call closed once is not closed again");
+        let tail: Vec<(Option<&str>, &str)> =
+            a.history[2..].iter().map(|m| (m.tool_call_id.as_deref(), m.content.as_str())).collect();
+        assert_eq!(tail.len(), 2, "{tail:?}");
+        assert_eq!(tail[0].0, Some("r"));
+        assert!(tail[0].1.contains("the answer is 42"), "{tail:?}");
+        assert_eq!(tail[1], (Some("w"), NOT_ENDED));
+        let kept = kept.lock().expect("lock");
+        let order: Vec<Option<&str>> = kept.iter().map(|m| m.tool_call_id.as_deref()).collect();
+        assert_eq!(order, [None, None, Some("r"), Some("w")], "the person's message, the answer, then both results");
+        assert!(!d.path().join("x.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn a_call_without_a_result_further_back_is_mended_for_the_model_only() {
+        let (_s, mut a, _d, _) = agent(vec![say("Ok.", "stop")], Mode::Ask).await;
+        a.history = vec![
+            Message::user("first"),
+            calls_of(&["a", "b"]),
+            Message::tool("a", "done"),
+            Message::user("second"),
+            Message::assistant("Fine."),
+        ];
+        let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+        a.recorder = Some(Box::new(Records(kept.clone())));
+        assert_eq!(a.close_open_calls(), 1);
+        let ids: Vec<Option<&str>> = a.history.iter().map(|m| m.tool_call_id.as_deref()).collect();
+        assert_eq!(ids, [None, None, Some("a"), Some("b"), None, None]);
+        assert_eq!(a.history[3].content, NOT_ENDED);
+        // The store already holds the messages after it: the result is the model's only, as a note.
+        assert_eq!(a.notes, [false, false, false, true, false, false]);
+        assert!(kept.lock().expect("lock").is_empty());
     }
 }

@@ -452,6 +452,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 if let Ok(mut g) = pending.lock() {
                     g.take();
                 }
+                // The calls it left running or waiting get their result now, kept beside them.
+                p.agent.close_open_calls();
                 ui.say(&ui.yellow("Stopped. What was said is kept."));
             }
             Some(Ok(out)) => {

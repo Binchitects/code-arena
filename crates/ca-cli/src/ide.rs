@@ -1431,6 +1431,10 @@ async fn turn(
     if let Ok(mut g) = w.pending.lock() {
         g.clear();
     }
+    // Stopped: the calls it left running or waiting get their result now, kept beside them.
+    if result.is_none() {
+        p.agent.close_open_calls();
+    }
     if let Some(at) = at {
         keep_details(p, at, &sent);
     }

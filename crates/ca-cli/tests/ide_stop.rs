@@ -1,0 +1,282 @@
+//! A turn stopped, or a driver killed, while a call runs or waits for the person: every call the model made has a
+//! result when the next message is sent, so the request is one a model takes, and the thread shows the call ended.
+
+use std::io::BufRead;
+use std::path::Path;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message;
+
+type Page = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+struct Kill(std::process::Child);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The IDE started on a folder with `args` before it, and a page connected to it.
+async fn ide(home: &Path, folder: &Path, gateway: &str, args: &[&str]) -> (Kill, Page) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
+    c.env("CODE_ARENA_HOME", home).env("NO_COLOR", "1").env("NO_PROXY", "127.0.0.1,localhost");
+    for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE"] {
+        c.env_remove(v);
+    }
+    let mut child = c
+        .args(["ide", "--no-open"])
+        .args(args)
+        .arg("-C")
+        .arg(folder)
+        .env("ARENA_URL", "https://arena.example")
+        .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_GATEWAY_URL", gateway)
+        .env("ARENA_MODEL", "qwen")
+        .stderr(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("runs");
+    let stderr = child.stderr.take().expect("stderr");
+    let child = Kill(child);
+    let url = std::io::BufReader::new(stderr)
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|l| l.split("The IDE: ").nth(1).map(str::to_string))
+        .expect("the address");
+    let (base, key) = url.split_once("/?k=").expect("key in it");
+    let host = base.trim_start_matches("http://");
+    let mut r = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+        format!("ws://{host}/ws").as_str(),
+    )
+    .expect("request");
+    r.headers_mut().insert("cookie", format!("code_arena={key}").parse().expect("h"));
+    r.headers_mut().insert("origin", base.parse().expect("h"));
+    let (page, _) = tokio_tungstenite::connect_async(r).await.expect("the page connects");
+    (child, page)
+}
+
+/// The next message that is the one waited for; the others are passed over.
+async fn until(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(30), page.next())
+            .await
+            .expect("in time")
+            .expect("open")
+            .expect("ok");
+        if let Message::Text(t) = m {
+            let v: Value = serde_json::from_str(t.as_str()).expect("json");
+            if is(&v) {
+                return v;
+            }
+        }
+    }
+}
+
+async fn say(page: &mut Page, m: Value) {
+    page.send(Message::text(m.to_string())).await.expect("send");
+}
+
+/// A home with no Arena tools, no chat sync and no sandbox (what is tested is the turn, not bubblewrap).
+fn home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().expect("home");
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).expect("config");
+    let settings = json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "arena.syncChats": false,
+                          "tools.sandbox": "off"});
+    std::fs::write(config.join("settings.json"), settings.to_string()).expect("settings");
+    std::fs::write(config.join("credentials.json"), "{}").expect("credentials");
+    home
+}
+
+/// What the person's last message in a request said.
+fn last_persons(body: &Value) -> String {
+    let messages = body["messages"].as_array().cloned().unwrap_or_default();
+    let Some(m) = messages.iter().rev().find(|m| m["role"] == "user") else { return String::new() };
+    match &m["content"] {
+        Value::String(s) => s.clone(),
+        v => v.to_string(),
+    }
+}
+
+/// A model that makes `calls` when asked first and says "Done." to anything after; it keeps every request.
+struct Model {
+    calls: Value,
+    seen: Arc<Mutex<Vec<Value>>>,
+}
+
+impl wiremock::Respond for Model {
+    fn respond(&self, req: &wiremock::Request) -> wiremock::ResponseTemplate {
+        let body: Value = serde_json::from_slice(&req.body).expect("json");
+        let event = if last_persons(&body).contains("do the work") {
+            json!({"choices": [{"delta": {"tool_calls": self.calls}, "finish_reason": "tool_calls"}]})
+        } else {
+            json!({"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]})
+        };
+        self.seen.lock().expect("lock").push(body);
+        wiremock::ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    }
+}
+
+async fn model(calls: Value) -> (wiremock::MockServer, Arc<Mutex<Vec<Value>>>) {
+    let gateway = wiremock::MockServer::start().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(Model { calls, seen: seen.clone() })
+        .mount(&gateway)
+        .await;
+    (gateway, seen)
+}
+
+/// The request whose last message of the person's says `words`.
+fn request_saying(seen: &Arc<Mutex<Vec<Value>>>, words: &str) -> Value {
+    let all = seen.lock().expect("lock");
+    all.iter().find(|b| last_persons(b).contains(words)).cloned().unwrap_or_else(|| panic!("no request said {words}"))
+}
+
+/// Each call in a request with its result's text: the results come right after the answer that made the calls,
+/// one for each call and none for another. Fails the test where they do not.
+fn results(body: &Value) -> Vec<(String, String)> {
+    let messages = body["messages"].as_array().cloned().unwrap_or_default();
+    let mut all = Vec::new();
+    for (i, m) in messages.iter().enumerate() {
+        let calls: Vec<String> = m["tool_calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| c["id"].as_str().unwrap_or("").to_string())
+            .collect();
+        if m["role"] != "assistant" || calls.is_empty() {
+            continue;
+        }
+        let after: Vec<&Value> = messages[i + 1..].iter().take_while(|n| n["role"] == "tool").collect();
+        let mut answered: Vec<String> =
+            after.iter().map(|n| n["tool_call_id"].as_str().unwrap_or("").to_string()).collect();
+        answered.sort();
+        let mut asked = calls.clone();
+        asked.sort();
+        assert_eq!(answered, asked, "every call has one result right after it: {}", json!(messages));
+        for id in calls {
+            let text = after.iter().find(|n| n["tool_call_id"] == id.as_str()).map(|n| n["content"].to_string());
+            all.push((id, text.unwrap_or_default()));
+        }
+    }
+    all
+}
+
+/// The calls of the thread a `state` gives, by id: whether each has a result, and its text.
+fn thread_calls(state: &Value) -> Vec<(String, bool, String)> {
+    state["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|m| m["tool_calls"].as_array().cloned().unwrap_or_default())
+        .map(|c| {
+            (
+                c["id"].as_str().unwrap_or("").to_string(),
+                c["done"] == true,
+                c["text"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_while_a_command_runs_after_a_read_ended_gives_both_calls_a_result() {
+    let calls = json!([
+        {"index": 0, "id": "read", "function": {"name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}},
+        {"index": 1, "id": "wait", "function": {"name": "run_shell", "arguments": "{\"command\":\"sleep 60\"}"}}
+    ]);
+    let (gateway, seen) = model(calls).await;
+    let home = home();
+    let folder = tempfile::tempdir().expect("folder");
+    std::fs::write(folder.path().join("notes.txt"), "the answer is 42\n").expect("notes");
+    let (_child, mut page) = ide(home.path(), folder.path(), &gateway.uri(), &["--mode", "yolo"]).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+    say(page, json!({"type": "send", "text": "do the work"})).await;
+    until(page, |v| v["type"] == "tool_end" && v["id"] == "read").await;
+    until(page, |v| v["type"] == "tool_start" && v["id"] == "wait").await;
+    say(page, json!({"type": "stop"})).await;
+    let end = until(page, |v| v["type"] == "turn_end").await;
+    assert_eq!(end["stopped"], true, "{end}");
+
+    // Kept at once: the thread read back shows both calls ended, the read with what it gave.
+    say(page, json!({"type": "state"})).await;
+    let calls = thread_calls(&until(page, |v| v["type"] == "state").await);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[0].1 && calls[0].2.contains("the answer is 42"), "{calls:?}");
+    assert!(calls[1].1 && calls[1].2.contains("did not end"), "{calls:?}");
+
+    // The next message's request holds both, each with its result.
+    say(page, json!({"type": "send", "text": "carry on"})).await;
+    until(page, |v| v["type"] == "turn_end").await;
+    let told = results(&request_saying(&seen, "carry on"));
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[0].1.contains("the answer is 42"), "{told:?}");
+    assert!(told[1].1.contains("did not end"), "{told:?}");
+}
+
+#[tokio::test]
+async fn a_stop_while_a_question_waits_gives_the_call_a_result_and_it_does_not_run() {
+    let calls = json!([{"index": 0, "id": "edit", "function": {"name": "write_file",
+                        "arguments": "{\"path\":\"made.txt\",\"content\":\"hi\"}"}}]);
+    let (gateway, seen) = model(calls).await;
+    let home = home();
+    let folder = tempfile::tempdir().expect("folder");
+    let (_child, mut page) = ide(home.path(), folder.path(), &gateway.uri(), &["--mode", "ask"]).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+    say(page, json!({"type": "send", "text": "do the work"})).await;
+    until(page, |v| v["type"] == "ask").await;
+    say(page, json!({"type": "stop"})).await;
+    let end = until(page, |v| v["type"] == "turn_end").await;
+    assert_eq!(end["stopped"], true, "{end}");
+    say(page, json!({"type": "state"})).await;
+    let calls = thread_calls(&until(page, |v| v["type"] == "state").await);
+    assert!(calls.len() == 1 && calls[0].1 && calls[0].2.contains("did not end"), "{calls:?}");
+
+    say(page, json!({"type": "send", "text": "carry on"})).await;
+    until(page, |v| v["type"] == "turn_end").await;
+    let told = results(&request_saying(&seen, "carry on"));
+    assert!(told.len() == 1 && told[0].1.contains("did not end"), "{told:?}");
+    assert!(!folder.path().join("made.txt").exists());
+}
+
+#[tokio::test]
+async fn a_session_whose_driver_was_killed_while_a_question_waited_is_mended_when_taken_up_again() {
+    let calls = json!([{"index": 0, "id": "edit", "function": {"name": "write_file",
+                        "arguments": "{\"path\":\"made.txt\",\"content\":\"hi\"}"}}]);
+    let (gateway, seen) = model(calls).await;
+    let home = home();
+    let folder = tempfile::tempdir().expect("folder");
+    {
+        let (child, mut page) = ide(home.path(), folder.path(), &gateway.uri(), &["--mode", "ask"]).await;
+        until(&mut page, |v| v["type"] == "state").await;
+        say(&mut page, json!({"type": "send", "text": "do the work"})).await;
+        until(&mut page, |v| v["type"] == "ask").await;
+        // Killed with the question open: nothing answers the call.
+        drop(child);
+    }
+
+    let (_child, mut page) = ide(home.path(), folder.path(), &gateway.uri(), &["--mode", "ask", "-c"]).await;
+    let page = &mut page;
+    let state = until(page, |v| v["type"] == "state").await;
+    assert_eq!(thread_calls(&state).len(), 1, "the session taken up is the one killed: {state}");
+    say(page, json!({"type": "send", "text": "carry on"})).await;
+    until(page, |v| v["type"] == "turn_end").await;
+    let told = results(&request_saying(&seen, "carry on"));
+    assert!(told.len() == 1 && told[0].1.contains("did not end"), "{told:?}");
+    // The result is kept in its place: read back, the call has it.
+    say(page, json!({"type": "state"})).await;
+    let calls = thread_calls(&until(page, |v| v["type"] == "state").await);
+    assert!(calls.len() == 1 && calls[0].1 && calls[0].2.contains("did not end"), "{calls:?}");
+}
