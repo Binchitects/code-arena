@@ -22,4 +22,6 @@ mod turn;
 
 pub use context::Window;
 pub use policy::{Answer, Approver, CommandCheck, Decision, Laya, Mode, NoAsking, Question, Risk, Rules};
-pub use turn::{Agent, Aside, Attached, Call, Events, Joined, Recorder, SAID_NO, Skip, TurnError, TurnOutcome};
+pub use turn::{
+    Agent, Aside, Attached, Call, Events, Joined, NOT_ENDED, Recorder, SAID_NO, Skip, TurnError, TurnOutcome,
+};

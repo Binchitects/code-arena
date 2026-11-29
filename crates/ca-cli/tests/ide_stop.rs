@@ -171,21 +171,51 @@ fn results(body: &Value) -> Vec<(String, String)> {
     all
 }
 
-/// The calls of the thread a `state` gives, by id: whether each has a result, and its text.
-fn thread_calls(state: &Value) -> Vec<(String, bool, String)> {
+/// A call of the thread a `state` gives, as the faces read it.
+#[derive(Debug)]
+struct Shown {
+    id: String,
+    /// It has a result.
+    done: bool,
+    text: String,
+    /// It ran well: not said to have failed (`ok` false).
+    ok: bool,
+    status: String,
+}
+
+impl Shown {
+    /// A call whose turn ended before it did: it has a result that says so, and is not drawn as one that ran well.
+    fn not_ended(&self) -> bool {
+        self.done && self.text.contains("did not end") && !self.ok && self.status == "skipped"
+    }
+}
+
+/// The calls of the thread a `state` gives.
+fn thread_calls(state: &Value) -> Vec<Shown> {
     state["messages"]
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|m| m["tool_calls"].as_array().cloned().unwrap_or_default())
-        .map(|c| {
-            (
-                c["id"].as_str().unwrap_or("").to_string(),
-                c["done"] == true,
-                c["text"].as_str().unwrap_or("").to_string(),
-            )
+        .map(|c| Shown {
+            id: c["id"].as_str().unwrap_or("").to_string(),
+            done: c["done"] == true,
+            text: c["text"].as_str().unwrap_or("").to_string(),
+            ok: c["ok"] != false,
+            status: c["status"].as_str().unwrap_or("").to_string(),
         })
         .collect()
+}
+
+/// The person's message of the thread a `state` gives whose words have `words` in them.
+fn thread_request(state: &Value, words: &str) -> Value {
+    state["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|m| m["role"] == "user" && m["text"].as_str().is_some_and(|t| t.contains(words)))
+        .cloned()
+        .unwrap_or_else(|| panic!("no request said {words}: {state}"))
 }
 
 #[cfg(unix)]
@@ -213,8 +243,9 @@ async fn a_stop_while_a_command_runs_after_a_read_ended_gives_both_calls_a_resul
     say(page, json!({"type": "state"})).await;
     let calls = thread_calls(&until(page, |v| v["type"] == "state").await);
     assert_eq!(calls.len(), 2, "{calls:?}");
-    assert!(calls[0].1 && calls[0].2.contains("the answer is 42"), "{calls:?}");
-    assert!(calls[1].1 && calls[1].2.contains("did not end"), "{calls:?}");
+    assert!(calls[0].id == "read" && calls[0].done && calls[0].text.contains("the answer is 42"), "{calls:?}");
+    assert!(calls[0].ok && calls[0].status == "done", "the read ran well: {calls:?}");
+    assert!(calls[1].id == "wait" && calls[1].not_ended(), "{calls:?}");
 
     // The next message's request holds both, each with its result.
     say(page, json!({"type": "send", "text": "carry on"})).await;
@@ -242,7 +273,7 @@ async fn a_stop_while_a_question_waits_gives_the_call_a_result_and_it_does_not_r
     assert_eq!(end["stopped"], true, "{end}");
     say(page, json!({"type": "state"})).await;
     let calls = thread_calls(&until(page, |v| v["type"] == "state").await);
-    assert!(calls.len() == 1 && calls[0].1 && calls[0].2.contains("did not end"), "{calls:?}");
+    assert!(calls.len() == 1 && calls[0].not_ended(), "{calls:?}");
 
     say(page, json!({"type": "send", "text": "carry on"})).await;
     until(page, |v| v["type"] == "turn_end").await;
@@ -271,12 +302,16 @@ async fn a_session_whose_driver_was_killed_while_a_question_waited_is_mended_whe
     let page = &mut page;
     let state = until(page, |v| v["type"] == "state").await;
     assert_eq!(thread_calls(&state).len(), 1, "the session taken up is the one killed: {state}");
-    say(page, json!({"type": "send", "text": "carry on"})).await;
+    // Sent with a quote: what the model reads is not what was typed, and both are kept with the request.
+    say(page, json!({"type": "send", "text": "carry on", "quote": "the part"})).await;
     until(page, |v| v["type"] == "turn_end").await;
     let told = results(&request_saying(&seen, "carry on"));
     assert!(told.len() == 1 && told[0].1.contains("did not end"), "{told:?}");
-    // The result is kept in its place: read back, the call has it.
+    // The result is kept in its place: read back, the call has it, and the request what it was sent with.
     say(page, json!({"type": "state"})).await;
-    let calls = thread_calls(&until(page, |v| v["type"] == "state").await);
-    assert!(calls.len() == 1 && calls[0].1 && calls[0].2.contains("did not end"), "{calls:?}");
+    let state = until(page, |v| v["type"] == "state").await;
+    let calls = thread_calls(&state);
+    assert!(calls.len() == 1 && calls[0].not_ended(), "{calls:?}");
+    let asked = thread_request(&state, "carry on");
+    assert_eq!((&asked["quote"], &asked["typed"]), (&json!("the part"), &json!("carry on")), "{asked}");
 }

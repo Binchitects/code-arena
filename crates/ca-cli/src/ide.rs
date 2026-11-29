@@ -264,6 +264,10 @@ fn kept_calls(
                 } else if r.content.starts_with(ca_agent::SAID_NO) {
                     v["ok"] = json!(false);
                     v["status"] = json!("denied");
+                } else if r.content.starts_with(ca_agent::NOT_ENDED) {
+                    // Its turn was stopped, or Code Arena closed, before it ended: not a call that ran well.
+                    v["ok"] = json!(false);
+                    v["status"] = json!("skipped");
                 }
             }
             v
@@ -1368,6 +1372,9 @@ async fn turn(
     }
     send(&out, user);
     crate::ide_chat::queue::turn_begins(sh, q);
+    // A call the last turn left open (Code Arena closed during it) gets its result first, so the request is kept
+    // where it is counted to be.
+    p.agent.close_open_calls();
     // Where the request will be kept, to keep its details beside it once the turn has written it.
     let at = p.store.lock().ok().and_then(|s| s.summary(&p.session).ok()).map(|s| s.messages);
     send(&out, json!({"type": "turn_start"}));
@@ -1542,12 +1549,14 @@ mod tests {
             {"id": "a", "name": "read_file", "arguments": "{\"path\":\"src/a.rs\"}"},
             {"id": "b", "name": "run_shell", "arguments": "{\"command\":\"rm -rf x\"}"},
             {"id": "c", "name": "grep", "arguments": "{\"pattern\":\"x\"}"},
+            {"id": "d", "name": "write_file", "arguments": "{\"path\":\"b.rs\"}"},
         ]}));
         let said_no = format!("{}.", ca_agent::SAID_NO);
         let after = [
             stored(message(json!({"role": "tool", "tool_call_id": "a",
                 "content": format!("{}\n(Saved image/png as /p/.code-arena/media/d-1.png: …)", "x".repeat(SHOWN_RESULT))}))),
             stored(message(json!({"role": "tool", "tool_call_id": "b", "content": said_no}))),
+            stored(message(json!({"role": "tool", "tool_call_id": "d", "content": ca_agent::NOT_ENDED}))),
         ];
         let read = |c: &ca_llm::ToolCall| Read {
             name: c.name.clone(),
@@ -1566,6 +1575,11 @@ mod tests {
         // No result: it did not run, and says nothing of how it ended.
         assert_eq!(calls[2]["done"], false);
         assert!(calls[2].get("ok").is_none() && calls[2].get("text").is_none());
+        // Its turn was stopped before it ended: it has a result, but did not run as asked.
+        assert_eq!(
+            (&calls[3]["done"], &calls[3]["ok"], &calls[3]["status"]),
+            (&json!(true), &json!(false), &json!("skipped"))
+        );
     }
 
     #[test]
