@@ -118,8 +118,8 @@ async fn worker(crew: &Crew, plan: &Plan, step: &Step, root: &Path, base: &str, 
         // Commands run only for its check, and as the person, in its own copy.
         ctx.sandbox = None;
         c.ctx = ctx.clone();
-        // With no sandbox, an "always" said to run_code in the session does not hold here.
-        c.policy.contained = false;
+        // "Always" said to run_code in the session holds here only as its own sandbox allows (with none, it does not).
+        c.policy.contain(ctx.sandbox.as_deref());
         c.policy.mode = Mode::AutoEdit;
         c.approver = Arc::new(OnlyItsCheck(step.check.clone()));
         c.tools.retain(|t| !matches!(t.def().name.as_str(), "run_steps" | "stop_command" | "command_output"));
