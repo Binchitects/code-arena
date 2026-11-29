@@ -429,7 +429,7 @@ fn status_item(ui: Ui, send: Send) -> floem::AnyView {
         create_memo(move |_| st.projects.with(|p| p.as_ref().and_then(|p| p.current.as_ref()).map(|(_, n)| n.clone())));
     let shown = create_memo(move |_| st.managed.get() && name.with(Option::is_some));
     tooltip(
-        h_stack((icon("project", 16.0), label(move || name.get().unwrap_or_default())))
+        h_stack((icon("project", crate::statusbar::ICON), label(move || name.get().unwrap_or_default())))
             .on_click_stop(move |_| pick_project(ui, &send))
             .style(move |s| statusbar::item(t, s).cursor(CursorStyle::Pointer)),
         move || label(move || format!("This session counts to the Arena project {}", name.get().unwrap_or_default())),

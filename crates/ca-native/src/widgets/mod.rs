@@ -137,9 +137,10 @@ pub fn toggle(t: Theme, name: &'static str, on: RwSignal<bool>, tip: &'static st
             .font_size(12.0)
             .cursor(CursorStyle::Pointer)
             .selectable(false)
-            .border_color(if lit { c.focus } else { Color::TRANSPARENT })
-            .background(if lit { c.focus.multiply_alpha(0.35) } else { Color::TRANSPARENT })
-            .color(c.input_fg)
+            // VS Code's inputOption.active* while it is on.
+            .border_color(if lit { c.option_border } else { Color::TRANSPARENT })
+            .background(if lit { c.option_bg } else { Color::TRANSPARENT })
+            .color(if lit { c.option_fg } else { c.input_fg })
             .hover(|s| s.background(c.toolbar_hover))
     });
     crate::widgets::tip::tooltip(button, move || label(move || tip))
@@ -154,9 +155,12 @@ pub fn button(t: Theme, text: &'static str, primary: bool, on: impl Fn() + 'stat
         } else {
             (c.button2_bg, c.button2_fg, c.button2_hover)
         };
-        s.padding_horiz(14.0)
-            .padding_vert(4.0)
-            .border_radius(4.0)
+        // VS Code's: a 1 px button.border (Dark Modern's a faint white) and 2 px corners.
+        s.padding_horiz(13.0)
+            .padding_vert(3.0)
+            .border(1.0)
+            .border_color(c.button_border)
+            .border_radius(2.0)
             .font_size(13.0)
             .line_height(1.4)
             .background(bg)

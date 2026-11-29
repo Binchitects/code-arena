@@ -405,15 +405,16 @@ fn field(ui: Ui, send: Send, name: &'static str, hint: &'static str, value: RwSi
         })
         .style(move |s| {
             let c = t.get();
-            s.width_full()
+            let s = s
+                .width_full()
                 .height(26.0)
                 .padding_horiz(6.0)
                 .border(1.0)
                 .border_radius(2.0)
                 .border_color(c.input_border)
                 .background(c.input_bg)
-                .color(c.input_fg)
-                .focus(|s| s.border_color(c.focus))
+                .color(c.input_fg);
+            crate::widgets::steady_input(s, c.input_bg, Some(c.focus))
         });
     v_stack((
         label(move || name).style(|s| {

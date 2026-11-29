@@ -152,7 +152,7 @@ fn refused(ui: Ui, m: &Value) {
 /// The status bar's "Restricted Mode", in VS Code's prominent colours; a click manages the trust.
 fn status_item(ui: Ui, send: Send) -> floem::AnyView {
     let t = ui.colors;
-    let item = h_stack((icon("shield", 16.0), label(|| RESTRICTED.to_string())))
+    let item = h_stack((icon("shield", crate::statusbar::ICON), label(|| RESTRICTED.to_string())))
         .on_click_stop(move |_| manage(ui, &send))
         .style(move |s| {
             let c = t.get();

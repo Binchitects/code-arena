@@ -1657,7 +1657,7 @@ pub fn register(ui: Ui, send: &Send) {
     });
     crate::statusbar::add("status.terminal", crate::statusbar::Side::Left, 155, |ui, _send| {
         let t = ui.colors;
-        let item = container(icon("terminal", 16.0))
+        let item = container(icon("terminal", crate::statusbar::ICON))
             .on_click_stop(move |_| ui.toggle_view(Part::Terminal))
             .style(move |s| crate::statusbar::item(t, s).cursor(CursorStyle::Pointer));
         crate::widgets::tip::tooltip(item, || label(|| "Toggle Terminal (Ctrl+`)")).into_any()

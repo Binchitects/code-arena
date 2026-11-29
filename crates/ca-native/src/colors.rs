@@ -63,6 +63,8 @@ colors! {
 
     title_bg: ["titleBar.activeBackground"], "#3C3C3C", "#DDDDDD";
     title_fg: ["titleBar.activeForeground"], "#CCCCCC", "#333333";
+    title_inactive_bg: ["titleBar.inactiveBackground", "titleBar.activeBackground"], "#3C3C3C", "#DDDDDD";
+    title_inactive_fg: ["titleBar.inactiveForeground"], "#CCCCCC99", "#33333399";
     title_border: ["titleBar.border", "contrastBorder"], "#00000000", "#00000000";
     command_bg: ["commandCenter.background"], "#FFFFFF0D", "#0000000D";
     command_fg: ["commandCenter.foreground", "titleBar.activeForeground"], "#CCCCCC", "#333333";
@@ -168,6 +170,9 @@ colors! {
     tab_inactive_fg: ["tab.inactiveForeground"], "#FFFFFF80", "#33333380";
     tab_border: ["tab.border"], "#252526", "#F3F3F3";
     tab_top: ["tab.activeBorderTop"], "#00000000", "#00000000";
+    tab_unfocused_top: ["tab.unfocusedActiveBorderTop"], "#00000000", "#00000000";
+    tab_active_border: ["tab.activeBorder"], "#00000000", "#00000000";
+    tab_unfocused_active_border: ["tab.unfocusedActiveBorder"], "#00000000", "#00000000";
     tab_hover: ["tab.hoverBackground", "tab.inactiveBackground"], "#2D2D2D", "#ECECEC";
     group_border: ["editorGroup.border"], "#444444", "#E7E7E7";
     breadcrumb: ["breadcrumb.foreground"], "#CCCCCCCC", "#616161CC";
@@ -204,9 +209,14 @@ colors! {
     button2_bg: ["button.secondaryBackground"], "#3A3D41", "#5F6A79";
     button2_fg: ["button.secondaryForeground"], "#FFFFFF", "#FFFFFF";
     button2_hover: ["button.secondaryHoverBackground"], "#45494E", "#4C5561";
+    button_border: ["button.border", "contrastBorder"], "#00000000", "#00000000";
+    option_bg: ["inputOption.activeBackground"], "#007FD466", "#0090F133";
+    option_border: ["inputOption.activeBorder"], "#007ACC", "#007ACC";
+    option_fg: ["inputOption.activeForeground"], "#FFFFFF", "#000000";
 
     scrollbar: ["scrollbarSlider.background"], "#79797966", "#64646466";
     scrollbar_hover: ["scrollbarSlider.hoverBackground"], "#646464B3", "#646464B3";
+    scrollbar_active: ["scrollbarSlider.activeBackground"], "#BFBFBF66", "#00000099";
     sash: ["sash.hoverBorder", "focusBorder"], "#007FD4", "#0090F1";
     drop_bg: ["sideBar.dropBackground", "panel.dropBackground", "editorGroup.dropBackground"], "#53595D80", "#2677CB2D";
 
@@ -397,6 +407,20 @@ mod tests {
         assert_eq!(hex("#0078D4"), Some(Color::rgb8(0, 0x78, 0xD4)));
         assert_eq!(hex("#FFFFFF12"), Some(Color::rgba8(255, 255, 255, 0x12)));
         assert_eq!(hex("red"), None);
+    }
+
+    #[test]
+    fn dark_moderns_buttons_options_and_inactive_title_are_read() {
+        let modern = Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
+        let h = |s| hex(s).expect("a hex colour");
+        assert_eq!(modern.button_border, h("#FFFFFF12"));
+        assert_eq!((modern.option_bg, modern.option_border), (h("#2489DB82"), h("#2488DB")));
+        assert_eq!((modern.title_inactive_bg, modern.title_inactive_fg), (h("#1F1F1F"), h("#9D9D9D")));
+        assert_eq!(modern.tab_unfocused_top, h("#2B2B2B"));
+        // A theme without them: no button border, and VS Code's option colours (focusBorder at 40 %).
+        let bare = Colors::of(&ca_themes::Theme { id: "x".into(), json: serde_json::json!({"type": "dark"}) });
+        assert_eq!(bare.button_border, Color::TRANSPARENT);
+        assert_eq!((bare.option_bg, bare.option_border), (h("#007FD466"), h("#007ACC")));
     }
 
     #[test]

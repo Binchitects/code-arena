@@ -607,8 +607,7 @@ fn row_view(shared: Shared, node: Node) -> impl IntoView {
     .on_event_cont(EventListener::PointerLeave, move |_| over.set(false))
     .style(move |s| {
         let c = t.get();
-        let (selected, lit, many) =
-            state.sel.with(|sel| (sel.has(&lit_of), sel.focus.as_deref() == Some(&lit_of), sel.picked.len() > 1));
+        let (selected, lit) = state.sel.with(|sel| (sel.has(&lit_of), sel.focus.as_deref() == Some(&lit_of)));
         let keys = state.focused.get();
         let s = s
             .height(ROW)
@@ -619,9 +618,8 @@ fn row_view(shared: Shared, node: Node) -> impl IntoView {
             .color(c.side_fg)
             .cursor(CursorStyle::Pointer)
             .selectable(false)
-            // The row lit is outlined while the tree has the keys and the selection does not say which it is.
             .border(1.0)
-            .border_color(if keys && lit && (many || !selected) { c.list_outline } else { Color::TRANSPARENT });
+            .border_color(outline(&c, keys, lit));
         // VS Code's selection: lit while the tree has the keys, dimmed while it has not.
         match (selected, keys) {
             (true, true) => s.background(c.list_selected).color(c.list_selected_fg),
@@ -629,6 +627,13 @@ fn row_view(shared: Shared, node: Node) -> impl IntoView {
             _ => s.hover(|s| s.background(c.list_hover)),
         }
     })
+}
+
+/// The border of a row of a list or tree, VS Code's: the focused row (the one the keys move) is outlined in
+/// list.focusOutline while the list has the keys, selected or not (list.focusAndSelectionOutline when the theme gives
+/// one); no other row is. The border is inside the row, so the scroll view around it never cuts it off.
+pub(crate) fn outline(c: &crate::colors::Colors, keys: bool, focused: bool) -> Color {
+    if keys && focused { c.list_outline } else { Color::TRANSPARENT }
 }
 
 /// What it adds to the window's registries, once at start: nothing (a tree is drawn by the part it is of).
@@ -642,6 +647,21 @@ pub fn take(_ui: Ui, _m: &Value, _send: &Send) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_focused_row_is_outlined_while_the_list_has_the_keys_selected_or_not() {
+        let c = crate::colors::Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
+        assert_eq!(
+            c.list_outline,
+            crate::colors::hex("#0078D4").expect("a hex colour"),
+            "focusBorder, as list.focusOutline"
+        );
+        // The one row selected and focused (a click on it in the Explorer) is outlined too, as in VS Code.
+        assert_eq!(outline(&c, true, true), c.list_outline);
+        // Without the keys, or another row: none.
+        assert_eq!(outline(&c, false, true), Color::TRANSPARENT);
+        assert_eq!(outline(&c, true, false), Color::TRANSPARENT);
+    }
 
     /// src (open: main.rs, lib (folded), util.rs), docs (folded), README.md, notes.txt.
     fn nodes() -> Vec<Node> {

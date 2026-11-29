@@ -34,7 +34,7 @@ use crate::keymap::TakesKeys;
 use crate::menus::Menu;
 use crate::state::{Entry, Send, Ui};
 use crate::widgets::tip::tooltip;
-use crate::widgets::{action, bold, caps, dialog, line, popup, toast};
+use crate::widgets::{action, bold, caps, dialog, popup, toast};
 use crate::workspaces::Root;
 
 /// VS Code's row in a tree.
@@ -1145,15 +1145,19 @@ fn row_view(ui: Ui, send: Send, r: Row, focused: RwSignal<bool>, menu: OpenMenu)
                 .with(|sel| *sel == shown || x.picked.with(|p| p.len() > 1 && p.contains(sel) && p.contains(&shown)));
             let cut = cut.get();
             let dropped = x.over.with(|o| o.as_ref().is_some_and(|f| !f.is_empty() && inside(&shown, f)));
+            let lit = ui.selected.with(|sel| *sel == shown);
             let s = s
                 .height(ROW)
                 .width_full()
                 .items_center()
-                .padding_left(8.0)
+                // Less the outline's width, so the text stays where it is.
+                .padding_left(7.0)
                 .font_size(13.0)
                 .color(c.side_fg)
                 .cursor(CursorStyle::Pointer)
-                .selectable(false);
+                .selectable(false)
+                .border(1.0)
+                .border_color(crate::widgets::tree::outline(&c, focused.get(), lit));
             // VS Code's selection: lit while the tree has the keys, dimmed while it has not.
             let s = match (selected, focused.get()) {
                 (true, true) => s.background(c.list_selected).color(c.list_selected_fg),
@@ -1214,10 +1218,10 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
     };
     let header =
         h_stack((icon("chevron-down", 16.0), label(move || crate::workspaces::title(ui)).style(|s| bold(caps(s)))))
+            // VS Code draws a section's border on top of the sections after the first, never under its title.
             .style(move |s| {
                 let c = t.get();
-                line(s, c.section_border, 'b')
-                    .height(22.0)
+                s.height(22.0)
                     .items_center()
                     .gap(2.0)
                     .padding_left(2.0)

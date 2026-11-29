@@ -191,7 +191,7 @@ pub fn register(ui: Ui, _send: &Send) {
     statusbar::add("status.remote", Side::Left, 90, |ui, send| {
         let t = ui.colors;
         clickable(
-            container(icon("remote", 16.0)).style(|s| s.height_full().items_center()),
+            container(icon("remote", crate::statusbar::ICON)).style(|s| s.height_full().items_center()),
             move || remote_pick(ui, &send),
             || "Local: Open Folder or Open Recent".into(),
         )
@@ -218,7 +218,7 @@ pub fn register(ui: Ui, _send: &Send) {
         });
         clickable(
             h_stack((
-                icon("loading", 16.0).style(move |s| s.rotate(turned(ui, me))),
+                icon("loading", crate::statusbar::ICON).style(move |s| s.rotate(turned(ui, me))),
                 label(move || n.get().to_string()),
             ))
             .style(|s| s.gap(4.0).items_center()),
@@ -235,7 +235,8 @@ pub fn register(ui: Ui, _send: &Send) {
         let t = ui.colors;
         let line = create_memo(move |_| me.last.with(|u| u.as_ref().map(last_turn_line).unwrap_or_default()));
         clickable(
-            h_stack((icon("pulse", 16.0), label(move || line.get()))).style(|s| s.gap(4.0).items_center()),
+            h_stack((icon("pulse", crate::statusbar::ICON), label(move || line.get())))
+                .style(|s| s.gap(4.0).items_center()),
             move || {
                 commands::run(ui, &send, crate::workbench::SHOW_AGENT);
             },
@@ -252,7 +253,8 @@ pub fn register(ui: Ui, _send: &Send) {
         let mode = create_memo(move |_| crate::agent::pickers::shown(ui, Picker::Mode));
         let yolo = move || mode.with(|m| m.eq_ignore_ascii_case("yolo"));
         clickable(
-            h_stack((icon("shield", 16.0), label(move || mode.get()))).style(|s| s.gap(4.0).items_center()),
+            h_stack((icon("shield", crate::statusbar::ICON), label(move || mode.get())))
+                .style(|s| s.gap(4.0).items_center()),
             move || {
                 commands::run(ui, &send, PICK_MODE);
             },
@@ -283,9 +285,9 @@ pub fn register(ui: Ui, _send: &Send) {
                     move || running.get(),
                     move |r| {
                         if r {
-                            icon("loading", 16.0).style(move |s| s.rotate(turned(ui, me))).into_any()
+                            icon("loading", crate::statusbar::ICON).style(move |s| s.rotate(turned(ui, me))).into_any()
                         } else {
-                            icon("sparkle", 16.0).into_any()
+                            icon("sparkle", crate::statusbar::ICON).into_any()
                         }
                     },
                 ),
@@ -332,7 +334,7 @@ pub fn register(ui: Ui, _send: &Send) {
     statusbar::add("status.version", Side::Right, 298, move |ui, send| {
         let t = ui.colors;
         clickable(
-            h_stack((icon("info", 16.0), label(move || version_text(&me.version.get()))))
+            h_stack((icon("info", crate::statusbar::ICON), label(move || version_text(&me.version.get()))))
                 .style(|s| s.gap(4.0).items_center()),
             move || {
                 commands::run(ui, &send, crate::workbench::ABOUT);

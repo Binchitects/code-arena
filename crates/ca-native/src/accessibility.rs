@@ -151,25 +151,33 @@ pub fn numpad(key: &Key, location: KeyLocation) -> Option<Key> {
     Some(Key::Character(name.into()))
 }
 
-/// Floem's own controls' focus rings with strong rings on (the root's style gives them to every one below).
+/// Floem's own controls' focus rings (the root's style gives them to every one below).
 pub fn rings(ui: Ui, s: Style) -> Style {
-    if !strong_rings(ui) {
-        return s;
-    }
-    let c = ui.colors.get();
-    let strong = move |s: Style| s.outline_color(c.focus).focus_visible(|s| s.outline(2.0));
+    rings_of(&ui.colors.get(), strong_rings(ui), s)
+}
+
+/// VS Code's focus rings in place of Floem's (a 3 px lilac outline, and a purple border on any focus): a 1 px
+/// focusBorder outline for a control reached by the keys, 2 px with strong rings on. A text input has a focusBorder
+/// border while it has the keys and keeps its own background under the pointer (Floem's turns near white).
+pub fn rings_of(c: &crate::colors::Colors, strong: bool, s: Style) -> Style {
+    let (focus, width) = (c.focus, if strong { 2.0 } else { 1.0 });
+    let ring =
+        move |s: Style| s.outline_color(focus).focus(|s| s.border_color(focus)).focus_visible(|s| s.outline(width));
+    let input = c.input_bg;
     use floem::views::{
         ButtonClass, CheckboxClass, LabeledCheckboxClass, LabeledRadioButtonClass, ListItemClass, RadioButtonClass,
         TextInputClass, ToggleButtonClass,
     };
-    s.class(ButtonClass, strong)
-        .class(TextInputClass, strong)
-        .class(CheckboxClass, strong)
-        .class(LabeledCheckboxClass, strong)
-        .class(RadioButtonClass, strong)
-        .class(LabeledRadioButtonClass, strong)
-        .class(ToggleButtonClass, strong)
-        .class(ListItemClass, strong)
+    s.class(ButtonClass, ring)
+        .class(TextInputClass, move |s| {
+            ring(s).hover(|s| s.background(input)).focus(|s| s.hover(|s| s.background(input)))
+        })
+        .class(CheckboxClass, ring)
+        .class(LabeledCheckboxClass, ring)
+        .class(RadioButtonClass, ring)
+        .class(LabeledRadioButtonClass, ring)
+        .class(ToggleButtonClass, ring)
+        .class(ListItemClass, ring)
 }
 
 fn opaque(c: Color, ground: Color) -> Color {
@@ -361,6 +369,40 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_control_reached_by_the_keys_has_vs_codes_ring_and_not_floems() {
+        use floem::peniko::Brush;
+        use floem::style::{Background, BorderColor, Outline, OutlineColor, StyleSelector};
+        use floem::views::{ButtonClass, TextInputClass};
+        let c = Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
+        // Floem's theme for its controls' focus (floem theme.rs), which the window keeps under its root.
+        let ring = Style::new()
+            .outline_color(Color::rgba8(213, 208, 216, 150))
+            .focus(|s| s.border_color(Color::rgb8(114, 74, 140)))
+            .focus_visible(|s| s.outline(3.0));
+        let input = ring
+            .clone()
+            .background(Color::WHITE)
+            .hover(|s| s.background(Color::rgb8(250, 252, 248)))
+            .focus(|s| s.hover(|s| s.background(Color::rgb8(250, 249, 251))));
+        let floem = Style::new().class(ButtonClass, |_| ring).class(TextInputClass, |_| input);
+        let solid = |c: Color| Brush::Solid(c);
+        for strong in [false, true] {
+            let below = floem.clone().apply(rings_of(&c, strong, Style::new()));
+            for at in [below.clone().apply_class(ButtonClass), below.clone().apply_class(TextInputClass)] {
+                let keys = at.clone().apply_selectors(&[StyleSelector::Focus, StyleSelector::FocusVisible]);
+                assert_eq!(keys.get(Outline).0.width, if strong { 2.0 } else { 1.0 });
+                assert_eq!(keys.get(OutlineColor), solid(c.focus));
+                assert_eq!(keys.get(BorderColor), solid(c.focus), "focusBorder, not purple");
+            }
+            // A text input under the pointer keeps the input's background, with the keys or without.
+            let input = below.apply_class(TextInputClass);
+            for at in [&[StyleSelector::Hover][..], &[StyleSelector::Focus, StyleSelector::Hover]] {
+                assert_eq!(input.clone().apply_selectors(at).get(Background), Some(solid(c.input_bg)));
+            }
+        }
+    }
 
     #[test]
     fn each_zoom_step_is_twenty_percent_within_minus_five_and_nine() {

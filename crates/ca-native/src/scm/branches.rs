@@ -630,7 +630,7 @@ fn register_status() {
         let me = scm(ui);
         let dirty = create_memo(move |_| me.status.with(|s| s.as_ref().is_some_and(|s| s.total > 0)));
         let view = h_stack((
-            icon("git-branch", 16.0),
+            icon("git-branch", crate::statusbar::ICON),
             label(move || format!("{}{}", ui.branch.get(), if dirty.get() { "*" } else { "" })),
         ))
         .style(move |s| item(t, s).apply_if(ui.branch.with(|b| b.is_empty()), |s| s.hide()));
@@ -660,7 +660,7 @@ fn register_status() {
         });
         let busy = create_memo(move |_| remote.busy.with(Option::is_some));
         let view = h_stack((
-            icon("sync", 16.0).style(move |s| {
+            icon("sync", crate::statusbar::ICON).style(move |s| {
                 let turned = if busy.get() && !crate::accessibility::still(ui) {
                     (remote.tick.get() % 12) as f64 * std::f64::consts::TAU / 12.0
                 } else {
@@ -668,7 +668,7 @@ fn register_status() {
                 };
                 s.rotate(turned).apply_if(!shown.with(|v| v.is_some_and(|v| v.0)), |s| s.hide())
             }),
-            icon("cloud-upload", 16.0)
+            icon("cloud-upload", crate::statusbar::ICON)
                 .style(move |s| s.apply_if(!shown.with(|v| v.is_some_and(|v| !v.0)), |s| s.hide())),
             label(move || shown.get().filter(|v| v.0).map(|v| counts(v.1, v.2, true)).unwrap_or_default())
                 .style(move |s| s.apply_if(!shown.with(|v| v.is_some_and(|v| v.0)), |s| s.hide())),

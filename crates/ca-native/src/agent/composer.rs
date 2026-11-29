@@ -540,7 +540,8 @@ impl Styling for BoxText {
 }
 
 /// What the thread's place shows while there is no thread yet: the question and, under it, the project and the
-/// mode. The box stands right under it (`input`), then the cards.
+/// mode. The box stands right under it (`input`), then the cards. Where the place is lower than the words (a short
+/// window, a large scale), they are cut at its top, as VS Code's are, instead of being drawn over the view's title.
 pub(super) fn welcome(ui: Ui) -> impl IntoView {
     let t = ui.colors;
     let words = v_stack((
@@ -554,7 +555,7 @@ pub(super) fn welcome(ui: Ui) -> impl IntoView {
         }),
     ))
     .style(|s| s.items_center().width_full().min_width(0.0).max_width(WIDEST_AT_FIRST));
-    container(words).style(|s| {
+    let place = container(words).style(|s| {
         s.size_full()
             .min_height(0.0)
             .min_width(0.0)
@@ -562,7 +563,8 @@ pub(super) fn welcome(ui: Ui) -> impl IntoView {
             .justify_center()
             .padding_horiz(16.0)
             .padding_bottom(10.0)
-    })
+    });
+    floem::views::clip(place).style(|s| s.size_full().min_height(0.0).min_width(0.0))
 }
 
 /// A round button of the box's toolbar: the one that sends (`primary`), or Stop. Dimmed while it is not `lit`.
@@ -1038,6 +1040,14 @@ mod tests {
 
     fn list(texts: &[&str]) -> Vec<String> {
         texts.iter().map(|t| t.to_string()).collect()
+    }
+
+    #[test]
+    fn the_welcome_words_are_cut_at_their_place_and_not_drawn_over_the_views_title() {
+        // The place is a clip: what does not fit is not drawn outside it (the words sit at its foot, so they ran
+        // up over the Agent view's title when the place was lower than they are).
+        let place = welcome(Ui::new()).into_view();
+        assert_eq!(floem::View::debug_name(&place), "Clip");
     }
 
     #[test]

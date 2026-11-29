@@ -467,7 +467,7 @@ pub fn register(_ui: Ui, _send: &Send) {
         let t = ui.colors;
         let n = create_memo(move |_| ui.changes.with(Vec::len));
         tooltip(
-            h_stack((icon("git-compare", 16.0), label(move || count_text(n.get()))))
+            h_stack((icon("git-compare", crate::statusbar::ICON), label(move || count_text(n.get()))))
                 .style(|s| s.gap(4.0))
                 .on_click_stop(move |_| {
                     crate::commands::run(ui, &send, crate::workbench::SHOW_CHANGES);

@@ -84,8 +84,37 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
 /// `widgets/tip.rs`'s).
 pub(crate) fn hovers(c: &crate::colors::Colors) -> floem::style::Style {
     let c = *c;
-    floem::style::Style::new().class(floem::views::PlaceholderTextClass, |s| s.color(c.placeholder).font_size(13.0))
+    floem::style::Style::new()
+        .class(floem::views::PlaceholderTextClass, |s| s.color(c.placeholder).font_size(13.0))
+        .apply(scrollbars(&c))
 }
+
+/// VS Code's scroll bars for every scroll view below a window's root, in place of Floem's 16 px light grey ones: a
+/// 10 px square slider in scrollbarSlider.background, lighter under the pointer and while dragged, over no track.
+/// Only the slider's own class is styled, never the scroll view's hover, so moving the pointer in or out of a long
+/// list does not restyle everything in it.
+///
+/// A scroll view may also be made smaller than what it holds, as VS Code's (overflow hidden) are: Taffy gives a flex
+/// item at least its content's size unless told otherwise, so a scroll view without its own minimum grew as tall
+/// as its rows, was cut off by the part around it, and never scrolled (the Explorer's).
+pub(crate) fn scrollbars(c: &crate::colors::Colors) -> floem::style::Style {
+    use floem::views::scroll::{Handle, ScrollClass, ScrollCustomStyle, Track};
+    let c = *c;
+    floem::style::Style::new()
+        .class(ScrollClass, |s| s.min_width(0.0).min_height(0.0))
+        .apply_custom(
+            ScrollCustomStyle::new()
+                .handle_thickness(SCROLLBAR)
+                .handle_rounded(false)
+                .handle_border_radius(0.0)
+                .handle_background(c.scrollbar),
+        )
+        .class(Handle, |s| s.hover(|s| s.background(c.scrollbar_hover)).active(|s| s.background(c.scrollbar_active)))
+        .class(Track, |s| s.background(Color::TRANSPARENT).hover(|s| s.background(Color::TRANSPARENT)))
+}
+
+/// A scroll bar's thickness, VS Code's in lists and trees (the editor's is the overview ruler's).
+pub(crate) const SCROLLBAR: f64 = 10.0;
 
 /// The ids of the workbench's own commands that other parts name (VS Code's, and the old Code Arena's where only it
 /// has the command).
@@ -237,8 +266,16 @@ pub(crate) fn key(ui: Ui, send: &Send, key: &Key, m: Modifiers) {
     }
 }
 
+/// The title bar's background and text: titleBar.active* while the window has the keys, titleBar.inactive* while
+/// another window has them.
+fn title_colors(c: &crate::colors::Colors, active: bool) -> (Color, Color) {
+    if active { (c.title_bg, c.title_fg) } else { (c.title_inactive_bg, c.title_inactive_fg) }
+}
+
 fn title_bar(ui: Ui, send: Send) -> impl IntoView {
     let t = ui.colors;
+    // Whether the window has the keys, for the title bar's colours.
+    let active = floem::reactive::create_rw_signal(true);
     let menus = h_stack((dyn_stack(
         || MENUS.into_iter().enumerate().collect::<Vec<_>>(),
         |(n, _)| *n,
@@ -302,7 +339,8 @@ fn title_bar(ui: Ui, send: Send) -> impl IntoView {
     let window = |name: &'static str, close: bool, on: std::rc::Rc<dyn Fn()>| {
         container(icon(name, 16.0)).on_click_stop(move |_| on()).style(move |s| {
             let c = t.get();
-            s.width(46.0).height_full().items_center().justify_center().color(c.title_fg).hover(move |s| {
+            let fg = title_colors(&c, active.get()).1;
+            s.width(46.0).height_full().items_center().justify_center().color(fg).hover(move |s| {
                 if close {
                     s.background(Color::rgb8(0xE8, 0x11, 0x23)).color(Color::WHITE)
                 } else {
@@ -333,9 +371,12 @@ fn title_bar(ui: Ui, send: Send) -> impl IntoView {
             }),
         ),
     ))
+    .on_event_cont(EventListener::WindowGotFocus, move |_| active.set(true))
+    .on_event_cont(EventListener::WindowLostFocus, move |_| active.set(false))
     .style(move |s| {
         let c = t.get();
-        line(s, c.title_border, 'b').height(35.0).width_full().items_center().background(c.title_bg).color(c.title_fg)
+        let (bg, fg) = title_colors(&c, active.get());
+        line(s, c.title_border, 'b').height(35.0).width_full().items_center().background(bg).color(fg)
     })
 }
 
@@ -521,7 +562,7 @@ fn register_status() {
     use crate::statusbar::{Side, add, item};
     add("status.remote", Side::Left, 90, |ui, _| {
         let t = ui.colors;
-        container(icon("remote", 16.0))
+        container(icon("remote", crate::statusbar::ICON))
             .style(move |s| {
                 let c = t.get();
                 s.height_full().padding_horiz(10.0).items_center().background(c.remote_bg).color(c.remote_fg)
@@ -530,15 +571,20 @@ fn register_status() {
     });
     add("status.branch", Side::Left, 100, |ui, _| {
         let t = ui.colors;
-        h_stack((icon("git-branch", 16.0), label(move || ui.branch.get())))
+        h_stack((icon("git-branch", crate::statusbar::ICON), label(move || ui.branch.get())))
             .style(move |s| item(t, s).apply_if(ui.branch.with(|b| b.is_empty()), |s| s.hide()))
             .into_any()
     });
     add("status.problems", Side::Left, 120, |ui, _| {
         let t = ui.colors;
-        h_stack((icon("error", 16.0), label(|| "0"), icon("warning", 16.0), label(|| "0")))
-            .style(move |s| item(t, s))
-            .into_any()
+        h_stack((
+            icon("error", crate::statusbar::ICON),
+            label(|| "0"),
+            icon("warning", crate::statusbar::ICON),
+            label(|| "0"),
+        ))
+        .style(move |s| item(t, s))
+        .into_any()
     });
     add("status.message", Side::Left, 170, |ui, _| {
         let t = ui.colors;
@@ -579,23 +625,44 @@ fn status_bar(ui: Ui, send: Send) -> impl IntoView {
     let t = ui.colors;
     let side = |side: Side| {
         let send = send.clone();
-        h_stack_from_iter(items(side).into_iter().map(move |i| (i.view)(ui, send.clone()))).style(|s| s.height_full())
+        let mut all = items(side);
+        // The right side is laid out from the window's edge (see `status_side`), so its last item comes first.
+        if side == Side::Right {
+            all.reverse();
+        }
+        h_stack_from_iter(all.into_iter().map(move |i| (i.view)(ui, send.clone()))).style(move |s| status_side(s, side))
     };
     // While a session is debugged, VS Code's debugging colours.
     let debugging = crate::debug::toolbar::now(ui);
     let debugging = floem::reactive::create_memo(move |_| debugging.with(Option::is_some));
-    h_stack((side(Side::Left), empty().style(|s| s.flex_grow(1.0_f32)), side(Side::Right))).style(move |s| {
+    h_stack((side(Side::Left), side(Side::Right))).style(move |s| {
         let c = t.get();
         let on = debugging.get();
-        line(s, c.status_border, 't')
-            .height(22.0)
-            .width_full()
-            .items_center()
+        line(status_row(s), c.status_border, 't')
             .font_size(12.0)
             .background(if on { c.status_debugging_bg } else { c.status_bg })
             .color(if on { c.status_debugging_fg } else { c.status_fg })
             .selectable(false)
     })
+}
+
+/// The status bar's row: 22 px, as wide as the window and never wider.
+fn status_row(s: floem::style::Style) -> floem::style::Style {
+    s.height(22.0).width_full().min_width(0.0).items_center()
+}
+
+/// A side of the status bar, as VS Code lays its out (`.left-items` and `.right-items`): the left one takes the room
+/// left over, the right one is laid out from the window's edge, and the items that do not fit wrap onto a line under
+/// the bar, out of the window, whole. In one row of all the items, those that did not fit ran past the window's
+/// edge, cut in two, and the right side's last (the notifications bell) was never seen in a narrow window or at a
+/// large scale.
+fn status_side(s: floem::style::Style, side: crate::statusbar::Side) -> floem::style::Style {
+    use floem::style::{AlignContent, FlexDirection, FlexWrap};
+    let s = s.height_full().min_width(0.0).flex_wrap(FlexWrap::Wrap).align_content(Some(AlignContent::FlexStart));
+    match side {
+        crate::statusbar::Side::Left => s.flex_grow(1.0_f32),
+        crate::statusbar::Side::Right => s.flex_direction(FlexDirection::RowReverse),
+    }
 }
 
 #[cfg(test)]
@@ -612,5 +679,180 @@ mod tests {
         assert_eq!(title_at_point(&starts, 460.0, 15.0), None, "past Help");
         assert_eq!(title_at_point(&starts, 85.0, 200.0), None, "below the title bar");
         assert_eq!(title_at_point(&[None; 8], 85.0, 15.0), None, "not laid out yet");
+    }
+
+    #[test]
+    fn the_title_bar_dims_while_another_window_has_the_keys() {
+        let hex = |s| crate::colors::hex(s).expect("a hex colour");
+        let modern = crate::colors::Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
+        assert_eq!(title_colors(&modern, true), (hex("#181818"), hex("#CCCCCC")));
+        assert_eq!(title_colors(&modern, false), (hex("#1F1F1F"), hex("#9D9D9D")));
+        // A theme without them: the active background, and the text at VS Code's 60 %.
+        let bare = ca_themes::Theme { id: "x".into(), json: serde_json::json!({"type": "dark", "colors": {}}) };
+        let bare = crate::colors::Colors::of(&bare);
+        assert_eq!(title_colors(&bare, false), (bare.title_bg, hex("#CCCCCC99")));
+    }
+
+    #[test]
+    fn a_scroll_bar_below_the_root_is_vs_codes_and_not_floems() {
+        use floem::peniko::Brush;
+        use floem::style::{Background, BorderRadius, Style, StyleSelector};
+        use floem::unit::{Px, PxPct};
+        use floem::views::scroll::{Handle, Rounded, ScrollClass, ScrollCustomStyle, Thickness, Track};
+        let c = crate::colors::Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
+        // Floem's theme as it styles the bars (floem theme.rs), which the window keeps under its root.
+        let floem = Style::new()
+            .apply_custom(
+                ScrollCustomStyle::new()
+                    .handle_border_radius(4.0)
+                    .handle_background(Color::rgba8(166, 166, 166, 140))
+                    .handle_thickness(16.0)
+                    .handle_rounded(false),
+            )
+            .class(Handle, |s| {
+                s.active(|s| s.background(Color::rgb8(166, 166, 166)))
+                    .hover(|s| s.background(Color::rgb8(184, 184, 184)))
+            })
+            .class(Track, |s| s.hover(|s| s.background(Color::rgba8(166, 166, 166, 30))));
+        // A scroll view's style below the root: Floem's, then what the root gives every view below it.
+        let below = |own: Style| floem.clone().apply(hovers(&c)).apply(own);
+        let bar = |own: Style, at: &[StyleSelector]| below(own).apply_class(Handle).apply_selectors(at);
+        let track = |at: &[StyleSelector]| below(Style::new()).apply_class(Track).apply_selectors(at);
+        let fill = |s: &Style| s.get(Background);
+        let still = bar(Style::new(), &[]);
+        assert_eq!(still.get(Thickness), Px(SCROLLBAR));
+        assert_eq!(SCROLLBAR, 10.0, "VS Code's list and tree bars");
+        assert!(!still.get(Rounded));
+        assert_eq!(still.get(BorderRadius), PxPct::Px(0.0));
+        assert_eq!(fill(&still), Some(Brush::Solid(c.scrollbar)));
+        assert_eq!(c.scrollbar, crate::colors::hex("#79797966").expect("a hex colour"), "scrollbarSlider.background");
+        let hovered = bar(Style::new(), &[StyleSelector::Hover]);
+        assert_eq!(fill(&hovered), Some(Brush::Solid(c.scrollbar_hover)));
+        let dragged = bar(Style::new(), &[StyleSelector::Active]);
+        assert_eq!(fill(&dragged), Some(Brush::Solid(c.scrollbar_active)));
+        assert_eq!(
+            c.scrollbar_active,
+            crate::colors::hex("#BFBFBF66").expect("a hex colour"),
+            "scrollbarSlider.activeBackground"
+        );
+        // No track is drawn, under the pointer or not.
+        for at in [&[][..], &[StyleSelector::Hover]] {
+            assert_eq!(fill(&track(at)), Some(Brush::Solid(Color::TRANSPARENT)));
+        }
+        // The editor's own, over its overview ruler, is thicker and keeps the colours.
+        let editor = bar(ScrollCustomStyle::new().handle_thickness(crate::decor::RULER).into(), &[]);
+        assert_eq!(editor.get(Thickness), Px(14.0));
+        assert_eq!(fill(&editor), Some(Brush::Solid(c.scrollbar)));
+        // Not one selector on the scroll view itself: moving the pointer over it restyles nothing below it.
+        assert!(!format!("{:?}", hovers(&c).apply_class(ScrollClass)).contains("Hover"));
+    }
+
+    #[test]
+    fn a_status_bar_with_more_items_than_room_drops_whole_items_and_keeps_the_last() {
+        use crate::statusbar::Side;
+        use floem::style::Style;
+        use floem::taffy::prelude::{FlexDirection, NodeId, Size, TaffyMaxContent, TaffyTree, length};
+        // A window 300 px wide; the bar under its parts, with 5 items of 60 px on the left and 4 on the right.
+        let laid = |row: Style, side: &dyn Fn(Style, Side) -> Style| {
+            let mut t: TaffyTree<()> = TaffyTree::new();
+            let mut item = || {
+                let s = floem::taffy::Style {
+                    size: Size { width: length(60.0_f32), height: length(22.0_f32) },
+                    ..Default::default()
+                };
+                t.new_leaf(s).expect("laid out by Taffy")
+            };
+            let left: Vec<NodeId> = (0..5).map(|_| item()).collect();
+            let right: Vec<NodeId> = (0..4).map(|_| item()).collect();
+            let l =
+                t.new_with_children(side(Style::new(), Side::Left).to_taffy_style(), &left).expect("laid out by Taffy");
+            let r = t
+                .new_with_children(side(Style::new(), Side::Right).to_taffy_style(), &right)
+                .expect("laid out by Taffy");
+            let bar = t.new_with_children(row.to_taffy_style(), &[l, r]).expect("laid out by Taffy");
+            let parts = t
+                .new_leaf(floem::taffy::Style {
+                    size: Size { width: length(300.0_f32), height: length(100.0_f32) },
+                    ..Default::default()
+                })
+                .expect("laid out by Taffy");
+            // As the window's root holds them: a stack (a row) with the column of rows in it, `size_full`.
+            let rows = t
+                .new_with_children(Style::new().flex_col().size_full().to_taffy_style(), &[parts, bar])
+                .expect("laid out by Taffy");
+            let window = floem::taffy::Style {
+                flex_direction: FlexDirection::Row,
+                size: Size { width: length(300.0_f32), height: length(122.0_f32) },
+                ..Default::default()
+            };
+            let window = t.new_with_children(window, &[rows]).expect("laid out by Taffy");
+            t.compute_layout(window, Size::MAX_CONTENT).expect("laid out by Taffy");
+            let at = |n: NodeId, parent: NodeId| {
+                let (p, o) =
+                    (t.layout(parent).expect("laid out by Taffy").location, t.layout(n).expect("laid out by Taffy"));
+                (p.x + o.location.x, o.location.y, o.size.width)
+            };
+            // The items on the bar's line (the others wrapped under it, out of the window): those within the
+            // window, those past its edge, and whether the right side's last (the bell, put first) is within it.
+            let on_bar = |n: &NodeId, p: NodeId| Some(at(*n, p)).filter(|(_, y, _)| *y < 22.0);
+            let within = |(x, _, w): &(f32, f32, f32)| *x >= 0.0 && x + w <= 300.0;
+            let all: Vec<_> =
+                left.iter().filter_map(|n| on_bar(n, l)).chain(right.iter().filter_map(|n| on_bar(n, r))).collect();
+            let bell = |n: &NodeId| on_bar(n, r).is_some_and(|i| within(&i));
+            (
+                all.iter().filter(|i| within(i)).count(),
+                all.iter().filter(|i| !within(i)).count(),
+                bell(&right[0]) || bell(&right[3]),
+            )
+        };
+        // Before: one row of all the items, as wide as they are: the right side's ran past the window's edge.
+        let floem = laid(Style::new().height(22.0).width_full().items_center(), &|s, _| s.height_full());
+        let ours = laid(status_row(Style::new()), &status_side);
+        println!(
+            "status bar in a 300 px window, 9 items of 60 px: {floem:?} before, {ours:?} now (items within the window, past its edge, bell shown)"
+        );
+        assert_eq!(floem, (5, 4, false));
+        // Now as many as fit, whole, the bell among them; none past the edge.
+        assert!((4..9).contains(&ours.0));
+        assert_eq!(ours.1, 0);
+        assert!(ours.2);
+    }
+
+    #[test]
+    fn a_scroll_view_in_a_column_is_as_tall_as_the_column_and_not_as_its_rows() {
+        use floem::style::{Style, StyleClass};
+        use floem::taffy::prelude::{FlexDirection, Size, TaffyMaxContent, TaffyTree, length};
+        use floem::views::scroll::ScrollClass;
+        let c = crate::colors::Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
+        // The Explorer's: a column 100 px tall, and in it a scroll view that takes what is left, over 50 rows of 22.
+        let laid = |root: Style| {
+            let view = root.clone().apply_classes_from_context(&[ScrollClass::class_ref()], &root);
+            let view = view.apply(Style::new().flex_grow(1.0_f32).flex_basis(0.0).width_full()).to_taffy_style();
+            let mut t: TaffyTree<()> = TaffyTree::new();
+            let rows = t
+                .new_leaf(floem::taffy::Style {
+                    size: Size { width: length(200.0_f32), height: length(1100.0_f32) },
+                    ..Default::default()
+                })
+                .expect("laid out by Taffy");
+            let scroll = t.new_with_children(view, &[rows]).expect("laid out by Taffy");
+            let column = floem::taffy::Style {
+                flex_direction: FlexDirection::Column,
+                size: Size { width: length(200.0_f32), height: length(100.0_f32) },
+                ..Default::default()
+            };
+            let column = t.new_with_children(column, &[scroll]).expect("laid out by Taffy");
+            t.compute_layout(column, Size::MAX_CONTENT).expect("laid out by Taffy");
+            t.layout(scroll).expect("laid out by Taffy").size.height
+        };
+        let floem = laid(Style::new());
+        let ours = laid(hovers(&c));
+        println!(
+            "scroll view in a 100 px column over 1100 px of rows: {floem} px under Floem's style, {ours} px under the window's"
+        );
+        // Floem's own: as tall as its rows, cut off by the column, and nothing to scroll.
+        assert_eq!(floem, 1100.0);
+        // The window's: the column's height, and the rest scrolls.
+        assert_eq!(ours, 100.0);
     }
 }

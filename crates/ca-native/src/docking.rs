@@ -40,7 +40,14 @@ pub fn set_send(send: Send) {
 }
 
 fn rect_of(id: u32) -> Option<Rect> {
-    PARTS.with(|p| p.borrow().get(&id).map(|v| v.layout_rect()))
+    PARTS.with(|p| p.borrow().get(&id).map(|v| own_rect(v.layout_rect(), v.get_size())))
+}
+
+/// A part's own box in the window: where it is, at its own size. Floem's `layout_rect` also takes in all that its
+/// children lay out beyond it (a toolbar wider than its view, a list cut off at its edge), so a split seemed as wide
+/// as what overflowed it, and its parts were fitted ([`fit`]) and resized against room it did not have.
+fn own_rect(at: Rect, size: Option<floem::kurbo::Size>) -> Rect {
+    size.map_or(at, |s| Rect::from_origin_size(at.origin(), s))
 }
 
 fn keep(id: u32, view: ViewId) {
@@ -379,22 +386,33 @@ pub fn fit(ui: Ui) {
             let extent = if *dir == Dir::Row { r.width() } else { r.height() };
             let drawn_fixed: Vec<u32> =
                 kids.iter().enumerate().filter(|(i, k)| *i != flex && drawn(ui, k)()).map(|(_, k)| k.id()).collect();
-            let mut over: f64 = drawn_fixed.iter().map(|k| ui.size(*k).get_untracked()).sum::<f64>() + room - extent;
-            for k in drawn_fixed.iter().rev() {
-                if over <= 0.0 {
-                    break;
+            let now: Vec<f64> = drawn_fixed.iter().map(|k| ui.size(*k).get_untracked()).collect();
+            for ((k, was), to) in drawn_fixed.iter().zip(&now).zip(given_back(&now, room, extent, least(*dir))) {
+                if to != *was {
+                    ui.size(*k).set(to);
                 }
-                let s = ui.size(*k);
-                let now = s.get_untracked();
-                let to = (now - over).max(least(*dir));
-                over -= now - to;
-                s.set(to);
             }
         }
         kids.iter().for_each(|k| walk(ui, k));
     }
     let root = ui.drawn().get_untracked().root;
     walk(ui, &root);
+}
+
+/// The sizes of a split's parts beside the one that takes the room, once they give back what the split lacks for
+/// them and the room it keeps (`extent` long): the last first, each down to its least.
+fn given_back(sizes: &[f64], room: f64, extent: f64, least: f64) -> Vec<f64> {
+    let mut over = sizes.iter().sum::<f64>() + room - extent;
+    let mut out = sizes.to_vec();
+    for s in out.iter_mut().rev() {
+        if over <= 0.0 {
+            break;
+        }
+        let to = (*s - over).max(least);
+        over -= *s - to;
+        *s = to;
+    }
+    out
 }
 
 fn group_view(ui: Ui, send: Send, id: u32, place: Place) -> impl IntoView {
@@ -853,4 +871,38 @@ pub fn ghost(ui: Ui) -> impl IntoView {
                 .apply_if(ui.drag.with(|d| d.is_none()), |s| s.hide())
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use floem::kurbo::{Rect, Size};
+
+    use super::*;
+
+    #[test]
+    fn parts_too_wide_for_the_window_give_back_the_room_from_the_split_and_not_from_what_overflows_it() {
+        // A split of 805 px beside the activity bar, with the Explorer (260 px), the editor (its least, 220 px) and
+        // the Agent view (356 px): 31 px too many. Floem's rect of the split also takes in what is laid out past
+        // its edge, here as far as the parts reach.
+        let laid_out = Rect::new(48.0, 35.0, 48.0 + 836.0, 511.0);
+        let own = Size::new(805.0, 476.0);
+        let parts = [260.0, 356.0];
+        let before = given_back(&parts, editor_least(Dir::Row), laid_out.width(), least(Dir::Row));
+        let after = given_back(&parts, editor_least(Dir::Row), own_rect(laid_out, Some(own)).width(), least(Dir::Row));
+        println!("parts beside the editor in an 805 px split: {before:?} before, {after:?} now");
+        // Before: nothing given back, and the Agent view ran 31 px past the split's edge.
+        assert_eq!(before, parts);
+        // Now the last part gives the 31 px back, and all three fit.
+        assert_eq!(after, [260.0, 325.0]);
+        assert_eq!(after.iter().sum::<f64>() + editor_least(Dir::Row), 805.0);
+        // Where it is stays; only its size is its own.
+        assert_eq!(own_rect(laid_out, Some(own)).origin(), laid_out.origin());
+    }
+
+    #[test]
+    fn a_part_gives_back_no_more_than_down_to_its_least() {
+        assert_eq!(given_back(&[260.0, 200.0], 220.0, 600.0, 170.0), [210.0, 170.0]);
+        assert_eq!(given_back(&[260.0, 200.0], 220.0, 500.0, 170.0), [170.0, 170.0]);
+        assert_eq!(given_back(&[260.0, 356.0], 220.0, 1000.0, 170.0), [260.0, 356.0]);
+    }
 }
