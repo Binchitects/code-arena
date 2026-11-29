@@ -902,28 +902,49 @@ impl Row for (usize, floem::peniko::Color) {
 struct Laidrow {
     key: u64,
     line: TextLayout,
+    /// How wide it is on one line; the width it is wrapped to (none: not wrapped) and laid out so; how high it is.
+    wide: f64,
+    wrapped_to: Option<f32>,
     wrapped: Option<TextLayout>,
+    high: f64,
+}
+
+impl Laidrow {
+    fn new(key: u64, line: TextLayout) -> Laidrow {
+        Laidrow { key, wide: line.size().width, line, wrapped_to: None, wrapped: None, high: 0.0 }
+    }
 }
 
 /// The rows to paint for `rows`: those kept by their key, the others laid out (only the rows that changed are).
 fn kept_rows<T: Row>(old: Vec<Laidrow>, rows: &[T], lay: impl Fn(&T) -> TextLayout) -> Vec<Laidrow> {
     let mut old: std::collections::HashMap<u64, Laidrow> = old.into_iter().map(|r| (r.key, r)).collect();
-    rows.iter()
-        .map(|r| old.remove(&r.key()).unwrap_or_else(|| Laidrow { key: r.key(), line: lay(r), wrapped: None }))
-        .collect()
+    rows.iter().map(|r| old.remove(&r.key()).unwrap_or_else(|| Laidrow::new(r.key(), lay(r)))).collect()
 }
 
-/// Each row wrapped to `width` (none: not wrapped), only those wider than it; and how high each is then (`least` at
-/// least).
-fn wrap_rows(rows: &mut [Laidrow], width: Option<f32>, least: f64) -> f64 {
+/// A line laid out again to wrap at `width`.
+fn wrapped(line: &TextLayout, width: f32) -> TextLayout {
+    let mut l = line.clone();
+    l.set_size(width, f32::MAX);
+    l
+}
+
+/// Each row wrapped by `wrap` to `width` (none: not wrapped), only those wider than it; and the rows' height, each
+/// `least` high at least. A row wrapped to that width already is kept as it is.
+fn wrap_rows(
+    rows: &mut [Laidrow],
+    width: Option<f32>,
+    least: f64,
+    wrap: impl Fn(&TextLayout, f32) -> TextLayout,
+) -> f64 {
     let mut height = 0.0;
     for r in rows {
-        r.wrapped = width.filter(|w| r.line.size().width > *w as f64).map(|w| {
-            let mut l = r.line.clone();
-            l.set_size(w, f32::MAX);
-            l
-        });
-        height += r.wrapped.as_ref().unwrap_or(&r.line).size().height.max(least);
+        let to = width.filter(|w| r.wide > f64::from(*w));
+        if to != r.wrapped_to || r.high == 0.0 {
+            r.wrapped = to.map(|w| wrap(&r.line, w));
+            r.wrapped_to = to;
+            r.high = r.wrapped.as_ref().unwrap_or(&r.line).size().height.max(least);
+        }
+        height += r.high;
     }
     height
 }
@@ -943,6 +964,8 @@ struct Painted<T: Row> {
     width: Option<f32>,
     /// How wide (none: as its place, wrapped) and how high the rows are, for its style.
     size: RwSignal<(Option<f64>, f64)>,
+    /// What of it is in view: only the rows there are painted.
+    seen: Rect,
 }
 
 /// Rows painted from what `rows` gives, each laid out by `lay`.
@@ -950,7 +973,7 @@ fn painted<T: Row>(least: f64, lay: fn(&T) -> TextLayout, rows: impl Fn() -> Vec
     let id = ViewId::new();
     create_effect(move |_| id.update_state(rows()));
     let size = create_rw_signal((None, 0.0));
-    Painted { id, lay, rows: Vec::new(), least, wrap: false, width: None, size }.style(move |s| {
+    Painted { id, lay, rows: Vec::new(), least, wrap: false, width: None, size, seen: Rect::ZERO }.style(move |s| {
         let (wide, high) = size.get();
         s.height(high).min_height(high).apply_opt(wide, |s, w| s.width(w).min_width(w))
     })
@@ -959,8 +982,8 @@ fn painted<T: Row>(least: f64, lay: fn(&T) -> TextLayout, rows: impl Fn() -> Vec
 impl<T: Row> Painted<T> {
     /// Its rows wrapped to the width given (when they wrap), and its size told to its style.
     fn wrap_to(&mut self) {
-        let high = wrap_rows(&mut self.rows, self.width.filter(|_| self.wrap), self.least);
-        let wide = (!self.wrap).then(|| self.rows.iter().map(|r| r.line.size().width).fold(0.0, f64::max));
+        let high = wrap_rows(&mut self.rows, self.width.filter(|_| self.wrap), self.least, wrapped);
+        let wide = (!self.wrap).then(|| self.rows.iter().map(|r| r.wide).fold(0.0, f64::max));
         if self.size.get_untracked() != (wide, high) {
             self.size.set((wide, high));
         }
@@ -984,7 +1007,8 @@ impl<T: Row> View for Painted<T> {
         self.id.request_paint();
     }
 
-    fn compute_layout(&mut self, _cx: &mut floem::context::ComputeLayoutCx) -> Option<Rect> {
+    fn compute_layout(&mut self, cx: &mut floem::context::ComputeLayoutCx) -> Option<Rect> {
+        self.seen = cx.current_viewport();
         // Wrapped again only when the width it is given changes.
         let given = self.id.get_content_rect().width() as f32;
         if self.wrap && self.width != Some(given) && given > 0.0 {
@@ -997,9 +1021,13 @@ impl<T: Row> View for Painted<T> {
     fn paint(&mut self, cx: &mut floem::context::PaintCx) {
         let mut y = 0.0;
         for r in &self.rows {
-            let l = r.wrapped.as_ref().unwrap_or(&r.line);
-            cx.draw_text(l, floem::kurbo::Point::new(0.0, y));
-            y += l.size().height.max(self.least);
+            if y > self.seen.y1 {
+                break;
+            }
+            if y + r.high >= self.seen.y0 {
+                cx.draw_text(r.wrapped.as_ref().unwrap_or(&r.line), floem::kurbo::Point::new(0.0, y));
+            }
+            y += r.high;
         }
     }
 }
@@ -1334,12 +1362,43 @@ mod tests {
 
     #[test]
     fn painted_rows_unwrapped_are_a_line_each_an_empty_one_as_high_as_the_others() {
-        // (Wrapping shapes the text, which needs a font: the off-screen drive narrows a block to see it wrap.)
         let fg = floem::peniko::Color::WHITE;
         let mut rows =
             kept_rows(Vec::new(), &[code(1, "fn main() {}", fg), code(2, "", fg), code(3, "}", fg)], code_line);
-        assert_eq!(wrap_rows(&mut rows, None, 18.0), 54.0);
+        assert_eq!(wrap_rows(&mut rows, None, 18.0, wrapped), 54.0);
         assert!(rows.iter().all(|r| r.wrapped.is_none()));
+    }
+
+    #[test]
+    fn only_rows_wider_than_their_place_are_wrapped_and_each_once_for_a_width() {
+        // (Shaping needs a font, which the build has not: the rows' widths are given, the wrap counted. The
+        // off-screen drive narrows a block to see it wrap.)
+        let rows = |wides: &[f64]| -> Vec<Laidrow> {
+            wides
+                .iter()
+                .enumerate()
+                .map(|(n, w)| Laidrow { wide: *w, ..Laidrow::new(n as u64, TextLayout::new()) })
+                .collect()
+        };
+        let done = std::cell::Cell::new(0);
+        let wrap = |l: &TextLayout, _: f32| {
+            done.set(done.get() + 1);
+            l.clone()
+        };
+        let mut r = rows(&[500.0, 100.0, 450.0]);
+        wrap_rows(&mut r, Some(300.0), 18.0, wrap);
+        assert_eq!(done.get(), 2, "the two wider than 300");
+        assert_eq!(r.iter().map(|r| r.wrapped_to).collect::<Vec<_>>(), [Some(300.0), None, Some(300.0)]);
+        // A line comes (a block being written): only it is laid out, and wrapped if it must be.
+        r.push(rows(&[600.0]).pop().unwrap());
+        wrap_rows(&mut r, Some(300.0), 18.0, wrap);
+        assert_eq!(done.get(), 3);
+        // Another width: those wider again; unwrapped: none.
+        wrap_rows(&mut r, Some(480.0), 18.0, wrap);
+        assert_eq!(done.get(), 5);
+        wrap_rows(&mut r, None, 18.0, wrap);
+        assert_eq!(done.get(), 5);
+        assert!(r.iter().all(|r| r.wrapped.is_none()));
     }
 
     #[test]

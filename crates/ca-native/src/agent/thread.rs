@@ -15,7 +15,7 @@
 //! message of the turn so far again (`replay: true`): they are taken as they came, so it sees the turn from its start.
 
 use floem::kurbo::{Point, Rect};
-use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith};
+use floem::reactive::{RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith};
 use floem::style::{CursorStyle, Position, TextOverflow};
 use floem::views::{Decorators, dyn_container, dyn_stack, h_stack, label, scroll, stack, v_stack};
 use floem::{IntoView, View as _};
@@ -69,6 +69,9 @@ struct Follow {
     /// Turns above were let go while the thread was read at its end: until it is laid out without them, the
     /// viewport held at the old end is not the person scrolling, and it goes to the new end.
     trimming: RwSignal<bool>,
+    /// The thread was just made again (`state`): until it is trimmed, only its last turns are drawn, so the turns
+    /// before them are never built.
+    made: RwSignal<bool>,
     phase: RwSignal<Phase>,
     /// The block's blink and the dots' count, and whether their timer runs.
     tick: RwSignal<u32>,
@@ -90,6 +93,7 @@ impl crate::ext::State for Follow {
             asked: s.create_rw_signal(None),
             from: s.create_rw_signal(None),
             trimming: s.create_rw_signal(false),
+            made: s.create_rw_signal(false),
             phase: s.create_rw_signal(Phase::Idle),
             tick: s.create_rw_signal(0),
             ticking: s.create_rw_signal(false),
@@ -208,6 +212,12 @@ fn from_at(items: &[Item], at: usize) -> Option<u64> {
     items.get(at).filter(|_| at > 0).map(|i| i.id)
 }
 
+/// Where the items drawn begin; in a thread just made again, at its last turns already.
+fn first_drawn(f: Follow, items: &[Item]) -> usize {
+    let at = drawn_at(items, f.from.get_untracked());
+    if f.made.get_untracked() { trimmed(items, at, DRAWN_MOST) } else { at }
+}
+
 /// While the thread is read at its end, only its last turns are drawn (a turn begun, ended, the thread made again).
 fn trim(ui: Ui) {
     let f = ui.state::<Follow>();
@@ -314,8 +324,8 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
                 earlier_row(ui, ask),
                 dyn_stack(
                     move || {
-                        let from = f.from.get();
-                        ui.items.with(|l| l[drawn_at(l, from)..].to_vec())
+                        f.from.track();
+                        ui.items.with(|l| l[first_drawn(f, l)..].to_vec())
                     },
                     |i: &Item| i.id,
                     move |i: Item| item(ui, i, send.clone()),
@@ -330,6 +340,9 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
             })
             .style(|s| s.flex_col().width_full().padding_horiz(16.0).padding_vert(12.0).gap(GAP));
             let view = scroll(list)
+                // A press in the thread (a block's Wrap Lines, a selection) is the person's: the place is no longer
+                // kept from what was put above.
+                .on_event_cont(floem::event::EventListener::PointerDown, move |_| change(f.above, None))
                 .on_scroll(move |r: Rect| {
                     let (old, content) = (f.top.get_untracked(), f.content.get_untracked());
                     change(f.top, r.y0);
@@ -577,6 +590,7 @@ pub fn register(_ui: Ui, _send: &Send) {
     crate::ext::after("thread", |ui, m, _| {
         if matches!(m["type"].as_str(), Some("state" | "user" | "turn_end")) {
             trim(ui);
+            ui.state::<Follow>().made.set(false);
         }
     });
 }
@@ -620,7 +634,9 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             change(f.earlier, m["earlier"].as_i64().unwrap_or(0));
             change(f.first_turn, m["first_turn"].as_i64().unwrap_or(1));
             change(f.asked, None);
+            change(f.above, None);
             change(f.from, None);
+            f.made.set(true);
             change(f.phase, if m["running"] == true { Phase::Working } else { Phase::Idle });
             f.follow_on();
         }
@@ -781,8 +797,16 @@ mod tests {
         f.asked.set(None);
         f.above.set(None);
         take(ui, &json!({"type": "state", "earlier": 0, "first_turn": 1}), &send);
+        // Its items set, before it is trimmed: its earlier turns are not drawn even then (never built).
+        assert_eq!((f.from.get_untracked(), ui.items.with_untracked(|l| first_drawn(f, l))), (None, 8));
         crate::ext::taken(ui, &json!({"type": "state"}), &send);
         assert_eq!(drawn(), 4);
+        // An answer quoted from a turn no longer drawn is gone to: its turn and those after it are drawn again.
+        draw_item(ui, 4);
+        assert_eq!((drawn(), f.from.get_untracked()), (10, Some(3)));
+        assert!(f.above.get_untracked().is_some(), "the place read is kept");
+        draw_item(ui, 12);
+        assert_eq!(drawn(), 10, "one drawn already: nothing changes");
     }
 
     #[test]
