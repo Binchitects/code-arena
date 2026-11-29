@@ -44,7 +44,6 @@ const SECRETS: &[&str] = &[
     // Registries' tokens, editors' and password stores' keys, and what was typed in shells and consoles.
     ".cargo/credentials.toml",
     ".cargo/credentials",
-    ".gradle/gradle.properties",
     ".m2/settings-security.xml",
     ".config/hub",
     ".vault-token",
@@ -260,7 +259,8 @@ impl Sandbox {
 
     /// The settings and hooks of each repository whose `.git` folder is writable: read-only, since the person's own
     /// git runs them outside the sandbox (a hook, or a program a setting names). A repository with no hooks folder
-    /// gets an empty one, so that none can be added.
+    /// gets an empty one, so that none can be added. Each is where it really is: a hooks folder is often a link to
+    /// one the person shares between repositories, and bubblewrap cannot bind through a link.
     fn git_settings(&self) -> Vec<PathBuf> {
         let mut out = Vec::new();
         for w in &self.writable {
@@ -269,7 +269,13 @@ impl Sandbox {
                 continue;
             }
             let _ = std::fs::create_dir(git.join("hooks"));
-            out.extend([git.join("config"), git.join("hooks")].into_iter().filter(|p| p.exists()));
+            for p in [git.join("config"), git.join("hooks")] {
+                if let Ok(r) = std::fs::canonicalize(&p)
+                    && !out.contains(&r)
+                {
+                    out.push(r);
+                }
+            }
         }
         out
     }
@@ -516,6 +522,29 @@ mod tests {
             assert!(ro > bound, "{g} after the folder");
         }
         assert!(at(&a, &["--bind", &p(work.join(".git")), &p(work.join(".git"))]).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_hooks_folder_is_bound_where_it_really_is() {
+        let d = tempfile::tempdir().expect("temp");
+        let (work, shared) = (d.path().join("work"), d.path().join("shared"));
+        std::fs::create_dir_all(work.join(".git")).expect("mkdir");
+        std::fs::create_dir_all(&shared).expect("mkdir");
+        std::fs::write(work.join(".git/config"), "").expect("write");
+        std::os::unix::fs::symlink(&shared, work.join(".git/hooks")).expect("link");
+        let (work, shared) =
+            (std::fs::canonicalize(&work).expect("canon"), std::fs::canonicalize(&shared).expect("canon"));
+        let s = Sandbox {
+            kind: Kind::Bubblewrap("/usr/bin/bwrap".into()),
+            network: true,
+            writable: vec![work.clone()],
+            hidden: vec![],
+        };
+        let (_, a) = s.wrap("sh", &[], &work);
+        let p = shared.display().to_string();
+        assert!(at(&a, &["--ro-bind", &p, &p]).is_some(), "{a:?}");
+        assert!(!a.contains(&work.join(".git/hooks").display().to_string()), "{a:?}");
     }
 
     #[cfg(unix)]

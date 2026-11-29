@@ -261,21 +261,28 @@ impl Hooks {
     }
 }
 
-async fn run_one(h: &Hook, cwd: &Path, input: &Value, project_vars: &[String]) -> (Option<i32>, String, String) {
-    use tokio::io::AsyncWriteExt;
+/// A hook's command line as it runs: without the keys commands never get (`HIDDEN_VARS`), as any command.
+fn command(line: &str, cwd: &Path, project_vars: &[String]) -> tokio::process::Command {
     let (shell, flag) = if cfg!(windows) { ("cmd.exe", "/c") } else { ("sh", "-c") };
     let mut cmd = tokio::process::Command::new(shell);
     cmd.arg(flag)
-        .arg(&h.command)
+        .arg(line)
         .current_dir(cwd)
         .env("CODE_ARENA_PROJECT_DIR", cwd)
         .envs(project_vars.iter().map(|v| (v.as_str(), cwd)))
-        .env_remove("ARENA_API_KEY")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    let Ok(mut child) = cmd.spawn() else {
+    for v in ca_tools::HIDDEN_VARS {
+        cmd.env_remove(v);
+    }
+    cmd
+}
+
+async fn run_one(h: &Hook, cwd: &Path, input: &Value, project_vars: &[String]) -> (Option<i32>, String, String) {
+    use tokio::io::AsyncWriteExt;
+    let Ok(mut child) = command(&h.command, cwd, project_vars).spawn() else {
         return (Some(127), String::new(), format!("{} could not start", h.command));
     };
     if let Some(mut stdin) = child.stdin.take() {
@@ -300,6 +307,20 @@ mod tests {
         let (list, problems) = parse(&v, "test");
         assert!(problems.is_empty(), "{problems:?}");
         Hooks { list, cwd: std::env::temp_dir(), session: "s1".into(), project_vars: vec![] }
+    }
+
+    #[test]
+    fn a_hook_gets_no_key() {
+        let cmd = command("true", &std::env::temp_dir(), &[]);
+        let removed: Vec<String> = cmd
+            .as_std()
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for v in ca_tools::HIDDEN_VARS.iter().chain(&["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) {
+            assert!(removed.iter().any(|r| r == v), "{v}: {removed:?}");
+        }
     }
 
     // The hooks here are shell commands (grep, echo, exit codes); Windows runs a hook in its own shell.
