@@ -464,11 +464,14 @@ impl Tool for RunSteps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::policy::{NoAsking, Rules};
 
     /// Says `answer` to every question, keeping each one's tool, subject and "always".
+    #[cfg(unix)]
     struct Asked(Mutex<Vec<(String, String, Option<String>)>>, Option<Answer>);
 
+    #[cfg(unix)]
     #[async_trait::async_trait]
     impl Approver for Asked {
         async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
@@ -477,6 +480,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn step(number: u32, files: &[&str], check: Option<&str>) -> Step {
         serde_json::from_value(
             json!({"number": number, "title": "t", "status": "todo", "files": files, "check": check}),
@@ -485,6 +489,7 @@ mod tests {
     }
 
     /// A worker step per check (`true`, `test -d .`), a step that changes no file, and one whose check is words.
+    #[cfg(unix)]
     fn steps() -> Vec<Step> {
         vec![
             step(2, &["a"], Some("true")),
@@ -494,6 +499,7 @@ mod tests {
         ]
     }
 
+    #[cfg(unix)]
     async fn asked(
         mode: Mode,
         rules: Value,

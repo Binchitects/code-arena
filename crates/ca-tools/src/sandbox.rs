@@ -181,12 +181,11 @@ impl Sandbox {
         Sandbox { kind, network, writable, hidden }
     }
 
-    /// This sandbox with one more folder its commands may write in (a step's worktree), where it really is. As in
-    /// [`Sandbox::new`], a folder they may write in is never hidden.
+    /// This sandbox with one more folder its commands may write in (a step's worktree), where it really is. Unlike a
+    /// folder the person opened, it does not unhide what holds it: inside a hidden folder it stays hidden.
     pub fn writing(&self, dir: &Path) -> Sandbox {
         let mut s = self.clone();
         let d = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        s.hidden.retain(|h| !d.starts_with(h));
         if !s.writable.contains(&d) {
             s.writable.push(d);
         }
@@ -750,21 +749,62 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_added_for_writing_is_where_it_really_is_and_not_hidden() {
+    fn a_folder_added_for_writing_is_where_it_really_is_and_stays_hidden_inside_a_hidden_one() {
         let d = tempfile::tempdir().expect("temp");
         let tree = d.path().join("step-1");
         std::fs::create_dir_all(&tree).expect("mkdir");
         let real = std::fs::canonicalize(&tree).expect("canon");
+        let held = real.parent().expect("parent").to_path_buf();
         let s = Sandbox {
             kind: Kind::SandboxExec,
             network: false,
             writable: vec![PathBuf::from("/work")],
-            hidden: vec![real.parent().expect("parent").to_path_buf(), PathBuf::from("/secret")],
+            hidden: vec![held.clone(), PathBuf::from("/secret")],
         };
         let w = s.writing(&tree);
         assert_eq!(w.writable, vec![PathBuf::from("/work"), real.clone()]);
-        assert_eq!(w.hidden, vec![PathBuf::from("/secret")]);
+        assert_eq!(w.hidden, vec![held, PathBuf::from("/secret")], "what holds it is still hidden");
         assert_eq!(w.writing(&tree).writable.len(), 2, "added once");
         assert_eq!((w.kind, w.network), (s.kind, s.network));
+    }
+
+    /// A step's worktree under `/tmp` is bound writable over the sandbox's own `/tmp`, and nothing after hides it.
+    /// Where this machine can make a sandbox, a check there writes in it and reads its git status (the worktree's git
+    /// files are in the project's `.git`).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_worktree_under_tmp_is_writable_inside_the_sandbox() {
+        let d = tempfile::tempdir_in("/tmp").expect("temp");
+        let base = std::fs::canonicalize(d.path()).expect("canon");
+        let (root, tree) = (base.join("project"), base.join("steps/step-1"));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git").args(args).current_dir(&root).output().expect("git");
+            assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        };
+        git(&["init", "-q"]);
+        git(&["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "start"]);
+        git(&["worktree", "add", "-q", "--detach", &tree.display().to_string(), "HEAD"]);
+        let real = find().ok();
+        let kind = real.clone().unwrap_or_else(|| Kind::Bubblewrap("/usr/bin/bwrap".into()));
+        let s = Sandbox::new(kind, false, std::slice::from_ref(&root), &[], None, &[], None).writing(&tree);
+        let script = "echo x > made && git status --porcelain".to_string();
+        let (program, args) = s.wrap("sh", &["-c".into(), script], &tree);
+        let at = |w: &[&str]| args.windows(w.len()).position(|x| x.iter().zip(w).all(|(a, b)| a == b));
+        let t = tree.display().to_string();
+        let tmp = at(&["--tmpfs", "/tmp"]).expect("its own /tmp");
+        let bound = at(&["--bind", &t, &t]).expect("the worktree bound");
+        assert!(bound > tmp, "{args:?}");
+        assert!(
+            !args[bound..].windows(2).any(|w| w[0] == "--tmpfs" && tree.starts_with(&w[1])),
+            "nothing hides it after: {args:?}"
+        );
+        if real.is_some() {
+            let out = std::process::Command::new(program).args(&args).output().expect("runs");
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{said}{}", String::from_utf8_lossy(&out.stderr));
+            assert!(said.contains("?? made"), "{said}");
+            assert_eq!(std::fs::read_to_string(tree.join("made")).expect("made"), "x\n");
+        }
     }
 }
