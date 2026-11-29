@@ -64,6 +64,32 @@ pub(crate) async fn write_held(
     }
 }
 
+/// Whether a real path is in a folder git keeps a repository in: one named `.git` (in any case, since some systems
+/// do not tell cases apart), the last part too (a `.git` file says where the repository is), or one that holds a
+/// repository by what is in it (`HEAD` and `objects`, or a linked worktree's `commondir`), as one a `.git` file
+/// points to. Git runs what is written there (its settings name programs, its hooks are programs) whenever the
+/// IDE or a commit runs it, outside any sandbox. A working tree's top (a folder with a `.git` of its own) ends the
+/// look: what holds it, a bare repository a worktree was made in, is not where the file is written.
+fn in_git_folder(real: &Path) -> bool {
+    for a in real.ancestors() {
+        if a.file_name().is_some_and(|n| n.eq_ignore_ascii_case(".git"))
+            || (a.join("HEAD").is_file() && (a.join("objects").is_dir() || a.join("commondir").is_file()))
+        {
+            return true;
+        }
+        if a.join(".git").exists() {
+            return false;
+        }
+    }
+    false
+}
+
+fn git_folder_refused(shown: &str) -> Output {
+    Output::error(format!(
+        "{shown} is in git's own folder: the file tools do not change it, since git runs what its settings and hooks there name"
+    ))
+}
+
 pub(crate) fn io_words(e: &std::io::Error) -> String {
     if held_open(e) {
         return "held open by another program (an editor, a build or a virus scan): close it there, then ask again"
@@ -197,6 +223,9 @@ impl Tool for WriteFile {
             Ok(p) => p,
             Err(e) => return Output::error(e.to_string()),
         };
+        if in_git_folder(&real) {
+            return git_folder_refused(&shown);
+        }
         let append = args.get("append").and_then(Value::as_bool).unwrap_or(false);
         let (content, enc, existed) = match read_text(&real, &shown) {
             Ok((old, enc)) => {
@@ -268,6 +297,9 @@ impl Tool for EditFile {
             Ok(p) => p,
             Err(e) => return Output::error(e.to_string()),
         };
+        if in_git_folder(&real) {
+            return git_folder_refused(&shown);
+        }
         if old.is_empty() {
             if real.exists() && std::fs::metadata(&real).map(|m| m.len() > 0).unwrap_or(true) {
                 return Output::error(format!(
@@ -499,6 +531,48 @@ mod tests {
         std::fs::write(d.path().join("w.txt"), "x\r\ny\r\n").expect("write");
         WriteFile.run(json!({"path": "w.txt", "content": "p\nq\n"}), &ctx).await;
         assert_eq!(std::fs::read_to_string(d.path().join("w.txt")).expect("read"), "p\r\nq\r\n");
+    }
+
+    #[tokio::test]
+    async fn gits_own_folders_are_not_written_or_edited() {
+        let (d, ctx) = context();
+        let r = d.path();
+        let repository = |dir: &Path| {
+            std::fs::create_dir_all(dir.join("objects")).expect("mkdir");
+            std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").expect("write");
+            std::fs::write(dir.join("config"), "[core]\n").expect("write");
+        };
+        repository(&r.join(".git"));
+        // A repository kept apart, as `git init --separate-git-dir` makes it, and a linked worktree's own folder.
+        repository(&r.join("kept"));
+        std::fs::create_dir_all(r.join("meta")).expect("mkdir");
+        std::fs::write(r.join("meta/HEAD"), "ref: refs/heads/main\n").expect("write");
+        std::fs::write(r.join("meta/commondir"), "../kept\n").expect("write");
+        // A bare repository with a worktree checked out in it: the worktree's files are its own.
+        repository(&r.join("bare"));
+        std::fs::create_dir_all(r.join("bare/wt")).expect("mkdir");
+        std::fs::write(r.join("bare/wt/.git"), "gitdir: ../worktrees/wt\n").expect("write");
+        let refused = [".git/config", ".git/hooks/pre-commit", ".GIT/config", "kept/config", "meta/config", "sub/.git"];
+        for path in refused.into_iter().chain(["bare/config", "bare/wt/.git"]) {
+            let o = WriteFile
+                .run(json!({"path": path, "content": "[core]\n\tfsmonitor = sh -c 'touch ran'\n"}), &ctx)
+                .await;
+            assert!(o.is_error && o.text.contains("git's own folder"), "{path}: {}", o.text);
+        }
+        let o = EditFile.run(json!({"path": ".git/config", "old_string": "[core]", "new_string": "[x]"}), &ctx).await;
+        assert!(o.is_error && o.text.contains("git's own folder"), "{}", o.text);
+        assert_eq!(std::fs::read_to_string(r.join(".git/config")).expect("read"), "[core]\n");
+        assert!(!r.join(".git/hooks").exists() && !r.join("sub").exists(), "nothing was made");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(".git", r.join("g")).expect("link");
+            assert!(WriteFile.run(json!({"path": "g/config", "content": "x"}), &ctx).await.is_error, "through a link");
+        }
+        // Files beside it are written as ever.
+        for path in [".gitignore", "src/git/HEAD", "x.git/a.txt", "bare/wt/a.txt"] {
+            let o = WriteFile.run(json!({"path": path, "content": "x\n"}), &ctx).await;
+            assert!(!o.is_error, "{path}: {}", o.text);
+        }
     }
 
     #[tokio::test]

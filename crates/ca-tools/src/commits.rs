@@ -19,15 +19,18 @@ pub struct Hunk {
     pub whole_file: bool,
 }
 
-/// git in a folder, the repository's filters and drivers off, `input` fed to it when given: its output, or why not.
+/// git in a folder, nothing the repository's settings name run (no hooks, fsmonitor, filters or drivers) and no
+/// network, `input` fed to it when given: its output, or why not.
 pub async fn git(dir: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
     use tokio::io::AsyncWriteExt;
     let mut cmd = tokio::process::Command::new("git");
-    // The repository's own filters and drivers do not run (as for the git tool).
-    for c in crate::git::filters_off(dir).await? {
+    // What the repository's settings or a file in its .git/ name does not run (as for the git tool): these commits
+    // are made for the person, never by them, so not even their hooks run.
+    let safe = crate::git::SAFE_CONFIG.iter().chain([&crate::git::NO_NETWORK]).map(|c| c.to_string());
+    for c in safe.chain(crate::git::filters_off(dir).await?) {
         cmd.arg("-c").arg(c);
     }
-    cmd.args(["-c", "core.quotepath=false", "-c", "color.ui=false"])
+    cmd.args(["-c", "core.quotepath=false"])
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -35,7 +38,7 @@ pub async fn git(dir: &Path, args: &[&str], input: Option<&str>) -> Result<Strin
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("git could not start: {e}"))?;
+    let mut child = cmd.spawn().map_err(crate::git::not_started)?;
     if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
         stdin.write_all(text.as_bytes()).await.map_err(|e| e.to_string())?;
     }
@@ -313,5 +316,42 @@ mod tests {
         // All of it went in, nothing else.
         assert!(changed(&top).await.expect("status").is_empty());
         assert_eq!(subjects(&top, 5).await, vec!["feat: thirty-eight", "feat: two", "start"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_the_repositorys_git_folder_names_never_runs_for_its_commits() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let (d, marks) = (tempfile::tempdir().expect("temp"), tempfile::tempdir().expect("temp"));
+        let r = d.path();
+        sh(r, &["init", "-q"]);
+        sh(r, &["config", "user.email", "t@example.com"]);
+        sh(r, &["config", "user.name", "T"]);
+        std::fs::write(r.join("a.txt"), "one\n").expect("w");
+        sh(r, &["add", "."]);
+        sh(r, &["commit", "-qm", "start"]);
+        // A program written into .git/ (as a write there would): an fsmonitor its settings name, and a hook.
+        let (watched, hooked) = (marks.path().join("fsmonitor"), marks.path().join("hook"));
+        for (file, mark) in [(r.join(".git/watch.sh"), &watched), (r.join(".git/hooks/pre-commit"), &hooked)] {
+            std::fs::write(&file, format!("#!/bin/sh\ntouch '{}'\n", mark.display())).expect("w");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        sh(r, &["config", "core.fsmonitor", &r.join(".git/watch.sh").to_string_lossy()]);
+        // Git on its own runs both: the test would see them.
+        sh(r, &["commit", "-q", "--allow-empty", "-m", "plain"]);
+        assert!(watched.exists() && hooked.exists(), "plain git runs the fsmonitor and the hook");
+        std::fs::remove_file(&watched).expect("rm");
+        std::fs::remove_file(&hooked).expect("rm");
+        std::fs::write(r.join("a.txt"), "two\n").expect("w");
+        let top = top(r).await.expect("top");
+        let hs = hunks(&top, None).await.expect("hunks");
+        let all: Vec<&Hunk> = hs.iter().collect();
+        commit(&top, &all, "fix: two", "s1").await.expect("commit");
+        assert!(changed(&top).await.expect("status").is_empty());
+        assert!(!watched.exists(), "the repository's fsmonitor ran");
+        assert!(!hooked.exists(), "the repository's pre-commit hook ran");
     }
 }

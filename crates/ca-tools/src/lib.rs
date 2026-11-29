@@ -5,7 +5,7 @@ pub mod code_index;
 pub mod commits;
 mod files;
 pub mod formatters;
-mod git;
+pub mod git;
 pub mod jobs;
 pub mod plan;
 pub mod sandbox;

@@ -49,17 +49,29 @@ const BRANCH_FLAGS: &[&str] = &[
     "--no-column",
 ];
 
-/// Settings given on git's command line over the repository's own: nothing of the repository's runs.
-const SAFE_CONFIG: &[&str] = &[
+/// The repository's hooks switched off. The IDE leaves it out for what the person does in a folder they trust.
+pub const HOOKS_OFF: &str = "core.hooksPath=/dev/null";
+
+/// No transport at all: nothing reaches the network.
+pub const NO_NETWORK: &str = "protocol.allow=never";
+
+/// Settings given on git's command line over the repository's own, so that nothing its settings name runs: no
+/// fsmonitor, hooks or pager, no submodule worked through, and no `ext::` remote (which runs a command). The IDE's
+/// git and the commits made for the person take them too, with [`filters_off`]. An external diff and a text
+/// conversion cannot be switched off here: whatever makes a patch passes `--no-ext-diff --no-textconv`.
+pub const SAFE_CONFIG: &[&str] = &[
     "core.fsmonitor=false",
-    "core.hooksPath=/dev/null",
+    HOOKS_OFF,
     "core.pager=cat",
-    "diff.external=",
-    "core.untrackedCache=false",
-    "protocol.allow=never",
     "submodule.recurse=false",
     "color.ui=false",
+    "protocol.ext.allow=never",
 ];
+
+/// This tool's own on top: it only reads, so nothing reaches the network and the index's caches are left alone.
+/// An empty external diff (which its diff, log and show never take, passing `--no-ext-diff`) makes git run an empty
+/// command for any other patch, so it is this tool's alone.
+const READ_ONLY: &[&str] = &[NO_NETWORK, "core.untrackedCache=false", "diff.external="];
 
 pub struct Git;
 
@@ -144,7 +156,7 @@ impl Tool for Git {
             Err(why) => return Output::error(why),
         };
         let mut cmd = tokio::process::Command::new("git");
-        for c in SAFE_CONFIG.iter().map(|c| c.to_string()).chain(off) {
+        for c in SAFE_CONFIG.iter().chain(READ_ONLY).map(|c| c.to_string()).chain(off) {
             cmd.arg("-c").arg(c);
         }
         cmd.arg("--no-pager").arg("--no-optional-locks");
@@ -180,16 +192,41 @@ impl Tool for Git {
 /// The repository's filters and merge drivers, switched off (git config reads them and runs nothing): every
 /// `filter.NAME.clean`, `smudge` and `process` and every `merge.NAME.driver` emptied, an empty name too (which
 /// `filter=` or `merge=` in .gitattributes picks).
-pub(crate) async fn filters_off(dir: &std::path::Path) -> Result<Vec<String>, String> {
+pub async fn filters_off(dir: &std::path::Path) -> Result<Vec<String>, String> {
     let out = tokio::process::Command::new("git")
-        .args(["config", "-z", "--get-regexp", r"^(filter|merge)\."])
+        .args(FILTERS)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .output()
         .await
-        .map_err(|e| format!("git could not start: {e}"))?;
+        .map_err(not_started)?;
     off_from(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// [`filters_off`] for a caller on a thread that may wait (the IDE's git).
+pub fn filters_off_blocking(dir: &std::path::Path) -> Result<Vec<String>, String> {
+    // Through -C, so that a folder gone is said by the git that follows, not taken for git missing.
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(FILTERS)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(not_started)?;
+    off_from(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// What asks git for the repository's filters and merge drivers.
+const FILTERS: [&str; 4] = ["config", "-z", "--get-regexp", r"^(filter|merge)\."];
+
+/// Why git did not start, as people read it.
+pub fn not_started(e: std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => "git was not found: install it to use source control".to_string(),
+        _ => format!("git could not start: {e}"),
+    }
 }
 
 /// What [`filters_off`] gives, from `git config -z --get-regexp` (KEY\nVALUE entries, or KEY alone).

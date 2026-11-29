@@ -109,7 +109,7 @@ fn decision(folders: &Map<String, Value>, root: &Path) -> Option<bool> {
 
 /// Keeps an answer for a folder (or, with `parent`, for the folder it is in), written whole so that a reader
 /// never finds half a file.
-fn set(data: &Path, root: &Path, on: bool, parent: bool) -> std::io::Result<()> {
+pub(crate) fn set(data: &Path, root: &Path, on: bool, parent: bool) -> std::io::Result<()> {
     let mut folders = read(data);
     let at: PathBuf = match root.parent() {
         Some(p) if parent && on => p.to_path_buf(),

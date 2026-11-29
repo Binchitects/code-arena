@@ -490,7 +490,8 @@ fn diff_of(dir: &Path, base: Option<&str>) -> Result<String, String> {
     if git(dir, &["rev-parse", "--show-toplevel"], None).is_err() {
         return Err("This folder is not in a git repository, so there are no changes to review.".into());
     }
-    let opts = ["--relative", "--no-ext-diff", "--no-color", "-M"];
+    // No text conversion: a diff driver's `textconv` is a command the repository's settings name.
+    let opts = ["--relative", "--no-ext-diff", "--no-textconv", "--no-color", "-M"];
     match base {
         Some(b) => {
             if !has_ref(dir, b) {
@@ -616,5 +617,34 @@ mod tests {
         assert!(branch.contains("+two") && branch.contains("new.txt"));
         assert_eq!(current_branch(dir).as_deref(), Some("feature"));
         assert!(diff_of(dir, Some("nope")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_diff_runs_no_text_conversion_the_repository_names() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, marks) = (tempfile::tempdir().expect("dir"), tempfile::tempdir().expect("dir"));
+        let dir = d.path();
+        sh(dir, &["init", "-q", "-b", "main"]);
+        sh(dir, &["config", "user.email", "t@example.com"]);
+        sh(dir, &["config", "user.name", "T"]);
+        std::fs::write(dir.join(".gitattributes"), "*.txt diff=conv\n").expect("write");
+        std::fs::write(dir.join("a.txt"), "one\n").expect("write");
+        sh(dir, &["add", "."]);
+        sh(dir, &["commit", "-qm", "a"]);
+        let (script, mark) = (dir.join(".git/conv.sh"), marks.path().join("ran"));
+        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\ncat \"$1\"\n", mark.display())).expect("write");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        sh(dir, &["config", "diff.conv.textconv", &script.to_string_lossy()]);
+        std::fs::write(dir.join("a.txt"), "two\n").expect("write");
+        // Git on its own runs it: the test would see it.
+        let plain = std::process::Command::new("git").args(["diff", "HEAD"]).current_dir(dir).output().expect("git");
+        assert!(plain.status.success() && mark.exists(), "plain git runs the text conversion");
+        std::fs::remove_file(&mark).expect("rm");
+        assert!(diff_of(dir, None).expect("changes").contains("+two"));
+        sh(dir, &["checkout", "-qb", "feature"]);
+        sh(dir, &["commit", "-qam", "b"]);
+        assert!(diff_of(dir, Some("main")).expect("branch").contains("+two"));
+        assert!(!mark.exists(), "the repository's text conversion ran");
     }
 }

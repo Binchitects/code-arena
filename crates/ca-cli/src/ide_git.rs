@@ -53,8 +53,13 @@
 //! saved, made, moved or deleted, and after a turn.
 //!
 //! For the areas after this one (branches, history, several repositories): [`git`] runs git as every request here
-//! does (no prompt, no pager, ssh in batch mode, no Arena key, what it says scrubbed of credentials), [`dir_of`]
-//! resolves a message's `repo`, and [`push_status`] tells every face the repository's state.
+//! does (no prompt, no pager, ssh in batch mode, no Arena key, nothing the repository's settings or hooks name run,
+//! what it says scrubbed of credentials), [`dir_of`] resolves a message's `repo`, and [`push_status`] tells every
+//! face the repository's state.
+//!
+//! What is written into `.git/` runs nothing here: the repository's fsmonitor, filters, merge drivers, pager and
+//! external diff never run, and its hooks run only for the person's own commit, switch, pull and push in a folder
+//! they trust.
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -262,9 +267,15 @@ pub(crate) fn scrub(text: &str) -> String {
 }
 
 /// Git run in a folder as every request here runs it: never asking for a password, never paging, ssh in batch
-/// mode, without the Arena key; `input` is given on its standard input. Ok: what it wrote; Err: what it said, scrubbed.
+/// mode, without the Arena key, and nothing the repository's settings or hooks name run; `input` is given on its
+/// standard input. Ok: what it wrote; Err: what it said, scrubbed.
 pub(crate) fn git(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
-    let mut child = spawn(dir, args, input.is_some())?;
+    run(dir, args, input, false)
+}
+
+/// [`git`], the repository's hooks run too when `hooks`: for what the person does in a folder they trust.
+fn run(dir: &Path, args: &[&str], input: Option<&[u8]>, hooks: bool) -> Result<Vec<u8>, String> {
+    let mut child = spawn(dir, args, input.is_some(), hooks)?;
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
         let _ = stdin.write_all(input);
     }
@@ -272,12 +283,19 @@ pub(crate) fn git(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec
     said_of(o.status.success(), o.stdout, &o.stderr)
 }
 
-/// Git started as [`git`] runs it, its output piped.
-fn spawn(dir: &Path, args: &[&str], input: bool) -> Result<std::process::Child, String> {
+/// Git started as [`git`] runs it, its output piped. The settings of the agent's git tool go over the repository's
+/// own, and its filters and merge drivers are switched off, so what is written into `.git/` (by the agent, or by a
+/// command in its sandbox) runs nothing here, outside it: not every second's status, nor the person's own commit.
+/// Only `hooks` leaves the repository's hooks on.
+fn spawn(dir: &Path, args: &[&str], input: bool, hooks: bool) -> Result<std::process::Child, String> {
+    use ca_tools::git::{HOOKS_OFF, SAFE_CONFIG, filters_off_blocking};
     let mut c = Command::new("git");
-    c.arg("-C")
-        .arg(dir)
-        .args(["-c", "color.ui=false", "-c", "core.quotepath=false"])
+    c.arg("-C").arg(dir);
+    let safe = SAFE_CONFIG.iter().filter(|s| !hooks || **s != HOOKS_OFF).map(|s| s.to_string());
+    for s in safe.chain(filters_off_blocking(dir)?) {
+        c.arg("-c").arg(s);
+    }
+    c.args(["-c", "core.quotepath=false"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_PAGER", "cat")
@@ -286,10 +304,7 @@ fn spawn(dir: &Path, args: &[&str], input: bool) -> Result<std::process::Child, 
         .stdin(if input { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    c.spawn().map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "git was not found: install it to use source control".to_string(),
-        _ => format!("git could not be run: {e}"),
-    })
+    c.spawn().map_err(ca_tools::git::not_started)
 }
 
 /// What a finished git gives: what it wrote, or what it said first (not the usage it may print after), scrubbed.
@@ -604,8 +619,9 @@ pub(crate) fn discard(dir: &Path, paths: &[String], delete: &dyn Fn(&str) -> boo
     }
 }
 
-/// A commit made of what is staged (`all`: of every change, staged first); its short hash.
-pub(crate) fn commit(dir: &Path, message: &str, all: bool, amend: bool) -> Result<String, String> {
+/// A commit made of what is staged (`all`: of every change, staged first), the repository's hooks run when `hooks`;
+/// its short hash.
+pub(crate) fn commit(dir: &Path, message: &str, all: bool, amend: bool, hooks: bool) -> Result<String, String> {
     let message = message.trim();
     if message.is_empty() && !amend {
         return Err("Type a message to commit.".into());
@@ -619,10 +635,10 @@ pub(crate) fn commit(dir: &Path, message: &str, all: bool, amend: bool) -> Resul
     }
     if message.is_empty() {
         args.push("--no-edit");
-        git(dir, &args, None)?;
+        run(dir, &args, None, hooks)?;
     } else {
         args.extend(["-F", "-"]);
-        git(dir, &args, Some(message.as_bytes()))?;
+        run(dir, &args, Some(message.as_bytes()), hooks)?;
     }
     let hash = git(dir, &["rev-parse", "--short", "HEAD"], None)?;
     Ok(String::from_utf8_lossy(&hash).trim().to_string())
@@ -882,6 +898,7 @@ fn answer(
     side: Option<&Side>,
 ) {
     let failed = |e: String| send(out, json!({"type": "git_failed", "repo": repo, "of": of, "error": e}));
+    let hooks = side.is_some_and(|s| hooks_run(of, m, &s.data, s.workspace().root(), dir));
     match of {
         "git_status" => push_status(kept, out, repo, dir),
         "git_stage" | "git_unstage" | "git_discard" => {
@@ -911,6 +928,7 @@ fn answer(
                 m["message"].as_str().unwrap_or(""),
                 m["all"].as_bool().unwrap_or(false),
                 m["amend"].as_bool().unwrap_or(false),
+                hooks,
             );
             let reply = match done {
                 Ok(hash) => json!({"type": "git_committed", "repo": repo, "hash": hash}),
@@ -1024,8 +1042,21 @@ fn answer(
             items.truncate(MOST_REPOSITORIES);
             send(out, json!({"type": "git_repositories", "repo": repo, "key": m["key"], "items": items}));
         }
-        _ => remote_answer(of, m, repo, dir, out, kept),
+        _ => remote_answer(of, m, repo, dir, out, kept, hooks),
     }
+}
+
+/// What the person does themselves that git runs the repository's hooks for (VS Code's commit, checkout, pull and
+/// push run them too). Nothing else here does: the status, staging, an automatic fetch.
+const OWN: &[&str] = &["git_commit", "git_switch", "git_branch_create", "git_pull", "git_push", "git_sync"];
+
+/// Whether a request runs the repository's hooks: one of the person's own, in a folder they trust (the project's
+/// top, and the repository's folder too when it is not under it), as formatters and tasks are trusted.
+fn hooks_run(of: &str, m: &Value, data: &Path, root: &Path, dir: &Path) -> bool {
+    OWN.contains(&of)
+        && m["auto"].as_bool() != Some(true)
+        && crate::ide_trust::trusted(data, root)
+        && (dir.starts_with(root) || crate::ide_trust::trusted(data, dir))
 }
 
 /// Where a commit's header fields are told apart, and where each commit of a log begins.
@@ -1230,9 +1261,9 @@ fn named(root: &Path, found: Vec<String>) -> Vec<(String, String)> {
 /// The longest a fetch, pull, push or sync may take before it is stopped.
 const MOST_NETWORK: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// Git as [`git`] runs it, stopped once it has taken `limit`. What it writes is read beside it; a git stopped is
-/// not waited for further (what it started, ssh, may keep its output open).
-pub(crate) fn git_for(dir: &Path, args: &[&str], limit: std::time::Duration) -> Result<Vec<u8>, String> {
+/// Git as [`git`] runs it (the repository's hooks too when `hooks`), stopped once it has taken `limit`. What it
+/// writes is read beside it; a git stopped is not waited for further (what it started, ssh, may keep its output open).
+pub(crate) fn git_for(dir: &Path, args: &[&str], limit: std::time::Duration, hooks: bool) -> Result<Vec<u8>, String> {
     fn read(pipe: Option<impl std::io::Read + std::marker::Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
             let mut b = Vec::new();
@@ -1242,7 +1273,7 @@ pub(crate) fn git_for(dir: &Path, args: &[&str], limit: std::time::Duration) -> 
             b
         })
     }
-    let mut child = spawn(dir, args, false)?;
+    let mut child = spawn(dir, args, false, hooks)?;
     let stdout = read(child.stdout.take());
     let stderr = read(child.stderr.take());
     let end = std::time::Instant::now() + limit;
@@ -1345,23 +1376,23 @@ fn remote_for(dir: &Path, asked: Option<&str>) -> Result<String, String> {
 }
 
 /// Checks out a branch: a local one; a remote one through its local branch, made to track it when there is none;
-/// a tag or a commit, detached.
-pub(crate) fn switch(dir: &Path, name: &str, kind: &str) -> Result<(), String> {
+/// a tag or a commit, detached. The repository's hooks run when `hooks`.
+pub(crate) fn switch(dir: &Path, name: &str, kind: &str, hooks: bool) -> Result<(), String> {
     if !name_ok(name) {
         return Err(format!("'{name}' is not a valid name."));
     }
     match kind {
-        "local" => git(dir, &["switch", "--quiet", name], None).map(drop),
+        "local" => run(dir, &["switch", "--quiet", name], None, hooks).map(drop),
         "remote" => {
             let local = name.split_once('/').map(|(_, l)| l).unwrap_or(name);
             let exists = git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{local}")], None).is_ok();
             if exists {
-                git(dir, &["switch", "--quiet", local], None).map(drop)
+                run(dir, &["switch", "--quiet", local], None, hooks).map(drop)
             } else {
-                git(dir, &["switch", "--quiet", "--track", name], None).map(drop)
+                run(dir, &["switch", "--quiet", "--track", name], None, hooks).map(drop)
             }
         }
-        _ => git(dir, &["switch", "--quiet", "--detach", name], None).map(drop),
+        _ => run(dir, &["switch", "--quiet", "--detach", name], None, hooks).map(drop),
     }
 }
 
@@ -1379,8 +1410,8 @@ pub(crate) fn undo_commit(dir: &Path) -> Result<String, String> {
 }
 
 /// Pushes the branch checked out: to its upstream, or published to a remote when it has none (Ok: the remote it
-/// was published to).
-pub(crate) fn push(dir: &Path, force: bool, remote: Option<&str>) -> Result<Option<String>, String> {
+/// was published to). The repository's hooks run when `hooks`.
+pub(crate) fn push(dir: &Path, force: bool, remote: Option<&str>, hooks: bool) -> Result<Option<String>, String> {
     let (Some(branch), upstream) = current(dir) else {
         return Err("Not on a branch: check one out to push it.".into());
     };
@@ -1389,35 +1420,45 @@ pub(crate) fn push(dir: &Path, force: bool, remote: Option<&str>) -> Result<Opti
         args.push("--force-with-lease");
     }
     if upstream.is_some() {
-        return git_for(dir, &args, MOST_NETWORK).map(|_| None);
+        return git_for(dir, &args, MOST_NETWORK, hooks).map(|_| None);
     }
     let to = remote_for(dir, remote)?;
     args.extend(["--set-upstream", to.as_str(), branch.as_str()]);
-    git_for(dir, &args, MOST_NETWORK).map(|_| Some(to.clone()))
+    git_for(dir, &args, MOST_NETWORK, hooks).map(|_| Some(to.clone()))
 }
 
-/// Pulls into the branch checked out, merging or (`rebase`) rebasing.
-pub(crate) fn pull(dir: &Path, rebase: bool) -> Result<(), String> {
+/// Pulls into the branch checked out, merging or (`rebase`) rebasing. The repository's hooks run when `hooks`.
+pub(crate) fn pull(dir: &Path, rebase: bool, hooks: bool) -> Result<(), String> {
     let args: &[&str] = if rebase { &["pull", "--quiet", "--rebase"] } else { &["pull", "--quiet"] };
-    git_for(dir, args, MOST_NETWORK).map(drop)
+    git_for(dir, args, MOST_NETWORK, hooks).map(drop)
 }
 
 /// A branch, fetch, pull, push or sync request answered, on git's thread: `git_done{repo, key, op, ok, error}`
-/// (with `unmerged`, `message` or `published` where they are said), then the status.
-fn remote_answer(of: &str, m: &Value, repo: &str, dir: &Path, out: &broadcast::Sender<String>, kept: &Git) {
+/// (with `unmerged`, `message` or `published` where they are said), then the status. The repository's hooks run
+/// when `hooks`.
+fn remote_answer(
+    of: &str,
+    m: &Value,
+    repo: &str,
+    dir: &Path,
+    out: &broadcast::Sender<String>,
+    kept: &Git,
+    hooks: bool,
+) {
     let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
     let b = |k: &str| m[k].as_bool().unwrap_or(false);
     let mut more = serde_json::Map::new();
     let valid = |n: &str| if name_ok(n) { Ok(()) } else { Err(format!("'{n}' is not a valid branch name.")) };
     let done: Result<(), String> = match of {
-        "git_switch" => switch(dir, &s("name"), m["kind"].as_str().unwrap_or("local")),
+        "git_switch" => switch(dir, &s("name"), m["kind"].as_str().unwrap_or("local"), hooks),
         "git_branch_create" => {
             let (name, from) = (s("name"), s("from"));
             valid(&name).and_then(|_| {
                 if from.is_empty() {
-                    git(dir, &["switch", "--quiet", "-c", &name], None).map(drop)
+                    run(dir, &["switch", "--quiet", "-c", &name], None, hooks).map(drop)
                 } else {
-                    valid(&from).and_then(|_| git(dir, &["switch", "--quiet", "-c", &name, &from], None).map(drop))
+                    let made = |_| run(dir, &["switch", "--quiet", "-c", &name, &from], None, hooks).map(drop);
+                    valid(&from).and_then(made)
                 }
             })
         }
@@ -1442,12 +1483,12 @@ fn remote_answer(of: &str, m: &Value, repo: &str, dir: &Path, out: &broadcast::S
         }
         "git_fetch" => {
             let args: &[&str] = if b("all") { &["fetch", "--quiet", "--all"] } else { &["fetch", "--quiet"] };
-            git_for(dir, args, MOST_NETWORK).map(drop)
+            git_for(dir, args, MOST_NETWORK, false).map(drop)
         }
-        "git_pull" => pull(dir, b("rebase")),
+        "git_pull" => pull(dir, b("rebase"), hooks),
         "git_push" | "git_sync" => {
-            let pulled = if of == "git_sync" { pull(dir, b("rebase")) } else { Ok(()) };
-            pulled.and_then(|_| push(dir, b("force"), m["remote"].as_str())).map(|to| {
+            let pulled = if of == "git_sync" { pull(dir, b("rebase"), hooks) } else { Ok(()) };
+            pulled.and_then(|_| push(dir, b("force"), m["remote"].as_str(), hooks)).map(|to| {
                 if let Some(to) = to {
                     more.insert("published".into(), json!(to));
                 }
@@ -1591,7 +1632,7 @@ mod tests {
         let dir = top.join("sub");
         std::fs::write(dir.join("a.txt"), "\u{feff}one\ntwo\n").expect("w");
         stage(&dir, &["a.txt".into()]).expect("stage");
-        commit(&dir, "First", false, false).expect("commit");
+        commit(&dir, "First", false, false, false).expect("commit");
         std::fs::write(dir.join("a.txt"), "\u{feff}ONE\ntwo\nthree\n").expect("w");
         // The text without its mark: the mark is kept.
         stage_text(&dir, "a.txt", "ONE\ntwo\n").expect("stage text");
@@ -1653,8 +1694,8 @@ mod tests {
                 .map(|f| f["x"].as_str().unwrap_or("").to_string())
         };
         assert_eq!((x_of(&v, "a.txt").as_deref(), x_of(&v, "src/b.txt").as_deref()), (Some("A"), Some("?")));
-        assert_eq!(commit(dir, "  ", false, false), Err("Type a message to commit.".into()));
-        let hash = commit(dir, "First", false, false).expect("commit");
+        assert_eq!(commit(dir, "  ", false, false, false), Err("Type a message to commit.".into()));
+        let hash = commit(dir, "First", false, false, false).expect("commit");
         assert!(hash.len() >= 7, "{hash}");
         // Changed, then discarded: the tracked file is as it was, the untracked one handed to delete.
         std::fs::write(dir.join("a.txt"), "changed\n").expect("w");
@@ -1673,12 +1714,12 @@ mod tests {
         assert_eq!(show(dir, "a.txt", "HEAD")["text"], "one\n");
         assert_eq!(show(dir, "nothing.txt", "HEAD")["exists"], false);
         assert_eq!(show(dir, "a.txt", "--output=x")["exists"], false);
-        commit(dir, "First, amended", false, true).expect("amend");
+        commit(dir, "First, amended", false, true, false).expect("amend");
         let log = git(dir, &["log", "--format=%s"], None).expect("log");
         assert_eq!(String::from_utf8_lossy(&log).trim(), "First, amended");
         // Commit all stages every change first.
         std::fs::write(dir.join("c.txt"), "new\n").expect("w");
-        commit(dir, "Second", true, false).expect("all");
+        commit(dir, "Second", true, false, false).expect("all");
         let (v, _) = status(dir);
         assert_eq!(v["files"].as_array().map(Vec::len), Some(0), "{v}");
     }
@@ -1688,7 +1729,7 @@ mod tests {
         let Some(d) = repo() else { return };
         let dir = d.path();
         std::fs::write(dir.join("old.rs"), "one\n").expect("w");
-        commit(dir, "First", true, false).expect("commit");
+        commit(dir, "First", true, false, false).expect("commit");
         git(dir, &["mv", "old.rs", "new.rs"], None).expect("mv");
         std::fs::write(dir.join("new.rs"), "two\n").expect("w");
         let (v, _) = status(dir);
@@ -1760,11 +1801,88 @@ mod tests {
         assert_eq!(told["files"][0]["path"], "x.txt");
     }
 
+    /// A program written into the repository's `.git/` (as an edit there would), its mark beside it: the program,
+    /// and the file that is there once it has run.
+    #[cfg(unix)]
+    fn planted(repo: &Path, file: &str, marks: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let (program, mark) = (repo.join(".git").join(file), marks.join(file.replace('/', "-")));
+        std::fs::create_dir_all(program.parent().expect("folder")).expect("dir");
+        std::fs::write(&program, format!("#!/bin/sh\ntouch '{}'\n", mark.display())).expect("w");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        (program, mark)
+    }
+
+    /// The project's side for a repository, its data in `data`, and what it said since last asked.
+    #[cfg(unix)]
+    fn side_of(dir: &Path, data: &Path) -> (Arc<Side>, impl FnMut() -> Vec<Value>) {
+        let ws = Arc::new(ca_workspace::Workspace::open(dir, &[]).expect("ws"));
+        let (out, mut rx) = broadcast::channel(64);
+        let side = Arc::new(Side::new(ws, Arc::default(), out, None, data));
+        *side.kept.of::<Git>().me.lock().expect("me") = Arc::downgrade(&side);
+        let said = move || {
+            std::iter::from_fn(|| rx.try_recv().ok()).map(|t| serde_json::from_str(&t).expect("json")).collect()
+        };
+        (side, said)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_fsmonitor_the_repository_names_never_runs_trusted_or_not() {
+        let Some(d) = repo() else { return };
+        let (data, marks) = (tempfile::tempdir().expect("temp"), tempfile::tempdir().expect("temp"));
+        let (program, mark) = planted(d.path(), "watch.sh", marks.path());
+        git(d.path(), &["config", "core.fsmonitor", &program.to_string_lossy()], None).expect("config");
+        std::fs::write(d.path().join("a.txt"), "a\n").expect("w");
+        // Git on its own runs it: the test would see it.
+        assert!(Command::new("git").arg("status").current_dir(d.path()).output().expect("git").status.success());
+        assert!(mark.exists(), "plain git runs the fsmonitor");
+        std::fs::remove_file(&mark).expect("rm");
+        let (side, mut said) = side_of(d.path(), data.path());
+        assert!(side.handle(&json!({"type": "git_status"})));
+        assert_eq!(said()[0]["files"][0]["path"], "a.txt");
+        crate::ide_trust::set(data.path(), side.workspace().root(), true, false).expect("trust");
+        assert!(side.handle(&json!({"type": "git_commit", "message": "First", "all": true})));
+        assert!(said().iter().any(|m| m["type"] == "git_committed" && m["hash"].is_string()));
+        assert!(!mark.exists(), "the repository's fsmonitor ran");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_repositorys_hooks_run_only_for_the_persons_own_commit_and_switch_in_a_folder_they_trust() {
+        let Some(d) = repo() else { return };
+        let (data, marks) = (tempfile::tempdir().expect("temp"), tempfile::tempdir().expect("temp"));
+        let (_, committed) = planted(d.path(), "hooks/pre-commit", marks.path());
+        let (_, switched) = planted(d.path(), "hooks/post-checkout", marks.path());
+        let (side, mut said) = side_of(d.path(), data.path());
+        let commit = |n: &str| {
+            std::fs::write(d.path().join("a.txt"), n).expect("w");
+            assert!(side.handle(&json!({"type": "git_commit", "message": n, "all": true})));
+        };
+        commit("one");
+        assert!(side.handle(&json!({"type": "git_branch_create", "name": "dev"})));
+        assert!(side.handle(&json!({"type": "git_switch", "name": "main", "kind": "local"})));
+        let s = said();
+        assert!(s.iter().any(|m| m["type"] == "git_committed" && m["hash"].is_string()), "{s:?}");
+        assert_eq!(s.iter().filter(|m| m["type"] == "git_done" && m["ok"] == true).count(), 2, "{s:?}");
+        assert!(!committed.exists() && !switched.exists(), "a hook ran in a folder not trusted");
+        crate::ide_trust::set(data.path(), side.workspace().root(), true, false).expect("trust");
+        // Staging and the status are not the person's commit: still nothing.
+        std::fs::write(d.path().join("b.txt"), "b").expect("w");
+        assert!(side.handle(&json!({"type": "git_stage", "paths": ["b.txt"]})));
+        assert!(!committed.exists() && !switched.exists(), "a hook ran for staging");
+        commit("two");
+        assert!(committed.exists(), "the person's commit in a folder they trust runs the pre-commit hook");
+        assert!(side.handle(&json!({"type": "git_switch", "name": "dev", "kind": "local"})));
+        assert!(switched.exists(), "the person's switch in a folder they trust runs the post-checkout hook");
+        assert!(said().iter().all(|m| m["type"] != "git_failed"));
+    }
+
     /// A repository with one commit, cloned from a bare one beside it (`origin`); the bare one's folder too.
     fn cloned() -> Option<(tempfile::TempDir, PathBuf, PathBuf)> {
         let d = repo()?;
         std::fs::write(d.path().join("a.txt"), "a\n").expect("w");
-        commit(d.path(), "First", true, false).expect("commit");
+        commit(d.path(), "First", true, false, false).expect("commit");
         let bare = d.path().join("origin.git");
         let clone = d.path().join("work");
         let top = d.path().to_path_buf();
@@ -1774,6 +1892,58 @@ mod tests {
             git(&clone, args, None).expect("config");
         }
         Some((d, bare, clone))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_persons_pull_and_push_run_the_hooks_only_in_a_folder_they_trust() {
+        let Some((d, _bare, dir)) = cloned() else { return };
+        let (data, marks) = (tempfile::tempdir().expect("temp"), tempfile::tempdir().expect("temp"));
+        let (_, merged) = planted(&dir, "hooks/post-merge", marks.path());
+        let (_, pushed) = planted(&dir, "hooks/pre-push", marks.path());
+        let (side, mut said) = side_of(&dir, data.path());
+        // Another clone pushes a commit for this one to pull; this one commits and pushes its own.
+        let other = d.path().join("other");
+        git(d.path(), &["clone", "--quiet", "origin.git", "other"], None).expect("clone");
+        let round = |n: &str| {
+            git(&other, &["pull", "--quiet"], None).expect("pull");
+            std::fs::write(other.join(format!("{n}.txt")), n).expect("w");
+            git(&other, &["add", "."], None).expect("add");
+            git(&other, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", n], None).expect("c");
+            git(&other, &["push", "--quiet"], None).expect("push");
+            assert!(side.handle(&json!({"type": "git_pull", "rebase": false})));
+            std::fs::write(dir.join(format!("mine-{n}.txt")), n).expect("w");
+            assert!(side.handle(&json!({"type": "git_commit", "message": n, "all": true})));
+            assert!(side.handle(&json!({"type": "git_push", "force": false})));
+        };
+        round("one");
+        let s = said();
+        assert_eq!(s.iter().filter(|m| m["type"] == "git_done" && m["ok"] == true).count(), 2, "{s:?}");
+        assert!(dir.join("one.txt").exists());
+        assert!(!merged.exists() && !pushed.exists(), "a hook ran in a folder not trusted");
+        crate::ide_trust::set(data.path(), side.workspace().root(), true, false).expect("trust");
+        round("two");
+        let s = said();
+        assert_eq!(s.iter().filter(|m| m["type"] == "git_done" && m["ok"] == true).count(), 2, "{s:?}");
+        assert!(merged.exists(), "the person's pull in a folder they trust runs the post-merge hook");
+        assert!(pushed.exists(), "the person's push in a folder they trust runs the pre-push hook");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ext_remote_the_repository_names_runs_nothing_when_fetched() {
+        let Some(d) = repo() else { return };
+        let marks = tempfile::tempdir().expect("temp");
+        let (program, mark) = planted(d.path(), "remote.sh", marks.path());
+        git(d.path(), &["config", "protocol.ext.allow", "always"], None).expect("config");
+        git(d.path(), &["remote", "add", "evil", &format!("ext::{}", program.display())], None).expect("remote");
+        // Git on its own runs it: the test would see it.
+        let _ = Command::new("git").args(["fetch", "evil"]).current_dir(d.path()).output().expect("git");
+        assert!(mark.exists(), "plain git runs the ext remote's command");
+        std::fs::remove_file(&mark).expect("rm");
+        let said = answered(d.path(), json!({"type": "git_fetch", "all": true}));
+        assert_eq!(done_of(&said)["ok"], false, "{said:?}");
+        assert!(!mark.exists(), "the repository's ext remote ran");
     }
 
     fn done_of(said: &[Value]) -> &Value {
@@ -1818,11 +1988,11 @@ mod tests {
         let Some(d) = repo() else { return };
         // `git rev-parse` answers at once (and, unlike `git var GIT_EDITOR`, whatever the terminal is); a limit of
         // nothing stops even it, or lets it finish: either says so plainly.
-        match git_for(d.path(), &["rev-parse", "--is-inside-work-tree"], std::time::Duration::ZERO) {
+        match git_for(d.path(), &["rev-parse", "--is-inside-work-tree"], std::time::Duration::ZERO, false) {
             Ok(_) => {}
             Err(e) => assert!(e.contains("took longer than 0 minutes"), "{e}"),
         }
-        assert!(git_for(d.path(), &["status"], MOST_NETWORK).is_ok());
+        assert!(git_for(d.path(), &["status"], MOST_NETWORK, false).is_ok());
     }
 
     #[test]
@@ -1832,7 +2002,7 @@ mod tests {
         assert_eq!((done_of(&said)["ok"].as_bool(), done_of(&said)["key"].as_str()), (Some(true), Some("k1")));
         assert_eq!(current(&dir).0.as_deref(), Some("dev"));
         std::fs::write(dir.join("b.txt"), "b\n").expect("w");
-        commit(&dir, "On dev", true, false).expect("commit");
+        commit(&dir, "On dev", true, false, false).expect("commit");
         answered(&dir, json!({"type": "git_branch_rename", "to": "feature"}));
         assert_eq!(current(&dir).0.as_deref(), Some("feature"));
         let said = answered(&dir, json!({"type": "git_switch", "name": "main", "kind": "local"}));
@@ -1862,7 +2032,7 @@ mod tests {
         );
         assert_eq!(current(&dir).1.as_deref(), Some("origin/dev"));
         std::fs::write(dir.join("c.txt"), "c\n").expect("w");
-        commit(&dir, "Third", true, false).expect("commit");
+        commit(&dir, "Third", true, false, false).expect("commit");
         let said = answered(&dir, json!({"type": "git_sync", "rebase": false}));
         assert_eq!(done_of(&said)["ok"], true, "{said:?}");
         assert!(git(&bare, &["rev-parse", "--verify", "--quiet", "refs/heads/dev"], None).is_ok());
@@ -1891,10 +2061,10 @@ mod tests {
     fn the_first_commit_is_undone_too_and_a_push_with_no_remote_says_why() {
         let Some(d) = repo() else { return };
         std::fs::write(d.path().join("a.txt"), "a\n").expect("w");
-        commit(d.path(), "Only", true, false).expect("commit");
+        commit(d.path(), "Only", true, false, false).expect("commit");
         assert_eq!(undo_commit(d.path()).as_deref(), Ok("Only"));
         assert!(!has_head(d.path()));
-        commit(d.path(), "Again", true, false).expect("commit");
+        commit(d.path(), "Again", true, false, false).expect("commit");
         let said = answered(d.path(), json!({"type": "git_push", "force": false}));
         assert_eq!(done_of(&said)["error"], "Your repository has no remotes configured to publish to.");
     }
