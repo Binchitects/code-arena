@@ -6,8 +6,6 @@ use std::rc::Rc;
 use floem::IntoView;
 use floem::reactive::{SignalGet, SignalUpdate, SignalWith};
 use floem::style::CursorStyle;
-use floem::views::editor::core::buffer::rope_text::RopeText;
-use floem::views::editor::text::Document;
 use floem::views::editor::text_document::TextDocument;
 use floem::views::{Decorators, h_stack, label};
 use serde_json::Value;
@@ -131,13 +129,11 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                     let dirty = ui.scope.create_rw_signal(false);
                     let colours = crate::highlight::Colours::new(doc.clone(), &path);
                     {
-                        let (colours, d, edited) = (colours.clone(), doc.clone(), ui.edited);
-                        doc.add_on_update(move |u| {
+                        // (The colours follow the edits themselves.)
+                        let edited = ui.edited;
+                        doc.add_on_update(move |_| {
                             dirty.set(true);
                             edited.update(|n| *n += 1);
-                            // Parsed again from the first line an edit touched.
-                            let first = u.deltas().map(|x| x.summary().0.start()).min().unwrap_or(0);
-                            colours.changed_from(d.rope_text().line_of_offset(first));
                         });
                     }
                     ui.tabs.update(|t| {

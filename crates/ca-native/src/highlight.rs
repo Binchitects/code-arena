@@ -4,14 +4,17 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::str::FromStr;
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use floem::peniko::Color;
 use floem::text::{Attrs, AttrsList, FamilyOwned, Stretch, Style as FontSlant, Weight};
 use floem::views::editor::EditorStyle;
-use floem::views::editor::core::buffer::rope_text::RopeText;
+use floem::views::editor::core::buffer::rope_text::{RopeText, RopeTextVal};
+use floem::views::editor::core::xi_rope::compare::RopeScanner;
+use floem::views::editor::core::xi_rope::{Rope, RopeDelta};
 use floem::views::editor::id::EditorId;
 use floem::views::editor::layout::{LineExtraStyle, TextLayoutLine};
 use floem::views::editor::text::{Document, Styling};
@@ -262,9 +265,80 @@ impl Snippet {
     }
 }
 
-/// The parse after each line (`after[n]` is the state at the start of line n + 1).
+/// A parse's state after a line: the grammar's, and the theme's highlighter's.
+type State = (ParseState, HighlightState);
+
+/// A line's runs with their style.
+type LineRuns = Rc<[(std::ops::Range<usize>, syntect::highlighting::Style)]>;
+
+/// A line drawn at most this many lines past the parse is parsed up to at once. One further is guessed, and the
+/// parse goes on to it a slice at a time (VS Code colours a viewport far into a file before its tokens reach it so).
+const AHEAD: usize = 200;
+/// A guess starts at most this many lines above its line, at a line that is not indented.
+const LEAD: usize = 100;
+/// How long a slice of the parse runs on the UI thread (the minimap's budget).
+const SLICE: Duration = Duration::from_millis(4);
+/// Lines parsed between looks at the clock.
+const CHUNK: usize = 16;
+
+/// How far a line's kept runs can be trusted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trust {
+    /// Parsed from the state the lines above it end in.
+    Sure,
+    /// Parsed before an edit above it: sure again once the parse after the edit ends a line as it did before.
+    Edited,
+    /// Parsed from a guessed state, the line drawn far past the parse: drawn until the parse reaches it.
+    Guessed,
+}
+
+/// A line's runs as last worked out.
+#[derive(Clone)]
+struct Known {
+    trust: Trust,
+    runs: LineRuns,
+}
+
+/// How far a file's parse is. Its tab keeps it, so a tab come back to (or another editor of the file) starts from it.
+#[derive(Default)]
 struct Parsed {
-    after: Vec<(ParseState, HighlightState)>,
+    /// The state after each line (`after[n]` is the state at the start of line n + 1). Those before `sure` are of
+    /// the text as it is. The others, but those of `unknown`, are the states the lines ended in before the last
+    /// edits above them: once a line parsed again ends in the state it ended in before, the lines after it end as
+    /// before too, up to the next lines edited.
+    after: Vec<State>,
+    sure: usize,
+    /// The lines edited since they were parsed, whose states are of no use (the span of them all).
+    unknown: std::ops::Range<usize>,
+    /// Where the states after `sure` stop following on from one another: those from it on are of a parse before
+    /// the last edit (it came before that parse got to them). A line ending as before has the lines after it end
+    /// as before only up to it.
+    seam: Option<usize>,
+    /// The runs of each line drawn, by line.
+    runs: Vec<Option<Known>>,
+    /// The furthest line drawn past the parse: the parse goes on to it a slice at a time.
+    want: Option<usize>,
+    /// The guessed state at the start of the line after the last one guessed, so lines drawn one after another are
+    /// guessed on from the one before.
+    guess: Option<(usize, State)>,
+    /// A line drawn got other runs since: the editor lays its lines out again.
+    redraw: bool,
+}
+
+/// The state at the start of a file.
+fn fresh(syntax: &SyntaxReference, hl: &Highlighter) -> State {
+    (ParseState::new(syntax), HighlightState::new(hl, ScopeStack::new()))
+}
+
+/// Lines `from..to` of a list by line replaced by `new` lines of `filler` (the list may stop before them; it then
+/// stops at `from`). The same count in place of as many moves nothing.
+fn splice<T: Clone>(list: &mut Vec<T>, from: usize, to: usize, new: usize, filler: impl Fn(&[T]) -> T) {
+    if list.len() < to {
+        list.truncate(from);
+        return;
+    }
+    let filler = filler(list);
+    list.splice(from..to, std::iter::repeat_n(filler, new));
 }
 
 /// The font the editor's lines are laid out with, and where its rulers stand (in pixels from the text's start).
@@ -304,22 +378,46 @@ pub struct Colours {
     path: String,
     /// The minimap's runs of each line worked out, and whether they are of the line as it is now (`minimap`).
     mini: RefCell<Vec<Option<MiniLine>>>,
+    /// The text as it was last seen, by which an edit's lines are found.
+    seen: RefCell<Rope>,
+    /// Itself, for the timer of the parse's next slice.
+    me: Weak<Colours>,
+    /// Whether a slice of the parse waits for its timer.
+    armed: Cell<bool>,
+    /// How many lines the grammar parsed, and how many slices' timers were armed, all told (the tests count the
+    /// work by them).
+    parsed_lines: Cell<u64>,
+    timers: Cell<u64>,
 }
 
 impl Colours {
     pub fn new(doc: Rc<TextDocument>, path: &str) -> Rc<Colours> {
         let first = doc.rope_text().line_content(0).to_string();
-        Rc::new(Colours {
+        let seen = RefCell::new(doc.text());
+        let colours = Rc::new_cyclic(|me| Colours {
             doc,
             syntax: Cell::new(syntax_for(path, &first)),
             theme: RefCell::new(Theme::default()),
-            parsed: RefCell::new(Parsed { after: Vec::new() }),
+            parsed: RefCell::new(Parsed::default()),
             id: Cell::new(1),
             look: RefCell::new(Look::default()),
             tab: Cell::new(4),
             path: path.to_string(),
             mini: RefCell::new(Vec::new()),
-        })
+            seen,
+            me: me.clone(),
+            armed: Cell::new(false),
+            parsed_lines: Cell::new(0),
+            timers: Cell::new(0),
+        });
+        // Each edit followed, whoever shows the text.
+        let me = Rc::downgrade(&colours);
+        colours.doc.add_on_update(move |u| {
+            if let Some(me) = me.upgrade() {
+                me.edited(u.deltas());
+            }
+        });
+        colours
     }
 
     /// Another grammar (its language picked, or found again): every line coloured again. False: it was this one.
@@ -328,16 +426,22 @@ impl Colours {
             return false;
         }
         self.syntax.set(syntax);
-        self.parsed.borrow_mut().after.clear();
-        self.mini_stale(0);
-        self.id.set(self.id.get() + 1);
+        self.parse_again();
         true
     }
 
-    /// Another theme: every line coloured again.
+    /// Another theme: every line coloured again. The theme it has (its tab come back to): the parse stands.
     pub fn set_theme(&self, theme: Theme) {
+        if *self.theme.borrow() == theme {
+            return;
+        }
         *self.theme.borrow_mut() = theme;
-        self.parsed.borrow_mut().after.clear();
+        self.parse_again();
+    }
+
+    /// Nothing parsed kept: every line coloured again.
+    fn parse_again(&self) {
+        *self.parsed.borrow_mut() = Parsed::default();
         self.mini_stale(0);
         self.id.set(self.id.get() + 1);
     }
@@ -367,10 +471,107 @@ impl Colours {
         self.tab.get() == columns.max(1)
     }
 
-    /// The text changed from `line` on: what was parsed before it stands.
-    pub fn changed_from(&self, line: usize) {
-        self.parsed.borrow_mut().after.truncate(line);
-        self.mini_stale(line);
+    /// The text edited (the document's deltas, as it says them after an edit). The parse goes on from the edit's
+    /// first line; the lines after it keep their runs and the states they ended in, so the parse stops as soon as a
+    /// line ends as it did before.
+    fn edited<'a>(&self, deltas: impl Iterator<Item = &'a RopeDelta>) {
+        let text = self.doc.text();
+        // (Followed already: a line was laid out between the edit and its word of it.)
+        if text.ptr_eq(&self.seen.borrow()) {
+            return;
+        }
+        // What every delta left as it was at the start and at the end of the text.
+        let (mut head, mut tail) = (usize::MAX, usize::MAX);
+        for d in deltas {
+            let (iv, _) = d.summary();
+            head = head.min(iv.start);
+            tail = tail.min(d.base_len.saturating_sub(iv.end));
+        }
+        if head == usize::MAX {
+            return self.follow();
+        }
+        self.changed(text, head, tail);
+    }
+
+    /// The text followed, if it is not the one last seen. The editor lays out its lines as soon as the text
+    /// changes, before the document tells of the edit: the edit is then found by comparing the two texts.
+    fn follow(&self) {
+        let text = self.doc.text();
+        let (head, tail) = {
+            let seen = self.seen.borrow();
+            if text.ptr_eq(&seen) {
+                return;
+            }
+            RopeScanner::new(&seen, &text).find_min_diff_range()
+        };
+        self.changed(text, head, tail);
+    }
+
+    /// The text is another, alike for `head` bytes from its start and `tail` bytes from its end.
+    fn changed(&self, text: Rope, head: usize, tail: usize) {
+        let was = std::mem::replace(&mut *self.seen.borrow_mut(), text.clone());
+        let (was, text) = (RopeTextVal::new(was), RopeTextVal::new(text));
+        let len = text.len();
+        let head = head.min(len);
+        let first = text.line_of_offset(head);
+        let last = text.line_of_offset(len.saturating_sub(tail).max(head));
+        let moved = text.last_line() as isize - was.last_line() as isize;
+        self.edit(first, last, moved);
+    }
+
+    /// Lines `first` to `last` of the text are new, in place of those to `last - moved` before it; the lines after
+    /// them moved by `moved`.
+    fn edit(&self, first: usize, last: usize, moved: isize) {
+        // The first line after the edit, as the text was; where a line of the text as it was is now.
+        let past = (last as isize - moved).max(first as isize) as usize + 1;
+        let new = last + 1 - first;
+        let now = |n: usize, edited: usize| match n {
+            n if n < first => n,
+            n if n < past => edited,
+            n => (n as isize + moved) as usize,
+        };
+        {
+            let mut p = self.parsed.borrow_mut();
+            let p = &mut *p;
+            let unknown = if p.unknown.is_empty() {
+                first..last + 1
+            } else {
+                now(p.unknown.start, first).min(first)..now(p.unknown.end, last + 1).max(last + 1)
+            };
+            // The parse had got past the edit: the states from where it had got to are of an older parse than
+            // those the parse after the edit will give the lines before it. Of two such places, the states from
+            // the further one on are let go, so there is only ever one.
+            let seam = (p.sure > first).then(|| now(p.sure, first));
+            let older = p.seam.map(|s| now(s, first));
+            splice(&mut p.after, first, past, new, |a| a[first].clone());
+            p.sure = p.sure.min(first).min(p.after.len());
+            p.seam = match (seam, older) {
+                (Some(s), Some(o)) if o > s => {
+                    p.after.truncate(o);
+                    Some(s)
+                }
+                (s, o) => s.or(o),
+            };
+            p.seam = p.seam.filter(|&s| s > p.sure && s < p.after.len());
+            p.unknown = unknown.start..unknown.end.min(p.after.len());
+            p.guess = None;
+            p.want = p.want.map(|w| now(w, last));
+            splice(&mut p.runs, first, past, new, |_| None);
+            for k in p.runs.iter_mut().skip(last + 1).flatten() {
+                if k.trust == Trust::Sure {
+                    k.trust = Trust::Edited;
+                }
+            }
+        }
+        // The minimap's blocks of the lines edited are drawn as they were until worked out again, so it does not
+        // blink while typing.
+        let mut mini = self.mini.borrow_mut();
+        let was: Vec<_> = mini.get(first..past.min(mini.len())).unwrap_or_default().to_vec();
+        splice(&mut mini, first, past, new, |_| None);
+        for (slot, was) in mini.iter_mut().skip(first).zip(was.into_iter().take(new)) {
+            *slot = was.map(|(_, blocks)| (false, blocks));
+        }
+        drop(mini);
         self.id.set(self.id.get() + 1);
     }
 
@@ -382,14 +583,18 @@ impl Colours {
         }
     }
 
-    /// The minimap's runs of a line (`blocks`, at most `most` columns), kept until the line changes. They are worked
-    /// out only when `work` is true; otherwise the ones kept are given, even from before the last edit (false then:
-    /// not of the line as it is now), or none.
+    /// The minimap's runs of a line (`blocks`, at most `most` columns), kept until the line's runs change. They are
+    /// worked out only when `work` is true; otherwise the ones kept are given, even from before the last edit (false
+    /// then: not of the line as it is now), or none.
     pub fn minimap(&self, line: usize, most: usize, work: bool) -> (Option<Rc<[Block]>>, bool) {
+        self.follow();
         let kept = self.mini.borrow().get(line).cloned().flatten();
         if let Some((fresh, kept)) = kept
             && (fresh || !work)
         {
+            if fresh && work {
+                self.unsure(line);
+            }
             return (Some(kept), fresh);
         }
         if !work {
@@ -397,7 +602,7 @@ impl Colours {
         }
         let colour = |c: syntect::highlighting::Color| Color::rgba8(c.r, c.g, c.b, c.a);
         let plain = self.theme.borrow().settings.foreground.map_or(Color::rgb8(0xD4, 0xD4, 0xD4), colour);
-        let runs: Vec<_> = self.runs(line).into_iter().map(|(r, s)| (r, colour(s.foreground))).collect();
+        let runs: Vec<_> = self.runs(line).0.iter().map(|(r, s)| (r.clone(), colour(s.foreground))).collect();
         let text = self.doc.rope_text();
         let made: Rc<[Block]> = blocks(&text.line_content(line), &runs, self.tab.get(), most, plain).into();
         let mut mini = self.mini.borrow_mut();
@@ -408,35 +613,245 @@ impl Colours {
         (Some(made), true)
     }
 
-    /// The runs of a line with their style: parsed from the last line kept up to it.
-    fn runs(&self, line: usize) -> Vec<(std::ops::Range<usize>, syntect::highlighting::Style)> {
-        let Some(syntax) = self.syntax.get() else { return Vec::new() };
-        let theme = self.theme.borrow();
-        let highlighter = Highlighter::new(&theme);
-        let text = self.doc.rope_text();
-        let mut parsed = self.parsed.borrow_mut();
-        let start = |p: &Parsed, n: usize| match n {
-            0 => (ParseState::new(syntax), HighlightState::new(&highlighter, ScopeStack::new())),
-            n => p.after[n - 1].clone(),
-        };
-        while parsed.after.len() < line {
-            let n = parsed.after.len();
-            let (mut ps, mut hs) = start(&parsed, n);
-            let content = text.line_content(n);
-            if let Ok(ops) = ps.parse_line(&content, &SYNTAXES) {
-                for _ in RangedHighlightIterator::new(&mut hs, &ops, &content, &highlighter) {}
+    /// A line drawn from runs that are not sure yet: the parse goes on to it.
+    fn unsure(&self, line: usize) {
+        let mut p = self.parsed.borrow_mut();
+        if p.runs.get(line).and_then(Option::as_ref).is_some_and(|k| k.trust != Trust::Sure) {
+            self.want(&mut p, line);
+        }
+    }
+
+    /// The runs of a line with their style, and whether they are sure. A line near the parse's end is parsed up to;
+    /// one further is drawn with the runs it had or with a guess, and the parse goes on to it a slice at a time.
+    fn runs(&self, line: usize) -> (LineRuns, bool) {
+        let Some(syntax) = self.syntax.get() else { return (Rc::from([]), true) };
+        self.follow();
+        let mut p = self.parsed.borrow_mut();
+        let p = &mut *p;
+        let kept = p.runs.get(line).cloned().flatten();
+        if let Some(k) = &kept
+            && k.trust == Trust::Sure
+        {
+            return (k.runs.clone(), true);
+        }
+        let far = line > p.sure + AHEAD;
+        if far {
+            self.want(p, line);
+            if let Some(k) = kept {
+                return (k.runs, false);
             }
-            parsed.after.push((ps, hs));
         }
-        let (mut ps, mut hs) = start(&parsed, line);
-        let content = text.line_content(line);
-        let Ok(ops) = ps.parse_line(&content, &SYNTAXES) else { return Vec::new() };
-        let runs =
-            RangedHighlightIterator::new(&mut hs, &ops, &content, &highlighter).map(|(s, _, r)| (r, s)).collect();
-        if parsed.after.len() == line {
-            parsed.after.push((ps, hs));
+        let theme = self.theme.borrow();
+        let hl = Highlighter::new(&theme);
+        let text = self.doc.rope_text();
+        if far {
+            return (self.guess(p, syntax, &hl, &text, line), false);
         }
+        while p.sure <= line {
+            self.parse_next(p, syntax, &hl, &text, Some(line));
+        }
+        // Lines drawn before got other runs on the way: they are laid out again by the next slice.
+        if p.redraw {
+            self.arm();
+        }
+        if let Some(k) = p.runs.get(line).cloned().flatten()
+            && k.trust == Trust::Sure
+        {
+            return (k.runs, true);
+        }
+        // Parsed, but not drawn since: parsed again from the state before it.
+        let start = match line.checked_sub(1) {
+            Some(before) => p.after[before].clone(),
+            None => fresh(syntax, &hl),
+        };
+        let (runs, _) = self.parse_line(&hl, &text.line_content(line), start);
+        self.keep(p, line, runs.clone(), true);
+        (runs, true)
+    }
+
+    /// A line parsed from a state: its runs, and the state after it.
+    fn parse_line(&self, hl: &Highlighter, content: &str, mut state: State) -> (LineRuns, State) {
+        self.parsed_lines.set(self.parsed_lines.get() + 1);
+        let (ps, hs) = &mut state;
+        let runs = match ps.parse_line(content, &SYNTAXES) {
+            Ok(ops) => RangedHighlightIterator::new(hs, &ops, content, hl).map(|(s, _, r)| (r, s)).collect(),
+            Err(_) => Rc::from([]),
+        };
+        (runs, state)
+    }
+
+    /// The line after the parse's end parsed. Its runs kept are made sure (laid out again if they were others);
+    /// `drawn` is the line being drawn, kept even if it was not before.
+    fn parse_next(
+        &self,
+        p: &mut Parsed,
+        syntax: &SyntaxReference,
+        hl: &Highlighter,
+        text: &RopeTextVal,
+        drawn: Option<usize>,
+    ) {
+        let n = p.sure;
+        let start = match n.checked_sub(1) {
+            Some(before) => p.after[before].clone(),
+            None => fresh(syntax, hl),
+        };
+        let (runs, end) = self.parse_line(hl, &text.line_content(n), start);
+        let as_before = !p.unknown.contains(&n) && p.after.get(n).is_some_and(|s| *s == end);
+        if as_before {
+            // The lines after it end as before, up to those edited and to where an older parse's states start.
+            let to = p.seam.unwrap_or(usize::MAX).min(p.after.len());
+            p.sure = if p.unknown.start > n { p.unknown.start.min(to) } else { to };
+        } else {
+            match p.after.get_mut(n) {
+                Some(s) => *s = end,
+                None => p.after.push(end),
+            }
+            p.sure = n + 1;
+        }
+        if p.seam.is_some_and(|s| s <= p.sure) {
+            p.seam = None;
+        }
+        if p.unknown.end <= p.sure {
+            p.unknown = 0..0;
+        } else {
+            p.unknown.start = p.unknown.start.max(p.sure);
+        }
+        self.keep(p, n, runs, drawn == Some(n));
+        if as_before {
+            self.settle(p, hl, text, n + 1);
+        }
+    }
+
+    /// The parse took the states from before an edit from line `from` on, up to where it is now: the runs kept of
+    /// those lines are sure, and the guessed ones are worked out again.
+    fn settle(&self, p: &mut Parsed, hl: &Highlighter, text: &RopeTextVal, from: usize) {
+        for m in from..p.sure.min(p.runs.len()) {
+            match p.runs[m].as_ref().map(|k| k.trust) {
+                Some(Trust::Edited) => {
+                    if let Some(k) = p.runs[m].as_mut() {
+                        k.trust = Trust::Sure;
+                    }
+                }
+                Some(Trust::Guessed) => {
+                    let (runs, _) = self.parse_line(hl, &text.line_content(m), p.after[m - 1].clone());
+                    self.keep(p, m, runs, false);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// A line's runs as the parse found them. Kept ones that differ are replaced (the editor and the minimap draw
+    /// them again, unless the line is being drawn now); `drawn` keeps them even if none were.
+    fn keep(&self, p: &mut Parsed, n: usize, runs: LineRuns, drawn: bool) {
+        match p.runs.get_mut(n) {
+            Some(Some(k)) => {
+                if k.runs != runs {
+                    k.runs = runs;
+                    p.redraw |= !drawn;
+                    if let Some(Some(m)) = self.mini.borrow_mut().get_mut(n) {
+                        m.0 = false;
+                    }
+                }
+                k.trust = Trust::Sure;
+            }
+            _ if drawn => {
+                if p.runs.len() <= n {
+                    p.runs.resize(n + 1, None);
+                }
+                p.runs[n] = Some(Known { trust: Trust::Sure, runs });
+            }
+            _ => {}
+        }
+    }
+
+    /// The runs of a line far past the parse, from a guessed state: the one after the line guessed before it, the
+    /// one it started in before an edit above it, or else a fresh one from the nearest line above that is not
+    /// indented.
+    fn guess(
+        &self,
+        p: &mut Parsed,
+        syntax: &SyntaxReference,
+        hl: &Highlighter,
+        text: &RopeTextVal,
+        line: usize,
+    ) -> LineRuns {
+        let before = line.checked_sub(1).filter(|b| !p.unknown.contains(b)).and_then(|b| p.after.get(b));
+        let (from, mut state) = match (p.guess.take(), before) {
+            (Some((n, s)), _) if n == line => (line, s),
+            (_, Some(s)) => (line, s.clone()),
+            _ => {
+                let top = line.saturating_sub(LEAD);
+                let margin = |l: usize| text.line_content(l).starts_with(|c: char| !c.is_whitespace());
+                ((top..=line).rev().find(|l| margin(*l)).unwrap_or(top), fresh(syntax, hl))
+            }
+        };
+        let mut runs: LineRuns = Rc::from([]);
+        for n in from..=line {
+            (runs, state) = self.parse_line(hl, &text.line_content(n), state);
+        }
+        p.guess = Some((line + 1, state));
+        if p.runs.len() <= line {
+            p.runs.resize(line + 1, None);
+        }
+        p.runs[line] = Some(Known { trust: Trust::Guessed, runs: runs.clone() });
         runs
+    }
+
+    /// A line drawn past the parse: the parse goes on to it.
+    fn want(&self, p: &mut Parsed, line: usize) {
+        p.want = Some(p.want.map_or(line, |w| w.max(line)));
+        self.arm();
+    }
+
+    /// The parse's next slice, a moment from now (one waits at a time).
+    fn arm(&self) {
+        if self.armed.replace(true) {
+            return;
+        }
+        self.timers.set(self.timers.get() + 1);
+        let me = self.me.clone();
+        floem::action::exec_after(Duration::from_millis(1), move |_| {
+            let Some(me) = me.upgrade() else { return };
+            me.armed.set(false);
+            if me.catch_up(SLICE) {
+                me.arm();
+            }
+        });
+    }
+
+    /// A slice of the parse, for about `budget`, toward the furthest line drawn past it; the editor lays its lines
+    /// out again when one drawn got other runs. True: there is more to parse.
+    pub fn catch_up(&self, budget: Duration) -> bool {
+        let deadline = Instant::now() + budget;
+        self.follow();
+        let (redraw, more) = {
+            let Some(syntax) = self.syntax.get() else { return false };
+            let mut p = self.parsed.borrow_mut();
+            let p = &mut *p;
+            let theme = self.theme.borrow();
+            let hl = Highlighter::new(&theme);
+            let text = self.doc.rope_text();
+            let last = text.last_line();
+            'slice: while let Some(want) = p.want.map(|w| w.min(last)) {
+                for _ in 0..CHUNK {
+                    if p.sure > want {
+                        p.want = None;
+                        break 'slice;
+                    }
+                    self.parse_next(p, syntax, &hl, &text, None);
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+            }
+            (std::mem::take(&mut p.redraw), p.want.is_some())
+        };
+        // (Nothing borrowed: laying out again colours lines.)
+        if redraw {
+            floem::reactive::SignalUpdate::try_update(&self.doc.cache_rev(), |r| *r += 1);
+        }
+        more
     }
 }
 
@@ -475,7 +890,7 @@ impl Styling for Colours {
 
     fn apply_attr_styles(&self, edid: EditorId, es: &EditorStyle, line: usize, default: Attrs, attrs: &mut AttrsList) {
         let phantom = crate::decor::phantom_line(&self.doc, &self.path, edid, es, line);
-        let runs = self.runs(line);
+        let (runs, _) = self.runs(line);
         let mut spans = Vec::with_capacity(runs.len().max(1));
         if runs.is_empty() {
             // Plain text: the editor's own foreground.
@@ -484,7 +899,7 @@ impl Styling for Colours {
                 spans.push((0..len, default.color(Color::rgba8(f.r, f.g, f.b, f.a))));
             }
         }
-        for (range, style) in runs {
+        for (range, style) in runs.iter().cloned() {
             let f = style.foreground;
             let mut a = default.color(Color::rgba8(f.r, f.g, f.b, f.a));
             if style.font_style.contains(FontStyle::BOLD) {
@@ -530,6 +945,7 @@ pub fn take(_ui: crate::state::Ui, _m: &serde_json::Value, _send: &crate::state:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use floem::reactive::SignalGet;
 
     #[test]
     fn the_minimaps_blocks_are_the_runs_without_white_space_by_column() {
@@ -549,18 +965,20 @@ mod tests {
 
     #[test]
     fn the_minimap_keeps_a_lines_blocks_until_an_edit_reaches_it() {
+        use floem::views::editor::core::editor::EditType;
+        use floem::views::editor::core::selection::Selection;
         let scope = floem::reactive::Scope::new();
         let doc = Rc::new(TextDocument::new(scope, "a\nb\nc\n"));
-        let colours = Colours::new(doc, "x.txt");
+        let colours = Colours::new(doc.clone(), "x.txt");
         assert_eq!(colours.minimap(1, 120, false), (None, false), "not worked out without work");
         let (made, fresh) = colours.minimap(1, 120, true);
         assert!(fresh && made.is_some());
         assert!(colours.minimap(1, 120, false).1, "kept");
-        colours.changed_from(2);
+        doc.edit_single(Selection::caret(4), "z", EditType::InsertChars);
         assert!(colours.minimap(1, 120, false).1, "an edit below leaves it");
-        colours.changed_from(0);
+        doc.edit_single(Selection::caret(3), "z", EditType::InsertChars);
         let (kept, fresh) = colours.minimap(1, 120, false);
-        assert!(kept.is_some() && !fresh, "an edit above: drawn as it was until worked out again");
+        assert!(kept.is_some() && !fresh, "an edit of it: drawn as it was until worked out again");
         assert!(colours.minimap(1, 120, true).1);
     }
 
@@ -950,5 +1368,338 @@ mod tests {
         assert_eq!(c(5, "else"), CONTROL);
         assert_eq!(c(7, "if"), CONTROL);
         assert_eq!(c(8, "color"), VARIABLE);
+    }
+
+    impl Colours {
+        /// A line coloured, as the editor does when it lays it out.
+        fn shown(&self, line: usize) {
+            let _ = self.runs(line);
+        }
+
+        fn parsed(&self) -> u64 {
+            self.parsed_lines.get()
+        }
+    }
+
+    /// A Rust file of `n` lines: functions with doc comments, strings and numbers.
+    fn rust_file(n: usize) -> String {
+        let mut out = String::new();
+        for i in 0..n {
+            let line = match i % 6 {
+                0 => "/// Adds two numbers.".to_string(),
+                1 => format!("fn add_{i}(a: u32, b: u32) -> u32 {{"),
+                2 => format!("    let s = \"text {i}\"; // a comment"),
+                3 => format!("    a + b * {i}"),
+                4 => "}".to_string(),
+                _ => String::new(),
+            };
+            out.push_str(&line);
+            out.push('\n');
+        }
+        out
+    }
+
+    const SCREEN: usize = 60;
+
+    /// A file opened in a tab (as the window opens one, its edits followed), its colours of the window's theme.
+    fn opened(ui: crate::state::Ui, path: &str, text: &str) -> Rc<Colours> {
+        let send: crate::state::Send = Rc::new(|_| {});
+        ui.take(&serde_json::json!({"type": "file", "path": path, "text": text, "modified": 1}), &send);
+        let colours = ui.tab(path).expect("open").colours.clone();
+        colours.set_theme(theme_of(&ui.theme_json()));
+        colours
+    }
+
+    /// Each line's runs as a parse of the whole text from its start finds them.
+    fn truth(ui: crate::state::Ui, path: &str, text: &str) -> Vec<LineRuns> {
+        let scope = floem::reactive::Scope::new();
+        let colours = Colours::new(Rc::new(TextDocument::new(scope, text)), path);
+        colours.set_theme(theme_of(&ui.theme_json()));
+        (0..text.split('\n').count()).map(|l| colours.runs(l).0).collect()
+    }
+
+    /// The person's case: a 100,000-line file opened, scrolled to its end, typed in, and its tab left and come
+    /// back to. Each step colours a screen of lines and parses about a screen of lines, not the file; the rest is
+    /// parsed a slice at a time, and the lines drawn are laid out again only if they come out otherwise.
+    #[test]
+    fn a_long_file_is_coloured_a_screen_at_a_time_and_its_parse_is_kept_by_its_tab() {
+        use floem::views::editor::core::editor::EditType;
+        use floem::views::editor::core::selection::Selection;
+        // (A tenth of it unoptimised: the counts are the same for any length.)
+        let lines = if cfg!(debug_assertions) { 10_000 } else { 100_000 };
+        let ui = crate::state::Ui::new();
+        let path = "stress/big.rs";
+        let colours = opened(ui, path, &rust_file(lines));
+        let tab_doc = ui.tab(path).expect("open").doc;
+        let rev = tab_doc.cache_rev();
+        let theme = || theme_of(&ui.theme_json());
+        let screen = |top: usize| (top..top + SCREEN).for_each(|l| colours.shown(l));
+        let step = |name: &str, f: &dyn Fn()| {
+            let (before, at) = (colours.parsed(), Instant::now());
+            f();
+            let n = colours.parsed() - before;
+            println!("{name}: {n} lines parsed in {:?}", at.elapsed());
+            n
+        };
+        let end = lines - SCREEN;
+        let opened = step("opened", &|| screen(0));
+        let scrolled = step("scrolled to the end", &|| screen(end));
+        // The rest, a slice at a time (a slice of no time parses one chunk).
+        let (redrawn, at) = (rev.get_untracked(), Instant::now());
+        let (mut slices, mut most) = (0, 0);
+        loop {
+            let before = colours.parsed();
+            let more = colours.catch_up(Duration::ZERO);
+            most = most.max(colours.parsed() - before);
+            slices += 1;
+            if !more {
+                break;
+            }
+        }
+        let redraws = rev.get_untracked() - redrawn;
+        println!("caught up in {slices} slices of at most {most} lines, {redraws} relayouts, in {:?}", at.elapsed());
+        let typed = step("typed at the end", &|| {
+            let at = tab_doc.rope_text().offset_of_line(end + 30);
+            tab_doc.edit_single(Selection::caret(at), "x", EditType::InsertChars);
+            screen(end);
+        });
+        let back = step("switched away and back", &|| {
+            colours.set_theme(theme());
+            screen(end);
+        });
+        let again = step("laid out again", &|| screen(end));
+        // As in the window: the editor lays its screen out as soon as the text changes, before the document tells
+        // of the edit (the edit then found by comparing the texts).
+        let laying = Rc::new(Cell::new(false));
+        {
+            let (laying, colours) = (laying.clone(), colours.clone());
+            ui.scope.create_effect(move |_| {
+                floem::reactive::SignalTrack::track(&rev);
+                if laying.get() {
+                    (end..end + SCREEN).for_each(|l| colours.shown(l));
+                }
+            });
+        }
+        laying.set(true);
+        let laid = step("typed at the end, laid out at once", &|| {
+            let at = tab_doc.rope_text().offset_of_line(end + 31);
+            tab_doc.edit_single(Selection::caret(at), "y", EditType::InsertChars);
+        });
+        laying.set(false);
+        // Another file of the same language: its grammar is loaded already.
+        let other = self::opened(ui, "stress/other.rs", &rust_file(SCREEN * 2));
+        let (before, at) = (other.parsed(), Instant::now());
+        (0..SCREEN).for_each(|l| other.shown(l));
+        println!("another file opened: {} lines parsed in {:?}", other.parsed() - before, at.elapsed());
+        assert!(laid <= 2, "typed, laid out at once: {laid}");
+        assert!(opened <= 2 * SCREEN as u64, "opened: {opened}");
+        assert!(scrolled <= (LEAD + SCREEN) as u64, "scrolled to the end: {scrolled}");
+        assert!(most <= CHUNK as u64, "a slice: {most}");
+        assert!(slices >= (lines - AHEAD) / CHUNK, "the parse reached the end a slice at a time: {slices}");
+        assert!(redraws <= 1, "the guess was about right: laid out again at most once ({redraws})");
+        assert_eq!(colours.timers.get(), 1, "one slice's timer waits at a time");
+        assert!(typed <= 2, "typed: {typed}");
+        assert_eq!(back, 0, "switched away and back");
+        assert_eq!(again, 0, "laid out again");
+    }
+
+    /// Edits of each kind: the parse goes on from the edit until a line ends as it did, and every line then has
+    /// the runs a parse of the whole new text gives it.
+    #[test]
+    fn an_edit_is_parsed_until_a_line_ends_as_before_and_every_line_is_coloured_as_a_whole_parse_does() {
+        use floem::views::editor::core::editor::EditType;
+        use floem::views::editor::core::selection::{SelRegion, Selection};
+        const LINES: usize = 2_000;
+        let ui = crate::state::Ui::new();
+        let path = "edits/a.rs";
+        let colours = opened(ui, path, &rust_file(LINES));
+        let doc = ui.tab(path).expect("open").doc;
+        (0..LINES).for_each(|l| colours.shown(l));
+        let offset = |line: usize, col: usize| doc.rope_text().offset_of_line(line) + col;
+        let edits: Vec<(&str, Selection, &str, u64)> = vec![
+            ("a character typed", Selection::caret(offset(10, 0)), "x", 2),
+            ("a line broken", Selection::caret(offset(20, 3)), "\n", 3),
+            ("a line taken away", Selection::region(offset(30, 0), offset(31, 0)), "", 2),
+            (
+                "two carets typed",
+                {
+                    let mut s = Selection::new();
+                    s.add_region(SelRegion::caret(offset(40, 0)));
+                    s.add_region(SelRegion::caret(offset(50, 0)));
+                    s
+                },
+                "y",
+                12,
+            ),
+            ("a comment opened", Selection::caret(offset(60, 0)), "/*", u64::MAX),
+            ("the comment closed", Selection::caret(offset(70, 0)), "*/", u64::MAX),
+        ];
+        for (name, at, text, most) in edits {
+            doc.edit_single(at, text, EditType::InsertChars);
+            let before = colours.parsed();
+            let now = doc.rope_text().text().to_string();
+            let count = now.lines().count();
+            let got: Vec<_> = (0..count).map(|l| colours.runs(l)).collect();
+            let parsed = colours.parsed() - before;
+            println!("{name}: {parsed} lines parsed");
+            assert!(parsed <= most, "{name}: {parsed} lines parsed");
+            let want = truth(ui, path, &now);
+            for (l, (runs, sure)) in got.iter().enumerate() {
+                assert!(sure, "{name}: line {l} sure");
+                assert!(**runs == *want[l], "{name}: line {l} as a whole parse colours it");
+            }
+        }
+    }
+
+    /// A line drawn far past the parse is guessed at once, and laid out again when the parse comes to it otherwise.
+    #[test]
+    fn a_line_far_past_the_parse_is_guessed_and_laid_out_again_when_the_guess_was_wrong() {
+        const LINES: usize = 2_000;
+        let ui = crate::state::Ui::new();
+        let path = "far/a.rs";
+        // All of it in a comment, which a guess from a line without indentation does not know.
+        let text = format!("/*\n{}*/\n", rust_file(LINES));
+        let colours = opened(ui, path, &text);
+        let rev = ui.tab(path).expect("open").doc.cache_rev();
+        let line = 1_502;
+        let before = colours.parsed();
+        let (guessed, sure) = colours.runs(line);
+        assert!(!sure);
+        assert!(colours.parsed() - before <= LEAD as u64 + 1, "guessed from a little above");
+        let want = truth(ui, path, &text);
+        assert!(*guessed != *want[line], "a guess outside the comment");
+        let at = rev.get_untracked();
+        while colours.catch_up(Duration::ZERO) {}
+        assert_eq!(rev.get_untracked(), at + 1, "laid out again once");
+        let (runs, sure) = colours.runs(line);
+        assert!(sure && *runs == *want[line]);
+    }
+
+    /// A comment opened with a screen of lines drawn, then the line typed in again before the parse went past the
+    /// screen: the lines below the screen, parsed before the comment, are not taken as they were.
+    #[test]
+    fn an_edit_before_the_last_ones_parse_ended_does_not_keep_the_lines_parsed_before_it() {
+        use floem::views::editor::core::editor::EditType;
+        use floem::views::editor::core::selection::Selection;
+        const LINES: usize = 2_000;
+        let ui = crate::state::Ui::new();
+        let path = "twice/a.rs";
+        let colours = opened(ui, path, &rust_file(LINES));
+        let doc = ui.tab(path).expect("open").doc;
+        (0..LINES).for_each(|l| colours.shown(l));
+        let at = |line: usize, col: usize| doc.rope_text().offset_of_line(line) + col;
+        doc.edit_single(Selection::caret(at(10, 0)), "/*", EditType::InsertChars);
+        (0..SCREEN).for_each(|l| colours.shown(l));
+        doc.edit_single(Selection::caret(at(10, 2)), "a", EditType::InsertChars);
+        (0..SCREEN).for_each(|l| colours.shown(l));
+        let now = doc.rope_text().text().to_string();
+        let want = truth(ui, path, &now);
+        for (l, want) in want.iter().enumerate() {
+            let (runs, sure) = colours.runs(l);
+            assert!(sure, "line {l} sure");
+            assert!(*runs == **want, "line {l} as a whole parse colours it");
+        }
+    }
+
+    /// The editor lays out the lines on screen as soon as the text changes, before the document tells of the edit:
+    /// those lines get the runs of their text as it is then, a line broken or typed in alike, and the edit told
+    /// after is not taken twice.
+    #[test]
+    fn lines_laid_out_before_the_document_tells_of_the_edit_are_coloured_as_their_text_is() {
+        use floem::reactive::SignalTrack;
+        use floem::views::editor::core::editor::EditType;
+        use floem::views::editor::core::selection::Selection;
+        const LINES: usize = 200;
+        let ui = crate::state::Ui::new();
+        let path = "early/a.rs";
+        let colours = opened(ui, path, &rust_file(LINES));
+        let doc = ui.tab(path).expect("open").doc;
+        let rev = doc.cache_rev();
+        // What the editor's screen got at each layout (as Floem's screen lines follow the text's revision).
+        let laid: Rc<RefCell<Vec<LineRuns>>> = Rc::default();
+        {
+            let (colours, laid) = (colours.clone(), laid.clone());
+            ui.scope.create_effect(move |_| {
+                rev.track();
+                *laid.borrow_mut() = (0..SCREEN).map(|l| colours.runs(l).0).collect();
+            });
+        }
+        let at = |line: usize, col: usize| doc.rope_text().offset_of_line(line) + col;
+        let edits: Vec<(&str, usize, usize, &str)> =
+            vec![("a line broken", 8, 3, "\n"), ("a comment opened", 13, 0, "/*"), ("a character typed", 20, 4, "x")];
+        for (name, line, col, text) in edits {
+            doc.edit_single(Selection::caret(at(line, col)), text, EditType::InsertChars);
+            let now = doc.rope_text().text().to_string();
+            let want = truth(ui, path, &now);
+            for (l, runs) in laid.borrow().iter().enumerate() {
+                assert!(**runs == *want[l], "{name}: line {l} laid out with the runs of its text");
+            }
+            for (l, want) in want.iter().enumerate() {
+                assert!(*colours.runs(l).0 == **want, "{name}: line {l} after the document told of it");
+            }
+        }
+    }
+
+    /// Edits, screens drawn and slices of the parse in a mixed order (the same each run): every line drawn as sure
+    /// is coloured as a parse of the whole text colours it, and once the parse is done every line is.
+    #[test]
+    fn edits_screens_and_slices_in_any_order_colour_every_line_as_a_whole_parse_does() {
+        use floem::views::editor::core::editor::EditType;
+        use floem::views::editor::core::selection::Selection;
+        let ui = crate::state::Ui::new();
+        let path = "mixed/a.rs";
+        let colours = opened(ui, path, &rust_file(1_500));
+        let doc = ui.tab(path).expect("open").doc;
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) as usize) % below.max(1)
+        };
+        let (mut drawn, mut slices) = (0, 0);
+        for step in 0..400 {
+            let text = doc.rope_text();
+            let (len, lines) = (text.len(), text.last_line() + 1);
+            let at = next(len);
+            let edit = |sel: Selection, what: &str| doc.edit_single(sel, what, EditType::InsertChars);
+            match next(9) {
+                0 => edit(Selection::caret(at), "q"),
+                1 if len > 1 => edit(Selection::region(at.min(len - 1), at.min(len - 1) + 1), ""),
+                2 => edit(Selection::caret(at), "\n"),
+                3 if lines > 2 => {
+                    let end = text.offset_of_line(next(lines - 1) + 1) - 1;
+                    edit(Selection::region(end, end + 1), "");
+                }
+                4 => edit(Selection::caret(text.offset_of_line(next(lines))), "/*"),
+                5 => edit(Selection::caret(text.offset_of_line(next(lines))), "*/"),
+                6 => {
+                    let top = next(lines);
+                    let screen: Vec<_> = (top..(top + SCREEN).min(lines)).map(|l| (l, colours.runs(l))).collect();
+                    let want = truth(ui, path, &doc.rope_text().text().to_string());
+                    for (l, (runs, sure)) in screen {
+                        assert!(
+                            !sure || *runs == *want[l],
+                            "step {step}: line {l} drawn sure as a whole parse colours it"
+                        );
+                    }
+                    drawn += 1;
+                }
+                // The whole file drawn (scrolled through), so the parse is past what is edited next.
+                8 => (0..lines).for_each(|l| colours.shown(l)),
+                _ => {
+                    for _ in 0..next(4) + 1 {
+                        colours.catch_up(Duration::ZERO);
+                    }
+                    slices += 1;
+                }
+            }
+        }
+        while colours.catch_up(Duration::ZERO) {}
+        let now = doc.rope_text().text().to_string();
+        let want = truth(ui, path, &now);
+        for (l, want) in want.iter().enumerate() {
+            let (runs, sure) = colours.runs(l);
+            assert!(sure && *runs == **want, "line {l} at the end as a whole parse colours it");
+        }
+        assert!(drawn > 20 && slices > 20, "{drawn} screens, {slices} slices");
     }
 }

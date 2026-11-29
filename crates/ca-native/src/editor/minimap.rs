@@ -539,14 +539,21 @@ struct Sticky {
 
 /// The lines of the scopes the top line is in, pinned over the editor's top.
 fn sticky(ui: Ui, editor: &Editor, colours: Rc<Colours>, path: &str, on: Memo<bool>) -> Sticky {
-    // The file's regions, found again a moment after the last edit (not on every key).
-    let regions = create_rw_signal(crate::editor::folding::regions_of(path, editor));
+    // The file's regions, found again a moment after the last edit (not on every key), and only while sticky
+    // scroll is on.
+    let built_on = on.get_untracked();
+    let found = if built_on { crate::editor::folding::regions_of(path, editor) } else { Rc::default() };
+    let regions = create_rw_signal(found);
     {
         let (cache, e, p) = (editor.doc().cache_rev(), editor.clone(), path.to_string());
         let n = Rc::new(Cell::new(0u64));
         create_effect(move |first: Option<()>| {
             cache.track();
-            if first.is_none() {
+            if !on.get() {
+                return;
+            }
+            // (At first they were found as the view was built, if it was on.)
+            if first.is_none() && built_on {
                 return;
             }
             n.set(n.get() + 1);

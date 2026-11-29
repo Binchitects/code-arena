@@ -34,12 +34,10 @@ use floem::AnyView;
 use floem::keyboard::{Key, Modifiers, NamedKey};
 use floem::reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_rw_signal};
 use floem::views::editor::command::CommandExecuted;
-use floem::views::editor::core::buffer::rope_text::RopeText;
 use floem::views::editor::core::mode::Mode;
 use floem::views::editor::keypress::KeypressMap;
 use floem::views::editor::keypress::key::KeyInput;
 use floem::views::editor::keypress::press::KeyPress;
-use floem::views::editor::text::Document;
 use floem::views::editor::text_document::TextDocument;
 use floem::views::{Decorators, text_editor_keys};
 use serde_json::{Map, Value, json};
@@ -245,14 +243,12 @@ fn colours_of(ui: Ui, tab: &Tab) -> Rc<Colours> {
         return colours;
     }
     let colours = Colours::new(tab.doc.clone(), &tab.file);
-    let (dirty, edited, doc, to) = (tab.dirty, ui.edited, tab.doc.clone(), colours.clone());
-    tab.doc.add_on_update(move |u| {
+    let (dirty, edited) = (tab.dirty, ui.edited);
+    tab.doc.add_on_update(move |_| {
         if !dirty.get_untracked() {
             dirty.set(true);
         }
         edited.update(|n| *n += 1);
-        let first = u.deltas().map(|x| x.summary().0.start()).min().unwrap_or(0);
-        to.changed_from(doc.rope_text().line_of_offset(first));
     });
     held.update(|h| {
         h.insert(tab.path.clone(), (tab.doc.clone(), colours.clone()));
@@ -478,6 +474,7 @@ mod tests {
     use floem::reactive::create_effect;
     use floem::views::editor::core::editor::EditType;
     use floem::views::editor::core::selection::Selection;
+    use floem::views::editor::text::Document;
 
     use super::*;
 

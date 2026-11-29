@@ -535,16 +535,29 @@ pub fn set(ui: Ui, owner: &str, path: &str, marks: Vec<Mark>) {
         } else {
             file.owners.insert(owner.to_string(), marks.into());
         }
-        file.merged = Rc::new(merge(file.owners.values().map(|m| &m[..]), &c));
+        let merged = merge(file.owners.values().map(|m| &m[..]), &c);
+        // Drawn as it was (an owner giving its marks again): kept, for the clicks given now, but not drawn again.
+        let same = drawn_alike(&merged, &file.merged);
+        file.merged = Rc::new(merged);
         if file.owners.is_empty() {
             files.remove(path);
         }
-        true
+        !same
     });
     if changed {
         redraw(ui, path);
         ui.state::<Decor>().rev.update(|r| *r += 1);
     }
+}
+
+/// Whether two files' marks are drawn alike (what a glyph's click does is not drawn).
+fn drawn_alike(a: &Merged, b: &Merged) -> bool {
+    let glyph = |g: &Option<Glyph>| g.as_ref().map(|g| (g.icon, g.color, g.title.clone(), g.click.is_some()));
+    a.ruler == b.ruler
+        && a.lines.len() == b.lines.len()
+        && a.lines.iter().zip(&b.lines).all(|((la, a), (lb, b))| {
+            la == lb && a.bg == b.bg && a.spans == b.spans && a.texts == b.texts && glyph(&a.glyph) == glyph(&b.glyph)
+        })
 }
 
 /// An owner's marks for a file taken away.
@@ -1078,6 +1091,29 @@ mod tests {
         // Nothing left to take away: nothing is laid out again.
         clear(ui, "test", path);
         assert_eq!(rev.get_untracked(), at + 3);
+    }
+
+    /// The caret moved within a word, a server's answer come again: an owner giving the marks it gave lays nothing
+    /// out again; other marks do.
+    #[test]
+    fn marks_given_again_as_they_were_lay_nothing_out_again() {
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        register(ui, &send);
+        let path = "decor-test/same.rs";
+        ui.take(&serde_json::json!({"type": "file", "path": path, "text": "fn a() { a() }\n", "modified": 1}), &send);
+        let rev = ui.tab(path).expect("open").doc.cache_rev();
+        let lit = |from, to| {
+            let look = Look { bg: Some(Tint::Theme(|c| c.editor_bg)), ..Look::default() };
+            Mark::Range { from: (0, from), to: (0, to), look, hover: None }
+        };
+        let at = rev.get_untracked();
+        set(ui, "test", path, vec![lit(3, 4), lit(9, 10)]);
+        assert_eq!(rev.get_untracked(), at + 1);
+        set(ui, "test", path, vec![lit(3, 4), lit(9, 10)]);
+        assert_eq!(rev.get_untracked(), at + 1, "the same marks: not laid out again");
+        set(ui, "test", path, vec![lit(3, 4)]);
+        assert_eq!(rev.get_untracked(), at + 2, "other marks: laid out again");
     }
 
     #[test]

@@ -36,7 +36,6 @@ use floem::kurbo::{Line as Segment, Rect, Stroke, Vec2};
 use floem::reactive::{RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith, create_effect, create_memo};
 use floem::views::editor::Editor;
 use floem::views::editor::command::CommandExecuted;
-use floem::views::editor::core::buffer::rope_text::RopeText;
 use floem::views::editor::core::editor::EditType;
 use floem::views::editor::core::selection::Selection;
 use floem::views::editor::keypress::KeypressMap;
@@ -349,14 +348,8 @@ pub fn open_with(ui: Ui, send: &Send, left: Source, right: Source, texts: (Optio
                 ask(send, p, &path);
             }
             ask_git(ui, send, &half.source);
-            let (colours, weak, p) = (half.colours.clone(), Rc::downgrade(&half.doc), path.clone());
-            half.doc.add_on_update(move |u| {
-                if let Some(doc) = weak.upgrade() {
-                    let first = u.deltas().map(|x| x.summary().0.start()).min().unwrap_or(0);
-                    colours.changed_from(doc.rope_text().line_of_offset(first));
-                }
-                soon(ui, &p);
-            });
+            let p = path.clone();
+            half.doc.add_on_update(move |_| soon(ui, &p));
         }
         OPEN.with(|o| o.borrow_mut().insert(path.clone(), e.clone()));
         run(ui, &e);
