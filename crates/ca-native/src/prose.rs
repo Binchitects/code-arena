@@ -20,9 +20,10 @@ use floem::reactive::{
 use floem::style::{CursorStyle, FlexDirection, Position, TextOverflow};
 use floem::text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, Style as Slant, TextLayout, Weight};
 use floem::views::{
-    Decorators, container, dyn_stack, empty, h_stack, label, rich_text, scroll, stack, text_input, v_stack,
+    Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, rich_text, scroll, stack, text_input, v_stack,
 };
-use floem::{AnyView, IntoView, View};
+use floem::{AnyView, IntoView, View, ViewId};
+use floem_renderer::Renderer as _;
 
 use crate::citations::{self, Target};
 use crate::highlight::{Line, Snippet};
@@ -872,11 +873,170 @@ pub(crate) fn bar_action(
     })
 }
 
+/// What a painted row is drawn from: its key (another for a row that changed) and its text laid out.
+trait Row: 'static {
+    fn key(&self) -> u64;
+}
+
+/// A row and the colour it is drawn in (a row of another colour is another).
+fn keyed(row: u64, colour: floem::peniko::Color) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (row, [colour.r, colour.g, colour.b, colour.a]).hash(&mut h);
+    h.finish()
+}
+
+impl Row for (Rc<Line>, floem::peniko::Color) {
+    fn key(&self) -> u64 {
+        keyed(self.0.id, self.1)
+    }
+}
+
+impl Row for (usize, floem::peniko::Color) {
+    fn key(&self) -> u64 {
+        keyed(self.0 as u64, self.1)
+    }
+}
+
+/// A painted row: its key, its text laid out on one line, and laid out to the width it is wrapped to.
+struct Laidrow {
+    key: u64,
+    line: TextLayout,
+    wrapped: Option<TextLayout>,
+}
+
+/// The rows to paint for `rows`: those kept by their key, the others laid out (only the rows that changed are).
+fn kept_rows<T: Row>(old: Vec<Laidrow>, rows: &[T], lay: impl Fn(&T) -> TextLayout) -> Vec<Laidrow> {
+    let mut old: std::collections::HashMap<u64, Laidrow> = old.into_iter().map(|r| (r.key, r)).collect();
+    rows.iter().map(|r| old.remove(&r.key()).unwrap_or_else(|| Laidrow { key: r.key(), line: lay(r), wrapped: None })).collect()
+}
+
+/// Each row wrapped to `width` (none: not wrapped), only those wider than it; and how high each is then (`least` at
+/// least).
+fn wrap_rows(rows: &mut [Laidrow], width: Option<f32>, least: f64) -> f64 {
+    let mut height = 0.0;
+    for r in rows {
+        r.wrapped = width.filter(|w| r.line.size().width > *w as f64).map(|w| {
+            let mut l = r.line.clone();
+            l.set_size(w, f32::MAX);
+            l
+        });
+        height += r.wrapped.as_ref().unwrap_or(&r.line).size().height.max(least);
+    }
+    height
+}
+
+/// Lines wrapped (true) or each on its own line.
+struct Wrapped(bool);
+
+/// Rows of text (a code block's lines, their numbers) painted in one view, each laid out once and kept by its key:
+/// a block being written lays out its new lines only, and a block of 2000 lines is one view, not 2000.
+struct Painted<T: Row> {
+    id: ViewId,
+    lay: fn(&T) -> TextLayout,
+    rows: Vec<Laidrow>,
+    /// How high a row is at least, whether they wrap and to what width they are wrapped.
+    least: f64,
+    wrap: bool,
+    width: Option<f32>,
+    /// How wide (none: as its place, wrapped) and how high the rows are, for its style.
+    size: RwSignal<(Option<f64>, f64)>,
+}
+
+/// Rows painted from what `rows` gives, each laid out by `lay`.
+fn painted<T: Row>(least: f64, lay: fn(&T) -> TextLayout, rows: impl Fn() -> Vec<T> + 'static) -> Painted<T> {
+    let id = ViewId::new();
+    create_effect(move |_| id.update_state(rows()));
+    let size = create_rw_signal((None, 0.0));
+    Painted { id, lay, rows: Vec::new(), least, wrap: false, width: None, size }.style(move |s| {
+        let (wide, high) = size.get();
+        s.height(high).min_height(high).apply_opt(wide, |s, w| s.width(w).min_width(w))
+    })
+}
+
+impl<T: Row> Painted<T> {
+    /// Its rows wrapped to the width given (when they wrap), and its size told to its style.
+    fn wrap_to(&mut self) {
+        let high = wrap_rows(&mut self.rows, self.width.filter(|_| self.wrap), self.least);
+        let wide = (!self.wrap).then(|| self.rows.iter().map(|r| r.line.size().width).fold(0.0, f64::max));
+        if self.size.get_untracked() != (wide, high) {
+            self.size.set((wide, high));
+        }
+    }
+}
+
+impl<T: Row> View for Painted<T> {
+    fn id(&self) -> ViewId {
+        self.id
+    }
+
+    fn update(&mut self, _cx: &mut floem::context::UpdateCx, state: Box<dyn std::any::Any>) {
+        match state.downcast::<Vec<T>>() {
+            Ok(rows) => self.rows = kept_rows(std::mem::take(&mut self.rows), &rows, self.lay),
+            Err(state) => match state.downcast::<Wrapped>() {
+                Ok(w) => self.wrap = w.0,
+                Err(_) => return,
+            },
+        }
+        self.wrap_to();
+        self.id.request_paint();
+    }
+
+    fn compute_layout(&mut self, _cx: &mut floem::context::ComputeLayoutCx) -> Option<Rect> {
+        // Wrapped again only when the width it is given changes.
+        let given = self.id.get_content_rect().width() as f32;
+        if self.wrap && self.width != Some(given) && given > 0.0 {
+            self.width = Some(given);
+            self.wrap_to();
+        }
+        None
+    }
+
+    fn paint(&mut self, cx: &mut floem::context::PaintCx) {
+        let mut y = 0.0;
+        for r in &self.rows {
+            let l = r.wrapped.as_ref().unwrap_or(&r.line);
+            cx.draw_text(l, floem::kurbo::Point::new(0.0, y));
+            y += l.size().height.max(self.least);
+        }
+    }
+}
+
+/// A code block's line laid out in the editor's font and its runs' colours: left to right always, a line that
+/// would start right to left led by the left-to-right mark.
+fn code_line((l, fg): &(Rc<Line>, floem::peniko::Color)) -> TextLayout {
+    let base = Attrs::new().family(&MONO).font_size(13.0).line_height(LineHeightValue::Px(18.0)).color(*fg);
+    let mut attrs = AttrsList::new(base);
+    let (line, shift) = crate::bidi::ltr_line(&l.text);
+    for run in &l.runs {
+        let mut a = base.color(run.colour);
+        if run.bold {
+            a = a.weight(Weight::BOLD);
+        }
+        if run.italic && *crate::widgets::ITALIC {
+            a = a.style(Slant::Italic);
+        }
+        attrs.add_span(run.range.start + shift..run.range.end + shift, a);
+    }
+    let mut layout = TextLayout::new();
+    layout.set_tab_width(4);
+    layout.set_text(&line, attrs);
+    layout
+}
+
+/// A line's number, in its colour.
+fn number_line(&(n, colour): &(usize, floem::peniko::Color)) -> TextLayout {
+    let attrs = Attrs::new().family(&MONO).font_size(13.0).line_height(LineHeightValue::Px(18.0)).color(colour);
+    let mut layout = TextLayout::new();
+    layout.set_text(&n.to_string(), AttrsList::new(attrs));
+    layout
+}
+
 /// A fenced block as VS Code's chat draws it: the editor's font at 13 px on the editor's background, in a bordered
 /// box, coloured by its language's grammar and the theme's token colours. Its bar names it (the file its fence
 /// names, or its language) and holds its actions: Open in the editor (for a file of the project), Wrap Lines (on;
 /// off, it scrolls across with its line numbers), Save as a file (a path asked for under the bar), Copy (which says
-/// Copied a moment). Each of its lines is a view of its own, so a block being written lays out its last line only.
+/// Copied a moment). Its lines and their numbers are painted, each laid out once, so a block being written lays out
+/// its last line only.
 pub(crate) fn code(ui: Ui, lang: &str, name: &str, text: impl Fn() -> String + 'static) -> impl IntoView {
     code_with(ui, lang, name, text, None)
 }
@@ -912,53 +1072,21 @@ pub(crate) fn code_with(
     let asked = create_rw_signal(None::<String>);
     let path = create_rw_signal(if name.is_empty() { snippet_name(lang) } else { name.to_string() });
     let kept = Rc::new(RefCell::new(Snippet::new(lang)));
-    let lines = dyn_stack(
-        move || {
-            let tokens = ui.tokens.get();
-            text.with(|text| kept.borrow_mut().lines(text, &tokens))
-        },
-        |l: &Rc<Line>| l.id,
-        move |l: Rc<Line>| {
-            let base = Attrs::new()
-                .family(&MONO)
-                .font_size(13.0)
-                .line_height(LineHeightValue::Px(18.0))
-                .color(t.get_untracked().editor_fg);
-            let mut attrs = AttrsList::new(base);
-            // Left to right always, a line that would start right to left led by the left-to-right mark.
-            let (line, shift) = crate::bidi::ltr_line(&l.text);
-            for run in &l.runs {
-                let mut a = base.color(run.colour);
-                if run.bold {
-                    a = a.weight(Weight::BOLD);
-                }
-                if run.italic && *crate::widgets::ITALIC {
-                    a = a.style(Slant::Italic);
-                }
-                attrs.add_span(run.range.start + shift..run.range.end + shift, a);
-            }
-            let mut layout = TextLayout::new();
-            layout.set_tab_width(4);
-            layout.set_text(&line, attrs);
-            rich_text(move || layout.clone()).style(move |s| match wrap.get() {
-                true => s.width_full().min_width(0.0).min_height(18.0).text_overflow(TextOverflow::Wrap),
-                false => s.height(18.0).text_overflow(TextOverflow::Clip),
-            })
-        },
-    )
-    .style(move |s| s.flex_col().apply_if(wrap.get(), |s| s.width_full().min_width(0.0)));
-    // The lines' numbers, while they are not wrapped (a wrapped line would not stand by its number).
+    let lines = painted(18.0, code_line, move || {
+        let (tokens, fg) = (ui.tokens.get(), t.get().editor_fg);
+        text.with(|text| kept.borrow_mut().lines(text, &tokens)).into_iter().map(|l| (l, fg)).collect()
+    });
+    let lines_id = lines.id;
+    create_effect(move |_| lines_id.update_state(Wrapped(wrap.get())));
+    let lines = lines.style(move |s| s.apply_if(wrap.get(), |s| s.width_full().min_width(0.0)));
+    // The lines' numbers, while they are not wrapped (a wrapped line would not stand by its number): each shaped
+    // once, in the theme's colour (a number of another colour is another).
     let count = create_memo(move |_| text.with(|t| t.lines().count().max(1)));
-    let numbers =
-        label(move || (1..=count.get()).map(|i| i.to_string()).collect::<Vec<_>>().join("\n")).style(move |s| {
-            s.font_family(MONO_FONT.to_string())
-                .font_size(13.0)
-                .line_height(18.0 / 13.0)
-                .padding_right(12.0)
-                .color(t.get().line_number)
-                .selectable(false)
-                .apply_if(wrap.get(), |s| s.hide())
-        });
+    let numbers = painted(18.0, number_line, move || {
+        let colour = t.get().line_number;
+        (1..=count.get()).map(|n| (n, colour)).collect()
+    })
+    .style(move |s| s.margin_right(12.0).flex_shrink(0.0_f32).apply_if(wrap.get(), |s| s.hide()));
     let body = h_stack((numbers, scroll(lines).style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0)))).style(
         move |s| s.width_full().min_width(0.0).padding_horiz(12.0).padding_vert(8.0).apply_if(is_drawn(), |s| s.hide()),
     );
@@ -1038,13 +1166,47 @@ pub(crate) fn code_with(
             .border_color(t.get().widget_border)
             .selectable(false)
     });
-    let input = text_input(path);
-    let input_id = input.id();
-    create_effect(move |_| {
-        if saving.get() {
-            input_id.request_focus();
-        }
+    // The path asked for under the bar, made only while it is asked (most blocks are never saved).
+    let save_row = move || {
+        let input = text_input(path);
+        input.id().request_focus();
+        save_as(ui, input, path, asked, saving, text)
+    };
+    let ask = dyn_container(move || saving.get(), move |on| if on { save_row().into_any() } else { empty().into_any() })
+        .style(|s| s.width_full());
+    let boxed = v_stack((bar, ask, over, body)).style(move |s| {
+        let c = t.get();
+        s.width_full()
+            .min_width(0.0)
+            .border(1.0)
+            .border_color(c.widget_border)
+            .border_radius(4.0)
+            .background(c.editor_bg)
     });
+    // Its own menu, not its message's.
+    let at = boxed.id();
+    boxed.on_secondary_click_stop(move |e| {
+        let menu = code_menu(
+            ui,
+            text.get_untracked(),
+            move || saving.set(true),
+            move || wrap.update(|w| *w = !*w),
+            wrap.get_untracked(),
+        );
+        crate::widgets::popup::open(ui, crate::widgets::popup::At::pointer(at, e), menu);
+    })
+}
+
+/// A code block's 'Save as' row: the path typed (Enter saves, and again replaces a file there; Escape closes it).
+fn save_as(
+    ui: Ui,
+    input: floem::views::TextInput,
+    path: RwSignal<String>,
+    asked: RwSignal<Option<String>>,
+    saving: RwSignal<bool>,
+    text: Memo<String>,
+) -> impl IntoView {
+    let t = ui.colors;
     let input = input
         .placeholder("Path in the project")
         .on_event(EventListener::KeyDown, move |e| {
@@ -1088,7 +1250,7 @@ pub(crate) fn code_with(
             let shown = asked.with(|a| a.as_deref() == Some(path.with(|p| p.trim().to_string()).as_str()));
             s.width_full().color(t.get().warning).apply_if(!shown, |s| s.hide())
         });
-    let ask = v_stack((
+    v_stack((
         h_stack((label(|| "Save as").style(move |s| s.color(t.get().desc).selectable(false)), input))
             .style(|s| s.width_full().gap(8.0).items_center()),
         warning,
@@ -1102,28 +1264,6 @@ pub(crate) fn code_with(
             .font_size(12.0)
             .border_bottom(1.0)
             .border_color(t.get().widget_border)
-            .apply_if(!saving.get(), |s| s.hide())
-    });
-    let boxed = v_stack((bar, ask, over, body)).style(move |s| {
-        let c = t.get();
-        s.width_full()
-            .min_width(0.0)
-            .border(1.0)
-            .border_color(c.widget_border)
-            .border_radius(4.0)
-            .background(c.editor_bg)
-    });
-    // Its own menu, not its message's.
-    let at = boxed.id();
-    boxed.on_secondary_click_stop(move |e| {
-        let menu = code_menu(
-            ui,
-            text.get_untracked(),
-            move || saving.set(true),
-            move || wrap.update(|w| *w = !*w),
-            wrap.get_untracked(),
-        );
-        crate::widgets::popup::open(ui, crate::widgets::popup::At::pointer(at, e), menu);
     })
 }
 
@@ -1161,6 +1301,41 @@ pub fn take(_ui: crate::state::Ui, _m: &serde_json::Value, _send: &crate::state:
 mod tests {
     use super::*;
     use crate::markdown::inline;
+
+    fn code(id: u64, text: &str, colour: floem::peniko::Color) -> (Rc<Line>, floem::peniko::Color) {
+        (Rc::new(Line { id, text: text.into(), runs: Vec::new() }), colour)
+    }
+
+    #[test]
+    fn a_code_blocks_rows_are_laid_out_once_each_and_a_new_line_alone_is_laid_out() {
+        let fg = floem::peniko::Color::WHITE;
+        let laid = std::cell::Cell::new(0);
+        let lay = |r: &(Rc<Line>, floem::peniko::Color)| {
+            laid.set(laid.get() + 1);
+            code_line(r)
+        };
+        let rows = kept_rows(Vec::new(), &[code(1, "fn main() {", fg), code(2, "    hi();", fg)], lay);
+        assert_eq!(laid.get(), 2);
+        // The block grows by a line: the two before are kept, the new one alone is laid out.
+        let rows = kept_rows(rows, &[code(1, "fn main() {", fg), code(2, "    hi();", fg), code(3, "}", fg)], lay);
+        assert_eq!((laid.get(), rows.len()), (3, 3));
+        // Its last line changed (another number): only it again. The theme's colour changed: all again.
+        let rows = kept_rows(rows, &[code(1, "fn main() {", fg), code(2, "    hi();", fg), code(4, "} //", fg)], lay);
+        assert_eq!(laid.get(), 4);
+        let red = floem::peniko::Color::rgb8(200, 0, 0);
+        kept_rows(rows, &[code(1, "x", red), code(2, "x", red), code(4, "x", red)], lay);
+        assert_eq!(laid.get(), 7);
+        assert_ne!((1, fg).key(), (1, red).key());
+    }
+
+    #[test]
+    fn painted_rows_unwrapped_are_a_line_each_an_empty_one_as_high_as_the_others() {
+        // (Wrapping shapes the text, which needs a font: the off-screen drive narrows a block to see it wrap.)
+        let fg = floem::peniko::Color::WHITE;
+        let mut rows = kept_rows(Vec::new(), &[code(1, "fn main() {}", fg), code(2, "", fg), code(3, "}", fg)], code_line);
+        assert_eq!(wrap_rows(&mut rows, None, 18.0), 54.0);
+        assert!(rows.iter().all(|r| r.wrapped.is_none()));
+    }
 
     #[test]
     fn a_block_that_grows_keeps_its_view_and_another_kind_does_not() {

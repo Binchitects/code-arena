@@ -279,6 +279,8 @@ fn flash(ui: Ui) -> RwSignal<Option<u64>> {
 /// Brings the answer a request's quote is from into view, and flashes it for a moment.
 fn go_to_quote(ui: Ui, at: u64, quote: &str) {
     let Some(answer) = ui.items.with_untracked(|l| quoted_answer(l, at, quote)) else { return };
+    // An answer of a turn kept but no longer drawn is drawn again first.
+    super::thread::draw_item(ui, answer);
     let f = flash(ui);
     f.set(Some(answer));
     exec_after(Duration::from_millis(1200), move |_| {

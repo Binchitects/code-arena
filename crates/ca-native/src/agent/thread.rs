@@ -3,7 +3,10 @@
 //! It follows new content only while it is read at its end (within [`NEAR_END`] px of the bottom); scrolled up, it
 //! stays where it is and 'Jump to the latest' takes it back down. Its top offers 'Show earlier (N more turns)' while
 //! the session has turns before those drawn: each press asks the session for the 30 turns before
-//! (`older{before_turn}`) and puts them above, the place read kept. Under the last item, while a turn runs:
+//! (`older{before_turn}`) and puts them above, the place read kept. A long session keeps views for its last turns
+//! only: while the thread is read at its end, the turns before those that weigh [`DRAWN_MOST`] together stay in the
+//! thread (Copy All has them) but are not drawn, and 'Show earlier' draws them again before it asks the session for
+//! more. Under the last item, while a turn runs:
 //! 'Working…' until the answer begins, a blinking block while it is written, 'Waiting for the model…' between its
 //! steps. What Code Arena says during a turn (a retry, a wait) is a warning line atop the answer; a failed turn's
 //! reason is the last line of the thread (`answer.rs`).
@@ -61,8 +64,8 @@ struct Follow {
     earlier: RwSignal<i64>,
     first_turn: RwSignal<i64>,
     asked: RwSignal<Option<i64>>,
-    /// The height 'Show earlier' takes over the first turn, as last laid out.
-    row: RwSignal<f64>,
+    /// The first item drawn, by its id (none: all of them). The items before it are kept, not drawn.
+    from: RwSignal<Option<u64>>,
     phase: RwSignal<Phase>,
     /// The block's blink and the dots' count, and whether their timer runs.
     tick: RwSignal<u32>,
@@ -82,7 +85,7 @@ impl crate::ext::State for Follow {
             earlier: s.create_rw_signal(0),
             first_turn: s.create_rw_signal(1),
             asked: s.create_rw_signal(None),
-            row: s.create_rw_signal(0.0),
+            from: s.create_rw_signal(None),
             phase: s.create_rw_signal(Phase::Idle),
             tick: s.create_rw_signal(0),
             ticking: s.create_rw_signal(false),
@@ -127,10 +130,96 @@ pub fn scrolled(top: f64, stick: bool, above: Option<f64>, new: f64) -> Option<f
     }
 }
 
-/// The content's height the place is kept from when earlier turns come: all of it, less 'Show earlier' (`row`
-/// high, and the gap under it) when those were the last turns before, since it goes then.
-pub fn kept_from(content: f64, row: f64, earlier_was: i64, earlier: i64) -> f64 {
-    if earlier_was > 0 && earlier <= 0 { content - row - GAP } else { content }
+
+/// How much the turns drawn weigh at most (in [`weight`]'s bytes): a turn's views take a few thousand times its words'
+/// bytes, so this is some 200 MB of views at most, besides the last turn, which is always drawn.
+pub const DRAWN_MOST: usize = 48 * 1024;
+
+/// What an item weighs besides its words (its box, its bar, its footer), and each call's card besides its output.
+const PER_ITEM: usize = 512;
+const PER_CALL: usize = 1024;
+
+/// What an item's views weigh, as the bytes of the words drawn in it.
+pub fn weight(i: &Item) -> usize {
+    PER_ITEM
+        + match &i.kind {
+            Kind::User(q) | Kind::Queued { question: q, .. } => q.text.len(),
+            Kind::Assistant(a) => {
+                let calls = a.tools.with_untracked(|t| t.iter().map(|t| PER_CALL + t.text.len().min(4096)).sum::<usize>());
+                a.text.with_untracked(String::len) + a.reasoning.with_untracked(String::len) + calls
+            }
+            Kind::Notice(t) | Kind::Error(t) => t.len(),
+            _ => 0,
+        }
+}
+
+/// Where the thread's turns begin before `end`: at its first item, and at each request.
+fn starts(items: &[Item], end: usize) -> Vec<usize> {
+    items[..end].iter().enumerate().filter(|(n, i)| *n == 0 || matches!(i.kind, Kind::User(_))).map(|(n, _)| n).collect()
+}
+
+/// The first of the last whole turns before `end` that weigh at most `most` together (one turn at least).
+fn last_turns(items: &[Item], end: usize, most: usize) -> usize {
+    let (mut first, mut sum) = (end, 0);
+    let starts = starts(items, end);
+    for (k, &s) in starts.iter().enumerate().rev() {
+        let w: usize = items[s..starts.get(k + 1).copied().unwrap_or(end)].iter().map(weight).sum();
+        if first < end && sum + w > most {
+            break;
+        }
+        (first, sum) = (s, sum + w);
+    }
+    first
+}
+
+/// Where the items drawn begin: at the one `from` names (none, or gone: at the first).
+pub fn drawn_at(items: &[Item], from: Option<u64>) -> usize {
+    from.and_then(|id| items.iter().position(|i| i.id == id)).unwrap_or(0)
+}
+
+/// Where the items drawn begin once the thread is trimmed: its last turns that weigh `most` (never before `at`,
+/// where they begin now: what is not drawn stays so until asked for).
+pub fn trimmed(items: &[Item], at: usize, most: usize) -> usize {
+    last_turns(items, items.len(), most).max(at)
+}
+
+/// Where the items drawn begin once 'Show earlier' is pressed over turns kept: the turns before `at` that weigh
+/// `most` drawn too.
+pub fn revealed(items: &[Item], at: usize, most: usize) -> usize {
+    last_turns(items, at, most)
+}
+
+/// The turns kept before `at`, not drawn.
+pub fn kept_turns(items: &[Item], at: usize) -> i64 {
+    starts(items, at).len() as i64
+}
+
+/// What names the `at`-th item as the first drawn.
+fn from_at(items: &[Item], at: usize) -> Option<u64> {
+    items.get(at).filter(|_| at > 0).map(|i| i.id)
+}
+
+/// While the thread is read at its end, only its last turns are drawn (a turn begun, ended, the thread made again).
+fn trim(ui: Ui) {
+    let f = ui.state::<Follow>();
+    if !f.stick.get_untracked() || f.above.get_untracked().is_some() || f.asked.get_untracked().is_some() {
+        return;
+    }
+    let from = ui.items.with_untracked(|l| from_at(l, trimmed(l, drawn_at(l, f.from.get_untracked()), DRAWN_MOST)));
+    change(f.from, from);
+}
+
+/// An item of the thread is drawn (an answer gone to for a quote): from its turn on, the place read kept.
+pub(super) fn draw_item(ui: Ui, id: u64) {
+    let f = ui.state::<Follow>();
+    let from = ui.items.with_untracked(|l| {
+        let n = l.iter().position(|i| i.id == id)?;
+        (n < drawn_at(l, f.from.get_untracked())).then(|| from_at(l, starts(l, n + 1).last().copied().unwrap_or(0)))
+    });
+    if let Some(from) = from {
+        f.above.set(Some(f.content.get_untracked()));
+        change(f.from, from);
+    }
 }
 
 /// The phase a message of the session leads to (none: it does not change it).
@@ -155,6 +244,25 @@ impl Follow {
     fn scroll_to(self, y: f64) {
         let (n, _) = self.to.get_untracked();
         self.to.set((n + 1, y));
+    }
+
+    /// The content laid out `new` high: where the viewport goes (none: it stays). What was put above is laid out in
+    /// more than one pass (its words wrap once their width is known): the place is kept from each, until the person
+    /// scrolls or more is said.
+    fn resized(self, new: f64) -> Option<f64> {
+        if (new - self.content.get_untracked()).abs() < 0.5 {
+            return None;
+        }
+        let above = self.above.get_untracked();
+        let to = scrolled(self.top.get_untracked(), self.stick.get_untracked(), above, new);
+        self.content.set(new);
+        if above.is_some() {
+            self.above.set(Some(new));
+            if let Some(y) = to {
+                change(self.top, y);
+            }
+        }
+        to
     }
 
     /// To the end, and following again.
@@ -186,19 +294,19 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
             let ask = send.clone();
             let list = v_stack((
                 earlier_row(ui, ask),
-                dyn_stack(move || ui.items.get(), |i: &Item| i.id, move |i: Item| item(ui, i, send.clone()))
+                dyn_stack(
+                    move || {
+                        let from = f.from.get();
+                        ui.items.with(|l| l[drawn_at(l, from)..].to_vec())
+                    },
+                    |i: &Item| i.id,
+                    move |i: Item| item(ui, i, send.clone()),
+                )
                     .style(|s| s.flex_col().width_full().gap(16.0)),
                 tail(ui),
             ))
             .on_resize(move |r: Rect| {
-                let new = r.height();
-                if (new - f.content.get_untracked()).abs() < 0.5 {
-                    return;
-                }
-                let to = scrolled(f.top.get_untracked(), f.stick.get_untracked(), f.above.get_untracked(), new);
-                f.content.set(new);
-                change(f.above, None);
-                if let Some(y) = to {
+                if let Some(y) = f.resized(r.height()) {
                     f.scroll_to(y);
                 }
             })
@@ -208,9 +316,13 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
                     let (old, content) = (f.top.get_untracked(), f.content.get_untracked());
                     change(f.top, r.y0);
                     change(f.seen, r.height());
-                    // Content put above moves the place itself, and is not the person scrolling.
+                    // Content put above moves the place itself, and is not the person scrolling; the person scrolling
+                    // takes the place back.
                     if f.above.get_untracked().is_some() {
-                        return;
+                        if (r.y0 - f.to.get_untracked().1).abs() < 1.0 {
+                            return;
+                        }
+                        change(f.above, None);
                     }
                     let stick = stays(f.stick.get_untracked(), old, r.y0, r.height(), content);
                     change(f.stick, stick);
@@ -233,26 +345,19 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
 /// 'Show earlier (N more turns)' over the first turn drawn, while there are turns before it.
 fn earlier_row(ui: Ui, send: Send) -> impl IntoView {
     let (f, t) = (ui.state::<Follow>(), ui.colors);
+    // The turns kept here before those drawn, and the session's before those.
+    let kept = floem::reactive::create_memo(move |_| {
+        let from = f.from.get();
+        ui.items.with(|l| kept_turns(l, drawn_at(l, from)))
+    });
     let words = move || {
-        if f.asked.get().is_some() { "Loading…".to_string() } else { earlier_words(f.earlier.get()) }
+        if f.asked.get().is_some() { "Loading…".to_string() } else { earlier_words(f.earlier.get() + kept.get()) }
     };
     label(words)
-        .on_resize(move |r: Rect| {
-            if r.height() > 0.0 {
-                change(f.row, r.height());
-            }
-        })
-        .on_click_stop(move |_| {
-            if f.asked.get_untracked().is_some() {
-                return;
-            }
-            let before = f.first_turn.get_untracked();
-            f.asked.set(Some(before));
-            send(json!({"type": "older", "before_turn": before}));
-        })
+        .on_click_stop(move |_| show_earlier(ui, &send))
         .style(move |s| {
             let t = t.get();
-            s.apply_if(f.earlier.get() <= 0, |s| s.hide())
+            s.apply_if(f.earlier.get() + kept.get() <= 0, |s| s.hide())
                 .margin_horiz(floem::unit::PxPctAuto::Auto)
                 .font_size(12.0)
                 .color(t.link)
@@ -261,11 +366,33 @@ fn earlier_row(ui: Ui, send: Send) -> impl IntoView {
         })
 }
 
+/// 'Show earlier' pressed: the turns kept here before those drawn are drawn (the place read kept), else the session
+/// is asked for the page before the first.
+fn show_earlier(ui: Ui, send: &Send) {
+    let f = ui.state::<Follow>();
+    if f.asked.get_untracked().is_some() {
+        return;
+    }
+    let kept = ui.items.with_untracked(|l| {
+        let at = drawn_at(l, f.from.get_untracked());
+        let to = revealed(l, at, DRAWN_MOST);
+        (to < at).then(|| from_at(l, to))
+    });
+    if let Some(from) = kept {
+        f.above.set(Some(f.content.get_untracked()));
+        change(f.from, from);
+        return;
+    }
+    let before = f.first_turn.get_untracked();
+    f.asked.set(Some(before));
+    send(json!({"type": "older", "before_turn": before}));
+}
+
 /// 'Jump to the latest', over the thread's bottom while it is scrolled up from its end.
 fn jump(ui: Ui) -> impl IntoView {
     let (f, t) = (ui.state::<Follow>(), ui.colors);
     let away = floem::reactive::create_memo(move |_| {
-        !f.stick.get() && f.content.get() > f.seen.get() + NEAR_END && f.above.get().is_none()
+        !f.stick.get() && f.content.get() > f.seen.get() + NEAR_END
     });
     h_stack((icon("arrow-down", 14.0), label(|| "Jump to the latest"))).on_click_stop(move |_| f.follow_on()).style(
         move |s| {
@@ -428,6 +555,12 @@ fn notices(ui: Ui, item: &Item) -> floem::AnyView {
 /// What it adds to the window's registries, once at start: the notices atop an answer.
 pub fn register(_ui: Ui, _send: &Send) {
     super::slots::add_item(super::slots::ItemSlot::AnswerTop, "notices", 5, |ui, _send, item| notices(ui, item));
+    // Once the thread holds what a message made of it.
+    crate::ext::after("thread", |ui, m, _| {
+        if matches!(m["type"].as_str(), Some("state" | "user" | "turn_end")) {
+            trim(ui);
+        }
+    });
 }
 
 /// The session's messages about the thread as a whole, taken in: a notice, how the turn stands, a page of earlier
@@ -442,6 +575,10 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             f.ticking.set(true);
             tick(ui);
         }
+    }
+    // More said: what was put above is laid out by now, and the place is no longer kept from it.
+    if matches!(m["type"].as_str(), Some("text" | "reasoning" | "user" | "tool_start" | "turn_end" | "notice")) {
+        change(f.above, None);
     }
     match m["type"].as_str().unwrap_or("") {
         "notice" => {
@@ -465,6 +602,7 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             change(f.earlier, m["earlier"].as_i64().unwrap_or(0));
             change(f.first_turn, m["first_turn"].as_i64().unwrap_or(1));
             change(f.asked, None);
+            change(f.from, None);
             change(f.phase, if m["running"] == true { Phase::Working } else { Phase::Idle });
             f.follow_on();
         }
@@ -473,12 +611,14 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
         "older" if f.asked.get_untracked().is_some() && m["before_turn"].as_i64() == f.asked.get_untracked() => {
             let mut older = super::stream::thread_of(ui, m);
             let earlier = m["earlier"].as_i64().unwrap_or(0);
-            let from = kept_from(f.content.get_untracked(), f.row.get_untracked(), f.earlier.get_untracked(), earlier);
+            let from = f.content.get_untracked();
             change(f.earlier, earlier);
             change(f.first_turn, m["first_turn"].as_i64().unwrap_or(1));
             f.asked.set(None);
             if !older.is_empty() {
                 f.above.set(Some(from));
+                // Asked for only once every turn kept was drawn: all of them are, the earlier ones too.
+                change(f.from, None);
                 ui.items.update(|l| {
                     older.append(l);
                     *l = older;
@@ -495,9 +635,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn earlier_turns_keep_the_place_read_and_the_row_that_brought_the_last_of_them_goes() {
-        assert_eq!(kept_from(2000.0, 18.0, 32, 2), 2000.0);
-        assert_eq!(kept_from(2000.0, 18.0, 2, 0), 2000.0 - 18.0 - 16.0);
+    fn earlier_turns_keep_the_place_read_through_each_pass_of_their_layout() {
+        let f = Ui::new().state::<Follow>();
+        // Put above a thread 2000 high read from its top: laid out 30000 high, then wrapped to 31000, then 'Show
+        // earlier' gone (34 less). Each pass moves the place by what it changed.
+        change(f.stick, false);
+        f.content.set(2000.0);
+        f.above.set(Some(2000.0));
+        assert_eq!(f.resized(30000.0), Some(28000.0));
+        assert_eq!(f.resized(31000.0), Some(29000.0));
+        assert_eq!(f.resized(30966.0), Some(28966.0));
+        // The person scrolled (or more was said): content that grows no longer moves the place.
+        f.above.set(None);
+        assert_eq!(f.resized(32000.0), None);
     }
 
     #[test]
@@ -535,6 +685,81 @@ mod tests {
         assert_eq!(next("turn_end", Phase::Writing), Some(Phase::Idle));
         assert_eq!(next("text", Phase::Idle), None, "words outside a turn (a command's) change nothing");
         assert_eq!(next("status", Phase::Writing), None);
+    }
+
+    /// A thread of `turns` turns, each a request and an answer of `words` bytes.
+    fn turns(ui: Ui, turns: u64, words: usize) -> Vec<Item> {
+        (0..turns)
+            .flat_map(|n| {
+                let answer = Kind::assistant(ui.scope);
+                if let Kind::Assistant(a) = &answer {
+                    a.text.set("w".repeat(words));
+                }
+                let asked = Kind::User(crate::model::Question::of(&format!("turn {n}")));
+                [Item { id: 2 * n + 1, kind: asked }, Item { id: 2 * n + 2, kind: answer }]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_long_thread_draws_only_its_last_turns_by_their_weight_and_whole() {
+        let ui = Ui::new();
+        // Six turns of 20 KB answers: the last two (41 KB) are drawn, a third would weigh more than 48 KB.
+        let l = turns(ui, 6, 20 * 1024);
+        assert_eq!(trimmed(&l, 0, DRAWN_MOST), 8);
+        assert_eq!(kept_turns(&l, 8), 4);
+        // What is not drawn stays so until asked for; 'Show earlier' draws as much again before.
+        assert_eq!(trimmed(&l, 10, DRAWN_MOST), 10);
+        assert_eq!(revealed(&l, 8, DRAWN_MOST), 4);
+        assert_eq!(revealed(&l, 2, DRAWN_MOST), 0);
+        // Short turns are all drawn; one turn heavier than the most is drawn all the same.
+        assert_eq!(trimmed(&turns(ui, 30, 300), 0, DRAWN_MOST), 0);
+        let one = turns(ui, 3, 100 * 1024);
+        assert_eq!(trimmed(&one, 0, DRAWN_MOST), 4);
+        assert_eq!(drawn_at(&one, Some(5)), 4);
+        assert_eq!(drawn_at(&one, Some(99)), 0, "an item gone: all are drawn");
+        assert_eq!(trimmed(&[], 0, DRAWN_MOST), 0);
+    }
+
+    #[test]
+    fn the_thread_is_trimmed_only_while_read_at_its_end_and_show_earlier_draws_what_it_kept_first() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let ui = Ui::new();
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let to = asked.clone();
+        let send: Send = Rc::new(move |v| to.borrow_mut().push(v));
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        let drawn = || ui.items.with_untracked(|l| l[drawn_at(l, f.from.get_untracked())..].len());
+        ui.items.set(turns(ui, 6, 20 * 1024));
+        // Scrolled up, reading: nothing goes.
+        change(f.stick, false);
+        crate::ext::taken(ui, &json!({"type": "turn_end", "ok": true}), &send);
+        assert_eq!(drawn(), 12);
+        // Read at its end: the last two turns are drawn once the turn ends; all twelve items are kept.
+        change(f.stick, true);
+        crate::ext::taken(ui, &json!({"type": "turn_end", "ok": true}), &send);
+        assert_eq!((drawn(), f.from.get_untracked()), (4, Some(9)));
+        assert_eq!(ui.items.with_untracked(Vec::len), 12, "Copy All still has them");
+        // 'Show earlier': the kept turns are drawn back, two at a time, the place kept; the session is asked only
+        // once none is kept.
+        change(f.earlier, 3);
+        show_earlier(ui, &send);
+        assert_eq!(drawn(), 8);
+        assert!(f.above.get_untracked().is_some(), "the place read is kept");
+        f.above.set(None);
+        show_earlier(ui, &send);
+        assert_eq!((drawn(), f.from.get_untracked()), (12, None));
+        assert!(asked.borrow().is_empty());
+        show_earlier(ui, &send);
+        assert_eq!(asked.borrow().as_slice(), [json!({"type": "older", "before_turn": 1})]);
+        // The thread made again draws from its last turns (the place kept was laid out).
+        f.asked.set(None);
+        f.above.set(None);
+        take(ui, &json!({"type": "state", "earlier": 0, "first_turn": 1}), &send);
+        crate::ext::taken(ui, &json!({"type": "state"}), &send);
+        assert_eq!(drawn(), 4);
     }
 
     #[test]
