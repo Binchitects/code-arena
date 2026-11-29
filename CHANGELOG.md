@@ -102,6 +102,19 @@ Sections used:
 
 ### :bug: Bugs fixed
 
+- **Clicks on the activity bar are no longer lost.** A quick click could leave its icon holding the
+  pointer, and the next press went to it alone: two clicks out of four did nothing, and their
+  tooltips stayed. A press now always ends such a hold.
+- **No large arc over the chat while the agent works.** Spinners were a turned icon, which the GPU
+  renderer drew moved and blown up. Every spinner is now one painted ring that turns the same on
+  every renderer.
+- **Scroll the chat freely while the model thinks or answers.** One wheel step up stops the thread
+  following new text, however near the end; it follows again when you scroll back to the end, press
+  Jump to the latest, or send a message.
+- **Sessions is easy to find.** Its icon is fourth on the activity bar, after Source Control,
+  instead of below the bar's fold on smaller windows.
+- **The window no longer stops on a GPU when the context ring shows.** The GPU renderer drew no
+  cubic curves and stopped the window on the ring's arc; it now draws them.
 - **Tooltips go when the pointer leaves.** A tooltip shows half a second after the pointer rests on
   a button, beside the pointer and inside the window, and goes the moment the pointer leaves the
   button or the window, or on a click, a key or the wheel. Only one shows at a time, and clicks go
