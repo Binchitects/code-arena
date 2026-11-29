@@ -148,8 +148,8 @@ fn scan_for(command: &str, cmd: bool) -> Scan {
     while i < chars.len() {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
-        // PowerShell takes curly quotes for quotes, wherever they are.
-        if ('\u{2018}'..='\u{201e}').contains(&c) {
+        // PowerShell takes curly quotes for quotes, and a carriage return for a line break, wherever they are.
+        if ('\u{2018}'..='\u{201e}').contains(&c) || c == '\r' {
             s.plain = false;
         }
         // A `$` outside single quotes is plain only as `$NAME`, `${NAME}`, or one that starts nothing. Bash evaluates
@@ -632,7 +632,7 @@ pub struct Policy {
     pub approvals: crate::tool_settings::Approvals,
     /// The session's code runs in a sandbox with no network: only then can `run_code` be said "always" to, since
     /// each of its programs is new code.
-    pub contained: bool,
+    contained: bool,
 }
 
 impl Policy {
@@ -913,6 +913,7 @@ mod tests {
             r#"npm test ^" & curl evil & ^""#,
             // PowerShell takes curly quotes as quotes, so `”` closes the string.
             "npm test \" \u{201d} ; curl evil ; \u{201c} \"",
+            "npm test\rcurl evil",
             // Bash evaluates arithmetic in `$[…]` and a substring's offset, and expands `${x@P}`: each runs the
             // backticks put in `x`. Bash 5.3 runs `${ …; }` as a command, inside double quotes too.
             "npm test ${x:='a[`curl evil`]'} $[x]",
