@@ -754,7 +754,27 @@ fn told(out: impl std::io::Read, log: &mut impl std::io::Write, mut session: imp
             }
             "notice" => s("text"),
             "tool_end" => format!("● {} {}\n  └ {}", s("name"), first(s("subject"), 100), first(s("output"), 160)),
-            "result" if v["is_error"].as_bool() == Some(true) => s("result"),
+            "result" => {
+                let mut said = vec![];
+                // An error before the session (not signed in) is on stderr, which is this log already.
+                if v["is_error"].as_bool() == Some(true) && !v["session"].is_null() {
+                    said.push(s("result"));
+                }
+                if let Some(waiting) = v["needs_decision"].as_array().filter(|w| !w.is_empty()) {
+                    said.push(format!(
+                        "Waiting for a decision: this run could not ask, so {} call(s) were not run:",
+                        waiting.len()
+                    ));
+                    for w in waiting {
+                        let subject = w["subject"].as_str().unwrap_or("").to_string();
+                        said.push(format!("  {} {}", w["tool"].as_str().unwrap_or(""), first(subject, 100)));
+                    }
+                }
+                if said.is_empty() {
+                    continue;
+                }
+                said.join("\n")
+            }
             _ => continue,
         };
         let _ = writeln!(log, "{}{said}", if at_start { "" } else { "\n" });
@@ -1237,8 +1257,11 @@ mod tests {
             r#"{"type":"step_end"}"#,
             r#"{"type":"text","text":"It says 42.\n"}"#,
             r#"{"type":"notice","text":"Compacted."}"#,
-            r#"{"type":"result","result":"It says 42.","is_error":false}"#,
-            r#"{"type":"result","result":"The gateway said no.","is_error":true}"#,
+            r#"{"type":"result","result":"It says 42.","is_error":false,"session":"s1","needs_decision":[]}"#,
+            r#"{"type":"result","result":"The gateway said no.","is_error":true,"session":"s1"}"#,
+            // Said on stderr already (the log): not twice.
+            r#"{"type":"result","result":"Not signed in.","is_error":true,"session":null}"#,
+            r#"{"type":"result","result":"I could not.","is_error":false,"session":"s1","needs_decision":[{"tool":"write_file","subject":"x.txt","title":"Edit a file"}]}"#,
             "error: not an event",
         ];
         let (mut log, mut sessions) = (Vec::new(), Vec::new());
@@ -1246,7 +1269,9 @@ mod tests {
         assert_eq!(sessions, ["s1"]);
         assert_eq!(
             String::from_utf8(log).expect("utf-8"),
-            "Looking\n● read_file notes.txt\n  └ 42\nIt says 42.\nCompacted.\nThe gateway said no.\nerror: not an event\n"
+            "Looking\n● read_file notes.txt\n  └ 42\nIt says 42.\nCompacted.\nThe gateway said no.\n\
+             Waiting for a decision: this run could not ask, so 1 call(s) were not run:\n  write_file x.txt\n\
+             error: not an event\n"
         );
     }
 
