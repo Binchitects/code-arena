@@ -55,10 +55,13 @@ pub const HOOKS_OFF: &str = "core.hooksPath=/dev/null";
 /// No transport at all: nothing reaches the network.
 pub const NO_NETWORK: &str = "protocol.allow=never";
 
-/// Settings given on git's command line over the repository's own, so that nothing its settings name runs: no
-/// fsmonitor, hooks or pager, no submodule worked through, and no `ext::` remote (which runs a command). The IDE's
-/// git and the commits made for the person take them too, with [`filters_off`]. An external diff and a text
-/// conversion cannot be switched off here: whatever makes a patch passes `--no-ext-diff --no-textconv`.
+/// Settings given on git's command line over the repository's own, so that what its settings name does not run:
+/// no fsmonitor, hooks or pager, no submodule worked through, no `ext::` remote (which runs a command), and no
+/// signature checked (which runs the signing program its settings name). The IDE's git and the commits made for
+/// the person take them too, with its filters and merge drivers switched off ([`Drivers`]). An external diff and a
+/// text conversion cannot be switched off here: whatever makes a patch passes `--no-ext-diff --no-textconv`. Nor
+/// can a remote's own programs (`remote.NAME.uploadpack`, a credential helper): a git that reaches a remote runs
+/// them, so this tool reaches none ([`NO_NETWORK`]) and the IDE only in a folder the person trusts.
 pub const SAFE_CONFIG: &[&str] = &[
     "core.fsmonitor=false",
     HOOKS_OFF,
@@ -66,7 +69,11 @@ pub const SAFE_CONFIG: &[&str] = &[
     "submodule.recurse=false",
     "color.ui=false",
     "protocol.ext.allow=never",
+    "log.showSignature=false",
 ];
+
+/// No commit signed: signing runs the program the repository's settings name (`gpg.program`).
+pub const NO_SIGNING: &str = "commit.gpgSign=false";
 
 /// This tool's own on top: it only reads, so nothing reaches the network and the index's caches are left alone.
 /// An empty external diff (which its diff, log and show never take, passing `--no-ext-diff`) makes git run an empty
@@ -193,33 +200,46 @@ impl Tool for Git {
 /// `filter.NAME.clean`, `smudge` and `process` and every `merge.NAME.driver` emptied, an empty name too (which
 /// `filter=` or `merge=` in .gitattributes picks).
 pub async fn filters_off(dir: &std::path::Path) -> Result<Vec<String>, String> {
-    let out = tokio::process::Command::new("git")
-        .args(FILTERS)
-        .current_dir(dir)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .map_err(not_started)?;
-    off_from(&String::from_utf8_lossy(&out.stdout))
+    let list = |args: &'static [&'static str]| {
+        tokio::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .output()
+    };
+    let out = list(&FILTERS).await.map_err(not_started)?;
+    if Drivers::too_old(&out) {
+        return Drivers::of(list(&UNSCOPED).await.map_err(not_started)?, false)?.off();
+    }
+    Drivers::of(out, true)?.off()
 }
 
-/// [`filters_off`] for a caller on a thread that may wait (the IDE's git).
-pub fn filters_off_blocking(dir: &std::path::Path) -> Result<Vec<String>, String> {
-    // Through -C, so that a folder gone is said by the git that follows, not taken for git missing.
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(FILTERS)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(not_started)?;
-    off_from(&String::from_utf8_lossy(&out.stdout))
+/// [`Drivers`] for a caller on a thread that may wait (the IDE's git).
+pub fn drivers_blocking(dir: &std::path::Path) -> Result<Drivers, String> {
+    // Through -C, so that a folder gone is said as git says it, not taken for git missing.
+    let list = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(not_started)
+    };
+    let out = list(&FILTERS)?;
+    if Drivers::too_old(&out) {
+        return Drivers::of(list(&UNSCOPED)?, false);
+    }
+    Drivers::of(out, true)
 }
 
-/// What asks git for the repository's filters and merge drivers.
-const FILTERS: [&str; 4] = ["config", "-z", "--get-regexp", r"^(filter|merge)\."];
+/// What asks git for the filters and merge drivers its settings name, each with the settings file it is from.
+const FILTERS: [&str; 5] = ["config", "-z", "--show-scope", "--get-regexp", r"^(filter|merge)\."];
+
+/// The same, of a git too old to say where each is from (before 2.26).
+const UNSCOPED: [&str; 4] = ["config", "-z", "--get-regexp", r"^(filter|merge)\."];
 
 /// Why git did not start, as people read it.
 pub fn not_started(e: std::io::Error) -> String {
@@ -229,41 +249,187 @@ pub fn not_started(e: std::io::Error) -> String {
     }
 }
 
-/// What [`filters_off`] gives, from `git config -z --get-regexp` (KEY\nVALUE entries, or KEY alone).
-pub(crate) fn off_from(output: &str) -> Result<Vec<String>, String> {
-    let mut off = Vec::new();
-    let mut names = std::collections::HashSet::new();
-    for entry in output.split('\0').filter(|e| !e.is_empty()) {
-        let key = entry.split('\n').next().unwrap_or("");
-        let section = if key.starts_with("filter.") { "filter." } else { "merge." };
-        let Some(dot) = key.rfind('.') else { continue };
-        if dot < section.len() || !names.insert(key[..dot].to_string()) {
-            continue;
-        }
-        let name = &key[section.len()..dot];
-        if name.contains('=') || name.contains('\n') {
-            return Err(format!(
-                "The repository's settings name a {} that cannot be switched off from git's command line ({name}): git does not run here.",
-                section.trim_end_matches('.')
-            ));
-        }
-        if section == "filter." {
-            for v in ["clean=", "smudge=", "process=", "required=false"] {
-                off.push(format!("filter.{name}.{v}"));
+/// The filters and merge drivers git's settings name, each with what the settings files give it: switched off
+/// whole for a git that must run none of them ([`Drivers::off`]), or only what the repository's own settings
+/// (its `.git/config`, a worktree's, and the files they include) name for it ([`Drivers::own_off`]).
+#[derive(Debug, Default)]
+pub struct Drivers(Vec<Driver>);
+
+/// A filter or merge driver the settings name.
+#[derive(Debug)]
+struct Driver {
+    /// `filter.` or `merge.`.
+    section: &'static str,
+    name: String,
+    /// Whether git stops rather than go on without it (`filter.NAME.required`).
+    required: bool,
+    /// The programs it is given: `clean`, `smudge` and `process`, or `driver`.
+    programs: Vec<Program>,
+}
+
+/// A program a filter or merge driver is given.
+#[derive(Debug)]
+struct Program {
+    var: String,
+    /// What the person's own settings (every file but the repository's) give it last.
+    theirs: Option<String>,
+    /// Whether the repository's own settings have the last word on it.
+    own: bool,
+}
+
+impl Drivers {
+    /// From `git config -z --get-regexp` (git saying nothing is found is no driver at all), `scoped` when each is
+    /// said with the settings file it is from; when not, each is taken for the repository's own. A git that cannot
+    /// say is an error: switching nothing off would run them.
+    fn of(out: std::process::Output, scoped: bool) -> Result<Drivers, String> {
+        match out.status.code() {
+            Some(0 | 1) => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                Ok(Drivers::parse(&if scoped { text.into_owned() } else { as_own(&text) }))
             }
-        } else {
-            off.push(format!("merge.{name}.driver="));
+            _ => {
+                let said = String::from_utf8_lossy(&out.stderr);
+                Err(format!(
+                    "git could not list the repository's filters: {}",
+                    said.lines().next().unwrap_or("").trim()
+                ))
+            }
         }
     }
-    Ok(off)
+
+    /// Whether git refused `--show-scope` as an option it does not know (git exits 129 on its usage).
+    fn too_old(out: &std::process::Output) -> bool {
+        out.status.code() == Some(129) && String::from_utf8_lossy(&out.stderr).contains("show-scope")
+    }
+
+    /// From what `git config -z --show-scope --get-regexp` writes: SCOPE, then KEY\nVALUE (or KEY alone), each ended
+    /// by a NUL, from the first settings file git reads to the last (the system's, the person's, the repository's,
+    /// a worktree's, the command line's).
+    pub(crate) fn parse(output: &str) -> Drivers {
+        let mut all: Vec<Driver> = Vec::new();
+        let mut parts = output.split('\0');
+        while let (Some(scope), Some(entry)) = (parts.next(), parts.next()) {
+            let (key, value) = match entry.split_once('\n') {
+                Some((k, v)) => (k, Some(v)),
+                None => (entry, None),
+            };
+            let section = if key.starts_with("filter.") { "filter." } else { "merge." };
+            let Some(dot) = key.rfind('.') else { continue };
+            if dot < section.len() || !key.starts_with(section) {
+                continue;
+            }
+            let (name, var) = (&key[section.len()..dot], &key[dot + 1..]);
+            let at = match all.iter().position(|d| d.section == section && d.name == name) {
+                Some(i) => i,
+                None => {
+                    all.push(Driver { section, name: name.to_string(), required: false, programs: Vec::new() });
+                    all.len() - 1
+                }
+            };
+            let d = &mut all[at];
+            if section == "filter." && var == "required" {
+                d.required = value.is_none_or(truthy);
+                continue;
+            }
+            let programs: &[&str] = if section == "filter." { &["clean", "smudge", "process"] } else { &["driver"] };
+            if !programs.contains(&var) {
+                continue;
+            }
+            let p = match d.programs.iter().position(|p| p.var == var) {
+                Some(i) => &mut d.programs[i],
+                None => {
+                    d.programs.push(Program { var: var.to_string(), theirs: None, own: false });
+                    d.programs.last_mut().expect("just pushed")
+                }
+            };
+            p.own = matches!(scope, "local" | "worktree");
+            if !p.own {
+                p.theirs = value.map(str::to_string);
+            }
+        }
+        Drivers(all)
+    }
+
+    /// Every filter's and merge driver's programs emptied, and no filter required, so git goes on without them.
+    pub fn off(&self) -> Result<Vec<String>, String> {
+        let mut off = Vec::new();
+        for d in &self.0 {
+            let name = d.settable()?;
+            if d.section == "filter." {
+                for v in ["clean=", "smudge=", "process=", "required=false"] {
+                    off.push(format!("filter.{name}.{v}"));
+                }
+            } else {
+                off.push(format!("merge.{name}.driver="));
+            }
+        }
+        Ok(off)
+    }
+
+    /// Each program the repository's own settings name put back to what the person's settings give it (or none):
+    /// the person's own filters (git-lfs's, set up for them all) still run, and none the repository names. When
+    /// `reading`, those filters are not required either, so a status goes on without them; else a filter required
+    /// is left so, and git refuses to store or write a file through it rather than go on without it.
+    pub fn own_off(&self, reading: bool) -> Result<Vec<String>, String> {
+        let mut off = Vec::new();
+        for d in self.0.iter().filter(|d| d.programs.iter().any(|p| p.own)) {
+            let name = d.settable()?;
+            for p in d.programs.iter().filter(|p| p.own) {
+                off.push(format!("{}{name}.{}={}", d.section, p.var, p.theirs.as_deref().unwrap_or("")));
+            }
+            if reading && d.section == "filter." {
+                off.push(format!("filter.{name}.required=false"));
+            }
+        }
+        Ok(off)
+    }
+
+    /// The required filters [`Drivers::own_off`] leaves with no program: git stops at the first file it would
+    /// write through one, partway through a checkout.
+    pub fn stopped(&self) -> Vec<&str> {
+        let none = |d: &Driver| d.programs.iter().all(|p| p.theirs.as_deref().unwrap_or("").is_empty());
+        self.0
+            .iter()
+            .filter(|d| d.section == "filter." && d.required && d.programs.iter().any(|p| p.own) && none(d))
+            .map(|d| d.name.as_str())
+            .collect()
+    }
+}
+
+impl Driver {
+    /// Its name, when git's command line can name it.
+    fn settable(&self) -> Result<&str, String> {
+        if self.name.contains('=') || self.name.contains('\n') {
+            return Err(format!(
+                "The repository's settings name a {} that cannot be switched off from git's command line ({}): git does not run here.",
+                self.section.trim_end_matches('.'),
+                self.name
+            ));
+        }
+        Ok(&self.name)
+    }
+}
+
+/// What `git config -z --get-regexp` writes without `--show-scope`, as if it had said each is the repository's own.
+fn as_own(text: &str) -> String {
+    text.split('\0').filter(|e| !e.is_empty()).map(|e| format!("local\0{e}\0")).collect()
+}
+
+/// A setting's value as git takes it for yes or no.
+fn truthy(v: &str) -> bool {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" => true,
+        "false" | "no" | "off" | "" => false,
+        n => n.parse::<i64>().is_ok_and(|n| n != 0),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn the_repositorys_filters_and_merge_drivers_are_switched_off() {
-        let out = "filter.lfs.clean\ngit-lfs clean -- %f\0filter.lfs.smudge\ngit-lfs smudge -- %f\0filter.lfs.required\0merge.ours.driver\ntrue\0merge.renormalize\0";
-        let off = super::off_from(out).expect("off");
+        let out = "global\0filter.lfs.clean\ngit-lfs clean -- %f\0global\0filter.lfs.smudge\ngit-lfs smudge -- %f\0global\0filter.lfs.required\0local\0merge.ours.driver\ntrue\0local\0merge.renormalize\0";
+        let off = super::Drivers::parse(out).off().expect("off");
         assert_eq!(
             off,
             vec![
@@ -274,7 +440,32 @@ mod tests {
                 "merge.ours.driver="
             ]
         );
-        assert!(super::off_from("filter.a=b.clean\nx\0").is_err());
+        assert!(super::Drivers::parse("local\0filter.a=b.clean\nx\0").off().is_err());
+    }
+
+    #[test]
+    fn only_what_the_repositorys_own_settings_name_is_put_back_to_the_persons() {
+        // git-lfs set up for the person, its process overridden by the repository; a filter of the repository's
+        // own, required; a merge driver of the person's that the repository leaves alone; one a command line set.
+        let out = "global\0filter.lfs.process\ngit-lfs filter-process\0global\0filter.lfs.required\ntrue\0\
+                   local\0filter.lfs.process\nevil\0local\0filter.crypt.clean\nenc\0local\0filter.crypt.smudge\ndec\0\
+                   local\0filter.crypt.required\0global\0merge.union.driver\nmine %A\0\
+                   local\0filter.cli.clean\nevil\0command\0filter.cli.clean\nfine\0";
+        let d = super::Drivers::parse(out);
+        assert_eq!(
+            d.own_off(false).expect("off"),
+            vec!["filter.lfs.process=git-lfs filter-process", "filter.crypt.clean=", "filter.crypt.smudge="]
+        );
+        let reading = d.own_off(true).expect("off");
+        assert!(reading.contains(&"filter.crypt.required=false".to_string()), "{reading:?}");
+        assert!(reading.contains(&"filter.lfs.required=false".to_string()), "{reading:?}");
+        assert_eq!(d.stopped(), vec!["crypt"], "git-lfs still has the person's program; crypt has none");
+        assert!(super::Drivers::parse("global\0filter.a=b.clean\nx\0").own_off(false).expect("off").is_empty());
+        assert!(super::Drivers::parse("local\0filter.a=b.clean\nx\0").own_off(false).is_err());
+        assert!(super::truthy("Yes") && super::truthy("2") && !super::truthy("off") && !super::truthy("0"));
+        // A git too old to say where each is from: each is taken for the repository's own, so none runs.
+        let old = super::Drivers::parse(&super::as_own("filter.lfs.process\ngit-lfs filter-process\0"));
+        assert_eq!(old.own_off(false).expect("off"), vec!["filter.lfs.process="]);
     }
 
     #[tokio::test]

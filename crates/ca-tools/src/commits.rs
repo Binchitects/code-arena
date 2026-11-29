@@ -19,14 +19,16 @@ pub struct Hunk {
     pub whole_file: bool,
 }
 
-/// git in a folder, nothing the repository's settings name run (no hooks, fsmonitor, filters or drivers) and no
-/// network, `input` fed to it when given: its output, or why not.
+/// git in a folder, nothing the repository's settings name run (no hooks, fsmonitor, filters, drivers or signing
+/// program) and no network, `input` fed to it when given: its output, or why not.
 pub async fn git(dir: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
     use tokio::io::AsyncWriteExt;
     let mut cmd = tokio::process::Command::new("git");
     // What the repository's settings or a file in its .git/ name does not run (as for the git tool): these commits
-    // are made for the person, never by them, so not even their hooks run.
-    let safe = crate::git::SAFE_CONFIG.iter().chain([&crate::git::NO_NETWORK]).map(|c| c.to_string());
+    // are made for the person, never by them, so not even their hooks run, and they are not signed (which would
+    // run the signing program the repository's settings name, and say the person made them).
+    let made_for = [&crate::git::NO_NETWORK, &crate::git::NO_SIGNING];
+    let safe = crate::git::SAFE_CONFIG.iter().chain(made_for).map(|c| c.to_string());
     for c in safe.chain(crate::git::filters_off(dir).await?) {
         cmd.arg("-c").arg(c);
     }
@@ -343,8 +345,19 @@ mod tests {
         // Git on its own runs both: the test would see them.
         sh(r, &["commit", "-q", "--allow-empty", "-m", "plain"]);
         assert!(watched.exists() && hooked.exists(), "plain git runs the fsmonitor and the hook");
-        std::fs::remove_file(&watched).expect("rm");
-        std::fs::remove_file(&hooked).expect("rm");
+        // And a signing program the settings name, for every commit (it signs nothing, so git's commit fails).
+        let signed = marks.path().join("gpg");
+        let gpg = r.join(".git/gpg.sh");
+        std::fs::write(&gpg, format!("#!/bin/sh\ntouch '{}'\n", signed.display())).expect("w");
+        std::fs::set_permissions(&gpg, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        sh(r, &["config", "gpg.program", &gpg.to_string_lossy()]);
+        sh(r, &["config", "commit.gpgSign", "true"]);
+        let plain = ["commit", "-q", "--allow-empty", "-m", "signed"];
+        let _ = std::process::Command::new("git").args(plain).current_dir(r).output().expect("git");
+        assert!(signed.exists(), "plain git runs the signing program");
+        for mark in [&watched, &hooked, &signed] {
+            std::fs::remove_file(mark).expect("rm");
+        }
         std::fs::write(r.join("a.txt"), "two\n").expect("w");
         let top = top(r).await.expect("top");
         let hs = hunks(&top, None).await.expect("hunks");
@@ -353,5 +366,6 @@ mod tests {
         assert!(changed(&top).await.expect("status").is_empty());
         assert!(!watched.exists(), "the repository's fsmonitor ran");
         assert!(!hooked.exists(), "the repository's pre-commit hook ran");
+        assert!(!signed.exists(), "the repository's signing program ran");
     }
 }

@@ -25,8 +25,10 @@
 //!   `git_push{repo, force, remote?}` (a branch with no upstream is published), `git_sync{repo, rebase}` (a pull,
 //!   then a push) and `git_undo_commit{repo}` → `git_done{repo, key, op, ok, error}` then `git_status`. A delete
 //!   refused because the branch is not merged says `unmerged`; a publish, `published` (the remote); an undo, the
-//!   commit's `message`; an automatic fetch, `auto` (one is skipped, and says `skipped`, while another fetch, pull or push runs). A
-//!   fetch, pull, push or sync is stopped after ten minutes; a fetch or a push does not hold staging up.
+//!   commit's `message`; an automatic fetch, `auto` (one is skipped, and says `skipped`, while another fetch, pull
+//!   or push runs, or in a folder not trusted). A fetch, pull, push or sync is stopped after ten minutes; a fetch
+//!   or a push does not hold staging up. In a folder not trusted, a fetch, pull, push or sync, and a switch, branch
+//!   or discard through a filter the repository requires, say `ok: false, kind: "not_trusted"` and run nothing.
 //! - `git_merge_info{repo, path}` → `git_merge_info{repo, path, unmerged, kind, current, incoming, base_text,
 //!   current_text, incoming_text, binary, too_large, error}`: what the merge editor shows of a file in conflict.
 //!   `unmerged` is whether the index still has the file in conflict; `kind` is `merge`, `rebase`, `cherry-pick` or
@@ -53,13 +55,18 @@
 //! saved, made, moved or deleted, and after a turn.
 //!
 //! For the areas after this one (branches, history, several repositories): [`git`] runs git as every request here
-//! does (no prompt, no pager, ssh in batch mode, no Arena key, nothing the repository's settings or hooks name run,
-//! what it says scrubbed of credentials), [`dir_of`] resolves a message's `repo`, and [`push_status`] tells every
-//! face the repository's state.
+//! does to read (no prompt, no pager, ssh in batch mode, no Arena key, none of the programs the repository's own
+//! settings or hooks name run, what it says scrubbed of credentials), [`dir_of`] resolves a message's `repo`, and
+//! [`push_status`] tells every face the repository's state.
 //!
-//! What is written into `.git/` runs nothing here: the repository's fsmonitor, filters, merge drivers, pager and
-//! external diff never run, and its hooks run only for the person's own commit, switch, pull and push in a folder
-//! they trust.
+//! Of what is written into `.git/`, the repository's fsmonitor, pager and `ext::` remotes never run here, nor its
+//! signing program to check a signature. In a folder the person trusts, its filters and merge drivers run as git
+//! runs them, its signing program signs the person's commit, a fetch, pull or push runs the programs its settings
+//! name for a remote (`remote.NAME.uploadpack`, a credential helper; an automatic fetch too), and its hooks run
+//! for the person's own commit, switch, branch, pull and push. In a folder not trusted, its own filters and merge
+//! drivers do not run (a required one makes git refuse, said as `kind: "not_trusted"`), commits are not signed, a
+//! fetch, pull, push or sync is refused as `not_trusted` (an automatic fetch is `skipped`), and no hook runs.
+//! [`How`] says it in full.
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -68,6 +75,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+use ca_tools::git::{Drivers, HOOKS_OFF, NO_SIGNING, SAFE_CONFIG};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
@@ -170,7 +178,8 @@ impl Area for Here {
             };
             // A fetch or a push leaves the index alone: it keeps neither staging nor the status waiting.
             let _one = (!matches!(of.as_str(), "git_fetch" | "git_push")).then(|| kept.lock.lock());
-            answer(&of, &m, &repo, &dir, &out, &kept, me.as_deref());
+            let trusted = me.as_deref().is_some_and(|s| folder_trusted(&s.data, s.workspace().root(), &dir));
+            answer(&of, &m, &repo, &dir, &out, &kept, me.as_deref(), trusted);
         });
         true
     }
@@ -196,6 +205,14 @@ pub(crate) struct Git {
     me: Mutex<Weak<Side>>,
     watching: AtomicBool,
     asked: Mutex<HashMap<String, Asked>>,
+}
+
+impl Git {
+    /// Whether the person trusts a repository's folder, as the project's side says (not, with no side).
+    fn trusted(&self, dir: &Path) -> bool {
+        let side = self.me.lock().ok().and_then(|w| w.upgrade());
+        side.is_some_and(|s| folder_trusted(&s.data, s.workspace().root(), dir))
+    }
 }
 
 /// A repository a face asked about: where it is, git's own folder, the stamps of git's files when it was last
@@ -266,16 +283,87 @@ pub(crate) fn scrub(text: &str) -> String {
     AT.replace_all(text.trim(), "${1}***@").into_owned()
 }
 
-/// Git run in a folder as every request here runs it: never asking for a password, never paging, ssh in batch
-/// mode, without the Arena key, and nothing the repository's settings or hooks name run; `input` is given on its
-/// standard input. Ok: what it wrote; Err: what it said, scrubbed.
+/// Git run in a folder as every request here runs it, to read: never asking for a password, never paging, ssh in
+/// batch mode, without the Arena key, and none of the programs the repository's own settings or hooks name run (as
+/// in a folder not trusted: [`How`]); `input` is given on its standard input. Ok: what it wrote; Err: what it said,
+/// scrubbed.
 pub(crate) fn git(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
-    run(dir, args, input, false)
+    How::of(dir, false, false).read(dir, args, input)
 }
 
-/// [`git`], the repository's hooks run too when `hooks`: for what the person does in a folder they trust.
-fn run(dir: &Path, args: &[&str], input: Option<&[u8]>, hooks: bool) -> Result<Vec<u8>, String> {
-    let mut child = spawn(dir, args, input.is_some(), hooks)?;
+/// What of the repository's own a request's git runs, worked out once for the request (its filters read once).
+///
+/// Every git here takes the agent's git tool settings over the repository's ([`SAFE_CONFIG`]: no fsmonitor, pager,
+/// `ext::` remote or signature check), so what is written into `.git/` (by the agent, or by a command in its
+/// sandbox) does not run outside the sandbox. Beyond that:
+///
+/// - In a folder the person trusts, the repository's filters and merge drivers run as git runs them (git-lfs and
+///   git-crypt store and check out what they should), and so does its signing program for a commit. Its hooks run
+///   only for the person's own commit, switch, branch, pull and push.
+/// - In a folder not trusted, the programs the repository's own settings name for its filters and merge drivers
+///   are put back to the person's own (a git-lfs set up for them still runs) or to none. To read, git goes on
+///   without them; to write, a required one is not gone without: git refuses to store or write the file, and the
+///   reply says `not_trusted`. A commit is not signed, nothing reaches a remote (whose programs the repository's
+///   settings name too: `remote.NAME.uploadpack`, a credential helper), and no hook runs.
+pub(crate) struct How {
+    trusted: bool,
+    hooks: bool,
+    /// The filters and merge drivers the settings name, in a folder not trusted (none read in one trusted).
+    drivers: Result<Drivers, String>,
+}
+
+impl How {
+    /// How git runs in a folder, trusted or not, the repository's hooks run too when `hooks` (in a trusted one).
+    pub(crate) fn of(dir: &Path, trusted: bool, hooks: bool) -> How {
+        let drivers = if trusted { Ok(Drivers::default()) } else { ca_tools::git::drivers_blocking(dir) };
+        How { trusted, hooks: trusted && hooks, drivers }
+    }
+
+    /// The settings for a git that only reads (a status, a log, a diff): no hook, and in a folder not trusted none
+    /// of the repository's filters.
+    fn reading(&self) -> Result<Vec<String>, String> {
+        let mut c: Vec<String> = SAFE_CONFIG.iter().map(|s| s.to_string()).collect();
+        if !self.trusted {
+            c.extend(self.drivers.as_ref().map_err(Clone::clone)?.own_off(true)?);
+        }
+        Ok(c)
+    }
+
+    /// The settings for a git that writes the index, the working tree or a commit: in a folder not trusted, the
+    /// repository's own filters are not run and not gone without, and nothing is signed.
+    fn writing(&self) -> Result<Vec<String>, String> {
+        let safe = SAFE_CONFIG.iter().filter(|s| !self.hooks || **s != HOOKS_OFF);
+        let mut c: Vec<String> = safe.map(|s| s.to_string()).collect();
+        if !self.trusted {
+            c.extend(self.drivers.as_ref().map_err(Clone::clone)?.own_off(false)?);
+            c.push(NO_SIGNING.to_string());
+        }
+        Ok(c)
+    }
+
+    /// The required filters the repository's own settings name that have no program here (none in a trusted
+    /// folder): git would stop at the first file it checks out through one, a switch half done.
+    fn stopped(&self) -> Vec<String> {
+        match &self.drivers {
+            Ok(d) if !self.trusted => d.stopped().into_iter().map(str::to_string).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Git run to read.
+    fn read(&self, dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        run(dir, &self.reading()?, args, input)
+    }
+
+    /// Git run to write.
+    fn write(&self, dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        run(dir, &self.writing()?, args, input)
+    }
+}
+
+/// Git run with these settings over the repository's.
+fn run(dir: &Path, config: &[String], args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    let mut child = spawn(dir, config, args, input.is_some())?;
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
         let _ = stdin.write_all(input);
     }
@@ -283,16 +371,11 @@ fn run(dir: &Path, args: &[&str], input: Option<&[u8]>, hooks: bool) -> Result<V
     said_of(o.status.success(), o.stdout, &o.stderr)
 }
 
-/// Git started as [`git`] runs it, its output piped. The settings of the agent's git tool go over the repository's
-/// own, and its filters and merge drivers are switched off, so what is written into `.git/` (by the agent, or by a
-/// command in its sandbox) runs nothing here, outside it: not every second's status, nor the person's own commit.
-/// Only `hooks` leaves the repository's hooks on.
-fn spawn(dir: &Path, args: &[&str], input: bool, hooks: bool) -> Result<std::process::Child, String> {
-    use ca_tools::git::{HOOKS_OFF, SAFE_CONFIG, filters_off_blocking};
+/// Git started as every request here starts it, with the settings [`How`] gives, its output piped.
+fn spawn(dir: &Path, config: &[String], args: &[&str], input: bool) -> Result<std::process::Child, String> {
     let mut c = Command::new("git");
     c.arg("-C").arg(dir);
-    let safe = SAFE_CONFIG.iter().filter(|s| !hooks || **s != HOOKS_OFF).map(|s| s.to_string());
-    for s in safe.chain(filters_off_blocking(dir)?) {
+    for s in config {
         c.arg("-c").arg(s);
     }
     c.args(["-c", "core.quotepath=false"])
@@ -320,8 +403,8 @@ fn said_of(ok: bool, stdout: Vec<u8>, stderr: &[u8]) -> Result<Vec<u8>, String> 
 
 /// Where a folder's repository is: its top, the folder's place under it (`sub/`, or empty), git's own folder.
 /// None: no repository there.
-fn where_is(dir: &Path) -> Result<Option<(PathBuf, String, PathBuf)>, String> {
-    match git(dir, &["rev-parse", "--show-toplevel", "--show-prefix", "--absolute-git-dir"], None) {
+fn where_is(dir: &Path, how: &How) -> Result<Option<(PathBuf, String, PathBuf)>, String> {
+    match how.read(dir, &["rev-parse", "--show-toplevel", "--show-prefix", "--absolute-git-dir"], None) {
         Ok(o) => {
             let text = String::from_utf8_lossy(&o).into_owned();
             let lines: Vec<&str> = text.lines().collect();
@@ -440,13 +523,13 @@ fn from_project(prefix: &str, p: &str) -> String {
 
 /// The status of the repository a folder is in, as `git_status` says it (without its type and repo), with git's
 /// own folder.
-fn status(dir: &Path) -> (Value, Option<PathBuf>) {
-    let (top, prefix, git_dir) = match where_is(dir) {
+fn status(dir: &Path, how: &How) -> (Value, Option<PathBuf>) {
+    let (top, prefix, git_dir) = match where_is(dir, how) {
         Ok(Some(w)) => w,
         Ok(None) => return (json!({"root": null, "files": [], "total": 0}), None),
         Err(e) => return (json!({"root": null, "files": [], "total": 0, "error": e}), None),
     };
-    let out = match git(
+    let out = match how.read(
         dir,
         &["--no-optional-locks", "status", "-z", "--porcelain=v1", "--branch", "--untracked-files=all", "--", "."],
         None,
@@ -456,7 +539,7 @@ fn status(dir: &Path) -> (Value, Option<PathBuf>) {
     };
     let (branch, files) = parse_status(&out);
     let total = files.len();
-    let ignored = ignored(dir);
+    let ignored = ignored(dir, how);
     let files: Vec<Value> = files
         .iter()
         .take(MOST_FILES)
@@ -491,7 +574,7 @@ fn status(dir: &Path) -> (Value, Option<PathBuf>) {
 
 /// What the repository ignores in a folder, from the folder: a folder ignored whole is one path ending in a slash,
 /// with nothing in it listed. At most `MOST_FILES` of them; none when git cannot say.
-fn ignored(dir: &Path) -> Vec<String> {
+fn ignored(dir: &Path, how: &How) -> Vec<String> {
     let args = [
         "--no-optional-locks",
         "ls-files",
@@ -503,7 +586,7 @@ fn ignored(dir: &Path) -> Vec<String> {
         "--",
         ".",
     ];
-    match git(dir, &args, None) {
+    match how.read(dir, &args, None) {
         Ok(out) => ignored_of(&out),
         Err(_) => Vec::new(),
     }
@@ -518,15 +601,15 @@ fn ignored_of(out: &[u8]) -> Vec<String> {
 }
 
 /// The repository's status said to every face, and kept as what was last said of it.
-pub(crate) fn push_status(kept: &Git, out: &broadcast::Sender<String>, repo: &str, dir: &Path) {
-    let said = status_message(kept, repo, dir);
+pub(crate) fn push_status(kept: &Git, out: &broadcast::Sender<String>, repo: &str, dir: &Path, how: &How) {
+    let said = status_message(kept, repo, dir, how);
     let _ = out.send(said);
 }
 
 /// As `push_status`, but only when it is not what was last said.
 fn push_status_if_new(kept: &Git, out: &broadcast::Sender<String>, repo: &str, dir: &Path) {
     let before = kept.asked.lock().ok().and_then(|a| a.get(repo).map(|a| a.said.clone()));
-    let said = status_message(kept, repo, dir);
+    let said = status_message(kept, repo, dir, &How::of(dir, kept.trusted(dir), false));
     if before.as_deref() != Some(said.as_str()) {
         let _ = out.send(said);
     }
@@ -534,10 +617,10 @@ fn push_status_if_new(kept: &Git, out: &broadcast::Sender<String>, repo: &str, d
 
 /// The status message of a repository, kept with the stamps git's files had before it was read (so a change made
 /// while it was read is seen at the next look).
-fn status_message(kept: &Git, repo: &str, dir: &Path) -> String {
+fn status_message(kept: &Git, repo: &str, dir: &Path, how: &How) -> String {
     let known = kept.asked.lock().ok().and_then(|a| a.get(repo).and_then(|a| a.git_dir.clone()));
     let before = known.as_deref().map(stamps);
-    let (mut v, git_dir) = status(dir);
+    let (mut v, git_dir) = status(dir, how);
     v["type"] = json!("git_status");
     v["repo"] = json!(repo);
     let said = v.to_string();
@@ -565,33 +648,34 @@ fn nul_list(paths: &[String]) -> Vec<u8> {
 const FROM_INPUT: [&str; 2] = ["--pathspec-from-file=-", "--pathspec-file-nul"];
 
 /// Whether the repository has a commit yet.
-fn has_head(dir: &Path) -> bool {
-    git(dir, &["rev-parse", "--verify", "-q", "HEAD"], None).is_ok()
+fn has_head(dir: &Path, how: &How) -> bool {
+    how.read(dir, &["rev-parse", "--verify", "-q", "HEAD"], None).is_ok()
 }
 
-pub(crate) fn stage(dir: &Path, paths: &[String]) -> Result<(), String> {
-    git(dir, &["--literal-pathspecs", "add", "-A", FROM_INPUT[0], FROM_INPUT[1]], Some(&nul_list(paths))).map(|_| ())
+pub(crate) fn stage(dir: &Path, how: &How, paths: &[String]) -> Result<(), String> {
+    let args = ["--literal-pathspecs", "add", "-A", FROM_INPUT[0], FROM_INPUT[1]];
+    how.write(dir, &args, Some(&nul_list(paths))).map(|_| ())
 }
 
-pub(crate) fn unstage(dir: &Path, paths: &[String]) -> Result<(), String> {
-    let args: &[&str] = if has_head(dir) {
+pub(crate) fn unstage(dir: &Path, how: &How, paths: &[String]) -> Result<(), String> {
+    let args: &[&str] = if has_head(dir, how) {
         &["--literal-pathspecs", "restore", "--staged", FROM_INPUT[0], FROM_INPUT[1]]
     } else {
         &["--literal-pathspecs", "rm", "--cached", "-r", "-q", "--ignore-unmatch", FROM_INPUT[0], FROM_INPUT[1]]
     };
-    git(dir, args, Some(&nul_list(paths))).map(|_| ())
+    how.write(dir, args, Some(&nul_list(paths))).map(|_| ())
 }
 
 /// The files `git ls-files` lists under the paths (`ls-files` reads no paths from its input, so they are given
 /// a few hundred at a time), from the project's top.
-fn listed_under(dir: &Path, how: &[&str], paths: &[String]) -> Result<Vec<String>, String> {
+fn listed_under(dir: &Path, how: &How, which: &[&str], paths: &[String]) -> Result<Vec<String>, String> {
     let mut all = Vec::new();
     for some in paths.chunks(200) {
         let mut args = vec!["--literal-pathspecs", "ls-files", "-z"];
-        args.extend_from_slice(how);
+        args.extend_from_slice(which);
         args.push("--");
         args.extend(some.iter().map(|p| p.trim_start_matches("./")));
-        let o = git(dir, &args, None)?;
+        let o = how.read(dir, &args, None)?;
         all.extend(String::from_utf8_lossy(&o).split('\0').filter(|p| !p.is_empty()).map(str::to_string));
     }
     Ok(all)
@@ -599,9 +683,9 @@ fn listed_under(dir: &Path, how: &[&str], paths: &[String]) -> Result<Vec<String
 
 /// The changes to the paths that git tracks taken back to what the index has; the files it does not track are
 /// handed to `delete` (the Explorer's delete, which keeps them aside). Says the files that could not be deleted.
-pub(crate) fn discard(dir: &Path, paths: &[String], delete: &dyn Fn(&str) -> bool) -> Result<(), String> {
-    let untracked = listed_under(dir, &["--others", "--exclude-standard"], paths)?;
-    let tracked = listed_under(dir, &[], paths)?;
+pub(crate) fn discard(dir: &Path, how: &How, paths: &[String], delete: &dyn Fn(&str) -> bool) -> Result<(), String> {
+    let untracked = listed_under(dir, how, &["--others", "--exclude-standard"], paths)?;
+    let tracked = listed_under(dir, how, &[], paths)?;
     let under = |t: &str, p: &str| {
         let p = p.trim_start_matches("./").trim_end_matches('/');
         p == "." || t == p || t.starts_with(&format!("{p}/"))
@@ -609,7 +693,7 @@ pub(crate) fn discard(dir: &Path, paths: &[String], delete: &dyn Fn(&str) -> boo
     let some_tracked: Vec<String> = paths.iter().filter(|p| tracked.iter().any(|t| under(t, p))).cloned().collect();
     if !some_tracked.is_empty() {
         let input = nul_list(&some_tracked);
-        git(dir, &["--literal-pathspecs", "restore", "--worktree", FROM_INPUT[0], FROM_INPUT[1]], Some(&input))?;
+        how.write(dir, &["--literal-pathspecs", "restore", "--worktree", FROM_INPUT[0], FROM_INPUT[1]], Some(&input))?;
     }
     let failed: Vec<&String> = untracked.iter().filter(|u| !delete(u)).collect();
     match failed.as_slice() {
@@ -619,15 +703,14 @@ pub(crate) fn discard(dir: &Path, paths: &[String], delete: &dyn Fn(&str) -> boo
     }
 }
 
-/// A commit made of what is staged (`all`: of every change, staged first), the repository's hooks run when `hooks`;
-/// its short hash.
-pub(crate) fn commit(dir: &Path, message: &str, all: bool, amend: bool, hooks: bool) -> Result<String, String> {
+/// A commit made of what is staged (`all`: of every change, staged first), as `how` says; its short hash.
+pub(crate) fn commit(dir: &Path, how: &How, message: &str, all: bool, amend: bool) -> Result<String, String> {
     let message = message.trim();
     if message.is_empty() && !amend {
         return Err("Type a message to commit.".into());
     }
     if all {
-        git(dir, &["add", "-A", "--", "."], None)?;
+        how.write(dir, &["add", "-A", "--", "."], None)?;
     }
     let mut args = vec!["commit", "--quiet"];
     if amend {
@@ -635,12 +718,12 @@ pub(crate) fn commit(dir: &Path, message: &str, all: bool, amend: bool, hooks: b
     }
     if message.is_empty() {
         args.push("--no-edit");
-        run(dir, &args, None, hooks)?;
+        how.write(dir, &args, None)?;
     } else {
         args.extend(["-F", "-"]);
-        run(dir, &args, Some(message.as_bytes()), hooks)?;
+        how.write(dir, &args, Some(message.as_bytes()))?;
     }
-    let hash = git(dir, &["rev-parse", "--short", "HEAD"], None)?;
+    let hash = how.read(dir, &["rev-parse", "--short", "HEAD"], None)?;
     Ok(String::from_utf8_lossy(&hash).trim().to_string())
 }
 
@@ -648,13 +731,13 @@ pub(crate) fn commit(dir: &Path, message: &str, all: bool, amend: bool, hooks: b
 /// mode kept (a new entry takes the file's), and a byte order mark its text began with; git's clean filters (line
 /// ends) applied as `git add` applies them. Err: why not, and whether it is because the file is not text (a link,
 /// a submodule).
-pub(crate) fn stage_text(dir: &Path, path: &str, text: &str) -> Result<(), (String, bool)> {
+pub(crate) fn stage_text(dir: &Path, how: &How, path: &str, text: &str) -> Result<(), (String, bool)> {
     if !path_ok(path) {
         return Err((format!("{path} is not a path inside the project"), false));
     }
     let path = path.trim_start_matches("./");
     let listed =
-        git(dir, &["--literal-pathspecs", "ls-files", "-s", "-z", "--", path], None).map_err(|e| (e, false))?;
+        how.read(dir, &["--literal-pathspecs", "ls-files", "-s", "-z", "--", path], None).map_err(|e| (e, false))?;
     let listed = String::from_utf8_lossy(&listed);
     let mut mode = None;
     for entry in listed.split('\0').filter(|e| !e.is_empty()) {
@@ -677,16 +760,17 @@ pub(crate) fn stage_text(dir: &Path, path: &str, text: &str) -> Result<(), (Stri
     let mut bytes = text.as_bytes().to_vec();
     let bom = "\u{feff}".as_bytes();
     if !bytes.starts_with(bom)
-        && git(dir, &["cat-file", "blob", &format!(":./{path}")], None).is_ok_and(|old| old.starts_with(bom))
+        && how.read(dir, &["cat-file", "blob", &format!(":./{path}")], None).is_ok_and(|old| old.starts_with(bom))
     {
         bytes.splice(0..0, bom.iter().copied());
     }
-    let hash = git(dir, &["hash-object", "-w", "--stdin", "--path", path], Some(&bytes)).map_err(|e| (e, false))?;
+    let hashed = how.write(dir, &["hash-object", "-w", "--stdin", "--path", path], Some(&bytes));
+    let hash = hashed.map_err(|e| (e, false))?;
     let hash = String::from_utf8_lossy(&hash).trim().to_string();
     // The entry's path is from the repository's top, not from the folder git runs in.
-    let prefix = git(dir, &["rev-parse", "--show-prefix"], None).map_err(|e| (e, false))?;
+    let prefix = how.read(dir, &["rev-parse", "--show-prefix"], None).map_err(|e| (e, false))?;
     let info = format!("{mode},{hash},{}{path}", String::from_utf8_lossy(&prefix).trim());
-    git(dir, &["update-index", "--add", "--cacheinfo", &info], None).map(|_| ()).map_err(|e| (e, false))
+    how.write(dir, &["update-index", "--add", "--cacheinfo", &info], None).map(|_| ()).map_err(|e| (e, false))
 }
 
 #[cfg(unix)]
@@ -809,7 +893,7 @@ pub(crate) fn merge_info(dir: &Path, path: &str) -> Value {
     if !path_ok(path) {
         return json!({"unmerged": false, "error": "not a path inside the project"});
     }
-    let git_dir = match where_is(dir) {
+    let git_dir = match where_is(dir, &How::of(dir, false, false)) {
         Ok(Some((_, _, g))) => g,
         Ok(None) => return json!({"unmerged": false, "error": "the folder has no git repository"}),
         Err(e) => return json!({"unmerged": false, "error": e}),
@@ -876,7 +960,7 @@ pub(crate) fn has_markers(text: &str) -> bool {
 }
 
 /// Complete Merge: the file as saved staged, unless it still has markers and that was not asked for anyway.
-pub(crate) fn merge_complete(dir: &Path, path: &str, anyway: bool) -> Result<(), String> {
+pub(crate) fn merge_complete(dir: &Path, how: &How, path: &str, anyway: bool) -> Result<(), String> {
     if !path_ok(path) {
         return Err(format!("{path} is not a path inside the project"));
     }
@@ -884,10 +968,11 @@ pub(crate) fn merge_complete(dir: &Path, path: &str, anyway: bool) -> Result<(),
     if !anyway && std::fs::read(&file).is_ok_and(|b| has_markers(&String::from_utf8_lossy(&b))) {
         return Err("markers".into());
     }
-    stage(dir, &[path.to_string()])
+    stage(dir, how, &[path.to_string()])
 }
 
-/// A request answered, on git's thread.
+/// A request answered, on git's thread, in a folder the person trusts or not.
+#[allow(clippy::too_many_arguments)]
 fn answer(
     of: &str,
     m: &Value,
@@ -896,18 +981,32 @@ fn answer(
     out: &broadcast::Sender<String>,
     kept: &Git,
     side: Option<&Side>,
+    trusted: bool,
 ) {
-    let failed = |e: String| send(out, json!({"type": "git_failed", "repo": repo, "of": of, "error": e}));
-    let hooks = side.is_some_and(|s| hooks_run(of, m, &s.data, s.workspace().root(), dir));
+    let how = How::of(dir, trusted, OWN.contains(&of) && m["auto"].as_bool() != Some(true));
+    let failed =
+        |e: String| send(out, refusal(json!({"type": "git_failed", "repo": repo, "of": of, "error": e}), &how));
+    if let Some(why) = restricted(of, &how) {
+        let mut v = if m["auto"].as_bool() == Some(true) {
+            // An automatic fetch says nothing to the person: it is skipped, as when another is running.
+            json!({"type": "git_done", "repo": repo, "op": of, "ok": true, "auto": true, "skipped": true})
+        } else {
+            let reply = if of == "git_discard" { "git_failed" } else { "git_done" };
+            json!({"type": reply, "repo": repo, "of": of, "op": of, "ok": false, "kind": "not_trusted", "error": why})
+        };
+        v["key"] = m["key"].clone();
+        send(out, v);
+        return;
+    }
     match of {
-        "git_status" => push_status(kept, out, repo, dir),
+        "git_status" => push_status(kept, out, repo, dir, &how),
         "git_stage" | "git_unstage" | "git_discard" => {
             let done = paths_of(m).and_then(|paths| match of {
-                "git_stage" => stage(dir, &paths),
-                "git_unstage" => unstage(dir, &paths),
+                "git_stage" => stage(dir, &how, &paths),
+                "git_unstage" => unstage(dir, &how, &paths),
                 _ => {
                     let root = side.map(|s| s.workspace().root().to_path_buf());
-                    discard(dir, &paths, &|p: &str| {
+                    discard(dir, &how, &paths, &|p: &str| {
                         let (Some(side), Some(root)) = (side, &root) else { return false };
                         let Ok(shown) = dir.join(p).strip_prefix(root).map(|r| r.to_string_lossy().into_owned()) else {
                             return false;
@@ -920,22 +1019,22 @@ fn answer(
             if let Err(e) = done {
                 failed(e);
             }
-            push_status(kept, out, repo, dir);
+            push_status(kept, out, repo, dir, &how);
         }
         "git_commit" => {
             let done = commit(
                 dir,
+                &how,
                 m["message"].as_str().unwrap_or(""),
                 m["all"].as_bool().unwrap_or(false),
                 m["amend"].as_bool().unwrap_or(false),
-                hooks,
             );
             let reply = match done {
                 Ok(hash) => json!({"type": "git_committed", "repo": repo, "hash": hash}),
                 Err(e) => json!({"type": "git_committed", "repo": repo, "error": e}),
             };
-            send(out, reply);
-            push_status(kept, out, repo, dir);
+            send(out, refusal(reply, &how));
+            push_status(kept, out, repo, dir, &how);
         }
         "git_show" => {
             let path = m["path"].as_str().unwrap_or("");
@@ -955,14 +1054,12 @@ fn answer(
         }
         "git_stage_text" => {
             let path = m["path"].as_str().unwrap_or("");
-            if let Err((e, not_text)) = stage_text(dir, path, m["text"].as_str().unwrap_or("")) {
-                send(
-                    out,
-                    json!({"type": "git_failed", "repo": repo, "of": of, "path": path, "error": e, "not_text": not_text,
-                        "key": m["key"]}),
-                );
+            if let Err((e, not_text)) = stage_text(dir, &how, path, m["text"].as_str().unwrap_or("")) {
+                let v = json!({"type": "git_failed", "repo": repo, "of": of, "path": path, "error": e,
+                    "not_text": not_text, "key": m["key"]});
+                send(out, refusal(v, &how));
             }
-            push_status(kept, out, repo, dir);
+            push_status(kept, out, repo, dir, &how);
         }
         "git_merge_info" => {
             let path = m["path"].as_str().unwrap_or("");
@@ -974,18 +1071,18 @@ fn answer(
         }
         "git_merge_complete" => {
             let path = m["path"].as_str().unwrap_or("");
-            let reply = match merge_complete(dir, path, m["anyway"].as_bool().unwrap_or(false)) {
+            let reply = match merge_complete(dir, &how, path, m["anyway"].as_bool().unwrap_or(false)) {
                 Ok(()) => json!({"type": "git_done", "repo": repo, "of": of, "op": of, "ok": true, "path": path}),
                 Err(e) => json!({"type": "git_failed", "repo": repo, "of": of, "path": path, "error": e}),
             };
-            send(out, reply);
-            push_status(kept, out, repo, dir);
+            send(out, refusal(reply, &how));
+            push_status(kept, out, repo, dir, &how);
         }
         "git_init" => {
-            if let Err(e) = git(dir, &["init", "--quiet"], None) {
+            if let Err(e) = how.write(dir, &["init", "--quiet"], None) {
                 failed(e);
             }
-            push_status(kept, out, repo, dir);
+            push_status(kept, out, repo, dir, &how);
         }
         "git_branches" => {
             let mut v = branches(dir);
@@ -1026,7 +1123,7 @@ fn answer(
                 _ => "true".to_string(),
             };
             let depth = m["depth"].as_i64().unwrap_or(1);
-            let top = matches!(where_is(dir), Ok(Some(_)));
+            let top = matches!(where_is(dir, &how), Ok(Some(_)));
             let mut items: Vec<Value> = repositories(dir, top, &detect, depth, &ignored, &open)
                 .into_iter()
                 .map(|(path, name)| json!({"path": path, "name": name}))
@@ -1042,21 +1139,58 @@ fn answer(
             items.truncate(MOST_REPOSITORIES);
             send(out, json!({"type": "git_repositories", "repo": repo, "key": m["key"], "items": items}));
         }
-        _ => remote_answer(of, m, repo, dir, out, kept, hooks),
+        _ => remote_answer(of, m, repo, dir, out, kept, &how),
     }
 }
 
-/// What the person does themselves that git runs the repository's hooks for (VS Code's commit, checkout, pull and
-/// push run them too). Nothing else here does: the status, staging, an automatic fetch.
+/// What the person does themselves that git runs the repository's hooks for, in a folder they trust (VS Code's
+/// commit, checkout, pull and push run them too). Nothing else here does: the status, staging, an automatic fetch.
 const OWN: &[&str] = &["git_commit", "git_switch", "git_branch_create", "git_pull", "git_push", "git_sync"];
 
-/// Whether a request runs the repository's hooks: one of the person's own, in a folder they trust (the project's
-/// top, and the repository's folder too when it is not under it), as formatters and tasks are trusted.
-fn hooks_run(of: &str, m: &Value, data: &Path, root: &Path, dir: &Path) -> bool {
-    OWN.contains(&of)
-        && m["auto"].as_bool() != Some(true)
-        && crate::ide_trust::trusted(data, root)
-        && (dir.starts_with(root) || crate::ide_trust::trusted(data, dir))
+/// What reaches a remote, which runs the programs the repository's settings name for it.
+const NETWORK: &[&str] = &["git_fetch", "git_pull", "git_push", "git_sync"];
+
+/// What checks files out of the repository, which a filter missing would stop halfway.
+const CHECKS_OUT: &[&str] = &["git_switch", "git_branch_create", "git_discard"];
+
+/// Whether the person trusts a repository's folder: the project's top and the repository's own folder (whose
+/// nearest answer is the top's when it is under it and has none of its own), as formatters and tasks are trusted.
+fn folder_trusted(data: &Path, root: &Path, dir: &Path) -> bool {
+    crate::ide_trust::trusted(data, root) && crate::ide_trust::trusted(data, dir)
+}
+
+/// Why a request is not done in a folder not trusted, before git runs: a fetch, pull, push or sync (a remote's
+/// programs would run), or a checkout through a filter the repository requires and that cannot run here.
+fn restricted(of: &str, how: &How) -> Option<String> {
+    if how.trusted {
+        return None;
+    }
+    if NETWORK.contains(&of) {
+        return Some("Fetch, pull and push are off in Restricted Mode: trust the folder to reach its remotes.".into());
+    }
+    let stopped = how.stopped();
+    (CHECKS_OUT.contains(&of) && !stopped.is_empty()).then(|| {
+        format!(
+            "Checking files out is off in Restricted Mode: the repository's settings require a filter ({}) that runs only in a folder you trust.",
+            stopped.join(", ")
+        )
+    })
+}
+
+/// A reply whose error is git refusing to go on without a filter the repository requires, in a folder not trusted
+/// (where that filter does not run): said as `kind: "not_trusted"`, so the window offers to trust the folder.
+fn refusal(mut v: Value, how: &How) -> Value {
+    let filter = v["error"]
+        .as_str()
+        .is_some_and(|e| (e.contains("clean filter") || e.contains("smudge filter")) && e.contains("failed"));
+    if !how.trusted && filter {
+        v["kind"] = json!("not_trusted");
+        let said = v["error"].as_str().unwrap_or("").to_string();
+        v["error"] = json!(format!(
+            "The repository requires a filter for this file that runs only in a folder you trust, so git did not go on without it: {said}"
+        ));
+    }
+    v
 }
 
 /// Where a commit's header fields are told apart, and where each commit of a log begins.
@@ -1091,7 +1225,7 @@ fn name_status(text: &str) -> Vec<(char, String, Option<String>)> {
 
 /// The latest commits, or those of one file followed through its renames, as `git_log` says them.
 fn log(dir: &Path, path: &str, limit: usize) -> Value {
-    let prefix = match where_is(dir) {
+    let prefix = match where_is(dir, &How::of(dir, false, false)) {
         Ok(Some((_, prefix, _))) => prefix,
         Ok(None) => return json!({"items": [], "error": "the folder has no git repository"}),
         Err(e) => return json!({"items": [], "error": e}),
@@ -1099,7 +1233,7 @@ fn log(dir: &Path, path: &str, limit: usize) -> Value {
     if !path.is_empty() && !path_ok(path) {
         return json!({"items": [], "error": format!("{path} is not a path inside the project")});
     }
-    if !has_head(dir) {
+    if !has_head(dir, &How::of(dir, false, false)) {
         return json!({"items": []});
     }
     let n = format!("-n{limit}");
@@ -1136,7 +1270,7 @@ fn commit_files(dir: &Path, hash: &str) -> Value {
     if hash.is_empty() || hash.starts_with('-') || hash.contains([':', ' ', '\0']) {
         return json!({"files": [], "error": "not a commit git takes"});
     }
-    let prefix = match where_is(dir) {
+    let prefix = match where_is(dir, &How::of(dir, false, false)) {
         Ok(Some((_, prefix, _))) => prefix,
         Ok(None) => return json!({"files": [], "error": "the folder has no git repository"}),
         Err(e) => return json!({"files": [], "error": e}),
@@ -1261,9 +1395,14 @@ fn named(root: &Path, found: Vec<String>) -> Vec<(String, String)> {
 /// The longest a fetch, pull, push or sync may take before it is stopped.
 const MOST_NETWORK: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// Git as [`git`] runs it (the repository's hooks too when `hooks`), stopped once it has taken `limit`. What it
+/// Git run with these settings over the repository's (from [`How`]), stopped once it has taken `limit`. What it
 /// writes is read beside it; a git stopped is not waited for further (what it started, ssh, may keep its output open).
-pub(crate) fn git_for(dir: &Path, args: &[&str], limit: std::time::Duration, hooks: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn git_for(
+    dir: &Path,
+    config: &[String],
+    args: &[&str],
+    limit: std::time::Duration,
+) -> Result<Vec<u8>, String> {
     fn read(pipe: Option<impl std::io::Read + std::marker::Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
             let mut b = Vec::new();
@@ -1273,7 +1412,7 @@ pub(crate) fn git_for(dir: &Path, args: &[&str], limit: std::time::Duration, hoo
             b
         })
     }
-    let mut child = spawn(dir, args, false, hooks)?;
+    let mut child = spawn(dir, config, args, false)?;
     let stdout = read(child.stdout.take());
     let stderr = read(child.stderr.take());
     let end = std::time::Instant::now() + limit;
@@ -1313,7 +1452,7 @@ pub(crate) fn branches(dir: &Path) -> Value {
     };
     let text = String::from_utf8_lossy(&out);
     let items: Vec<Value> = text.lines().filter_map(branch_line).take(MOST_FILES).collect();
-    json!({"items": items, "remotes": remotes(dir).unwrap_or_default()})
+    json!({"items": items, "remotes": remotes(dir, &How::of(dir, false, false)).unwrap_or_default()})
 }
 
 /// One line of `for-each-ref` as an item of `git_branches` (none: a remote's HEAD, or a line it cannot read).
@@ -1341,15 +1480,15 @@ fn branch_line(line: &str) -> Option<Value> {
 }
 
 /// The repository's remotes, by name.
-fn remotes(dir: &Path) -> Result<Vec<String>, String> {
-    git(dir, &["remote"], None)
+fn remotes(dir: &Path, how: &How) -> Result<Vec<String>, String> {
+    how.read(dir, &["remote"], None)
         .map(|o| String::from_utf8_lossy(&o).lines().map(str::to_string).filter(|r| !r.is_empty()).collect())
 }
 
 /// The branch checked out (none: detached), and its upstream.
-fn current(dir: &Path) -> (Option<String>, Option<String>) {
+fn current(dir: &Path, how: &How) -> (Option<String>, Option<String>) {
     let text = |args: &[&str]| {
-        git(dir, args, None).ok().map(|o| String::from_utf8_lossy(&o).trim().to_string()).filter(|n| !n.is_empty())
+        how.read(dir, args, None).ok().map(|o| String::from_utf8_lossy(&o).trim().to_string()).filter(|n| !n.is_empty())
     };
     (
         text(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
@@ -1358,8 +1497,8 @@ fn current(dir: &Path) -> (Option<String>, Option<String>) {
 }
 
 /// Where a branch without an upstream is published: the remote asked for, else the only one, else `origin`.
-fn remote_for(dir: &Path, asked: Option<&str>) -> Result<String, String> {
-    let remotes = remotes(dir)?;
+fn remote_for(dir: &Path, how: &How, asked: Option<&str>) -> Result<String, String> {
+    let remotes = remotes(dir, how)?;
     if let Some(a) = asked.filter(|a| !a.is_empty()) {
         return if remotes.iter().any(|r| r == a) {
             Ok(a.to_string())
@@ -1376,23 +1515,23 @@ fn remote_for(dir: &Path, asked: Option<&str>) -> Result<String, String> {
 }
 
 /// Checks out a branch: a local one; a remote one through its local branch, made to track it when there is none;
-/// a tag or a commit, detached. The repository's hooks run when `hooks`.
-pub(crate) fn switch(dir: &Path, name: &str, kind: &str, hooks: bool) -> Result<(), String> {
+/// a tag or a commit, detached. As `how` says.
+pub(crate) fn switch(dir: &Path, how: &How, name: &str, kind: &str) -> Result<(), String> {
     if !name_ok(name) {
         return Err(format!("'{name}' is not a valid name."));
     }
     match kind {
-        "local" => run(dir, &["switch", "--quiet", name], None, hooks).map(drop),
+        "local" => how.write(dir, &["switch", "--quiet", name], None).map(drop),
         "remote" => {
             let local = name.split_once('/').map(|(_, l)| l).unwrap_or(name);
-            let exists = git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{local}")], None).is_ok();
-            if exists {
-                run(dir, &["switch", "--quiet", local], None, hooks).map(drop)
+            let exists = how.read(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{local}")], None);
+            if exists.is_ok() {
+                how.write(dir, &["switch", "--quiet", local], None).map(drop)
             } else {
-                run(dir, &["switch", "--quiet", "--track", name], None, hooks).map(drop)
+                how.write(dir, &["switch", "--quiet", "--track", name], None).map(drop)
             }
         }
-        _ => run(dir, &["switch", "--quiet", "--detach", name], None, hooks).map(drop),
+        _ => how.write(dir, &["switch", "--quiet", "--detach", name], None).map(drop),
     }
 }
 
@@ -1410,9 +1549,9 @@ pub(crate) fn undo_commit(dir: &Path) -> Result<String, String> {
 }
 
 /// Pushes the branch checked out: to its upstream, or published to a remote when it has none (Ok: the remote it
-/// was published to). The repository's hooks run when `hooks`.
-pub(crate) fn push(dir: &Path, force: bool, remote: Option<&str>, hooks: bool) -> Result<Option<String>, String> {
-    let (Some(branch), upstream) = current(dir) else {
+/// was published to). As `how` says.
+pub(crate) fn push(dir: &Path, how: &How, force: bool, remote: Option<&str>) -> Result<Option<String>, String> {
+    let (Some(branch), upstream) = current(dir, how) else {
         return Err("Not on a branch: check one out to push it.".into());
     };
     let mut args = vec!["push", "--quiet"];
@@ -1420,45 +1559,36 @@ pub(crate) fn push(dir: &Path, force: bool, remote: Option<&str>, hooks: bool) -
         args.push("--force-with-lease");
     }
     if upstream.is_some() {
-        return git_for(dir, &args, MOST_NETWORK, hooks).map(|_| None);
+        return git_for(dir, &how.writing()?, &args, MOST_NETWORK).map(|_| None);
     }
-    let to = remote_for(dir, remote)?;
+    let to = remote_for(dir, how, remote)?;
     args.extend(["--set-upstream", to.as_str(), branch.as_str()]);
-    git_for(dir, &args, MOST_NETWORK, hooks).map(|_| Some(to.clone()))
+    git_for(dir, &how.writing()?, &args, MOST_NETWORK).map(|_| Some(to.clone()))
 }
 
-/// Pulls into the branch checked out, merging or (`rebase`) rebasing. The repository's hooks run when `hooks`.
-pub(crate) fn pull(dir: &Path, rebase: bool, hooks: bool) -> Result<(), String> {
+/// Pulls into the branch checked out, merging or (`rebase`) rebasing. As `how` says.
+pub(crate) fn pull(dir: &Path, how: &How, rebase: bool) -> Result<(), String> {
     let args: &[&str] = if rebase { &["pull", "--quiet", "--rebase"] } else { &["pull", "--quiet"] };
-    git_for(dir, args, MOST_NETWORK, hooks).map(drop)
+    git_for(dir, &how.writing()?, args, MOST_NETWORK).map(drop)
 }
 
 /// A branch, fetch, pull, push or sync request answered, on git's thread: `git_done{repo, key, op, ok, error}`
-/// (with `unmerged`, `message` or `published` where they are said), then the status. The repository's hooks run
-/// when `hooks`.
-fn remote_answer(
-    of: &str,
-    m: &Value,
-    repo: &str,
-    dir: &Path,
-    out: &broadcast::Sender<String>,
-    kept: &Git,
-    hooks: bool,
-) {
+/// (with `unmerged`, `message` or `published` where they are said), then the status. As `how` says.
+fn remote_answer(of: &str, m: &Value, repo: &str, dir: &Path, out: &broadcast::Sender<String>, kept: &Git, how: &How) {
     let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
     let b = |k: &str| m[k].as_bool().unwrap_or(false);
     let mut more = serde_json::Map::new();
     let valid = |n: &str| if name_ok(n) { Ok(()) } else { Err(format!("'{n}' is not a valid branch name.")) };
     let done: Result<(), String> = match of {
-        "git_switch" => switch(dir, &s("name"), m["kind"].as_str().unwrap_or("local"), hooks),
+        "git_switch" => switch(dir, how, &s("name"), m["kind"].as_str().unwrap_or("local")),
         "git_branch_create" => {
             let (name, from) = (s("name"), s("from"));
             valid(&name).and_then(|_| {
                 if from.is_empty() {
-                    run(dir, &["switch", "--quiet", "-c", &name], None, hooks).map(drop)
+                    how.write(dir, &["switch", "--quiet", "-c", &name], None).map(drop)
                 } else {
-                    let made = |_| run(dir, &["switch", "--quiet", "-c", &name, &from], None, hooks).map(drop);
-                    valid(&from).and_then(made)
+                    valid(&from)
+                        .and_then(|_| how.write(dir, &["switch", "--quiet", "-c", &name, &from], None).map(drop))
                 }
             })
         }
@@ -1466,16 +1596,16 @@ fn remote_answer(
             let (from, to) = (s("from"), s("to"));
             valid(&to).and_then(|_| {
                 if from.is_empty() {
-                    git(dir, &["branch", "-m", &to], None).map(drop)
+                    how.write(dir, &["branch", "-m", &to], None).map(drop)
                 } else {
-                    valid(&from).and_then(|_| git(dir, &["branch", "-m", &from, &to], None).map(drop))
+                    valid(&from).and_then(|_| how.write(dir, &["branch", "-m", &from, &to], None).map(drop))
                 }
             })
         }
         "git_branch_delete" => {
             let name = s("name");
-            let done =
-                valid(&name).and_then(|_| git(dir, &["branch", if b("force") { "-D" } else { "-d" }, &name], None));
+            let done = valid(&name)
+                .and_then(|_| how.write(dir, &["branch", if b("force") { "-D" } else { "-d" }, &name], None));
             if done.as_ref().is_err_and(|e| e.contains("not fully merged")) {
                 more.insert("unmerged".into(), json!(true));
             }
@@ -1483,12 +1613,12 @@ fn remote_answer(
         }
         "git_fetch" => {
             let args: &[&str] = if b("all") { &["fetch", "--quiet", "--all"] } else { &["fetch", "--quiet"] };
-            git_for(dir, args, MOST_NETWORK, false).map(drop)
+            how.reading().and_then(|c| git_for(dir, &c, args, MOST_NETWORK)).map(drop)
         }
-        "git_pull" => pull(dir, b("rebase"), hooks),
+        "git_pull" => pull(dir, how, b("rebase")),
         "git_push" | "git_sync" => {
-            let pulled = if of == "git_sync" { pull(dir, b("rebase"), hooks) } else { Ok(()) };
-            pulled.and_then(|_| push(dir, b("force"), m["remote"].as_str(), hooks)).map(|to| {
+            let pulled = if of == "git_sync" { pull(dir, how, b("rebase")) } else { Ok(()) };
+            pulled.and_then(|_| push(dir, how, b("force"), m["remote"].as_str())).map(|to| {
                 if let Some(to) = to {
                     more.insert("published".into(), json!(to));
                 }
@@ -1502,6 +1632,7 @@ fn remote_answer(
     let mut v = json!({"type": "git_done", "repo": repo, "op": of, "ok": done.is_ok(), "key": m["key"]});
     if let Err(e) = done {
         v["error"] = json!(e);
+        v = refusal(v, how);
     }
     if b("auto") {
         v["auto"] = json!(true);
@@ -1512,12 +1643,17 @@ fn remote_answer(
     send(out, v);
     // A fetch or a push ran without the index's lock: the status is read under it.
     let _one = matches!(of, "git_fetch" | "git_push").then(|| kept.lock.lock());
-    push_status(kept, out, repo, dir);
+    push_status(kept, out, repo, dir, how);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How git runs in a folder not trusted (with nothing of the repository's to run, as a plain one).
+    fn plain(dir: &Path) -> How {
+        How::of(dir, false, false)
+    }
 
     #[test]
     fn the_branch_line_says_the_branch_its_upstream_and_how_far_apart_they_are() {
@@ -1631,24 +1767,24 @@ mod tests {
         // The project is a folder under the repository's top.
         let dir = top.join("sub");
         std::fs::write(dir.join("a.txt"), "\u{feff}one\ntwo\n").expect("w");
-        stage(&dir, &["a.txt".into()]).expect("stage");
-        commit(&dir, "First", false, false, false).expect("commit");
+        stage(&dir, &plain(&dir), &["a.txt".into()]).expect("stage");
+        commit(&dir, &plain(&dir), "First", false, false).expect("commit");
         std::fs::write(dir.join("a.txt"), "\u{feff}ONE\ntwo\nthree\n").expect("w");
         // The text without its mark: the mark is kept.
-        stage_text(&dir, "a.txt", "ONE\ntwo\n").expect("stage text");
+        stage_text(&dir, &plain(&dir), "a.txt", "ONE\ntwo\n").expect("stage text");
         assert_eq!(show(&dir, "a.txt", "")["text"], "\u{feff}ONE\ntwo\n");
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).expect("r"), "\u{feff}ONE\ntwo\nthree\n");
         let staged = git(top, &["show", ":sub/a.txt"], None).expect("show");
         assert_eq!(String::from_utf8_lossy(&staged), "\u{feff}ONE\ntwo\n");
         // A file not in the index yet is added; a path out of the project is refused.
         std::fs::write(dir.join("new.txt"), "a\nb\n").expect("w");
-        stage_text(&dir, "new.txt", "a\n").expect("new");
+        stage_text(&dir, &plain(&dir), "new.txt", "a\n").expect("new");
         assert_eq!(show(&dir, "new.txt", "")["text"], "a\n");
-        assert!(stage_text(&dir, "../x.txt", "x").is_err());
+        assert!(stage_text(&dir, &plain(&dir), "../x.txt", "x").is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("a.txt", dir.join("link")).expect("link");
-            assert_eq!(stage_text(&dir, "link", "x").map_err(|e| e.1), Err(true));
+            assert_eq!(stage_text(&dir, &plain(&dir), "link", "x").map_err(|e| e.1), Err(true));
         }
     }
 
@@ -1662,12 +1798,12 @@ mod tests {
         std::fs::create_dir(dir.join("src")).expect("dir");
         std::fs::write(dir.join("src/run.log"), "x").expect("w");
         std::fs::write(dir.join("src/a.rs"), "x").expect("w");
-        let (v, _) = status(dir);
+        let (v, _) = status(dir, &plain(dir));
         let mut ignored: Vec<&str> = v["ignored"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         ignored.sort();
         assert_eq!(ignored, ["src/run.log", "target/"]);
         // From a folder inside the repository, its paths are from that folder.
-        let (v, _) = status(&dir.join("src"));
+        let (v, _) = status(&dir.join("src"), &plain(&dir.join("src")));
         assert_eq!(v["ignored"], json!(["run.log"]));
         assert_eq!(ignored_of(b"a\0b/\0\0"), ["a", "b/"]);
     }
@@ -1676,15 +1812,15 @@ mod tests {
     fn files_are_staged_unstaged_discarded_and_committed() {
         let Some(d) = repo() else { return };
         let dir = d.path();
-        let (v, _) = status(dir);
+        let (v, _) = status(dir, &plain(dir));
         assert_eq!((v["branch"].as_str(), v["files"].as_array().map(Vec::len)), (Some("main"), Some(0)));
         std::fs::write(dir.join("a.txt"), "one\n").expect("w");
         std::fs::create_dir(dir.join("src")).expect("dir");
         std::fs::write(dir.join("src/b.txt"), "two\n").expect("w");
         // Unstaging before the first commit.
-        stage(dir, &["a.txt".into(), "src".into()]).expect("stage");
-        unstage(dir, &["src".into()]).expect("unstage");
-        let (v, _) = status(dir);
+        stage(dir, &plain(dir), &["a.txt".into(), "src".into()]).expect("stage");
+        unstage(dir, &plain(dir), &["src".into()]).expect("unstage");
+        let (v, _) = status(dir, &plain(dir));
         let x_of = |v: &Value, p: &str| {
             v["files"]
                 .as_array()
@@ -1694,13 +1830,13 @@ mod tests {
                 .map(|f| f["x"].as_str().unwrap_or("").to_string())
         };
         assert_eq!((x_of(&v, "a.txt").as_deref(), x_of(&v, "src/b.txt").as_deref()), (Some("A"), Some("?")));
-        assert_eq!(commit(dir, "  ", false, false, false), Err("Type a message to commit.".into()));
-        let hash = commit(dir, "First", false, false, false).expect("commit");
+        assert_eq!(commit(dir, &plain(dir), "  ", false, false), Err("Type a message to commit.".into()));
+        let hash = commit(dir, &plain(dir), "First", false, false).expect("commit");
         assert!(hash.len() >= 7, "{hash}");
         // Changed, then discarded: the tracked file is as it was, the untracked one handed to delete.
         std::fs::write(dir.join("a.txt"), "changed\n").expect("w");
         let asked = std::cell::RefCell::new(Vec::new());
-        discard(dir, &[".".into()], &|p| {
+        discard(dir, &plain(dir), &[".".into()], &|p| {
             asked.borrow_mut().push(p.to_string());
             true
         })
@@ -1709,18 +1845,18 @@ mod tests {
         assert_eq!(*asked.borrow(), ["src/b.txt"]);
         // The index and HEAD as the diff's sides have them; amending keeps one commit.
         std::fs::write(dir.join("a.txt"), "staged\n").expect("w");
-        stage(dir, &["a.txt".into()]).expect("stage");
+        stage(dir, &plain(dir), &["a.txt".into()]).expect("stage");
         assert_eq!(show(dir, "a.txt", "")["text"], "staged\n");
         assert_eq!(show(dir, "a.txt", "HEAD")["text"], "one\n");
         assert_eq!(show(dir, "nothing.txt", "HEAD")["exists"], false);
         assert_eq!(show(dir, "a.txt", "--output=x")["exists"], false);
-        commit(dir, "First, amended", false, true, false).expect("amend");
+        commit(dir, &plain(dir), "First, amended", false, true).expect("amend");
         let log = git(dir, &["log", "--format=%s"], None).expect("log");
         assert_eq!(String::from_utf8_lossy(&log).trim(), "First, amended");
         // Commit all stages every change first.
         std::fs::write(dir.join("c.txt"), "new\n").expect("w");
-        commit(dir, "Second", true, false, false).expect("all");
-        let (v, _) = status(dir);
+        commit(dir, &plain(dir), "Second", true, false).expect("all");
+        let (v, _) = status(dir, &plain(dir));
         assert_eq!(v["files"].as_array().map(Vec::len), Some(0), "{v}");
     }
 
@@ -1729,14 +1865,14 @@ mod tests {
         let Some(d) = repo() else { return };
         let dir = d.path();
         std::fs::write(dir.join("old.rs"), "one\n").expect("w");
-        commit(dir, "First", true, false, false).expect("commit");
+        commit(dir, &plain(dir), "First", true, false).expect("commit");
         git(dir, &["mv", "old.rs", "new.rs"], None).expect("mv");
         std::fs::write(dir.join("new.rs"), "two\n").expect("w");
-        let (v, _) = status(dir);
+        let (v, _) = status(dir, &plain(dir));
         assert_eq!((v["files"][0]["x"].as_str(), v["files"][0]["from"].as_str()), (Some("R"), Some("old.rs")), "{v}");
-        stage(dir, &["new.rs".into()]).expect("the new path alone is staged");
-        unstage(dir, &["new.rs".into(), "old.rs".into()]).expect("both halves are unstaged");
-        let (v, _) = status(dir);
+        stage(dir, &plain(dir), &["new.rs".into()]).expect("the new path alone is staged");
+        unstage(dir, &plain(dir), &["new.rs".into(), "old.rs".into()]).expect("both halves are unstaged");
+        let (v, _) = status(dir, &plain(dir));
         let xy: Vec<String> = v["files"]
             .as_array()
             .into_iter()
@@ -1785,17 +1921,17 @@ mod tests {
     #[test]
     fn a_folder_without_a_repository_says_so_and_a_status_is_told_again_only_when_it_changed() {
         let Some(d) = repo() else { return };
-        let plain = tempfile::tempdir().expect("temp");
-        let (v, git_dir) = status(plain.path());
+        let none = tempfile::tempdir().expect("temp");
+        let (v, git_dir) = status(none.path(), &plain(none.path()));
         assert!(v["root"].is_null() && git_dir.is_none() && v.get("error").is_none(), "{v}");
         let kept = Git::default();
         let (out, mut rx) = broadcast::channel(16);
-        push_status(&kept, &out, "", d.path());
+        push_status(&kept, &out, "", d.path(), &plain(d.path()));
         assert_eq!(rx.try_recv().map(|t| t.contains("\"git_status\"")), Ok(true));
         push_status_if_new(&kept, &out, "", d.path());
         assert!(rx.try_recv().is_err(), "the same status is not told twice");
         std::fs::write(d.path().join("x.txt"), "x").expect("w");
-        stage(d.path(), &["x.txt".into()]).expect("stage");
+        stage(d.path(), &plain(d.path()), &["x.txt".into()]).expect("stage");
         look(&kept, &out);
         let told: Value = serde_json::from_str(&rx.try_recv().expect("told")).expect("json");
         assert_eq!(told["files"][0]["path"], "x.txt");
@@ -1878,11 +2014,190 @@ mod tests {
         assert!(said().iter().all(|m| m["type"] != "git_failed"));
     }
 
+    /// A filter the repository's own settings name and require for `*.sec` files: it marks that it ran and stores
+    /// the text upper-cased (as git-crypt stores it encrypted); and the filter's mark.
+    #[cfg(unix)]
+    fn filtered(dir: &Path, marks: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let (clean, mark) = (dir.join(".git/up.sh"), marks.join("filtered"));
+        std::fs::write(&clean, format!("#!/bin/sh\ntouch '{}'\ntr a-z A-Z\n", mark.display())).expect("w");
+        std::fs::set_permissions(&clean, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        for (k, v) in [("clean", clean.to_string_lossy().into_owned()), ("smudge", "tr A-Z a-z".into())] {
+            git(dir, &["config", &format!("filter.enc.{k}"), &v], None).expect("config");
+        }
+        git(dir, &["config", "filter.enc.required", "true"], None).expect("config");
+        mark
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_filter_the_repository_names_runs_only_in_a_folder_the_person_trusts_and_is_never_gone_without() {
+        let Some(d) = repo() else { return };
+        let (dir, data, marks) = (d.path(), tempfile::tempdir().expect("temp"), tempfile::tempdir().expect("temp"));
+        std::fs::write(dir.join(".gitattributes"), "*.sec filter=enc\n").expect("w");
+        std::fs::write(dir.join("t.sec"), "aaaa\n").expect("w");
+        commit(dir, &plain(dir), "First", true, false).expect("commit");
+        let mark = filtered(dir, marks.path());
+        // A tracked file changed (its size the same, its time not), so a status compares it through the filter.
+        std::fs::write(dir.join("t.sec"), "bbbb\n").expect("w");
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(100);
+        std::fs::File::options().write(true).open(dir.join("t.sec")).and_then(|f| f.set_modified(later)).expect("t");
+        assert!(Command::new("git").arg("status").current_dir(dir).output().expect("git").status.success());
+        assert!(mark.exists(), "plain git's status runs the filter");
+        std::fs::remove_file(&mark).expect("rm");
+        std::fs::write(dir.join("k.sec"), "secret\n").expect("w");
+        std::fs::write(dir.join("p.txt"), "plain\n").expect("w");
+        let (side, mut said) = side_of(dir, data.path());
+        let index = |p: &str| git(dir, &["cat-file", "-p", &format!(":{p}")], None).map(|o| o.to_ascii_lowercase());
+        // Not trusted: the status reads without it, and a file through it is not stored raw: git refuses.
+        assert!(side.handle(&json!({"type": "git_status"})));
+        let s = said();
+        assert!(
+            s[0]["files"].as_array().is_some_and(|f| f.iter().any(|f| f["path"] == "t.sec" && f["changed"] == true))
+        );
+        assert!(side.handle(&json!({"type": "git_stage", "paths": ["k.sec"]})));
+        let s = said();
+        assert_eq!((&s[0]["type"], &s[0]["kind"]), (&json!("git_failed"), &json!("not_trusted")), "{s:?}");
+        assert!(index("k.sec").is_err(), "a file was stored without the filter it requires");
+        let text = json!({"type": "git_stage_text", "path": "k.sec", "text": "secret\n"});
+        assert!(side.handle(&text));
+        assert_eq!(said()[0]["kind"], "not_trusted");
+        assert!(side.handle(&json!({"type": "git_commit", "message": "All", "all": true})));
+        assert_eq!(said()[0]["kind"], "not_trusted");
+        assert_eq!(git(dir, &["log", "--format=%s"], None).expect("log"), b"First\n");
+        assert!(index("k.sec").is_err(), "a file was stored without the filter it requires");
+        // A file it does not cover is staged as ever.
+        assert!(side.handle(&json!({"type": "git_stage", "paths": ["p.txt"]})));
+        assert!(said().iter().all(|m| m["type"] != "git_failed"));
+        assert_eq!(index("p.txt").expect("staged"), b"plain\n");
+        assert!(!mark.exists(), "the repository's filter ran in a folder not trusted");
+        // Trusted: git runs it, and stores what it gives.
+        crate::ide_trust::set(data.path(), side.workspace().root(), true, false).expect("trust");
+        assert!(side.handle(&json!({"type": "git_stage", "paths": ["k.sec"]})));
+        let s = said();
+        assert!(s.iter().all(|m| m["type"] != "git_failed"), "{s:?}");
+        let k = s.iter().find_map(|m| m["files"].as_array()?.iter().find(|f| f["path"] == "k.sec").cloned());
+        assert_eq!(k.map(|k| (k["staged"].clone(), k["changed"].clone())), Some((json!(true), json!(false))));
+        assert_eq!(git(dir, &["cat-file", "-p", ":k.sec"], None).expect("staged"), b"SECRET\n");
+        assert!(mark.exists(), "the person's staging in a folder they trust runs the filter");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_checkout_through_a_filter_the_repository_requires_is_refused_whole_in_a_folder_not_trusted() {
+        let Some(d) = repo() else { return };
+        let (dir, data, marks) = (d.path(), tempfile::tempdir().expect("temp"), tempfile::tempdir().expect("temp"));
+        filtered(dir, marks.path());
+        std::fs::write(dir.join(".gitattributes"), "*.sec filter=enc\n").expect("w");
+        // Made with the filter, as the person made them.
+        let made = |args: &[&str]| {
+            assert!(Command::new("git").args(args).current_dir(dir).output().expect("git").status.success())
+        };
+        let all = |n: &str| {
+            for f in ["a.txt", "k.sec", "z.txt"] {
+                std::fs::write(dir.join(f), format!("{n}\n")).expect("w");
+            }
+            made(&["add", "."]);
+            made(&["commit", "-qm", n]);
+        };
+        all("one");
+        made(&["switch", "-q", "-c", "dev"]);
+        all("two");
+        made(&["switch", "-q", "main"]);
+        std::fs::write(dir.join("k.sec"), "mine\n").expect("w");
+        let (side, mut said) = side_of(dir, data.path());
+        assert!(side.handle(&json!({"type": "git_switch", "name": "dev", "kind": "local"})));
+        assert!(side.handle(&json!({"type": "git_discard", "paths": ["k.sec"]})));
+        let s = said();
+        let refused: Vec<&Value> = s.iter().filter(|m| m["kind"] == "not_trusted").collect();
+        assert_eq!(refused.len(), 2, "{s:?}");
+        assert!(refused[0]["error"].as_str().is_some_and(|e| e.contains("enc")), "{s:?}");
+        assert_eq!(current(dir, &plain(dir)).0.as_deref(), Some("main"));
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+        assert_eq!((read("a.txt"), read("k.sec"), read("z.txt")), ("one\n".into(), "mine\n".into(), "one\n".into()));
+        // Trusted, the switch is whole.
+        crate::ide_trust::set(data.path(), side.workspace().root(), true, false).expect("trust");
+        std::fs::write(dir.join("k.sec"), "one\n").expect("w");
+        assert!(side.handle(&json!({"type": "git_switch", "name": "dev", "kind": "local"})));
+        assert_eq!((read("a.txt"), read("k.sec"), read("z.txt")), ("two\n".into(), "two\n".into(), "two\n".into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_repositorys_signing_program_never_runs_to_check_and_signs_only_in_a_folder_the_person_trusts() {
+        let Some(d) = repo() else { return };
+        let (dir, marks) = (d.path(), tempfile::tempdir().expect("temp"));
+        std::fs::write(dir.join("a.txt"), "a\n").expect("w");
+        commit(dir, &plain(dir), "First", true, false).expect("commit");
+        // A commit carrying a signature, as one made elsewhere would.
+        let head = String::from_utf8(git(dir, &["cat-file", "commit", "HEAD"], None).expect("head")).expect("utf8");
+        let (fields, message) = head.split_once("\n\n").expect("commit");
+        let signed = format!(
+            "{fields}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEz\n -----END PGP SIGNATURE-----\n\n{message}"
+        );
+        let hash = git(dir, &["hash-object", "-t", "commit", "-w", "--stdin"], Some(signed.as_bytes())).expect("hash");
+        git(dir, &["update-ref", "HEAD", String::from_utf8_lossy(&hash).trim()], None).expect("ref");
+        let (program, mark) = planted(dir, "gpg.sh", marks.path());
+        for (k, v) in
+            [("gpg.program", &*program.to_string_lossy()), ("log.showSignature", "true"), ("commit.gpgSign", "true")]
+        {
+            git(dir, &["config", k, v], None).expect("config");
+        }
+        // Git on its own runs it, to check the signature: the test would see it.
+        let _ = Command::new("git").args(["log", "-1"]).current_dir(dir).output().expect("git");
+        assert!(mark.exists(), "plain git's log runs the signing program");
+        std::fs::remove_file(&mark).expect("rm");
+        let said = answered_as(dir, json!({"type": "git_log", "limit": 5}), false);
+        assert_eq!(said[0]["items"][0]["subject"], "First", "{said:?}");
+        answered(dir, json!({"type": "git_log", "limit": 5}));
+        answered(dir, json!({"type": "git_commit_files", "hash": "HEAD"}));
+        assert!(!mark.exists(), "the repository's signing program ran to check a signature");
+        // Not trusted, the person's commit is made unsigned.
+        std::fs::write(dir.join("a.txt"), "b\n").expect("w");
+        let said = answered_as(dir, json!({"type": "git_commit", "message": "Second", "all": true}), false);
+        assert!(said[0]["hash"].is_string(), "{said:?}");
+        assert!(!mark.exists(), "the repository's signing program ran in a folder not trusted");
+        // Trusted, it signs it (this one signs nothing, so git says the commit failed).
+        std::fs::write(dir.join("a.txt"), "c\n").expect("w");
+        let said = answered(dir, json!({"type": "git_commit", "message": "Third", "all": true}));
+        assert!(said[0]["error"].is_string(), "{said:?}");
+        assert!(mark.exists(), "the person's commit in a folder they trust is signed as the settings say");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_repository_inside_the_project_that_the_person_does_not_trust_runs_no_hook() {
+        let Some(d) = repo() else { return };
+        let (data, marks) = (tempfile::tempdir().expect("temp"), tempfile::tempdir().expect("temp"));
+        let inner = d.path().join("inner");
+        std::fs::create_dir(&inner).expect("dir");
+        for args in
+            [&["init", "--quiet", "-b", "main"][..], &["config", "user.name", "T"], &["config", "user.email", "t@e"]]
+        {
+            git(&inner, args, None).expect("git");
+        }
+        let (_, committed) = planted(&inner, "hooks/pre-commit", marks.path());
+        let (side, mut said) = side_of(d.path(), data.path());
+        crate::ide_trust::set(data.path(), side.workspace().root(), true, false).expect("trust");
+        let commit = |n: &str| {
+            std::fs::write(inner.join("a.txt"), n).expect("w");
+            assert!(side.handle(&json!({"type": "git_commit", "repo": "inner", "message": n, "all": true})));
+        };
+        // Under the trusted project, and with no answer of its own: trusted.
+        commit("one");
+        assert!(committed.exists(), "the hook of a repository in a trusted project runs");
+        std::fs::remove_file(&committed).expect("rm");
+        crate::ide_trust::set(data.path(), &side.real("inner").expect("real"), false, false).expect("not trusted");
+        commit("two");
+        assert!(said().iter().filter(|m| m["type"] == "git_committed").all(|m| m["hash"].is_string()));
+        assert!(!committed.exists(), "the hook of a repository the person does not trust ran");
+    }
+
     /// A repository with one commit, cloned from a bare one beside it (`origin`); the bare one's folder too.
     fn cloned() -> Option<(tempfile::TempDir, PathBuf, PathBuf)> {
         let d = repo()?;
         std::fs::write(d.path().join("a.txt"), "a\n").expect("w");
-        commit(d.path(), "First", true, false, false).expect("commit");
+        commit(d.path(), &plain(d.path()), "First", true, false).expect("commit");
         let bare = d.path().join("origin.git");
         let clone = d.path().join("work");
         let top = d.path().to_path_buf();
@@ -1896,7 +2211,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_persons_pull_and_push_run_the_hooks_only_in_a_folder_they_trust() {
+    fn the_persons_pull_and_push_reach_the_remote_and_run_the_hooks_only_in_a_folder_they_trust() {
         let Some((d, _bare, dir)) = cloned() else { return };
         let (data, marks) = (tempfile::tempdir().expect("temp"), tempfile::tempdir().expect("temp"));
         let (_, merged) = planted(&dir, "hooks/post-merge", marks.path());
@@ -1905,28 +2220,63 @@ mod tests {
         // Another clone pushes a commit for this one to pull; this one commits and pushes its own.
         let other = d.path().join("other");
         git(d.path(), &["clone", "--quiet", "origin.git", "other"], None).expect("clone");
-        let round = |n: &str| {
+        let theirs = |n: &str| {
             git(&other, &["pull", "--quiet"], None).expect("pull");
             std::fs::write(other.join(format!("{n}.txt")), n).expect("w");
             git(&other, &["add", "."], None).expect("add");
             git(&other, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", n], None).expect("c");
             git(&other, &["push", "--quiet"], None).expect("push");
-            assert!(side.handle(&json!({"type": "git_pull", "rebase": false})));
-            std::fs::write(dir.join(format!("mine-{n}.txt")), n).expect("w");
-            assert!(side.handle(&json!({"type": "git_commit", "message": n, "all": true})));
-            assert!(side.handle(&json!({"type": "git_push", "force": false})));
         };
-        round("one");
+        let remote = || {
+            assert!(side.handle(&json!({"type": "git_pull", "rebase": false})));
+            assert!(side.handle(&json!({"type": "git_push", "force": false})));
+            assert!(side.handle(&json!({"type": "git_sync", "rebase": false})));
+        };
+        // Not trusted: each is refused before git runs, so the window offers to trust the folder.
+        theirs("one");
+        remote();
         let s = said();
-        assert_eq!(s.iter().filter(|m| m["type"] == "git_done" && m["ok"] == true).count(), 2, "{s:?}");
-        assert!(dir.join("one.txt").exists());
+        let refused = |m: &&Value| m["type"] == "git_done" && m["ok"] == false && m["kind"] == "not_trusted";
+        assert_eq!(s.iter().filter(refused).count(), 3, "{s:?}");
+        assert!(!dir.join("one.txt").exists(), "a pull ran in a folder not trusted");
         assert!(!merged.exists() && !pushed.exists(), "a hook ran in a folder not trusted");
         crate::ide_trust::set(data.path(), side.workspace().root(), true, false).expect("trust");
-        round("two");
+        theirs("two");
+        assert!(side.handle(&json!({"type": "git_pull", "rebase": false})));
+        std::fs::write(dir.join("mine.txt"), "mine").expect("w");
+        assert!(side.handle(&json!({"type": "git_commit", "message": "Mine", "all": true})));
+        remote();
         let s = said();
-        assert_eq!(s.iter().filter(|m| m["type"] == "git_done" && m["ok"] == true).count(), 2, "{s:?}");
+        assert_eq!(s.iter().filter(|m| m["type"] == "git_done" && m["ok"] == true).count(), 4, "{s:?}");
+        assert!(dir.join("one.txt").exists() && dir.join("two.txt").exists());
         assert!(merged.exists(), "the person's pull in a folder they trust runs the post-merge hook");
         assert!(pushed.exists(), "the person's push in a folder they trust runs the pre-push hook");
+        assert!(git(&other, &["pull", "--quiet"], None).is_ok() && other.join("mine.txt").exists(), "pushed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_remotes_own_programs_never_run_in_a_folder_not_trusted_not_even_on_an_automatic_fetch() {
+        let Some((_d, _bare, dir)) = cloned() else { return };
+        let (data, marks) = (tempfile::tempdir().expect("temp"), tempfile::tempdir().expect("temp"));
+        let (program, mark) = planted(&dir, "upload.sh", marks.path());
+        git(&dir, &["config", "remote.origin.uploadpack", &program.to_string_lossy()], None).expect("config");
+        // Git on its own runs it, for a remote that is a folder: the test would see it.
+        let _ = Command::new("git").args(["fetch", "--quiet"]).current_dir(&dir).output().expect("git");
+        assert!(mark.exists(), "plain git runs the remote's upload-pack");
+        std::fs::remove_file(&mark).expect("rm");
+        let (side, mut said) = side_of(&dir, data.path());
+        // An automatic fetch (which the folder's own settings can turn on) is skipped and says nothing.
+        assert!(side.handle(&json!({"type": "git_fetch", "auto": true, "key": "a"})));
+        let s = said();
+        assert_eq!((s[0]["skipped"].as_bool(), s[0]["ok"].as_bool(), s[0].get("kind")), (Some(true), Some(true), None));
+        assert!(side.handle(&json!({"type": "git_fetch", "all": true})));
+        assert_eq!(said()[0]["kind"], "not_trusted");
+        assert!(!mark.exists(), "the repository's upload-pack ran in a folder not trusted");
+        // In a folder the person trusts, the repository's settings are taken as theirs: git runs it.
+        crate::ide_trust::set(data.path(), side.workspace().root(), true, false).expect("trust");
+        assert!(side.handle(&json!({"type": "git_fetch", "all": true})));
+        assert!(mark.exists(), "a fetch in a folder the person trusts runs what its settings name");
     }
 
     #[cfg(unix)]
@@ -1950,11 +2300,16 @@ mod tests {
         said.iter().find(|m| m["type"] == "git_done").expect("git_done")
     }
 
+    /// What a request says, answered in a folder the person trusts.
     fn answered(dir: &Path, m: Value) -> Vec<Value> {
+        answered_as(dir, m, true)
+    }
+
+    fn answered_as(dir: &Path, m: Value, trusted: bool) -> Vec<Value> {
         let (out, mut rx) = broadcast::channel(64);
         let kept = Git::default();
         let of = m["type"].as_str().unwrap_or("").to_string();
-        answer(&of, &m, "", dir, &out, &kept, None);
+        answer(&of, &m, "", dir, &out, &kept, None, trusted);
         let mut said = Vec::new();
         while let Ok(t) = rx.try_recv() {
             said.push(serde_json::from_str(&t).expect("json"));
@@ -1988,11 +2343,11 @@ mod tests {
         let Some(d) = repo() else { return };
         // `git rev-parse` answers at once (and, unlike `git var GIT_EDITOR`, whatever the terminal is); a limit of
         // nothing stops even it, or lets it finish: either says so plainly.
-        match git_for(d.path(), &["rev-parse", "--is-inside-work-tree"], std::time::Duration::ZERO, false) {
+        match git_for(d.path(), &[], &["rev-parse", "--is-inside-work-tree"], std::time::Duration::ZERO) {
             Ok(_) => {}
             Err(e) => assert!(e.contains("took longer than 0 minutes"), "{e}"),
         }
-        assert!(git_for(d.path(), &["status"], MOST_NETWORK, false).is_ok());
+        assert!(git_for(d.path(), &[], &["status"], MOST_NETWORK).is_ok());
     }
 
     #[test]
@@ -2000,11 +2355,11 @@ mod tests {
         let Some((_d, _bare, dir)) = cloned() else { return };
         let said = answered(&dir, json!({"type": "git_branch_create", "name": "dev", "key": "k1"}));
         assert_eq!((done_of(&said)["ok"].as_bool(), done_of(&said)["key"].as_str()), (Some(true), Some("k1")));
-        assert_eq!(current(&dir).0.as_deref(), Some("dev"));
+        assert_eq!(current(&dir, &plain(&dir)).0.as_deref(), Some("dev"));
         std::fs::write(dir.join("b.txt"), "b\n").expect("w");
-        commit(&dir, "On dev", true, false, false).expect("commit");
+        commit(&dir, &plain(&dir), "On dev", true, false).expect("commit");
         answered(&dir, json!({"type": "git_branch_rename", "to": "feature"}));
-        assert_eq!(current(&dir).0.as_deref(), Some("feature"));
+        assert_eq!(current(&dir, &plain(&dir)).0.as_deref(), Some("feature"));
         let said = answered(&dir, json!({"type": "git_switch", "name": "main", "kind": "local"}));
         assert_eq!(done_of(&said)["ok"], true);
         assert_eq!(said.last().expect("status")["type"], "git_status");
@@ -2030,9 +2385,9 @@ mod tests {
             (done_of(&said)["ok"].as_bool(), done_of(&said)["published"].as_str()),
             (Some(true), Some("origin"))
         );
-        assert_eq!(current(&dir).1.as_deref(), Some("origin/dev"));
+        assert_eq!(current(&dir, &plain(&dir)).1.as_deref(), Some("origin/dev"));
         std::fs::write(dir.join("c.txt"), "c\n").expect("w");
-        commit(&dir, "Third", true, false, false).expect("commit");
+        commit(&dir, &plain(&dir), "Third", true, false).expect("commit");
         let said = answered(&dir, json!({"type": "git_sync", "rebase": false}));
         assert_eq!(done_of(&said)["ok"], true, "{said:?}");
         assert!(git(&bare, &["rev-parse", "--verify", "--quiet", "refs/heads/dev"], None).is_ok());
@@ -2061,10 +2416,10 @@ mod tests {
     fn the_first_commit_is_undone_too_and_a_push_with_no_remote_says_why() {
         let Some(d) = repo() else { return };
         std::fs::write(d.path().join("a.txt"), "a\n").expect("w");
-        commit(d.path(), "Only", true, false, false).expect("commit");
+        commit(d.path(), &plain(d.path()), "Only", true, false).expect("commit");
         assert_eq!(undo_commit(d.path()).as_deref(), Ok("Only"));
-        assert!(!has_head(d.path()));
-        commit(d.path(), "Again", true, false, false).expect("commit");
+        assert!(!has_head(d.path(), &plain(d.path())));
+        commit(d.path(), &plain(d.path()), "Again", true, false).expect("commit");
         let said = answered(d.path(), json!({"type": "git_push", "force": false}));
         assert_eq!(done_of(&said)["error"], "Your repository has no remotes configured to publish to.");
     }
@@ -2103,18 +2458,22 @@ mod tests {
         assert_eq!(info["current_text"], "one\n2\nthree\n");
         assert_eq!(info["incoming_text"], "one\nTWO\nthree\n");
         assert_eq!(info["binary"], false);
-        assert_eq!(merge_complete(p, "a.txt", false), Err("markers".into()), "the file still has its markers");
+        assert_eq!(
+            merge_complete(p, &plain(p), "a.txt", false),
+            Err("markers".into()),
+            "the file still has its markers"
+        );
         std::fs::write(p.join("a.txt"), "one\nTWO\nthree\n").expect("w");
-        merge_complete(p, "a.txt", false).expect("completed");
+        merge_complete(p, &plain(p), "a.txt", false).expect("completed");
         let after = merge_info(p, "a.txt");
         assert_eq!(after["unmerged"], false, "staged, it is merged: {after}");
         // Asked to anyway, a file with its markers is staged as it is.
         git(p, &["checkout", "-m", "--", "a.txt"], None).expect("the conflict made again");
         assert_eq!(merge_info(p, "a.txt")["unmerged"], true);
-        merge_complete(p, "a.txt", true).expect("completed with conflicts");
+        merge_complete(p, &plain(p), "a.txt", true).expect("completed with conflicts");
         assert_eq!(merge_info(p, "a.txt")["unmerged"], false);
         assert!(has_markers(&std::fs::read_to_string(p.join("a.txt")).expect("r")));
-        assert_eq!(merge_complete(p, "../out.txt", true).map_err(|e| e.contains("not a path")), Err(true));
+        assert_eq!(merge_complete(p, &plain(p), "../out.txt", true).map_err(|e| e.contains("not a path")), Err(true));
         assert!(!has_markers("a\n=======\nb\n"), "a lone ======= is text");
         assert!(has_markers("<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n"));
     }
