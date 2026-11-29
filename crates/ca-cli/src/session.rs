@@ -122,8 +122,9 @@ pub fn tool_mode(settings: &ca_settings::Settings) -> ca_agent::code_mode::ToolM
 
 pub fn refresh_crew(p: &mut Prepared, ui: crate::ui::Ui) {
     let a = &p.agent;
-    // Who watches the sub-agents (the IDE's Tasks view) stays as it was.
-    let watch = p.crew.lock().ok().and_then(|c| c.as_ref().and_then(|c| c.watch.clone()));
+    // Who watches the sub-agents (the IDE's Tasks view), and what they could not ask, stay as they were.
+    let (watch, refused) =
+        p.crew.lock().ok().and_then(|c| c.as_ref().map(|c| (c.watch.clone(), c.refused.clone()))).unwrap_or_default();
     let crew = ca_agent::task::Crew {
         gateway: a.gateway.clone(),
         model: a.model.clone(),
@@ -139,6 +140,7 @@ pub fn refresh_crew(p: &mut Prepared, ui: crate::ui::Ui) {
         window: a.window.clone(),
         say: Arc::new(move |line| ui.say(&ui.dim(&line))),
         watch,
+        refused,
     };
     if let Ok(mut c) = p.crew.lock() {
         *c = Some(crew);

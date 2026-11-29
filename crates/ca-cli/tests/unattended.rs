@@ -46,10 +46,14 @@ fn says(text: &str) -> String {
     sse(json!({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}))
 }
 
-fn writes(id: &str, file: &str) -> String {
-    let args = json!({"path": file, "content": "hi\n"}).to_string();
-    sse(json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": id, "function": {"name": "write_file",
+fn calls(id: &str, tool: &str, args: Value) -> String {
+    let args = args.to_string();
+    sse(json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": id, "function": {"name": tool,
                 "arguments": args}}]}, "finish_reason": "tool_calls"}]}))
+}
+
+fn writes(id: &str, file: &str) -> String {
+    calls(id, "write_file", json!({"path": file, "content": "hi\n"}))
 }
 
 async fn gateway(answers: Vec<String>) -> MockServer {
@@ -74,6 +78,33 @@ async fn an_edit_refused_in_ask_mode_ends_the_run_with_its_own_code_and_names_th
     assert_eq!(v["is_error"], false, "{v}");
     assert_eq!(v["result"], "I could not write it.", "{v}");
     assert!(v["session"].as_str().is_some_and(|s| !s.is_empty()), "{v}");
+    let waiting = v["needs_decision"].as_array().expect("a list");
+    assert_eq!(waiting.len(), 1, "{v}");
+    assert_eq!((&waiting[0]["tool"], &waiting[0]["subject"]), (&json!("write_file"), &json!("x.txt")), "{v}");
+    assert!(!folder.path().join("x.txt").exists());
+}
+
+#[tokio::test]
+async fn an_edit_refused_in_a_sub_agent_ends_the_run_with_its_own_code_and_names_the_call() {
+    // The session's agent hands the edit to a sub-agent, which is refused it and reports; then the agent answers.
+    let g = gateway(vec![
+        calls("t1", "task", json!({"description": "write x", "prompt": "write x.txt"})),
+        writes("w1", "x.txt"),
+        says("I could not write it."),
+        says("The sub-agent could not write it."),
+    ])
+    .await;
+    let home = tempfile::tempdir().expect("home");
+    let folder = tempfile::tempdir().expect("folder");
+    let mut c = code_arena(home.path());
+    c.args(["-p", "write x.txt", "--mode", "ask", "--output", "json", "-C"]).arg(folder.path());
+    signed_in(&mut c, &g.uri());
+    let out = c.output().expect("runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(NEEDS_DECISION), "stdout: {stdout}\nstderr: {stderr}");
+    let v: Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(v["result"], "The sub-agent could not write it.", "{v}");
     let waiting = v["needs_decision"].as_array().expect("a list");
     assert_eq!(waiting.len(), 1, "{v}");
     assert_eq!((&waiting[0]["tool"], &waiting[0]["subject"]), (&json!("write_file"), &json!("x.txt")), "{v}");

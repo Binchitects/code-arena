@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::context::Window;
 use crate::library::Source;
 use crate::policy::{Approver, Policy};
-use crate::{Agent, Call, Events, TurnError};
+use crate::{Agent, Call, Events, Refused, TurnError, TurnOutcome};
 
 /// What a sub-agent starts from: the session as it is (kept up to date by the session: its model, its mode).
 #[derive(Clone)]
@@ -41,6 +41,35 @@ pub struct Crew {
     pub say: Arc<dyn Fn(String) + Send + Sync>,
     /// Who is told how each sub-agent goes (the IDE's Tasks view), when someone is.
     pub watch: Option<Watch>,
+    /// The sub-agents' calls that would have asked the person and could not (nobody to answer), each once, until
+    /// the run takes them ([`Crew::take_refused`]): a sub-agent's turn is not the session's, so they are kept here.
+    pub refused: Arc<Mutex<Vec<Refused>>>,
+}
+
+impl Crew {
+    /// A sub-agent's calls that could not ask, kept for the run (each once).
+    pub fn keep_refused(&self, refused: &[Refused]) {
+        if let Ok(mut kept) = self.refused.lock() {
+            for r in refused {
+                if !kept.contains(r) {
+                    kept.push(r.clone());
+                }
+            }
+        }
+    }
+
+    /// The sub-agents' calls that could not ask, since they were last taken.
+    pub fn take_refused(&self) -> Vec<Refused> {
+        self.refused.lock().map(|mut kept| std::mem::take(&mut *kept)).unwrap_or_default()
+    }
+
+    /// What a sub-agent's turn refused: its outcome's list, or what it noted before it failed.
+    fn keep_turns_refused(&self, result: &Result<TurnOutcome, TurnError>, sub: &Agent) {
+        match result {
+            Ok(out) => self.keep_refused(&out.refused),
+            Err(_) => self.keep_refused(&sub.refused),
+        }
+    }
 }
 
 /// Who is told how a sub-agent goes.
@@ -405,8 +434,13 @@ impl Tool for TaskTool {
         };
         let mut result = tokio::select! {
             r = sub.turn(&prompt, &mut events) => r,
-            _ = stop.wait() => return stopped(&name, &mut events, &mut ending),
+            _ = stop.wait() => {
+                crew.keep_refused(&sub.refused);
+                return stopped(&name, &mut events, &mut ending);
+            }
         };
+        // Kept now: a second turn starts its list anew.
+        crew.keep_turns_refused(&result, &sub);
         // A SubagentStop hook may send it on, once.
         if let Ok(out) = &result
             && crew.hooks.has("SubagentStop")
@@ -421,8 +455,12 @@ impl Tool for TaskTool {
                 let again = format!("(Code Arena: a hook of the person's says the task is not done: {why})");
                 result = tokio::select! {
                     r = sub.turn(&again, &mut events) => r,
-                    _ = stop.wait() => return stopped(&name, &mut events, &mut ending),
+                    _ = stop.wait() => {
+                        crew.keep_refused(&sub.refused);
+                        return stopped(&name, &mut events, &mut ending);
+                    }
                 };
+                crew.keep_turns_refused(&result, &sub);
                 if let Ok(o) = &mut result {
                     o.steps += before.steps;
                     o.usage.add(before.usage);

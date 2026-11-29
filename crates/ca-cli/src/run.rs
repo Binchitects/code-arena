@@ -209,6 +209,7 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     if prompt.trim().is_empty() {
         bail!("the prompt is empty");
     }
+    let goal = args.goal.as_deref().map(crate::goals::parse).transpose().map_err(anyhow::Error::msg)?;
     let opts = Opts {
         cwd: args.cwd,
         add_dirs: args.add_dirs,
@@ -236,8 +237,7 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     }
     // Goal mode: the prompt is the goal (and its check); turns go on until it is met, stops or is out of budget.
     let mut prompt = prompt;
-    if let Some(text) = &args.goal {
-        let g = crate::goals::parse(text).map_err(anyhow::Error::msg)?;
+    if let Some(g) = goal {
         let said = p.goals.change(|b| b.set(g)).map_err(anyhow::Error::msg)?;
         ui.say(&ui.dim(&said));
         if let Some(first) = p.goals.get().prompt() {
@@ -255,11 +255,12 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             p.agent.turn(&prompt, &mut progress).await
         };
         crate::session::keep_window(app, &p);
-        // A turn that failed leaves its refusals with the agent.
-        let more = match &result {
+        // A turn that failed leaves its refusals with the agent; its sub-agents' are the crew's.
+        let mut more = match &result {
             Ok(out) => out.refused.clone(),
             Err(_) => std::mem::take(&mut p.agent.refused),
         };
+        more.extend(p.crew.lock().ok().and_then(|c| c.as_ref().map(|c| c.take_refused())).unwrap_or_default());
         for r in more {
             if !refused.contains(&r) {
                 refused.push(r);
@@ -304,11 +305,11 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
                 ui::out("\n");
             }
             ui.say(&ui.dim(&usage_line(&out)));
-            say_refused(ui, &refused, &p.session);
+            say_refused(ui, &refused, p.agent.policy.mode, &p.session);
         }
         (OutputFormat::Text, Err(e)) => {
             ui.say(&ui.red(&e.to_string()));
-            say_refused(ui, &refused, &p.session);
+            say_refused(ui, &refused, p.agent.policy.mode, &p.session);
         }
         (OutputFormat::Json | OutputFormat::StreamJson, r) => {
             let (result, is_error, usage) = match r {
@@ -322,7 +323,7 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
 }
 
 /// The calls a run refused because it could not ask, on stderr, with how to let them run.
-fn say_refused(ui: Ui, refused: &[ca_agent::Refused], session: &str) {
+fn say_refused(ui: Ui, refused: &[ca_agent::Refused], mode: ca_agent::Mode, session: &str) {
     if refused.is_empty() {
         return;
     }
@@ -333,9 +334,19 @@ fn say_refused(ui: Ui, refused: &[ca_agent::Refused], session: &str) {
     for r in refused {
         ui.say(&format!("  {} {}", r.tool, r.subject));
     }
-    ui.say(&ui.dim(&format!(
-        "Run again with --mode auto-edit (edits) or --mode yolo (commands too), or take it up with --resume {session}."
-    )));
+    ui.say(&ui.dim(&refused_hint(mode, session)));
+}
+
+/// How the person lets refused calls run. In yolo mode no other mode would: what asked there (Laya, a hook, a tool
+/// set to ask, stopping a command) asks in every mode.
+fn refused_hint(mode: ca_agent::Mode, session: &str) -> String {
+    if mode == ca_agent::Mode::Yolo {
+        format!("They ask in every mode: take them up with --resume {session}.")
+    } else {
+        format!(
+            "Run again with --mode auto-edit (edits) or --mode yolo (commands too), or take it up with --resume {session}."
+        )
+    }
 }
 
 /// The run's result on stdout, as JSON: its answer (or error), its session, and the calls that wait for a decision.
@@ -364,8 +375,8 @@ fn print_result(
     println!("{body}");
 }
 
-/// A run that failed before its answer (not signed in, a bad mode or folder): with JSON output its error is the
-/// result object too, so a script reads one shape.
+/// A run that failed before its session began (not signed in, a missing folder, a bad goal): with JSON output its
+/// error is the result object too, with no session, so a script reads one shape.
 pub fn print_failure(output: OutputFormat, error: &str) {
     if output != OutputFormat::Text {
         print_result(output, error, true, None, None, Default::default(), &[]);
@@ -378,4 +389,18 @@ pub fn usage_line(out: &ca_agent::TurnOutcome) -> String {
     let cached = (u.cached * 100).checked_div(u.prompt).map(|p| format!(" ({p}% cached)")).unwrap_or_default();
     let requests = if out.steps == 1 { "request" } else { "requests" };
     format!("{} in{cached} · {} out · {} {requests}", ui::short(u.prompt), ui::short(u.completion), out.steps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hint_offers_another_mode_only_where_one_would_let_the_call_run() {
+        let ask = refused_hint(ca_agent::Mode::Ask, "s1");
+        assert!(ask.contains("--mode auto-edit") && ask.contains("--resume s1"), "{ask}");
+        let yolo = refused_hint(ca_agent::Mode::Yolo, "s1");
+        assert!(!yolo.contains("--mode"), "{yolo}");
+        assert!(yolo.contains("--resume s1"), "{yolo}");
+    }
 }

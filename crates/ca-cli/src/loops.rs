@@ -321,6 +321,7 @@ mod tests {
             window: ca_agent::Window::default(),
             say: Arc::new(|_| {}),
             watch: None,
+            refused: Arc::default(),
         };
         Rig {
             _model: model,
