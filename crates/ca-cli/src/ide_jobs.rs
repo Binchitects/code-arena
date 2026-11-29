@@ -15,7 +15,8 @@
 //!   edits}, state, owner, started_ms, ended_ms, result, question}`. `kind` is shell | task | debug | sub-agent |
 //!   schedule | arena | loop; `state` running | waiting | completed | failed | interrupted | stopped.
 //! - `job_stop{id}` [T]: the job stopped by its own store; answered by `job_stop{id, text | error}`, then `jobs`.
-//!   Arena has no way to stop a run (it goes on there), and a schedule's run is stopped where it runs.
+//!   Arena has no way to stop a run (it goes on there); a schedule's run is stopped whichever process runs it, as
+//!   the Automation view's Stop does (`schedule_stop`).
 //! - `job_open{id}` [T]: where the job is shown, answered by `job_open{id, kind, …}` with one of `job` (the
 //!   agent's command: `job_output{id}`), `terminal`, `debug_session`, `agent_task` (`agent_task{id}`), `log` (a
 //!   schedule run's output), `arena_run` (`arena_agent_run_get{run}`) or `loop`; or `job_open{id, error}`.
@@ -151,6 +152,7 @@ fn schedule_job(s: &schedules::Schedule, r: &schedules::Run, now: i64) -> Job {
         Outcome::Ok => (State::Completed, None),
         Outcome::Failed { .. } => (State::Failed, Some(r.words(now))),
         Outcome::Stopped => (State::Stopped, None),
+        Outcome::Waiting => (State::Waiting, Some(r.words(now))),
     };
     let mut j = Job::new(Kind::Schedule, &format!("{}/{}", s.name, r.id), s.name.clone(), state);
     let mode = s.mode.clone();
@@ -159,6 +161,7 @@ fn schedule_job(s: &schedules::Schedule, r: &schedules::Run, now: i64) -> Job {
     j.started_ms = u64::try_from(r.started).ok().map(|t| t * 1000);
     j.ended_ms = r.ended.and_then(|t| u64::try_from(t).ok()).map(|t| t * 1000);
     j.result = result;
+    j.question = r.question.clone();
     j
 }
 
@@ -201,7 +204,8 @@ fn stop(sh: &Shared, id: &str) -> Result<String, String> {
             Ok(format!("Stopping loop {n}."))
         }
         Kind::Schedule => {
-            Err("A schedule's run is stopped where it runs (its terminal, or the system's timer): not here yet.".into())
+            let (name, run) = own.split_once('/').ok_or_else(|| "There is no such job.".to_string())?;
+            crate::ide_automation::stop_one(&sh.paths.config, name, Some(run)).map(|said| format!("{said}."))
         }
         Kind::Arena => Err("Arena has no way to stop a run from here: it goes on in Arena.".into()),
     }
@@ -491,6 +495,7 @@ mod tests {
             outcome,
             session: Some("s9".into()),
             log: PathBuf::from("/l.log"),
+            question: None,
         };
         let j = schedule_job(&s, &run(Outcome::Failed { code: Some(2) }), 200);
         assert_eq!((j.id.as_str(), j.state), ("schedule:nightly/20261129-090000.000", State::Failed));
@@ -499,6 +504,10 @@ mod tests {
         assert_eq!(j.scope, ca_core::job::Scope { mode: "auto-edit".into(), folder: "/w".into(), edits: true });
         assert_eq!(schedule_job(&s, &run(Outcome::Ok), 200).state, State::Completed);
         assert_eq!(schedule_job(&s, &run(Outcome::Stopped), 200).state, State::Stopped);
+        let waiting = schedules::Run { question: Some("Allow write_file x.txt?".into()), ..run(Outcome::Waiting) };
+        let j = schedule_job(&s, &waiting, 200);
+        assert_eq!((j.state, j.result.as_deref()), (State::Waiting, Some("waiting for a decision")));
+        assert_eq!(j.question.as_deref(), Some("Allow write_file x.txt?"), "what it waits to be told");
         #[cfg(unix)]
         assert_eq!(schedule_job(&s, &run(Outcome::Running), 200).state, State::Interrupted, "its runner is gone");
     }

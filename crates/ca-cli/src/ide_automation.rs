@@ -9,16 +9,21 @@
 //!
 //! Messages, all answered while a turn runs too:
 //! - `automation{key?}` [T]: answered by `automation{key, folder, schedules: [{name, prompt, folder, every,
-//!   every_words, timing, at, mode, model, on, running, next, next_words, last_run, last_words, last_status}]}`.
+//!   every_words, timing, at, mode, model, on, running, next, next_words, last_run, last_words, last_status,
+//!   last_question}]}`.
 //!   Dates are seconds since 1970 with their local words ("2026-11-28 09:00"); `folder` is the session's, where a
 //!   new schedule runs unless another is given (null when the due ones' run sent it). `last_status` is the newest
-//!   run's: "running", "ok", "failed (exit code N)", "failed (did not start)", "interrupted" or "stopped". When
+//!   run's: "running", "ok", "failed (exit code N)", "failed (did not start)", "interrupted", "stopped" or "waiting
+//!   for a decision", and `last_question` what a run that waits is waiting to be told (the calls it could not ask
+//!   about). When
 //!   `schedules.json` cannot be read, `schedules` is empty and `error` says why (a `notice` says it too), and no
 //!   change is saved over it.
 //! - `schedule_save{name, every, at?, mode, folder, prompt, model?}` [T]: `every` is "30m", "2h", "1d" or seconds.
 //!   A `notice{text, of, key, error?}` (what was added, or why not), then `automation`.
 //! - `schedule_run{name}` [T]: `automation` at once (it is running), then, when its run ends, a `notice` (how it
 //!   ended and where its output is) and `automation` again.
+//! - `schedule_stop{name}` [T]: its run stopped, whichever process runs it (`schedules::stop`): once its end is
+//!   recorded (or it was asked and runs still), a `notice` saying so, or why it could not be, and `automation`.
 //! - `schedule_on{name, on}`, `schedule_remove{name}` [T]: a `notice` when it cannot be, and `automation`.
 //! - `arena_agents{key?}` [T]: `arena_agents{key, agents: [{id, name, description, enabled, mine, owner, trigger}],
 //!   error?}`; `error` says why there are none to show (not signed in, an Arena without them).
@@ -64,6 +69,7 @@ impl Area for Here {
         ("automation", Rule::Turn),
         ("schedule_save", Rule::Turn),
         ("schedule_run", Rule::Turn),
+        ("schedule_stop", Rule::Turn),
         ("schedule_on", Rule::Turn),
         ("schedule_remove", Rule::Turn),
         ("arena_agents", Rule::Turn),
@@ -143,6 +149,13 @@ impl Area for Here {
                         send(&out, listed(&config, Some(&folder), &Value::Null));
                     });
                     send(&out, notice("schedule_run", &key, said));
+                    send(&out, listed(&config, Some(&folder), &Value::Null));
+                });
+            }
+            "schedule_stop" => {
+                let (out, folder) = (sh.out.clone(), sh.folder.clone());
+                tokio::task::spawn_blocking(move || {
+                    send(&out, notice("schedule_stop", &key, stop_one(&config, &name, None)));
                     send(&out, listed(&config, Some(&folder), &Value::Null));
                 });
             }
@@ -280,6 +293,7 @@ fn schedule_of(s: &Schedule) -> Value {
         "last_run": s.last_run(),
         "last_words": s.last_run().map(words),
         "last_status": s.status(schedules::now()),
+        "last_question": s.last.as_ref().and_then(|r| r.question.clone()),
     })
 }
 
@@ -369,11 +383,26 @@ fn run_one(config: &Path, exe: &Path, name: &str, began: impl FnOnce()) -> Resul
         .map_err(|e| capital(&format!("{e:#}")))?
         .ok_or_else(|| format!("{name} is running now"))?;
     let (said, log) = (r.words(schedules::now()), r.log.display());
-    if r.outcome == schedules::Outcome::Ok {
-        Ok(format!("{name} ran: ok (its output: {log})"))
-    } else {
-        Err(format!("{name}: {said} (its output: {log})"))
+    match r.outcome {
+        schedules::Outcome::Ok => Ok(format!("{name} ran: ok (its output: {log})")),
+        schedules::Outcome::Stopped => Ok(format!("{name} was stopped (its output: {log})")),
+        schedules::Outcome::Waiting => {
+            Err(format!("{name}: {said}. {} (its output: {log})", r.question.as_deref().unwrap_or_default()))
+        }
+        _ => Err(format!("{name}: {said} (its output: {log})")),
     }
+}
+
+/// The schedule's run stopped (`id`, or whichever runs), whichever process runs it; it blocks until its end is
+/// recorded, [`schedules::STOP_WAIT`] at most. What it said, or why it could not be.
+pub(crate) fn stop_one(config: &Path, name: &str, id: Option<&str>) -> Result<String, String> {
+    let r = schedules::stop(config, name, id, schedules::STOP_WAIT).map_err(|e| capital(&format!("{e:#}")))?;
+    Ok(match r.outcome {
+        schedules::Outcome::Running => format!("{name} was asked to stop, and runs still"),
+        schedules::Outcome::Stopped => format!("Stopped {name}"),
+        // It ended another way just before it was stopped.
+        _ => format!("{name} had ended: {}", r.words(schedules::now())),
+    })
 }
 
 /// Runs those due now, each looked at again under its lock (the system's timer or another window may run it, or

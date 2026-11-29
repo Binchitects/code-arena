@@ -1,5 +1,6 @@
 //! Schedules as the system's timer and the person run them: each run has a record of its own, one process at a time
-//! runs a schedule, a run whose processes were killed reads as interrupted, and a list that cannot be read is kept.
+//! runs a schedule, a run whose processes were killed reads as interrupted, one the person stops reads stopped, one
+//! whose calls wait for a decision reads waiting, and a list that cannot be read is kept.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -347,4 +348,90 @@ async fn a_run_that_fails_is_recorded_with_its_exit_code() {
     assert!(log.contains("No such model."), "{log}");
     let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
     assert!(list.contains("(failed (exit code 1); next "), "{list}");
+}
+
+/// `schedule stop` while the run's runner waits for it: its session's group is sent a TERM, and its runner records
+/// it stopped (not interrupted) once its session has ended, before the stop returns.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_stopped_by_the_person_ends_its_session_and_reads_stopped() {
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let (mut runner, _gateway, pid) = slow_run(home.path(), folder.path()).await;
+    let said = ok(code_arena(home.path()).args(["schedule", "stop", "slow"]).output().expect("runs"));
+    assert!(said.starts_with("slow: stopped (its output: "), "{said}");
+    assert!(ended(pid), "its session has ended by the time the stop returns");
+    assert_eq!(runner.wait().expect("ended").code(), Some(1), "its runner says it did not go well");
+    let r = runs(home.path(), "slow");
+    assert_eq!((r.len(), r[0]["outcome"].clone()), (1, json!({"state": "stopped"})));
+    assert!(r[0]["ended"].is_i64() && r[0]["session"].is_string(), "{}", r[0]);
+    let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
+    assert!(list.contains("(stopped; next "), "{list}");
+    let dir = config(home.path()).join("schedules").join("slow");
+    let asked =
+        std::fs::read_dir(dir).expect("runs").flatten().any(|e| e.path().extension().is_some_and(|x| x == "stop"));
+    assert!(!asked, "the asking is gone once the run is recorded");
+    // Stopped already: there is nothing to stop.
+    let again = code_arena(home.path()).args(["schedule", "stop", "slow"]).output().expect("runs");
+    assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("slow is not running"));
+}
+
+/// Its runner killed, its session runs on: `schedule stop` ends that session itself (Linux tells it from a later
+/// process given its id by its start time) and records the run stopped.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_run_whose_runner_was_killed_is_stopped_and_recorded_by_the_stop() {
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let (mut runner, _gateway, pid) = slow_run(home.path(), folder.path()).await;
+    runner.kill().expect("killed");
+    runner.wait().expect("ended");
+    assert!(!ended(pid), "its session runs on");
+    let said = ok(code_arena(home.path()).args(["schedule", "stop", "slow"]).output().expect("runs"));
+    assert!(said.starts_with("slow: stopped (its output: "), "{said}");
+    until("its session to end", || ended(pid).then_some(()));
+    let r = runs(home.path(), "slow");
+    assert_eq!((r.len(), r[0]["outcome"].clone()), (1, json!({"state": "stopped"})));
+    assert!(r[0]["ended"].is_i64(), "{}", r[0]);
+}
+
+/// A model that answers one scripted event stream per request, in turn.
+struct Script(Vec<String>, AtomicUsize);
+
+impl Respond for Script {
+    fn respond(&self, _r: &Request) -> ResponseTemplate {
+        let i = self.1.fetch_add(1, Ordering::SeqCst).min(self.0.len() - 1);
+        ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(self.0[i].clone())
+    }
+}
+
+/// A run in ask mode whose edit is refused, since nobody is there to allow it, ends waiting for a decision: its
+/// record says so and which call waits, the list says so, and `schedule run` ends with `-p`'s own code for it.
+#[tokio::test]
+async fn a_run_whose_edit_was_refused_reads_waiting_with_the_call_it_waits_on() {
+    let sse = |event: Value| format!("data: {event}\n\ndata: [DONE]\n\n");
+    let write = json!({"path": "x.txt", "content": "hi\n"}).to_string();
+    let calls = json!([{"index": 0, "id": "w1", "function": {"name": "write_file", "arguments": write}}]);
+    let answers = vec![
+        sse(json!({"choices": [{"delta": {"tool_calls": calls}, "finish_reason": "tool_calls"}]})),
+        sse(json!({"choices": [{"delta": {"content": "I could not write it."}, "finish_reason": "stop"}]})),
+    ];
+    let gateway = MockServer::start().await;
+    Mock::given(path("/v1/chat/completions")).respond_with(Script(answers, AtomicUsize::new(0))).mount(&gateway).await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    ok(code_arena(home.path())
+        .args(["schedule", "add", "notes", "--every", "2h", "--mode", "ask", "-C"])
+        .arg(folder.path())
+        .args(["write", "x.txt"])
+        .output()
+        .expect("runs"));
+    let out = with_gateway(home.path(), &gateway.uri()).args(["schedule", "run", "notes"]).output().expect("runs");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(3), "-p's code for a run that waits: {said}");
+    assert!(said.starts_with("notes: waiting for a decision (its output: "), "{said}");
+    let r = runs(home.path(), "notes").remove(0);
+    assert_eq!(r["outcome"], json!({"state": "waiting"}), "{r}");
+    assert_eq!(r["question"], "It could not ask, so these wait for a decision: write_file x.txt.", "{r}");
+    assert!(!folder.path().join("x.txt").exists());
+    let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
+    assert!(list.contains("(waiting for a decision; next "), "{list}");
 }

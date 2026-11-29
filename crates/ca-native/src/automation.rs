@@ -82,6 +82,8 @@ pub struct Sched {
     pub next_words: String,
     pub last_words: Option<String>,
     pub last_status: Option<String>,
+    /// What its newest run, which ended waiting, waits to be told.
+    pub last_question: Option<String>,
 }
 
 impl Sched {
@@ -98,6 +100,26 @@ impl Sched {
             next_words: s("next_words"),
             last_words: v["last_words"].as_str().map(str::to_string),
             last_status: v["last_status"].as_str().map(str::to_string),
+            last_question: v["last_question"].as_str().map(str::to_string),
+        }
+    }
+
+    /// Whether its newest run went badly: it failed, or was cut short (drawn alike).
+    pub fn went_badly(&self) -> bool {
+        !self.running && self.last_status.as_deref().is_some_and(|x| x.starts_with("failed") || x == "interrupted")
+    }
+
+    /// Whether its newest run ended waiting for a decision.
+    pub fn waits(&self) -> bool {
+        !self.running && self.last_status.as_deref().is_some_and(|x| x.starts_with("waiting"))
+    }
+
+    /// Its first action: Stop while it runs, else Run now. Its codicon, its tip and what it sends.
+    pub fn first_act(&self) -> (&'static str, &'static str, Value) {
+        if self.running {
+            ("debug-stop", "Stop it", json!({"type": "schedule_stop", "name": self.name}))
+        } else {
+            ("play", "Run it now", json!({"type": "schedule_run", "name": self.name}))
         }
     }
 
@@ -560,11 +582,12 @@ fn item(t: Theme, glyph: &'static str, top: AnyView, acts: Vec<AnyView>, lines: 
 /// A schedule's row.
 fn schedule_row(ui: Ui, send: Send, s: Sched) -> AnyView {
     let t = ui.colors;
-    let (n1, n2, n3) = (s.name.clone(), s.name.clone(), s.name.clone());
+    let (n2, n3) = (s.name.clone(), s.name.clone());
     let (s1, s2, s3) = (send.clone(), send.clone(), send);
     let on = s.on;
+    let (glyph1, tip1, first) = s.first_act();
     let acts = vec![
-        act(t, "play", "Run it now", move || s1(json!({"type": "schedule_run", "name": n1}))),
+        act(t, glyph1, tip1, move || s1(first.clone())),
         if on {
             act(t, "circle-slash", "Turn off", move || s2(json!({"type": "schedule_on", "name": n2, "on": false})))
         } else {
@@ -574,7 +597,9 @@ fn schedule_row(ui: Ui, send: Send, s: Sched) -> AnyView {
     ];
     let (timing, mode, prompt, last, folder) =
         (s.timing.clone(), s.mode_line(), s.prompt.clone(), s.last_line(), s.folder.clone());
-    let failed = s.last_status.as_deref().is_some_and(|x| x.starts_with("failed"));
+    let (badly, waits) = (s.went_badly(), s.waits());
+    let question = s.last_question.clone().filter(|_| waits);
+    let no_question = question.is_none();
     let lines = vec![
         desc(t, move || timing.clone()).into_any(),
         desc(t, move || mode.clone()).into_any(),
@@ -593,7 +618,24 @@ fn schedule_row(ui: Ui, send: Send, s: Sched) -> AnyView {
         label(move || last.clone())
             .style(move |s| {
                 let c = t.get();
-                s.font_size(12.0).line_height(1.4).color(if failed { c.error } else { c.desc }).min_width(0.0)
+                let tone = if badly {
+                    c.error
+                } else if waits {
+                    c.warning
+                } else {
+                    c.desc
+                };
+                s.font_size(12.0).line_height(1.4).color(tone).min_width(0.0)
+            })
+            .into_any(),
+        label(move || question.clone().unwrap_or_default())
+            .style(move |s| {
+                s.font_size(12.0)
+                    .line_height(1.4)
+                    .color(t.get().desc)
+                    .text_overflow(TextOverflow::Wrap)
+                    .min_width(0.0)
+                    .apply_if(no_question, |s| s.hide())
             })
             .into_any(),
     ];
@@ -1030,6 +1072,31 @@ mod tests {
         s.running = true;
         assert_eq!(s.last_line(), "Running now\u{2026}");
         assert_eq!(Sched::of(&json!({"name": "x"})).last_line(), "Not run yet");
+    }
+
+    #[test]
+    fn a_running_schedule_offers_stop_and_an_interrupted_one_is_drawn_as_failed() {
+        let mut s = Sched::of(&json!({"name": "nightly", "running": true, "last_status": "running"}));
+        assert_eq!(s.first_act(), ("debug-stop", "Stop it", json!({"type": "schedule_stop", "name": "nightly"})));
+        assert!(!s.went_badly() && !s.waits());
+        s.running = false;
+        assert_eq!(s.first_act(), ("play", "Run it now", json!({"type": "schedule_run", "name": "nightly"})));
+        for (status, badly, waits) in [
+            ("interrupted", true, false),
+            ("failed (exit code 1)", true, false),
+            ("stopped", false, false),
+            ("ok", false, false),
+            ("waiting for a decision", false, true),
+        ] {
+            s.last_status = Some(status.into());
+            assert_eq!((s.went_badly(), s.waits()), (badly, waits), "{status}");
+        }
+        let w = Sched::of(&json!({"name": "n", "last_status": "waiting for a decision",
+            "last_question": "It could not ask, so these wait for a decision: write_file x.txt."}));
+        assert_eq!(
+            w.last_question.as_deref(),
+            Some("It could not ask, so these wait for a decision: write_file x.txt.")
+        );
     }
 
     #[test]

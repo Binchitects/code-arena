@@ -6,6 +6,10 @@
 //! Each run holds `schedules/NAME.lock` while it lasts, so one process at a time runs a schedule (the IDE's windows,
 //! the system's timer, Run now), and has a record of its own, `schedules/NAME/RUN_ID.json`, with its output beside it
 //! in `RUN_ID.log`: its processes, when it started and ended, how it ended and its session.
+//!
+//! A run is stopped (`code-arena schedule stop NAME`, the IDE's Stop) by leaving `RUN_ID.stop` beside its record and
+//! sending a TERM to its `code-arena -p`'s group: whichever process runs it records it stopped when its `-p` ends,
+//! and the one that stops it does so itself when that process has gone.
 
 use std::path::{Path, PathBuf};
 
@@ -138,6 +142,9 @@ pub enum Outcome {
     Interrupted,
     /// Stopped by the person.
     Stopped,
+    /// It ended having refused calls because it could not ask (`-p`'s exit code [`crate::run::NEEDS_DECISION`]):
+    /// they wait for the person's decision, its record's `question` says which.
+    Waiting,
 }
 
 /// One run of a schedule: `schedules/NAME/RUN_ID.json`, written by the process that runs it (which holds the
@@ -160,6 +167,9 @@ pub struct Run {
     pub session: Option<String>,
     /// Its output.
     pub log: PathBuf,
+    /// What it waits to be told, when it ended waiting: the calls it could not ask about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
 }
 
 impl Run {
@@ -175,8 +185,8 @@ impl Run {
                 .any(|p| p.alive().unwrap_or(now - self.started < STALE_SECS))
     }
 
-    /// "ok", "failed (exit code 2)", "failed (did not start)", "interrupted", "stopped" or "running"; one marked
-    /// running whose processes have all ended was interrupted.
+    /// "ok", "failed (exit code 2)", "failed (did not start)", "interrupted", "stopped", "waiting for a decision" or
+    /// "running"; one marked running whose processes have all ended was interrupted.
     pub fn words(&self, now: i64) -> String {
         match self.outcome {
             Outcome::Running if self.live(now) => "running".into(),
@@ -185,6 +195,7 @@ impl Run {
             Outcome::Failed { code: Some(c) } => format!("failed (exit code {c})"),
             Outcome::Failed { code: None } => "failed (did not start)".into(),
             Outcome::Stopped => "stopped".into(),
+            Outcome::Waiting => "waiting for a decision".into(),
         }
     }
 }
@@ -415,12 +426,19 @@ pub struct Claim {
     _held: std::fs::File,
 }
 
-/// The schedule's lock, when no other process holds it.
-pub fn claim(config: &Path, name: &str) -> anyhow::Result<Option<Claim>> {
+/// The lock's file, and how it is opened.
+fn lock_open(config: &Path, name: &str) -> anyhow::Result<(PathBuf, std::fs::OpenOptions)> {
     let path = lock_file(config, name);
     std::fs::create_dir_all(path.parent().unwrap_or(config))?;
     let mut open = std::fs::OpenOptions::new();
     open.read(true).write(true).create(true).truncate(false);
+    Ok((path, open))
+}
+
+/// The schedule's lock, when no other process holds it.
+pub fn claim(config: &Path, name: &str) -> anyhow::Result<Option<Claim>> {
+    #[cfg_attr(unix, allow(unused_mut))]
+    let (path, mut open) = lock_open(config, name)?;
     #[cfg(unix)]
     {
         use nix::fcntl::{Flock, FlockArg};
@@ -444,6 +462,32 @@ pub fn claim(config: &Path, name: &str) -> anyhow::Result<Option<Claim>> {
     }
 }
 
+/// The schedule's lock, once the process that holds it lets it go, waited for `within` at most. Where a lock cannot
+/// be waited for (Windows), it is looked at once.
+fn claim_within(config: &Path, name: &str, within: std::time::Duration) -> anyhow::Result<Option<Claim>> {
+    #[cfg(unix)]
+    {
+        use nix::fcntl::{Flock, FlockArg};
+        let (path, open) = lock_open(config, name)?;
+        let f = open.open(&path).with_context(|| format!("{}", path.display()))?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Waited for on a thread of its own: one that waits on past `within` lets the lock go as soon as it has it.
+        std::thread::spawn(move || {
+            let _ = tx.send(Flock::lock(f, FlockArg::LockExclusive));
+        });
+        match rx.recv_timeout(within) {
+            Ok(Ok(held)) => Ok(Some(Claim { _held: held })),
+            Ok(Err((_, e))) => Err(anyhow::Error::from(e).context(format!("the lock {}", path.display()))),
+            Err(_) => Ok(None),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = within;
+        claim(config, name)
+    }
+}
+
 /// The records of a schedule's runs, oldest first (a run's id begins with when it started).
 fn records(dir: &Path) -> Vec<PathBuf> {
     let mut all: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -457,6 +501,11 @@ fn records(dir: &Path) -> Vec<PathBuf> {
 pub fn last(config: &Path, name: &str) -> Option<Run> {
     let newest = records(&runs_folder(config, name)).pop()?;
     serde_json::from_str(&std::fs::read_to_string(newest).ok()?).ok()
+}
+
+/// A run's record, by its id.
+fn read(dir: &Path, id: &str) -> Option<Run> {
+    serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{id}.json"))).ok()?).ok()
 }
 
 /// A schedule's runs that are kept, oldest first.
@@ -477,15 +526,29 @@ fn record(dir: &Path, r: &Run) -> anyhow::Result<()> {
 }
 
 /// A run marked running found while its schedule's lock is held, so its runner has ended: if its `code-arena -p`
-/// may run on, it is at work still (true); otherwise it is recorded interrupted, ended when this found it.
+/// may run on, it is at work still (true); otherwise it is recorded interrupted (stopped, when it was asked to
+/// stop), ended when this found it.
 fn settle(config: &Path, name: &str, r: &Run) -> bool {
     let t = now();
     if r.pid.as_ref().is_some_and(|p| p.may_run(r.started, t)) {
         return true;
     }
     let dir = runs_folder(config, name);
-    let _ = record(&dir, &Run { outcome: Outcome::Interrupted, ended: Some(t), ..r.clone() });
+    let outcome = if stop_asked(&dir, &r.id) { Outcome::Stopped } else { Outcome::Interrupted };
+    if record(&dir, &Run { outcome, ended: Some(t), ..r.clone() }).is_ok() {
+        let _ = std::fs::remove_file(stop_file(&dir, &r.id));
+    }
     false
+}
+
+/// What asks a run to stop: `RUN_ID.stop` beside its record, left by the process that stops it.
+fn stop_file(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.stop"))
+}
+
+/// Whether the person asked the run to stop.
+fn stop_asked(dir: &Path, id: &str) -> bool {
+    stop_file(dir, id).exists()
 }
 
 /// Runs marked running whose runner has ended, and whose `code-arena -p` has too, recorded interrupted: when the
@@ -508,6 +571,7 @@ fn prune(dir: &Path) {
     let all = records(dir);
     for f in &all[..all.len().saturating_sub(KEEP)] {
         let _ = std::fs::remove_file(f.with_extension("log"));
+        let _ = std::fs::remove_file(f.with_extension("stop"));
         let _ = std::fs::remove_file(f);
     }
 }
@@ -545,18 +609,21 @@ struct Stop {
     runs: usize,
 }
 
+/// The signal a run is stopped with (on Windows its processes are ended).
+const TERM: i32 = 15;
+
 static STOP: std::sync::Mutex<Stop> = std::sync::Mutex::new(Stop { asked: None, pids: Vec::new(), runs: 0 });
 
 /// Told each time a run's end is recorded.
 static RECORDED: std::sync::Condvar = std::sync::Condvar::new();
 
-fn stop() -> std::sync::MutexGuard<'static, Stop> {
+fn asking() -> std::sync::MutexGuard<'static, Stop> {
     STOP.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The signal that asked this process to stop, once one did: no run begins after it.
 pub(crate) fn asked() -> Option<i32> {
-    stop().asked
+    asking().asked
 }
 
 /// From now on, what asks this process to stop is passed on to the `-p` it runs, and no new run begins. Listened for
@@ -593,7 +660,7 @@ fn listen() -> std::io::Result<()> {
 
 /// Asked to stop by `sig`: the `-p`s running now are too.
 fn stopped_by(sig: i32) {
-    let mut s = stop();
+    let mut s = asking();
     s.asked = Some(sig);
     for pid in &s.pids {
         end_group(*pid, sig);
@@ -604,9 +671,8 @@ fn stopped_by(sig: i32) {
 /// begins after, and the ends of its runs are waited for to be recorded (interrupted), `within` at most. The runs of
 /// other processes (the system's timer, `schedule run`) are not followed here, and go on.
 pub fn stop_runs(within: std::time::Duration) {
-    const TERM: i32 = 15;
     stopped_by(TERM);
-    let s = stop();
+    let s = asking();
     let _ = RECORDED.wait_timeout_while(s, within, |s| s.runs > 0);
 }
 
@@ -615,21 +681,21 @@ struct Begun;
 
 impl Begun {
     fn new() -> Begun {
-        stop().runs += 1;
+        asking().runs += 1;
         Begun
     }
 }
 
 impl Drop for Begun {
     fn drop(&mut self) {
-        stop().runs -= 1;
+        asking().runs -= 1;
         RECORDED.notify_all();
     }
 }
 
 /// A started `-p` followed while it runs: asked to stop at once when this process was asked before it began.
 fn follow(pid: u32) {
-    let mut s = stop();
+    let mut s = asking();
     s.pids.push(pid);
     if let Some(sig) = s.asked {
         end_group(pid, sig);
@@ -638,7 +704,7 @@ fn follow(pid: u32) {
 
 /// The `-p` ended (and was waited for): no longer followed. Whether this process was asked to stop meanwhile.
 fn unfollow(pid: u32) -> bool {
-    let mut s = stop();
+    let mut s = asking();
     s.pids.retain(|p| *p != pid);
     s.asked.is_some()
 }
@@ -706,6 +772,7 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
         outcome: Outcome::Running,
         session: None,
         log: dir.join(format!("{id}.log")),
+        question: None,
         id,
     };
     let _begun = Begun::new();
@@ -715,8 +782,64 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
     r.outcome = started(exe, &s, &dir, &mut r).unwrap_or(Outcome::Failed { code: None });
     r.ended = Some(now());
     record(&dir, &r)?;
+    let _ = std::fs::remove_file(stop_file(&dir, &r.id));
     prune(&dir);
     Ok(Some(r))
+}
+
+/// How long [`stop`] waits for the process that runs a run to record its end.
+pub const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The person stops the schedule's run (`id`, or whichever runs): it is asked to stop (`RUN_ID.stop`), and its
+/// `code-arena -p`'s group is sent a TERM. The process that runs it records it stopped once its `-p` has ended, and
+/// lets its lock go; this waits for that, `within` at most. When that process has gone, its `-p` is stopped and the
+/// run recorded stopped here; a `-p` that cannot be told from a later process given its id (where no start time is
+/// known) is not signalled, and it is said. The run's record as it then stands: still running when its runner has
+/// not recorded its end within `within`.
+pub fn stop(config: &Path, name: &str, id: Option<&str>, within: std::time::Duration) -> anyhow::Result<Run> {
+    if !load(config)?.iter().any(|s| s.name == name) {
+        bail!("no schedule {name}");
+    }
+    let dir = runs_folder(config, name);
+    let r = last(config, name)
+        .filter(|r| id.is_none_or(|id| r.id == id) && r.live(now()))
+        .ok_or_else(|| anyhow::anyhow!("{name} is not running"))?;
+    std::fs::write(stop_file(&dir, &r.id), "")?;
+    // Read again once asked: a `-p` started since has its pid recorded, or finds this asking.
+    let r = read(&dir, &r.id).unwrap_or(r);
+    let mut held = claim(config, name)?;
+    if held.is_none() {
+        // Its runner holds the lock, and has not waited for its `-p` yet: that pid is that process still.
+        if let Some(p) = &r.pid {
+            end_group(p.pid, TERM);
+        }
+        held = claim_within(config, name, within)?;
+    }
+    let Some(_held) = held else { return Ok(read(&dir, &r.id).unwrap_or(r)) };
+    let r = read(&dir, &r.id).unwrap_or(r);
+    if r.outcome != Outcome::Running {
+        // Its runner recorded how it ended.
+        return Ok(r);
+    }
+    // Its runner has gone: its `-p`, if it runs on, is stopped here.
+    if let Some(p) = &r.pid {
+        match p.alive() {
+            Some(true) if p.start.is_some() => end_group(p.pid, TERM),
+            Some(false) => {}
+            _ if p.may_run(r.started, now()) => {
+                let _ = std::fs::remove_file(stop_file(&dir, &r.id));
+                bail!(
+                    "{name}'s session (process {}) cannot be told here from another process given its id, so it was not stopped",
+                    p.pid
+                );
+            }
+            _ => {}
+        }
+    }
+    let r = Run { outcome: Outcome::Stopped, ended: Some(now()), ..r };
+    record(&dir, &r)?;
+    let _ = std::fs::remove_file(stop_file(&dir, &r.id));
+    Ok(r)
 }
 
 /// Its `code-arena -p` started, followed to its end (its pid and its session added to its record as they come). How
@@ -743,8 +866,13 @@ fn started(exe: &Path, s: &Schedule, dir: &Path, r: &mut Run) -> std::io::Result
     r.pid = Some(Proc::of(child.id()));
     let _ = record(dir, r);
     follow(child.id());
+    // Stopped before its pid was recorded: the one that stopped it could not reach it.
+    if stop_asked(dir, &r.id) {
+        end_group(child.id(), TERM);
+    }
+    let mut waiting = Vec::new();
     if let Some(out) = child.stdout.take() {
-        told(out, &mut log, |session| {
+        waiting = told(out, &mut log, |session| {
             r.session = Some(session.to_string());
             let _ = record(dir, r);
         });
@@ -752,21 +880,37 @@ fn started(exe: &Path, s: &Schedule, dir: &Path, r: &mut Run) -> std::io::Result
     let ended = child.wait();
     let asked = unfollow(child.id());
     Ok(match ended.ok().map(|st| st.code()) {
+        // Stopped by the person, however it then ended.
+        _ if stop_asked(dir, &r.id) => Outcome::Stopped,
         // Asked to stop, however it then ended.
         _ if asked => Outcome::Interrupted,
         Some(Some(0)) => Outcome::Ok,
+        Some(Some(crate::run::NEEDS_DECISION)) => {
+            r.question = Some(question(&waiting));
+            Outcome::Waiting
+        }
         Some(Some(code)) => Outcome::Failed { code: Some(code) },
         // Ended by a signal.
         _ => Outcome::Interrupted,
     })
 }
 
+/// What a run that ended waiting waits to be told: the calls it could not ask about (as `told` gives them).
+fn question(calls: &[String]) -> String {
+    if calls.is_empty() {
+        return "It could not ask, so a call waits for a decision.".into();
+    }
+    format!("It could not ask, so these wait for a decision: {}.", calls.join("; "))
+}
+
 /// A run's events (`--output stream-json`'s lines) written to its log as `-p` shows them: its words, each call
 /// with the first line of its result, its notices and its error. `session` with the session's id once it is said.
-/// A line that is not an event (an error said before the run began) is written as it is.
-fn told(out: impl std::io::Read, log: &mut impl std::io::Write, mut session: impl FnMut(&str)) {
+/// A line that is not an event (an error said before the run began) is written as it is. The calls that wait for a
+/// decision, each as its tool and the first line of its subject.
+fn told(out: impl std::io::Read, log: &mut impl std::io::Write, mut session: impl FnMut(&str)) -> Vec<String> {
     use std::io::BufRead as _;
     let mut at_start = true;
+    let mut calls = Vec::new();
     for line in std::io::BufReader::new(out).lines() {
         let Ok(line) = line else { break };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
@@ -804,7 +948,9 @@ fn told(out: impl std::io::Read, log: &mut impl std::io::Write, mut session: imp
                     ));
                     for w in waiting {
                         let subject = w["subject"].as_str().unwrap_or("").to_string();
-                        said.push(format!("  {} {}", w["tool"].as_str().unwrap_or(""), first(subject, 100)));
+                        let call = format!("{} {}", w["tool"].as_str().unwrap_or(""), first(subject, 100));
+                        said.push(format!("  {call}"));
+                        calls.push(call.trim_end().to_string());
                     }
                 }
                 if said.is_empty() {
@@ -817,13 +963,14 @@ fn told(out: impl std::io::Read, log: &mut impl std::io::Write, mut session: imp
         let _ = writeln!(log, "{}{said}", if at_start { "" } else { "\n" });
         at_start = true;
     }
+    calls
 }
 
 /// `code-arena schedule …`.
 pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) -> anyhow::Result<i32> {
     use std::io::Write as _;
     let exe = std::env::current_exe().context("this program's own path")?;
-    let usage = "code-arena schedule add NAME --every 2h [--at 09:00] [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] PROMPT…; list; run NAME; remove NAME; due; install; uninstall";
+    let usage = "code-arena schedule add NAME --every 2h [--at 09:00] [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] PROMPT…; list; run NAME; stop NAME; remove NAME; due; install; uninstall";
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         [] | ["list"] => {
@@ -920,8 +1067,18 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
             Ok(match r.outcome {
                 Outcome::Ok => 0,
                 Outcome::Failed { code: Some(c) } if c != 0 => c,
+                Outcome::Waiting => crate::run::NEEDS_DECISION,
                 _ => 1,
             })
+        }
+        ["stop", name] => {
+            let r = stop(config, name, None, STOP_WAIT)?;
+            if r.outcome == Outcome::Running {
+                println!("{name} was asked to stop, and runs still (its output: {}).", r.log.display());
+                return Ok(1);
+            }
+            println!("{name}: {} (its output: {})", r.words(now()), r.log.display());
+            Ok(0)
         }
         ["due"] => {
             listen().context("listening for Ctrl+C")?;
@@ -1060,7 +1217,17 @@ mod tests {
 
     /// A run marked running since `started`, by `runner`, its `-p` not started.
     fn running(runner: Proc, started: i64, log: PathBuf) -> Run {
-        Run { id: "r".into(), runner, pid: None, started, ended: None, outcome: Outcome::Running, session: None, log }
+        Run {
+            id: "r".into(),
+            runner,
+            pid: None,
+            started,
+            ended: None,
+            outcome: Outcome::Running,
+            session: None,
+            log,
+            question: None,
+        }
     }
 
     /// No process has this id.
@@ -1302,14 +1469,85 @@ mod tests {
             "error: not an event",
         ];
         let (mut log, mut sessions) = (Vec::new(), Vec::new());
-        told(events.join("\n").as_bytes(), &mut log, |s| sessions.push(s.to_string()));
+        let waiting = told(events.join("\n").as_bytes(), &mut log, |s| sessions.push(s.to_string()));
         assert_eq!(sessions, ["s1"]);
+        assert_eq!(waiting, ["write_file x.txt"], "the calls that wait for a decision");
+        assert_eq!(question(&waiting), "It could not ask, so these wait for a decision: write_file x.txt.");
         assert_eq!(
             String::from_utf8(log).expect("utf-8"),
             "Looking\n● read_file notes.txt\n  └ 42\nIt says 42.\nCompacted.\nThe gateway said no.\n\
              Waiting for a decision: this run could not ask, so 1 call(s) were not run:\n  write_file x.txt\n\
              error: not an event\n"
         );
+    }
+
+    #[test]
+    fn a_schedule_that_is_not_running_is_not_stopped_and_nothing_is_written() {
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        kept(c, folder.path(), 3600, 0);
+        let e = stop(c, "n", None, STOP_WAIT).expect_err("not running").to_string();
+        assert_eq!(e, "n is not running");
+        assert!(stop(c, "typo", None, STOP_WAIT).expect_err("no such").to_string().contains("no schedule typo"));
+        run(c, Path::new("/no/such/code-arena"), "n", When::Now, || {}).expect("ran");
+        let before = last(c, "n").expect("its run");
+        assert!(stop(c, "n", None, STOP_WAIT).is_err(), "it has ended");
+        assert_eq!(last(c, "n"), Some(before), "its record is as it was");
+        let dir = runs_folder(c, "n");
+        assert!(
+            !std::fs::read_dir(&dir).expect("dir").flatten().any(|e| e.path().extension().is_some_and(|x| x == "stop"))
+        );
+    }
+
+    /// Unix: where processes are not looked at (Windows), a session that cannot be told is not signalled.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_whose_runner_and_session_have_gone_is_recorded_stopped_by_the_one_that_stops_it() {
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        kept(c, folder.path(), 3600, 0);
+        let dir = runs_folder(c, "n");
+        std::fs::create_dir_all(&dir).expect("dir");
+        // Its runner's process was this one's, which lets its lock go: its runner is gone. Marked running still where
+        // processes are looked at only by how long ago it began.
+        let mut r = running(Proc::of(std::process::id()), now(), dir.join("r.log"));
+        r.pid = Some(GONE);
+        record(&dir, &r).expect("record");
+        let after = stop(c, "n", None, STOP_WAIT).expect("stopped");
+        assert_eq!((after.outcome, after.ended.is_some()), (Outcome::Stopped, true));
+        assert_eq!(last(c, "n"), Some(after));
+        assert!(!stop_asked(&dir, "r"), "the asking is gone once it is recorded");
+        assert_eq!(load(c).expect("load")[0].status(now()).as_deref(), Some("stopped"));
+    }
+
+    #[test]
+    fn a_run_asked_to_stop_whose_runner_ended_first_is_recorded_stopped_by_the_sweep() {
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        kept(c, folder.path(), 3600, 0);
+        let dir = runs_folder(c, "n");
+        std::fs::create_dir_all(&dir).expect("dir");
+        record(&dir, &running(GONE, now(), dir.join("r.log"))).expect("record");
+        std::fs::write(stop_file(&dir, "r"), "").expect("asked");
+        sweep(c);
+        assert_eq!(last(c, "n").map(|r| r.outcome), Some(Outcome::Stopped), "not interrupted: the person stopped it");
+        assert!(!stop_asked(&dir, "r"));
+    }
+
+    #[test]
+    fn a_run_that_waits_for_a_decision_says_so_and_what_it_waits_on() {
+        let r = Run {
+            outcome: Outcome::Waiting,
+            ended: Some(2),
+            question: Some(question(&["write_file x.txt".into()])),
+            ..running(GONE, 1, "/l".into())
+        };
+        assert_eq!(r.words(3), "waiting for a decision");
+        let json = serde_json::to_value(&r).expect("json");
+        assert_eq!(json["outcome"], serde_json::json!({"state": "waiting"}));
+        assert_eq!(json["question"], "It could not ask, so these wait for a decision: write_file x.txt.");
+        let back: Run = serde_json::from_value(json).expect("read back");
+        assert_eq!(back, r);
     }
 
     #[cfg(target_os = "linux")]

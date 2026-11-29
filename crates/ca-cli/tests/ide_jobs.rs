@@ -201,7 +201,7 @@ async fn every_kind_of_job_is_listed_once_stopped_by_its_own_store_and_told_apar
                      "log": runs.join("20261129-090000.000.log")});
     std::fs::write(runs.join("20261129-090000.000.json"), run.to_string()).expect("run");
     // Another schedule's run at work in a process of its own (this one), which holds its lock.
-    let _held = hold(&config.join("schedules").join("hourly.lock"));
+    let held = hold(&config.join("schedules").join("hourly.lock"));
     let hourly = config.join("schedules").join("hourly");
     std::fs::create_dir_all(&hourly).expect("runs");
     let run = json!({"id": "20261129-100000.000", "runner": {"pid": std::process::id(), "start": null},
@@ -278,14 +278,13 @@ async fn every_kind_of_job_is_listed_once_stopped_by_its_own_store_and_told_apar
     assert_eq!((&gone["id"], &gone["error"]), (&json!(1), &Value::Null), "{gone}");
     let said = stop(page, nightly["id"].as_str().expect("id")).await;
     assert_eq!(said["error"], "That job has ended already.", "{said}");
-    // A schedule's run and an Arena run are at work, but stopped where they run.
+    // A schedule's run at work is stopped by its schedule's own stop. Its runner gone (its lock let go), with no
+    // session begun yet, it is recorded stopped by the stop itself.
     let (run, n) = the(&all, "schedule", "hourly");
     assert_eq!((n, &run["state"]), (1, &json!("running")), "{all:?}");
+    drop(held);
     let said = stop(page, run["id"].as_str().expect("id")).await;
-    assert!(
-        said["error"].as_str().is_some_and(|e| e.starts_with("A schedule's run is stopped where it runs")),
-        "{said}"
-    );
+    assert_eq!(said["text"], "Stopped hourly.", "{said}");
     let log = open(page, run["id"].as_str().expect("id")).await;
     assert_eq!(log["log"], hourly.join("20261129-100000.000.log").display().to_string(), "{log}");
     let (r9, n) = the(&all, "arena", "Triage");
@@ -296,9 +295,12 @@ async fn every_kind_of_job_is_listed_once_stopped_by_its_own_store_and_told_apar
     assert_eq!(open(page, "task:serve").await["terminal"], serve_terminal);
     assert_eq!(open(page, shell["id"].as_str().expect("id")).await["job"], 1);
     let all = jobs(page).await;
-    for (kind, words, state) in
-        [("shell", "sleep 40", "stopped"), ("task", "serve", "stopped"), ("sub-agent", "Hold the drafts", "stopped")]
-    {
+    for (kind, words, state) in [
+        ("shell", "sleep 40", "stopped"),
+        ("task", "serve", "stopped"),
+        ("sub-agent", "Hold the drafts", "stopped"),
+        ("schedule", "hourly", "stopped"),
+    ] {
         assert_eq!(the(&all, kind, words).0["state"], state, "{kind} {words}: {all:?}");
     }
     assert_eq!(the(&all, "loop", "Read the notes").1, 0, "a loop stopped is gone from its store: {all:?}");

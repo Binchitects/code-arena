@@ -1,5 +1,6 @@
 //! The IDE ends as a handshake: told `quit`, the driver stops the turn that runs, the jobs and the schedule runs it
-//! started, says `bye`, and the process ends; a schedule run the system's timer started goes on (Decision 1).
+//! started, says `bye`, and the process ends; a schedule run the system's timer started goes on (Decision 1). Stop in
+//! the Automation view, unlike quitting, ends a schedule's run whichever process runs it.
 #![cfg(target_os = "linux")]
 
 use std::io::BufRead;
@@ -263,4 +264,43 @@ async fn as_the_ide_ends_the_schedule_run_it_started_stops_and_the_one_the_timer
     // The timer's run asked to stop as Ctrl+C asks it.
     let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(timer.0.id() as i32), nix::sys::signal::Signal::SIGTERM);
     waited("the timer's run to stop", || (!alive(theirs)).then_some(()));
+}
+
+/// Stop in the Automation view ends a schedule's run whichever process runs it: one the IDE started, and one the
+/// system's timer runs. Each reads stopped once the stop is told, and the timer's runner ends by itself.
+#[tokio::test]
+async fn stop_ends_a_schedule_run_the_ide_started_and_one_the_timer_runs_and_each_reads_stopped() {
+    let gateway = model("hold on", json!([shell("wait", "sleep 30", false)])).await;
+    let (gateway, home, folder) = (gateway.uri(), home(), tempfile::tempdir().expect("folder"));
+    add(home.path(), &gateway, folder.path(), "mine", "hold on, mine");
+    add(home.path(), &gateway, folder.path(), "theirs", "hold on, theirs");
+    let mut timer = Kill(
+        code_arena(home.path(), &gateway)
+            .args(["schedule", "run", "theirs"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("runs"),
+    );
+    let theirs = run_pid(home.path(), "theirs");
+    waited("its session", || newest(home.path(), "theirs")?["session"].as_str().map(|_| ()));
+    let (_ide, mut page) = ide(home.path(), folder.path(), &gateway, &[]).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+    say(page, json!({"type": "schedule_run", "name": "mine"})).await;
+    let mine = run_pid(home.path(), "mine");
+
+    for (name, pid) in [("mine", mine), ("theirs", theirs)] {
+        say(page, json!({"type": "schedule_stop", "name": name, "key": name})).await;
+        let told = until(page, |v| v["type"] == "notice" && v["of"] == "schedule_stop").await;
+        assert_eq!((told["text"].as_str(), &told["error"]), (Some(format!("Stopped {name}.").as_str()), &json!(false)));
+        assert!(!alive(pid), "{name}'s session has ended by the time the stop is told");
+        let record = newest(home.path(), name).expect("its record");
+        assert_eq!(record["outcome"], json!({"state": "stopped"}), "{record}");
+        let listed = until(page, |v| v["type"] == "automation").await;
+        let row = listed["schedules"].as_array().and_then(|a| a.iter().find(|s| s["name"] == name)).cloned();
+        let row = row.expect("its row");
+        assert_eq!((&row["running"], &row["last_status"]), (&json!(false), &json!("stopped")), "{row}");
+    }
+    assert_eq!(ended(&mut timer).code(), Some(1), "the timer's runner ends once its run is stopped");
 }
