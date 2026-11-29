@@ -65,7 +65,8 @@ walkdir = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 
 [target.'cfg(unix)'.dependencies]
-nix.workspace = true
+# Also its file locks (`fs`): a schedule is run by one process at a time.
+nix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 tempfile.workspace = true

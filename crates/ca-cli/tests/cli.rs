@@ -1143,7 +1143,11 @@ async fn a_schedule_runs_its_prompt_as_a_session_of_its_own() {
     assert!(list.contains("nightly  every 1d at 02:00  plan") && list.contains("report on the repo"), "{list}");
     let ran = run(&["schedule", "run", "nightly"]);
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
-    let log = std::fs::read_to_string(home.path().join("config/schedules/nightly.log")).expect("log");
+    // "nightly: ok (its output: …/config/schedules/nightly/RUN_ID.log)": each run has a log of its own.
+    let said = String::from_utf8_lossy(&ran.stdout).to_string();
+    let log = said.trim().strip_prefix("nightly: ok (its output: ").and_then(|l| l.strip_suffix(')')).expect("said");
+    assert!(std::path::Path::new(log).starts_with(home.path().join("config/schedules/nightly")), "{said}");
+    let log = std::fs::read_to_string(log).expect("log");
     assert!(log.contains("Nightly report: all well."), "{log}");
     assert!(String::from_utf8_lossy(&run(&["schedule", "list"]).stdout).contains("(ok;"));
     // Not due again before its interval.

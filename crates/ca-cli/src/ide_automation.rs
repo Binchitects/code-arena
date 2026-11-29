@@ -11,7 +11,10 @@
 //! - `automation{key?}` [T]: answered by `automation{key, folder, schedules: [{name, prompt, folder, every,
 //!   every_words, timing, at, mode, model, on, running, next, next_words, last_run, last_words, last_status}]}`.
 //!   Dates are seconds since 1970 with their local words ("2026-11-28 09:00"); `folder` is the session's, where a
-//!   new schedule runs unless another is given (null when the due ones' run sent it).
+//!   new schedule runs unless another is given (null when the due ones' run sent it). `last_status` is the newest
+//!   run's: "running", "ok", "failed (exit code N)", "failed (did not start)", "interrupted" or "stopped". When
+//!   `schedules.json` cannot be read, `schedules` is empty and `error` says why (a `notice` says it too), and no
+//!   change is saved over it.
 //! - `schedule_save{name, every, at?, mode, folder, prompt, model?}` [T]: `every` is "30m", "2h", "1d" or seconds.
 //!   A `notice{text, of, key, error?}` (what was added, or why not), then `automation`.
 //! - `schedule_run{name}` [T]: `automation` at once (it is running), then, when its run ends, a `notice` (how it
@@ -71,6 +74,9 @@ impl Area for Here {
         let (config, out) = (sh.paths.config.clone(), sh.out.clone());
         let Ok(exe) = std::env::current_exe() else { return };
         tokio::spawn(async move {
+            // Runs left marked running by a process that ended are recorded interrupted.
+            let c = config.clone();
+            let _ = tokio::task::spawn_blocking(move || schedules::sweep(&c)).await;
             loop {
                 tokio::time::sleep(TICK).await;
                 let (c, e) = (config.clone(), exe.clone());
@@ -88,7 +94,13 @@ impl Area for Here {
         let key = m["key"].clone();
         let name = m["name"].as_str().unwrap_or("").to_string();
         match kind(m) {
-            "automation" => send(&sh.out, listed(&config, Some(&sh.folder), &key)),
+            "automation" => {
+                let v = listed(&config, Some(&sh.folder), &key);
+                if let Some(e) = v["error"].as_str() {
+                    send(&sh.out, notice("schedule_list", &Value::Null, Err(e.to_string())));
+                }
+                send(&sh.out, v);
+            }
             "schedule_save" => {
                 let said = saved(&config, m);
                 send(&sh.out, notice("schedule_save", &key, said));
@@ -222,11 +234,6 @@ fn iso_words(t: &str) -> String {
         .unwrap_or_else(|_| t.to_string())
 }
 
-/// Whether it runs now.
-fn running(s: &Schedule) -> bool {
-    s.running(schedules::now())
-}
-
 /// One schedule, as the view shows it.
 fn schedule_of(s: &Schedule) -> Value {
     let every = schedules::interval_words(s.every);
@@ -245,19 +252,32 @@ fn schedule_of(s: &Schedule) -> Value {
         "mode": s.mode,
         "model": s.model,
         "on": !s.off,
-        "running": running(s),
+        "running": s.running(schedules::now()),
         "next": s.next(),
         "next_words": words(s.next()),
-        "last_run": s.last_run,
-        "last_words": s.last_run.map(words),
-        "last_status": s.last_status,
+        "last_run": s.last_run(),
+        "last_words": s.last_run().map(words),
+        "last_status": s.status(schedules::now()),
     })
 }
 
-/// The `automation` reply.
+/// The `automation` reply; with `error` when the schedules cannot be read.
 fn listed(config: &Path, folder: Option<&str>, key: &Value) -> Value {
-    let all: Vec<Value> = schedules::load(config).iter().map(schedule_of).collect();
-    keyed(json!({"type": "automation", "folder": folder, "schedules": all}), key)
+    match schedules::load(config) {
+        Ok(all) => {
+            let all: Vec<Value> = all.iter().map(schedule_of).collect();
+            keyed(json!({"type": "automation", "folder": folder, "schedules": all}), key)
+        }
+        Err(e) => keyed(
+            json!({"type": "automation", "folder": folder, "schedules": [], "error": capital(&format!("{e:#}"))}),
+            key,
+        ),
+    }
+}
+
+/// The schedules, or why they cannot be read, as a notice says it.
+fn loaded(config: &Path) -> Result<Vec<Schedule>, String> {
+    schedules::load(config).map_err(|e| capital(&format!("{e:#}")))
 }
 
 /// A new schedule kept, from `schedule_save`: what was added, or why not.
@@ -269,7 +289,7 @@ fn saved(config: &Path, m: &Value) -> Result<String, String> {
     }
     .ok_or("How often: every 30m, 2h, 1d.")?;
     let text = |k: &str| m[k].as_str().unwrap_or("").to_string();
-    let mut all = schedules::load(config);
+    let mut all = loaded(config)?;
     let s = schedules::checked(
         &all,
         New {
@@ -296,7 +316,7 @@ fn saved(config: &Path, m: &Value) -> Result<String, String> {
 
 /// A schedule turned on or off.
 fn set_on(config: &Path, name: &str, on: bool) -> Result<String, String> {
-    let mut all = schedules::load(config);
+    let mut all = loaded(config)?;
     let s = all.iter_mut().find(|s| s.name == name).ok_or_else(|| format!("There is no schedule {name}"))?;
     s.off = !on;
     schedules::save(config, &all).map_err(|e| e.to_string())?;
@@ -305,7 +325,7 @@ fn set_on(config: &Path, name: &str, on: bool) -> Result<String, String> {
 
 /// A schedule removed.
 fn removed(config: &Path, name: &str) -> Result<String, String> {
-    let mut all = schedules::load(config);
+    let mut all = loaded(config)?;
     let before = all.len();
     all.retain(|s| s.name != name);
     if all.len() == before {
@@ -315,44 +335,31 @@ fn removed(config: &Path, name: &str) -> Result<String, String> {
     Ok(format!("Removed {name}"))
 }
 
-/// Runs one now (it blocks until its run ends); `began` once it is marked running. How it ended.
+/// Runs one now (it blocks until its run ends), unless another process runs it; `began` once it is recorded
+/// running. How it ended.
 fn run_one(config: &Path, exe: &Path, name: &str, began: impl FnOnce()) -> Result<String, String> {
-    let s = schedules::load(config)
-        .into_iter()
-        .find(|s| s.name == name)
-        .ok_or_else(|| format!("There is no schedule {name}"))?;
-    if running(&s) {
-        return Err(format!("{name} is running now"));
-    }
-    schedules::change(config, name, |x| {
-        x.last_run = Some(schedules::now());
-        x.last_status = Some("running".into());
-    })
-    .map_err(|e| e.to_string())?;
-    began();
-    let code = schedules::run(config, exe, &s).map_err(|e| e.to_string())?;
-    let log = config.join("schedules").join(format!("{name}.log"));
-    if code == 0 {
-        Ok(format!("{name} ran: ok (its output: {})", log.display()))
+    let s =
+        loaded(config)?.into_iter().find(|s| s.name == name).ok_or_else(|| format!("There is no schedule {name}"))?;
+    let r = schedules::run(config, exe, &s.name, schedules::When::Now, began)
+        .map_err(|e| capital(&format!("{e:#}")))?
+        .ok_or_else(|| format!("{name} is running now"))?;
+    let (said, log) = (r.words(schedules::now()), r.log.display());
+    if r.outcome == schedules::Outcome::Ok {
+        Ok(format!("{name} ran: ok (its output: {log})"))
     } else {
-        Err(format!("{name} failed (exit code {code}; its output: {})", log.display()))
+        Err(format!("{name}: {said} (its output: {log})"))
     }
 }
 
-/// Runs those due now, each looked at again just before (the system's timer or another window may have run it).
-/// How many ran.
+/// Runs those due now, each looked at again under its lock (the system's timer or another window may run it, or
+/// have just run it). How many ran. Runs left marked running by a process that ended are recorded interrupted first,
+/// so that they do not hold their schedules back (where processes are not looked at, for STALE_SECS).
 fn run_due(config: &Path, exe: &Path) -> usize {
-    let names: Vec<String> =
-        schedules::load(config).into_iter().filter(|s| s.due(schedules::now())).map(|s| s.name).collect();
-    let mut ran = 0;
-    for name in names {
-        let Some(s) = schedules::load(config).into_iter().find(|s| s.name == name) else { continue };
-        if s.due(schedules::now()) {
-            ran += 1;
-            let _ = schedules::run(config, exe, &s);
-        }
-    }
-    ran
+    schedules::sweep(config);
+    let Ok(all) = schedules::load(config) else { return 0 };
+    let t = schedules::now();
+    let due = all.into_iter().filter(|s| s.due(t));
+    due.filter(|s| matches!(schedules::run(config, exe, &s.name, schedules::When::Due, || {}), Ok(Some(_)))).count()
 }
 
 /// One agent, as the view shows it.
@@ -493,9 +500,9 @@ mod tests {
             seen = Some(listed(c, None, &Value::Null)["schedules"][0]["running"].clone());
         });
         assert_eq!(seen, Some(json!(true)), "running while it runs");
-        assert!(said.expect_err("failed").contains("once failed (exit code -1"));
+        assert!(said.expect_err("failed").starts_with("once: failed (did not start) (its output: "));
         let s = &listed(c, None, &Value::Null)["schedules"][0];
-        assert_eq!(s["last_status"], json!("failed (exit code -1)"));
+        assert_eq!(s["last_status"], json!("failed (did not start)"));
         assert!(s["last_words"].as_str().is_some() && s["running"] == json!(false));
         assert!(run_one(c, Path::new("/x"), "nope", || {}).is_err());
         let n = notice("schedule_run", &json!("k"), Err("once failed".into()));
@@ -512,18 +519,38 @@ mod tests {
         for name in ["due", "off", "later"] {
             saved(c, &save_msg(work.path(), name, "2h")).expect("saved");
         }
-        let mut all = schedules::load(c);
+        let mut all = schedules::load(c).expect("load");
         for s in &mut all {
             s.added -= if s.name == "later" { 60 } else { 3 * 3600 };
             s.off = s.name == "off";
         }
         schedules::save(c, &all).expect("save");
         assert_eq!(run_due(c, Path::new("/no/such/code-arena")), 1);
-        let after = schedules::load(c);
-        let status = |n: &str| after.iter().find(|s| s.name == n).and_then(|s| s.last_status.clone());
-        assert_eq!(status("due").as_deref(), Some("failed (exit code -1)"));
+        let after = schedules::load(c).expect("load");
+        let status = |n: &str| after.iter().find(|s| s.name == n).and_then(|s| s.status(schedules::now()));
+        assert_eq!(status("due").as_deref(), Some("failed (did not start)"));
         assert_eq!((status("off"), status("later")), (None, None));
         assert_eq!(run_due(c, Path::new("/no/such/code-arena")), 0, "it ran just now: not due again");
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_said_and_no_change_is_saved_over_it() {
+        let (config, work) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("work"));
+        let c = config.path();
+        std::fs::write(schedules::file(c), "[{").expect("write");
+        let v = listed(c, None, &Value::Null);
+        assert_eq!(v["schedules"], json!([]));
+        assert!(v["error"].as_str().is_some_and(|e| e.contains("schedules.json cannot be read")), "{v}");
+        for said in [
+            saved(c, &save_msg(work.path(), "nightly", "1d")),
+            set_on(c, "nightly", false),
+            removed(c, "nightly"),
+            run_one(c, Path::new("/no/such/code-arena"), "nightly", || panic!("not run")),
+        ] {
+            assert!(said.expect_err("refused").contains("schedules.json cannot be read"));
+        }
+        assert_eq!(std::fs::read_to_string(schedules::file(c)).expect("kept"), "[{");
+        assert_eq!(run_due(c, Path::new("/no/such/code-arena")), 0);
     }
 
     #[tokio::test]

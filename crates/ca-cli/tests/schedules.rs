@@ -1,0 +1,288 @@
+//! Schedules as the system's timer and the person run them: each run has a record of its own, one process at a time
+//! runs a schedule, a run whose processes were killed reads as interrupted, and a list that cannot be read is kept.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::{Value, json};
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+fn code_arena(home: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
+    c.env("CODE_ARENA_HOME", home).env("NO_COLOR", "1").env("NO_PROXY", "127.0.0.1,localhost");
+    for v in ["ARENA_URL", "ARENA_API_KEY", "ARENA_GATEWAY_URL", "ARENA_MCP_URL", "ARENA_MODEL", "CODE_ARENA_MODE"] {
+        c.env_remove(v);
+    }
+    c
+}
+
+/// The program with a gateway to answer its runs (Arena itself out of reach).
+fn with_gateway(home: &Path, gateway: &str) -> Command {
+    let mut c = code_arena(home);
+    c.env("ARENA_URL", "http://127.0.0.1:1")
+        .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_GATEWAY_URL", gateway)
+        .env("ARENA_MODEL", "qwen");
+    c
+}
+
+fn ok(out: Output) -> String {
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "stdout: {stdout}\nstderr: {stderr}");
+    stdout.into_owned()
+}
+
+/// A model that answers each request with the same words, and counts the requests.
+struct Answers(&'static str, std::sync::Arc<AtomicUsize>);
+
+impl Respond for Answers {
+    fn respond(&self, _r: &Request) -> ResponseTemplate {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        let event = json!({"choices": [{"delta": {"content": self.0}, "finish_reason": "stop"}]});
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    }
+}
+
+async fn gateway(words: &'static str) -> (MockServer, std::sync::Arc<AtomicUsize>) {
+    let s = MockServer::start().await;
+    let heard = std::sync::Arc::new(AtomicUsize::new(0));
+    Mock::given(path("/v1/chat/completions")).respond_with(Answers(words, heard.clone())).mount(&s).await;
+    (s, heard)
+}
+
+fn config(home: &Path) -> PathBuf {
+    home.join("config")
+}
+
+/// A schedule added as the person adds it; with `ago`, as if added that many seconds ago (so it is due).
+fn add(home: &Path, folder: &Path, name: &str, ago: i64) {
+    ok(code_arena(home)
+        .args(["schedule", "add", name, "--every", "2h", "-C"])
+        .arg(folder)
+        .args(["look", "around"])
+        .output()
+        .expect("runs"));
+    let f = config(home).join("schedules.json");
+    let mut all: Value = serde_json::from_str(&std::fs::read_to_string(&f).expect("list")).expect("json");
+    for s in all.as_array_mut().expect("list") {
+        s["added"] = json!(s["added"].as_i64().expect("added") - ago);
+    }
+    std::fs::write(&f, all.to_string()).expect("write");
+}
+
+/// A schedule's run records, oldest first.
+fn runs(home: &Path, name: &str) -> Vec<Value> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(config(home).join("schedules").join(name))
+        .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect())
+        .unwrap_or_default();
+    files.sort();
+    files.iter().map(|f| serde_json::from_str(&std::fs::read_to_string(f).expect("record")).expect("json")).collect()
+}
+
+/// Waits for what is looked for, as long as a slow machine may need.
+#[cfg(unix)]
+fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    use std::time::{Duration, Instant};
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(t) = f() {
+            return t;
+        }
+        assert!(Instant::now() < end, "waited too long for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The schedule's lock, held (until what this gives is dropped) as another process running it holds it.
+fn hold(home: &Path, name: &str) -> impl Sized {
+    let f = config(home).join("schedules").join(format!("{name}.lock"));
+    std::fs::create_dir_all(f.parent().expect("folder")).expect("folder");
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        let file = open.open(&f).expect("lock file");
+        nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusiveNonblock).expect("held")
+    }
+    #[cfg(not(unix))]
+    {
+        // Opened shared with nobody, as the program holds it there.
+        use std::os::windows::fs::OpenOptionsExt;
+        open.share_mode(0).open(&f).expect("held")
+    }
+}
+
+#[tokio::test]
+async fn a_schedule_another_process_runs_is_not_run_again_until_it_lets_go() {
+    let (gateway, heard) = gateway("All is well.").await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    add(home.path(), folder.path(), "nightly", 3 * 3600);
+    let held = hold(home.path(), "nightly");
+    let due = || with_gateway(home.path(), &gateway.uri()).args(["schedule", "due"]).output().expect("runs");
+    assert_eq!(ok(due()), "", "nothing ran");
+    assert_eq!(heard.load(Ordering::SeqCst), 0);
+    assert!(runs(home.path(), "nightly").is_empty());
+    drop(held);
+    assert_eq!(ok(due()).trim(), "1 schedule(s) ran.");
+    assert_eq!(heard.load(Ordering::SeqCst), 1);
+    let r = runs(home.path(), "nightly");
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0]["outcome"], json!({"state": "ok"}));
+    assert!(r[0]["ended"].is_i64() && r[0]["pid"]["pid"].is_u64(), "{}", r[0]);
+    // The session it ran as, and its words in its own log.
+    let session = r[0]["session"].as_str().expect("its session");
+    assert!(!session.is_empty());
+    let log = std::fs::read_to_string(r[0]["log"].as_str().expect("log")).expect("its log");
+    assert!(log.contains("All is well."), "{log}");
+    assert!(!log.contains("sk-test-only"));
+    let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
+    assert!(list.contains("(ok; next "), "{list}");
+    assert_eq!(ok(due()), "", "it ran just now");
+}
+
+#[tokio::test]
+async fn two_looks_for_due_schedules_at_once_run_it_once() {
+    let (gateway, heard) = gateway("Done.").await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    add(home.path(), folder.path(), "nightly", 3 * 3600);
+    let start = || {
+        with_gateway(home.path(), &gateway.uri())
+            .args(["schedule", "due"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("runs")
+    };
+    let (mut a, mut b) = (start(), start());
+    assert!(a.wait().expect("a").success() && b.wait().expect("b").success());
+    assert_eq!(runs(home.path(), "nightly").len(), 1);
+    assert_eq!(heard.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_list_that_cannot_be_read_is_kept_as_it_is_and_said() {
+    let home = tempfile::tempdir().expect("home");
+    std::fs::create_dir_all(config(home.path())).expect("config");
+    let f = config(home.path()).join("schedules.json");
+    let typo = r#"[{"name": "nightly", "prompt": "look around", "every": 7200,]"#;
+    std::fs::write(&f, typo).expect("write");
+    // The first command to read it, and each after it, says so; none saves over it.
+    for args in [
+        ["schedule", "due"].as_slice(),
+        &["schedule", "list"],
+        &["schedule", "add", "x", "--every", "2h", "look"],
+        &["schedule", "remove", "nightly"],
+        &["schedule", "list"],
+    ] {
+        let out = code_arena(home.path()).args(args).output().expect("runs");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(said.contains("schedules.json cannot be read") && said.contains("schedules.json.bad"), "{said}");
+    }
+    assert_eq!(std::fs::read_to_string(&f).expect("kept"), typo);
+    assert_eq!(std::fs::read_to_string(f.with_extension("json.bad")).expect("its copy"), typo);
+}
+
+/// Whether the process has ended (a zombie nobody reaps has: a container's first process may not reap).
+#[cfg(unix)]
+fn ended(pid: i32) -> bool {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .map(|t| t.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with(['Z', 'X'])))
+            .unwrap_or(true);
+    }
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err()
+}
+
+/// `schedule run slow` started against a gateway whose model does not answer for an hour, so its run waits until it
+/// is killed: the runner, the gateway (kept while the run lasts), and the pid of its `-p` once its record has that and
+/// its session.
+#[cfg(unix)]
+async fn slow_run(home: &Path, folder: &Path) -> (std::process::Child, MockServer, i32) {
+    let silent = MockServer::start().await;
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(3600)))
+        .mount(&silent)
+        .await;
+    add(home, folder, "slow", 0);
+    let runner = with_gateway(home, &silent.uri())
+        .args(["schedule", "run", "slow"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("runs");
+    let pid = until("its session to start", || {
+        let r = runs(home, "slow").pop()?;
+        r["session"].as_str()?;
+        r["pid"]["pid"].as_i64().map(|p| p as i32)
+    });
+    (runner, silent, pid)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_whose_runner_was_killed_runs_while_its_session_does_then_reads_interrupted() {
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::{Pid, getpgid};
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let (mut runner, _gateway, pid) = slow_run(home.path(), folder.path()).await;
+    let r = runs(home.path(), "slow").remove(0);
+    assert_eq!(r["outcome"], json!({"state": "running"}));
+    assert_eq!(r["runner"]["pid"].as_u64(), Some(u64::from(runner.id())));
+    assert_eq!(getpgid(Some(Pid::from_raw(pid))).expect("its group"), Pid::from_raw(pid), "a group of its own");
+    let list = || ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
+    assert!(list().contains("(running; "), "{}", list());
+    runner.kill().expect("killed");
+    runner.wait().expect("ended");
+    // Its session runs on, so it is running still: not due, and not run again beside it.
+    assert!(list().contains("(running; "), "{}", list());
+    killpg(Pid::from_raw(pid), Signal::SIGKILL).expect("its group killed");
+    until("its session to end", || ended(pid).then_some(()));
+    assert!(list().contains("(interrupted; "), "{}", list());
+    assert_eq!(runs(home.path(), "slow")[0]["outcome"], json!({"state": "running"}), "listing writes nothing");
+    // Looking for due schedules records it; its session is kept, to be opened.
+    ok(code_arena(home.path()).args(["schedule", "due"]).output().expect("runs"));
+    let after = runs(home.path(), "slow");
+    assert_eq!((after.len(), after[0]["outcome"].clone()), (1, json!({"state": "interrupted"})));
+    assert_eq!(after[0]["session"], r["session"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_whose_session_was_killed_is_recorded_interrupted_by_its_runner() {
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::Pid;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let (mut runner, _gateway, pid) = slow_run(home.path(), folder.path()).await;
+    killpg(Pid::from_raw(pid), Signal::SIGKILL).expect("its group killed");
+    assert_eq!(runner.wait().expect("ended").code(), Some(1));
+    let r = runs(home.path(), "slow").remove(0);
+    assert_eq!(r["outcome"], json!({"state": "interrupted"}));
+    assert!(r["ended"].is_i64() && r["session"].is_string(), "{r}");
+    let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
+    assert!(list.contains("(interrupted; "), "{list}");
+}
+
+#[tokio::test]
+async fn a_run_that_fails_is_recorded_with_its_exit_code() {
+    let gateway = MockServer::start().await;
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {"message": "No such model."}})))
+        .mount(&gateway)
+        .await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    add(home.path(), folder.path(), "broken", 0);
+    let out = with_gateway(home.path(), &gateway.uri()).args(["schedule", "run", "broken"]).output().expect("runs");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.starts_with("broken: failed (exit code 1) (its output: "), "{said}");
+    let r = runs(home.path(), "broken").remove(0);
+    assert_eq!(r["outcome"], json!({"state": "failed", "code": 1}));
+    let log = std::fs::read_to_string(r["log"].as_str().expect("log")).expect("its log");
+    assert!(log.contains("No such model."), "{log}");
+    let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
+    assert!(list.contains("(failed (exit code 1); next "), "{list}");
+}

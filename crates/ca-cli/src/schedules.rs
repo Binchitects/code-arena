@@ -2,6 +2,10 @@
 //! chat in Arena as any session is): every so often, or every day (or days) at a time. Kept in the config folder's
 //! `schedules.json`; run by `code-arena schedule due`, which a timer of the system's calls (`code-arena schedule
 //! install`: a systemd user timer, a launchd agent, or a Task Scheduler task).
+//!
+//! Each run holds `schedules/NAME.lock` while it lasts, so one process at a time runs a schedule (the IDE's windows,
+//! the system's timer, Run now), and has a record of its own, `schedules/NAME/RUN_ID.json`, with its output beside it
+//! in `RUN_ID.log`: its processes, when it started and ended, how it ended and its session.
 
 use std::path::{Path, PathBuf};
 
@@ -25,18 +29,157 @@ pub struct Schedule {
     pub model: Option<String>,
     /// Seconds since 1970.
     pub added: i64,
-    #[serde(default)]
-    pub last_run: Option<i64>,
-    /// "ok", "failed (exit code N)", "running".
-    #[serde(default)]
-    pub last_status: Option<String>,
     /// Turned off: kept, but not run when due (it may still be run by hand).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
+    /// Its newest run, read from its records (`schedules/NAME/`), never from this file: a run writes only its own
+    /// record, so it cannot undo a change made to the list meanwhile.
+    #[serde(skip)]
+    pub last: Option<Run>,
 }
 
-/// A run marked running this long ago ended without saying so (its process was killed): it may run again.
+/// A run's processes are not looked at on this system (Windows): one marked running this long ago ended without
+/// saying so. Where they are, a run is running while one of them is.
 const STALE_SECS: i64 = 6 * 3600;
+
+/// How many runs of a schedule are kept (their records and their logs); older ones are removed.
+const KEEP: usize = 20;
+
+/// A process of a run's: its id, and when it started (Linux: clock ticks since boot), which tells it from a later
+/// process given the same id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proc {
+    pub pid: u32,
+    #[serde(default)]
+    pub start: Option<u64>,
+}
+
+impl Proc {
+    pub fn of(pid: u32) -> Proc {
+        Proc { pid, start: started_at(pid) }
+    }
+
+    /// Whether it runs still; None where this system's processes are not looked at.
+    pub fn alive(&self) -> Option<bool> {
+        alive(self)
+    }
+}
+
+/// The process's state and start time, from `/proc/PID/stat` (fields 3 and 22, counted after the name in brackets,
+/// which may hold spaces and brackets of its own).
+#[cfg(target_os = "linux")]
+fn stat(pid: u32) -> Option<(char, u64)> {
+    let t = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut f = t.get(t.rfind(')')? + 1..)?.split_whitespace();
+    let state = f.next()?.chars().next()?;
+    Some((state, f.nth(18)?.parse().ok()?))
+}
+
+#[cfg(target_os = "linux")]
+fn started_at(pid: u32) -> Option<u64> {
+    stat(pid).map(|(_, start)| start)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn started_at(_pid: u32) -> Option<u64> {
+    None
+}
+
+/// A process that ended but was not waited for (a zombie: its parent is gone and nobody reaps it, as in a container
+/// whose first process does not) has ended; one with the same id but another start time is another process.
+#[cfg(target_os = "linux")]
+fn alive(p: &Proc) -> Option<bool> {
+    Some(
+        stat(p.pid)
+            .is_some_and(|(state, start)| !matches!(state, 'Z' | 'X' | 'x') && p.start.is_none_or(|s| s == start)),
+    )
+}
+
+/// Without a start time to compare, a later process given the same id reads as this one.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn alive(p: &Proc) -> Option<bool> {
+    use nix::errno::Errno;
+    let Ok(pid) = i32::try_from(p.pid) else { return Some(false) };
+    if pid <= 0 {
+        return Some(false);
+    }
+    Some(matches!(nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None), Ok(()) | Err(Errno::EPERM)))
+}
+
+#[cfg(not(unix))]
+fn alive(_p: &Proc) -> Option<bool> {
+    None
+}
+
+/// How a run ended, or that it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum Outcome {
+    Running,
+    Ok,
+    /// Its exit code; none when it could not start.
+    Failed {
+        code: Option<i32>,
+    },
+    /// Ended by a signal, or its runner ended before it could say how it went.
+    Interrupted,
+    /// Stopped by the person.
+    Stopped,
+}
+
+/// One run of a schedule: `schedules/NAME/RUN_ID.json`, written by the process that runs it (which holds the
+/// schedule's lock meanwhile).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    pub id: String,
+    /// The process that runs it and writes how it ended: `code-arena schedule run` or `due`, or the IDE.
+    pub runner: Proc,
+    /// The `code-arena -p` it started, the leader of a process group of its own; none until it started.
+    #[serde(default)]
+    pub pid: Option<Proc>,
+    /// Seconds since 1970.
+    pub started: i64,
+    #[serde(default)]
+    pub ended: Option<i64>,
+    pub outcome: Outcome,
+    /// The session it runs as, once it said.
+    #[serde(default)]
+    pub session: Option<String>,
+    /// Its output.
+    pub log: PathBuf,
+}
+
+impl Run {
+    /// Whether it may be at work still: marked running, and its runner or its `code-arena -p` runs (a runner that
+    /// was killed leaves its `-p` on). Where processes are not looked at, marked running less than STALE_SECS ago.
+    pub fn live(&self, now: i64) -> bool {
+        if self.outcome != Outcome::Running {
+            return false;
+        }
+        let seen: Vec<Option<bool>> =
+            [Some(&self.runner), self.pid.as_ref()].into_iter().flatten().map(Proc::alive).collect();
+        if seen.contains(&Some(true)) {
+            true
+        } else if seen.contains(&None) {
+            now - self.started < STALE_SECS
+        } else {
+            false
+        }
+    }
+
+    /// "ok", "failed (exit code 2)", "failed (did not start)", "interrupted", "stopped" or "running"; one marked
+    /// running whose processes have all ended was interrupted.
+    pub fn words(&self, now: i64) -> String {
+        match self.outcome {
+            Outcome::Running if self.live(now) => "running".into(),
+            Outcome::Running | Outcome::Interrupted => "interrupted".into(),
+            Outcome::Ok => "ok".into(),
+            Outcome::Failed { code: Some(c) } => format!("failed (exit code {c})"),
+            Outcome::Failed { code: None } => "failed (did not start)".into(),
+            Outcome::Stopped => "stopped".into(),
+        }
+    }
+}
 
 /// "90s", "30m", "2h", "1d": an interval in seconds.
 pub fn interval(text: &str) -> Option<u64> {
@@ -69,11 +212,21 @@ fn hhmm(at: &str) -> Option<(u32, u32)> {
 }
 
 impl Schedule {
+    /// When its newest run started.
+    pub fn last_run(&self) -> Option<i64> {
+        self.last.as_ref().map(|r| r.started)
+    }
+
+    /// How its newest run went ("ok", "interrupted", …), or none before its first.
+    pub fn status(&self, now: i64) -> Option<String> {
+        self.last.as_ref().map(|r| r.words(now))
+    }
+
     /// When it runs next (seconds since 1970): from its last run (or when it was added) every so often; for a day or
     /// more at its time of day.
     pub fn next(&self) -> i64 {
         use chrono::{Local, TimeZone, Timelike};
-        let from = self.last_run.unwrap_or(self.added);
+        let from = self.last_run().unwrap_or(self.added);
         let mut next = from + self.every as i64;
         if let Some((h, m)) = self.at.as_deref().and_then(hhmm)
             && self.every >= 86_400
@@ -93,9 +246,9 @@ impl Schedule {
         !self.off && !self.running(now) && self.next() <= now
     }
 
-    /// Whether its run is marked running, and not so long ago that it ended without saying so.
+    /// Whether its newest run is at work still.
     pub fn running(&self, now: i64) -> bool {
-        self.last_status.as_deref() == Some("running") && self.last_run.is_some_and(|r| now - r < STALE_SECS)
+        self.last.as_ref().is_some_and(|r| r.live(now))
     }
 
     pub fn line(&self) -> String {
@@ -110,7 +263,7 @@ impl Schedule {
             self.at.as_ref().map(|a| format!(" at {a}")).unwrap_or_default(),
             self.mode,
             self.folder.display(),
-            self.last_status.clone().unwrap_or_else(|| "not run yet".into()),
+            self.status(now()).unwrap_or_else(|| "not run yet".into()),
             self.prompt.chars().take(80).collect::<String>()
         )
     }
@@ -120,25 +273,50 @@ pub fn file(config: &Path) -> PathBuf {
     config.join("schedules.json")
 }
 
-pub fn load(config: &Path) -> Vec<Schedule> {
-    std::fs::read_to_string(file(config)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+/// The schedules, each with its newest run. A file that cannot be read is an error, never an empty list: it is left
+/// as it is (a copy kept beside it as `schedules.json.bad`, unless one is there already), and nothing is saved over
+/// it until it is fixed or removed.
+pub fn load(config: &Path) -> anyhow::Result<Vec<Schedule>> {
+    let f = file(config);
+    let text = match std::fs::read_to_string(&f) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("{} cannot be read", f.display())),
+    };
+    let mut all: Vec<Schedule> = match serde_json::from_str(&text) {
+        Ok(all) => all,
+        Err(e) => {
+            let bad = f.with_extension("json.bad");
+            if !bad.exists() {
+                let _ = std::fs::write(&bad, &text);
+            }
+            bail!(
+                "{} cannot be read ({e}): none of its schedules run, and no change is saved over it, until it is fixed or removed (a copy is kept as {})",
+                f.display(),
+                bad.display()
+            );
+        }
+    };
+    for s in &mut all {
+        s.last = last(config, &s.name);
+    }
+    Ok(all)
 }
 
+/// The list written (through a temporary file of this process's own, then renamed over it); refused while the file
+/// there cannot be read, so a change never wipes what it held.
 pub fn save(config: &Path, all: &[Schedule]) -> anyhow::Result<()> {
     std::fs::create_dir_all(config)?;
-    let tmp = file(config).with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(all)?)?;
-    std::fs::rename(tmp, file(config))?;
-    Ok(())
-}
-
-/// One schedule changed in the file (by its name), whatever else changed it meanwhile.
-pub(crate) fn change(config: &Path, name: &str, f: impl FnOnce(&mut Schedule)) -> anyhow::Result<()> {
-    let mut all = load(config);
-    if let Some(s) = all.iter_mut().find(|s| s.name == name) {
-        f(s);
+    let f = file(config);
+    if let Ok(t) = std::fs::read_to_string(&f)
+        && serde_json::from_str::<Vec<Schedule>>(&t).is_err()
+    {
+        load(config)?;
     }
-    save(config, &all)
+    let tmp = f.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_string_pretty(all)?)?;
+    std::fs::rename(tmp, f)?;
+    Ok(())
 }
 
 pub(crate) fn now() -> i64 {
@@ -156,8 +334,8 @@ pub struct New {
     pub model: Option<String>,
 }
 
-/// A new schedule checked against those there are: its name (its log's name too), how often, its time of day, its
-/// mode, what it does and its folder. Why not, when it cannot be.
+/// A new schedule checked against those there are: its name (its runs' folder's name too), how often, its time of
+/// day, its mode, what it does and its folder. Why not, when it cannot be.
 pub fn checked(all: &[Schedule], n: New) -> anyhow::Result<Schedule> {
     let name = n.name.trim();
     if name.is_empty() {
@@ -193,32 +371,261 @@ pub fn checked(all: &[Schedule], n: New) -> anyhow::Result<Schedule> {
         mode: n.mode,
         model: n.model.filter(|m| !m.trim().is_empty()),
         added: now(),
-        last_run: None,
-        last_status: None,
         off: false,
+        last: None,
     })
 }
 
-/// Runs it now, in its folder, as its own session; its output kept in `schedules/NAME.log`. The exit code.
-pub fn run(config: &Path, exe: &Path, s: &Schedule) -> anyhow::Result<i32> {
-    change(config, &s.name, |x| {
-        x.last_run = Some(now());
-        x.last_status = Some("running".into());
-    })?;
-    let logs = config.join("schedules");
-    std::fs::create_dir_all(&logs)?;
-    let log = std::fs::File::create(logs.join(format!("{}.log", s.name)))?;
+/// A schedule's runs: their records and their logs.
+pub fn runs_folder(config: &Path, name: &str) -> PathBuf {
+    config.join("schedules").join(name)
+}
+
+/// The lock a run of the schedule holds: `schedules/NAME.lock`. The file stays; only its lock comes and goes.
+fn lock_file(config: &Path, name: &str) -> PathBuf {
+    config.join("schedules").join(format!("{name}.lock"))
+}
+
+/// A schedule's lock, held: no other process runs it meanwhile. The system lets it go when the process ends,
+/// however it ends. The `code-arena -p` a run starts does not hold it (this program opens its files so that they
+/// are not passed on), so a lock that is free says the runner has ended, not that its `-p` has.
+pub struct Claim {
+    #[cfg(unix)]
+    _held: nix::fcntl::Flock<std::fs::File>,
+    #[cfg(not(unix))]
+    _held: std::fs::File,
+}
+
+/// The schedule's lock, when no other process holds it.
+pub fn claim(config: &Path, name: &str) -> anyhow::Result<Option<Claim>> {
+    let path = lock_file(config, name);
+    std::fs::create_dir_all(path.parent().unwrap_or(config))?;
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use nix::fcntl::{Flock, FlockArg};
+        let f = open.open(&path).with_context(|| format!("{}", path.display()))?;
+        match Flock::lock(f, FlockArg::LockExclusiveNonblock) {
+            Ok(held) => Ok(Some(Claim { _held: held })),
+            Err((_, nix::errno::Errno::EWOULDBLOCK)) => Ok(None),
+            Err((_, e)) => Err(anyhow::Error::from(e).context(format!("the lock {}", path.display()))),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        // Opened shared with nobody: while it is open, another process's open of it fails (a sharing violation).
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARING_VIOLATION: i32 = 32;
+        match open.share_mode(0).open(&path) {
+            Ok(held) => Ok(Some(Claim { _held: held })),
+            Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Ok(None),
+            Err(e) => Err(anyhow::Error::from(e).context(format!("the lock {}", path.display()))),
+        }
+    }
+}
+
+/// The records of a schedule's runs, oldest first (a run's id begins with when it started).
+fn records(dir: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect())
+        .unwrap_or_default();
+    all.sort();
+    all
+}
+
+/// A schedule's newest run.
+pub fn last(config: &Path, name: &str) -> Option<Run> {
+    let newest = records(&runs_folder(config, name)).pop()?;
+    serde_json::from_str(&std::fs::read_to_string(newest).ok()?).ok()
+}
+
+/// A run's record written (through a temporary file, then renamed over it).
+fn record(dir: &Path, r: &Run) -> anyhow::Result<()> {
+    let f = dir.join(format!("{}.json", r.id));
+    let tmp = dir.join(format!("{}.json.tmp", r.id));
+    std::fs::write(&tmp, serde_json::to_string_pretty(r)?)?;
+    std::fs::rename(tmp, f)?;
+    Ok(())
+}
+
+/// A run marked running found while its schedule's lock is held, so its runner has ended: if its `code-arena -p`
+/// runs on, it is at work still (true); otherwise it is recorded interrupted.
+fn settle(config: &Path, name: &str, r: &Run) -> bool {
+    if r.pid.as_ref().and_then(Proc::alive) == Some(true) {
+        return true;
+    }
+    let dir = runs_folder(config, name);
+    let _ = record(&dir, &Run { outcome: Outcome::Interrupted, ..r.clone() });
+    false
+}
+
+/// Runs marked running whose runner has ended, and whose `code-arena -p` has too, recorded interrupted: when the
+/// driver starts and at each `schedule due`.
+pub fn sweep(config: &Path) {
+    let Ok(all) = load(config) else { return };
+    for s in all.iter().filter(|s| s.last.as_ref().is_some_and(|r| r.outcome == Outcome::Running)) {
+        if let Ok(Some(_held)) = claim(config, &s.name)
+            && let Some(r) = last(config, &s.name).filter(|r| r.outcome == Outcome::Running)
+        {
+            settle(config, &s.name, &r);
+        }
+    }
+}
+
+/// The oldest runs past the last KEEP removed, records and logs.
+fn prune(dir: &Path) {
+    let all = records(dir);
+    for f in &all[..all.len().saturating_sub(KEEP)] {
+        let _ = std::fs::remove_file(f.with_extension("log"));
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+/// A new run's id: when it starts (UTC, to the millisecond: `20261129-090000.123`), so that they sort as they ran;
+/// a millisecond after the newest one's when that is later (runs that begin within the same millisecond, a clock set
+/// back), so that each is new and sorts after those before it.
+fn run_id(dir: &Path) -> String {
+    const AS: &str = "%Y%m%d-%H%M%S%.3f";
+    let newest = records(dir)
+        .pop()
+        .and_then(|f| chrono::NaiveDateTime::parse_from_str(&f.file_stem()?.to_string_lossy(), AS).ok())
+        .map(|t| t.and_utc().timestamp_millis());
+    let ms = chrono::Utc::now().timestamp_millis().max(newest.map_or(i64::MIN, |n| n + 1));
+    chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default().format(AS).to_string()
+}
+
+/// Whether a run is one the timer found due (made only while it is due still) or one asked for now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    Due,
+    Now,
+}
+
+/// A process of its own group (on Windows, a new console process group): stopping a run reaches what it started.
+fn own_group(cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(cmd, 0);
+    #[cfg(windows)]
+    {
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        std::os::windows::process::CommandExt::creation_flags(cmd, CREATE_NEW_PROCESS_GROUP);
+    }
+}
+
+/// Runs it, in its folder, as its own session, unless another process runs it now (or, for `When::Due`, it is no
+/// longer due when its lock is held): its record is `schedules/NAME/RUN_ID.json`, its output `RUN_ID.log` beside
+/// it, and the last KEEP runs are kept. `began` once it is recorded running. Its record, when it ran.
+pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce()) -> anyhow::Result<Option<Run>> {
+    let Some(_held) = claim(config, name)? else { return Ok(None) };
+    let mut s =
+        load(config)?.into_iter().find(|s| s.name == name).ok_or_else(|| anyhow::anyhow!("no schedule {name}"))?;
+    if let Some(r) = s.last.as_ref().filter(|r| r.outcome == Outcome::Running) {
+        if settle(config, name, r) {
+            return Ok(None);
+        }
+        s.last = last(config, name);
+    }
+    let t = now();
+    if when == When::Due && !s.due(t) {
+        return Ok(None);
+    }
+    let dir = runs_folder(config, name);
+    std::fs::create_dir_all(&dir)?;
+    let id = run_id(&dir);
+    let mut r = Run {
+        runner: Proc::of(std::process::id()),
+        pid: None,
+        started: t,
+        ended: None,
+        outcome: Outcome::Running,
+        session: None,
+        log: dir.join(format!("{id}.log")),
+        id,
+    };
+    record(&dir, &r)?;
+    began();
+    // Recorded running: from here on, whatever happens, how it ended is recorded.
+    r.outcome = started(exe, &s, &dir, &mut r).unwrap_or(Outcome::Failed { code: None });
+    r.ended = Some(now());
+    record(&dir, &r)?;
+    prune(&dir);
+    Ok(Some(r))
+}
+
+/// Its `code-arena -p` started, followed to its end (its pid and its session added to its record as they come). How
+/// it ended; an error when its log could not be opened (so it did not start).
+fn started(exe: &Path, s: &Schedule, dir: &Path, r: &mut Run) -> std::io::Result<Outcome> {
+    use std::io::Write as _;
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&r.log)?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("-C").arg(&s.folder).arg("-p").arg(&s.prompt).arg("--mode").arg(&s.mode);
     if let Some(m) = &s.model {
         cmd.arg("--model").arg(m);
     }
-    let status = cmd.stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log).status();
-    let code = status.as_ref().ok().and_then(|s| s.code()).unwrap_or(-1);
-    change(config, &s.name, |x| {
-        x.last_status = Some(if code == 0 { "ok".into() } else { format!("failed (exit code {code})") });
-    })?;
-    Ok(code)
+    // Its events come as lines, the first with its session; they are written to its log as words.
+    cmd.arg("--output").arg("stream-json");
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(log.try_clone()?);
+    own_group(&mut cmd);
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = writeln!(log, "{} did not start: {e}", exe.display());
+            return Ok(Outcome::Failed { code: None });
+        }
+    };
+    r.pid = Some(Proc::of(child.id()));
+    let _ = record(dir, r);
+    if let Some(out) = child.stdout.take() {
+        told(out, &mut log, |session| {
+            r.session = Some(session.to_string());
+            let _ = record(dir, r);
+        });
+    }
+    Ok(match child.wait().ok().map(|st| st.code()) {
+        Some(Some(0)) => Outcome::Ok,
+        Some(Some(code)) => Outcome::Failed { code: Some(code) },
+        // Ended by a signal.
+        _ => Outcome::Interrupted,
+    })
+}
+
+/// A run's events (`--output stream-json`'s lines) written to its log as `-p` shows them: its words, each call
+/// with the first line of its result, its notices and its error. `session` with the session's id once it is said.
+/// A line that is not an event (an error said before the run began) is written as it is.
+fn told(out: impl std::io::Read, log: &mut impl std::io::Write, mut session: impl FnMut(&str)) {
+    use std::io::BufRead as _;
+    let mut at_start = true;
+    for line in std::io::BufReader::new(out).lines() {
+        let Ok(line) = line else { break };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            let _ = writeln!(log, "{}{line}", if at_start { "" } else { "\n" });
+            at_start = true;
+            continue;
+        };
+        let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        let first = |t: String, n: usize| t.lines().next().unwrap_or("").chars().take(n).collect::<String>();
+        let said = match v["type"].as_str().unwrap_or("") {
+            "start" => {
+                session(&s("session"));
+                continue;
+            }
+            "text" => {
+                let t = s("text");
+                let _ = write!(log, "{t}");
+                if !t.is_empty() {
+                    at_start = t.ends_with('\n');
+                }
+                continue;
+            }
+            "notice" => s("text"),
+            "tool_end" => format!("● {} {}\n  └ {}", s("name"), first(s("subject"), 100), first(s("output"), 160)),
+            "result" if v["is_error"].as_bool() == Some(true) => s("result"),
+            _ => continue,
+        };
+        let _ = writeln!(log, "{}{said}", if at_start { "" } else { "\n" });
+        at_start = true;
+    }
 }
 
 /// `code-arena schedule …`.
@@ -228,7 +635,7 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         [] | ["list"] => {
-            let all = load(config);
+            let all = load(config)?;
             if all.is_empty() {
                 println!("No schedules yet. {usage}");
             }
@@ -286,7 +693,7 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
             if prompt.is_empty() {
                 bail!("what it does: the prompt, after the options");
             }
-            let mut all = load(config);
+            let mut all = load(config)?;
             let s = checked(
                 &all,
                 New { name: name.to_string(), prompt: prompt.join(" "), folder, every, at, mode, model },
@@ -300,7 +707,7 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
             Ok(0)
         }
         ["remove", name] => {
-            let mut all = load(config);
+            let mut all = load(config)?;
             let before = all.len();
             all.retain(|s| s.name != *name);
             if all.len() == before {
@@ -311,24 +718,24 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
             Ok(0)
         }
         ["run", name] => {
-            let s = load(config)
-                .into_iter()
-                .find(|s| s.name == *name)
-                .ok_or_else(|| anyhow::anyhow!("no schedule {name}"))?;
-            let code = run(config, &exe, &s)?;
-            println!(
-                "{name}: {} (its output: {})",
-                if code == 0 { "ok".to_string() } else { format!("exit code {code}") },
-                config.join("schedules").join(format!("{name}.log")).display()
-            );
-            Ok(code)
+            let Some(r) = run(config, &exe, name, When::Now, || {})? else { bail!("{name} is running now") };
+            println!("{name}: {} (its output: {})", r.words(now()), r.log.display());
+            Ok(match r.outcome {
+                Outcome::Ok => 0,
+                Outcome::Failed { code: Some(c) } if c != 0 => c,
+                _ => 1,
+            })
         }
         ["due"] => {
+            sweep(config);
             let t = now();
             let mut ran = 0;
-            for s in load(config).into_iter().filter(|s| s.due(t)) {
-                ran += 1;
-                let _ = run(config, &exe, &s);
+            for s in load(config)?.into_iter().filter(|s| s.due(t)) {
+                match run(config, &exe, &s.name, When::Due, || {}) {
+                    Ok(Some(_)) => ran += 1,
+                    Ok(None) => {}
+                    Err(e) => eprintln!("{}: {e:#}", s.name),
+                }
             }
             if ran > 0 {
                 println!("{ran} schedule(s) ran.");
@@ -444,11 +851,18 @@ mod tests {
             mode: "plan".into(),
             model: None,
             added,
-            last_run: None,
-            last_status: None,
             off: false,
+            last: None,
         }
     }
+
+    /// A run marked running since `started`, by `runner`, its `-p` not started.
+    fn running(runner: Proc, started: i64, log: PathBuf) -> Run {
+        Run { id: "r".into(), runner, pid: None, started, ended: None, outcome: Outcome::Running, session: None, log }
+    }
+
+    /// No process has this id.
+    const GONE: Proc = Proc { pid: u32::MAX, start: None };
 
     #[test]
     fn an_older_file_without_off_still_loads_and_off_is_never_due() {
@@ -502,15 +916,151 @@ mod tests {
         assert_eq!(interval_words(7200), "2h");
         let x = s(3600, None, 1_000_000);
         assert!(!x.due(1_000_000 + 3599) && x.due(1_000_000 + 3600));
-        // Running now: not again, unless it went quiet long ago.
+        // Running now: not again while its runner runs. Where processes are not looked at, unless it went quiet long
+        // ago.
         let mut r = x.clone();
-        r.last_run = Some(1_000_000);
-        r.last_status = Some("running".into());
+        r.last = Some(running(Proc::of(std::process::id()), 1_000_000, "/l".into()));
         assert!(!r.due(1_000_000 + 7200));
-        assert!(r.due(1_000_000 + STALE_SECS + 1));
+        assert_eq!(r.due(1_000_000 + STALE_SECS + 1), cfg!(not(unix)));
+        // Its runner gone, and its -p too (or never started): it was interrupted, and it is due.
+        r.last = Some(running(GONE, 1_000_000, "/l".into()));
+        assert_eq!(r.due(1_000_000 + 7200), cfg!(unix));
+        assert_eq!(r.status(1_000_000 + 7200).as_deref(), Some(if cfg!(unix) { "interrupted" } else { "running" }));
         // Daily at a time: the next run falls at that time.
         let d = s(86_400, Some("09:00"), 1_000_000);
         let next = chrono::DateTime::from_timestamp(d.next(), 0).expect("t").with_timezone(&chrono::Local);
         assert_eq!(next.format("%H:%M").to_string(), "09:00");
+    }
+
+    /// A schedule of `every` seconds kept in `config`, run in `folder`, added `ago` seconds ago.
+    fn kept(config: &Path, folder: &Path, every: u64, ago: i64) {
+        let mut x = s(every, None, now() - ago);
+        x.folder = folder.to_path_buf();
+        save(config, &[x]).expect("save");
+    }
+
+    #[test]
+    fn each_run_has_a_record_and_a_log_and_only_the_last_ones_are_kept() {
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        kept(c, folder.path(), 3600, 0);
+        let none = Path::new("/no/such/code-arena");
+        assert_eq!(run(c, none, "n", When::Due, || panic!("not due")).expect("looked"), None, "not due yet");
+        assert!(records(&runs_folder(c, "n")).is_empty());
+        let mut seen = None;
+        for _ in 0..KEEP + 2 {
+            seen = run(c, none, "n", When::Now, || {}).expect("ran");
+        }
+        let r = seen.expect("a run");
+        assert_eq!((r.outcome, r.pid.clone(), r.ended.is_some()), (Outcome::Failed { code: None }, None, true));
+        assert_eq!(r.runner, Proc::of(std::process::id()));
+        assert_eq!(r.words(now()), "failed (did not start)");
+        assert!(std::fs::read_to_string(&r.log).expect("log").contains("/no/such/code-arena did not start"));
+        let dir = runs_folder(c, "n");
+        assert_eq!(records(&dir).len(), KEEP);
+        let logs = std::fs::read_dir(&dir)
+            .expect("dir")
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "log"));
+        assert_eq!(logs.count(), KEEP);
+        let s = load(c).expect("load").remove(0);
+        assert_eq!(s.last, Some(r.clone()), "the newest run is the schedule's last");
+        assert_eq!((s.last_run(), s.status(now()).as_deref()), (Some(r.started), Some("failed (did not start)")));
+        assert!(!std::fs::read_to_string(file(c)).expect("file").contains("failed"), "a run never writes the list");
+    }
+
+    #[test]
+    fn a_schedule_whose_lock_is_held_elsewhere_is_not_run() {
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        kept(c, folder.path(), 3600, 7200);
+        let none = Path::new("/no/such/code-arena");
+        let held = claim(c, "n").expect("lock").expect("free");
+        assert!(claim(c, "n").expect("lock").is_none(), "held once at a time, in one process too");
+        assert_eq!(run(c, none, "n", When::Due, || panic!("held")).expect("looked"), None);
+        assert_eq!(run(c, none, "n", When::Now, || panic!("held")).expect("looked"), None);
+        assert!(records(&runs_folder(c, "n")).is_empty());
+        drop(held);
+        assert!(run(c, none, "n", When::Due, || {}).expect("ran").is_some());
+        assert_eq!(run(c, none, "n", When::Due, || panic!("ran just now")).expect("looked"), None);
+    }
+
+    #[test]
+    fn a_run_left_running_is_recorded_interrupted_by_the_sweep_once_nobody_holds_it() {
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        kept(c, folder.path(), 3600, 0);
+        let dir = runs_folder(c, "n");
+        std::fs::create_dir_all(&dir).expect("dir");
+        record(&dir, &running(GONE, now(), dir.join("r.log"))).expect("record");
+        let held = claim(c, "n").expect("lock").expect("free");
+        sweep(c);
+        assert_eq!(last(c, "n").map(|r| r.outcome), Some(Outcome::Running), "its runner may hold the lock");
+        drop(held);
+        sweep(c);
+        assert_eq!(last(c, "n").map(|r| r.outcome), Some(Outcome::Interrupted));
+        assert_eq!(load(c).expect("load")[0].status(now()).as_deref(), Some("interrupted"));
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_kept_and_never_saved_over() {
+        let config = tempfile::tempdir().expect("config");
+        let c = config.path();
+        let typo = r#"[{"name": "nightly", "prompt": "p",]"#;
+        std::fs::write(file(c), typo).expect("write");
+        let e = format!("{:#}", load(c).expect_err("unreadable"));
+        assert!(e.contains("schedules.json cannot be read") && e.contains("schedules.json.bad"), "{e}");
+        assert!(save(c, &[s(3600, None, 0)]).expect_err("refused").to_string().contains("cannot be read"));
+        assert_eq!(std::fs::read_to_string(file(c)).expect("kept"), typo);
+        assert_eq!(std::fs::read_to_string(file(c).with_extension("json.bad")).expect("copy"), typo);
+        // A copy there already is not written over.
+        std::fs::write(file(c), "[").expect("write");
+        assert!(load(c).is_err());
+        assert_eq!(std::fs::read_to_string(file(c).with_extension("json.bad")).expect("copy"), typo);
+    }
+
+    #[test]
+    fn a_runs_events_are_written_to_its_log_as_words_and_its_session_is_taken() {
+        let events = [
+            r#"{"type":"start","session":"s1","model":"qwen"}"#,
+            r#"{"type":"text","text":"Looking"}"#,
+            r#"{"type":"tool_start","id":"c1","name":"read_file","subject":"notes.txt"}"#,
+            r#"{"type":"tool_end","id":"c1","name":"read_file","subject":"notes.txt","is_error":false,"output":"42\nmore","ms":3}"#,
+            r#"{"type":"step_end"}"#,
+            r#"{"type":"text","text":"It says 42.\n"}"#,
+            r#"{"type":"notice","text":"Compacted."}"#,
+            r#"{"type":"result","result":"It says 42.","is_error":false}"#,
+            r#"{"type":"result","result":"The gateway said no.","is_error":true}"#,
+            "error: not an event",
+        ];
+        let (mut log, mut sessions) = (Vec::new(), Vec::new());
+        told(events.join("\n").as_bytes(), &mut log, |s| sessions.push(s.to_string()));
+        assert_eq!(sessions, ["s1"]);
+        assert_eq!(
+            String::from_utf8(log).expect("utf-8"),
+            "Looking\n● read_file notes.txt\n  └ 42\nIt says 42.\nCompacted.\nThe gateway said no.\nerror: not an event\n"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_runs_until_it_ends_and_one_ended_but_not_waited_for_has_ended() {
+        let me = Proc::of(std::process::id());
+        assert!(me.start.is_some());
+        assert_eq!(me.alive(), Some(true));
+        assert_eq!(Proc { start: me.start.map(|s| s + 1), ..me }.alive(), Some(false), "another process, that id");
+        assert_eq!(GONE.alive(), Some(false));
+        let mut child = std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().expect("sh");
+        let p = Proc::of(child.id());
+        // Waited for without being reaped: it is left as it ended (a zombie).
+        nix::sys::wait::waitid(
+            nix::sys::wait::Id::Pid(nix::unistd::Pid::from_raw(child.id() as i32)),
+            nix::sys::wait::WaitPidFlag::WEXITED | nix::sys::wait::WaitPidFlag::WNOWAIT,
+        )
+        .expect("ended");
+        assert_eq!(stat(p.pid).map(|(state, _)| state), Some('Z'));
+        assert_eq!(p.alive(), Some(false));
+        child.wait().expect("reaped");
+        assert_eq!(p.alive(), Some(false));
     }
 }
