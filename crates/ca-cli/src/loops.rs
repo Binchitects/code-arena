@@ -353,7 +353,8 @@ mod tests {
             *self.crew.lock().expect("crew") = None;
         }
 
-        /// The run let go, and then gone (ended, or dropped).
+        /// The run let go, and then gone (ended, or dropped). A run that ends drops its crew in the same poll that
+        /// files its report, and these tests run on one thread, so the report is in by the time this returns.
         async fn let_go(&mut self) {
             self.go.notify_one();
             assert_eq!(within(self.alive.recv()).await, None);
