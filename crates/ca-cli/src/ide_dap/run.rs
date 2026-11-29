@@ -314,26 +314,26 @@ fn runs(sh: &Shared) -> std::sync::Arc<Runs> {
 
 /// The folder's configurations' last runs, as jobs (`debug:run:NAME`).
 pub fn jobs(sh: &Shared) -> Vec<ca_core::job::Job> {
-    use ca_core::job::{Job, Kind, State};
     let all = runs(sh).all().clone();
     let folder = sh.workspace.root().display().to_string();
-    all.into_iter()
-        .map(|(name, r)| {
-            let (state, result) = match r.code {
-                _ if r.running => (State::Running, None),
-                _ if r.failed => (State::Failed, Some("its preLaunchTask failed".to_string())),
-                Some(0) => (State::Completed, None),
-                Some(c) => (State::Failed, Some(format!("exit code {c}"))),
-                // Its terminal closed: Stop, or the tab closed.
-                None => (State::Stopped, None),
-            };
-            let mut j = Job::new(Kind::Debug, &format!("run:{name}"), name.clone(), state);
-            j.scope.folder = folder.clone();
-            j.started_ms = Some(r.began_ms);
-            (j.ended_ms, j.result) = (r.ended_ms, result);
-            j
-        })
-        .collect()
+    all.into_iter().map(|(name, r)| job_of(&name, &r, &folder)).collect()
+}
+
+fn job_of(name: &str, r: &Run, folder: &str) -> ca_core::job::Job {
+    use ca_core::job::{Job, Kind, State};
+    let (state, result) = match r.code {
+        _ if r.running => (State::Running, None),
+        _ if r.failed => (State::Failed, Some("its preLaunchTask failed".to_string())),
+        Some(0) => (State::Completed, None),
+        Some(c) => (State::Failed, Some(format!("exit code {c}"))),
+        // Its terminal closed: Stop, or the tab closed.
+        None => (State::Stopped, None),
+    };
+    let mut j = Job::new(Kind::Debug, &format!("run:{name}"), name, state);
+    j.scope.folder = folder.to_string();
+    j.started_ms = Some(r.began_ms);
+    (j.ended_ms, j.result) = (r.ended_ms, result);
+    j
 }
 
 /// The terminal a configuration's run runs in, or ran in last.
@@ -599,6 +599,24 @@ mod tests {
     #[test]
     fn a_command_line_is_split_as_a_shell_splits_it() {
         assert_eq!(words(r#" -tags 'a b' -x="c d"  '' e"#), ["-tags", "a b", "-x=c d", "", "e"]);
+    }
+
+    #[test]
+    fn a_runs_job_says_how_it_ended() {
+        use ca_core::job::State;
+        let at = |r: Run| {
+            let j = job_of("app", &r, "/w");
+            (j.state, j.result)
+        };
+        assert_eq!(job_of("app", &Run::default(), "/w").id, "debug:run:app");
+        assert_eq!(at(Run { running: true, ..Run::default() }), (State::Running, None));
+        assert_eq!(at(Run { code: Some(0), ..Run::default() }), (State::Completed, None));
+        assert_eq!(at(Run { code: Some(3), ..Run::default() }), (State::Failed, Some("exit code 3".into())));
+        assert_eq!(
+            at(Run { failed: true, ..Run::default() }),
+            (State::Failed, Some("its preLaunchTask failed".into()))
+        );
+        assert_eq!(at(Run { terminal: Some(7), ..Run::default() }), (State::Stopped, None), "its terminal was closed");
     }
 
     #[test]

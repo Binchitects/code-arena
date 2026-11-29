@@ -473,7 +473,11 @@ fn new_task(sh: &Shared, m: &Value) -> Value {
     };
     // The session's mode as it is now: the crew is given each change of it (`session::set_mode`).
     let mode = crew.policy.mode;
-    let id = format!("{YOURS}{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    // With when this driver began, so that one begun after it, in a session taken up again, gives no id of the
+    // tasks kept from it.
+    static BEGAN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let began = *BEGAN.get_or_init(crate::ide_jobs::now_ms);
+    let id = format!("{YOURS}{began}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let book = sh.kept.of::<Book>();
     if let Err(e) = book.with(|b| admit(b, &sh.session, &id, &asked, mode)) {
         return json!({"type": "agent_task_new", "error": e});

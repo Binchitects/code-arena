@@ -321,19 +321,18 @@ fn sweep(dir: &Path) {
 }
 
 /// An Arena agent's run started from the IDE: its record, at work.
-pub fn arena_started(sh: &Shared, agent: &str, run: &str, text: &str) {
+pub fn arena_started(dir: &Path, owner: &str, agent: &str, run: &str, text: &str) {
     let title = if text.trim().is_empty() { agent.to_string() } else { format!("{agent}: {}", text.trim()) };
     let mut j = Job::new(Kind::Arena, run, title.chars().take(120).collect::<String>(), State::Running);
-    j.owner = Some(sh.session.clone());
+    j.owner = Some(owner.to_string());
     j.started_ms = Some(now_ms());
-    keep(&sh.paths.jobs_dir(), &j);
+    keep(dir, &j);
 }
 
 /// An Arena run as it was read: its record, when the IDE started it, brought up to date (`status`: Arena's
 /// running | waiting | done | failed | stopped).
-pub fn arena_seen(sh: &Shared, run: &str, status: &str, said: &str) {
-    let dir = sh.paths.jobs_dir();
-    let Ok(text) = std::fs::read_to_string(file_of(&dir, &format!("arena:{run}"))) else { return };
+pub fn arena_seen(dir: &Path, run: &str, status: &str, said: &str) {
+    let Ok(text) = std::fs::read_to_string(file_of(dir, &format!("arena:{run}"))) else { return };
     let Ok(mut r) = serde_json::from_str::<Record>(&text) else { return };
     let state = match status {
         "done" => State::Completed,
@@ -348,11 +347,10 @@ pub fn arena_seen(sh: &Shared, run: &str, status: &str, said: &str) {
     r.job.state = state;
     r.job.question = (state == State::Waiting).then(|| said.to_string());
     r.job.result = (state != State::Waiting).then(|| said.to_string());
-    if state.ended() {
-        r.job.ended_ms = Some(now_ms());
-    }
+    // Seen at work again after an IDE before this one left it interrupted: it has not ended.
+    r.job.ended_ms = state.ended().then(now_ms);
     r.runner = Proc::of(std::process::id());
-    write(&dir, &r);
+    write(dir, &r);
 }
 
 #[cfg(test)]
@@ -405,6 +403,41 @@ mod tests {
         assert_eq!((arena.job.state, arena.job.question.as_deref()), (State::Interrupted, None));
         assert!(arena.job.result.as_deref().is_some_and(|r| r.contains("go on in Arena")), "{:?}", arena.job.result);
         assert_eq!(after.iter().find(|r| r.job.id == "sub-agent:s/alive").map(|r| r.job.state), Some(State::Running));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_arena_run_the_ide_started_is_kept_as_arena_tells_it_and_across_an_ide_that_ended() {
+        let d = tempfile::tempdir().expect("temp");
+        let dir = d.path();
+        let read = |dir: &Path| recorded(dir).into_iter().find(|j| j.id == "arena:r7").expect("kept");
+        arena_seen(dir, "r0", "done", "not the IDE's");
+        assert!(records(dir).is_empty(), "a run the IDE did not start has no record");
+        arena_started(dir, "s1", "Triage", "r7", " the new issues ");
+        let j = read(dir);
+        assert_eq!(
+            (j.title.as_str(), j.state, j.owner.as_deref()),
+            ("Triage: the new issues", State::Running, Some("s1"))
+        );
+        arena_seen(dir, "r7", "waiting", "Triage waits for its owner's approval in Arena.");
+        let j = read(dir);
+        assert_eq!(
+            (j.state, j.question.as_deref()),
+            (State::Waiting, Some("Triage waits for its owner's approval in Arena."))
+        );
+        // The IDE that followed it ended: left interrupted, then seen at work again by the next one.
+        let mut r = records(dir).pop().expect("one");
+        r.runner = gone();
+        write(dir, &r);
+        sweep(dir);
+        assert_eq!(read(dir).state, State::Interrupted);
+        arena_seen(dir, "r7", "running", "Triage is still running in Arena (run r7).");
+        let j = read(dir);
+        assert_eq!((j.state, j.ended_ms, j.question.as_deref()), (State::Running, None, None));
+        arena_seen(dir, "r7", "done", "Triage is done: 3 issues labelled");
+        let j = read(dir);
+        assert_eq!((j.state, j.result.as_deref()), (State::Completed, Some("Triage is done: 3 issues labelled")));
+        assert!(j.ended_ms.is_some());
     }
 
     #[test]

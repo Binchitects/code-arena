@@ -380,3 +380,20 @@ fn a_debuggee_has_the_person_s_environment_without_the_keys_code_arena_reads() {
     let names: Vec<_> = got.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
     assert_eq!(names, ["PATH", "HOME"]);
 }
+
+#[test]
+fn a_debug_sessions_job_says_how_it_ended() {
+    use ca_core::job::State;
+    let at = |v: Value| {
+        let j = session_job("3", &v, "/w");
+        (j.id, j.title, j.state, j.result)
+    };
+    assert_eq!(
+        at(json!({"name": "app", "state": "running"})),
+        ("debug:session:3".into(), "app".into(), State::Running, None)
+    );
+    assert_eq!(at(json!({"name": "app", "state": "ended", "exit_code": 0})).2, State::Completed);
+    assert_eq!(at(json!({"name": "app", "state": "ended", "exit_code": 2})).3, Some("exit code 2".into()));
+    let failed = at(json!({"name": "app", "state": "ended", "error": "the adapter ended"}));
+    assert_eq!((failed.2, failed.3), (State::Failed, Some("the adapter ended".into())));
+}

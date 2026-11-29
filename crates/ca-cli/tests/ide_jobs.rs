@@ -143,6 +143,20 @@ async fn task(page: &mut Page, prompt: &str) -> String {
     started["id"].as_str().expect("id").to_string()
 }
 
+/// A schedule's lock, held (until what this gives is dropped) as a process running it holds it.
+fn hold(f: &Path) -> impl Sized + use<> {
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true).write(true).create(true).truncate(false);
+    let file = open.open(f).expect("lock file");
+    nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusiveNonblock).expect("held")
+}
+
+/// `job_open{id}`, and what it was answered.
+async fn open(page: &mut Page, id: &str) -> Value {
+    say(page, json!({"type": "job_open", "id": id})).await;
+    until(page, |v| v["type"] == "job_open" && v["id"] == id).await
+}
+
 /// `job_stop{id}`, and what it was answered.
 async fn stop(page: &mut Page, id: &str) -> Value {
     say(page, json!({"type": "job_stop", "id": id})).await;
@@ -176,6 +190,8 @@ async fn every_kind_of_job_is_listed_once_stopped_by_its_own_store_and_told_apar
     std::fs::write(root.join(".vscode/tasks.json"), tasks.to_string()).expect("tasks.json");
     // A schedule (off, so that it is not run meanwhile) with one run that ended well, as its runner records it.
     let schedule = json!([{"name": "nightly", "prompt": "Read the notes.", "folder": root, "every": 86400,
+                           "mode": "plan", "added": 0, "off": true},
+                          {"name": "hourly", "prompt": "Read the drafts.", "folder": root, "every": 3600,
                            "mode": "plan", "added": 0, "off": true}]);
     std::fs::write(config.join("schedules.json"), schedule.to_string()).expect("schedules");
     let runs = config.join("schedules").join("nightly");
@@ -184,6 +200,21 @@ async fn every_kind_of_job_is_listed_once_stopped_by_its_own_store_and_told_apar
                      "ended": 1_764_406_860_i64, "outcome": {"state": "ok"}, "session": "sched-1",
                      "log": runs.join("20261129-090000.000.log")});
     std::fs::write(runs.join("20261129-090000.000.json"), run.to_string()).expect("run");
+    // Another schedule's run at work in a process of its own (this one), which holds its lock.
+    let _held = hold(&config.join("schedules").join("hourly.lock"));
+    let hourly = config.join("schedules").join("hourly");
+    std::fs::create_dir_all(&hourly).expect("runs");
+    let run = json!({"id": "20261129-100000.000", "runner": {"pid": std::process::id(), "start": null},
+                     "started": 1_764_410_400_i64, "outcome": {"state": "running"},
+                     "log": hourly.join("20261129-100000.000.log")});
+    std::fs::write(hourly.join("20261129-100000.000.json"), run.to_string()).expect("run");
+    // An Arena agent's run an IDE (this process) started and follows: its record, as that IDE keeps it.
+    let jobs_dir = data.join("jobs");
+    std::fs::create_dir_all(&jobs_dir).expect("jobs");
+    let hex: String = "arena:r9".bytes().map(|b| format!("{b:02x}")).collect();
+    let arena = json!({"id": "arena:r9", "kind": "arena", "title": "Triage", "state": "running", "owner": "s0",
+                       "started_ms": 1, "runner": {"pid": std::process::id(), "start": null}});
+    std::fs::write(jobs_dir.join(format!("{hex}.json")), arena.to_string()).expect("arena");
 
     let (mut child, mut page) = ide(home.path(), &root, &gateway.uri()).await;
     let page = &mut page;
@@ -193,7 +224,8 @@ async fn every_kind_of_job_is_listed_once_stopped_by_its_own_store_and_told_apar
     say(page, json!({"type": "send", "text": "do the work"})).await;
     until(page, |v| v["type"] == "turn_end").await;
     say(page, json!({"type": "task_run", "label": "serve"})).await;
-    until(page, |v| v["type"] == "task_started" && v["label"] == "serve").await;
+    let serve_terminal =
+        until(page, |v| v["type"] == "task_started" && v["label"] == "serve").await["terminal"].clone();
     let done = task(page, "Tidy the notes.").await;
     task_is(page, &done, "done").await;
     let broke = task(page, "Break the notes.").await;
@@ -246,6 +278,23 @@ async fn every_kind_of_job_is_listed_once_stopped_by_its_own_store_and_told_apar
     assert_eq!((&gone["id"], &gone["error"]), (&json!(1), &Value::Null), "{gone}");
     let said = stop(page, nightly["id"].as_str().expect("id")).await;
     assert_eq!(said["error"], "That job has ended already.", "{said}");
+    // A schedule's run and an Arena run are at work, but stopped where they run.
+    let (run, n) = the(&all, "schedule", "hourly");
+    assert_eq!((n, &run["state"]), (1, &json!("running")), "{all:?}");
+    let said = stop(page, run["id"].as_str().expect("id")).await;
+    assert!(
+        said["error"].as_str().is_some_and(|e| e.starts_with("A schedule's run is stopped where it runs")),
+        "{said}"
+    );
+    let log = open(page, run["id"].as_str().expect("id")).await;
+    assert_eq!(log["log"], hourly.join("20261129-100000.000.log").display().to_string(), "{log}");
+    let (r9, n) = the(&all, "arena", "Triage");
+    assert_eq!((n, r9["id"].as_str(), &r9["state"]), (1, Some("arena:r9"), &json!("running")), "{all:?}");
+    let said = stop(page, "arena:r9").await;
+    assert_eq!(said["error"], "Arena has no way to stop a run from here: it goes on in Arena.", "{said}");
+    assert_eq!(open(page, "arena:r9").await["arena_run"], "r9");
+    assert_eq!(open(page, "task:serve").await["terminal"], serve_terminal);
+    assert_eq!(open(page, shell["id"].as_str().expect("id")).await["job"], 1);
     let all = jobs(page).await;
     for (kind, words, state) in
         [("shell", "sleep 40", "stopped"), ("task", "serve", "stopped"), ("sub-agent", "Hold the drafts", "stopped")]
@@ -253,24 +302,29 @@ async fn every_kind_of_job_is_listed_once_stopped_by_its_own_store_and_told_apar
         assert_eq!(the(&all, kind, words).0["state"], state, "{kind} {words}: {all:?}");
     }
     assert_eq!(the(&all, "loop", "Read the notes").1, 0, "a loop stopped is gone from its store: {all:?}");
-    let opened = {
-        say(page, json!({"type": "job_open", "id": the(&all, "sub-agent", "Tidy").0["id"]})).await;
-        until(page, |v| v["type"] == "job_open").await
-    };
+    let opened = open(page, the(&all, "sub-agent", "Tidy").0["id"].as_str().expect("id")).await;
     assert_eq!(opened["agent_task"], done.as_str(), "{opened}");
 
     // The IDE killed while a task is at work, and started again on the same data.
     let _ = child.0.kill();
     let _ = child.0.wait();
-    jobs_after(home.path(), &root, &gateway.uri()).await;
+    let session = the(&all, "sub-agent", "Tidy").0["owner"].as_str().expect("owner").to_string();
+    jobs_after(home.path(), &root, &gateway.uri(), &session).await;
 }
 
-/// The jobs a new IDE lists on the same data, the four ends of the person's tasks told apart in it.
-async fn jobs_after(home: &Path, root: &Path, gateway: &str) {
+/// The jobs a new IDE lists on the same data, the four ends of the person's tasks told apart in it, once the
+/// session they were begun in is taken up again and another task is begun there.
+async fn jobs_after(home: &Path, root: &Path, gateway: &str, session: &str) {
     let (_child, mut page) = ide(home, root, gateway).await;
     let page = &mut page;
     until(page, |v| v["type"] == "state").await;
+    // The session taken up again: a task begun in it now gives none of the ids kept from the IDE before.
+    say(page, json!({"type": "session_resume", "id": session})).await;
+    until(page, |v| v["type"] == "state" && v["session"] == session).await;
+    let sorted = task(page, "Sort the notes.").await;
+    task_is(page, &sorted, "done").await;
     let all = jobs(page).await;
+    assert_eq!(the(&all, "sub-agent", "Sort").0["state"], "completed", "{all:?}");
     for (words, state) in
         [("Tidy", "completed"), ("Break", "failed"), ("Hold the drafts", "stopped"), ("Hold the notes", "interrupted")]
     {

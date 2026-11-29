@@ -155,7 +155,7 @@ impl Area for Here {
                         Some(a) => started(&a, &id, &text).await,
                     };
                     if let Some(run) = v["run"].as_str() {
-                        crate::ide_jobs::arena_started(&sh, &id, run, &text);
+                        crate::ide_jobs::arena_started(&sh.paths.jobs_dir(), &sh.session, &id, run, &text);
                     }
                     send(&sh.out, keyed(v, &key));
                 });
@@ -168,7 +168,8 @@ impl Area for Here {
                         None => json!({"type": "arena_agent_run_get", "run": run, "error": NO_ARENA}),
                         Some(a) => match a.agent_run(&run).await {
                             Ok(r) => {
-                                crate::ide_jobs::arena_seen(&sh, &r.id, &r.status, &crate::automation::told(&r));
+                                let told = crate::automation::told(&r);
+                                crate::ide_jobs::arena_seen(&sh.paths.jobs_dir(), &r.id, &r.status, &told);
                                 run_of(&r)
                             }
                             Err(e) => json!({"type": "arena_agent_run_get", "run": run, "error": e.to_string()}),

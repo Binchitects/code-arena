@@ -170,22 +170,26 @@ fn debuggee_env_of(env: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsSt
 
 /// The folder's runs and the debug sessions, as jobs: `debug:run:NAME` and `debug:session:ID`.
 pub(crate) fn jobs(sh: &Shared) -> Vec<ca_core::job::Job> {
-    use ca_core::job::{Job, Kind, State};
     let mut all = run::jobs(sh);
     for s in sh.kept.of::<Sessions>().list() {
-        let v = s.snapshot();
-        let (state, result) = match (v["state"].as_str(), v["error"].as_str(), v["exit_code"].as_i64()) {
-            (Some("ended"), Some(e), _) => (State::Failed, Some(e.to_string())),
-            (Some("ended"), None, Some(c)) if c != 0 => (State::Failed, Some(format!("exit code {c}"))),
-            (Some("ended"), _, _) => (State::Completed, None),
-            _ => (State::Running, None),
-        };
-        let mut j = Job::new(Kind::Debug, &format!("session:{}", s.id), v["name"].as_str().unwrap_or(""), state);
-        j.scope.folder = s.launch.root.display().to_string();
-        j.result = result;
-        all.push(j);
+        all.push(session_job(&s.id, &s.snapshot(), &s.launch.root.display().to_string()));
     }
     all
+}
+
+/// A debug session as its job, from what its snapshot says.
+fn session_job(id: &str, v: &Value, folder: &str) -> ca_core::job::Job {
+    use ca_core::job::{Job, Kind, State};
+    let (state, result) = match (v["state"].as_str(), v["error"].as_str(), v["exit_code"].as_i64()) {
+        (Some("ended"), Some(e), _) => (State::Failed, Some(e.to_string())),
+        (Some("ended"), None, Some(c)) if c != 0 => (State::Failed, Some(format!("exit code {c}"))),
+        (Some("ended"), _, _) => (State::Completed, None),
+        _ => (State::Running, None),
+    };
+    let mut j = Job::new(Kind::Debug, &format!("session:{id}"), v["name"].as_str().unwrap_or(""), state);
+    j.scope.folder = folder.to_string();
+    j.result = result;
+    j
 }
 
 /// The `debugAdapters` setting (the person's own only: a project's settings never name a program to run).
