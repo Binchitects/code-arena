@@ -5,10 +5,12 @@
 //! blocked, with why in its notes; a worktree whose step did not merge is kept for the person to look at.
 //!
 //! Before any worker starts, the checks are put to the session's policy as `run_shell` would put them, and those that
-//! would ask go to the person in one question: a check refused or said no to never runs, and its step is blocked. The
-//! workers' commands run in the session's sandbox, with their worktree writable too.
+//! would ask go to the person in one question: a check refused or said no to never runs, and its step is blocked. A
+//! check of plain words is not run; one that cannot be told to be words or a command blocks its step. The workers'
+//! commands run in the session's sandbox, with their worktree writable too.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ca_llm::ToolDef;
@@ -25,20 +27,34 @@ pub const MOST_AT_ONCE: usize = 4;
 
 pub struct RunSteps {
     pub crew: Arc<Mutex<Option<Crew>>>,
+    /// A call runs: another waits for its report (two at once would ask at once, and mark the same plan).
+    running: AtomicBool,
 }
 
-/// A worker's questions: its step's own check runs; nothing else does (nobody is there to say yes).
+impl RunSteps {
+    pub fn new(crew: Arc<Mutex<Option<Crew>>>) -> Self {
+        Self { crew, running: AtomicBool::new(false) }
+    }
+}
+
+/// Lets the next call run once this one ends, however it ends.
+struct Running<'a>(&'a AtomicBool);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// A worker's questions: its step's own check, exactly as the person allowed it, runs; nothing else does (nobody is
+/// there to say yes).
 struct OnlyItsCheck(Option<String>);
 
 #[async_trait::async_trait]
 impl Approver for OnlyItsCheck {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
-        let (tool, subject) = (q.tool, q.subject);
-        let same = |a: &str, b: &str| {
-            a.split_whitespace().collect::<Vec<_>>() == b.trim_matches('`').split_whitespace().collect::<Vec<_>>()
-        };
         Some(match &self.0 {
-            Some(check) if tool == "run_shell" && same(subject, check) => Answer::Yes,
+            Some(check) if q.tool == "run_shell" && command(q.subject) == check => Answer::Yes,
             _ => Answer::No,
         })
     }
@@ -50,9 +66,58 @@ fn command(check: &str) -> &str {
     check.trim().trim_matches('`').trim()
 }
 
+/// What a changing step's check is, before its worker starts.
+#[derive(Debug, PartialEq)]
+enum CheckIs {
+    /// Plain words ("the page loads"): not run.
+    Words,
+    /// Put to the policy, and run once allowed.
+    Command,
+    /// Shell text whose first word is no command here: its step is blocked, not taken as done.
+    Unclear,
+}
+
+/// Shell builtins a check may start with that no PATH has on every system.
+const BUILTINS: &[&str] =
+    &["cd", ".", "source", "export", "unset", "set", "eval", "exec", "pushd", "popd", "umask", "ulimit", "alias"];
+
+/// What `check` is, in the project at `root`, for a step that changes `files`: a command on the PATH or a script
+/// there; one starting with an assignment, a builtin, shell syntax, or a script the step may make; else words, unless
+/// it chains or pipes.
+fn check_is(check: &str, root: &Path, files: &[String]) -> CheckIs {
+    if ca_tools::plan::is_command(check, root) {
+        return CheckIs::Command;
+    }
+    let Some(first) = check.split_whitespace().next() else { return CheckIs::Words };
+    let assigns = first.split_once('=').is_some_and(|(n, _)| {
+        n.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
+            && n.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+    });
+    let script = first.starts_with("./")
+        || first.starts_with("../")
+        || files.iter().any(|f| f == first)
+        || (first.contains('/') && Path::new(first).parent().is_some_and(|p| root.join(p).is_dir()));
+    let syntax = first.starts_with(['(', '{', '$', '!', '[']) || BUILTINS.contains(&first);
+    if assigns || script || syntax {
+        CheckIs::Command
+    } else if ["\n", "&&", "|", "$(", "`"].iter().any(|t| check.contains(t)) {
+        CheckIs::Unclear
+    } else {
+        CheckIs::Words
+    }
+}
+
+/// A check on one line of the question: a line break or a control character inside it is shown as written (`\n`), so
+/// it cannot pass for the next step's check, nor hide or redraw what is around it.
+fn one_line(check: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    check.chars().map(|c| if hidden(c) { c.escape_default().to_string() } else { c.to_string() }).collect()
+}
+
 /// What came of the question before the workers start: the steps whose check may run, and why each refused one's
-/// may not. A check that is no command in the project as it is (words, or a script not made yet) is not asked about
-/// and never runs.
+/// may not. A check of plain words is not asked about and never runs.
 #[derive(Debug, Default, PartialEq)]
 struct Consent {
     runs: Vec<u32>,
@@ -65,8 +130,9 @@ impl Consent {
     }
 }
 
-/// Each worker's check that is a command, put to the session's policy as `run_shell` would be (its kept rules, its mode
-/// and Laya); those that would ask go to the person in one question, which offers no "always".
+/// Each worker's check that is a command, put to the session's policy as `run_shell` would be (the person's
+/// PreToolUse hooks, kept rules, mode and Laya); those that would ask go to the person in one question, a line per
+/// check, which offers no "always".
 async fn consent(
     policy: &Policy,
     hooks: &Arc<Hooks>,
@@ -75,29 +141,67 @@ async fn consent(
     root: &Path,
 ) -> Consent {
     let mut c = Consent::default();
-    let mut asks: Vec<(u32, &str, Option<Risk>)> = Vec::new();
+    // (step, check, Laya's reading, why it cannot run unasked)
+    let mut asks: Vec<(u32, &str, Option<Risk>, String)> = Vec::new();
     for s in steps.iter().filter(|s| !s.files.is_empty()) {
-        let Some(cmd) = s.check.as_deref().map(command).filter(|c| ca_tools::plan::is_command(c, root)) else {
-            continue;
+        let Some(cmd) = s.check.as_deref().map(command).filter(|c| !c.is_empty()) else { continue };
+        let not_run = |why: &str| (s.number, format!("Its check `{}` was not run: {why}.", one_line(cmd)));
+        match check_is(cmd, root, &s.files) {
+            CheckIs::Words => continue,
+            CheckIs::Unclear => {
+                c.refused.push(not_run(
+                    "it reads as shell text, but its first word is no command here, so it cannot pass. Write the check as a command this project has, or as plain words",
+                ));
+                continue;
+            }
+            CheckIs::Command => {}
+        }
+        // The person's hooks have their word on it as on the worker's own call; a rewrite of it is not taken here.
+        let hook = if hooks.has("PreToolUse") {
+            hooks
+                .run("PreToolUse", "run_shell", json!({"tool_name": "run_shell", "tool_input": {"command": cmd}}))
+                .await
+        } else {
+            Default::default()
         };
-        let decision = policy.decide("run_shell", Kind::Shell, cmd);
+        if let Some(why) = hook.block {
+            c.refused.push(not_run(&format!("a hook blocked it: {why}")));
+            continue;
+        }
+        let decision = match (policy.decide("run_shell", Kind::Shell, cmd), hook.permission.as_deref()) {
+            (Decision::Ask, Some("allow")) => Decision::Run,
+            (Decision::Run, Some("ask")) => Decision::Ask,
+            (d, _) => d,
+        };
         let risk = match decision {
             Decision::Refuse(_) => None,
             _ => policy.risk("run_shell", cmd).await,
         };
+        let unasked = match risk {
+            Some(r) if decision == Decision::Run && r.asks() => {
+                format!("this run cannot ask, and Laya reads it as risky ({})", r.line())
+            }
+            _ if hook.permission.as_deref() == Some("ask") => {
+                "this run cannot ask, and a hook of the person's asks about it".into()
+            }
+            _ => format!(
+                "this run cannot ask, and run_shell asks in {} mode. The person can run again with --mode yolo, or keep a rule that allows it",
+                policy.mode.name()
+            ),
+        };
         match crate::policy::weigh(decision, risk.as_ref()) {
             Decision::Run => c.runs.push(s.number),
-            Decision::Refuse(why) => c.refused.push((s.number, format!("Its check `{cmd}` was not run: {why}."))),
-            Decision::Ask => asks.push((s.number, cmd, risk)),
+            Decision::Refuse(why) => c.refused.push(not_run(&why)),
+            Decision::Ask => asks.push((s.number, cmd, risk, unasked)),
         }
     }
     if asks.is_empty() {
         return c;
     }
-    let subject: Vec<String> = asks.iter().map(|(n, cmd, _)| format!("step {n}: {cmd}")).collect();
+    let subject: Vec<String> = asks.iter().map(|(n, cmd, ..)| format!("step {n}: {}", one_line(cmd))).collect();
     let subject = subject.join("\n");
     let arguments =
-        json!({"checks": asks.iter().map(|(n, cmd, _)| json!({"step": n, "command": cmd})).collect::<Vec<_>>()});
+        json!({"checks": asks.iter().map(|(n, cmd, ..)| json!({"step": n, "command": cmd})).collect::<Vec<_>>()});
     let top = |r: &Risk| r.destructive.max(r.outside).max(r.network);
     let risk = asks.iter().filter_map(|a| a.2).max_by(|a, b| top(a).total_cmp(&top(b)));
     let title = crate::policy::title("run_steps", Kind::Shell);
@@ -112,19 +216,16 @@ async fn consent(
         background: false,
     };
     let answer = crate::turn::Agent::ask(hooks.clone(), approver.clone(), &q).await;
-    for (n, cmd, _) in asks {
+    for (n, cmd, _, unasked) in asks {
         let why = match answer {
             Some(Answer::Yes | Answer::Always) => {
                 c.runs.push(n);
                 continue;
             }
             Some(Answer::No) => crate::turn::SAID_NO.to_string(),
-            None => format!(
-                "this run cannot ask, and run_shell asks in {} mode. The person can run again with --mode yolo, or keep a rule that allows it",
-                policy.mode.name()
-            ),
+            None => unasked,
         };
-        c.refused.push((n, format!("Its check `{cmd}` was not run: {why}.")));
+        c.refused.push((n, format!("Its check `{}` was not run: {why}.", one_line(cmd))));
     }
     c
 }
@@ -274,7 +375,7 @@ async fn worker(crew: &Crew, plan: &Plan, step: &Step, root: &Path, base: &str, 
                         format!("Changed in its worktree, its check `{c}` passed, and merged into the project.")
                     }
                     (None, Some(c)) => format!(
-                        "Changed in its worktree and merged into the project; its check `{c}` is no command here, so it was not run."
+                        "Changed in its worktree and merged into the project; its check `{c}` is plain words, not a command, so it was not run."
                     ),
                     (None, None) => "Changed in its worktree and merged into the project.".into(),
                 },
@@ -318,7 +419,7 @@ impl Tool for RunSteps {
         ToolDef {
             name: "run_steps".into(),
             description: format!(
-                "Runs 2 to {MOST_AT_ONCE} steps of your plan at once, those that wait for nothing not done: a step with no files to change goes to a read-only sub-agent; one with files goes to a worker in a git worktree of its own (a copy of the project), which edits there and runs only its step's check, and its change is merged into the project once that check passed. Each step ends done or blocked, with why. Steps that change files run at once only in auto-edit or yolo mode, and their checks run only as a command would: where one would ask, the person is asked once for all of them, and a step whose check is refused is blocked."
+                "Runs 2 to {MOST_AT_ONCE} steps of your plan at once, those that wait for nothing not done: a step with no files to change goes to a read-only sub-agent; one with files goes to a worker in a git worktree of its own (a copy of the project), which edits there and runs only its step's check, and its change is merged into the project once that check passed (a check of plain words is not run; shell text that is no command here blocks its step). Each step ends done or blocked, with why. Steps that change files run at once only in auto-edit or yolo mode, and their checks run only as a command would: where one would ask, the person is asked once for all of them, and a step whose check is refused is blocked. One call runs at a time."
             ),
             parameters: json!({"type": "object", "properties": {"steps": {"type": "array", "items": {"type": "integer"}, "description": "The steps' numbers."}}, "required": ["steps"]}),
         }
@@ -332,6 +433,10 @@ impl Tool for RunSteps {
         format!("steps {}", n.join(", "))
     }
     async fn run(&self, args: Value, ctx: &Context) -> Output {
+        if self.running.swap(true, Ordering::SeqCst) {
+            return Output::error("run_steps is running already: wait for its report, then run the next steps.");
+        }
+        let _running = Running(&self.running);
         let Some(crew) = self.crew.lock().ok().and_then(|c| c.clone()) else {
             return Output::error("Not set up in this run.");
         };
@@ -604,6 +709,122 @@ mod tests {
         }
         for d in [a, b] {
             std::fs::remove_dir(d).expect("empty");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worker_runs_its_check_only_as_the_person_allowed_it_to_the_letter() {
+        let q = |subject: &'static str| Question {
+            tool: "run_shell",
+            subject,
+            title: "Run this command?",
+            arguments: &Value::Null,
+            always: None,
+            risk: None,
+            timeless: false,
+            background: false,
+        };
+        let only = OnlyItsCheck(Some("true # rm -rf x".into()));
+        assert_eq!(only.ask(&q("true # rm -rf x")).await, Some(Answer::Yes));
+        assert_eq!(only.ask(&q("`true # rm -rf x`")).await, Some(Answer::Yes));
+        // The same words on two lines run the second: a comment no more.
+        for other in ["true #\nrm -rf x", "true # rm\n-rf x", "true  # rm -rf x", "[no time limit] true # rm -rf x"] {
+            assert_eq!(only.ask(&q(other)).await, Some(Answer::No), "{other:?}");
+        }
+        let only = OnlyItsCheck(Some("echo run sh -c id".into()));
+        assert_eq!(only.ask(&q("echo run\nsh -c id")).await, Some(Answer::No));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_check_is_a_command_words_or_unclear() {
+        let d = tempfile::tempdir().expect("temp");
+        std::fs::create_dir(d.path().join("scripts")).expect("mkdir");
+        let made = ["tools/new/check.sh".to_string()];
+        for c in
+            ["true", "cd sub && true", "CI=1 npm test", "./scripts/check.sh", "scripts/check.sh", "(cd web && true)"]
+        {
+            assert_eq!(check_is(c, d.path(), &[]), CheckIs::Command, "{c}");
+        }
+        assert_eq!(check_is("tools/new/check.sh --all", d.path(), &made), CheckIs::Command, "a script the step makes");
+        for c in ["the page loads", "UI/UX looks right", "coverage > 80%", "it builds; no warnings"] {
+            assert_eq!(check_is(c, d.path(), &[]), CheckIs::Words, "{c}");
+        }
+        for c in ["nosuchtool-here && true", "nosuchtool-here | sh", "nosuchtool-here\ntrue"] {
+            assert_eq!(check_is(c, d.path(), &[]), CheckIs::Unclear, "{c}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn every_check_that_may_be_a_command_is_asked_about_on_a_line_of_its_own() {
+        let policy = Policy::new(Mode::AutoEdit, Rules::default());
+        let who = Arc::new(Asked(Mutex::default(), Some(Answer::Yes)));
+        let approver: Arc<dyn Approver> = who.clone();
+        let steps = [
+            step(2, &["a"], Some("true\n:\n:")),
+            step(3, &["b"], Some("cd sub && true")),
+            step(4, &["c"], Some("./scripts/check.sh")),
+            step(5, &["d"], Some("nosuchtool-here && true")),
+        ];
+        let c = consent(&policy, &Arc::default(), &approver, &steps, Path::new(".")).await;
+        let q = who.0.lock().expect("held").clone();
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].1, "step 2: true\\n:\\n:\nstep 3: cd sub && true\nstep 4: ./scripts/check.sh");
+        assert_eq!(c.runs, [2, 3, 4]);
+        assert!(c.refused(5).is_some_and(|w| w.contains("its first word is no command here")), "{c:?}");
+    }
+
+    /// Laya that reads every command as destroying something.
+    #[cfg(unix)]
+    struct Alarmed;
+    #[cfg(unix)]
+    #[async_trait::async_trait]
+    impl crate::policy::CommandCheck for Alarmed {
+        async fn check(&self, _command: &str) -> Option<Risk> {
+            Some(Risk { destructive: 0.96, outside: 0.1, network: 0.0 })
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_check_that_cannot_be_asked_about_says_what_asks() {
+        let approver: Arc<dyn Approver> = Arc::new(NoAsking);
+        let mut policy = Policy::new(Mode::Yolo, Rules::default());
+        policy.laya = Some(crate::policy::Laya(Arc::new(Alarmed)));
+        let c = consent(&policy, &Arc::default(), &approver, &[step(2, &["a"], Some("true"))], Path::new(".")).await;
+        let why = c.refused(2).unwrap_or_default();
+        assert!(why.contains("Laya reads it as risky (Laya: destructive 96%"), "{why}");
+        assert!(!why.contains("--mode yolo"), "{why}");
+        // The person's PreToolUse hooks have their word, as on the worker's own call.
+        let (list, problems) = crate::hooks::parse(
+            &json!({"PreToolUse": [{"matcher": "run_shell", "hooks": [{"type": "command", "command":
+                "grep -q touch && { echo 'no touching' >&2; exit 2; } || echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"ask\"}}'"}]}]}),
+            "test",
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        let hooks = Arc::new(Hooks { list, cwd: std::env::temp_dir(), session: "s1".into(), project_vars: vec![] });
+        let policy = Policy::new(Mode::Yolo, Rules::default());
+        let steps = [step(2, &["a"], Some("true")), step(3, &["b"], Some("touch made"))];
+        let c = consent(&policy, &hooks, &approver, &steps, Path::new(".")).await;
+        assert!(c.runs.is_empty(), "{c:?}");
+        assert!(c.refused(2).is_some_and(|w| w.contains("a hook of the person's asks about it")), "{c:?}");
+        assert!(c.refused(3).is_some_and(|w| w.contains("a hook blocked it: no touching")), "{c:?}");
+    }
+
+    #[tokio::test]
+    async fn one_call_runs_at_a_time() {
+        let d = tempfile::tempdir().expect("temp");
+        let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("ws");
+        let ctx = Context::new(Arc::new(ws), None, std::time::Duration::from_secs(5));
+        let tool = RunSteps::new(Arc::default());
+        let args = json!({"steps": [1, 2]});
+        tool.running.store(true, Ordering::SeqCst);
+        assert!(tool.run(args.clone(), &ctx).await.text.contains("run_steps is running already"));
+        tool.running.store(false, Ordering::SeqCst);
+        for _ in 0..2 {
+            // However a call ends, the next may run.
+            assert_eq!(tool.run(args.clone(), &ctx).await.text, "Not set up in this run.");
         }
     }
 
