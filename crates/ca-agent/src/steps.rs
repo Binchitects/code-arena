@@ -47,14 +47,14 @@ impl Drop for Running<'_> {
 }
 
 /// A worker's questions: its step's own check, exactly as the person allowed it, runs; nothing else does (nobody is
-/// there to say yes).
+/// there to say yes). Backticks round the call are not taken away: in a shell they would run what the check prints.
 struct OnlyItsCheck(Option<String>);
 
 #[async_trait::async_trait]
 impl Approver for OnlyItsCheck {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
         Some(match &self.0 {
-            Some(check) if q.tool == "run_shell" && command(q.subject) == check => Answer::Yes,
+            Some(check) if q.tool == "run_shell" && q.subject.trim() == check => Answer::Yes,
             _ => Answer::No,
         })
     }
@@ -77,9 +77,9 @@ enum CheckIs {
     Unclear,
 }
 
-/// Shell builtins a check may start with that no PATH has on every system.
-const BUILTINS: &[&str] =
-    &["cd", ".", "source", "export", "unset", "set", "eval", "exec", "pushd", "popd", "umask", "ulimit", "alias"];
+/// Shell builtins a check may start with that no PATH has on every system (none of them an English word a check of
+/// words would start with).
+const BUILTINS: &[&str] = &["cd", ".", "pushd", "popd"];
 
 /// What `check` is, in the project at `root`, for a step that changes `files`: a command on the PATH or a script
 /// there; one starting with an assignment, a builtin, shell syntax, or a script the step may make; else words, unless
@@ -95,7 +95,7 @@ fn check_is(check: &str, root: &Path, files: &[String]) -> CheckIs {
     });
     let script = first.starts_with("./")
         || first.starts_with("../")
-        || files.iter().any(|f| f == first)
+        || (first.contains('/') && files.iter().any(|f| f == first))
         || (first.contains('/') && Path::new(first).parent().is_some_and(|p| root.join(p).is_dir()));
     let syntax = first.starts_with(['(', '{', '$', '!', '[']) || BUILTINS.contains(&first);
     if assigns || script || syntax {
@@ -107,11 +107,14 @@ fn check_is(check: &str, root: &Path, files: &[String]) -> CheckIs {
     }
 }
 
-/// A check on one line of the question: a line break or a control character inside it is shown as written (`\n`), so
-/// it cannot pass for the next step's check, nor hide or redraw what is around it.
+/// A check on one line of the question: a line break or a control character inside it is shown escaped (`\n`), and so
+/// is a backslash (`\\`), so it cannot pass for the next step's check or for text that only looks the same, nor hide or
+/// redraw what is around it.
 fn one_line(check: &str) -> String {
     let hidden = |c: char| {
-        c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        c == '\\'
+            || c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
     };
     check.chars().map(|c| if hidden(c) { c.escape_default().to_string() } else { c.to_string() }).collect()
 }
@@ -726,13 +729,16 @@ mod tests {
         };
         let only = OnlyItsCheck(Some("true # rm -rf x".into()));
         assert_eq!(only.ask(&q("true # rm -rf x")).await, Some(Answer::Yes));
-        assert_eq!(only.ask(&q("`true # rm -rf x`")).await, Some(Answer::Yes));
+        assert_eq!(only.ask(&q(" true # rm -rf x\n")).await, Some(Answer::Yes));
         // The same words on two lines run the second: a comment no more.
         for other in ["true #\nrm -rf x", "true # rm\n-rf x", "true  # rm -rf x", "[no time limit] true # rm -rf x"] {
             assert_eq!(only.ask(&q(other)).await, Some(Answer::No), "{other:?}");
         }
         let only = OnlyItsCheck(Some("echo run sh -c id".into()));
         assert_eq!(only.ask(&q("echo run\nsh -c id")).await, Some(Answer::No));
+        // In backticks the shell would run what the check prints.
+        let only = OnlyItsCheck(Some("echo rm -rf x".into()));
+        assert_eq!(only.ask(&q("`echo rm -rf x`")).await, Some(Answer::No));
     }
 
     #[cfg(unix)]
@@ -747,7 +753,11 @@ mod tests {
             assert_eq!(check_is(c, d.path(), &[]), CheckIs::Command, "{c}");
         }
         assert_eq!(check_is("tools/new/check.sh --all", d.path(), &made), CheckIs::Command, "a script the step makes");
-        for c in ["the page loads", "UI/UX looks right", "coverage > 80%", "it builds; no warnings"] {
+        let files = ["b.txt".to_string()];
+        for c in ["the page loads", "UI/UX looks right", "coverage > 80%", "it builds; no warnings", "b.txt exists"] {
+            assert_eq!(check_is(c, d.path(), &files), CheckIs::Words, "{c}");
+        }
+        for c in ["set up the route", "export the symbol", "source maps load"] {
             assert_eq!(check_is(c, d.path(), &[]), CheckIs::Words, "{c}");
         }
         for c in ["nosuchtool-here && true", "nosuchtool-here | sh", "nosuchtool-here\ntrue"] {
@@ -826,6 +836,15 @@ mod tests {
             // However a call ends, the next may run.
             assert_eq!(tool.run(args.clone(), &ctx).await.text, "Not set up in this run.");
         }
+    }
+
+    #[test]
+    fn a_check_takes_one_line_that_no_other_text_shows_as() {
+        assert_eq!(one_line("true #\nrm -rf x"), r"true #\nrm -rf x");
+        assert_ne!(one_line("true #\nrm -rf x"), one_line(r"true #\nrm -rf x"));
+        assert_eq!(one_line(r"printf 'a\n'"), r"printf 'a\\n'");
+        assert_eq!(one_line("echo \u{1b}[2Kok"), r"echo \u{1b}[2Kok");
+        assert_eq!(one_line("cargo test -p x"), "cargo test -p x");
     }
 
     #[test]
