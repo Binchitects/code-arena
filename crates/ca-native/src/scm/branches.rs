@@ -658,14 +658,22 @@ fn register_status() {
         });
         let busy = create_memo(move |_| remote.busy.with(Option::is_some));
         let view = h_stack((
-            icon("sync", crate::statusbar::ICON).style(move |s| {
-                let turned = if busy.get() && !crate::accessibility::still(ui) {
-                    (remote.tick.get() % 12) as f64 * std::f64::consts::TAU / 12.0
-                } else {
-                    0.0
-                };
-                s.rotate(turned).apply_if(!shown.with(|v| v.is_some_and(|v| v.0)), |s| s.hide())
-            }),
+            floem::views::dyn_container(
+                move || busy.get(),
+                move |b| {
+                    if b {
+                        crate::widgets::spin::spinner(
+                            f64::from(crate::statusbar::ICON),
+                            move || (!crate::accessibility::still(ui)).then(|| remote.tick.get()),
+                            move || ui.colors.get().status_fg,
+                        )
+                        .into_any()
+                    } else {
+                        icon("sync", crate::statusbar::ICON).into_any()
+                    }
+                },
+            )
+            .style(move |s| s.apply_if(!shown.with(|v| v.is_some_and(|v| v.0)), |s| s.hide())),
             icon("cloud-upload", crate::statusbar::ICON)
                 .style(move |s| s.apply_if(!shown.with(|v| v.is_some_and(|v| !v.0)), |s| s.hide())),
             label(move || shown.get().filter(|v| v.0).map(|v| counts(v.1, v.2, true)).unwrap_or_default())

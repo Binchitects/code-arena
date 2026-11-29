@@ -309,7 +309,7 @@ impl Renderer for VgerRenderer {
         stroke: &'s Stroke,
     ) {
         let coeffs = self.transform.as_coeffs();
-        let scale = (coeffs[0] + coeffs[3]) / 2. * self.scale;
+        let scale = (coeffs[0] * coeffs[3] - coeffs[1] * coeffs[2]).abs().sqrt() * self.scale;
         let paint = match self.brush_to_paint(brush) {
             Some(paint) => paint,
             None => return,
@@ -390,7 +390,7 @@ impl Renderer for VgerRenderer {
 
     fn fill<'b>(&mut self, path: &impl Shape, brush: impl Into<BrushRef<'b>>, blur_radius: f64) {
         let coeffs = self.transform.as_coeffs();
-        let scale = (coeffs[0] + coeffs[3]) / 2. * self.scale;
+        let scale = (coeffs[0] * coeffs[3] - coeffs[1] * coeffs[2]).abs().sqrt() * self.scale;
         let paint = match self.brush_to_paint(brush) {
             Some(paint) => paint,
             None => return,
@@ -461,7 +461,7 @@ impl Renderer for VgerRenderer {
         let pos = Point::new(transformed_x, transformed_y);
 
         let coeffs = self.transform.as_coeffs();
-        let scale = (coeffs[0] + coeffs[3]) / 2. * self.scale;
+        let scale = (coeffs[0] * coeffs[3] - coeffs[1] * coeffs[2]).abs().sqrt() * self.scale;
 
         let clip = self.clip;
         for line in layout.layout_runs() {

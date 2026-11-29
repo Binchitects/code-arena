@@ -206,23 +206,28 @@ fn row(ui: Ui, bar: Bar, send: Send, j: Job) -> impl IntoView {
         |o| icon(if o { "chevron-down" } else { "chevron-right" }, 14.0).into_any(),
     );
     let status = j.status.clone();
-    let mark = if running { icon("loading", 14.0) } else { icon("circle-filled", 10.0) }.style(move |s| {
-        let c = t.get();
-        if running {
-            if crate::accessibility::still(ui) {
-                return s;
-            }
-            return s.rotate((bar.tick.get() % 12) as f64 * std::f64::consts::TAU / 12.0);
-        }
-        let ok = status == "ended" && j.exit == Some(0);
-        s.color(if ok {
-            c.ok
-        } else if status == "stopped" {
-            c.desc
-        } else {
-            c.error
-        })
-    });
+    let mark = if running {
+        crate::widgets::spin::spinner(
+            14.0,
+            move || (!crate::accessibility::still(ui)).then(|| bar.tick.get()),
+            move || t.get().icon,
+        )
+        .into_any()
+    } else {
+        icon("circle-filled", 10.0)
+            .style(move |s| {
+                let c = t.get();
+                let ok = status == "ended" && j.exit == Some(0);
+                s.color(if ok {
+                    c.ok
+                } else if status == "stopped" {
+                    c.desc
+                } else {
+                    c.error
+                })
+            })
+            .into_any()
+    };
     let mark = h_stack((mark,)).style(|s| s.width(14.0).height(14.0).items_center().justify_center());
     let name = format!("job {id}");
     let (command, words) = (j.command.clone(), standing(&j));

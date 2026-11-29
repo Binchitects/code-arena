@@ -442,13 +442,12 @@ fn chat_row(ui: Ui, send: Send, c: Chat) -> impl IntoView {
         move || opening.get(),
         move |busy| {
             if busy {
-                icon("loading", 16.0)
-                    .style(move |s| {
-                        s.apply_if(!crate::accessibility::still(ui), |s| {
-                            s.rotate((st.spin.get() % 12) as f64 * std::f64::consts::TAU / 12.0)
-                        })
-                    })
-                    .into_any()
+                crate::widgets::spin::spinner(
+                    16.0,
+                    move || (!crate::accessibility::still(ui)).then(|| u64::from(st.spin.get())),
+                    move || ui.colors.get().icon,
+                )
+                .into_any()
             } else {
                 icon(glyph, 16.0).into_any()
             }

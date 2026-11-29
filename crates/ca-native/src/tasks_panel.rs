@@ -463,7 +463,18 @@ fn status_icon(ui: Ui, status: Memo<String>) -> impl IntoView {
     dyn_container(
         move || status.get(),
         move |s| {
-            let working = s == "working";
+            if s == "working" {
+                let still = move || crate::accessibility::still(ui);
+                return crate::widgets::spin::spinner(
+                    16.0,
+                    move || (!still()).then(|| st.spin.get()),
+                    move || {
+                        let c = t.get();
+                        mark("working", &c).1.unwrap_or(c.icon)
+                    },
+                )
+                .into_any();
+            }
             icon(mark(&s, &t.get_untracked()).0, 16.0)
                 .style(move |st_| {
                     let c = t.get();
@@ -471,9 +482,7 @@ fn status_icon(ui: Ui, status: Memo<String>) -> impl IntoView {
                         Some(colour) => st_.color(colour),
                         None => st_,
                     };
-                    st_.flex_shrink(0.0_f32).apply_if(working && !crate::accessibility::still(ui), |s| {
-                        s.rotate((st.spin.get() % 12) as f64 * std::f64::consts::TAU / 12.0)
-                    })
+                    st_.flex_shrink(0.0_f32)
                 })
                 .into_any()
         },

@@ -26,6 +26,7 @@ pub mod dialog;
 pub mod form;
 pub mod popup;
 pub mod quick;
+pub mod spin;
 pub mod tip;
 pub mod toast;
 pub mod tree;

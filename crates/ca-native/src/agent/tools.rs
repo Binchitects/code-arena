@@ -231,6 +231,14 @@ fn state_icon(ui: Ui, st: Memo<State>, tick: RwSignal<u64>) -> impl IntoView {
     dyn_container(
         move || st.get(),
         move |s| {
+            if s == State::Running {
+                return crate::widgets::spin::spinner(
+                    14.0,
+                    move || (!crate::accessibility::still(ui)).then(|| tick.get()),
+                    move || t.get().icon,
+                )
+                .into_any();
+            }
             let name = match s {
                 State::Waiting => "question",
                 State::Running => "loading",
@@ -241,15 +249,11 @@ fn state_icon(ui: Ui, st: Memo<State>, tick: RwSignal<u64>) -> impl IntoView {
             icon(name, 14.0)
                 .style(move |st| {
                     let c = t.get();
-                    let st = match s {
+                    match s {
                         State::Done => st.color(c.ok),
                         State::Failed => st.color(c.error),
                         _ => st,
-                    };
-                    // A spinner turns, a twelfth of a turn each tick.
-                    st.apply_if(s == State::Running && !crate::accessibility::still(ui), |st| {
-                        st.rotate((tick.get() % 12) as f64 * std::f64::consts::TAU / 12.0)
-                    })
+                    }
                 })
                 .into_any()
         },

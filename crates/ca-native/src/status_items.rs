@@ -131,12 +131,9 @@ fn clock(ui: Ui, me: Items) {
     go(ui, me);
 }
 
-/// A spinner's turn now: none when motion is reduced.
-fn turned(ui: Ui, me: Items) -> f64 {
-    if crate::accessibility::still(ui) {
-        return 0.0;
-    }
-    (me.tick.get() % 12) as f64 * std::f64::consts::TAU / 12.0
+/// A spinner's tick now: none when motion is reduced.
+fn turn(ui: Ui, me: Items) -> Option<u64> {
+    (!crate::accessibility::still(ui)).then(|| me.tick.get())
 }
 
 /// An item: what it shows, run on a click, said in its tooltip, in the bar's look.
@@ -213,7 +210,11 @@ pub fn register(ui: Ui, _send: &Send) {
         });
         clickable(
             h_stack((
-                icon("loading", crate::statusbar::ICON).style(move |s| s.rotate(turned(ui, me))),
+                crate::widgets::spin::spinner(
+                    f64::from(crate::statusbar::ICON),
+                    move || turn(ui, me),
+                    move || ui.colors.get().status_fg,
+                ),
                 label(move || n.get().to_string()),
             ))
             .style(|s| s.gap(4.0).items_center()),
@@ -280,7 +281,12 @@ pub fn register(ui: Ui, _send: &Send) {
                     move || running.get(),
                     move |r| {
                         if r {
-                            icon("loading", crate::statusbar::ICON).style(move |s| s.rotate(turned(ui, me))).into_any()
+                            crate::widgets::spin::spinner(
+                                f64::from(crate::statusbar::ICON),
+                                move || turn(ui, me),
+                                move || ui.colors.get().status_fg,
+                            )
+                            .into_any()
                         } else {
                             icon("sparkle", crate::statusbar::ICON).into_any()
                         }
