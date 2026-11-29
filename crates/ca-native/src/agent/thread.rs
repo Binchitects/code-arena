@@ -134,7 +134,6 @@ pub fn scrolled(top: f64, stick: bool, above: Option<f64>, new: f64) -> Option<f
     }
 }
 
-
 /// How much the turns drawn weigh at most (in [`weight`]'s bytes): a turn's views take a few thousand times its words'
 /// bytes, so this is some 200 MB of views at most, besides the last turn, which is always drawn.
 pub const DRAWN_MOST: usize = 48 * 1024;
@@ -149,7 +148,8 @@ pub fn weight(i: &Item) -> usize {
         + match &i.kind {
             Kind::User(q) | Kind::Queued { question: q, .. } => q.text.len(),
             Kind::Assistant(a) => {
-                let calls = a.tools.with_untracked(|t| t.iter().map(|t| PER_CALL + t.text.len().min(4096)).sum::<usize>());
+                let calls =
+                    a.tools.with_untracked(|t| t.iter().map(|t| PER_CALL + t.text.len().min(4096)).sum::<usize>());
                 a.text.with_untracked(String::len) + a.reasoning.with_untracked(String::len) + calls
             }
             Kind::Notice(t) | Kind::Error(t) => t.len(),
@@ -159,7 +159,12 @@ pub fn weight(i: &Item) -> usize {
 
 /// Where the thread's turns begin before `end`: at its first item, and at each request.
 fn starts(items: &[Item], end: usize) -> Vec<usize> {
-    items[..end].iter().enumerate().filter(|(n, i)| *n == 0 || matches!(i.kind, Kind::User(_))).map(|(n, _)| n).collect()
+    items[..end]
+        .iter()
+        .enumerate()
+        .filter(|(n, i)| *n == 0 || matches!(i.kind, Kind::User(_)))
+        .map(|(n, _)| n)
+        .collect()
 }
 
 /// The first of the last whole turns before `end` that weigh at most `most` together (one turn at least).
@@ -315,7 +320,7 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
                     |i: &Item| i.id,
                     move |i: Item| item(ui, i, send.clone()),
                 )
-                    .style(|s| s.flex_col().width_full().gap(16.0)),
+                .style(|s| s.flex_col().width_full().gap(16.0)),
                 tail(ui),
             ))
             .on_resize(move |r: Rect| {
@@ -370,17 +375,15 @@ fn earlier_row(ui: Ui, send: Send) -> impl IntoView {
     let words = move || {
         if f.asked.get().is_some() { "Loading…".to_string() } else { earlier_words(f.earlier.get() + kept.get()) }
     };
-    label(words)
-        .on_click_stop(move |_| show_earlier(ui, &send))
-        .style(move |s| {
-            let t = t.get();
-            s.apply_if(f.earlier.get() + kept.get() <= 0, |s| s.hide())
-                .margin_horiz(floem::unit::PxPctAuto::Auto)
-                .font_size(12.0)
-                .color(t.link)
-                .cursor(CursorStyle::Pointer)
-                .hover(|s| s.color(t.link_active))
-        })
+    label(words).on_click_stop(move |_| show_earlier(ui, &send)).style(move |s| {
+        let t = t.get();
+        s.apply_if(f.earlier.get() + kept.get() <= 0, |s| s.hide())
+            .margin_horiz(floem::unit::PxPctAuto::Auto)
+            .font_size(12.0)
+            .color(t.link)
+            .cursor(CursorStyle::Pointer)
+            .hover(|s| s.color(t.link_active))
+    })
 }
 
 /// 'Show earlier' pressed: the turns kept here before those drawn are drawn (the place read kept), else the session
@@ -408,9 +411,7 @@ fn show_earlier(ui: Ui, send: &Send) {
 /// 'Jump to the latest', over the thread's bottom while it is scrolled up from its end.
 fn jump(ui: Ui) -> impl IntoView {
     let (f, t) = (ui.state::<Follow>(), ui.colors);
-    let away = floem::reactive::create_memo(move |_| {
-        !f.stick.get() && f.content.get() > f.seen.get() + NEAR_END
-    });
+    let away = floem::reactive::create_memo(move |_| !f.stick.get() && f.content.get() > f.seen.get() + NEAR_END);
     h_stack((icon("arrow-down", 14.0), label(|| "Jump to the latest"))).on_click_stop(move |_| f.follow_on()).style(
         move |s| {
             let t = t.get();
@@ -712,7 +713,7 @@ mod tests {
                 if let Kind::Assistant(a) = &answer {
                     a.text.set("w".repeat(words));
                 }
-                let asked = Kind::User(crate::model::Question::of(&format!("turn {n}")));
+                let asked = Kind::User(crate::model::Question::of(format!("turn {n}")));
                 [Item { id: 2 * n + 1, kind: asked }, Item { id: 2 * n + 2, kind: answer }]
             })
             .collect()

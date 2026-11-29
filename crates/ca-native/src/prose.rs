@@ -20,7 +20,8 @@ use floem::reactive::{
 use floem::style::{CursorStyle, FlexDirection, Position, TextOverflow};
 use floem::text::{Attrs, AttrsList, FamilyOwned, LineHeightValue, Style as Slant, TextLayout, Weight};
 use floem::views::{
-    Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, rich_text, scroll, stack, text_input, v_stack,
+    Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, rich_text, scroll, stack, text_input,
+    v_stack,
 };
 use floem::{AnyView, IntoView, View, ViewId};
 use floem_renderer::Renderer as _;
@@ -907,7 +908,9 @@ struct Laidrow {
 /// The rows to paint for `rows`: those kept by their key, the others laid out (only the rows that changed are).
 fn kept_rows<T: Row>(old: Vec<Laidrow>, rows: &[T], lay: impl Fn(&T) -> TextLayout) -> Vec<Laidrow> {
     let mut old: std::collections::HashMap<u64, Laidrow> = old.into_iter().map(|r| (r.key, r)).collect();
-    rows.iter().map(|r| old.remove(&r.key()).unwrap_or_else(|| Laidrow { key: r.key(), line: lay(r), wrapped: None })).collect()
+    rows.iter()
+        .map(|r| old.remove(&r.key()).unwrap_or_else(|| Laidrow { key: r.key(), line: lay(r), wrapped: None }))
+        .collect()
 }
 
 /// Each row wrapped to `width` (none: not wrapped), only those wider than it; and how high each is then (`least` at
@@ -1172,8 +1175,9 @@ pub(crate) fn code_with(
         input.id().request_focus();
         save_as(ui, input, path, asked, saving, text)
     };
-    let ask = dyn_container(move || saving.get(), move |on| if on { save_row().into_any() } else { empty().into_any() })
-        .style(|s| s.width_full());
+    let ask =
+        dyn_container(move || saving.get(), move |on| if on { save_row().into_any() } else { empty().into_any() })
+            .style(|s| s.width_full());
     let boxed = v_stack((bar, ask, over, body)).style(move |s| {
         let c = t.get();
         s.width_full()
@@ -1332,7 +1336,8 @@ mod tests {
     fn painted_rows_unwrapped_are_a_line_each_an_empty_one_as_high_as_the_others() {
         // (Wrapping shapes the text, which needs a font: the off-screen drive narrows a block to see it wrap.)
         let fg = floem::peniko::Color::WHITE;
-        let mut rows = kept_rows(Vec::new(), &[code(1, "fn main() {}", fg), code(2, "", fg), code(3, "}", fg)], code_line);
+        let mut rows =
+            kept_rows(Vec::new(), &[code(1, "fn main() {}", fg), code(2, "", fg), code(3, "}", fg)], code_line);
         assert_eq!(wrap_rows(&mut rows, None, 18.0), 54.0);
         assert!(rows.iter().all(|r| r.wrapped.is_none()));
     }
