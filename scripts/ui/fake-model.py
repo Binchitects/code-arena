@@ -179,6 +179,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ev({"content": "Building; it takes a while."})
             steps = "for i in 1 2 3 4 5 6 7 8; do echo compiling part $i; sleep 1; done; echo built"
             call("run_shell", {"command": steps, "no_time_limit": True})
+        elif "serve" in text:
+            # A job that never ends by itself, as a dev server: it runs until it is stopped.
+            ev({"content": "Serving in the background."})
+            call("run_shell", {"command": "sleep 1000", "background": True})
         elif "Survey" in text:
             # A sub-agent: it thinks a while, then reads.
             for word in ("Looking at the file first. " * 6).split(" ")[:-1]:
