@@ -38,11 +38,11 @@ pub struct Schedule {
     pub last: Option<Run>,
 }
 
-/// Where a run's process cannot be told from a later one given its id (Windows, where processes are not looked at;
-/// macOS, where no start time is kept), it is taken to run for this long after its run started, and then to have
-/// ended. A run's lock is what keeps a second run from starting beside it while its runner runs; this bounds how
-/// long a `-p` left by a runner that ended keeps its schedule from running, and how long a run's own record says
-/// running there (one that runs longer reads interrupted, though its lock keeps it from being run again meanwhile).
+/// Where a run's `-p`, left by a runner that ended, cannot be told from a later process given its id (Windows, where
+/// processes are not looked at; macOS, where no start time is kept), it is taken to run for this long after its run
+/// started, and then to have ended: its schedule is held back no longer than this. A run's lock is what keeps a
+/// second run from starting beside one whose runner runs. On Windows a run's record also reads running for this long
+/// only (one that runs longer reads interrupted, though its lock keeps it from being run again meanwhile).
 const STALE_SECS: i64 = 6 * 3600;
 
 /// How many runs of a schedule are kept (their records and their logs); older ones are removed.
@@ -163,11 +163,16 @@ pub struct Run {
 }
 
 impl Run {
-    /// Whether it may be at work still: marked running, and its runner or its `code-arena -p` may run (a runner
-    /// that was killed leaves its `-p` on). Where a process cannot be told from a later one, for STALE_SECS.
+    /// Whether it may be at work still: marked running, and its runner or its `code-arena -p` runs (a runner that
+    /// was killed leaves its `-p` on). Where processes are not looked at, marked running less than STALE_SECS ago.
+    /// A process that cannot be told from a later one given its id is taken to be it here; a run it holds back is
+    /// settled under its lock, after STALE_SECS.
     pub fn live(&self, now: i64) -> bool {
         self.outcome == Outcome::Running
-            && [Some(&self.runner), self.pid.as_ref()].into_iter().flatten().any(|p| p.may_run(self.started, now))
+            && [Some(&self.runner), self.pid.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|p| p.alive().unwrap_or(now - self.started < STALE_SECS))
     }
 
     /// "ok", "failed (exit code 2)", "failed (did not start)", "interrupted", "stopped" or "running"; one marked
@@ -1057,12 +1062,12 @@ mod tests {
         assert_eq!(interval_words(7200), "2h");
         let x = s(3600, None, 1_000_000);
         assert!(!x.due(1_000_000 + 3599) && x.due(1_000_000 + 3600));
-        // Running now: not again while its runner runs. Where its runner cannot be told from a later process given its
-        // id, unless it began long ago.
+        // Running now: not again while its runner runs. Where processes are not looked at, unless it went quiet long
+        // ago.
         let mut r = x.clone();
         r.last = Some(running(Proc::of(std::process::id()), 1_000_000, "/l".into()));
         assert!(!r.due(1_000_000 + 7200));
-        assert_eq!(r.due(1_000_000 + STALE_SECS + 1), cfg!(not(target_os = "linux")));
+        assert_eq!(r.due(1_000_000 + STALE_SECS + 1), cfg!(not(unix)));
         // Its runner gone, and its -p too (or never started): it was interrupted, and it is due.
         r.last = Some(running(GONE, 1_000_000, "/l".into()));
         assert_eq!(r.due(1_000_000 + 7200), cfg!(unix));
@@ -1168,7 +1173,6 @@ mod tests {
         // Begun longer ago than a run is taken to last: it ended.
         r.started = now() - STALE_SECS - 1;
         record(&dir, &r).expect("record");
-        assert!(!load(c).expect("load")[0].running(now()));
         sweep(c);
         let after = last(c, "n").expect("its run");
         assert_eq!((after.outcome, after.ended.is_some()), (Outcome::Interrupted, true));

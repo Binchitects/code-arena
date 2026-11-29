@@ -199,29 +199,47 @@ fn ended(pid: i32) -> bool {
     nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err()
 }
 
-/// `schedule run slow` started against a gateway whose model does not answer for an hour, so its run waits until it
-/// is killed: the runner, the gateway (kept while the run lasts), and the pid of its `-p` once its record has that and
-/// its session.
+/// A gateway whose model does not answer for an hour, so a run against it waits until it is killed.
 #[cfg(unix)]
-async fn slow_run(home: &Path, folder: &Path) -> (std::process::Child, MockServer, i32) {
+async fn silent() -> MockServer {
     let silent = MockServer::start().await;
     Mock::given(path("/v1/chat/completions"))
         .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(3600)))
         .mount(&silent)
         .await;
-    add(home, folder, "slow", 0);
-    let runner = with_gateway(home, &silent.uri())
-        .args(["schedule", "run", "slow"])
+    silent
+}
+
+/// `code-arena schedule …` started against the gateway, its output nowhere.
+#[cfg(unix)]
+fn runner(home: &Path, gateway: &MockServer, args: &[&str]) -> std::process::Child {
+    with_gateway(home, &gateway.uri())
+        .arg("schedule")
+        .args(args)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .expect("runs");
-    let pid = until("its session to start", || {
-        let r = runs(home, "slow").pop()?;
+        .expect("runs")
+}
+
+/// The pid of the `-p` of the schedule's newest run, once its record has that and its session.
+#[cfg(unix)]
+fn session_started(home: &Path, name: &str) -> i32 {
+    until("its session to start", || {
+        let r = runs(home, name).pop()?;
         r["session"].as_str()?;
         r["pid"]["pid"].as_i64().map(|p| p as i32)
-    });
-    (runner, silent, pid)
+    })
+}
+
+/// `schedule run slow` started against a silent gateway: the runner, the gateway (kept while the run lasts), and the
+/// pid of its `-p` once its session started.
+#[cfg(unix)]
+async fn slow_run(home: &Path, folder: &Path) -> (std::process::Child, MockServer, i32) {
+    let silent = silent().await;
+    add(home, folder, "slow", 0);
+    let runner = runner(home, &silent, &["run", "slow"]);
+    (runner, silent, session_started(home, "slow"))
 }
 
 #[cfg(unix)]
@@ -287,6 +305,27 @@ async fn a_run_whose_runner_is_asked_to_stop_stops_its_session_and_reads_interru
         assert_eq!(r["outcome"], json!({"state": "interrupted"}), "{sig}");
         assert!(r["ended"].is_i64() && r["session"].is_string(), "{sig}: {r}");
     }
+}
+
+/// Asked to stop while it runs the first of two due schedules, `schedule due` stops that run and begins no other.
+#[cfg(unix)]
+#[tokio::test]
+async fn schedule_due_asked_to_stop_stops_its_run_and_begins_no_other() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    let silent = silent().await;
+    add(home.path(), folder.path(), "first", 3 * 3600);
+    add(home.path(), folder.path(), "second", 3 * 3600);
+    let mut due = runner(home.path(), &silent, &["due"]);
+    let pid = session_started(home.path(), "first");
+    kill(Pid::from_raw(due.id() as i32), Signal::SIGTERM).expect("asked to stop");
+    assert_eq!(due.wait().expect("ended").code(), Some(128 + Signal::SIGTERM as i32));
+    assert!(ended(pid), "its session ended before it did");
+    let r = runs(home.path(), "first");
+    assert_eq!((r.len(), r[0]["outcome"].clone()), (1, json!({"state": "interrupted"})));
+    assert!(r[0]["ended"].is_i64(), "{}", r[0]);
+    assert!(runs(home.path(), "second").is_empty(), "the second was not begun");
 }
 
 #[tokio::test]
