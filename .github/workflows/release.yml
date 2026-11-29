@@ -14,7 +14,8 @@ jobs:
   build:
     name: Build (${{ matrix.rid }})
     strategy:
-      fail-fast: true
+      # One system failing does not stop the others: what builds is released.
+      fail-fast: false
       matrix:
         include:
           # The native window needs the system's C library (to open the GPU's and the display's libraries), so the
@@ -68,6 +69,8 @@ jobs:
   release:
     name: GitHub release
     needs: build
+    # Released with the packages that built, also when a system failed (its package is missing then).
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

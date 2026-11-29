@@ -56,7 +56,15 @@ pub enum Os {
     Windows,
 }
 
+/// The system the window runs on. In tests, Linux on every machine (a test of another system's keys names it, as
+/// `label(keys, Os::Mac)` does), so the window's tests say the same on macOS and Windows runners as on Linux.
+#[cfg(test)]
+pub fn os() -> Os {
+    Os::Linux
+}
+
 /// The system the window runs on.
+#[cfg(not(test))]
 pub fn os() -> Os {
     if cfg!(target_os = "macos") {
         Os::Mac

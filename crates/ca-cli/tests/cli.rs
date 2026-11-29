@@ -1241,6 +1241,8 @@ async fn steps_run_at_once_a_worker_in_its_own_worktree_merged_back() {
     assert_eq!(String::from_utf8_lossy(&wt.stdout).lines().count(), 1, "{}", String::from_utf8_lossy(&wt.stdout));
 }
 
+// Its MCP server is a shell script, as the echo server's other test (Unix only).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_plugin_installed_and_enabled_brings_its_skill_hook_and_server() {
     let gateway = MockServer::start().await;
