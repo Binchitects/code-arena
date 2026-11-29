@@ -170,8 +170,8 @@ fn stop(sh: &Shared, id: &str) -> Result<String, String> {
     let Some(job) = list(sh).into_iter().find(|j| j.id == id) else {
         return Err("There is no such job.".into());
     };
-    if job.state.ended() {
-        return Err("That job has ended already.".into());
+    if let Some(why) = unstoppable(&job) {
+        return Err(why);
     }
     let Some((kind, own)) = Job::own_id(id) else { return Err("There is no such job.".into()) };
     match kind {
@@ -209,6 +209,16 @@ fn stop(sh: &Shared, id: &str) -> Result<String, String> {
         }
         Kind::Arena => Err("Arena has no way to stop a run from here: it goes on in Arena.".into()),
     }
+}
+
+/// Why the job is not stopped, when it is not: it has ended, or it is a schedule's run that ended waiting for a
+/// decision (its record says so until the person answers it; nothing of it runs).
+fn unstoppable(job: &Job) -> Option<String> {
+    if job.state.ended() {
+        return Some("That job has ended already.".into());
+    }
+    (job.kind == Kind::Schedule && job.state == State::Waiting)
+        .then(|| format!("{}'s run waits for a decision: nothing of it runs to be stopped.", job.title))
 }
 
 /// `job_open`: where the job is shown.
@@ -508,6 +518,15 @@ mod tests {
         let j = schedule_job(&s, &waiting, 200);
         assert_eq!((j.state, j.result.as_deref()), (State::Waiting, Some("waiting for a decision")));
         assert_eq!(j.question.as_deref(), Some("Allow write_file x.txt?"), "what it waits to be told");
+        assert_eq!(
+            unstoppable(&j).as_deref(),
+            Some("nightly's run waits for a decision: nothing of it runs to be stopped."),
+            "not stopped, and not said to be not running"
+        );
+        assert_eq!(
+            unstoppable(&schedule_job(&s, &run(Outcome::Ok), 200)).as_deref(),
+            Some("That job has ended already.")
+        );
         #[cfg(unix)]
         assert_eq!(schedule_job(&s, &run(Outcome::Running), 200).state, State::Interrupted, "its runner is gone");
     }

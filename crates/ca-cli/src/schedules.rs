@@ -462,31 +462,24 @@ pub fn claim(config: &Path, name: &str) -> anyhow::Result<Option<Claim>> {
     }
 }
 
-/// The schedule's lock, once the process that holds it lets it go, waited for `within` at most. Where a lock cannot
-/// be waited for (Windows), it is looked at once.
+/// The schedule's lock, once the process that holds it lets it go, waited for `within` at most: looked at every
+/// CLAIM_EVERY (the same on every system; a lock cannot be waited for on Windows).
 fn claim_within(config: &Path, name: &str, within: std::time::Duration) -> anyhow::Result<Option<Claim>> {
-    #[cfg(unix)]
-    {
-        use nix::fcntl::{Flock, FlockArg};
-        let (path, open) = lock_open(config, name)?;
-        let f = open.open(&path).with_context(|| format!("{}", path.display()))?;
-        let (tx, rx) = std::sync::mpsc::channel();
-        // Waited for on a thread of its own: one that waits on past `within` lets the lock go as soon as it has it.
-        std::thread::spawn(move || {
-            let _ = tx.send(Flock::lock(f, FlockArg::LockExclusive));
-        });
-        match rx.recv_timeout(within) {
-            Ok(Ok(held)) => Ok(Some(Claim { _held: held })),
-            Ok(Err((_, e))) => Err(anyhow::Error::from(e).context(format!("the lock {}", path.display()))),
-            Err(_) => Ok(None),
+    let by = std::time::Instant::now() + within;
+    loop {
+        if let Some(held) = claim(config, name)? {
+            return Ok(Some(held));
         }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = within;
-        claim(config, name)
+        let left = by.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        std::thread::sleep(left.min(CLAIM_EVERY));
     }
 }
+
+/// How often [`claim_within`] looks at a lock it waits for.
+const CLAIM_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The records of a schedule's runs, oldest first (a run's id begins with when it started).
 fn records(dir: &Path) -> Vec<PathBuf> {
@@ -792,9 +785,10 @@ pub const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The person stops the schedule's run (`id`, or whichever runs): it is asked to stop (`RUN_ID.stop`), and its
 /// `code-arena -p`'s group is sent a TERM. The process that runs it records it stopped once its `-p` has ended, and
-/// lets its lock go; this waits for that, `within` at most. When that process has gone, its `-p` is stopped and the
-/// run recorded stopped here; a `-p` that cannot be told from a later process given its id (where no start time is
-/// known) is not signalled, and it is said. The run's record as it then stands: still running when its runner has
+/// lets its lock go; this waits for that, `within` at most (on every system). When that process has gone, its `-p`
+/// is stopped and the run recorded stopped here; a `-p` that cannot be told from a later process given its id (where
+/// no start time is known, however long ago it started) is not signalled, the run is not recorded stopped, and it is
+/// said. The run's record as it then stands: still running when its runner has
 /// not recorded its end within `within`.
 pub fn stop(config: &Path, name: &str, id: Option<&str>, within: std::time::Duration) -> anyhow::Result<Run> {
     if !load(config)?.iter().any(|s| s.name == name) {
@@ -809,8 +803,9 @@ pub fn stop(config: &Path, name: &str, id: Option<&str>, within: std::time::Dura
     let r = read(&dir, &r.id).unwrap_or(r);
     let mut held = claim(config, name)?;
     if held.is_none() {
-        // Its runner holds the lock, and has not waited for its `-p` yet: that pid is that process still.
-        if let Some(p) = &r.pid {
+        // Its runner holds the lock, and has not waited for its `-p` yet: that pid is that process still. Unless it is
+        // seen to have ended, or its runner has (another holds the lock a moment: a sweep, a stop, a run looking).
+        if let Some(p) = r.pid.as_ref().filter(|p| p.alive() != Some(false) && r.runner.alive() != Some(false)) {
             end_group(p.pid, TERM);
         }
         held = claim_within(config, name, within)?;
@@ -824,17 +819,21 @@ pub fn stop(config: &Path, name: &str, id: Option<&str>, within: std::time::Dura
     }
     // Its runner has gone: its `-p`, if it runs on, is stopped here.
     if let Some(p) = &r.pid {
-        match p.alive() {
-            Some(true) if p.start.is_some() => end_group(p.pid, TERM),
-            Some(false) => {}
-            _ if p.may_run(r.started, now()) => {
-                let _ = std::fs::remove_file(stop_file(&dir, &r.id));
-                bail!(
-                    "{name}'s session (process {}) cannot be told here from another process given its id, so it was not stopped",
-                    p.pid
-                );
-            }
-            _ => {}
+        let untold = || {
+            let _ = std::fs::remove_file(stop_file(&dir, &r.id));
+            anyhow::anyhow!(
+                "{name}'s session (process {}) cannot be told here from another process given its id, so it was not stopped",
+                p.pid
+            )
+        };
+        match (p.alive(), p.start.is_some()) {
+            (Some(true), true) => end_group(p.pid, TERM),
+            (Some(false), _) => {}
+            // A process of that id runs, maybe another: it is not signalled, and the run is not said to be stopped.
+            (Some(true), false) => return Err(untold()),
+            // Processes are not looked at here (Windows): taken to run for STALE_SECS, then to have ended.
+            (None, _) if p.may_run(r.started, now()) => return Err(untold()),
+            (None, _) => {}
         }
     }
     let r = Run { outcome: Outcome::Stopped, ended: Some(now()), ..r };
@@ -1519,6 +1518,92 @@ mod tests {
         assert_eq!(last(c, "n"), Some(after));
         assert!(!stop_asked(&dir, "r"), "the asking is gone once it is recorded");
         assert_eq!(load(c).expect("load")[0].status(now()).as_deref(), Some("stopped"));
+    }
+
+    /// Every system, Windows too, where a lock cannot be waited for: a lock let go while it is waited for is had.
+    #[test]
+    fn a_lock_let_go_while_it_is_waited_for_is_had_and_one_held_on_is_not() {
+        let config = tempfile::tempdir().expect("config");
+        let c = config.path().to_path_buf();
+        let held = claim(&c, "n").expect("claim").expect("free");
+        let wait = std::time::Duration::from_millis(150);
+        assert!(claim_within(&c, "n", wait).expect("claim").is_none(), "held on throughout");
+        let letting = std::thread::spawn(move || {
+            std::thread::sleep(wait);
+            drop(held);
+        });
+        let had = claim_within(&c, "n", STOP_WAIT).expect("claim");
+        assert!(had.is_some(), "had once it is let go");
+        letting.join().expect("let go");
+        assert!(claim(&c, "n").expect("claim").is_none(), "held by the one that waited");
+    }
+
+    /// A sleep of its own group, as a run's `-p` is started; killed when the test ends however it ends.
+    #[cfg(unix)]
+    struct Session(std::process::Child);
+
+    #[cfg(unix)]
+    impl Session {
+        fn start() -> Session {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("30");
+            own_group(&mut c);
+            Session(c.spawn().expect("sleep"))
+        }
+
+        fn runs(&mut self) -> bool {
+            self.0.try_wait().expect("wait").is_none()
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Session {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The lock held a moment by another than the run's runner (a sweep, a stop), its runner gone: the recorded pid
+    /// may be another process's now, and is not signalled.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_that_finds_the_lock_held_but_the_runner_gone_signals_nothing() {
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        kept(c, folder.path(), 3600, 0);
+        let dir = runs_folder(c, "n");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut other = Session::start();
+        let r = Run { pid: Some(Proc::of(other.0.id())), ..running(GONE, now(), dir.join("r.log")) };
+        record(&dir, &r).expect("record");
+        let _held = claim(c, "n").expect("claim").expect("free");
+        let after = stop(c, "n", None, std::time::Duration::from_millis(100)).expect("asked");
+        assert_eq!(after.outcome, Outcome::Running, "its end is not recorded while the lock is held");
+        assert!(other.runs(), "the process of that id is not signalled");
+    }
+
+    /// Where a process is not told from a later one given its id (no start time, as on macOS), a session left by a
+    /// runner that is gone is not signalled and not recorded stopped, however long ago its run began.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_that_cannot_be_told_is_not_said_to_be_stopped_however_old() {
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        kept(c, folder.path(), 3600, 0);
+        let dir = runs_folder(c, "n");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut other = Session::start();
+        let r = Run {
+            pid: Some(Proc { pid: other.0.id(), start: None }),
+            ..running(GONE, now() - STALE_SECS - 1, dir.join("r.log"))
+        };
+        record(&dir, &r).expect("record");
+        let e = stop(c, "n", None, STOP_WAIT).expect_err("not stopped").to_string();
+        assert!(e.contains("cannot be told here from another process given its id, so it was not stopped"), "{e}");
+        assert_ne!(last(c, "n").map(|r| r.outcome), Some(Outcome::Stopped));
+        assert!(!stop_asked(&dir, "r"), "no asking is left behind");
+        assert!(other.runs(), "not signalled");
     }
 
     #[test]
