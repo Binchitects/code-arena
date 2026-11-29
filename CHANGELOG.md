@@ -190,6 +190,16 @@ Sections used:
   item's and the sessions' spinners, the chat's blinking block and the sessions' beating dot all
   move on one window clock. A turn redraws the window once a tick instead of once for each, and
   nothing ticks once nothing is running.
+- **Long files are coloured at once.** Opening a file of 100,000 lines, jumping to its end, typing
+  there and coming back to its tab are all instant now. Lines far down are coloured from a close
+  guess at once, then corrected quietly if needed. Before, the window froze for about 8 seconds
+  while the whole file was coloured from its first line, again on every return to the tab.
+- **Moving the caret no longer slows typing.** Highlights that come back unchanged, such as a word's
+  other occurrences, no longer redraw the editor's lines. The fold regions and sticky scroll are
+  worked out again only when the text changes, and sticky scroll's only while it is turned on.
+- **Syntax colours stay right while typing.** Breaking a line or opening a comment no longer gives a
+  line the colours of the line that used to be there, and every editor follows its edits:
+  notebooks, merge editors, peek and debug sources included.
 
 ## v0.6.0 (2026-11-28)
 
