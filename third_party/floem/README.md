@@ -3,8 +3,8 @@
 Floem 0.2.0 as crates.io ships it (only its `src`, `Cargo.toml` and `LICENSE` are kept), used through
 `[patch.crates-io]` in the root `Cargo.toml`. The changes listed here are the only ones; each is marked in the source
 with a comment starting "Code Arena:". Every one of them stops a timer that kept the window repainting while
-nothing changed (each repaint draws the whole window), so an idle window used a tenth of a core, and more than half
-of one with a text box on screen.
+nothing changed (each repaint draws the whole window): drawn off-screen by the CPU renderer, an idle window used 6% of
+a core, and two thirds of one once the Search view's box had been shown; now it uses none, and a focused caret 1%.
 
 - `src/views/editor/mod.rs`: an editor's caret blinks only while its view has the keyboard focus (`CursorInfo` gets
   a `focused` signal, set from the editor's `editor_view_focused` and `editor_view_focus_lost` triggers, and a
