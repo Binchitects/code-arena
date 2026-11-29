@@ -491,6 +491,26 @@ pub struct Kernel {
 }
 
 impl Kernel {
+    /// The interpreter as it is started: without the keys commands never get (`HIDDEN_VARS`), as any command.
+    fn command(ctx: &Context, py: &str, mark: &str) -> tokio::process::Command {
+        let (program, args) = ctx.command(py, &["-u".into(), "-c".into(), RUNNER.into()]);
+        let mut cmd = tokio::process::Command::new(&program);
+        cmd.args(&args)
+            .current_dir(ctx.workspace.cwd())
+            .env("ARENA_MARK", mark)
+            .env("ARENA_PLOTS", ctx.workspace.root().join(".code-arena").join("plots"))
+            .env("MPLBACKEND", "Agg")
+            .env("PYTHONIOENCODING", "utf-8")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        for v in ca_tools::HIDDEN_VARS {
+            cmd.env_remove(v);
+        }
+        cmd
+    }
+
     /// Starts the interpreter in the working directory, in the session's sandbox.
     pub fn start(ctx: &Context) -> Result<Kernel, String> {
         let root = ctx.workspace.root().to_path_buf();
@@ -500,19 +520,7 @@ impl Kernel {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(),
         );
         let mark = format!("\u{1}arena-{:016x} ", hasher.finish());
-        let (program, args) = ctx.command(&py, &["-u".into(), "-c".into(), RUNNER.into()]);
-        let mut cmd = tokio::process::Command::new(&program);
-        cmd.args(&args)
-            .current_dir(ctx.workspace.cwd())
-            .env("ARENA_MARK", mark.trim_end())
-            .env("ARENA_PLOTS", root.join(".code-arena").join("plots"))
-            .env("MPLBACKEND", "Agg")
-            .env("PYTHONIOENCODING", "utf-8")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        let mut child = cmd
+        let mut child = Self::command(ctx, &py, mark.trim_end())
             .spawn()
             .map_err(|e| format!("Could not start {py} ({e}): install Python 3, or make the project's .venv."))?;
         let stdin = child.stdin.take().ok_or("the interpreter has no stdin")?;
@@ -917,6 +925,24 @@ mod tests {
 
     fn have_python() -> bool {
         std::process::Command::new("python3").arg("-c").arg("pass").status().is_ok_and(|s| s.success())
+    }
+
+    /// The interpreter gets none of the keys a command never gets, the providers' among them.
+    #[test]
+    fn the_kernel_gets_no_key() {
+        let dir = tempfile::tempdir().expect("temp");
+        let ws = ca_workspace::Workspace::open(dir.path(), &[]).expect("workspace");
+        let ctx = Context::new(Arc::new(ws), None, Duration::from_secs(30));
+        let cmd = Kernel::command(&ctx, "python3", "mark");
+        let removed: Vec<String> = cmd
+            .as_std()
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for v in ca_tools::HIDDEN_VARS.iter().chain(&["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) {
+            assert!(removed.iter().any(|r| r == v), "{v}: {removed:?}");
+        }
     }
 
     /// The interpreter keeps its variables, says a last expression's value, and calls the tools through the mark.

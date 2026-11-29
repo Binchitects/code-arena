@@ -1,6 +1,7 @@
 //! The agent's commands in a sandbox: bubblewrap on Linux, `sandbox-exec` on macOS. They read everything but what
 //! holds secrets (which they cannot see), write only in the folders the tools may use, the build tools' caches and a
-//! `/tmp` of their own, and cannot reach Docker's or Podman's sockets. Windows has none Code Arena can use.
+//! `/tmp` of their own, and cannot reach Docker's or Podman's sockets, the session bus or the ssh and gpg agents.
+//! In bubblewrap they also see no other processes, and end with it. Windows has none Code Arena can use.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -40,6 +41,31 @@ const SECRETS: &[&str] = &[
     ".config/microsoft-edge",
     "Library/Keychains",
     "Library/Application Support/Google/Chrome",
+    // Registries' tokens, editors' and password stores' keys, and what was typed in shells and consoles.
+    ".cargo/credentials.toml",
+    ".cargo/credentials",
+    ".gradle/gradle.properties",
+    ".m2/settings-security.xml",
+    ".config/hub",
+    ".vault-token",
+    ".terraform.d/credentials.tfrc.json",
+    ".config/Code",
+    ".config/Code - Insiders",
+    ".config/Code - OSS",
+    ".config/VSCodium",
+    "Library/Application Support/Code",
+    ".local/share/keyrings",
+    ".password-store",
+    ".config/op",
+    ".bash_history",
+    ".zsh_history",
+    ".histfile",
+    ".local/share/fish/fish_history",
+    ".python_history",
+    ".node_repl_history",
+    ".psql_history",
+    ".mysql_history",
+    ".sqlite_history",
 ];
 
 /// The JSON files right in the home folder whose name starts with a dot (`~/.tool.json`).
@@ -66,12 +92,24 @@ const CACHES: &[&str] = &[
     ".cargo/git",
     ".nuget/packages",
     "go/pkg/mod",
-    ".gradle",
-    ".m2",
     ".local/share/pnpm",
     ".yarn",
     "Library/Caches",
 ];
+
+/// Gradle's and Maven's folders and the ones in each that are caches: only those are writable, since the rest
+/// (`init.d`, `settings.xml`) runs later in the person's own builds, outside the sandbox. Each is made when its tool's
+/// folder is there, so a first build in the sandbox can fill it.
+const TOOL_CACHES: &[(&str, &[&str])] =
+    &[(".gradle", &["caches", "wrapper", "daemon", "native", "jdks"]), (".m2", &["repository", "wrapper"])];
+
+/// The variables that lead to the person's session bus, ssh agent and gpg agent: unset in the sandbox, whose
+/// `XDG_RUNTIME_DIR` and `/tmp` hide those sockets too.
+const SESSION_VARS: &[&str] = &["DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GPG_AGENT_INFO"];
+
+/// Bubblewrap's namespaces of its own besides the network's: its processes see no others (nor their `/proc`), share no
+/// IPC with them, and all end when it ends.
+const NAMESPACES: &[&str] = &["--unshare-pid", "--unshare-ipc", "--unshare-uts"];
 
 /// Container engines' sockets: out of reach.
 const SOCKETS: &[&str] = &["/var/run/docker.sock", "/run/docker.sock", "/run/podman/podman.sock"];
@@ -93,14 +131,22 @@ impl Sandbox {
         let mut hidden: Vec<PathBuf> = own.to_vec();
         if let Some(h) = home {
             writable.extend(CACHES.iter().map(|c| h.join(c)));
+            for (tool, caches) in TOOL_CACHES {
+                if h.join(tool).is_dir() {
+                    for c in *caches {
+                        let _ = std::fs::create_dir(h.join(tool).join(c));
+                        writable.push(h.join(tool).join(c));
+                    }
+                }
+            }
             hidden.extend(SECRETS.iter().map(|s| h.join(s)));
             // The home's own `.NAME.json` files: other tools keep their state and keys there.
             hidden.extend(home_json(h));
         }
         hidden.extend(SOCKETS.iter().map(PathBuf::from));
+        // The person's runtime folder whole: Docker's and Podman's sockets, the session bus, the ssh and gpg agents.
         if let Some(r) = runtime_dir {
-            hidden.push(r.join("docker.sock"));
-            hidden.push(r.join("podman/podman.sock"));
+            hidden.push(r.to_path_buf());
         }
         // Each where it really is (`/var/run` is a link to `/run`: bubblewrap cannot bind through a link), once.
         let real = |v: Vec<PathBuf>| {
@@ -154,6 +200,10 @@ impl Sandbox {
                         a.extend(["--bind".into(), p.clone(), p]);
                     }
                 }
+                for g in self.git_settings() {
+                    let p = g.display().to_string();
+                    a.extend(["--ro-bind".into(), p.clone(), p]);
+                }
                 for h in &self.hidden {
                     let p = h.display().to_string();
                     if h.is_dir() {
@@ -164,6 +214,10 @@ impl Sandbox {
                 }
                 if !self.network {
                     a.push("--unshare-net".into());
+                }
+                a.extend(NAMESPACES.iter().map(|n| n.to_string()));
+                for v in crate::shell::HIDDEN_VARS.iter().chain(SESSION_VARS) {
+                    a.extend(["--unsetenv".into(), v.to_string()]);
                 }
                 a.extend([
                     "--die-with-parent".into(),
@@ -192,6 +246,9 @@ impl Sandbox {
         for w in &self.writable {
             s.push_str(&format!("(allow file-write* (subpath {}))\n", q(w)));
         }
+        for g in self.git_settings() {
+            s.push_str(&format!("(deny file-write* (subpath {}))\n", q(&g)));
+        }
         for h in &self.hidden {
             s.push_str(&format!("(deny file-read* file-write* (subpath {}))\n", q(h)));
         }
@@ -199,6 +256,22 @@ impl Sandbox {
             s.push_str("(deny network*)\n(allow network* (local unix))\n");
         }
         s
+    }
+
+    /// The settings and hooks of each repository whose `.git` folder is writable: read-only, since the person's own
+    /// git runs them outside the sandbox (a hook, or a program a setting names). A repository with no hooks folder
+    /// gets an empty one, so that none can be added.
+    fn git_settings(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for w in &self.writable {
+            let git = w.join(".git");
+            if !git.is_dir() {
+                continue;
+            }
+            let _ = std::fs::create_dir(git.join("hooks"));
+            out.extend([git.join("config"), git.join("hooks")].into_iter().filter(|p| p.exists()));
+        }
+        out
     }
 
     pub fn describe(&self) -> Vec<String> {
@@ -243,8 +316,12 @@ pub fn find() -> Result<Kind, String> {
             else {
                 return Err("bubblewrap (bwrap) is not installed: apt install bubblewrap".into());
             };
+            // With the namespaces every command gets: a system that refuses one has no sandbox, rather than every
+            // command failing.
             let ok = std::process::Command::new(&bwrap)
-                .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "true"])
+                .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
+                .args(NAMESPACES)
+                .args(["--", "true"])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status()
@@ -384,5 +461,151 @@ mod tests {
         assert!(work.join("in").exists(), "{text}");
         assert!(!outside.join("out").exists(), "{text}");
         assert!(!text.contains("sk"), "{text}");
+    }
+
+    /// Where `run` stands in `args` as consecutive arguments.
+    #[cfg(unix)]
+    fn at(args: &[String], run: &[&str]) -> Option<usize> {
+        args.windows(run.len()).position(|w| w.iter().zip(run).all(|(a, b)| a == b))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bubblewrap_keeps_the_session_the_keys_and_what_runs_later_outside_out_of_reach() {
+        let d = tempfile::tempdir().expect("temp");
+        let (work, home, run) = (d.path().join("work"), d.path().join("home"), d.path().join("run"));
+        std::fs::create_dir_all(work.join(".git")).expect("mkdir");
+        std::fs::write(work.join(".git/config"), "[core]\n").expect("write");
+        std::fs::create_dir_all(home.join(".gradle/init.d")).expect("mkdir");
+        std::fs::create_dir_all(home.join(".m2")).expect("mkdir");
+        std::fs::create_dir_all(home.join(".cargo")).expect("mkdir");
+        std::fs::write(home.join(".cargo/credentials.toml"), "token").expect("write");
+        std::fs::create_dir_all(&run).expect("mkdir");
+        std::fs::write(run.join("bus"), "").expect("write");
+        let canon = |p: &Path| std::fs::canonicalize(p).expect("canon");
+        let (work, home, run) = (canon(&work), canon(&home), canon(&run));
+        let s = Sandbox::new(
+            Kind::Bubblewrap("/usr/bin/bwrap".into()),
+            true,
+            std::slice::from_ref(&work),
+            &[],
+            Some(&home),
+            &[],
+            Some(&run),
+        );
+        let (_, a) = s.wrap("sh", &["-c".into(), "make".into()], &work);
+        let p = |p: PathBuf| p.display().to_string();
+        assert!(at(&a, &["--tmpfs", &p(run.clone())]).is_some(), "the runtime folder whole: {a:?}");
+        for v in ["DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "ARENA_API_KEY", "ANTHROPIC_API_KEY"] {
+            assert!(at(&a, &["--unsetenv", v]).is_some(), "{v}: {a:?}");
+        }
+        assert!(at(&a, &["--unshare-pid", "--unshare-ipc", "--unshare-uts"]).is_some(), "{a:?}");
+        // Gradle's and Maven's caches, made where their folders are; not the folders whole, whose settings run later.
+        for c in [".gradle/caches", ".gradle/wrapper", ".m2/repository"] {
+            assert!(home.join(c).is_dir(), "{c}");
+            assert!(at(&a, &["--bind", &p(home.join(c)), &p(home.join(c))]).is_some(), "{c}: {a:?}");
+        }
+        for whole in [".gradle", ".m2"] {
+            assert!(at(&a, &["--bind", &p(home.join(whole)), &p(home.join(whole))]).is_none(), "{whole}: {a:?}");
+        }
+        assert!(at(&a, &["--ro-bind", "/dev/null", &p(home.join(".cargo/credentials.toml"))]).is_some(), "{a:?}");
+        // The repository's settings and hooks, read-only over the writable folder; its missing hooks folder made.
+        let bound = at(&a, &["--bind", &p(work.clone()), &p(work.clone())]).expect("the folder");
+        for g in [".git/config", ".git/hooks"] {
+            let ro = at(&a, &["--ro-bind", &p(work.join(g)), &p(work.join(g))]).unwrap_or_else(|| panic!("{g}: {a:?}"));
+            assert!(ro > bound, "{g} after the folder");
+        }
+        assert!(at(&a, &["--bind", &p(work.join(".git")), &p(work.join(".git"))]).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn macos_keeps_the_repositorys_settings_and_hooks_read_only_too() {
+        let d = tempfile::tempdir().expect("temp");
+        let work = d.path().join("work");
+        std::fs::create_dir_all(work.join(".git/hooks")).expect("mkdir");
+        std::fs::write(work.join(".git/config"), "").expect("write");
+        let s = Sandbox { kind: Kind::SandboxExec, network: true, writable: vec![work.clone()], hidden: vec![] };
+        let profile = s.profile();
+        let allowed = profile.find(&format!("(allow file-write* (subpath \"{}\"))", work.display())).expect("allowed");
+        for g in [".git/config", ".git/hooks"] {
+            let denied = profile
+                .find(&format!("(deny file-write* (subpath \"{}\"))", work.join(g).display()))
+                .unwrap_or_else(|| panic!("{g}: {profile}"));
+            assert!(denied > allowed, "the last rule that matches decides");
+        }
+    }
+
+    /// Inside a real sandbox the session bus and the keys are gone, the repository's settings cannot be written, and
+    /// a crate still builds. Where this machine cannot make one (as in a container), the sandbox's own arguments are
+    /// followed for what a program can follow without one: its variables and its folder. The build then proves it
+    /// needs none of what was unset.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn inside_the_sandbox_there_is_no_session_bus_nor_key_and_a_crate_builds() {
+        // Not in a temporary folder: the sandbox's /tmp is its own.
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        std::fs::create_dir_all(&target).expect("target");
+        let d = tempfile::tempdir_in(&target).expect("temp");
+        let work = d.path().join("fixture");
+        let run = d.path().join("run");
+        std::fs::create_dir_all(work.join("src")).expect("mkdir");
+        std::fs::create_dir_all(work.join(".git")).expect("mkdir");
+        std::fs::write(work.join(".git/config"), "[core]\n").expect("write");
+        std::fs::write(
+            work.join("Cargo.toml"),
+            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .expect("write");
+        std::fs::write(work.join("src/main.rs"), "fn main() {}\n").expect("write");
+        std::fs::create_dir_all(&run).expect("mkdir");
+        std::fs::write(run.join("bus"), "").expect("write");
+        let (work, run) = (std::fs::canonicalize(&work).expect("canon"), std::fs::canonicalize(&run).expect("canon"));
+        let real = find().ok();
+        let kind = real.clone().unwrap_or_else(|| Kind::Bubblewrap("/usr/bin/bwrap".into()));
+        let s = Sandbox::new(kind, false, std::slice::from_ref(&work), &[], None, &[], Some(&run));
+        let script = format!(
+            "echo bus=${{DBUS_SESSION_BUS_ADDRESS:-none}} key=${{ANTHROPIC_API_KEY:-none}} seen=$(ls -A {r}); \
+             (echo x >> .git/config) 2>/dev/null; echo config=$?; \
+             \"$CARGO\" build --offline --quiet --target-dir {t} && echo built",
+            r = run.display(),
+            t = work.join("target").display(),
+        );
+        let (prog, args) = s.wrap("sh", &["-c".into(), script], &work);
+        let dash = args.iter().position(|a| a == "--").expect("the command");
+        let mut cmd = match real {
+            Some(_) => std::process::Command::new(prog),
+            None => std::process::Command::new(&args[dash + 1]),
+        };
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        cmd.env("CARGO", cargo)
+            .env("XDG_RUNTIME_DIR", &run)
+            .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/bus", run.display()))
+            .env("ANTHROPIC_API_KEY", "sk-test-only");
+        if real.is_some() {
+            cmd.args(&args);
+        } else {
+            cmd.args(&args[dash + 2..]);
+            for (i, a) in args[..dash].iter().enumerate() {
+                match a.as_str() {
+                    "--unsetenv" => {
+                        cmd.env_remove(&args[i + 1]);
+                    }
+                    "--chdir" => {
+                        cmd.current_dir(&args[i + 1]);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let out = cmd.output().expect("runs");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("bus=none key=none"), "{text}");
+        assert!(text.contains("built"), "{text}");
+        if real.is_some() {
+            assert!(text.contains("seen=\n"), "the runtime folder is empty: {text}");
+            assert!(!text.contains("config=0"), "{text}");
+            assert_eq!(std::fs::read_to_string(work.join(".git/config")).expect("read"), "[core]\n");
+        }
     }
 }

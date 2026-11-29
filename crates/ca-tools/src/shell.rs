@@ -1,4 +1,4 @@
-//! run_shell: a command in the person's shell, in the working directory, with a time limit, without the API key.
+//! run_shell: a command in the person's shell, in the working directory, with a time limit, without the API keys.
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -16,8 +16,17 @@ const SHOWN: usize = 30_000;
 const KEPT: usize = 64 * 1024 * 1024;
 const MOST_SECONDS: u64 = 600;
 
-/// The variables a command never gets: the person's key stays Code Arena's.
-pub const HIDDEN_VARS: &[&str] = &["ARENA_API_KEY"];
+/// The variables a command never gets: the person's keys, Arena's and every provider's it knows by name
+/// (`ca_llm::providers::KNOWN`), stay Code Arena's.
+pub const HIDDEN_VARS: &[&str] = &[
+    "ARENA_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "OPENROUTER_API_KEY",
+    "MISTRAL_API_KEY",
+    "OLLAMA_API_KEY",
+];
 
 /// The shell and the flag that hands it a command line.
 pub fn shell_for(setting: Option<&str>) -> (String, Vec<String>) {
@@ -136,7 +145,7 @@ impl Tool for RunShell {
             Ok(c) => c,
             Err(e) => return Output::error(format!("{shell} could not start: {e}")),
         };
-        let pid = child.id();
+        let group = Group(child.id());
         let mut out = child.stdout.take();
         let mut err = child.stderr.take();
         // stdout and stderr together, in the order they come (as a terminal shows them, near enough).
@@ -163,9 +172,12 @@ impl Tool for RunShell {
         })
         .await
         {
-            Ok((bytes, status)) => (bytes, status.ok(), false),
+            Ok((bytes, status)) => {
+                group.ended();
+                (bytes, status.ok(), false)
+            }
             Err(_) => {
-                stop_group(pid);
+                drop(group);
                 (Vec::new(), None, true)
             }
         };
@@ -294,6 +306,24 @@ impl Tool for StopCommand {
     }
 }
 
+/// A running command's process group, stopped whole when this is dropped: on its time limit, or when the turn is
+/// stopped and its future dropped, where tokio's `kill_on_drop` reaches only the shell and not what the shell started.
+/// In bubblewrap the command is a session of its own, so this stops bubblewrap, and its process namespace the rest.
+struct Group(Option<u32>);
+
+impl Group {
+    /// The command ended by itself: its process id may now be another's, so nothing is stopped.
+    fn ended(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        stop_group(self.0.take());
+    }
+}
+
 /// Stops the command and everything it started (its process group).
 fn stop_group(pid: Option<u32>) {
     #[cfg(unix)]
@@ -302,6 +332,15 @@ fn stop_group(pid: Option<u32>) {
     }
     #[cfg(not(unix))]
     let _ = pid;
+}
+
+#[cfg(test)]
+#[test]
+fn every_providers_key_is_hidden_from_commands() {
+    for k in ca_llm::providers::KNOWN {
+        assert!(HIDDEN_VARS.contains(&k.key_env), "{}", k.key_env);
+    }
+    assert!(HIDDEN_VARS.contains(&"ARENA_API_KEY"));
 }
 
 #[cfg(all(test, unix))]
@@ -334,6 +373,50 @@ mod tests {
         assert!(o.is_error);
         assert!(o.text.starts_with("Stopped after 1 s"));
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// The command as Stop leaves it: its future dropped while it runs. Each process it started holds the writing end
+    /// of a named pipe, so the pipe reads to its end only once all of them are gone.
+    #[cfg(target_os = "linux")]
+    async fn stopped_whole(dir: &std::path::Path, ctx: &Context) {
+        use std::io::{BufRead, Read};
+        let fifo = dir.join(format!("held-{}", ctx.sandbox.is_some()));
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success());
+        let command = format!("exec 9>'{}'; sleep 100 & sleep 100 & echo up >&9; wait", fifo.display());
+        let (up_tx, up_rx) = tokio::sync::oneshot::channel();
+        let (end_tx, end_rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let mut r = std::io::BufReader::new(std::fs::File::open(&fifo).expect("fifo"));
+            let mut line = String::new();
+            let _ = r.read_line(&mut line);
+            let _ = up_tx.send(line);
+            let _ = r.read_to_end(&mut Vec::new());
+            let _ = end_tx.send(());
+        });
+        tokio::select! {
+            o = RunShell.run(json!({"command": command, "timeout": 600}), ctx) => panic!("it ended: {}", o.text),
+            line = up_rx => assert_eq!(line.expect("up"), "up\n"),
+        }
+        let ended = tokio::time::timeout(Duration::from_secs(20), end_rx).await;
+        assert!(ended.is_ok(), "what it started still runs (sandboxed: {})", ctx.sandbox.is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_stopped_command_stops_with_what_it_started() {
+        let (d, mut ctx) = context();
+        stopped_whole(d.path(), &ctx).await;
+        // In bubblewrap too, where this machine can make one: there the command is a session of its own.
+        if let Ok(kind) = crate::sandbox::find() {
+            let work = std::fs::canonicalize(d.path()).expect("canon");
+            ctx.sandbox = Some(std::sync::Arc::new(crate::sandbox::Sandbox {
+                kind,
+                network: false,
+                writable: vec![work],
+                hidden: vec![],
+            }));
+            stopped_whole(d.path(), &ctx).await;
+        }
     }
 
     #[test]
