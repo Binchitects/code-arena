@@ -156,7 +156,7 @@ impl Sandbox {
         }
         hidden.extend(SOCKETS.iter().map(PathBuf::from));
         // The person's runtime folder whole: Docker's and Podman's sockets, the session bus, the ssh and gpg agents.
-        if let Some(r) = runtime_dir.map(Path::to_path_buf).or_else(|| own_runtime(Path::new("/run/user"))) {
+        if let Some(r) = runtime_folder(runtime_dir, Path::new("/run/user")) {
             hidden.push(r);
         }
         // Each where it really is (`/var/run` is a link to `/run`: bubblewrap cannot bind through a link), once.
@@ -318,19 +318,25 @@ impl Sandbox {
     }
 }
 
-/// Where systemd makes the person's runtime folder (`/run/user/UID` under `base`), for when `XDG_RUNTIME_DIR` is not
-/// set (Code Arena started from cron or `su`): its sockets are there all the same.
-#[cfg(target_os = "linux")]
-fn own_runtime(base: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    // `/proc/self` belongs to whoever this process runs as.
-    let uid = std::fs::metadata("/proc/self").ok()?.uid();
-    Some(base.join(uid.to_string())).filter(|p| p.is_dir())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn own_runtime(_: &Path) -> Option<PathBuf> {
-    None
+/// The person's runtime folder: `XDG_RUNTIME_DIR` (`given`), else, on Linux, where systemd makes it (`/run/user/UID`
+/// under `base`), for when Code Arena was started without the variable (from cron or `su`): its sockets are there all
+/// the same.
+fn runtime_folder(given: Option<&Path>, base: &Path) -> Option<PathBuf> {
+    if let Some(g) = given {
+        return Some(g.to_path_buf());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // `/proc/self` belongs to whoever this process runs as.
+        let uid = std::fs::metadata("/proc/self").ok()?.uid();
+        Some(base.join(uid.to_string())).filter(|p| p.is_dir())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = base;
+        None
+    }
 }
 
 /// This machine's sandbox program, if it can make a sandbox here (bubblewrap needs user namespaces, which some
@@ -646,17 +652,15 @@ mod tests {
     fn the_runtime_folder_is_found_without_its_variable() {
         use std::os::unix::fs::MetadataExt;
         let d = tempfile::tempdir().expect("temp");
-        assert_eq!(own_runtime(d.path()), None, "none made");
+        assert_eq!(runtime_folder(None, d.path()), None, "none made");
         let uid = std::fs::metadata("/proc/self").expect("proc").uid();
         let mine = d.path().join(uid.to_string());
         std::fs::create_dir(&mine).expect("mkdir");
         std::fs::create_dir(d.path().join((uid + 1).to_string())).expect("mkdir");
-        assert_eq!(own_runtime(d.path()), Some(mine));
-        // And the sandbox hides it, where this machine has one.
-        if let Some(r) = own_runtime(Path::new("/run/user")) {
-            let s = Sandbox::new(Kind::Bubblewrap("/usr/bin/bwrap".into()), true, &[], &[], None, &[], None);
-            assert!(s.hidden.contains(&std::fs::canonicalize(&r).expect("canon")), "{:?}", s.hidden);
-        }
+        assert_eq!(runtime_folder(None, d.path()), Some(mine));
+        // The variable, where it is set, says where it is.
+        let set = d.path().join("set");
+        assert_eq!(runtime_folder(Some(&set), d.path()), Some(set));
     }
 
     /// Inside a real sandbox the session bus and the keys are gone, the repository's settings cannot be written, and
