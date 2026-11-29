@@ -81,5 +81,7 @@ panic = "abort"
 # Floem with its idle timers stopped: third_party/floem/README.md says what changed and why.
 # Floem's GPU renderer with cubic curves drawn and a software GPU allowed for the UI tests (third_party/floem_vger_renderer/README.md).
 [patch.crates-io]
+# objc2 0.4.1 as it builds with current Rust, for macOS (third_party/objc2/README-patch.md).
+objc2 = { path = "third_party/objc2" }
 floem = { path = "third_party/floem" }
 floem_vger_renderer = { path = "third_party/floem_vger_renderer" }
