@@ -970,7 +970,7 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
         }
         "mode" => {
             if let Some(mode) = m["mode"].as_str().and_then(ca_agent::Mode::parse) {
-                p.agent.policy.mode = mode;
+                session::set_mode(p, mode);
                 send(out, status(p, sh));
             }
         }

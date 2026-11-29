@@ -360,10 +360,8 @@ fn asked_of(m: &Value) -> Result<Asked, String> {
 
 /// The person's own task put in the book as it was asked for, so that it is listed (and opens) before its
 /// sub-agent begins; or why it may not start.
-fn admit(book: &mut Vec<Task>, session: &str, id: &str, asked: &Asked, mode: &str) -> Result<(), String> {
-    if asked.edits && mode == "plan" {
-        return Err("Not in plan mode: a task that may change files starts once the session is out of it.".into());
-    }
+fn admit(book: &mut Vec<Task>, session: &str, id: &str, asked: &Asked, mode: ca_agent::Mode) -> Result<(), String> {
+    crate::loops::plan_refuses(mode, asked.edits, "a task")?;
     if asked.edits && book.iter().any(|t| t.session == session && t.yours && t.edits && t.status == "working") {
         return Err("A task of yours that may change files is at work already: one such task runs at a time.".into());
     }
@@ -395,22 +393,23 @@ fn new_task(sh: &Shared, m: &Value) -> Value {
     let Some(crew) = sh.crew.lock().ok().and_then(|c| c.clone()) else {
         return json!({"type": "agent_task_new", "error": "Sub-agents are not set up in this session."});
     };
+    // The session's mode as it is now: the crew is given each change of it (`session::set_mode`).
+    let mode = crew.policy.mode;
     let id = format!("{YOURS}{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let book = sh.kept.of::<Book>();
-    if let Err(e) = book.with(|b| admit(b, &sh.session, &id, &asked, &sh.was.mode)) {
+    if let Err(e) = book.with(|b| admit(b, &sh.session, &id, &asked, mode)) {
         return json!({"type": "agent_task_new", "error": e});
     }
     if let Some(r) = book.with(|b| b.iter().find(|t| t.id == id && t.session == sh.session).map(row)) {
         send(&sh.out, r);
     }
-    let mode = ca_agent::Mode::parse(&sh.was.mode).unwrap_or(crew.policy.mode);
     let text = format!("{} started.", asked.title);
     tokio::spawn(run_own(sh.clone(), crew, id.clone(), asked, mode));
     json!({"type": "agent_task_new", "id": id, "text": text})
 }
 
-/// The person's task at work: as their assistant (when they chose one), reading only or as the mode allows, never
-/// asking. Its report waits for the person's next message.
+/// The person's task at work: as their assistant (when they chose one), reading only or as far as the mode allows
+/// (`loops::unattended`), never asking. Its report waits for the person's next message.
 async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: Asked, mode: ca_agent::Mode) {
     let book = sh.kept.of::<Book>();
     let end = |status: &'static str, error: String| {
@@ -458,7 +457,7 @@ async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: 
     if asked_stop != Some(false) {
         return end("stopped", "Stopped by you.".into());
     }
-    crew.policy.mode = if asked.edits { mode } else { ca_agent::Mode::Plan };
+    crew.policy.mode = crate::loops::unattended(mode, asked.edits);
     crew.approver = Arc::new(ca_agent::NoAsking);
     crew.say = Arc::new(|_| {});
     crew.watch = Some(watch(book.clone(), sh.out.clone(), sh.session.clone()));
@@ -635,30 +634,34 @@ mod tests {
         let mut b = Vec::new();
         let edits = Asked { prompt: "Fix it.".into(), title: "Fix".into(), assistant: None, edits: true };
         let reads = Asked { edits: false, ..edits.clone() };
-        assert!(admit(&mut b, "s1", "yours-1", &edits, "plan").expect_err("refused").starts_with("Not in plan mode"));
-        assert!(admit(&mut b, "s1", "yours-1", &reads, "plan").is_ok());
-        assert!(admit(&mut b, "s1", "yours-2", &edits, "auto-edit").is_ok());
         assert!(
-            admit(&mut b, "s1", "yours-3", &edits, "ask")
+            admit(&mut b, "s1", "yours-1", &edits, ca_agent::Mode::Plan)
+                .expect_err("refused")
+                .starts_with("Not in plan mode")
+        );
+        assert!(admit(&mut b, "s1", "yours-1", &reads, ca_agent::Mode::Plan).is_ok());
+        assert!(admit(&mut b, "s1", "yours-2", &edits, ca_agent::Mode::AutoEdit).is_ok());
+        assert!(
+            admit(&mut b, "s1", "yours-3", &edits, ca_agent::Mode::Ask)
                 .expect_err("refused")
                 .contains("one such task runs at a time")
         );
-        assert!(admit(&mut b, "s2", "yours-4", &edits, "ask").is_ok());
-        assert!(admit(&mut b, "s1", "yours-5", &reads, "ask").is_ok());
+        assert!(admit(&mut b, "s2", "yours-4", &edits, ca_agent::Mode::Ask).is_ok());
+        assert!(admit(&mut b, "s1", "yours-5", &reads, ca_agent::Mode::Ask).is_ok());
         let r = row(&b[1]);
         assert_eq!(
             (r["status"].as_str(), r["yours"].as_bool(), r["edits"].as_bool()),
             (Some("working"), Some(true), Some(true))
         );
         b[1].status = "done";
-        assert!(admit(&mut b, "s1", "yours-6", &edits, "ask").is_ok());
+        assert!(admit(&mut b, "s1", "yours-6", &edits, ca_agent::Mode::Ask).is_ok());
     }
 
     #[test]
     fn a_task_of_yours_keeps_its_name_and_assistant_once_its_sub_agent_begins() {
         let mut b = Vec::new();
         let asked = Asked { prompt: "Read it.".into(), title: "Mine".into(), assistant: None, edits: false };
-        admit(&mut b, "s1", "yours-1", &asked, "ask").expect("ok");
+        admit(&mut b, "s1", "yours-1", &asked, ca_agent::Mode::Ask).expect("ok");
         b[0].assistant = "Reviewer".into();
         let e = hear(&mut b, "s1", started("yours-1")).expect("told");
         assert_eq!(b.len(), 1);
@@ -672,7 +675,7 @@ mod tests {
         assert_eq!(report_line("sub-agent reports (Mine, 1 steps):\n## What I found\nmore"), "What I found");
         let mut b = Vec::new();
         let reads = Asked { prompt: "Read it.".into(), title: "Mine".into(), assistant: None, edits: false };
-        admit(&mut b, "s1", "yours-2", &reads, "ask").expect("ok");
+        admit(&mut b, "s1", "yours-2", &reads, ca_agent::Mode::Ask).expect("ok");
         let mut s = started("yours-2");
         if let SubEvent::Started(b) = &mut s {
             b.edits = true;

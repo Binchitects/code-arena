@@ -796,7 +796,7 @@ pub(crate) async fn command(
         }
         "/mode" => match Mode::parse(rest) {
             Some(m) => {
-                p.agent.policy.mode = m;
+                session::set_mode(p, m);
                 ui.say(&format!("The mode is {}.", m.name()));
                 if m == Mode::Yolo {
                     ui.say(&ui.yellow("yolo: every command and edit runs without asking."));

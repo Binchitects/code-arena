@@ -1,16 +1,21 @@
 //! Loops: a prompt run every so often as a background sub-agent while the session is open (`/loop 30m PROMPT`). A
 //! run never overlaps the one before it (it is skipped, and counted); its report reaches the agent with the person's
 //! next message, and the person sees a line of it at the prompt. Nobody is there to answer a question, so a loop only
-//! reads, or with `--edits` edits files too (its commands are refused). Loops end with the session.
+//! reads, or with `--edits` edits files too as far as the session's mode allows (its commands are refused). Loops end
+//! with the session, and a loop that ends takes its run at work with it.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ca_tools::Tool;
+use ca_agent::Mode;
+use ca_agent::task::Crew;
+use ca_tools::{Context, Output, Tool};
 
 use crate::schedules::{interval, interval_words};
-use crate::session::Prepared;
+use crate::session::{Notices, Prepared};
 
 pub struct Loop {
     pub id: u32,
@@ -21,6 +26,7 @@ pub struct Loop {
     pub skipped: Arc<AtomicU32>,
     /// How its last run ended: 0 none has, 1 it did its work, 2 it failed.
     pub last: Arc<AtomicU8>,
+    /// Its ticker, which also polls the run at work: aborted, it drops that run where it stands.
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -32,6 +38,25 @@ impl Drop for Loop {
 
 /// The loops' reports, waiting for the person's next message.
 pub type Reports = Arc<Mutex<Vec<String>>>;
+
+/// The mode a sub-agent works in when nobody is there to answer it (a loop's run, the person's background task): plan
+/// when it only reads, and otherwise never past the session's own mode nor past auto-edit, since none of its commands
+/// can be asked about. Plan stays plan, and ask still asks, so its edits are refused there too.
+pub fn unattended(session: Mode, edits: bool) -> Mode {
+    match (edits, session) {
+        (false, _) | (true, Mode::Plan) => Mode::Plan,
+        (true, Mode::Ask) => Mode::Ask,
+        (true, Mode::AutoEdit | Mode::Yolo) => Mode::AutoEdit,
+    }
+}
+
+/// Nothing changes in plan mode, so `what` ("a loop", "a task") that may change files does not start there.
+pub fn plan_refuses(session: Mode, edits: bool, what: &str) -> Result<(), String> {
+    if edits && session == Mode::Plan {
+        return Err(format!("Not in plan mode: {what} that may change files starts once the session is out of it."));
+    }
+    Ok(())
+}
 
 /// `/loop`, `/loop EVERY [--edits] PROMPT`, `/loop stop N`.
 pub fn command(rest: &str, p: &mut Prepared) -> String {
@@ -73,24 +98,36 @@ pub fn command(rest: &str, p: &mut Prepared) -> String {
             if prompt.is_empty() {
                 return "/loop 30m PROMPT: and what it does.".into();
             }
-            let id = add(p, secs, prompt.clone(), edits);
+            let id = match add(p, secs, prompt.clone(), edits) {
+                Ok(id) => id,
+                Err(e) => return e,
+            };
             format!(
                 "Loop {id}: every {}, {}: {prompt}. Its first run starts now; /loop stop {id} ends it.",
                 interval_words(secs),
-                if edits { "editing files (its commands are refused)" } else { "reading only" }
+                if edits {
+                    "editing files as the session's mode allows (its commands are refused)"
+                } else {
+                    "reading only"
+                }
             )
         }
     }
 }
 
-/// A loop added (its first run starts now): its number. The crew is the session's as it is now
-/// (`session::refresh_crew` first).
-pub fn add(p: &mut Prepared, secs: u64, prompt: String, edits: bool) -> u32 {
+/// A loop added (its first run starts now): its number, or why it may not start in the session's mode. The crew is
+/// the session's as it is now (`session::refresh_crew` first), and each run reads it again.
+pub fn add(p: &mut Prepared, secs: u64, prompt: String, edits: bool) -> Result<u32, String> {
+    plan_refuses(p.agent.policy.mode, edits, "a loop")?;
     let id = p.loops.iter().map(|l| l.id).max().unwrap_or(0) + 1;
-    let (runs, skipped, last) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)), Arc::new(AtomicU8::new(0)));
-    let task = start(p, id, secs, prompt.clone(), edits, [runs.clone(), skipped.clone()], last.clone());
-    p.loops.push(Loop { id, every: secs, prompt, edits, runs, skipped, last, task });
-    id
+    let s = Session {
+        crew: p.crew.clone(),
+        ctx: p.agent.ctx.clone(),
+        reports: p.loop_reports.clone(),
+        notices: p.notices.clone(),
+    };
+    p.loops.push(begin(s, id, secs, prompt, edits));
+    Ok(id)
 }
 
 /// Loop `id` stopped; false when there is none of that number.
@@ -100,8 +137,26 @@ pub fn stop(p: &mut Prepared, id: u32) -> bool {
     p.loops.len() != had
 }
 
+/// What a loop's runs work with: the session's crew (read again at each run, so that a run starts from the session's
+/// mode as it is then), its context, and where the reports go.
+struct Session {
+    crew: Arc<Mutex<Option<Crew>>>,
+    ctx: Context,
+    reports: Reports,
+    notices: Notices,
+}
+
+fn begin(s: Session, id: u32, secs: u64, prompt: String, edits: bool) -> Loop {
+    let (runs, skipped, last) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)), Arc::new(AtomicU8::new(0)));
+    let task = start(s, id, secs, prompt.clone(), edits, [runs.clone(), skipped.clone()], last.clone());
+    Loop { id, every: secs, prompt, edits, runs, skipped, last, task }
+}
+
+/// A run at work: its sub-agent's report, once it ends.
+type Run = Pin<Box<dyn Future<Output = Output> + Send>>;
+
 fn start(
-    p: &Prepared,
+    s: Session,
     id: u32,
     secs: u64,
     prompt: String,
@@ -109,46 +164,240 @@ fn start(
     [runs, skipped]: [Arc<AtomicU32>; 2],
     last: Arc<AtomicU8>,
 ) -> tokio::task::JoinHandle<()> {
-    let crew = p.crew.clone();
-    let ctx = p.agent.ctx.clone();
-    let reports = p.loop_reports.clone();
-    let notices = p.notices.clone();
-    let busy = Arc::new(AtomicBool::new(false));
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(secs));
+        // The run at work is polled here, not on a task of its own: when the loop is stopped or the session ends, the
+        // abort drops it where it stands, so it makes no later edit and sends no report.
+        let mut run: Option<Run> = None;
         loop {
-            tick.tick().await;
-            if busy.swap(true, Ordering::AcqRel) {
-                skipped.fetch_add(1, Ordering::Relaxed);
-                continue;
+            tokio::select! {
+                _ = tick.tick() => {
+                    if run.is_some() {
+                        skipped.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    // Its own crew: nobody answers a question, so it reads only, or edits as far as the session's
+                    // mode allows now, with no command.
+                    let Some(mut own) = s.crew.lock().ok().and_then(|c| c.clone()) else { continue };
+                    own.policy.mode = unattended(own.policy.mode, edits);
+                    own.approver = Arc::new(ca_agent::NoAsking);
+                    own.say = Arc::new(|_| {});
+                    let (prompt, ctx) = (prompt.clone(), s.ctx.clone());
+                    run = Some(Box::pin(async move {
+                        let t = ca_agent::task::TaskTool::new(Arc::new(Mutex::new(Some(own))));
+                        t.run(serde_json::json!({"description": format!("loop {id}"), "prompt": prompt}), &ctx).await
+                    }));
+                }
+                Some(o) = async { Some(run.as_mut()?.await) }, if run.is_some() => {
+                    run = None;
+                    let k = runs.fetch_add(1, Ordering::Relaxed) + 1;
+                    last.store(if o.is_error { 2 } else { 1 }, Ordering::Relaxed);
+                    let first = o.text.lines().nth(1).unwrap_or("").chars().take(120).collect::<String>();
+                    if let Ok(mut q) = s.reports.lock() {
+                        q.push(format!("(Code Arena: loop {id}'s run {k} ({prompt}) reports:\n{})", o.text));
+                    }
+                    if let Ok(mut q) = s.notices.lock() {
+                        q.push((o.is_error, format!("Loop {id} ran ({k}): {first}")));
+                    }
+                }
             }
-            // Its own crew: nobody answers a question, so it reads only (or edits, with no command).
-            let own = crew.lock().ok().and_then(|c| c.clone()).map(|mut c| {
-                c.policy.mode = if edits { ca_agent::Mode::AutoEdit } else { ca_agent::Mode::Plan };
-                c.approver = Arc::new(ca_agent::NoAsking);
-                c.say = Arc::new(|_| {});
-                c
-            });
-            let Some(own) = own else {
-                busy.store(false, Ordering::Release);
-                continue;
-            };
-            let (r, n, b, prompt, ctx) = (reports.clone(), notices.clone(), busy.clone(), prompt.clone(), ctx.clone());
-            let (runs, last) = (runs.clone(), last.clone());
-            tokio::spawn(async move {
-                let t = ca_agent::task::TaskTool::new(Arc::new(Mutex::new(Some(own))));
-                let o = t.run(serde_json::json!({"description": format!("loop {id}"), "prompt": prompt}), &ctx).await;
-                let k = runs.fetch_add(1, Ordering::Relaxed) + 1;
-                last.store(if o.is_error { 2 } else { 1 }, Ordering::Relaxed);
-                let first = o.text.lines().nth(1).unwrap_or("").chars().take(120).collect::<String>();
-                if let Ok(mut q) = r.lock() {
-                    q.push(format!("(Code Arena: loop {id}'s run {k} ({prompt}) reports:\n{})", o.text));
-                }
-                if let Ok(mut q) = n.lock() {
-                    q.push((o.is_error, format!("Loop {id} ran ({k}): {first}")));
-                }
-                b.store(false, Ordering::Release);
-            });
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    use ca_llm::{Gateway, Thinking, ToolDef};
+    use ca_tools::Kind;
+    use serde_json::{Value, json};
+    use tokio::sync::{Notify, mpsc};
+    use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+    #[test]
+    fn an_unattended_sub_agent_goes_neither_past_the_sessions_mode_nor_past_auto_edit() {
+        let modes = [Mode::Ask, Mode::AutoEdit, Mode::Plan, Mode::Yolo];
+        let reading: Vec<Mode> = modes.iter().map(|m| unattended(*m, false)).collect();
+        assert_eq!(reading, [Mode::Plan; 4]);
+        let editing: Vec<Mode> = modes.iter().map(|m| unattended(*m, true)).collect();
+        assert_eq!(editing, [Mode::Ask, Mode::AutoEdit, Mode::Plan, Mode::AutoEdit]);
+        assert_eq!(
+            plan_refuses(Mode::Plan, true, "a loop"),
+            Err("Not in plan mode: a loop that may change files starts once the session is out of it.".into())
+        );
+        assert!(plan_refuses(Mode::Plan, false, "a loop").is_ok());
+        assert!(plan_refuses(Mode::Ask, true, "a loop").is_ok());
+    }
+
+    /// The model: its answers in turn.
+    struct Script(Vec<String>, AtomicUsize);
+
+    impl Respond for Script {
+        fn respond(&self, _: &Request) -> ResponseTemplate {
+            let i = self.1.fetch_add(1, Ordering::SeqCst).min(self.0.len() - 1);
+            ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(&self.0[i])
+        }
+    }
+
+    fn call(name: &str, args: &str) -> String {
+        let e = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": format!("c-{name}"), "function": {"name": name, "arguments": args}}]}, "finish_reason": "tool_calls"}]});
+        format!("data: {e}\n\ndata: [DONE]\n\n")
+    }
+
+    /// A read that holds the run until the test lets it go, and says when the run reached it. `_alive` closes its
+    /// channel once every crew that has this tool is gone: the run's goes when the run ends or is dropped.
+    struct Hold {
+        reached: Arc<Notify>,
+        go: Arc<Notify>,
+        _alive: mpsc::Sender<()>,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for Hold {
+        fn def(&self) -> ToolDef {
+            ToolDef { name: "hold".into(), description: "Waits.".into(), parameters: json!({"type": "object"}) }
+        }
+        fn kind(&self) -> Kind {
+            Kind::Read
+        }
+        fn subject(&self, _: &Value) -> String {
+            String::new()
+        }
+        async fn run(&self, _: Value, _: &Context) -> Output {
+            self.reached.notify_one();
+            self.go.notified().await;
+            Output::ok("Let go.")
+        }
+    }
+
+    /// A session in `mode` whose loop run holds, then writes `made.txt`, then reports.
+    struct Rig {
+        _model: MockServer,
+        dir: tempfile::TempDir,
+        crew: Arc<Mutex<Option<Crew>>>,
+        ctx: Context,
+        reports: Reports,
+        notices: Notices,
+        reached: Arc<Notify>,
+        go: Arc<Notify>,
+        alive: mpsc::Receiver<()>,
+    }
+
+    async fn rig(mode: Mode) -> Rig {
+        let model = MockServer::start().await;
+        let answers = vec![
+            call("hold", "{}"),
+            call("write_file", r#"{"path": "made.txt", "content": "made\n"}"#),
+            format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]})
+            ),
+        ];
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(Script(answers, AtomicUsize::new(0)))
+            .mount(&model)
+            .await;
+        let dir = tempfile::tempdir().expect("temp");
+        let ws = ca_workspace::Workspace::open(dir.path(), &[]).expect("ws");
+        let ctx = Context::new(Arc::new(ws), None, Duration::from_secs(30));
+        let (reached, go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let (tx, alive) = mpsc::channel(1);
+        let mut tools = ca_tools::builtin();
+        tools.push(Arc::new(Hold { reached: reached.clone(), go: go.clone(), _alive: tx }));
+        let crew = Crew {
+            gateway: Gateway::new(&model.uri(), ca_core::Secret::new("sk-test"), None).expect("gateway"),
+            model: "m".into(),
+            thinking: Thinking::Default,
+            ctx: ctx.clone(),
+            policy: ca_agent::policy::Policy::new(mode, ca_agent::Rules::default()),
+            approver: Arc::new(ca_agent::NoAsking),
+            system: "sys".into(),
+            tools,
+            sources: vec![],
+            hooks: Arc::default(),
+            max_steps: 20,
+            window: ca_agent::Window::default(),
+            say: Arc::new(|_| {}),
+            watch: None,
+        };
+        Rig {
+            _model: model,
+            dir,
+            crew: Arc::new(Mutex::new(Some(crew))),
+            ctx,
+            reports: Arc::default(),
+            notices: Arc::default(),
+            reached,
+            go,
+            alive,
+        }
+    }
+
+    impl Rig {
+        /// A loop that may edit, every hour: its first run starts at once.
+        fn begin(&self) -> Loop {
+            let s = Session {
+                crew: self.crew.clone(),
+                ctx: self.ctx.clone(),
+                reports: self.reports.clone(),
+                notices: self.notices.clone(),
+            };
+            begin(s, 1, 3600, "tidy the notes".into(), true)
+        }
+
+        /// Its run has reached the hold, and from now on only the run has the crew.
+        async fn reached(&mut self) {
+            within(self.reached.notified()).await;
+            *self.crew.lock().expect("crew") = None;
+        }
+
+        /// The run let go, and then gone (ended, or dropped).
+        async fn let_go(&mut self) {
+            self.go.notify_one();
+            assert_eq!(within(self.alive.recv()).await, None);
+        }
+
+        fn made(&self) -> bool {
+            self.dir.path().join("made.txt").exists()
+        }
+
+        fn told(&self) -> (usize, usize) {
+            (self.reports.lock().expect("reports").len(), self.notices.lock().expect("notices").len())
+        }
+    }
+
+    async fn within<T>(f: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(30), f).await.expect("in time")
+    }
+
+    #[tokio::test]
+    async fn a_loops_run_edits_only_as_far_as_the_sessions_mode_goes_at_that_run() {
+        let mut r = rig(Mode::AutoEdit).await;
+        let _l = r.begin();
+        r.reached().await;
+        r.let_go().await;
+        assert!(r.made(), "auto-edit: the run edits");
+        assert_eq!(r.told(), (1, 1));
+        let mut r = rig(Mode::Plan).await;
+        let _l = r.begin();
+        r.reached().await;
+        r.let_go().await;
+        assert!(!r.made(), "plan: the run only reads");
+        assert_eq!(r.told(), (1, 1));
+        assert!(r.reports.lock().expect("reports")[0].contains("Done."), "{:?}", r.reports);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_loop_takes_its_run_at_work_with_it() {
+        let mut r = rig(Mode::AutoEdit).await;
+        let l = r.begin();
+        r.reached().await;
+        drop(l);
+        // Let go after the stop, a run still at work would edit and report before its crew is gone.
+        r.let_go().await;
+        assert!(!r.made(), "no edit after the stop");
+        assert_eq!(r.told(), (0, 0), "no report after the stop");
+    }
 }

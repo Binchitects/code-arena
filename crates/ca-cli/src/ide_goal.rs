@@ -108,10 +108,12 @@ impl Area for Here {
             }
             "loop_add" => {
                 let every = m["every"].as_str().unwrap_or("").to_string();
-                let mut reply = match loop_of(m) {
-                    Ok((secs, prompt, edits)) => {
-                        crate::session::refresh_crew(ctx.p, ctx.p.ui);
-                        let id = crate::loops::add(ctx.p, secs, prompt, edits);
+                let added = loop_of(m).and_then(|(secs, prompt, edits)| {
+                    crate::session::refresh_crew(ctx.p, ctx.p.ui);
+                    crate::loops::add(ctx.p, secs, prompt, edits)
+                });
+                let mut reply = match added {
+                    Ok(id) => {
                         json!({"type": "loop_add", "id": id, "said": format!("Loop {id} added: its first run starts now.")})
                     }
                     Err(e) => json!({"type": "loop_add", "error": e}),

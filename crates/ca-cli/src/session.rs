@@ -145,6 +145,17 @@ pub fn refresh_crew(p: &mut Prepared, ui: crate::ui::Ui) {
     }
 }
 
+/// The session's mode changed. The crew takes it at once too: a loop's run and the person's background task start
+/// from the crew between turns, and must not go on in the mode the session has left.
+pub fn set_mode(p: &mut Prepared, mode: ca_agent::Mode) {
+    p.agent.policy.mode = mode;
+    if let Ok(mut c) = p.crew.lock()
+        && let Some(c) = c.as_mut()
+    {
+        c.policy.mode = mode;
+    }
+}
+
 /// Lines to say at the next prompt: each with whether it is a problem.
 pub type Notices = Arc<Mutex<Vec<(bool, String)>>>;
 
@@ -526,7 +537,7 @@ pub fn review_plan(p: &mut Prepared, action: &str, rest: &str) -> Result<String,
     match action {
         "approve" => {
             let ask = words.eq_ignore_ascii_case("ask");
-            p.agent.policy.mode = if ask { ca_agent::Mode::Ask } else { ca_agent::Mode::AutoEdit };
+            set_mode(p, if ask { ca_agent::Mode::Ask } else { ca_agent::Mode::AutoEdit });
             let mut approved = plan;
             approved.review = Some(APPROVED.into());
             p.agent.ctx.plan.set(approved);
