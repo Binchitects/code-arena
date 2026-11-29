@@ -1,7 +1,7 @@
 {
   "name": "code-arena-web",
   "private": true,
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Code Arena's IDE page: served by the code-arena binary, which has it built in.",
   "type": "module",
   "scripts": {

@@ -14,6 +14,21 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v0.6.2 (2026-11-29)
+
+Packages for every system: macOS (Apple silicon and Intel), Windows (x64 and arm64) and Linux (x64 and arm64,
+with the native window, and static), built and released together.
+
+### :bug: Bugs fixed
+
+- **Code Arena builds on macOS again.** objc2 0.4.1, which the window's macOS layer uses, no longer compiled
+  with current Rust; a patched copy is kept with the source until that layer moves on.
+- **The tests hold on every system.** Key tests expected Linux's key names on macOS, tests written for a Unix
+  shell ran on Windows, and a test of a refused connection waited on macOS, which does not refuse; each now
+  runs where it means something. The chat box's test no longer depends on the machine's fonts.
+- **A release has every system's package.** One system failing no longer stops the others, and test builds
+  carry no debug information, which had filled the build machines' disks.
+
 ## v0.6.1 (2026-11-29)
 
 The native window made fast and dependable on real GPUs. 0.6.0 stopped at start on a GPU; this release fixes
