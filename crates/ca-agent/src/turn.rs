@@ -1535,6 +1535,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_turn_that_failed_after_a_refusal_leaves_the_next_turn_none() {
+        let (_s, mut a, _d, _) =
+            agent(vec![call("write_file", r#"{"path": "x.txt", "content": "hi"}"#), say("Hello.", "stop")], Mode::Ask)
+                .await;
+        a.max_steps = 1;
+        assert!(matches!(a.turn("write x", &mut Quiet).await, Err(TurnError::Steps(_))));
+        assert_eq!(a.refused.len(), 1, "the failed turn noted it: {:?}", a.refused);
+        a.max_steps = 20;
+        let next = a.turn("say hello", &mut Quiet).await.expect("turn");
+        assert!(next.refused.is_empty(), "{:?}", next.refused);
+    }
+
+    #[tokio::test]
     async fn an_edit_the_mode_allows_is_not_refused() {
         let (_s, mut a, _d, _) = agent(
             vec![call("write_file", r#"{"path": "x.txt", "content": "hi"}"#), say("Done.", "stop")],
