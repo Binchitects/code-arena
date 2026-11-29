@@ -14,7 +14,12 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## Unreleased
+## v0.6.1 (2026-11-29)
+
+The native window made fast and dependable on real GPUs. 0.6.0 stopped at start on a GPU; this release fixes
+that, and makes the window answer at once: idle, it uses no CPU; a long answer, thinking or a flood of terminal
+output no longer freezes it; tooltips go when the pointer leaves; right-click menus are everywhere VS Code has
+them; and the debugger, notebooks' outputs and multi-root workspaces join the IDE.
 
 ### :sparkles: New features & Enhancements
 
