@@ -38,10 +38,21 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-24.04
+    # In the build image (docker/builder, published by builder-image.yml): its toolchain, rustfmt and clippy are
+    # there already, so the job starts compiling at once instead of installing them.
+    container:
+      image: ghcr.io/binchitects/code-arena-builder:1.100.0
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    env:
+      CARGO_HOME: /usr/local/cargo
+      CARGO_TARGET_DIR: target
+    permissions:
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@v4
-      - name: Toolchain (rust-toolchain.toml)
-        run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
