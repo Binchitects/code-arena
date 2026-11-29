@@ -818,7 +818,8 @@ pub fn stop(config: &Path, name: &str, id: Option<&str>, within: std::time::Dura
     let Some(_held) = held else { return Ok(read(&dir, &r.id).unwrap_or(r)) };
     let r = read(&dir, &r.id).unwrap_or(r);
     if r.outcome != Outcome::Running {
-        // Its runner recorded how it ended.
+        // Its runner recorded how it ended (and took the asking away, unless it ended before it was asked).
+        let _ = std::fs::remove_file(stop_file(&dir, &r.id));
         return Ok(r);
     }
     // Its runner has gone: its `-p`, if it runs on, is stopped here.

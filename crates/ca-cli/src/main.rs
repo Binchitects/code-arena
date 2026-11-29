@@ -169,7 +169,8 @@ enum Command {
         prompt: Option<String>,
     },
     /// Prompts Code Arena runs on its own, on a schedule: add NAME --every 2h [--at 09:00] [--mode M] PROMPT…, list,
-    /// run NAME, remove NAME, due (what a timer of the system's calls), install, uninstall.
+    /// run NAME, stop NAME (its run, whichever process runs it), remove NAME, due (what a timer of the system's
+    /// calls), install, uninstall.
     Schedule {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
