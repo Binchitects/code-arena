@@ -17,6 +17,34 @@ use peniko::{
 };
 use wgpu::{Device, DeviceType, Queue, StoreOp, Surface, SurfaceConfiguration, TextureFormat};
 
+/// How far, in the shape's own units, a curve drawn may stray from the true one: the tolerance a path is cut into
+/// pieces with. It must be above zero: a circle's arc (`kurbo::Arc`) cut at 0 is cut into `usize::MAX` pieces, so
+/// a stroked arc (the busy spinner) never finished painting and the window stopped drawing.
+pub const TOLERANCE: f64 = 0.1;
+
+/// A piece of a path as vger strokes it: a line, or a quadratic curve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Piece {
+    Line(peniko::kurbo::Line),
+    Quad(peniko::kurbo::QuadBez),
+}
+
+/// Gives `f` the pieces a stroked path is drawn as, cut at [`TOLERANCE`]: its lines and quadratic curves, and a cubic
+/// curve as the quadratic pieces it is near (vger strokes quadratic curves only).
+pub fn stroke_pieces(shape: &impl Shape, mut f: impl FnMut(Piece)) {
+    for segment in shape.path_segments(TOLERANCE) {
+        match segment {
+            peniko::kurbo::PathSeg::Line(line) => f(Piece::Line(line)),
+            peniko::kurbo::PathSeg::Quad(quad) => f(Piece::Quad(quad)),
+            peniko::kurbo::PathSeg::Cubic(cubic) => {
+                for (_, _, quad) in cubic.to_quads(TOLERANCE) {
+                    f(Piece::Quad(quad));
+                }
+            }
+        }
+    }
+}
+
 pub struct VgerRenderer {
     device: Arc<Device>,
     #[allow(unused)]
@@ -160,15 +188,7 @@ impl VgerRenderer {
     }
 
     fn vger_point(&self, point: Point) -> floem_vger_rs::defs::LocalPoint {
-        let coeffs = self.transform.as_coeffs();
-
-        let transformed_x = coeffs[0] * point.x + coeffs[2] * point.y + coeffs[4];
-        let transformed_y = coeffs[1] * point.x + coeffs[3] * point.y + coeffs[5];
-
-        floem_vger_rs::defs::LocalPoint::new(
-            (transformed_x * self.scale) as f32,
-            (transformed_y * self.scale) as f32,
-        )
+        vger_point(self.transform, self.scale, point)
     }
 
     fn vger_rect(&self, rect: Rect) -> floem_vger_rs::defs::LocalRect {
@@ -353,38 +373,24 @@ impl Renderer for VgerRenderer {
                 paint,
             );
         } else {
-            for segment in shape.path_segments(0.0) {
-                match segment {
-                    peniko::kurbo::PathSeg::Line(ln) => self.vger.stroke_segment(
-                        self.vger_point(ln.p0),
-                        self.vger_point(ln.p1),
-                        width,
-                        paint,
-                    ),
-                    peniko::kurbo::PathSeg::Quad(bez) => {
-                        self.vger.stroke_bezier(
-                            self.vger_point(bez.p0),
-                            self.vger_point(bez.p1),
-                            self.vger_point(bez.p2),
-                            width,
-                            paint,
-                        );
-                    }
-
-                    // vger strokes quadratic curves only: a cubic one is drawn as the quadratic pieces it is near.
-                    peniko::kurbo::PathSeg::Cubic(cubic) => {
-                        for (_, _, quad) in cubic.to_quads(0.1) {
-                            self.vger.stroke_bezier(
-                                self.vger_point(quad.p0),
-                                self.vger_point(quad.p1),
-                                self.vger_point(quad.p2),
-                                width,
-                                paint,
-                            );
-                        }
-                    }
-                }
-            }
+            let (transform, window_scale) = (self.transform, self.scale);
+            let at = |p| vger_point(transform, window_scale, p);
+            let vger = &mut self.vger;
+            stroke_pieces(shape, |piece| match piece {
+                Piece::Line(line) => vger.stroke_segment(
+                    at(line.p0),
+                    at(line.p1),
+                    width,
+                    paint,
+                ),
+                Piece::Quad(quad) => vger.stroke_bezier(
+                    at(quad.p0),
+                    at(quad.p1),
+                    at(quad.p2),
+                    width,
+                    paint,
+                ),
+            });
         }
     }
 
@@ -417,7 +423,7 @@ impl Renderer for VgerRenderer {
             )
         } else {
             let mut first = true;
-            for segment in path.path_segments(0.1) {
+            for segment in path.path_segments(TOLERANCE) {
                 match segment {
                     peniko::kurbo::PathSeg::Line(line) => {
                         if first {
@@ -441,7 +447,7 @@ impl Renderer for VgerRenderer {
                             first = false;
                             self.vger.move_to(self.vger_point(cubic.p0));
                         }
-                        for (_, _, quad) in cubic.to_quads(0.1) {
+                        for (_, _, quad) in cubic.to_quads(TOLERANCE) {
                             self.vger
                                 .quad_to(self.vger_point(quad.p1), self.vger_point(quad.p2));
                         }
@@ -677,6 +683,19 @@ impl Renderer for VgerRenderer {
             None
         }
     }
+}
+
+/// A point of a shape where vger draws it: through the transform, then the window's scale.
+fn vger_point(transform: Affine, scale: f64, point: Point) -> floem_vger_rs::defs::LocalPoint {
+    let coeffs = transform.as_coeffs();
+
+    let transformed_x = coeffs[0] * point.x + coeffs[2] * point.y + coeffs[4];
+    let transformed_y = coeffs[1] * point.x + coeffs[3] * point.y + coeffs[5];
+
+    floem_vger_rs::defs::LocalPoint::new(
+        (transformed_x * scale) as f32,
+        (transformed_y * scale) as f32,
+    )
 }
 
 fn vger_color(color: Color) -> floem_vger_rs::Color {

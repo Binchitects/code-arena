@@ -571,6 +571,7 @@ dependencies = [
  "chrono",
  "floem",
  "floem_renderer",
+ "floem_vger_renderer",
  "gif",
  "globset",
  "im",

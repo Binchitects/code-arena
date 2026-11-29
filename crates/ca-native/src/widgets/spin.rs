@@ -24,6 +24,14 @@ pub fn start_at(turn: Option<u64>) -> f64 {
     -FRAC_PI_2 + turn.map_or(0.0, |t| (t % 12) as f64 * TAU / 12.0)
 }
 
+/// The arc a spinner `size` pixels square draws in `r` at a tick: its line `width` apart from the arc itself.
+fn arc(r: floem::kurbo::Rect, size: f64, turn: Option<u64>) -> (Arc, f64) {
+    let center = Point::new(r.x0 + r.width() / 2.0, r.y0 + r.height() / 2.0);
+    let width = (size / 8.0).max(1.5);
+    let radius = (size / 2.0 - width).max(1.0);
+    (Arc::new(center, (radius, radius), start_at(turn), SWEEP, 0.0), width)
+}
+
 struct Spinner {
     id: ViewId,
     size: f64,
@@ -37,11 +45,7 @@ impl View for Spinner {
     }
 
     fn paint(&mut self, cx: &mut PaintCx) {
-        let r = self.id.get_content_rect();
-        let center = Point::new(r.x0 + r.width() / 2.0, r.y0 + r.height() / 2.0);
-        let width = (self.size / 8.0).max(1.5);
-        let radius = (self.size / 2.0 - width).max(1.0);
-        let arc = Arc::new(center, (radius, radius), start_at((self.turn)()), SWEEP, 0.0);
+        let (arc, width) = arc(self.id.get_content_rect(), self.size, (self.turn)());
         cx.stroke(&arc, (self.colour)(), &Stroke::new(width).with_caps(Cap::Round));
     }
 }
@@ -79,5 +83,34 @@ mod tests {
         assert!((start_at(Some(3)) - 0.0).abs() < 1e-9);
         assert_eq!(start_at(Some(12)), start_at(Some(0)));
         assert_eq!(start_at(Some(25)), start_at(Some(1)));
+    }
+
+    /// The GPU renderer strokes the arc as the pieces `stroke_pieces` gives. It once cut the arc at a tolerance of 0,
+    /// which is `usize::MAX` pieces: the first paint of a spinner never ended and the window stopped drawing.
+    #[test]
+    fn a_spinner_is_stroked_on_the_gpu_as_a_few_finite_pieces_near_its_ring() {
+        use floem_vger_renderer::{Piece, stroke_pieces};
+        for size in [8.0, 12.0, 14.0, 16.0, 24.0, 64.0] {
+            for turn in [None, Some(0), Some(5), Some(11)] {
+                let rect = floem::kurbo::Rect::new(100.0, 40.0, 100.0 + size, 40.0 + size);
+                let (arc, _) = arc(rect, size, turn);
+                let mut pieces = 0;
+                stroke_pieces(&arc, |piece| {
+                    pieces += 1;
+                    assert!(pieces <= 64, "a {size} px spinner is cut into more than 64 pieces");
+                    let points = match piece {
+                        Piece::Line(l) => vec![l.p0, l.p1],
+                        Piece::Quad(q) => vec![q.p0, q.p1, q.p2],
+                    };
+                    for p in points {
+                        assert!(p.x.is_finite() && p.y.is_finite(), "{p:?}");
+                        // On or near the ring: a control point stands off the circle, a little.
+                        let off = (p - arc.center).hypot();
+                        assert!(off <= arc.radii.x * 1.5 + 1.0, "{p:?} is {off} from the centre");
+                    }
+                });
+                assert!(pieces >= 2, "a {size} px spinner is {pieces} pieces");
+            }
+        }
     }
 }
