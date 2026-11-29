@@ -133,6 +133,30 @@ async fn a_goal_run_reports_a_call_refused_in_an_earlier_turn() {
 }
 
 #[tokio::test]
+async fn a_turn_that_fails_after_a_refusal_is_an_error_and_still_names_the_call() {
+    // One request a turn: the edit is refused, and the turn stops at its limit before it answers.
+    let g = gateway(vec![writes("w1", "x.txt"), says("unused")]).await;
+    let home = tempfile::tempdir().expect("home");
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).expect("config");
+    std::fs::write(config.join("settings.json"), json!({"agent.maxSteps": 1}).to_string()).expect("settings");
+    let folder = tempfile::tempdir().expect("folder");
+    let mut c = code_arena(home.path());
+    c.args(["-p", "write x.txt", "--mode", "ask", "--output", "json", "-C"]).arg(folder.path());
+    signed_in(&mut c, &g.uri());
+    let out = c.output().expect("runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(v["is_error"], true, "{v}");
+    assert_eq!(
+        (&v["needs_decision"][0]["tool"], &v["needs_decision"][0]["subject"]),
+        (&json!("write_file"), &json!("x.txt")),
+        "{v}"
+    );
+}
+
+#[tokio::test]
 async fn an_error_before_the_answer_is_a_json_result_too() {
     let home = tempfile::tempdir().expect("home");
     let folder = tempfile::tempdir().expect("folder");
