@@ -308,7 +308,8 @@ impl Tool for StopCommand {
 
 /// A running command's process group, stopped whole when this is dropped: on its time limit, or when the turn is
 /// stopped and its future dropped, where tokio's `kill_on_drop` reaches only the shell and not what the shell started.
-/// In bubblewrap the command is a session of its own, so this stops bubblewrap, and its process namespace the rest.
+/// In bubblewrap the command is a session of its own, so this stops bubblewrap, and its process namespace the rest. On
+/// Windows, where there is no group, the shell's tree is ended while the shell still runs, so the tree can be found.
 struct Group(Option<u32>);
 
 impl Group {
@@ -320,18 +321,8 @@ impl Group {
 
 impl Drop for Group {
     fn drop(&mut self) {
-        stop_group(self.0.take());
+        crate::jobs::kill_group(self.0.take());
     }
-}
-
-/// Stops the command and everything it started (its process group).
-fn stop_group(pid: Option<u32>) {
-    #[cfg(unix)]
-    if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()) {
-        let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGKILL);
-    }
-    #[cfg(not(unix))]
-    let _ = pid;
 }
 
 #[cfg(test)]

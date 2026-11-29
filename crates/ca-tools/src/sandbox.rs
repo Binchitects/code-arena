@@ -1,7 +1,8 @@
 //! The agent's commands in a sandbox: bubblewrap on Linux, `sandbox-exec` on macOS. They read everything but what
 //! holds secrets (which they cannot see), write only in the folders the tools may use, the build tools' caches and a
-//! `/tmp` of their own, and cannot reach Docker's or Podman's sockets, the session bus or the ssh and gpg agents.
-//! In bubblewrap they also see no other processes, and end with it. Windows has none Code Arena can use.
+//! `/tmp` of their own, and cannot reach Docker's or Podman's sockets. In bubblewrap they also cannot reach the session
+//! bus or the ssh and gpg agents (their variables are unset and the runtime folder is hidden), see no other processes,
+//! and end with it; on macOS those agents stay reachable. Windows has none Code Arena can use.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -67,18 +68,23 @@ const SECRETS: &[&str] = &[
     ".sqlite_history",
 ];
 
-/// The JSON files right in the home folder whose name starts with a dot (`~/.tool.json`).
+/// Where other tools keep their state and keys, found by shape and not by name: the JSON files right in the home
+/// folder whose name starts with a dot (`~/.tool.json`), and the `credentials.json` or `.credentials.json` one level
+/// down in each folder there whose name does (`~/.tool/.credentials.json`).
 fn home_json(home: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = std::fs::read_dir(home)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            n.starts_with('.') && n.ends_with(".json") && e.path().is_file()
-        })
-        .map(|e| e.path())
-        .collect();
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(home).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if !n.starts_with('.') {
+            continue;
+        }
+        let p = e.path();
+        if n.ends_with(".json") && p.is_file() {
+            out.push(p);
+        } else if p.is_dir() {
+            out.extend(["credentials.json", ".credentials.json"].iter().map(|c| p.join(c)).filter(|c| c.is_file()));
+        }
+    }
     out.sort();
     out
 }
@@ -96,14 +102,20 @@ const CACHES: &[&str] = &[
     "Library/Caches",
 ];
 
-/// Gradle's and Maven's folders and the ones in each that are caches: only those are writable, since the rest
-/// (`init.d`, `settings.xml`) runs later in the person's own builds, outside the sandbox. Each is made when its tool's
+/// Gradle's and Maven's folders and the ones in each that are caches or scratch: only those are writable, since the
+/// rest (`init.d`, `gradle.properties`, `settings.xml`) runs later in the person's own builds, outside the sandbox.
+/// Gradle writes each worker's classpath in `.tmp` and runs its workers in `workers`. Each is made when its tool's
 /// folder is there, so a first build in the sandbox can fill it.
-const TOOL_CACHES: &[(&str, &[&str])] =
-    &[(".gradle", &["caches", "wrapper", "daemon", "native", "jdks"]), (".m2", &["repository", "wrapper"])];
+const TOOL_CACHES: &[(&str, &[&str])] = &[
+    (
+        ".gradle",
+        &["caches", "wrapper", "daemon", "native", "jdks", ".tmp", "workers", "notifications", "kotlin-profile"],
+    ),
+    (".m2", &["repository", "wrapper"]),
+];
 
-/// The variables that lead to the person's session bus, ssh agent and gpg agent: unset in the sandbox, whose
-/// `XDG_RUNTIME_DIR` and `/tmp` hide those sockets too.
+/// The variables that lead to the person's session bus, ssh agent and gpg agent: unset in bubblewrap, whose hidden
+/// runtime folder and own `/tmp` hide those sockets too.
 const SESSION_VARS: &[&str] = &["DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GPG_AGENT_INFO"];
 
 /// Bubblewrap's namespaces of its own besides the network's: its processes see no others (nor their `/proc`), share no
@@ -144,8 +156,8 @@ impl Sandbox {
         }
         hidden.extend(SOCKETS.iter().map(PathBuf::from));
         // The person's runtime folder whole: Docker's and Podman's sockets, the session bus, the ssh and gpg agents.
-        if let Some(r) = runtime_dir {
-            hidden.push(r.to_path_buf());
+        if let Some(r) = runtime_dir.map(Path::to_path_buf).or_else(|| own_runtime(Path::new("/run/user"))) {
+            hidden.push(r);
         }
         // Each where it really is (`/var/run` is a link to `/run`: bubblewrap cannot bind through a link), once.
         let real = |v: Vec<PathBuf>| {
@@ -160,6 +172,9 @@ impl Sandbox {
         };
         let writable = real(writable);
         let mut hidden = real(hidden);
+        // A device is never hidden: a history linked to `/dev/null` holds nothing, and hiding `/dev/null` itself would
+        // break every command that writes there.
+        hidden.retain(|h| !h.starts_with("/dev"));
         // A folder the tools may use is never hidden, even one inside a hidden one.
         hidden
             .retain(|h| !allowed.iter().any(|a| std::fs::canonicalize(a).unwrap_or_else(|_| a.clone()).starts_with(h)));
@@ -261,6 +276,10 @@ impl Sandbox {
     /// git runs them outside the sandbox (a hook, or a program a setting names). A repository with no hooks folder
     /// gets an empty one, so that none can be added. Each is where it really is: a hooks folder is often a link to
     /// one the person shares between repositories, and bubblewrap cannot bind through a link.
+    ///
+    /// This makes it harder, not impossible: the rest of `.git` stays writable, so a command can still point git at
+    /// other settings (a `commondir` file, or `.git` renamed and made again). It stops a command from changing them in
+    /// place, not one set on getting around it.
     fn git_settings(&self) -> Vec<PathBuf> {
         let mut out = Vec::new();
         for w in &self.writable {
@@ -297,6 +316,21 @@ impl Sandbox {
         out.extend(self.hidden.iter().filter(|h| h.exists()).map(|h| format!("  {}", h.display())));
         out
     }
+}
+
+/// Where systemd makes the person's runtime folder (`/run/user/UID` under `base`), for when `XDG_RUNTIME_DIR` is not
+/// set (Code Arena started from cron or `su`): its sockets are there all the same.
+#[cfg(target_os = "linux")]
+fn own_runtime(base: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    // `/proc/self` belongs to whoever this process runs as.
+    let uid = std::fs::metadata("/proc/self").ok()?.uid();
+    Some(base.join(uid.to_string())).filter(|p| p.is_dir())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn own_runtime(_: &Path) -> Option<PathBuf> {
+    None
 }
 
 /// This machine's sandbox program, if it can make a sandbox here (bubblewrap needs user namespaces, which some
@@ -507,7 +541,7 @@ mod tests {
         }
         assert!(at(&a, &["--unshare-pid", "--unshare-ipc", "--unshare-uts"]).is_some(), "{a:?}");
         // Gradle's and Maven's caches, made where their folders are; not the folders whole, whose settings run later.
-        for c in [".gradle/caches", ".gradle/wrapper", ".m2/repository"] {
+        for c in [".gradle/caches", ".gradle/wrapper", ".gradle/.tmp", ".gradle/workers", ".m2/repository"] {
             assert!(home.join(c).is_dir(), "{c}");
             assert!(at(&a, &["--bind", &p(home.join(c)), &p(home.join(c))]).is_some(), "{c}: {a:?}");
         }
@@ -554,6 +588,8 @@ mod tests {
         let work = d.path().join("work");
         std::fs::create_dir_all(work.join(".git/hooks")).expect("mkdir");
         std::fs::write(work.join(".git/config"), "").expect("write");
+        // Where it really is, as the rules name it (on macOS the temporary folder is under /private).
+        let work = std::fs::canonicalize(&work).expect("canon");
         let s = Sandbox { kind: Kind::SandboxExec, network: true, writable: vec![work.clone()], hidden: vec![] };
         let profile = s.profile();
         let allowed = profile.find(&format!("(allow file-write* (subpath \"{}\"))", work.display())).expect("allowed");
@@ -562,6 +598,64 @@ mod tests {
                 .find(&format!("(deny file-write* (subpath \"{}\"))", work.join(g).display()))
                 .unwrap_or_else(|| panic!("{g}: {profile}"));
             assert!(denied > allowed, "the last rule that matches decides");
+        }
+    }
+
+    /// A history linked to `/dev/null` (a common way to keep none) leaves `/dev/null` as it is: hiding it would make
+    /// every `2>/dev/null` fail.
+    #[cfg(unix)]
+    #[test]
+    fn a_history_linked_to_dev_null_does_not_hide_dev_null() {
+        let d = tempfile::tempdir().expect("temp");
+        let home = std::fs::canonicalize(d.path()).expect("canon");
+        std::os::unix::fs::symlink("/dev/null", home.join(".bash_history")).expect("link");
+        for kind in [Kind::Bubblewrap("/usr/bin/bwrap".into()), Kind::SandboxExec] {
+            let s = Sandbox::new(kind, true, &[], &[], Some(&home), &[], None);
+            assert!(!s.hidden.iter().any(|h| h.starts_with("/dev")), "{:?}", s.hidden);
+            let (_, a) = s.wrap("sh", &[], &home);
+            assert!(at(&a, &["/dev/null", "/dev/null"]).is_none(), "{a:?}");
+            assert!(!s.profile().contains("(deny file-read* file-write* (subpath \"/dev"), "{}", s.profile());
+        }
+    }
+
+    /// Other tools' keys one folder down are hidden by their shape, without naming any tool; the rest of the folder is
+    /// not.
+    #[cfg(unix)]
+    #[test]
+    fn credentials_one_folder_down_in_the_home_are_hidden() {
+        let d = tempfile::tempdir().expect("temp");
+        let home = std::fs::canonicalize(d.path()).expect("canon");
+        for dir in [".tool", ".other", "plain"] {
+            std::fs::create_dir_all(home.join(dir)).expect("mkdir");
+        }
+        for f in [".tool/.credentials.json", ".tool/settings.json", ".other/credentials.json", "plain/credentials.json"]
+        {
+            std::fs::write(home.join(f), "{}").expect("write");
+        }
+        let s = Sandbox::new(Kind::SandboxExec, true, &[], &[], Some(&home), &[], None);
+        assert!(s.hidden.contains(&home.join(".tool/.credentials.json")), "{:?}", s.hidden);
+        assert!(s.hidden.contains(&home.join(".other/credentials.json")), "{:?}", s.hidden);
+        for shown in [".tool/settings.json", ".tool", "plain/credentials.json"] {
+            assert!(!s.hidden.contains(&home.join(shown)), "{shown}: {:?}", s.hidden);
+        }
+    }
+
+    /// With no `XDG_RUNTIME_DIR`, the runtime folder systemd made for this person is found where it always is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_runtime_folder_is_found_without_its_variable() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().expect("temp");
+        assert_eq!(own_runtime(d.path()), None, "none made");
+        let uid = std::fs::metadata("/proc/self").expect("proc").uid();
+        let mine = d.path().join(uid.to_string());
+        std::fs::create_dir(&mine).expect("mkdir");
+        std::fs::create_dir(d.path().join((uid + 1).to_string())).expect("mkdir");
+        assert_eq!(own_runtime(d.path()), Some(mine));
+        // And the sandbox hides it, where this machine has one.
+        if let Some(r) = own_runtime(Path::new("/run/user")) {
+            let s = Sandbox::new(Kind::Bubblewrap("/usr/bin/bwrap".into()), true, &[], &[], None, &[], None);
+            assert!(s.hidden.contains(&std::fs::canonicalize(&r).expect("canon")), "{:?}", s.hidden);
         }
     }
 
