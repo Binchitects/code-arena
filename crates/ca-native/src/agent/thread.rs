@@ -66,6 +66,9 @@ struct Follow {
     asked: RwSignal<Option<i64>>,
     /// The first item drawn, by its id (none: all of them). The items before it are kept, not drawn.
     from: RwSignal<Option<u64>>,
+    /// Turns above were let go while the thread was read at its end: until it is laid out without them, the
+    /// viewport held at the old end is not the person scrolling, and it goes to the new end.
+    trimming: RwSignal<bool>,
     phase: RwSignal<Phase>,
     /// The block's blink and the dots' count, and whether their timer runs.
     tick: RwSignal<u32>,
@@ -86,6 +89,7 @@ impl crate::ext::State for Follow {
             first_turn: s.create_rw_signal(1),
             asked: s.create_rw_signal(None),
             from: s.create_rw_signal(None),
+            trimming: s.create_rw_signal(false),
             phase: s.create_rw_signal(Phase::Idle),
             tick: s.create_rw_signal(0),
             ticking: s.create_rw_signal(false),
@@ -206,7 +210,10 @@ fn trim(ui: Ui) {
         return;
     }
     let from = ui.items.with_untracked(|l| from_at(l, trimmed(l, drawn_at(l, f.from.get_untracked()), DRAWN_MOST)));
-    change(f.from, from);
+    if f.from.get_untracked() != from {
+        f.trimming.set(true);
+        f.from.set(from);
+    }
 }
 
 /// An item of the thread is drawn (an answer gone to for a quote): from its turn on, the place read kept.
@@ -252,6 +259,12 @@ impl Follow {
     fn resized(self, new: f64) -> Option<f64> {
         if (new - self.content.get_untracked()).abs() < 0.5 {
             return None;
+        }
+        if self.trimming.get_untracked() {
+            self.trimming.set(false);
+            self.content.set(new);
+            change(self.stick, true);
+            return Some(new);
         }
         let above = self.above.get_untracked();
         let to = scrolled(self.top.get_untracked(), self.stick.get_untracked(), above, new);
@@ -316,6 +329,10 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
                     let (old, content) = (f.top.get_untracked(), f.content.get_untracked());
                     change(f.top, r.y0);
                     change(f.seen, r.height());
+                    // The viewport held at an end that is no longer there (turns let go) is not the person scrolling.
+                    if f.trimming.get_untracked() {
+                        return;
+                    }
                     // Content put above moves the place itself, and is not the person scrolling; the person scrolling
                     // takes the place back.
                     if f.above.get_untracked().is_some() {
@@ -739,9 +756,14 @@ mod tests {
         assert_eq!(drawn(), 12);
         // Read at its end: the last two turns are drawn once the turn ends; all twelve items are kept.
         change(f.stick, true);
+        f.content.set(90000.0);
         crate::ext::taken(ui, &json!({"type": "turn_end", "ok": true}), &send);
         assert_eq!((drawn(), f.from.get_untracked()), (4, Some(9)));
         assert_eq!(ui.items.with_untracked(Vec::len), 12, "Copy All still has them");
+        // Laid out without them, it is read at its new end, whatever the viewport clamped to it was told meanwhile.
+        change(f.stick, false);
+        assert_eq!(f.resized(30000.0), Some(30000.0));
+        assert!(f.stick.get_untracked() && !f.trimming.get_untracked());
         // 'Show earlier': the kept turns are drawn back, two at a time, the place kept; the session is asked only
         // once none is kept.
         change(f.earlier, 3);
