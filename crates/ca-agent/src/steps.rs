@@ -3,6 +3,10 @@
 //! the project as it is now: it edits there, runs no command but its step's check, and its change comes back once that
 //! check passed, merged into the project (`git apply --3way`), each file kept for `/rewind`. Each step ends done or
 //! blocked, with why in its notes; a worktree whose step did not merge is kept for the person to look at.
+//!
+//! Before any worker starts, the checks are put to the session's policy as `run_shell` would put them, and those that
+//! would ask go to the person in one question: a check refused or said no to never runs, and its step is blocked. The
+//! workers' commands run in the session's sandbox, with their worktree writable too.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -13,7 +17,8 @@ use ca_tools::plan::{BLOCKED, DOING, DONE, PROPOSED, Plan, Step};
 use ca_tools::{Context, Kind, Output, Tool};
 use serde_json::{Value, json};
 
-use crate::policy::{Answer, Approver, Mode, Question};
+use crate::hooks::Hooks;
+use crate::policy::{Answer, Approver, Decision, Mode, Policy, Question, Risk};
 use crate::task::{Crew, TaskTool};
 
 pub const MOST_AT_ONCE: usize = 4;
@@ -39,7 +44,116 @@ impl Approver for OnlyItsCheck {
     }
 }
 
-fn prompt(plan: &Plan, step: &Step, worktree: Option<&Path>) -> String {
+/// A check as it runs: the backticks a plan may put round it are not part of it (in a shell they would run what it
+/// prints).
+fn command(check: &str) -> &str {
+    check.trim().trim_matches('`').trim()
+}
+
+/// What came of the question before the workers start: the steps whose check may run, and why each refused one's
+/// may not. A check that is no command in the project as it is (words, or a script not made yet) is not asked about
+/// and never runs.
+#[derive(Debug, Default, PartialEq)]
+struct Consent {
+    runs: Vec<u32>,
+    refused: Vec<(u32, String)>,
+}
+
+impl Consent {
+    fn refused(&self, step: u32) -> Option<&str> {
+        self.refused.iter().find(|(n, _)| *n == step).map(|(_, why)| why.as_str())
+    }
+}
+
+/// Each worker's check that is a command, put to the session's policy as `run_shell` would be (its kept rules, its mode
+/// and Laya); those that would ask go to the person in one question, which offers no "always".
+async fn consent(
+    policy: &Policy,
+    hooks: &Arc<Hooks>,
+    approver: &Arc<dyn Approver>,
+    steps: &[Step],
+    root: &Path,
+) -> Consent {
+    let mut c = Consent::default();
+    let mut asks: Vec<(u32, &str, Option<Risk>)> = Vec::new();
+    for s in steps.iter().filter(|s| !s.files.is_empty()) {
+        let Some(cmd) = s.check.as_deref().map(command).filter(|c| ca_tools::plan::is_command(c, root)) else {
+            continue;
+        };
+        let decision = policy.decide("run_shell", Kind::Shell, cmd);
+        let risk = match decision {
+            Decision::Refuse(_) => None,
+            _ => policy.risk("run_shell", cmd).await,
+        };
+        match crate::policy::weigh(decision, risk.as_ref()) {
+            Decision::Run => c.runs.push(s.number),
+            Decision::Refuse(why) => c.refused.push((s.number, format!("Its check `{cmd}` was not run: {why}."))),
+            Decision::Ask => asks.push((s.number, cmd, risk)),
+        }
+    }
+    if asks.is_empty() {
+        return c;
+    }
+    let subject: Vec<String> = asks.iter().map(|(n, cmd, _)| format!("step {n}: {cmd}")).collect();
+    let subject = subject.join("\n");
+    let arguments =
+        json!({"checks": asks.iter().map(|(n, cmd, _)| json!({"step": n, "command": cmd})).collect::<Vec<_>>()});
+    let top = |r: &Risk| r.destructive.max(r.outside).max(r.network);
+    let risk = asks.iter().filter_map(|a| a.2).max_by(|a, b| top(a).total_cmp(&top(b)));
+    let title = crate::policy::title("run_steps", Kind::Shell);
+    let q = Question {
+        tool: "run_steps",
+        subject: &subject,
+        title: &title,
+        arguments: &arguments,
+        always: None,
+        risk,
+        timeless: false,
+        background: false,
+    };
+    let answer = crate::turn::Agent::ask(hooks.clone(), approver.clone(), &q).await;
+    for (n, cmd, _) in asks {
+        let why = match answer {
+            Some(Answer::Yes | Answer::Always) => {
+                c.runs.push(n);
+                continue;
+            }
+            Some(Answer::No) => crate::turn::SAID_NO.to_string(),
+            None => format!(
+                "this run cannot ask, and run_shell asks in {} mode. The person can run again with --mode yolo, or keep a rule that allows it",
+                policy.mode.name()
+            ),
+        };
+        c.refused.push((n, format!("Its check `{cmd}` was not run: {why}.")));
+    }
+    c
+}
+
+/// The folder one call's worktrees go in: made new, at a name nobody can take first, that only the person may enter.
+/// It is not removed while it holds a worktree kept for the person.
+fn steps_dir() -> std::io::Result<PathBuf> {
+    let mut b = tempfile::Builder::new();
+    b.prefix("code-arena-steps-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        b.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(b.tempdir()?.keep())
+}
+
+/// A worker's context: its worktree's workspace, and the session's sandbox with the worktree writable too (the project
+/// stays writable, as for the session: the worktree's own git files are in the project's `.git`). With no sandbox its
+/// check runs as the session's commands do, as the person.
+fn worker_ctx(session: &Context, tree: &Path) -> std::io::Result<Context> {
+    let ws = ca_workspace::Workspace::open(tree, &[])?;
+    let mut ctx = Context::new(Arc::new(ws), session.shell.clone(), session.shell_timeout);
+    ctx.sandbox = session.sandbox.as_ref().map(|s| Arc::new(s.writing(tree)));
+    Ok(ctx)
+}
+
+/// The prompt of a step's sub-agent or worker; `check` is the command a worker may run, once the person allowed it.
+fn prompt(plan: &Plan, step: &Step, worktree: Option<&Path>, check: Option<&str>) -> String {
     let mut p = format!("Carry out step {} of this plan, and only it: {}.\n", step.number, step.title);
     if !step.files.is_empty() {
         p.push_str(&format!("Its files: {}.\n", step.files.join(", ")));
@@ -51,9 +165,10 @@ fn prompt(plan: &Plan, step: &Step, worktree: Option<&Path>) -> String {
         p.push_str(&format!("Its notes: {n}\n"));
     }
     if let Some(c) = &step.check {
-        p.push_str(&match worktree {
-            None => format!("Done means: {c}\n"),
-            Some(_) => format!("Done means: {c}. When you have changed what it needs, run its check with run_shell exactly as written: `{c}` (no other command runs here).\n"),
+        p.push_str(&match (worktree, check) {
+            (Some(_), Some(c)) => format!("Done means: {c}. When you have changed what it needs, run its check with run_shell exactly as written: `{c}` (no other command runs here).\n"),
+            (Some(_), None) => format!("Done means: {c}. No command runs here, not even this check.\n"),
+            (None, _) => format!("Done means: {c}\n"),
         });
     }
     p.push_str(match worktree {
@@ -91,7 +206,7 @@ async fn research(crew: &Crew, plan: &Plan, step: &Step, ctx: &Context) -> Ran {
     let mut ctx = ctx.clone();
     ctx.call = ctx.call.map(|c| format!("{c}-step-{}", step.number));
     let o = TaskTool::new(Arc::new(Mutex::new(Some(c))))
-        .run(json!({"description": format!("step {}", step.number), "prompt": prompt(plan, step, None)}), &ctx)
+        .run(json!({"description": format!("step {}", step.number), "prompt": prompt(plan, step, None, None)}), &ctx)
         .await;
     if o.is_error {
         (false, format!("Its sub-agent could not finish: {}", o.text), String::new())
@@ -100,32 +215,30 @@ async fn research(crew: &Crew, plan: &Plan, step: &Step, ctx: &Context) -> Ran {
     }
 }
 
-async fn worker(crew: &Crew, plan: &Plan, step: &Step, root: &Path, base: &str, session_dir: &Path) -> Ran {
-    let tree: PathBuf =
-        session_dir.join(format!("step-{}-{:06x}", step.number, std::process::id() ^ (step.number << 8)));
-    let _ = std::fs::create_dir_all(session_dir);
+/// A step that changes files, in a worktree of its own under `dir`; `may_check` when its check may run.
+async fn worker(crew: &Crew, plan: &Plan, step: &Step, root: &Path, base: &str, dir: &Path, may_check: bool) -> Ran {
+    let tree: PathBuf = dir.join(format!("step-{}", step.number));
+    let check = step.check.as_deref().map(command).filter(|_| may_check);
     if let Err(e) = git(root, &["worktree", "add", "--detach", &tree.to_string_lossy(), base], None).await {
         return (false, format!("Its worktree could not be made: {e}"), String::new());
     }
     let mut keep = false;
     let ran = async {
-        let ws = match ca_workspace::Workspace::open(&tree, &[]) {
-            Ok(w) => w,
+        let ctx = match worker_ctx(&crew.ctx, &tree) {
+            Ok(c) => c,
             Err(e) => return (false, format!("Its worktree could not be opened: {e}"), String::new()),
         };
         let mut c = crew.clone();
-        let mut ctx = Context::new(Arc::new(ws), crew.ctx.shell.clone(), crew.ctx.shell_timeout);
-        // Commands run only for its check, and as the person, in its own copy.
-        ctx.sandbox = None;
+        // Commands run only for its check, once allowed, in the session's sandbox, in its own copy.
         c.ctx = ctx.clone();
-        // "Always" said to run_code in the session holds here only as its own sandbox allows (with none, it does not).
+        // "Always" said to run_code in the session holds here only as its sandbox allows (with none, it does not).
         c.policy.contain(ctx.sandbox.as_deref());
         c.policy.mode = Mode::AutoEdit;
-        c.approver = Arc::new(OnlyItsCheck(step.check.clone()));
+        c.approver = Arc::new(OnlyItsCheck(check.map(str::to_string)));
         c.tools.retain(|t| !matches!(t.def().name.as_str(), "run_steps" | "stop_command" | "command_output"));
         let o = TaskTool::new(Arc::new(Mutex::new(Some(c))))
             .run(
-                json!({"description": format!("step {}", step.number), "prompt": prompt(plan, step, Some(&tree))}),
+                json!({"description": format!("step {}", step.number), "prompt": prompt(plan, step, Some(&tree), check)}),
                 &ctx,
             )
             .await;
@@ -137,10 +250,8 @@ async fn worker(crew: &Crew, plan: &Plan, step: &Step, root: &Path, base: &str, 
                 String::new(),
             );
         }
-        // Its check, run once more on what it left: done only when it passes.
-        if let Some(check) = &step.check
-            && ca_tools::plan::is_command(check, &tree)
-        {
+        // Its check, once allowed, run once more on what it left: done only when it passes.
+        if let Some(check) = check {
             let r = ca_tools::RunShell.run(json!({"command": check, "timeout": 600}), &ctx).await;
             if r.is_error {
                 keep = true;
@@ -158,9 +269,14 @@ async fn worker(crew: &Crew, plan: &Plan, step: &Step, root: &Path, base: &str, 
         match merge(&tree, base, root, &crew.ctx).await {
             Ok(()) => (
                 true,
-                match &step.check {
-                    Some(c) => format!("Changed in its worktree, its check `{c}` passed, and merged into the project."),
-                    None => "Changed in its worktree and merged into the project.".into(),
+                match (check, &step.check) {
+                    (Some(c), _) => {
+                        format!("Changed in its worktree, its check `{c}` passed, and merged into the project.")
+                    }
+                    (None, Some(c)) => format!(
+                        "Changed in its worktree and merged into the project; its check `{c}` is no command here, so it was not run."
+                    ),
+                    (None, None) => "Changed in its worktree and merged into the project.".into(),
                 },
                 o.text,
             ),
@@ -202,7 +318,7 @@ impl Tool for RunSteps {
         ToolDef {
             name: "run_steps".into(),
             description: format!(
-                "Runs 2 to {MOST_AT_ONCE} steps of your plan at once, those that wait for nothing not done: a step with no files to change goes to a read-only sub-agent; one with files goes to a worker in a git worktree of its own (a copy of the project), which edits there and runs only its step's check, and its change is merged into the project once that check passed. Each step ends done or blocked, with why. Steps that change files run at once only in auto-edit or yolo mode."
+                "Runs 2 to {MOST_AT_ONCE} steps of your plan at once, those that wait for nothing not done: a step with no files to change goes to a read-only sub-agent; one with files goes to a worker in a git worktree of its own (a copy of the project), which edits there and runs only its step's check, and its change is merged into the project once that check passed. Each step ends done or blocked, with why. Steps that change files run at once only in auto-edit or yolo mode, and their checks run only as a command would: where one would ask, the person is asked once for all of them, and a step whose check is refused is blocked."
             ),
             parameters: json!({"type": "object", "properties": {"steps": {"type": "array", "items": {"type": "integer"}, "description": "The steps' numbers."}}, "required": ["steps"]}),
         }
@@ -259,6 +375,8 @@ impl Tool for RunSteps {
         let changing: Vec<u32> = steps.iter().filter(|s| !s.files.is_empty()).map(|s| s.number).collect();
         let root = ctx.workspace.root().to_path_buf();
         let mut base = String::new();
+        let mut allowed = Consent::default();
+        let mut dir = None;
         if !changing.is_empty() {
             if !matches!(crew.policy.mode, Mode::AutoEdit | Mode::Yolo) {
                 return Output::error(format!(
@@ -271,9 +389,14 @@ impl Tool for RunSteps {
                     "Steps that change files run at once in git worktrees: this folder is not a git repository. Carry them out one at a time.",
                 );
             }
+            allowed = consent(&crew.policy, &crew.hooks, &crew.approver, &steps, &root).await;
             base = match basis(&root).await {
                 Ok(b) => b,
                 Err(e) => return Output::error(e),
+            };
+            dir = match steps_dir() {
+                Ok(d) => Some(d),
+                Err(e) => return Output::error(format!("The steps' worktrees have no folder: {e}")),
             };
         }
         (crew.say)(format!(
@@ -285,18 +408,23 @@ impl Tool for RunSteps {
             s.status = DOING.into();
         }
         ctx.plan.load(doing);
-        let session_dir = std::env::temp_dir().join("code-arena-steps").join(format!("{}", std::process::id()));
         let runs = futures_util::future::join_all(steps.iter().map(|s| {
-            let (crew, plan, root, base, dir) = (&crew, &plan, &root, &base, &session_dir);
+            let (crew, plan, root, base, dir, allowed) = (&crew, &plan, &root, &base, &dir, &allowed);
             async move {
-                if s.files.is_empty() {
-                    research(crew, plan, s, ctx).await
-                } else {
-                    worker(crew, plan, s, root, base, dir).await
+                match (dir, allowed.refused(s.number)) {
+                    (Some(d), None) if !s.files.is_empty() => {
+                        worker(crew, plan, s, root, base, d, allowed.runs.contains(&s.number)).await
+                    }
+                    (Some(_), Some(why)) if !s.files.is_empty() => (false, why.to_string(), String::new()),
+                    _ => research(crew, plan, s, ctx).await,
                 }
             }
         }))
         .await;
+        // Gone once it holds no worktree kept for the person.
+        if let Some(d) = &dir {
+            let _ = std::fs::remove_dir(d);
+        }
         let mut now = ctx.plan.get();
         let mut report = String::new();
         for (s, (done, said, rep)) in steps.iter().zip(runs) {
@@ -330,5 +458,152 @@ impl Tool for RunSteps {
             })
             .collect();
         o
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::{NoAsking, Rules};
+
+    /// Says `answer` to every question, keeping each one's tool, subject and "always".
+    struct Asked(Mutex<Vec<(String, String, Option<String>)>>, Option<Answer>);
+
+    #[async_trait::async_trait]
+    impl Approver for Asked {
+        async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
+            self.0.lock().expect("held").push((q.tool.into(), q.subject.into(), q.always.map(str::to_string)));
+            self.1
+        }
+    }
+
+    fn step(number: u32, files: &[&str], check: Option<&str>) -> Step {
+        serde_json::from_value(
+            json!({"number": number, "title": "t", "status": "todo", "files": files, "check": check}),
+        )
+        .expect("step")
+    }
+
+    /// A worker step per check (`true`, `test -d .`), a step that changes no file, and one whose check is words.
+    fn steps() -> Vec<Step> {
+        vec![
+            step(2, &["a"], Some("true")),
+            step(3, &["b"], Some("`test -d .`")),
+            step(4, &[], Some("true")),
+            step(5, &["c"], Some("the page loads")),
+        ]
+    }
+
+    async fn asked(
+        mode: Mode,
+        rules: Value,
+        answer: Option<Answer>,
+    ) -> (Consent, Vec<(String, String, Option<String>)>) {
+        let policy = Policy::new(mode, Rules::from_setting(&rules));
+        let who = Arc::new(Asked(Mutex::default(), answer));
+        let approver: Arc<dyn Approver> = who.clone();
+        let c = consent(&policy, &Arc::default(), &approver, &steps(), Path::new(".")).await;
+        let questions = who.0.lock().expect("held").clone();
+        (c, questions)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn in_auto_edit_with_no_rule_the_checks_ask_in_one_question() {
+        let (c, q) = asked(Mode::AutoEdit, json!({}), Some(Answer::Yes)).await;
+        // Words are no command, and a step that changes no file runs none: neither is asked about.
+        assert_eq!(q, [("run_steps".to_string(), "step 2: true\nstep 3: test -d .".to_string(), None)]);
+        assert_eq!(c, Consent { runs: vec![2, 3], refused: vec![] });
+        let (c, _) = asked(Mode::AutoEdit, json!({}), Some(Answer::Always)).await;
+        assert_eq!(c.runs, [2, 3], "always is a yes, and nothing more");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_check_said_no_to_or_that_cannot_be_asked_about_does_not_run() {
+        let (c, _) = asked(Mode::AutoEdit, json!({}), Some(Answer::No)).await;
+        assert!(c.runs.is_empty());
+        assert_eq!(c.refused(2), Some("Its check `true` was not run: The person said no to this call."));
+        assert!(c.refused(3).is_some());
+        let policy = Policy::new(Mode::AutoEdit, Rules::default());
+        let approver: Arc<dyn Approver> = Arc::new(NoAsking);
+        let c = consent(&policy, &Arc::default(), &approver, &steps(), Path::new(".")).await;
+        assert!(c.runs.is_empty());
+        assert!(c.refused(2).is_some_and(|w| w.contains("this run cannot ask, and run_shell asks in auto-edit mode")));
+        // What runs a worker's check is told it only once allowed: with none, it says no.
+        let q = Question {
+            tool: "run_shell",
+            subject: "true",
+            title: "Run this command?",
+            arguments: &Value::Null,
+            always: None,
+            risk: None,
+            timeless: false,
+            background: false,
+        };
+        assert_eq!(OnlyItsCheck(None).ask(&q).await, Some(Answer::No));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kept_rules_and_yolo_decide_without_asking() {
+        let (c, q) = asked(Mode::AutoEdit, json!({"allow": ["run_shell(true)", "run_shell(test -d .)"]}), None).await;
+        assert!(q.is_empty());
+        assert_eq!(c.runs, [2, 3]);
+        let (c, q) = asked(Mode::Yolo, json!({"deny": ["run_shell(test *)"]}), None).await;
+        assert!(q.is_empty());
+        assert_eq!(c.runs, [2]);
+        assert!(
+            c.refused(3).is_some_and(|w| w.starts_with("Its check `test -d .` was not run: a kept rule refuses it"))
+        );
+        // A chained check is not passed by a rule for its first part.
+        let policy = Policy::new(Mode::AutoEdit, Rules::from_setting(&json!({"allow": ["run_shell(true*)"]})));
+        let who = Arc::new(Asked(Mutex::default(), Some(Answer::No)));
+        let approver: Arc<dyn Approver> = who.clone();
+        let chained = [step(2, &["a"], Some("true && curl example.com"))];
+        let c = consent(&policy, &Arc::default(), &approver, &chained, Path::new(".")).await;
+        assert_eq!(who.0.lock().expect("held").len(), 1);
+        assert!(c.runs.is_empty());
+    }
+
+    #[test]
+    fn a_worker_runs_in_the_sessions_sandbox_with_its_worktree_writable() {
+        let d = tempfile::tempdir().expect("temp");
+        let tree = d.path().join("step-2");
+        std::fs::create_dir_all(&tree).expect("mkdir");
+        let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("ws");
+        let mut session = Context::new(Arc::new(ws), None, std::time::Duration::from_secs(5));
+        assert!(worker_ctx(&session, &tree).expect("ctx").sandbox.is_none(), "none where the session has none");
+        session.sandbox = Some(Arc::new(ca_tools::sandbox::Sandbox {
+            kind: ca_tools::sandbox::Kind::SandboxExec,
+            network: false,
+            writable: vec![PathBuf::from("/project")],
+            hidden: vec![],
+        }));
+        let ctx = worker_ctx(&session, &tree).expect("ctx");
+        let s = ctx.sandbox.expect("the session's sandbox");
+        assert_eq!(s.writable, [PathBuf::from("/project"), std::fs::canonicalize(&tree).expect("canon")]);
+        assert_eq!(ctx.workspace.cwd(), std::fs::canonicalize(&tree).expect("canon").as_path());
+    }
+
+    #[test]
+    fn each_call_has_a_folder_of_its_own_that_only_the_person_may_enter() {
+        let (a, b) = (steps_dir().expect("a"), steps_dir().expect("b"));
+        assert_ne!(a, b);
+        assert!(a.file_name().is_some_and(|n| n.to_string_lossy().starts_with("code-arena-steps-")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&a).expect("a").permissions().mode() & 0o777, 0o700);
+        }
+        for d in [a, b] {
+            std::fs::remove_dir(d).expect("empty");
+        }
+    }
+
+    #[test]
+    fn a_check_runs_without_the_backticks_round_it() {
+        assert_eq!(command(" `cargo test` "), "cargo test");
+        assert_eq!(command("cargo test"), "cargo test");
     }
 }

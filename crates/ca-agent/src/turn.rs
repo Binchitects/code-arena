@@ -1220,7 +1220,11 @@ impl Agent {
     }
 
     /// The person asked about a call (their Notification hooks told first).
-    async fn ask(hooks: Arc<crate::hooks::Hooks>, approver: Arc<dyn Approver>, q: &Question<'_>) -> Option<Answer> {
+    pub(crate) async fn ask(
+        hooks: Arc<crate::hooks::Hooks>,
+        approver: Arc<dyn Approver>,
+        q: &Question<'_>,
+    ) -> Option<Answer> {
         if hooks.has("Notification") {
             let _ = hooks
                 .run(

@@ -604,6 +604,7 @@ pub fn waits(subject: &str) -> (bool, bool, &str) {
 pub fn title(tool: &str, kind: Kind) -> String {
     match (tool, kind) {
         ("run_shell", _) => "Run this command?".into(),
+        ("run_steps", _) => "Run these checks?".into(),
         ("stop_command", _) => "Stop this command?".into(),
         (_, Kind::Edit) => format!("Allow {tool} to change this file?"),
         _ => format!("Allow {tool} to run with these arguments?"),

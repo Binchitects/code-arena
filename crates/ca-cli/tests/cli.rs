@@ -1216,6 +1216,13 @@ async fn steps_run_at_once_a_worker_in_its_own_worktree_merged_back() {
     std::fs::write(project.path().join("README.md"), "Make b.txt.\n").expect("w");
     git(&["add", "."]);
     git(&["commit", "-qm", "start"]);
+    // In auto-edit a check asks, as any command: the person's kept rule lets this one run.
+    std::fs::create_dir_all(home.path().join("config")).expect("config");
+    std::fs::write(
+        home.path().join("config/settings.json"),
+        json!({"permissions": {"allow": ["run_shell(test -f b.txt)"]}}).to_string(),
+    )
+    .expect("settings");
     let out = code_arena(home.path())
         .args(["-p", "do the two steps", "--mode", "auto-edit", "-C"])
         .arg(project.path())

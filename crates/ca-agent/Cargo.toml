@@ -19,10 +19,10 @@ serde_json.workspace = true
 tokio.workspace = true
 ca-core.workspace = true
 
+tempfile.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 wiremock.workspace = true
 
 [lints]

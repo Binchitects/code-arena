@@ -181,6 +181,18 @@ impl Sandbox {
         Sandbox { kind, network, writable, hidden }
     }
 
+    /// This sandbox with one more folder its commands may write in (a step's worktree), where it really is. As in
+    /// [`Sandbox::new`], a folder they may write in is never hidden.
+    pub fn writing(&self, dir: &Path) -> Sandbox {
+        let mut s = self.clone();
+        let d = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        s.hidden.retain(|h| !d.starts_with(h));
+        if !s.writable.contains(&d) {
+            s.writable.push(d);
+        }
+        s
+    }
+
     /// `program args…` as the sandbox runs it, in `cwd`.
     pub fn wrap(&self, program: &str, args: &[String], cwd: &Path) -> (String, Vec<String>) {
         self.wrap_reading(program, args, cwd, &[])
@@ -735,5 +747,24 @@ mod tests {
             assert!(!text.contains("config=0"), "{text}");
             assert_eq!(std::fs::read_to_string(work.join(".git/config")).expect("read"), "[core]\n");
         }
+    }
+
+    #[test]
+    fn a_folder_added_for_writing_is_where_it_really_is_and_not_hidden() {
+        let d = tempfile::tempdir().expect("temp");
+        let tree = d.path().join("step-1");
+        std::fs::create_dir_all(&tree).expect("mkdir");
+        let real = std::fs::canonicalize(&tree).expect("canon");
+        let s = Sandbox {
+            kind: Kind::SandboxExec,
+            network: false,
+            writable: vec![PathBuf::from("/work")],
+            hidden: vec![real.parent().expect("parent").to_path_buf(), PathBuf::from("/secret")],
+        };
+        let w = s.writing(&tree);
+        assert_eq!(w.writable, vec![PathBuf::from("/work"), real.clone()]);
+        assert_eq!(w.hidden, vec![PathBuf::from("/secret")]);
+        assert_eq!(w.writing(&tree).writable.len(), 2, "added once");
+        assert_eq!((w.kind, w.network), (s.kind, s.network));
     }
 }
