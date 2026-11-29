@@ -302,6 +302,8 @@ mod tests {
         Hooks { list, cwd: std::env::temp_dir(), session: "s1".into(), project_vars: vec![] }
     }
 
+    // The hooks here are shell commands (grep, echo, exit codes); Windows runs a hook in its own shell.
+    #[cfg(unix)]
     #[tokio::test]
     async fn exit_codes_and_json_answers() {
         let h = hooks(json!({"hooks": {
@@ -327,6 +329,7 @@ mod tests {
         assert_eq!(h.run("Stop", "", json!({})).await, Said::default());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_hook_reads_the_moment_on_stdin() {
         let h = hooks(json!({"PostToolUse": [{"matcher": ".*", "hooks": [{"command": "cat"}]}]}));

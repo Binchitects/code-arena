@@ -112,6 +112,8 @@ mod tests {
         assert!(matches!(err, NetError::CaFile { .. }));
     }
 
+    // macOS does not refuse a connection to a port bound but not listened on: it lets it time out.
+    #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn a_refused_connection_is_said() {
         // A port that is ours but never listened on: the kernel refuses whoever knocks, and while the socket is held

@@ -934,7 +934,8 @@ mod tests {
         k.begin("x = 40\nprint('hi')\nx + 2", &t).await.expect("the kernel");
         let mut out = Bounded::new(1000);
         let Step::Done(r) = k.next(until, &mut out).await else { panic!("a call") };
-        assert_eq!((r.output.as_str(), r.ok), ("hi\n42", true));
+        // Windows' Python ends a printed line with CR LF.
+        assert_eq!((r.output.replace("\r\n", "\n").as_str(), r.ok), ("hi\n42", true));
         k.begin("import arena\nr = arena.arena.web_search('cats', limit=2)\nprint(r['echo']['query'])", &t)
             .await
             .expect("the kernel");

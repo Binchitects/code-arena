@@ -15,6 +15,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Tests built without debug information: with it, the test binaries outgrew a runner's disk.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
   RUST_BACKTRACE: "1"
 
 jobs:
@@ -67,7 +70,7 @@ jobs:
       - name: bubblewrap, for the sandbox's tests
         if: startsWith(matrix.name, 'linux-')
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
       - name: The program runs
         shell: bash
         run: cargo run --locked -q -p ca-cli -- version
