@@ -791,6 +791,20 @@ printf '<html><head></head><body>SVG:PHN2Zy8+</body></html>'"#,
     }
 
     #[test]
+    fn the_browsers_page_draws_with_the_folders_own_mermaid_js_only_once_it_is_trusted() {
+        let d = tempfile::tempdir().expect("temp");
+        let own = d.path().join("node_modules/mermaid/dist/mermaid.min.js");
+        std::fs::create_dir_all(own.parent().expect("dir")).expect("dir");
+        std::fs::write(&own, "").expect("w");
+        // A source of this test's own: the page is named by its source, in a folder every test shares.
+        let a = asked(&format!("graph TD; P[{}]-->Q", d.path().display()));
+        let html = std::fs::read_to_string(a.page(d.path(), None, false).expect("page")).expect("read");
+        assert!(html.contains(MERMAID_CDN) && !html.contains(&file_url(&own)), "{html}");
+        let html = std::fs::read_to_string(a.page(d.path(), None, true).expect("page")).expect("read");
+        assert!(html.contains(&file_url(&own)) && !html.contains(MERMAID_CDN), "{html}");
+    }
+
+    #[test]
     fn chromes_page_is_read_for_its_svg_or_mermaids_error() {
         let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
         let page = |body: &str| format!("<html><head></head><body>{body}</body></html>");
