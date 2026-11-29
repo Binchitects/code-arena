@@ -144,6 +144,8 @@ async fn a_schedule_another_process_runs_is_not_run_again_until_it_lets_go() {
     assert_eq!(ok(due()), "", "it ran just now");
 }
 
+/// Two at once run it once. What shows that the lock is what keeps the second from running it is the test before
+/// this one, whose lock is held throughout; here the second may also find the first's record.
 #[tokio::test]
 async fn two_looks_for_due_schedules_at_once_run_it_once() {
     let (gateway, heard) = gateway("Done.").await;
@@ -248,6 +250,7 @@ async fn a_run_whose_runner_was_killed_runs_while_its_session_does_then_reads_in
     let after = runs(home.path(), "slow");
     assert_eq!((after.len(), after[0]["outcome"].clone()), (1, json!({"state": "interrupted"})));
     assert_eq!(after[0]["session"], r["session"]);
+    assert!(after[0]["ended"].is_i64(), "ended when it was found ended: {}", after[0]);
 }
 
 #[cfg(unix)]
@@ -264,6 +267,26 @@ async fn a_run_whose_session_was_killed_is_recorded_interrupted_by_its_runner() 
     assert!(r["ended"].is_i64() && r["session"].is_string(), "{r}");
     let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
     assert!(list.contains("(interrupted; "), "{list}");
+}
+
+/// Ctrl+C at the terminal (or a TERM, or the terminal closed) reaches the runner only: its `-p` leads a group of its
+/// own. The runner passes it on, waits for its `-p` to end, records the run interrupted and ends as the signal says.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_whose_runner_is_asked_to_stop_stops_its_session_and_reads_interrupted() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    for sig in [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP] {
+        let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+        let (mut runner, _gateway, pid) = slow_run(home.path(), folder.path()).await;
+        kill(Pid::from_raw(runner.id() as i32), sig).expect("asked to stop");
+        let code = runner.wait().expect("ended").code();
+        assert!(ended(pid), "{sig}: its session ended before its runner did");
+        assert_eq!(code, Some(128 + sig as i32), "{sig}");
+        let r = runs(home.path(), "slow").remove(0);
+        assert_eq!(r["outcome"], json!({"state": "interrupted"}), "{sig}");
+        assert!(r["ended"].is_i64() && r["session"].is_string(), "{sig}: {r}");
+    }
 }
 
 #[tokio::test]

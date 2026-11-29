@@ -81,7 +81,10 @@ impl Area for Here {
                 tokio::time::sleep(TICK).await;
                 let (c, e) = (config.clone(), exe.clone());
                 // One look at a time: the next waits for this one's runs to end.
-                let ran = tokio::task::spawn_blocking(move || run_due(&c, &e)).await.unwrap_or(0);
+                let (ran, failed) = tokio::task::spawn_blocking(move || run_due(&c, &e)).await.unwrap_or_default();
+                for e in failed {
+                    send(&out, notice("schedule_run", &Value::Null, Err(e)));
+                }
                 if ran > 0 {
                     send(&out, listed(&config, None, &Value::Null));
                 }
@@ -352,14 +355,23 @@ fn run_one(config: &Path, exe: &Path, name: &str, began: impl FnOnce()) -> Resul
 }
 
 /// Runs those due now, each looked at again under its lock (the system's timer or another window may run it, or
-/// have just run it). How many ran. Runs left marked running by a process that ended are recorded interrupted first,
-/// so that they do not hold their schedules back (where processes are not looked at, for STALE_SECS).
-fn run_due(config: &Path, exe: &Path) -> usize {
+/// have just run it). How many ran, and why each that could not be run was not (its lock or its record could not be
+/// written). Runs left marked running by a process that ended are recorded interrupted first, so that they do not
+/// hold their schedules back (where a process cannot be told from a later one, for STALE_SECS). A list that cannot
+/// be read runs nothing; the Automation view says why.
+fn run_due(config: &Path, exe: &Path) -> (usize, Vec<String>) {
     schedules::sweep(config);
-    let Ok(all) = schedules::load(config) else { return 0 };
+    let Ok(all) = schedules::load(config) else { return (0, Vec::new()) };
     let t = schedules::now();
-    let due = all.into_iter().filter(|s| s.due(t));
-    due.filter(|s| matches!(schedules::run(config, exe, &s.name, schedules::When::Due, || {}), Ok(Some(_)))).count()
+    let (mut ran, mut failed) = (0, Vec::new());
+    for s in all.into_iter().filter(|s| s.due(t)) {
+        match schedules::run(config, exe, &s.name, schedules::When::Due, || {}) {
+            Ok(Some(_)) => ran += 1,
+            Ok(None) => {}
+            Err(e) => failed.push(format!("{} could not run: {}", s.name, capital(&format!("{e:#}")))),
+        }
+    }
+    (ran, failed)
 }
 
 /// One agent, as the view shows it.
@@ -525,12 +537,29 @@ mod tests {
             s.off = s.name == "off";
         }
         schedules::save(c, &all).expect("save");
-        assert_eq!(run_due(c, Path::new("/no/such/code-arena")), 1);
+        assert_eq!(run_due(c, Path::new("/no/such/code-arena")), (1, Vec::new()));
         let after = schedules::load(c).expect("load");
         let status = |n: &str| after.iter().find(|s| s.name == n).and_then(|s| s.status(schedules::now()));
         assert_eq!(status("due").as_deref(), Some("failed (did not start)"));
         assert_eq!((status("off"), status("later")), (None, None));
-        assert_eq!(run_due(c, Path::new("/no/such/code-arena")), 0, "it ran just now: not due again");
+        assert_eq!(run_due(c, Path::new("/no/such/code-arena")).0, 0, "it ran just now: not due again");
+    }
+
+    #[test]
+    fn a_due_schedule_that_cannot_be_run_says_why() {
+        let (config, work) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("work"));
+        let c = config.path();
+        saved(c, &save_msg(work.path(), "nightly", "2h")).expect("saved");
+        let mut all = schedules::load(c).expect("load");
+        all[0].added -= 3 * 3600;
+        schedules::save(c, &all).expect("save");
+        // A file where its runs' folder goes: its run cannot be recorded.
+        let runs = schedules::runs_folder(c, "nightly");
+        std::fs::create_dir_all(runs.parent().expect("schedules")).expect("schedules");
+        std::fs::write(&runs, "").expect("in the way");
+        let (ran, failed) = run_due(c, Path::new("/no/such/code-arena"));
+        assert_eq!((ran, failed.len()), (0, 1), "{failed:?}");
+        assert!(failed[0].starts_with("nightly could not run: "), "{failed:?}");
     }
 
     #[test]
@@ -550,7 +579,7 @@ mod tests {
             assert!(said.expect_err("refused").contains("schedules.json cannot be read"));
         }
         assert_eq!(std::fs::read_to_string(schedules::file(c)).expect("kept"), "[{");
-        assert_eq!(run_due(c, Path::new("/no/such/code-arena")), 0);
+        assert_eq!(run_due(c, Path::new("/no/such/code-arena")), (0, Vec::new()));
     }
 
     #[tokio::test]
