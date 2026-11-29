@@ -1468,6 +1468,30 @@ mod tests {
             screen(end);
         });
         let again = step("laid out again", &|| screen(end));
+        // As in the window: the editor lays its screen out as soon as the text changes, before the document tells
+        // of the edit (the edit then found by comparing the texts).
+        let laying = Rc::new(Cell::new(false));
+        {
+            let (laying, colours) = (laying.clone(), colours.clone());
+            ui.scope.create_effect(move |_| {
+                floem::reactive::SignalTrack::track(&rev);
+                if laying.get() {
+                    (end..end + SCREEN).for_each(|l| colours.shown(l));
+                }
+            });
+        }
+        laying.set(true);
+        let laid = step("typed at the end, laid out at once", &|| {
+            let at = tab_doc.rope_text().offset_of_line(end + 31);
+            tab_doc.edit_single(Selection::caret(at), "y", EditType::InsertChars);
+        });
+        laying.set(false);
+        // Another file of the same language: its grammar is loaded already.
+        let other = self::opened(ui, "stress/other.rs", &rust_file(SCREEN * 2));
+        let (before, at) = (other.parsed(), Instant::now());
+        (0..SCREEN).for_each(|l| other.shown(l));
+        println!("another file opened: {} lines parsed in {:?}", other.parsed() - before, at.elapsed());
+        assert!(laid <= 2, "typed, laid out at once: {laid}");
         assert!(opened <= 2 * SCREEN as u64, "opened: {opened}");
         assert!(scrolled <= (LEAD + SCREEN) as u64, "scrolled to the end: {scrolled}");
         assert!(most <= CHUNK as u64, "a slice: {most}");
@@ -1614,5 +1638,66 @@ mod tests {
                 assert!(*colours.runs(l).0 == **want, "{name}: line {l} after the document told of it");
             }
         }
+    }
+
+    /// Edits, screens drawn and slices of the parse in a mixed order (the same each run): every line drawn as sure
+    /// is coloured as a parse of the whole text colours it, and once the parse is done every line is.
+    #[test]
+    fn edits_screens_and_slices_in_any_order_colour_every_line_as_a_whole_parse_does() {
+        use floem::views::editor::core::editor::EditType;
+        use floem::views::editor::core::selection::Selection;
+        let ui = crate::state::Ui::new();
+        let path = "mixed/a.rs";
+        let colours = opened(ui, path, &rust_file(600));
+        let doc = ui.tab(path).expect("open").doc;
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) as usize) % below.max(1)
+        };
+        let (mut drawn, mut slices) = (0, 0);
+        for step in 0..300 {
+            let text = doc.rope_text();
+            let (len, lines) = (text.len(), text.last_line() + 1);
+            let at = next(len);
+            let edit = |sel: Selection, what: &str| doc.edit_single(sel, what, EditType::InsertChars);
+            match next(8) {
+                0 => edit(Selection::caret(at), "q"),
+                1 if len > 1 => edit(Selection::region(at.min(len - 1), at.min(len - 1) + 1), ""),
+                2 => edit(Selection::caret(at), "\n"),
+                3 if lines > 2 => {
+                    let end = text.offset_of_line(next(lines - 1) + 1) - 1;
+                    edit(Selection::region(end, end + 1), "");
+                }
+                4 => edit(Selection::caret(at), "/*"),
+                5 => edit(Selection::caret(at), "*/"),
+                6 => {
+                    let top = next(lines);
+                    let screen: Vec<_> = (top..(top + SCREEN).min(lines)).map(|l| (l, colours.runs(l))).collect();
+                    let want = truth(ui, path, &doc.rope_text().text().to_string());
+                    for (l, (runs, sure)) in screen {
+                        assert!(
+                            !sure || *runs == *want[l],
+                            "step {step}: line {l} drawn sure as a whole parse colours it"
+                        );
+                    }
+                    drawn += 1;
+                }
+                _ => {
+                    for _ in 0..next(4) + 1 {
+                        colours.catch_up(Duration::ZERO);
+                    }
+                    slices += 1;
+                }
+            }
+        }
+        while colours.catch_up(Duration::ZERO) {}
+        let now = doc.rope_text().text().to_string();
+        let want = truth(ui, path, &now);
+        for (l, want) in want.iter().enumerate() {
+            let (runs, sure) = colours.runs(l);
+            assert!(sure && *runs == **want, "line {l} at the end as a whole parse colours it");
+        }
+        assert!(drawn > 20 && slices > 20, "{drawn} screens, {slices} slices");
     }
 }
