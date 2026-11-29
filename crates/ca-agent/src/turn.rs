@@ -225,6 +225,18 @@ pub struct TurnOutcome {
     pub tool_calls: usize,
     /// The files the turn's tools wrote.
     pub wrote: Vec<PathBuf>,
+    /// The calls that would have asked the person, in a run that could not ask: not run, they wait for a decision.
+    pub refused: Vec<Refused>,
+}
+
+/// A call that would have asked the person, in a run with nobody to ask: what it was, and the question it put.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub tool: String,
+    /// What it was about (a path, a command): its first line, 200 characters at most.
+    pub subject: String,
+    /// The question's title ("Edit a file").
+    pub title: String,
 }
 
 pub struct Agent {
@@ -269,6 +281,8 @@ pub struct Agent {
     pub tool_mode: crate::code_mode::ToolMode,
     /// The chat's Python, which `run_code` runs in; started at its first call.
     pub kernel: Option<crate::code_mode::Kernel>,
+    /// The turn's calls that could not ask (nobody to answer), each once; the turn's outcome takes them.
+    pub refused: Vec<Refused>,
 }
 
 /// Files that go with a person's message: what the model reads of them after the words (the `<uploaded>` block,
@@ -410,6 +424,7 @@ impl Agent {
         // The last call cut off at the answer's limit: its tool and how its arguments began.
         let mut last_cut: Option<(String, String)> = None;
         self.skip.reset();
+        self.refused.clear();
         let plan_at_start = self.ctx.plan.get();
         loop {
             self.take_joins(events);
@@ -599,6 +614,7 @@ impl Agent {
                     continue;
                 }
             }
+            out.refused = std::mem::take(&mut self.refused);
             return Ok(out);
         }
     }
@@ -1167,7 +1183,11 @@ impl Agent {
                     timeless,
                     background,
                 };
-                match Self::ask(self.hooks.clone(), self.approver.clone(), &q).await {
+                let answer = Self::ask(self.hooks.clone(), self.approver.clone(), &q).await;
+                if answer.is_none() {
+                    self.note_refused(said.name, said.subject, &title);
+                }
+                match answer {
                     Some(Answer::Yes) => Ok(()),
                     Some(Answer::Always) if always.is_some() => {
                         self.policy.remember(said.name, kind, said.subject);
@@ -1188,6 +1208,14 @@ impl Agent {
                     )),
                 }
             }
+        }
+    }
+
+    /// A call that could not ask, kept for the turn's outcome (a retried one once).
+    fn note_refused(&mut self, tool: &str, subject: &str, title: &str) {
+        let first: String = subject.lines().next().unwrap_or("").chars().take(200).collect();
+        if !self.refused.iter().any(|r| r.tool == tool && r.subject == first) {
+            self.refused.push(Refused { tool: tool.into(), subject: first, title: title.into() });
         }
     }
 
@@ -1454,6 +1482,7 @@ mod tests {
             attached: Default::default(),
             tool_mode: crate::code_mode::ToolMode::Direct,
             kernel: None,
+            refused: vec![],
         };
         (server, a, dir, seen)
     }
@@ -1489,6 +1518,31 @@ mod tests {
         assert!(!d.path().join("x.txt").exists());
         let msgs = &seen.lock().expect("lock")[1]["messages"];
         assert!(msgs[3]["content"].as_str().expect("t").contains("This run cannot ask"));
+        // The outcome names the call that waits for a decision.
+        assert_eq!(out.refused.len(), 1, "{:?}", out.refused);
+        assert_eq!((out.refused[0].tool.as_str(), out.refused[0].subject.as_str()), ("write_file", "x.txt"));
+    }
+
+    #[tokio::test]
+    async fn a_call_retried_is_refused_once_and_the_next_turn_starts_with_none() {
+        let write = call("write_file", r#"{"path": "x.txt", "content": "hi"}"#);
+        let (_s, mut a, _d, _) =
+            agent(vec![write.clone(), write, say("I could not.", "stop"), say("Hello.", "stop")], Mode::Ask).await;
+        let out = a.turn("write x", &mut Quiet).await.expect("turn");
+        assert_eq!(out.refused.len(), 1, "{:?}", out.refused);
+        let next = a.turn("say hello", &mut Quiet).await.expect("turn");
+        assert!(next.refused.is_empty(), "{:?}", next.refused);
+    }
+
+    #[tokio::test]
+    async fn an_edit_the_mode_allows_is_not_refused() {
+        let (_s, mut a, _d, _) = agent(
+            vec![call("write_file", r#"{"path": "x.txt", "content": "hi"}"#), say("Done.", "stop")],
+            Mode::AutoEdit,
+        )
+        .await;
+        let out = a.turn("write x", &mut Quiet).await.expect("turn");
+        assert!(out.refused.is_empty(), "{:?}", out.refused);
     }
 
     #[tokio::test]

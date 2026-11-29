@@ -972,6 +972,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         attached: Default::default(),
         tool_mode: tool_mode(&app.settings),
         kernel: None,
+        refused: vec![],
     };
     // Laya reads each command first, when signed in to an Arena that has it.
     if app.connection.signed_in()

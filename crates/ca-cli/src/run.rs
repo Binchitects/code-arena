@@ -1,5 +1,5 @@
 //! `-p`: one answer, printed, then out. The answer on stdout, the progress on stderr. It cannot ask, so what would
-//! ask is refused unless the mode allows it.
+//! ask is refused unless the mode allows it; such a run ends with [`NEEDS_DECISION`] and lists those calls.
 
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
@@ -13,6 +13,10 @@ use serde_json::json;
 use crate::app::App;
 use crate::session::{self, Opts, Resume};
 use crate::ui::{self, Ui};
+
+/// The exit code of a run that refused a call because it could not ask: the call waits for the person's decision.
+/// (1 is an error, 2 a command given wrongly.)
+pub const NEEDS_DECISION: i32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat {
@@ -241,6 +245,8 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         }
     }
     let mut result;
+    // Every turn's calls that could not ask (a goal run has several turns).
+    let mut refused: Vec<ca_agent::Refused> = vec![];
     loop {
         let started = std::time::Instant::now();
         result = if args.output == OutputFormat::StreamJson {
@@ -249,6 +255,16 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             p.agent.turn(&prompt, &mut progress).await
         };
         crate::session::keep_window(app, &p);
+        // A turn that failed leaves its refusals with the agent.
+        let more = match &result {
+            Ok(out) => out.refused.clone(),
+            Err(_) => std::mem::take(&mut p.agent.refused),
+        };
+        for r in more {
+            if !refused.contains(&r) {
+                refused.push(r);
+            }
+        }
         if args.goal.is_none() {
             break;
         }
@@ -277,40 +293,82 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         sync.end_turn().await;
     }
     crate::session::say_notices(&p.notices, ui);
+    let code = match &result {
+        Err(_) => 1,
+        Ok(_) if !refused.is_empty() => NEEDS_DECISION,
+        Ok(_) => 0,
+    };
     match (args.output, result) {
         (OutputFormat::Text, Ok(out)) => {
             if !progress.at_line_start {
                 ui::out("\n");
             }
             ui.say(&ui.dim(&usage_line(&out)));
-            Ok(0)
+            say_refused(ui, &refused, &p.session);
         }
         (OutputFormat::Text, Err(e)) => {
             ui.say(&ui.red(&e.to_string()));
-            Ok(1)
+            say_refused(ui, &refused, &p.session);
         }
         (OutputFormat::Json | OutputFormat::StreamJson, r) => {
             let (result, is_error, usage) = match r {
                 Ok(o) => (o.answer, false, o.usage),
                 Err(e) => (e.to_string(), true, Default::default()),
             };
-            let body = json!({
-                "result": result,
-                "is_error": is_error,
-                "session": p.session,
-                "model": model,
-                "usage": {"input_tokens": usage.prompt, "cached_tokens": usage.cached, "output_tokens": usage.completion},
-            });
-            let body = if args.output == OutputFormat::StreamJson {
-                let mut b = body;
-                b["type"] = json!("result");
-                b
-            } else {
-                body
-            };
-            println!("{body}");
-            Ok(i32::from(is_error))
+            print_result(args.output, &result, is_error, Some(&p.session), Some(&model), usage, &refused);
         }
+    }
+    Ok(code)
+}
+
+/// The calls a run refused because it could not ask, on stderr, with how to let them run.
+fn say_refused(ui: Ui, refused: &[ca_agent::Refused], session: &str) {
+    if refused.is_empty() {
+        return;
+    }
+    ui.say(&ui.yellow(&format!(
+        "Waiting for a decision: this run could not ask, so {} call(s) were not run (session {session}):",
+        refused.len()
+    )));
+    for r in refused {
+        ui.say(&format!("  {} {}", r.tool, r.subject));
+    }
+    ui.say(&ui.dim(&format!(
+        "Run again with --mode auto-edit (edits) or --mode yolo (commands too), or take it up with --resume {session}."
+    )));
+}
+
+/// The run's result on stdout, as JSON: its answer (or error), its session, and the calls that wait for a decision.
+fn print_result(
+    output: OutputFormat,
+    result: &str,
+    is_error: bool,
+    session: Option<&str>,
+    model: Option<&str>,
+    usage: ca_llm::Usage,
+    refused: &[ca_agent::Refused],
+) {
+    let waiting: Vec<serde_json::Value> =
+        refused.iter().map(|r| json!({"tool": r.tool, "subject": r.subject, "title": r.title})).collect();
+    let mut body = json!({
+        "result": result,
+        "is_error": is_error,
+        "session": session,
+        "model": model,
+        "needs_decision": waiting,
+        "usage": {"input_tokens": usage.prompt, "cached_tokens": usage.cached, "output_tokens": usage.completion},
+    });
+    if output == OutputFormat::StreamJson {
+        body["type"] = json!("result");
+    }
+    println!("{body}");
+}
+
+/// A run that failed before its answer (not signed in, a bad mode or folder): with JSON output its error is the
+/// result object too, so a script reads one shape.
+pub fn print_failure(output: OutputFormat, error: &str) {
+    if output != OutputFormat::Text {
+        print_result(output, error, true, None, None, Default::default(), &[]);
     }
 }
 

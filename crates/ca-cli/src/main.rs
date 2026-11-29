@@ -75,7 +75,8 @@ use clap::{Parser, Subcommand, ValueEnum};
     after_help = "Examples:\n  code-arena login --url https://DOMAIN\n  code-arena -p \"list the TODOs in src/\"\n  git diff | code-arena -p - --output json\n  code-arena doctor"
 )]
 struct Cli {
-    /// Answer once, print the answer and exit (`-` reads the prompt from stdin).
+    /// Answer once, print the answer and exit (`-` reads the prompt from stdin). Exits 3 when a call that would ask
+    /// was not run (this run cannot ask): it waits for a decision.
     #[arg(short = 'p', long = "print", value_name = "PROMPT")]
     print: Option<String>,
     /// A message to start the conversation in this terminal with.
@@ -234,10 +235,15 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // `-p --output json|stream-json`: an error before the answer is the result object too.
+    let printed = (cli.print.is_some() && cli.command.is_none()).then(|| run_output(cli.output));
     let code = runtime.block_on(async move {
         match go(cli).await {
             Ok(code) => code,
             Err(e) => {
+                if let Some(output) = printed {
+                    run::print_failure(output, &format_error(&e));
+                }
                 eprintln!("{}", format_error(&e));
                 log::line(&format_error(&e));
                 log::say_where();
@@ -246,6 +252,14 @@ fn main() {
         }
     });
     std::process::exit(code);
+}
+
+fn run_output(o: Output) -> run::OutputFormat {
+    match o {
+        Output::Text => run::OutputFormat::Text,
+        Output::Json => run::OutputFormat::Json,
+        Output::StreamJson => run::OutputFormat::StreamJson,
+    }
 }
 
 fn format_error(e: &anyhow::Error) -> String {
@@ -418,11 +432,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Chat { prompt }) => chat(&mut app, &cli_opts(&cli_common), prompt, &cli_common).await,
         None => match cli_common.print.clone() {
             Some(prompt) => {
-                let output = match cli_common.output {
-                    Output::Text => run::OutputFormat::Text,
-                    Output::Json => run::OutputFormat::Json,
-                    Output::StreamJson => run::OutputFormat::StreamJson,
-                };
+                let output = run_output(cli_common.output);
                 let resume = resume_of(&cli_common);
                 let o = cli_opts(&cli_common);
                 run::run_once(
