@@ -203,6 +203,19 @@ impl WindowHandle {
         set_current_view(self.id);
         let event = event.transform(Affine::scale(self.app_state.scale));
 
+        // Code Arena: a press while a view still holds the pointer from an earlier press: that hold is stale. A view asks for
+        // the pointer on a press (request_active), and the ask is applied after the event; when the release came
+        // in the same batch, the hold is applied after the release that should have ended it, and every later
+        // press went to that view alone (clicks elsewhere lost, the window's root never seeing them). One pointer
+        // cannot be pressed twice, so the hold ends here and the press goes where it is.
+        if matches!(event, Event::PointerDown(_)) {
+            if let Some(id) = self.app_state.active.take() {
+                if self.app_state.has_style_for_sel(id, StyleSelector::Active) {
+                    id.request_style_recursive();
+                }
+            }
+        }
+
         let mut cx = EventCx {
             app_state: &mut self.app_state,
         };

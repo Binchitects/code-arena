@@ -15,6 +15,10 @@ a core, and two thirds of one once the Search view's box had been shown; now it 
 - `src/views/text_input.rs`: a text box asks for its caret's next blink only while it has the focus, and only when
   none is pending (`ask_for_blink()`, called at the end of each paint). Every paint of every text box on screen
   used to ask for one, focused or not, so the repaints echoed forever and grew with each box shown.
+- `src/window_handle.rs`: a press ends any hold on the pointer left from an earlier press. A view takes the pointer
+  on a press (`request_active`) and that is applied after the event, so when a release came in the same batch the
+  hold outlived it, and every later press went to that view alone: clicks on the activity bar were lost two out of
+  four, and the window's root (the tooltip's watcher) never saw them.
 - `src/action.rs`: `timers_armed()`, the number of timers `exec_after` has armed on this thread, so the app's tests
   can count the timers a part of the window keeps running.
 
