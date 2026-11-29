@@ -158,6 +158,28 @@ Sections used:
 - **Streaming a long answer stays smooth to its end.** Each new word parses only the block being
   written, not the whole answer again, and the blocks already written are not laid out again.
   Streamed thinking likewise redraws only the paragraph being written.
+- **Every list scrolls.** The Explorer, and any list longer than its part, now scrolls with VS
+  Code's 10 px slider instead of being cut off at the bottom.
+- **VS Code's scroll bars.** Scroll bars are 10 px square sliders in scrollbarSlider's colours over
+  no track, and the editor's bar is 14 px over its overview ruler, instead of Floem's 16 px
+  light-grey handle.
+- **The open tab runs into the editor.** The active editor tab has tab.activeBorder below it instead
+  of sitting on the strip's line. In a group without the keys, the open tab has
+  tab.unfocusedActiveBorderTop.
+- **Status bar icons are 14 px,** as in VS Code.
+- **Focus outlines on rows.** The focused row of the Explorer and of every tree is outlined in
+  focusBorder while it has the keys, selected or not. No line runs under the Explorer's folder
+  title.
+- **VS Code's focus ring.** Buttons and inputs reached with Tab show a 1 px focusBorder ring instead
+  of a 3 px lilac one, and text inputs keep their background under the pointer.
+- **Dark Modern's buttons, toggles and title bar.** Buttons have button.border and 2 px corners, a
+  search option that is on uses inputOption.active colours, and the title bar dims while another
+  window has the keys.
+- **The status bar fits the window.** In a narrow window or at a large scale, items that do not fit
+  are left out whole and the notifications bell stays. Before, they ran off the window's edge cut in
+  two.
+- **The Agent welcome stays in its place.** When the Agent view is short, its 'What should we work
+  on?' words are cut at their place instead of being drawn over the view's title.
 
 ## v0.6.0 (2026-11-28)
 
