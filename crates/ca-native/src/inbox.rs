@@ -139,6 +139,12 @@ fn join(last: &mut Value, m: &Value) -> bool {
     let add = m[field].as_str().unwrap_or("");
     if let Some(Value::String(s)) = last.get_mut(field) {
         s.push_str(add);
+        // A terminal's output waiting past the most is cut to its newest half. The driver waits for the window long
+        // before that, so only output it no longer paces (a window it took to be gone) gets here. The bytes let go
+        // are not acknowledged: at worst the driver waits out one more silence, then counts nothing ahead again.
+        if kind == "term_out" {
+            crate::terminal::cap_output(s);
+        }
     }
     true
 }
@@ -150,6 +156,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::terminal::OUTPUT_MOST;
 
     fn counted() -> (Inbox, Arc<AtomicUsize>) {
         let inbox = Inbox::default();
@@ -192,6 +199,29 @@ mod tests {
         // Found empty: the next message calls the window again.
         inbox.put(json!({"type": "text", "delta": "again"}));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// A terminal's output that the window does not take as fast as it comes (`yes`, the driver not waiting) is held
+    /// up to `OUTPUT_MOST`, its newest part kept from a line's start; an answer's words are never cut.
+    #[test]
+    fn a_terminals_output_waiting_is_held_to_the_most_and_its_newest_part_kept() {
+        let (inbox, _) = counted();
+        let line = "y".repeat(1023) + "\n";
+        for n in 0..(2 * OUTPUT_MOST / line.len()) {
+            inbox.put(json!({"type": "term_out", "id": 3, "data": format!("{n:07}{line}")}));
+        }
+        let words = "w ".repeat(OUTPUT_MOST);
+        inbox.put(json!({"type": "text", "delta": words}));
+        inbox.put(json!({"type": "text", "delta": "end"}));
+        let mut seen = Vec::new();
+        inbox.take(|| true, |m| seen.push(m));
+        assert_eq!(seen.len(), 2);
+        let out = seen[0]["data"].as_str().expect("output");
+        assert!(out.len() <= OUTPUT_MOST && out.len() > OUTPUT_MOST / 2 - line.len(), "{} bytes", out.len());
+        assert!(out.starts_with("\x1b[0m") && out[4..11].bytes().all(|b| b.is_ascii_digit()), "{:?}", &out[..12]);
+        let last = 2 * OUTPUT_MOST / line.len() - 1;
+        assert!(out.ends_with(&format!("{last:07}{line}")));
+        assert_eq!(seen[1]["delta"].as_str().map(str::len), Some(words.len() + 3));
     }
 
     #[test]

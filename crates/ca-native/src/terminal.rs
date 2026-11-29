@@ -253,6 +253,33 @@ impl TermListener for Answers {
     }
 }
 
+/// The most of a terminal's output held unread in one place (the inbox's joined message, an emulator's kept
+/// output). The driver waits for the window long before that (`term_ack`); this bounds a window that fell silent to
+/// the driver, or a terminal it does not pace.
+pub const OUTPUT_MOST: usize = 8 * 1024 * 1024;
+
+/// What starts the output kept after a cut: the colours and styles back to plain, as the cut may have dropped where
+/// they were reset.
+const PLAIN: &str = "\x1b[0m";
+
+/// A terminal's output over `OUTPUT_MOST` cut to its last half, from a line's start, after `PLAIN`. The bytes of the
+/// output that were let go (a cut leaves that much less of it, `PLAIN` aside); 0 when it was not over.
+pub fn cap_output(text: &mut String) -> usize {
+    if text.len() <= OUTPUT_MOST {
+        return 0;
+    }
+    let mut from = text.len() - OUTPUT_MOST / 2;
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    let cut = text[from..].find('\n').map_or(from, |i| from + i + 1);
+    let mut kept = String::with_capacity(PLAIN.len() + text.len() - cut);
+    kept.push_str(PLAIN);
+    kept.push_str(&text[cut..]);
+    *text = kept;
+    cut - PLAIN.len()
+}
+
 /// One terminal's emulator: the output fed in, its screen read out. Output can be kept (`pending`) to be fed a
 /// slice at a time, a frame's worth. Read out again, only the rows the output changed are read (the emulator's
 /// damage, and the caret's rows), unless something it does not count as damage changed them all: the selection,
@@ -298,9 +325,16 @@ impl Emulator {
         std::mem::take(&mut *self.answers.0.borrow_mut())
     }
 
-    /// Output kept, to be fed later (`feed_kept`).
-    pub fn keep(&mut self, text: &str) {
+    /// Output kept, to be fed later (`feed_kept`); past `OUTPUT_MOST`, its oldest part is let go (`cap_output`).
+    /// What was let go, in the driver's bytes, for the window to say it is done with them.
+    pub fn keep(&mut self, text: &str) -> usize {
         self.pending.push_str(text);
+        if self.kept() <= OUTPUT_MOST {
+            return 0;
+        }
+        self.pending.drain(..self.fed);
+        self.fed = 0;
+        cap_output(&mut self.pending)
     }
 
     /// How much output is kept (its bytes).
@@ -657,6 +691,38 @@ mod tests {
 
     fn palette() -> Palette {
         Palette::of(&serde_json::json!({"colors": {}}), true)
+    }
+
+    /// Output kept faster than it is fed (the driver not waiting for this window) stops at `OUTPUT_MOST`: its newest
+    /// half is kept from a line's start, in plain colours, and what was let go is counted, so that what the window
+    /// says it is done with comes to every byte it was sent.
+    #[test]
+    fn output_kept_past_the_most_lets_its_oldest_half_go_from_a_lines_start() {
+        let mut e = Emulator::new(20, 2);
+        let piece = format!("\x1b[31m{}\r\n", "é".repeat(500));
+        let (mut sent, mut dropped, mut longest) = (0, 0, 0);
+        for n in 0..10_000 {
+            let text = format!("{n:05} {piece}");
+            sent += text.len();
+            dropped += e.keep(&text);
+            longest = longest.max(e.kept());
+            if n == 0 {
+                e.feed_kept(10);
+            }
+        }
+        assert!(longest <= OUTPUT_MOST, "{longest} kept");
+        assert!(dropped > 0 && e.kept() > OUTPUT_MOST / 2 - piece.len(), "{dropped} let go, {} kept", e.kept());
+        let kept = &e.pending[e.fed..];
+        assert!(kept.starts_with("\x1b[0m") && kept.as_bytes()[4 + 5] == b' ', "{:?}", &kept[..20]);
+        assert!(kept.ends_with(&format!("09999 {piece}")));
+        // Fed to the end, the window has been done with every byte the driver sent.
+        let mut fed = 10;
+        while e.kept() > 0 {
+            let before = e.kept();
+            e.feed_kept(1024 * 1024);
+            fed += before - e.kept();
+        }
+        assert_eq!(fed + dropped, sent);
     }
 
     #[test]
@@ -1212,9 +1278,19 @@ fn size(ui: Ui) -> (usize, usize) {
 /// Output of a terminal of the window's (others are the page's, or one that was killed, and not drawn here): kept,
 /// and fed at the next turn of the window's loop, a frame's worth at a time (`flush`).
 pub fn output(ui: Ui, id: u64, text: &str, send: &Send) {
-    if with(id, |em| em.keep(text)).is_some() {
-        soon(ui, send);
+    let Some(dropped) = with(id, |em| em.keep(text)) else {
+        return;
+    };
+    if dropped > 0 {
+        ack(send, id, dropped);
     }
+    soon(ui, send);
+}
+
+/// The driver told that the window is done with `bytes` of a terminal's output (drew them, or let them go), so it
+/// reads on: it waits while much is still ahead of the window (`ide_files.rs`'s flow control).
+fn ack(send: &Send, id: u64, bytes: usize) {
+    send(json!({"type": "term_ack", "id": id, "bytes": bytes}));
 }
 
 /// How much of the output kept a turn of the window's loop feeds, at most: slices of `SLICE` bytes until `BUDGET`
@@ -1253,6 +1329,7 @@ fn flush(ui: Ui, send: &Send) {
     let from = std::time::Instant::now();
     let (mut fed, mut drawn) = (0, false);
     for id in ids {
+        let at = fed;
         while fed < MOST && (fed == 0 || from.elapsed() < BUDGET) {
             let Some((answers, n)) = with(id, |em| {
                 let before = em.kept();
@@ -1269,6 +1346,10 @@ fn flush(ui: Ui, send: &Send) {
             }
             fed += n;
             drawn |= Some(id) == shown;
+        }
+        // Once a turn for each terminal fed, so the driver reads on (a flood's acknowledgements come a frame apart).
+        if fed > at {
+            ack(send, id, fed - at);
         }
     }
     panel.fed.update(|f| *f = fed);
@@ -2285,9 +2366,14 @@ mod window_tests {
     fn a_flood_of_output_is_fed_a_slice_a_turn_and_an_echo_reads_one_row() {
         let ui = Ui::new();
         let sent = Rc::new(Cell::new(0_usize));
+        // What the window told the driver it drew, a turn at a time: (the terminal, the bytes).
+        let acks = Rc::new(RefCell::new(Vec::new()));
         let send: Send = {
-            let sent = sent.clone();
-            Rc::new(move |_| sent.set(sent.get() + 1))
+            let (sent, acks) = (sent.clone(), acks.clone());
+            Rc::new(move |m| match m["type"].as_str() {
+                Some("term_ack") => acks.borrow_mut().push((m["id"].as_u64(), m["bytes"].as_u64().unwrap_or(0))),
+                _ => sent.set(sent.get() + 1),
+            })
         };
         new_terminal(ui, &send);
         let id = FIRST_ID;
@@ -2332,6 +2418,11 @@ mod window_tests {
         frame(ui, &send);
         assert_eq!(panel.redraws.get_untracked() - redraws, turns, "a turn with no output reads nothing");
         assert_eq!(sent.get(), 1, "only the terminal's opening was sent: `yes` asks nothing");
+        // The driver was told of every byte drawn, once a turn, so it read on (and waits while much is ahead).
+        let acks = acks.take();
+        assert_eq!(acks.len(), turns, "one acknowledgement a turn");
+        assert!(acks.iter().all(|(of, bytes)| *of == Some(id) && *bytes > 0));
+        assert_eq!(acks.iter().map(|(_, b)| *b as usize).sum::<usize>(), flood.len());
         // At a prompt, a key's echo changes one row: only it is read out again.
         output(ui, id, "$ ", &send);
         frame(ui, &send);

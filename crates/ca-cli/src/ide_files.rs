@@ -11,7 +11,8 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -38,6 +39,7 @@ pub const MESSAGES: &[(&str, crate::ide_ext::Rule)] = {
         ("term_open", Side),
         ("term_in", Side),
         ("term_resize", Side),
+        ("term_ack", Side),
         ("terms", Side),
         ("term_close", Side),
         ("copy", Side),
@@ -62,6 +64,127 @@ struct Term {
     screen: Arc<Mutex<String>>,
     /// What started it, for one the driver made (a task, a run, a debuggee): its tab's title and its kind.
     made: Option<(String, String)>,
+    /// Its output against what the window said it drew.
+    flow: Arc<Flow>,
+}
+
+impl Drop for Term {
+    /// Closed or killed: its reader waits for no window any more, so it reads to the end and says the terminal ended.
+    fn drop(&mut self) {
+        self.flow.close();
+    }
+}
+
+/// How far a terminal's output may run ahead of the window drawing it, as VS Code's terminal's flow control: once
+/// more than `AHEAD_MOST` bytes were sent that the window has not said it drew (`term_ack{id, bytes}`), the
+/// terminal's reader stops reading, so a program that prints without end (`yes`) waits on its full pty instead of the
+/// window's memory growing; it reads again once no more than `AHEAD_RESUME` are left. The most is what the window
+/// feeds in a turn of its loop at most (`terminal.rs`'s `MOST`), so Ctrl+C finds a turn's worth at most to play back
+/// before the prompt; reading again at half of it keeps the window fed while the next comes. (VS Code's 100,000 and
+/// 5,000 characters, acknowledged once a turn here, made a 2 GiB flood take 540 s where it took 397 s unpaced.)
+const AHEAD_MOST: usize = 1024 * 1024;
+const AHEAD_RESUME: usize = AHEAD_MOST / 2;
+
+/// The most messages of a terminal's output ahead of the window, and how few it reads again at. The faces' stream
+/// holds 4096 messages (`main.rs`), and a program that prints fast is read a few bytes at a time, so bytes alone
+/// would let a flood overrun the stream: the window would lose output and take its terminals up again.
+const AHEAD_MESSAGES: usize = 2048;
+const AHEAD_MESSAGES_RESUME: usize = AHEAD_MESSAGES / 2;
+
+/// How long the reader waits for a window that says nothing: past it, the window is taken to be gone (closed, or
+/// not drawing this terminal) and the terminal runs unpaced until a window says it drew some again. A test waits as
+/// long as it needs.
+const ACK_SILENCE: Duration = if cfg!(test) { Duration::from_secs(60) } else { Duration::from_secs(2) };
+
+/// A terminal's output sent against what a face said it drew. Only a face that says so paces it: the native window
+/// does; a page does not, and a terminal only a page shows runs as fast as its program prints.
+struct Flow {
+    state: Mutex<Ahead>,
+    moved: Condvar,
+    silence: Duration,
+}
+
+#[derive(Default)]
+struct Ahead {
+    /// Bytes sent that no face said it drew (two faces that both say so let it run at the faster one's pace).
+    bytes: usize,
+    /// The sizes of the messages sent while paced that no face said it drew all of, oldest first.
+    messages: std::collections::VecDeque<usize>,
+    /// A face says what it drew, so the reader waits for it: off until a face first says so, and again after a
+    /// silence.
+    paced: bool,
+    /// How many times a face said so, to tell its word from a wait that ran out.
+    acks: u64,
+    /// The terminal was closed: nothing waits any more.
+    closed: bool,
+}
+
+impl Ahead {
+    /// More is ahead than the reader sends before it waits.
+    fn over(&self) -> bool {
+        self.bytes > AHEAD_MOST || self.messages.len() > AHEAD_MESSAGES
+    }
+}
+
+impl Flow {
+    fn new(silence: Duration) -> Flow {
+        Flow { state: Mutex::default(), moved: Condvar::new(), silence }
+    }
+
+    fn ahead(&self) -> std::sync::MutexGuard<'_, Ahead> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A message of `bytes` sent. While more than `AHEAD_MOST` bytes or `AHEAD_MESSAGES` messages are ahead of a face
+    /// that says what it drew, waits until no more than `AHEAD_RESUME` bytes and `AHEAD_MESSAGES_RESUME` messages
+    /// are, the terminal is closed, or the face is silent for `silence`: then nothing is counted ahead and the output
+    /// runs unpaced until a face speaks again.
+    fn sent(&self, bytes: usize) {
+        let mut a = self.ahead();
+        a.bytes = a.bytes.saturating_add(bytes);
+        if !a.paced {
+            return;
+        }
+        a.messages.push_back(bytes);
+        if !a.over() {
+            return;
+        }
+        while a.paced && !a.closed && (a.bytes > AHEAD_RESUME || a.messages.len() > AHEAD_MESSAGES_RESUME) {
+            let acks = a.acks;
+            let (next, waited) = self.moved.wait_timeout(a, self.silence).unwrap_or_else(PoisonError::into_inner);
+            a = next;
+            if waited.timed_out() && a.acks == acks {
+                a.paced = false;
+                a.bytes = 0;
+                a.messages.clear();
+            }
+        }
+    }
+
+    /// A face drew `bytes` of the output (the oldest messages ahead, in order): the terminal is paced by it from now
+    /// on.
+    fn acked(&self, bytes: usize) {
+        let mut a = self.ahead();
+        a.bytes = a.bytes.saturating_sub(bytes);
+        let mut left = bytes;
+        while let Some(oldest) = a.messages.front_mut() {
+            if *oldest > left {
+                *oldest -= left;
+                break;
+            }
+            left -= *oldest;
+            a.messages.pop_front();
+        }
+        a.paced = true;
+        a.acks += 1;
+        drop(a);
+        self.moved.notify_all();
+    }
+
+    fn close(&self) {
+        self.ahead().closed = true;
+        self.moved.notify_all();
+    }
 }
 
 /// The most terminals of the person's running at once (the driver's own are not counted).
@@ -139,17 +262,25 @@ fn shell_name_of(shell: &Path) -> String {
 /// How much of a terminal's output is kept for a page that comes back.
 const SCREEN_KEPT: usize = 256 * 1024;
 
+/// The output added to a terminal's kept screen. Its oldest part is let go once it holds twice what is kept, so a
+/// flood moves the kept text once every `SCREEN_KEPT` bytes, not on every read.
 fn keep_screen(screen: &Mutex<String>, text: &str) {
     if let Ok(mut s) = screen.lock() {
         s.push_str(text);
-        if s.len() > SCREEN_KEPT {
-            let mut cut = s.len() - SCREEN_KEPT;
-            while !s.is_char_boundary(cut) {
-                cut += 1;
-            }
+        if s.len() > 2 * SCREEN_KEPT {
+            let cut = s.len() - screen_shown(&s).len();
             s.drain(..cut);
         }
     }
+}
+
+/// What a kept screen gives a page that comes back: its last `SCREEN_KEPT` bytes, from a character's start.
+fn screen_shown(s: &str) -> &str {
+    let mut cut = s.len().saturating_sub(SCREEN_KEPT);
+    while !s.is_char_boundary(cut) {
+        cut += 1;
+    }
+    &s[cut..]
 }
 
 /// What Coder mode needs, apart from the session: the workspace, the terminals, the stream.
@@ -625,7 +756,8 @@ impl Side {
                         ids.into_iter()
                             .map(|id| {
                                 let term = &t[id];
-                                let screen = term.screen.lock().map(|s| s.clone()).unwrap_or_default();
+                                let screen =
+                                    term.screen.lock().map(|s| screen_shown(&s).to_string()).unwrap_or_default();
                                 let mut v = json!({"id": id, "screen": screen});
                                 if let Some((title, kind)) = &term.made {
                                     v["title"] = json!(title);
@@ -637,6 +769,14 @@ impl Side {
                     })
                     .unwrap_or_default();
                 send(&self.out, json!({"type": "terms", "terms": list}));
+            }
+            // What the window drew of a terminal's output: its reader reads on while little is ahead of it.
+            "term_ack" => {
+                let id = m["id"].as_u64().unwrap_or(0);
+                let flow = self.terms.lock().ok().and_then(|t| t.get(&id).map(|t| t.flow.clone()));
+                if let Some(flow) = flow {
+                    flow.acked(m["bytes"].as_u64().unwrap_or(0) as usize);
+                }
             }
             "term_close" => {
                 let id = m["id"].as_u64().unwrap_or(0);
@@ -1143,12 +1283,13 @@ impl Side {
             return;
         };
         let screen: Arc<Mutex<String>> = Arc::default();
+        let flow = Arc::new(Flow::new(ACK_SILENCE));
         if let Ok(mut t) = self.terms.lock() {
             if t.contains_key(&id) {
                 // Already running (the page came back and asked again): left as it is.
                 return;
             }
-            t.insert(id, Term { pty, writer, screen: screen.clone(), made });
+            t.insert(id, Term { pty, writer, screen: screen.clone(), made, flow: flow.clone() });
         }
         let out = self.out.clone();
         let terms = self.terms.clone();
@@ -1165,7 +1306,9 @@ impl Side {
                                 let _ = tap.send(text.clone());
                             }
                             keep_screen(&screen, &text);
+                            let bytes = text.len();
                             send(&out, json!({"type": "term_out", "id": id, "data": text}));
+                            flow.sent(bytes);
                         }
                     }
                 }
@@ -2414,7 +2557,206 @@ mod tests {
         keep_screen(&screen, &"é".repeat(SCREEN_KEPT));
         keep_screen(&screen, "end");
         let s = screen.lock().expect("lock");
-        assert!(s.len() <= SCREEN_KEPT && s.ends_with("end"));
+        let shown = screen_shown(&s);
+        assert!(shown.len() <= SCREEN_KEPT && shown.ends_with("end") && shown.starts_with('é'));
+    }
+
+    /// A flood (16 KiB reads) moves the kept text once every `SCREEN_KEPT` bytes, not on every read past it.
+    #[test]
+    fn a_kept_screen_lets_its_oldest_part_go_only_once_it_holds_twice_what_is_kept() {
+        let screen = Mutex::new(String::new());
+        let read = "y\r\n".repeat(16 * 1024 / 3);
+        let (mut cuts, mut longest) = (0, 0);
+        for _ in 0..(8 * SCREEN_KEPT / read.len()) {
+            let before = screen.lock().expect("lock").len();
+            keep_screen(&screen, &read);
+            let after = screen.lock().expect("lock").len();
+            longest = longest.max(after);
+            cuts += usize::from(after < before + read.len());
+        }
+        assert!(longest <= 2 * SCREEN_KEPT, "{longest}");
+        assert!((3..=8).contains(&cuts), "cut {cuts} times");
+        let s = screen.lock().expect("lock");
+        assert!(screen_shown(&s).len() == SCREEN_KEPT && s.ends_with(&read));
+    }
+
+    /// The reader's side of a terminal's flow control, on its own (no terminal): it waits only for a face that says
+    /// what it drew, until little is ahead of it, the terminal is closed, or the face is silent.
+    #[test]
+    fn a_terminal_waits_for_a_face_that_says_what_it_drew_and_only_for_one() {
+        use std::sync::mpsc;
+        let sending = |flow: &Arc<Flow>, bytes: usize| {
+            let (flow, (done, waits)) = (flow.clone(), mpsc::channel());
+            std::thread::spawn(move || {
+                flow.sent(bytes);
+                let _ = done.send(());
+            });
+            waits
+        };
+        let quick = Duration::from_secs(10);
+        let held = Duration::from_millis(200);
+        // No face said what it drew (a page alone): never waits.
+        let flow = Arc::new(Flow::new(Duration::from_secs(60)));
+        sending(&flow, 50 * AHEAD_MOST).recv_timeout(quick).expect("an unpaced terminal does not wait");
+        // Once one has, the reader waits past `AHEAD_MOST`, until no more than `AHEAD_RESUME` is ahead.
+        let flow = Arc::new(Flow::new(Duration::from_secs(60)));
+        flow.acked(0);
+        sending(&flow, AHEAD_MOST).recv_timeout(quick).expect("up to the most ahead, it reads on");
+        let waits = sending(&flow, 1);
+        assert!(waits.recv_timeout(held).is_err(), "past the most ahead, it waits");
+        flow.acked(AHEAD_MOST - AHEAD_RESUME);
+        assert!(waits.recv_timeout(held).is_err(), "one byte too many is still ahead");
+        flow.acked(1);
+        waits.recv_timeout(quick).expect("down to the low mark, it reads again");
+        // Read a byte at a time (a fast program), the messages ahead bound it too: the faces' stream holds so many.
+        let small = Arc::new(Flow::new(Duration::from_secs(60)));
+        small.acked(0);
+        let (bytes_one, (done, waits)) = (small.clone(), mpsc::channel());
+        std::thread::spawn(move || {
+            for _ in 0..=AHEAD_MESSAGES {
+                bytes_one.sent(1);
+            }
+            let _ = done.send(());
+        });
+        assert!(waits.recv_timeout(held).is_err(), "past the most messages ahead, it waits");
+        assert_eq!(small.ahead().messages.len(), AHEAD_MESSAGES + 1);
+        small.acked(AHEAD_MESSAGES - AHEAD_MESSAGES_RESUME);
+        assert!(waits.recv_timeout(held).is_err(), "one message too many is still ahead");
+        small.acked(1);
+        waits.recv_timeout(quick).expect("down to the low mark, it reads again");
+        // Closed (killed, or the panel's tab closed): the wait ends.
+        let waits = sending(&flow, AHEAD_MOST);
+        assert!(waits.recv_timeout(held).is_err());
+        flow.close();
+        waits.recv_timeout(quick).expect("closed, it waits no more");
+        // A face that says nothing for `silence` (the window closed) is not waited for again until it speaks.
+        let flow = Arc::new(Flow::new(Duration::from_millis(50)));
+        flow.acked(0);
+        sending(&flow, 2 * AHEAD_MOST).recv_timeout(quick).expect("a silent face is waited for only so long");
+        assert!(!flow.ahead().paced && flow.ahead().bytes == 0);
+        sending(&flow, 50 * AHEAD_MOST).recv_timeout(quick).expect("then the output runs unpaced");
+        flow.acked(AHEAD_MOST);
+        assert!(flow.ahead().paced, "until the face says what it drew again");
+    }
+
+    /// A side whose faces' stream is longer than the tests' usual one (64 messages). A flood's reads can be a few
+    /// bytes each on a busy machine, so a test may still fall behind it: it skips what it missed and counts by the
+    /// terminal's own flow, not by what it read.
+    #[cfg(unix)]
+    fn side_for_floods() -> (tempfile::TempDir, Side, broadcast::Receiver<String>) {
+        let d = tempfile::tempdir().expect("temp");
+        let ws = Arc::new(ca_workspace::Workspace::open(d.path(), &[]).expect("ws"));
+        let (out, rx) = broadcast::channel(1 << 14);
+        (d, Side::new(ws, Arc::default(), out, None, &std::env::temp_dir()), rx)
+    }
+
+    /// The faces' messages read until none came for `quiet`: whether a terminal's output said `mark`, and whether a
+    /// terminal ended.
+    #[cfg(unix)]
+    fn read_until_quiet(rx: &mut broadcast::Receiver<String>, quiet: Duration, mark: &str) -> (bool, bool) {
+        let (mut seen, mut ended, mut last) = (false, false, std::time::Instant::now());
+        while last.elapsed() < quiet {
+            match rx.try_recv() {
+                Ok(m) => {
+                    let v: Value = serde_json::from_str(&m).expect("json");
+                    seen |= v["type"] == "term_out" && v["data"].as_str().is_some_and(|d| d.contains(mark));
+                    ended |= v["type"] == "term_exit";
+                    last = std::time::Instant::now();
+                }
+                Err(broadcast::error::TryRecvError::Lagged(_)) => last = std::time::Instant::now(),
+                Err(broadcast::error::TryRecvError::Empty) => std::thread::yield_now(),
+                Err(e) => panic!("{e}"),
+            }
+        }
+        (seen, ended)
+    }
+
+    /// The bytes and messages a terminal sent that no face said it drew, and whether that is more than its reader
+    /// sends before it waits (none once it ended).
+    #[cfg(unix)]
+    fn ahead_of(s: &Side, id: u64) -> Option<(usize, usize, bool)> {
+        let terms = s.terms.lock().expect("lock");
+        terms.get(&id).map(|t| {
+            let a = t.flow.ahead();
+            (a.bytes, a.messages.len(), a.over())
+        })
+    }
+
+    /// Waits until a terminal's reader sent more than it sends before it waits for the window (or ended), however
+    /// slowly a busy machine runs it.
+    #[cfg(unix)]
+    fn past_the_most(s: &Side, id: u64) {
+        let from = std::time::Instant::now();
+        while ahead_of(s, id).is_some_and(|(_, _, over)| !over) {
+            assert!(from.elapsed() < Duration::from_secs(60), "{:?} ahead in a minute", ahead_of(s, id));
+            std::thread::yield_now();
+        }
+    }
+
+    /// Waits for a terminal's `term_exit`, calling `meanwhile` between messages: its code.
+    #[cfg(unix)]
+    fn exit_code(rx: &mut broadcast::Receiver<String>, mut meanwhile: impl FnMut()) -> Option<i64> {
+        let from = std::time::Instant::now();
+        loop {
+            assert!(from.elapsed() < Duration::from_secs(60), "no term_exit in a minute");
+            meanwhile();
+            match rx.try_recv() {
+                Ok(m) => {
+                    let v: Value = serde_json::from_str(&m).expect("json");
+                    if v["type"] == "term_exit" {
+                        return v["code"].as_i64();
+                    }
+                }
+                Err(broadcast::error::TryRecvError::Lagged(_) | broadcast::error::TryRecvError::Empty) => {
+                    std::thread::yield_now()
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    /// `yes | head -c 3000000` in a terminal whose window says what it drew: while the window says nothing, the
+    /// output stops a read past `AHEAD_MOST` bytes or a message past `AHEAD_MESSAGES` and the program waits on the
+    /// full pty; as the window draws it, the program runs to its end.
+    #[cfg(unix)]
+    #[test]
+    fn a_flood_waits_for_the_window_that_draws_it_and_runs_on_as_it_is_drawn() {
+        let (d, s, mut rx) = side_for_floods();
+        let script = "read go; yes | head -c 3000000; echo flood-$((40+2))";
+        let id = s.term_start("flood", "task", Path::new("/bin/sh"), &["-c".into(), script.into()], d.path());
+        s.handle(&json!({"type": "term_ack", "id": id, "bytes": 0}));
+        s.handle(&json!({"type": "term_in", "id": id, "data": "\n"}));
+        past_the_most(&s, id);
+        let (done, ended) = read_until_quiet(&mut rx, Duration::from_millis(500), "flood-42");
+        assert!(!done && !ended, "the flood went on with nobody drawing it");
+        let (bytes, messages, over) = ahead_of(&s, id).expect("running");
+        assert!(over && bytes <= AHEAD_MOST + 16 * 1024 && messages <= AHEAD_MESSAGES + 1, "{bytes} B, {messages}");
+        // The window draws what came as it comes: the program ends (its echo after the flood ran).
+        let code = exit_code(&mut rx, || {
+            if let Some((bytes, _, _)) = ahead_of(&s, id) {
+                s.handle(&json!({"type": "term_ack", "id": id, "bytes": bytes}));
+            }
+        });
+        assert_eq!(code, Some(0));
+    }
+
+    /// A terminal killed while its reader waits for the window still ends, and says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_killed_while_its_output_waits_for_the_window_ends() {
+        let (d, s, mut rx) = side_for_floods();
+        let id = s.term_start("yes", "task", Path::new("/bin/sh"), &["-c".into(), "read go; yes".into()], d.path());
+        s.handle(&json!({"type": "term_ack", "id": id, "bytes": 0}));
+        s.handle(&json!({"type": "term_in", "id": id, "data": "\n"}));
+        past_the_most(&s, id);
+        let (_, ended) = read_until_quiet(&mut rx, Duration::from_millis(300), "");
+        assert!(!ended && ahead_of(&s, id).is_some_and(|(_, _, over)| over), "{:?}", ahead_of(&s, id));
+        let killed = std::time::Instant::now();
+        s.handle(&json!({"type": "term_close", "id": id}));
+        exit_code(&mut rx, || {});
+        // Let go at once, not after the window's silence (a minute in the tests).
+        assert!(killed.elapsed() < Duration::from_secs(10), "{:?}", killed.elapsed());
+        assert!(!s.term_alive(id));
     }
 
     #[test]
