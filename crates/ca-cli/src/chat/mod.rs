@@ -476,13 +476,28 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             Some(Ok(o)) => Some(o.clone()),
             _ => None,
         };
+        // How it ended, kept with its request.
+        let error = match &result {
+            Some(Err(e)) => e.to_string(),
+            _ => String::new(),
+        };
+        let ended = match &result {
+            Some(Ok(_)) => session::Ended::Ok,
+            Some(Err(_)) => session::Ended::Failed(&error),
+            None => session::Ended::Stopped,
+        };
+        if let Ok(store) = p.store.lock() {
+            session::end_turn(&store, &p.session, ended);
+        }
         match result {
             None => {
                 if let Ok(mut g) = pending.lock() {
                     g.take();
                 }
-                // The calls it left running or waiting get their result now, kept beside them.
+                // The calls it left running or waiting get their result now, kept beside them, and what the answer
+                // it was writing got to is kept as its answer.
                 p.agent.close_open_calls();
+                p.agent.keep_cut_answer();
                 ui.say(&ui.yellow("Stopped. What was said is kept."));
             }
             Some(Ok(out)) => {

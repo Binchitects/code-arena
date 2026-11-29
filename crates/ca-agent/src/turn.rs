@@ -140,12 +140,18 @@ impl Skip {
     }
 }
 
+/// What the model has said and thought of the answer it is writing; empty between steps.
+#[derive(Debug, Default)]
+pub struct Streamed {
+    text: String,
+    reasoning: String,
+}
+
 /// The stream's words to the person, and every two seconds to the recorder as a draft.
 struct EventSink<'a> {
     events: &'a mut dyn Events,
     recorder: Option<&'a mut Box<dyn Recorder>>,
-    text: String,
-    reasoning: String,
+    streamed: &'a mut Streamed,
     kept: std::time::Instant,
     /// The answer's words began (a skip then does not cut it).
     said: Arc<std::sync::atomic::AtomicBool>,
@@ -158,7 +164,7 @@ impl EventSink<'_> {
         }
         self.kept = std::time::Instant::now();
         if let Some(r) = self.recorder.as_mut() {
-            r.draft(&self.text, &self.reasoning);
+            r.draft(&self.streamed.text, &self.streamed.reasoning);
         }
     }
 }
@@ -169,12 +175,12 @@ impl Sink for EventSink<'_> {
             self.said.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         self.events.text(d);
-        self.text.push_str(d);
+        self.streamed.text.push_str(d);
         self.keep();
     }
     fn reasoning(&mut self, d: &str) {
         self.events.reasoning(d);
-        self.reasoning.push_str(d);
+        self.streamed.reasoning.push_str(d);
         self.keep();
     }
     fn notice(&mut self, t: &str) {
@@ -265,6 +271,8 @@ pub struct Agent {
     pub aside: Option<Box<dyn Aside>>,
     /// Which history entries are Code Arena's own notes (read by the model, not kept in the session).
     pub notes: Vec<bool>,
+    /// The answer being written, as streamed so far: kept when the turn is stopped (`keep_cut_answer`).
+    pub streamed: Streamed,
     /// `chat:<id>`, `project:<id>`: where Arena's usage log counts the requests.
     pub tags: Vec<String>,
     /// The person's "skip thinking" for the turn running.
@@ -395,6 +403,7 @@ impl Agent {
     pub async fn turn(&mut self, text: &str, events: &mut dyn Events) -> Result<TurnOutcome, TurnError> {
         // Taken first: files of a message a hook blocks do not go with the next one.
         let attached = std::mem::take(&mut self.attached);
+        self.streamed = Streamed::default();
         let said = self.hooks.run("UserPromptSubmit", "", serde_json::json!({"prompt": text})).await;
         for n in &said.notes {
             events.notice(n);
@@ -453,12 +462,12 @@ impl Agent {
             }
             let chars = context::request_chars(&self.system, &self.history, &defs);
             let said = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            self.streamed = Streamed::default();
             let answered = {
                 let mut sink = EventSink {
                     events: &mut *events,
                     recorder: self.recorder.as_mut(),
-                    text: String::new(),
-                    reasoning: String::new(),
+                    streamed: &mut self.streamed,
                     kept: std::time::Instant::now(),
                     said: said.clone(),
                 };
@@ -483,11 +492,11 @@ impl Agent {
                 None => {
                     events.notice("Thinking skipped: the model answers now.");
                     request.thinking = Thinking::Off;
+                    self.streamed = Streamed::default();
                     let mut sink = EventSink {
                         events: &mut *events,
                         recorder: self.recorder.as_mut(),
-                        text: String::new(),
-                        reasoning: String::new(),
+                        streamed: &mut self.streamed,
                         kept: std::time::Instant::now(),
                         said,
                     };
@@ -542,6 +551,8 @@ impl Agent {
             let calls = c.message.tool_calls.clone();
             let finish = c.finish;
             let words = c.message.content.clone();
+            // The answer is kept whole now.
+            self.streamed = Streamed::default();
             self.add(c.message, false);
             if !calls.is_empty() {
                 out.tool_calls += calls.len();
@@ -1339,6 +1350,20 @@ impl Agent {
         given
     }
 
+    /// What the model had written of the answer its stopped turn was on (the turn's future dropped while it
+    /// streamed), kept as its answer: the model reads it next turn, and the thread shows it after a reload. Nothing
+    /// when it had written no words (thinking alone is not an answer a model takes back). Whether it was kept.
+    pub fn keep_cut_answer(&mut self) -> bool {
+        let Streamed { text, reasoning } = std::mem::take(&mut self.streamed);
+        if text.trim().is_empty() {
+            return false;
+        }
+        let mut m = Message::assistant(text);
+        m.reasoning = (!reasoning.is_empty()).then_some(reasoning);
+        self.add(m, false);
+        true
+    }
+
     /// A note of Code Arena's for the model: not kept in the session, not shown.
     pub fn note(&mut self, text: String) {
         self.sync_notes();
@@ -1478,6 +1503,7 @@ mod tests {
             window: Window::default(),
             aside: None,
             notes: vec![],
+            streamed: Streamed::default(),
             tags: vec![],
             skip: Arc::default(),
             second_reading: false,
@@ -2095,5 +2121,40 @@ mod tests {
         // The store already holds the messages after it: the result is the model's only, as a note.
         assert_eq!(a.notes, [false, false, false, true, false, false]);
         assert!(kept.lock().expect("lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_turn_dropped_while_it_writes_keeps_what_it_wrote_as_its_answer_and_thinking_alone_is_not() {
+        let (_s, mut a, _d, _) = agent(vec![say("Ok.", "stop")], Mode::Ask).await;
+        let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+        a.recorder = Some(Box::new(Records(kept.clone())));
+        a.turn("explain", &mut Quiet).await.expect("turn");
+        assert!(!a.keep_cut_answer(), "an answer that ended is kept whole once, not again as cut");
+        assert_eq!(kept.lock().expect("lock").len(), 2);
+        // The stream of the next answer, as far as it got when its turn was dropped.
+        let mut quiet = Quiet;
+        let stream = |a: &mut Agent, quiet: &mut Quiet, reasoning: &str, text: &str| {
+            let mut sink = EventSink {
+                events: quiet,
+                recorder: None,
+                streamed: &mut a.streamed,
+                kept: std::time::Instant::now(),
+                said: Arc::default(),
+            };
+            sink.reasoning(reasoning);
+            sink.text(text);
+        };
+        stream(&mut a, &mut quiet, "it asks why", " \n");
+        assert!(!a.keep_cut_answer(), "thinking alone is no answer");
+        stream(&mut a, &mut quiet, "it asks why", "Half an ans");
+        assert!(a.keep_cut_answer());
+        let last = a.history.last().expect("kept");
+        assert_eq!(
+            (last.role, last.content.as_str(), last.reasoning.as_deref()),
+            (ca_llm::Role::Assistant, "Half an ans", Some("it asks why"))
+        );
+        assert_eq!(a.notes.last(), Some(&false), "the session's own, not a note");
+        assert_eq!(kept.lock().expect("lock").len(), 3);
+        assert!(!a.keep_cut_answer(), "kept once");
     }
 }

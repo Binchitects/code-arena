@@ -119,6 +119,10 @@ pub fn thread_of(ui: Ui, m: &Value) -> Vec<Item> {
             Some("mark") if msg["type"] == "compaction" => items.push(super::compaction::kept(ui, msg)),
             _ => {}
         }
+        // A turn's last message says how it ended, as the turn's end said it when it came.
+        if let Some(kind) = super::answer::end_line(msg["ended"].as_str().unwrap_or(""), msg["error"].as_str()) {
+            items.push(Item { id: ui.id(), kind });
+        }
     }
     items
 }
@@ -138,6 +142,47 @@ mod tests {
         let items = thread_of(ui, &m);
         assert_eq!(items.len(), 3);
         assert!(matches!(&items[1].kind, Kind::Compaction { after_q: 1, summary, .. } if summary == "So far: one."));
+    }
+
+    #[test]
+    fn a_thread_read_back_says_how_each_turn_ended_after_its_last_message() {
+        let ui = crate::state::Ui::new();
+        let m = serde_json::json!({"messages": [
+            {"role": "user", "text": "one", "q": 1},
+            {"role": "assistant", "text": "Half an ans", "turn": 1, "ended": "stopped"},
+            {"role": "user", "text": "two", "q": 2},
+            {"role": "tool", "text": "This call did not end", "turn": 2, "ended": "interrupted"},
+            {"role": "user", "text": "three", "q": 3, "ended": "failed", "error": "the gateway said 400"},
+            {"role": "user", "text": "four", "q": 4},
+            {"role": "assistant", "text": "Done.", "turn": 4, "ended": "ok"},
+            {"role": "user", "text": "five", "q": 5},
+            {"role": "assistant", "text": "Work", "turn": 5, "ended": "running"}]});
+        let shown: Vec<String> = thread_of(ui, &m)
+            .iter()
+            .map(|i| match &i.kind {
+                Kind::User(_) => "?".into(),
+                Kind::Assistant(_) => "answer".into(),
+                Kind::Notice(t) => format!("notice: {t}"),
+                Kind::Error(t) => format!("error: {t}"),
+                _ => "other".into(),
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "?",
+                "answer",
+                "notice: Stopped.",
+                "?",
+                "error: Interrupted: Code Arena closed before the turn ended.",
+                "?",
+                "error: the gateway said 400",
+                "?",
+                "answer",
+                "?",
+                "answer"
+            ]
+        );
     }
 
     #[test]

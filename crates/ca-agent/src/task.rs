@@ -396,6 +396,7 @@ impl Tool for TaskTool {
             window: crew.window.clone(),
             aside: None,
             notes: vec![],
+            streamed: Default::default(),
             tags: vec![],
             skip: Arc::default(),
             second_reading: false,

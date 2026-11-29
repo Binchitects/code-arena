@@ -255,6 +255,11 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             p.agent.turn(&prompt, &mut progress).await
         };
         crate::session::keep_window(app, &p);
+        let error = result.as_ref().err().map(ToString::to_string).unwrap_or_default();
+        let ended = if result.is_ok() { crate::session::Ended::Ok } else { crate::session::Ended::Failed(&error) };
+        if let Ok(store) = p.store.lock() {
+            crate::session::end_turn(&store, &p.session, ended);
+        }
         // A turn that failed leaves its refusals with the agent; its sub-agents' are the crew's.
         let mut more = match &result {
             Ok(out) => out.refused.clone(),

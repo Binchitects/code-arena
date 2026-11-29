@@ -16,8 +16,8 @@ pub enum State {
     Failed,
     /// The person, the mode or a hook said no.
     Denied,
-    /// The turn ended before it ran.
-    NotRun,
+    /// Its turn was stopped, or Code Arena closed, before it ended: it may not have run, or run only in part.
+    Interrupted,
 }
 
 /// Where a call stands; `running` says whether its turn still runs (a call not ended in a turn that ended did not
@@ -25,14 +25,14 @@ pub enum State {
 pub fn state(t: &Tool, running: bool) -> State {
     if !t.done {
         return match (running, t.status.as_str()) {
-            (false, _) => State::NotRun,
+            (false, _) => State::Interrupted,
             (true, "waiting") => State::Waiting,
             (true, _) => State::Running,
         };
     }
     match t.status.as_str() {
         "denied" => State::Denied,
-        "skipped" => State::NotRun,
+        "skipped" => State::Interrupted,
         _ if !t.ok => State::Failed,
         _ => State::Done,
     }
@@ -77,7 +77,7 @@ pub fn status(t: &Tool, state: State, secs: u64) -> String {
         },
         State::Denied => "Not allowed".into(),
         State::Failed => "Failed".into(),
-        State::NotRun => "Not run".into(),
+        State::Interrupted => "Interrupted".into(),
         State::Done => {
             let parts: Vec<String> = count(t).into_iter().chain((t.ms > 0).then(|| took(t.ms))).collect();
             parts.join(" · ")
@@ -437,11 +437,14 @@ mod tests {
     }
 
     #[test]
-    fn a_call_says_where_it_stands_and_one_not_ended_in_a_turn_that_ended_did_not_run() {
+    fn a_call_says_where_it_stands_and_one_not_ended_in_a_turn_that_ended_was_interrupted() {
         let waiting = Tool { status: "waiting".into(), ok: true, ..Tool::default() };
         assert_eq!(state(&waiting, true), State::Waiting);
         assert_eq!(status(&waiting, State::Waiting, 0), "Waiting for you");
-        assert_eq!(state(&waiting, false), State::NotRun);
+        assert_eq!(state(&waiting, false), State::Interrupted);
+        // Read back with the result its turn's end gave it: the same.
+        let cut = Tool { done: true, ok: false, status: "skipped".into(), ..Tool::default() };
+        assert_eq!(status(&cut, state(&cut, true), 0), "Interrupted");
         let mut running = Tool { ok: true, ..Tool::default() };
         assert_eq!(status(&running, state(&running, true), 3), "Running · 3s");
         running.progress = Some(Progress { done: 2, total: 5, message: String::new() });

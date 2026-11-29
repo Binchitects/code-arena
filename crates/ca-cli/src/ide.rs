@@ -507,6 +507,7 @@ fn thread_page(
             (m.seq, v)
         })
         .unzip();
+    turn_ends_last(&mut messages);
     // What the latest compaction covers, and its mark.
     if let Ok(Some((through, summary))) = store.last_compaction(session) {
         let after_q = crate::ide_chat::compaction::after_q(&numbers, through);
@@ -514,6 +515,21 @@ fn thread_page(
         crate::ide_chat::compaction::mark(&mut messages, &seqs, &mark, before_turn.is_none());
     }
     (messages, page.turns_before, page.first_turn)
+}
+
+/// How each turn ended (`ended`, `error`), kept with its request, said with the turn's last message instead: where
+/// the faces draw it.
+fn turn_ends_last(messages: &mut [Value]) {
+    for i in 0..messages.len() {
+        let Some(ended) = messages[i].as_object_mut().and_then(|o| o.remove("ended")) else { continue };
+        let error = messages[i].as_object_mut().and_then(|o| o.remove("error"));
+        let turn = messages[i]["turn"].clone();
+        let last = (i..messages.len()).take_while(|&j| messages[j]["turn"] == turn).last().unwrap_or(i);
+        messages[last]["ended"] = ended;
+        if let Some(e) = error.filter(|e| !e.is_null()) {
+            messages[last]["error"] = e;
+        }
+    }
 }
 
 /// An earlier page of the thread (`older{before_turn}`), read off the loop: `older{messages, earlier, first_turn,
@@ -1471,12 +1487,28 @@ async fn turn(
     if let Ok(mut g) = w.pending.lock() {
         g.clear();
     }
-    // Stopped: the calls it left running or waiting get their result now, kept beside them.
+    // Stopped: the calls it left running or waiting get their result now, kept beside them, and what the answer it
+    // was writing got to is kept as its answer.
     if result.is_none() {
         p.agent.close_open_calls();
+        p.agent.keep_cut_answer();
     }
     if let Some(at) = at {
         keep_details(p, at, &sent);
+    }
+    // How it ended, kept with its request. The IDE ending during it is not the person's Stop.
+    let error = match &result {
+        Some(Err(e)) => e.to_string(),
+        _ => String::new(),
+    };
+    let ended = match &result {
+        Some(Ok(_)) => session::Ended::Ok,
+        Some(Err(_)) => session::Ended::Failed(&error),
+        None if w.quit => session::Ended::Interrupted,
+        None => session::Ended::Stopped,
+    };
+    if let Ok(store) = p.store.lock() {
+        session::end_turn(&store, &p.session, ended);
     }
     events.thought_ends(result.is_none());
     crate::ide_diffs::Diffs::keep(sh, &p.store);
@@ -1547,6 +1579,23 @@ fn keep_details(p: &Prepared, at: i64, sent: &Sent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_a_turn_ended_is_said_with_its_last_message_not_its_request() {
+        let mut messages = vec![
+            json!({"role": "user", "turn": 1, "ended": "failed", "error": "no model"}),
+            json!({"role": "user", "turn": 2, "ended": "stopped", "error": null}),
+            json!({"role": "assistant", "turn": 2}),
+            json!({"role": "tool", "turn": 2}),
+            json!({"role": "user", "turn": 3}),
+        ];
+        turn_ends_last(&mut messages);
+        assert_eq!(messages[0], json!({"role": "user", "turn": 1, "ended": "failed", "error": "no model"}));
+        assert_eq!(messages[1], json!({"role": "user", "turn": 2}));
+        assert_eq!(messages[2], json!({"role": "assistant", "turn": 2}));
+        assert_eq!(messages[3], json!({"role": "tool", "turn": 2, "ended": "stopped"}));
+        assert_eq!(messages[4], json!({"role": "user", "turn": 3}));
+    }
 
     #[test]
     fn a_kept_request_is_shown_with_its_details_as_a_note_or_as_read_meanwhile() {

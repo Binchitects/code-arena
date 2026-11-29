@@ -1,6 +1,6 @@
 //! An answer's calls, each a card that opens, as VS Code's chat draws a tool's run: its tool's icon, its title and
 //! main argument, and where it stands ("Waiting for you", "Running" with its seconds and a bar, "Not allowed",
-//! "Failed", "Not run", or its count and time). Opened, it says what it was asked with and what it gave. Ended calls
+//! "Failed", "Interrupted", or its count and time). Opened, it says what it was asked with and what it gave. Ended calls
 //! in a row fold into one line ("Used 5 tools · read_file ×3, grep, run_shell"), and a read or an edit has a chip of
 //! its file under it. What each says is worked out in `calls.rs`.
 
@@ -244,7 +244,7 @@ fn state_icon(ui: Ui, st: Memo<State>, tick: RwSignal<u64>) -> impl IntoView {
                 State::Running => "loading",
                 State::Done => "check",
                 State::Failed => "error",
-                State::Denied | State::NotRun => "circle-slash",
+                State::Denied | State::Interrupted => "circle-slash",
             };
             icon(name, 14.0)
                 .style(move |st| {
@@ -600,8 +600,8 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
     false
 }
 
-/// A call not ended when its turn ended, said as one that did not run: so the next turn's start does not make it
-/// run again.
+/// A call not ended when its turn ended, said as one its turn's end interrupted: so the next turn's start does not
+/// make it run again.
 fn settle(t: &mut Tool) {
     if !t.done {
         t.done = true;
@@ -613,7 +613,7 @@ fn settle(t: &mut Tool) {
 
 /// A kept step's calls, as the session says them: each with what it kept of it (`tool_calls`), else by their
 /// names alone (`tools`).
-/// One that has not ended in a turn that has (`running` false) did not run.
+/// One that has not ended in a turn that has (`running` false) was interrupted.
 pub(super) fn kept(msg: &Value, running: bool) -> Vec<Tool> {
     match msg["tool_calls"].as_array() {
         Some(all) => all
@@ -696,15 +696,15 @@ mod tests {
         ]});
         let calls = kept(&step, true);
         assert_eq!((calls[0].ms, calls[0].done, calls[1].done), (5, true, false));
-        // In a turn that ended, one not ended did not run, and stays so when another turn runs.
+        // In a turn that ended, one not ended was interrupted, and stays so when another turn runs.
         let calls = kept(&step, false);
-        assert_eq!(calls::state(&calls[1], true), State::NotRun);
+        assert_eq!(calls::state(&calls[1], true), State::Interrupted);
         assert_eq!(calls::state(&calls[0], true), State::Done);
         assert_eq!(kept(&json!({"tools": ["grep"]}), false)[0].name, "grep");
     }
 
     #[test]
-    fn a_call_cut_off_by_its_turns_end_did_not_run_and_an_id_used_again_is_a_call_of_its_own() {
+    fn a_call_cut_off_by_its_turns_end_was_interrupted_and_an_id_used_again_is_a_call_of_its_own() {
         let ui = Ui::new();
         let send: Send = std::rc::Rc::new(|_| {});
         let said = |v: Value| take(ui, &v, &send);
@@ -716,7 +716,7 @@ mod tests {
         let now = answer.tools.get_untracked();
         assert_eq!(now.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["grep", "run_shell"]);
         assert_eq!((now[0].text.as_str(), calls::state(&now[0], true)), ("a", State::Done));
-        assert_eq!((calls::state(&now[1], true), now[1].began), (State::NotRun, None));
+        assert_eq!((calls::state(&now[1], true), now[1].began), (State::Interrupted, None));
     }
 
     #[test]

@@ -645,6 +645,52 @@ pub fn say_notices(notices: &Notices, ui: crate::ui::Ui) {
     }
 }
 
+/// How a turn ended, kept beside its request (`details.ended`, with `error` for a failed one): the faces say it
+/// again when the thread is read back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended<'a> {
+    Ok,
+    Failed(&'a str),
+    /// The person stopped it.
+    Stopped,
+    /// Code Arena ended (closed, or was killed) before the turn did.
+    Interrupted,
+}
+
+/// What a request's `ended` says while its turn runs.
+const OPEN: &str = "running";
+
+fn mark_turn(store: &Store, session: &str, seq: i64, ended: &serde_json::Value) {
+    let mut fields = serde_json::Map::new();
+    fields.insert("ended".into(), ended.clone());
+    let _ = store.merge_details(session, seq, &fields);
+}
+
+/// The session's last turn's request, when that turn is still open: its place.
+fn open_turn(store: &Store, session: &str) -> Option<i64> {
+    let page = store.page(session, 1, None).ok()?;
+    let request = page.messages.first().filter(|m| m.message.role == ca_llm::Role::User)?.seq;
+    let details = store.details(session, request).ok()?.remove(&request)?;
+    (details["ended"] == OPEN).then_some(request)
+}
+
+/// Keeps how the session's last turn ended beside its request, when that turn is open: one that already ended (a
+/// hook blocked the next request before it was kept) or that never was (taken in from Arena) is left as it is.
+/// Whether it was open.
+pub fn end_turn(store: &Store, session: &str, ended: Ended<'_>) -> bool {
+    let Some(request) = open_turn(store, session) else { return false };
+    let mut fields = serde_json::Map::new();
+    let (word, error) = match ended {
+        Ended::Ok => ("ok", None),
+        Ended::Failed(e) => ("failed", Some(e)),
+        Ended::Stopped => ("stopped", None),
+        Ended::Interrupted => ("interrupted", None),
+    };
+    fields.insert("ended".into(), json!(word));
+    fields.insert("error".into(), error.map_or(serde_json::Value::Null, |e| json!(e)));
+    store.merge_details(session, request, &fields).is_ok()
+}
+
 /// Keeps each message in the session's store as it is added.
 pub struct StoreRecorder {
     pub store: Arc<Mutex<Store>>,
@@ -658,6 +704,10 @@ impl Recorder for StoreRecorder {
         let s = self.store.lock().ok()?;
         match s.append(&self.session, message, begins_turn) {
             Ok(seq) => {
+                // A request is open until its turn says how it ended (`end_turn`).
+                if begins_turn {
+                    mark_turn(&s, &self.session, seq, &json!(OPEN));
+                }
                 drop(s);
                 if let Some(sync) = &self.sync {
                     sync.poke();
@@ -803,8 +853,14 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     };
     let (session, history, resumed) = match (session, resumed) {
         (Some(id), Some(())) => {
-            if store.recover_draft(&id)?.is_some() {
-                ui.say(&ui.yellow("The last answer was being written when Code Arena closed: what it got to is kept."));
+            // A turn still open is one Code Arena closed during: what its answer got to is kept, and how it ended.
+            if open_turn(&store, &id).is_some() {
+                if store.recover_draft(&id)?.is_some() {
+                    ui.say(
+                        &ui.yellow("The last answer was being written when Code Arena closed: what it got to is kept."),
+                    );
+                }
+                end_turn(&store, &id, Ended::Interrupted);
             }
             let (h, said) = model_history(&store, &id)?;
             (id, h, Some(said))
@@ -960,6 +1016,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         window,
         aside: Some(Box::new(StoreRecorder { store: store.clone(), session: session.clone(), sync: None })),
         notes: vec![],
+        streamed: Default::default(),
         tags: vec![],
         skip: Arc::default(),
         second_reading: app.settings.bool(&schema::PLAN_SECOND_READING),
@@ -1258,4 +1315,44 @@ pub fn rewind_to(p: &mut Prepared, n: usize, code: bool, chat: bool) -> anyhow::
         p.agent.history = history;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ended(store: &Arc<Mutex<Store>>, id: &str, seq: i64) -> serde_json::Value {
+        let details = store.lock().expect("lock").details(id, seq).expect("details");
+        details.get(&seq).map(|d| json!({"ended": d["ended"], "error": d["error"]})).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_turn_is_open_from_its_request_until_it_ends_and_then_ends_only_once() {
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "qwen", "ask").expect("session");
+        let mut r = StoreRecorder { store: store.clone(), session: id.clone(), sync: None };
+        let first = r.record(&Message::user("one"), true).expect("kept");
+        r.record(&Message::assistant("half"), false);
+        assert_eq!(ended(&store, &id, first)["ended"], "running");
+        assert!(end_turn(&store.lock().expect("lock"), &id, Ended::Stopped));
+        assert_eq!(ended(&store, &id, first), json!({"ended": "stopped", "error": null}));
+        // A next request a hook blocked was never kept: the turn before keeps how it ended.
+        assert!(!end_turn(&store.lock().expect("lock"), &id, Ended::Failed("A hook blocked the message: no")));
+        assert_eq!(ended(&store, &id, first)["ended"], "stopped");
+
+        let second = r.record(&Message::user("two"), true).expect("kept");
+        assert!(end_turn(&store.lock().expect("lock"), &id, Ended::Failed("the gateway said 400")));
+        assert_eq!(ended(&store, &id, second), json!({"ended": "failed", "error": "the gateway said 400"}));
+    }
+
+    #[test]
+    fn a_turn_taken_in_from_elsewhere_was_never_open_and_is_left_as_it_is() {
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let s = store.lock().expect("lock");
+        let id = s.create("/f", "qwen", "ask").expect("session");
+        let seq = s.append(&id, &Message::user("typed in Arena"), true).expect("kept");
+        assert!(!end_turn(&s, &id, Ended::Interrupted));
+        drop(s);
+        assert_eq!(ended(&store, &id, seq), serde_json::Value::Null);
+    }
 }

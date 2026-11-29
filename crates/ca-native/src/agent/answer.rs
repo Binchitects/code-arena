@@ -104,17 +104,29 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                     }
                 }
             });
-            if m["ok"] != true {
-                if m["stopped"] == true {
-                    ui.push(Kind::Notice("Stopped.".into()));
-                } else {
-                    ui.push(Kind::Error(m["error"].as_str().unwrap_or("The turn failed.").to_string()));
-                }
+            let ended = match (m["ok"] == true, m["stopped"] == true) {
+                (true, _) => "ok",
+                (false, true) => "stopped",
+                (false, false) => "failed",
+            };
+            if let Some(line) = end_line(ended, m["error"].as_str()) {
+                ui.push(line);
             }
         }
         _ => {}
     }
     false
+}
+
+/// The line a turn that did not end well leaves under it, by how it ended as the session says it (`ended`:
+/// "stopped", "failed" with its `error`, "interrupted"): none for one that ended well, or still runs.
+pub(super) fn end_line(ended: &str, error: Option<&str>) -> Option<Kind> {
+    match ended {
+        "stopped" => Some(Kind::Notice("Stopped.".into())),
+        "failed" => Some(Kind::Error(error.unwrap_or("The turn failed.").to_string())),
+        "interrupted" => Some(Kind::Error("Interrupted: Code Arena closed before the turn ended.".into())),
+        _ => None,
+    }
 }
 
 /// The answer of the last question: the last answer in the thread, none when a request comes after it.
