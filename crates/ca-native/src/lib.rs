@@ -16,6 +16,7 @@ mod accessibility;
 mod accounts;
 mod activity_bar;
 mod agent;
+mod anim;
 mod assistants;
 mod automation;
 mod badges;

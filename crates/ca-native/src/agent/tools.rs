@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use floem::AnyView;
 use floem::IntoView;
-use floem::action::exec_after;
 use floem::reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
 use floem::views::{Decorators, dyn_container, dyn_stack, empty, h_stack, label, v_stack, v_stack_from_iter};
@@ -19,9 +18,6 @@ use crate::icons::icon;
 use crate::model::{Answer, Kind, Progress, Tool};
 use crate::state::{Send, Ui};
 use crate::widgets::{MONO_FONT, bold, caps};
-
-/// How often a running call's seconds, spinner and bar move.
-const TICK: Duration = Duration::from_millis(100);
 
 /// After how long a call that says nothing of its progress shows a bar that moves.
 const BAR_AFTER: Duration = Duration::from_millis(1500);
@@ -74,11 +70,11 @@ fn clock(ui: Ui, tools: RwSignal<Vec<Tool>>) -> RwSignal<u64> {
     let busy = move || {
         ui.running.get_untracked() && tools.with_untracked(|ts| ts.iter().any(|t| t.began.is_some() && !t.done))
     };
-    fn go(tick: RwSignal<u64>, generation: RwSignal<u64>, g: u64, busy: impl Fn() -> bool + Copy + 'static) {
-        exec_after(TICK, move |_| {
+    fn go(ui: Ui, tick: RwSignal<u64>, generation: RwSignal<u64>, g: u64, busy: impl Fn() -> bool + Copy + 'static) {
+        crate::anim::after(ui, 1, move || {
             if generation.get_untracked() == g && busy() {
                 tick.update(|n| *n += 1);
-                go(tick, generation, g, busy);
+                go(ui, tick, generation, g, busy);
             }
         });
     }
@@ -86,7 +82,7 @@ fn clock(ui: Ui, tools: RwSignal<Vec<Tool>>) -> RwSignal<u64> {
         let now = ui.running.get() && tools.with(|ts| ts.iter().any(|t| t.began.is_some() && !t.done));
         if now && was != Some(true) {
             generation.update(|g| *g += 1);
-            go(tick, generation, generation.get_untracked(), busy);
+            go(ui, tick, generation, generation.get_untracked(), busy);
         }
         now
     });

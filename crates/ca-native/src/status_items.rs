@@ -9,10 +9,7 @@
 //! `driver_stopped` (said by the window when the session's messages end), and the window's own signals (the mode,
 //! the model, the jobs running). Nothing is taken away from the parts after this one.
 
-use std::time::Duration;
-
 use floem::IntoView;
-use floem::action::exec_after;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
 use floem::views::{Decorators, container, h_stack, label};
@@ -34,8 +31,6 @@ pub const PICK_MODEL: &str = "workbench.action.chat.openModelPicker";
 /// What the remote item offers, when their parts have added them.
 const OPEN_FOLDER: &str = "workbench.action.files.openFolder";
 const OPEN_RECENT: &str = "workbench.action.openRecent";
-/// How often the spinners turn.
-const TICK: Duration = Duration::from_millis(100);
 
 /// What the items keep of the session.
 #[derive(Clone, Copy)]
@@ -124,7 +119,7 @@ fn clock(ui: Ui, me: Items) {
     }
     me.ticking.set(true);
     fn go(ui: Ui, me: Items) {
-        exec_after(TICK, move |_| {
+        crate::anim::after(ui, 1, move || {
             if !ui.running.get_untracked() && ui.jobs.with_untracked(Vec::is_empty) {
                 me.ticking.set(false);
                 return;

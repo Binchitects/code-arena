@@ -371,10 +371,11 @@ pub fn follow(
         }
         now
     });
-    let hidden = editor.cursor_info.hidden;
+    // A caret that does not blink stops its timer at its first blink, so it repaints the window no more.
+    let caret = editor.cursor_info.clone();
     create_effect(move |_| {
-        if hidden.get() && o.with(|o| o.solid_caret) {
-            hidden.set(false);
+        if caret.hidden.get() && o.with(|o| o.solid_caret) {
+            caret.stop();
         }
     });
     let id = ViewId::new();
@@ -531,6 +532,44 @@ mod tests {
         assert_eq!(line_highlight(&json!("none")), (false, false));
         assert_eq!(zoomed(10.0, 2), 12.0);
         assert_eq!(zoomed(10.0, -9), 5.0);
+    }
+
+    #[test]
+    fn only_the_focused_editors_caret_blinks_and_a_solid_one_arms_no_timer() {
+        use floem::action::TimerToken;
+
+        crate::icons::load();
+        // Floem's first timer of a process gets the token that means "none": taken here, so none is mistaken.
+        TimerToken::next();
+        let armed = |e: &Editor| e.cursor_info.blink_timer.get_untracked() != TimerToken::INVALID;
+        // Editors the person is not typing in (the Find box, the chat's box, a group in the background) arm no
+        // blink timer, made or moved: each blink repaints the whole window.
+        let eds: Vec<_> = (0..3).map(|_| floem::views::text_editor("one\ntwo\n")).collect();
+        let ed = eds[0].editor().clone();
+        let blinking = eds.iter().filter(|e| armed(e.editor())).count();
+        println!("blink timers armed by 3 editors without the focus: {blinking}");
+        assert_eq!(blinking, 0, "unfocused editors arm timers");
+        ed.cursor.update(|c| c.set_offset(4, false, false));
+        assert!(!armed(&ed), "a caret moved in an unfocused editor arms a timer");
+        // The one with the focus blinks with one timer, and stops with its caret drawn once the focus goes.
+        ed.editor_view_focused.notify();
+        assert!(armed(&ed) && !ed.cursor_info.hidden.get_untracked());
+        assert_eq!(eds.iter().filter(|e| armed(e.editor())).count(), 1);
+        ed.cursor_info.hidden.set(true);
+        ed.editor_view_focus_lost.notify();
+        assert!(!armed(&ed) && !ed.cursor_info.hidden.get_untracked());
+        // A caret that does not blink (`editor.cursorBlinking: solid`) stops its timer at its first blink.
+        let (ui, _, _) = window();
+        let o = create_memo(move |_| Options { solid_caret: true, ..read(ui, None) });
+        let doc = Rc::new(floem::views::editor::text_document::TextDocument::new(ui.scope, ""));
+        let _view = follow(ui, floem::views::empty(), &ed, Colours::new(doc, ""), o);
+        ed.editor_view_focused.notify();
+        let (token, before) = (ed.cursor_info.blink_timer.get_untracked(), floem::action::timers_armed());
+        ed.cursor_info.blinked(token);
+        let rearmed = floem::action::timers_armed() - before;
+        println!("blink timers armed again by a solid caret's first blink: {rearmed}");
+        assert!(rearmed == 0 && !armed(&ed), "a solid caret keeps blinking");
+        assert!(!ed.cursor_info.hidden.get_untracked(), "a solid caret is hidden");
     }
 
     #[test]

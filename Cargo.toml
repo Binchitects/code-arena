@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Crates copied from crates.io to carry a small fix (each folder's README says which and why): not ours to lint.
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.6.0"
@@ -76,6 +78,8 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
+# Floem with its idle timers stopped: third_party/floem/README.md says what changed and why.
 # Floem's GPU renderer with cubic curves drawn and a software GPU allowed for the UI tests (third_party/floem_vger_renderer/README.md).
 [patch.crates-io]
+floem = { path = "third_party/floem" }
 floem_vger_renderer = { path = "third_party/floem_vger_renderer" }

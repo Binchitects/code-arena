@@ -309,7 +309,7 @@ fn tick(ui: Ui) {
         return;
     }
     f.tick.update(|n| *n = n.wrapping_add(1));
-    floem::action::exec_after(std::time::Duration::from_millis(530), move |_| tick(ui));
+    crate::anim::after(ui, 5, move || tick(ui));
 }
 
 /// A message's words as Copy gives them: a question as it was typed, an answer as the model wrote it.
