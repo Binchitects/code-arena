@@ -1352,6 +1352,9 @@ mod tests {
         let (_view, back) = input(ui, send.clone(), create_rw_signal(Rect::ZERO));
         let me = ui.state::<Composer>();
         let editor = me.live.get_untracked().expect("the box is drawn");
+        // The box as wide as it is drawn: it wraps at its width, and a box never laid out is 0 px wide, so its rows
+        // would hang on the fonts of the machine the test runs on (one glyph a row where they are found).
+        editor.viewport.set(Rect::new(0.0, 0.0, 600.0, 120.0));
         assert_eq!(editor.editor_view_id.get_untracked(), Some(back));
         assert_eq!(text(ui), "typed before the view was drawn");
         assert_eq!(editor.cursor.with_untracked(|c| c.offset()), text(ui).len());
