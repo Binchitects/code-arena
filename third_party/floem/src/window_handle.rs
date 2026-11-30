@@ -605,6 +605,8 @@ impl WindowHandle {
 
         self.process_update_no_paint();
         self.paint();
+        // Code Arena: what waited for a frame to be drawn goes on (`action::after_paint`).
+        crate::action::painted();
 
         // Request a new frame if there's any scheduled updates.
         if !self.app_state.scheduled_updates.is_empty() {

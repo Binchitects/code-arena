@@ -244,11 +244,13 @@ fn watch_disk(ui: Ui, send: Send) {
 }
 
 /// Each message that comes in is taken in, once, a slice of them a frame (`inbox`): the window is called by a trigger
-/// when some are waiting and takes them for `budget`; when some are left it takes them on the window's timer, which
-/// comes after the frame is drawn and the keys and clicks waiting are read (called again at once, the window would
-/// on some systems take the next slice before it draws). What taking them reads is not followed: were it, a signal a
-/// part read while it took a message would have the messages taken again the next time that signal is set (an
-/// answer's words written twice). The trigger, for a test to pull as the window's loop does.
+/// when some are waiting and takes them for `budget`; when some are left it takes them after the window's next
+/// frame is drawn (`after_frame`), and the keys and clicks waiting are read. On the window's timer alone the next
+/// slice came before the frame: the timer was armed as the slice was taken, so it was due once the slice was laid
+/// out, and slice after slice was laid out with no frame drawn (nor a key typed meanwhile) until the last. What
+/// taking them reads is not followed: were it, a signal a part read while it took a message would have the messages
+/// taken again the next time that signal is set (an answer's words written twice). The trigger, for a test to pull
+/// as the window's loop does.
 fn take_incoming(
     ui: Ui,
     send: Send,
@@ -276,6 +278,27 @@ fn window_later() -> Later {
     Rc::new(|after, then| {
         floem::action::exec_after(after, move |_| then());
     })
+}
+
+/// How long a slice left waits for a frame that is not drawn (the window hidden, or nothing it changed shown): longer
+/// than a slice is laid out and drawn in.
+const FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// What is done once the window's next frame is drawn (and the events that came meanwhile handled), or `FRAME_WAIT`
+/// later when none is: once, whichever comes first.
+fn after_frame() -> Later {
+    Rc::new(|_, then| {
+        let (painted, waited) = first_of(then);
+        floem::action::after_paint(painted);
+        floem::action::exec_after(FRAME_WAIT, move |_| waited());
+    })
+}
+
+/// `then` as two ways to it, of which only the first taken runs it.
+fn first_of(then: Then) -> (impl FnOnce(), impl FnOnce()) {
+    let once = Rc::new(std::cell::Cell::new(Some(then)));
+    let other = once.clone();
+    (move || once.take().into_iter().for_each(|then| then()), move || other.take().into_iter().for_each(|then| then()))
 }
 
 /// The system's close of the main window (Alt+F4, the window manager's Close) is File > Exit: the window goes once
@@ -311,7 +334,7 @@ fn app(
     let send: Send = Rc::new(move |v: Value| {
         let _ = out.send((NATIVE, v));
     });
-    take_incoming(ui, send.clone(), inbox, window_later(), inbox::BUDGET);
+    take_incoming(ui, send.clone(), inbox, after_frame(), inbox::BUDGET);
     ui.out.set(Some(send.clone()));
     send(json!({"type": "hello"}));
     docking::set_send(send.clone());
@@ -448,8 +471,11 @@ mod tests {
         let start = (written.get(), taken.get());
         // The model streams 500 words and a command prints 300 lines before the window is free to take them.
         let clock = std::time::Instant::now();
+        let mut words = 0;
         for n in 0..500 {
-            inbox.put(json!({"type": "text", "delta": format!(" w{n}")}));
+            let w = format!(" w{n}");
+            words += w.len();
+            inbox.put(json!({"type": "text", "delta": w}));
         }
         for n in 0..300 {
             inbox.put(json!({"type": "term_out", "id": 7, "data": format!("line {n}\r\n")}));
@@ -465,10 +491,40 @@ mod tests {
             "burst of 800 messages: {taken} taken in over {slices} slices in {spent:?}, the answer's words written \
              {written} times"
         );
-        assert_eq!(taken, 2, "one message for the words, one for the output");
-        assert_eq!(written, 1);
+        // The words in as few pieces as they fit in (each cut between words), and the output in one message.
+        let pieces = words.div_ceil(inbox::PIECE - 4);
+        assert!(words > inbox::PIECE && taken > 2 && taken <= 1 + pieces, "{taken} taken, {pieces} pieces at most");
+        assert_eq!(written, taken - 1, "the words written once a piece");
         assert!(answer.text.get_untracked().ends_with(" w499"));
         ext::after("test.burst", |_, _, _| {});
+    }
+
+    /// What a slice leaves waits for the next frame drawn, not for a timer that comes due while the slice is laid
+    /// out: nothing runs when it is asked for, one timer is armed (for a window that draws no frame), and of the frame
+    /// and that timer only the first runs it.
+    #[test]
+    fn what_a_slice_leaves_waits_for_the_next_frame_and_runs_once() {
+        use std::cell::Cell;
+        let ran = Rc::new(Cell::new(0));
+        let timers = floem::action::timers_armed();
+        {
+            let ran = ran.clone();
+            after_frame()(std::time::Duration::ZERO, Box::new(move || ran.set(ran.get() + 1)));
+        }
+        assert_eq!((ran.get(), floem::action::timers_armed() - timers), (0, 1), "nothing yet; the fallback armed");
+        for (painted_first, n) in [(true, 1), (false, 1)] {
+            let ran = Rc::new(Cell::new(0));
+            let r = ran.clone();
+            let (painted, waited) = first_of(Box::new(move || r.set(r.get() + 1)));
+            if painted_first {
+                painted();
+                waited();
+            } else {
+                waited();
+                painted();
+            }
+            assert_eq!(ran.get(), n);
+        }
     }
 
     #[test]

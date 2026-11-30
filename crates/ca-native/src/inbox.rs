@@ -1,7 +1,13 @@
 //! The session's messages on their way into the window. The thread that reads them puts each in a queue, joined to
 //! the one before it when the two say one thing (an answer's words as they come, one terminal's output), and the
 //! window takes them a slice at a time: a few milliseconds' worth, then a frame is drawn and keys are read before
-//! the rest is taken. So a burst (a long answer streamed, a build's log in the terminal) never holds the window.
+//! the rest is taken. So a burst (a long answer streamed, a build's log in the terminal) never holds the window. An
+//! answer's words joined into one long message are taken a piece at a time ([`PIECE`]), and a slice takes at most
+//! [`WORDS_A_FRAME`] of them: taking words is quick, laying them out after is not (the clock of a slice does not see
+//! it), so the words of a burst are laid out and drawn over a few frames, a key typed meanwhile drawn between them.
+//! What waits is bounded: past [`MOST_WAITING`] messages (or [`MOST_WORDS`] bytes of words) the turn's own messages
+//! are let go and the window is told it is `behind` (it asks for the session's state, the turn so far said again),
+//! as when the session's channel itself leaves it behind.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -12,17 +18,76 @@ use serde_json::Value;
 /// How long the window takes messages for before it lets a frame be drawn and takes the rest after it.
 pub const BUDGET: Duration = Duration::from_millis(4);
 
+/// The most bytes of an answer's words (or thinking) taken in as one message: more that came joined is taken a piece
+/// at a time, each piece a message of its own, so the budget is looked at between them.
+pub const PIECE: usize = 1024;
+
+/// The words (and thinking) a slice takes: pieces until it has this many bytes, so two pieces when the first was cut
+/// short at a word's end. Measured off-screen on the software renderer, the frame after such a slice of an answer's
+/// words is laid out in about 18 ms and drawn in about 11, so a key typed while a long answer streams is drawn within
+/// about 30 ms (with twice as many words a slice, about 43 ms).
+pub const WORDS_A_FRAME: usize = PIECE;
+
+/// The most messages that wait, as many as the session's channel holds for the window before it is left behind.
+pub const MOST_WAITING: usize = 4096;
+
+/// The most bytes of an answer's words and thinking that wait (a terminal's output is held to its own most).
+pub const MOST_WORDS: usize = 64 << 20;
+
+/// The turn's own messages, which the session says again (`state` and the turn so far) once the window is `behind`:
+/// what is let go when too much waits.
+const REBUILT: &[&str] =
+    &["text", "reasoning", "thought", "tool_waiting", "tool_start", "tool_progress", "tool_end", "step_end"];
+
 /// What calls the window to take what has come in (in the window, its trigger registered with Floem).
 type Wake = Box<dyn Fn() + std::marker::Send>;
 
 #[derive(Default)]
 struct Queue {
     waiting: VecDeque<Value>,
+    /// How much of the first message's words its pieces took already.
+    cut: usize,
+    /// The bytes of words (and thinking) waiting.
+    words: usize,
     /// The window was called to take what is waiting and has not yet found the queue empty.
     called: bool,
+    /// A `behind` waits: the turn's messages that come meanwhile are let go (the state it asks for says them again).
+    behind: bool,
     wake: Option<Wake>,
     /// How many messages were joined to the one before them (for the tests).
     joined: usize,
+    /// How many were let go for want of room (for the tests).
+    dropped: usize,
+}
+
+impl Queue {
+    /// Past the most that may wait: the turn's own messages let go, and one `behind` put after the rest.
+    /// Once behind, the turn's messages are let go as they come, and what else waits is what must be taken.
+    fn bound(&mut self) {
+        if self.behind || (self.waiting.len() <= MOST_WAITING && self.words <= MOST_WORDS) {
+            return;
+        }
+        let before = self.waiting.len();
+        self.waiting.retain(|m| !rebuilt(m));
+        self.dropped += before - self.waiting.len();
+        // Words are all let go: the first message, the one cut in pieces if any, is another now.
+        (self.words, self.cut) = (0, 0);
+        self.behind = true;
+        self.waiting.push_back(serde_json::json!({"type": "behind"}));
+    }
+}
+
+/// Whether it is one of the turn's own messages.
+fn rebuilt(m: &Value) -> bool {
+    m["type"].as_str().is_some_and(|k| REBUILT.contains(&k))
+}
+
+/// The bytes of words (or thinking) a message carries.
+fn words_of(m: &Value) -> usize {
+    match m["type"].as_str() {
+        Some("text" | "reasoning") => m["delta"].as_str().map_or(0, str::len),
+        _ => 0,
+    }
 }
 
 /// What a slice of the waiting messages took: how many, and whether some are left for after the frame.
@@ -56,10 +121,16 @@ impl Inbox {
     /// is called when it was not already on its way.
     pub fn put(&self, m: Value) {
         let mut q = self.queue();
-        if q.waiting.back_mut().is_some_and(|last| join(last, &m)) {
-            q.joined += 1;
+        if q.behind && rebuilt(&m) {
+            q.dropped += 1;
         } else {
-            q.waiting.push_back(m);
+            q.words += words_of(&m);
+            if q.waiting.back_mut().is_some_and(|last| join(last, &m)) {
+                q.joined += 1;
+            } else {
+                q.waiting.push_back(m);
+            }
+            q.bound();
         }
         if !std::mem::replace(&mut q.called, true)
             && let Some(w) = &q.wake
@@ -69,26 +140,37 @@ impl Inbox {
     }
 
     /// Takes the waiting messages in order, one to `each` at a time, while `more` says there is time left (always
-    /// at least one). When some are still waiting the slice says so, and the window takes them after a frame (the
-    /// reading thread does not call it meanwhile: it is on its way); when none are, the next message that comes in
-    /// calls it.
+    /// at least one) and until [`WORDS_A_FRAME`] of words were taken. When some are still waiting the slice says so,
+    /// and the window takes them after a frame (the reading thread does not call it meanwhile: it is on its way);
+    /// when none are, the next message that comes in calls it.
     pub fn take(&self, mut more: impl FnMut() -> bool, mut each: impl FnMut(Value)) -> Slice {
-        let mut taken = 0;
+        let (mut taken, mut words) = (0, 0);
         loop {
             // The lock is let go while a message is taken in, so the reading thread queues meanwhile.
             let next = {
                 let mut q = self.queue();
-                match q.waiting.pop_front() {
-                    Some(m) => m,
-                    None => {
-                        q.called = false;
-                        return Slice { taken, left: false };
-                    }
+                let q = &mut *q;
+                // A long run of words: its next piece now, the rest left first in line (what comes meanwhile is still
+                // joined to it), its last piece taken with it.
+                let next = match q.waiting.front().map(|m| piece(m, &mut q.cut)) {
+                    Some(Some(p)) => Some(p),
+                    Some(None) => q.waiting.pop_front().map(|m| rest_of(m, std::mem::take(&mut q.cut))),
+                    None => None,
+                };
+                let Some(m) = next else {
+                    q.called = false;
+                    return Slice { taken, left: false };
+                };
+                q.words = q.words.saturating_sub(words_of(&m));
+                if m["type"] == "behind" {
+                    q.behind = false;
                 }
+                m
             };
+            words += words_of(&next);
             each(next);
             taken += 1;
-            if !more() {
+            if words >= WORDS_A_FRAME || !more() {
                 let mut q = self.queue();
                 let left = !q.waiting.is_empty();
                 q.called = left;
@@ -114,6 +196,51 @@ impl Inbox {
     pub fn joined(&self) -> usize {
         self.queue().joined
     }
+
+    /// How many messages were let go for want of room.
+    #[cfg(test)]
+    pub fn dropped(&self) -> usize {
+        self.queue().dropped
+    }
+}
+
+/// The next piece of an answer's words (or thinking) whose words from `cut` on are longer than [`PIECE`]: cut after
+/// the last space or line's end within it (in a word only when it has none), a message as `m` is, and `cut` moved on
+/// past it. `m` itself is left as it is (its words are not copied each piece). Only a message of words alone (or of
+/// words said again, `replay`) is cut: one with more to it is taken whole.
+fn piece(m: &Value, cut: &mut usize) -> Option<Value> {
+    if !matches!(m["type"].as_str(), Some("text" | "reasoning")) {
+        return None;
+    }
+    let o = m.as_object()?;
+    if !o.keys().all(|k| matches!(k.as_str(), "type" | "delta" | "replay")) {
+        return None;
+    }
+    let words = o.get("delta")?.as_str()?.get(*cut..)?;
+    if words.len() <= PIECE {
+        return None;
+    }
+    let mut at = PIECE;
+    while !words.is_char_boundary(at) {
+        at -= 1;
+    }
+    if let Some(space) = words[..at].rfind([' ', '\n']) {
+        at = space + 1;
+    }
+    let mut p = o.clone();
+    p.insert("delta".into(), Value::String(words[..at].to_string()));
+    *cut += at;
+    Some(Value::Object(p))
+}
+
+/// A message taken whole: of its words, those from `cut` on (the pieces before were taken).
+fn rest_of(mut m: Value, cut: usize) -> Value {
+    if cut > 0
+        && let Some(Value::String(words)) = m.get_mut("delta")
+    {
+        words.drain(..cut.min(words.len()));
+    }
+    m
 }
 
 /// Whether a message has only these fields, each a string but its `id`.
@@ -168,6 +295,35 @@ mod tests {
         (inbox, calls)
     }
 
+    /// Every message waiting, taken slice after slice with time to spare (as frame after frame): how many slices.
+    fn all(inbox: &Inbox, seen: &mut Vec<Value>) -> usize {
+        let mut slices = 1;
+        while inbox.take(|| true, |m| seen.push(m)).left {
+            slices += 1;
+        }
+        slices
+    }
+
+    /// Words are taken quickly and laid out slowly after (by the frame, which the slice's clock does not see): with
+    /// all the time there is, a slice takes no more than a frame's words, and what comes after them waits for the
+    /// next slice.
+    #[test]
+    fn a_slice_takes_a_frames_words_at_most_whatever_time_is_left() {
+        let (inbox, _) = counted();
+        let words = "word ".repeat(WORDS_A_FRAME + 400);
+        inbox.put(json!({"type": "text", "delta": words}));
+        inbox.put(json!({"type": "status", "running": true}));
+        let mut seen = Vec::new();
+        let first = inbox.take(|| true, |m| seen.push(m));
+        let taken: usize = seen.iter().filter_map(|m| m["delta"].as_str()).map(str::len).sum();
+        assert!(first.left && (WORDS_A_FRAME - 5..WORDS_A_FRAME + PIECE).contains(&taken), "{taken} bytes");
+        let slices = 1 + all(&inbox, &mut seen);
+        let all_words: String = seen.iter().filter_map(|m| m["delta"].as_str()).collect();
+        assert_eq!(all_words, words);
+        assert_eq!(seen.last().expect("the status")["type"], "status");
+        assert!(slices > words.len() / (WORDS_A_FRAME + PIECE), "a frame's words a slice: {slices} slices");
+    }
+
     #[test]
     fn a_burst_is_joined_into_one_message_for_each_thing_it_says_and_the_window_is_called_once() {
         let (inbox, calls) = counted();
@@ -184,18 +340,24 @@ mod tests {
         inbox.put(json!({"type": "text", "delta": "end"}));
         assert_eq!(calls.load(Ordering::SeqCst), 1, "called once for the whole burst");
         let mut seen = Vec::new();
-        let Slice { taken, left } = inbox.take(|| true, |m| seen.push(m));
-        assert!(!left);
+        let slices = all(&inbox, &mut seen);
+        let taken = seen.len();
+        assert!(slices >= 2, "a frame's words, then the rest: {slices} slices");
         println!("inbox: 704 messages put, {taken} taken in, {} joined", inbox.joined());
-        assert_eq!(taken, 6);
         assert_eq!(inbox.joined(), 698);
+        // The words joined into one message, taken in pieces of at most `PIECE`.
         let words: String = (0..500).map(|n| format!("w{n} ")).collect();
-        assert_eq!(seen[0], json!({"type": "text", "delta": words}));
-        assert_eq!(seen[1]["data"].as_str().expect("output").lines().count(), 200);
-        assert_eq!(seen[2]["id"], 4);
-        assert_eq!(seen[3]["running"], true);
-        assert_eq!(seen[4]["running"], false);
-        assert_eq!(seen[5]["delta"], "end");
+        let pieces = seen.iter().take_while(|m| m["type"] == "text").count();
+        assert_eq!(taken, pieces + 5);
+        assert_eq!(pieces, words.len().div_ceil(PIECE));
+        let taken_words: String = seen[..pieces].iter().filter_map(|m| m["delta"].as_str()).collect();
+        assert_eq!(taken_words, words);
+        let seen = &seen[pieces..];
+        assert_eq!(seen[0]["data"].as_str().expect("output").lines().count(), 200);
+        assert_eq!(seen[1]["id"], 4);
+        assert_eq!(seen[2]["running"], true);
+        assert_eq!(seen[3]["running"], false);
+        assert_eq!(seen[4]["delta"], "end");
         // Found empty: the next message calls the window again.
         inbox.put(json!({"type": "text", "delta": "again"}));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -214,14 +376,107 @@ mod tests {
         inbox.put(json!({"type": "text", "delta": words}));
         inbox.put(json!({"type": "text", "delta": "end"}));
         let mut seen = Vec::new();
-        inbox.take(|| true, |m| seen.push(m));
-        assert_eq!(seen.len(), 2);
+        all(&inbox, &mut seen);
         let out = seen[0]["data"].as_str().expect("output");
         assert!(out.len() <= OUTPUT_MOST && out.len() > OUTPUT_MOST / 2 - line.len(), "{} bytes", out.len());
         assert!(out.starts_with("\x1b[0m") && out[4..11].bytes().all(|b| b.is_ascii_digit()), "{:?}", &out[..12]);
         let last = 2 * OUTPUT_MOST / line.len() - 1;
         assert!(out.ends_with(&format!("{last:07}{line}")));
-        assert_eq!(seen[1]["delta"].as_str().map(str::len), Some(words.len() + 3));
+        // The words, all of them, taken a piece at a time.
+        assert!(seen[1..].iter().all(|m| m["type"] == "text"));
+        let taken: String = seen[1..].iter().filter_map(|m| m["delta"].as_str()).collect();
+        assert_eq!(taken.len(), words.len() + 3);
+        assert_eq!(inbox.dropped(), 0);
+    }
+
+    /// An answer streamed faster than the window takes it, joined into one long message, is taken a piece at a time,
+    /// each cut between words: the budget is looked at between pieces, so a frame is drawn (and a key read) before
+    /// the rest. Words that come meanwhile go on after the rest, and what comes after them after all of it.
+    #[test]
+    fn a_long_run_of_words_is_taken_a_piece_at_a_time_cut_between_words() {
+        let (inbox, _) = counted();
+        let words: String = (0..3000).map(|n| format!("word{n} ")).collect();
+        inbox.put(json!({"type": "text", "delta": words}));
+        // One piece a slice: no time to spare.
+        let mut seen = Vec::new();
+        assert_eq!(inbox.take(|| false, |m| seen.push(m)), Slice { taken: 1, left: true });
+        let first = seen[0]["delta"].as_str().expect("words").to_string();
+        assert!(first.len() <= PIECE && first.len() > PIECE - 12, "{} bytes", first.len());
+        assert!(first.ends_with(' ') && words.starts_with(&first), "cut after a word: {:?}", &first[first.len() - 9..]);
+        // Words and a status that come before the rest is taken: the words joined to it, the status after it.
+        inbox.put(json!({"type": "text", "delta": "late "}));
+        inbox.put(json!({"type": "status", "running": false}));
+        let mut slices = 1;
+        loop {
+            slices += 1;
+            if !inbox.take(|| false, |m| seen.push(m)).left {
+                break;
+            }
+        }
+        let texts: Vec<&str> = seen.iter().filter_map(|m| m["delta"].as_str()).collect();
+        println!("{} bytes of words taken in {} pieces over {slices} slices", words.len(), texts.len());
+        assert!(texts.iter().all(|t| t.len() <= PIECE));
+        assert!(texts.len() > words.len() / PIECE && slices == texts.len() + 1, "one piece a slice, the status last");
+        assert_eq!(texts.concat(), words + "late ");
+        assert_eq!(seen.last().expect("the status")["type"], "status");
+        assert_eq!(seen.iter().filter(|m| m["type"] == "status").count(), 1);
+    }
+
+    #[test]
+    fn words_with_more_to_them_or_a_word_longer_than_a_piece_are_taken_as_they_can_be() {
+        let (inbox, _) = counted();
+        // A message with more to it than words is taken whole.
+        let long = "a ".repeat(PIECE);
+        inbox.put(json!({"type": "text", "delta": long, "q": 2}));
+        // Words said again are cut, each piece said again too.
+        inbox.put(json!({"type": "reasoning", "delta": long, "replay": true}));
+        // One word longer than a piece: cut in it, at a character's edge.
+        inbox.put(json!({"type": "status"}));
+        inbox.put(json!({"type": "text", "delta": "é".repeat(PIECE)}));
+        let mut seen = Vec::new();
+        all(&inbox, &mut seen);
+        assert_eq!(seen[0]["delta"].as_str().map(str::len), Some(2 * PIECE));
+        assert_eq!(seen[0]["q"], 2);
+        assert_eq!((seen[1]["type"].as_str(), seen[1]["replay"].as_bool()), (Some("reasoning"), Some(true)));
+        assert_eq!((seen[2]["type"].as_str(), seen[2]["replay"].as_bool()), (Some("reasoning"), Some(true)));
+        assert_eq!(seen[1]["delta"].as_str().map(str::len), Some(PIECE));
+        assert_eq!(seen[3]["type"], "status");
+        let cut: Vec<&str> = seen[4..].iter().filter_map(|m| m["delta"].as_str()).collect();
+        assert_eq!(cut.len(), 2);
+        assert_eq!(cut[0].len(), PIECE);
+        assert_eq!(cut.concat(), "é".repeat(PIECE));
+    }
+
+    /// A window that takes nothing while the session goes on (its thread held): past the most that may wait, the
+    /// turn's own messages are let go and it is told once that it is behind (it asks for the state, which says the
+    /// turn again); what the turn says until then is let go too, and the rest (a file, an answer to a question) kept.
+    #[test]
+    fn past_the_most_that_waits_the_turns_messages_are_let_go_for_one_behind() {
+        let (inbox, _) = counted();
+        inbox.put(json!({"type": "file", "path": "a.rs", "text": "fn main() {}"}));
+        inbox.put(json!({"type": "text", "delta": "Looking"}));
+        for n in 0..MOST_WAITING {
+            inbox.put(json!({"type": "tool_progress", "id": "c1", "progress": n}));
+        }
+        assert_eq!(inbox.waiting(), 2, "the file, and one behind for the turn's messages let go");
+        inbox.put(json!({"type": "ask", "id": 4}));
+        for n in 0..10 {
+            inbox.put(json!({"type": "text", "delta": format!("w{n} ")}));
+        }
+        let mut seen = Vec::new();
+        inbox.take(|| true, |m| seen.push(m));
+        let kinds: Vec<&str> = seen.iter().filter_map(|m| m["type"].as_str()).collect();
+        assert_eq!(kinds, ["file", "behind", "ask"]);
+        assert_eq!(inbox.dropped(), MOST_WAITING + 1 + 10);
+        // Behind taken: what comes now is kept again.
+        inbox.put(json!({"type": "text", "delta": "again"}));
+        assert_eq!(inbox.waiting(), 1);
+        // Too many bytes of words waiting is too much too.
+        inbox.take(|| true, |_| {});
+        inbox.put(json!({"type": "text", "delta": "w".repeat(MOST_WORDS + 1)}));
+        let mut seen = Vec::new();
+        inbox.take(|| true, |m| seen.push(m));
+        assert_eq!(seen, [json!({"type": "behind"})]);
     }
 
     #[test]
