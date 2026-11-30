@@ -7,6 +7,9 @@
 //! the system's timer, Run now), and has a record of its own, `schedules/NAME/RUN_ID.json`, with its output beside it
 //! in `RUN_ID.log`: its processes, when it started and ended, how it ended and its session.
 //!
+//! `code-arena schedule on NAME` and `off NAME` turn one on and off (off, it is not run when due); `logs NAME [RUN]`
+//! writes the output of its newest run (or of the run of that id) out, and says which run that is.
+//!
 //! A run is stopped (`code-arena schedule stop NAME`, the IDE's Stop) by leaving `RUN_ID.stop` beside its record and
 //! sending a TERM to its `code-arena -p`'s group: whichever process runs it records it stopped when its `-p` ends,
 //! and the one that stops it does so itself when that process has gone.
@@ -170,6 +173,12 @@ pub struct Run {
     /// What it waits to be told, when it ended waiting: the calls it could not ask about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
+    /// The mode and the folder it ran in, as its schedule had them when it began (a schedule may be changed since);
+    /// none in a record written before runs kept them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
 }
 
 impl Run {
@@ -360,8 +369,11 @@ pub struct New {
 }
 
 /// A new schedule checked against those there are: its name (its runs' folder's name too), how often, its time of
-/// day, its mode, what it does and its folder. Why not, when it cannot be.
-pub fn checked(all: &[Schedule], n: New) -> anyhow::Result<Schedule> {
+/// day, its mode, what it does and its folder. Why not, when it cannot be. With `editing`, it is a change of the
+/// schedule of that name, which must be there: it keeps when it was added (so its runs stay its own, and when it
+/// runs next follows from its last run) and whether it is off. A schedule's name is never changed: its runs' folder
+/// and its lock are named after it.
+pub fn checked(all: &[Schedule], n: New, editing: bool) -> anyhow::Result<Schedule> {
     let name = n.name.trim();
     if name.is_empty() {
         bail!("a schedule needs a name");
@@ -389,8 +401,11 @@ pub fn checked(all: &[Schedule], n: New) -> anyhow::Result<Schedule> {
         bail!("what it does: the prompt");
     }
     let folder = std::fs::canonicalize(&n.folder).with_context(|| format!("the folder {}", n.folder.display()))?;
-    if all.iter().any(|s| s.name == name) {
-        bail!("there is a schedule {name} already: remove it first");
+    let was = all.iter().find(|s| s.name == name);
+    match (was, editing) {
+        (Some(_), false) => bail!("there is a schedule {name} already: remove it first, or change it"),
+        (None, true) => bail!("there is no schedule {name}"),
+        _ => {}
     }
     Ok(Schedule {
         name: name.to_string(),
@@ -400,10 +415,20 @@ pub fn checked(all: &[Schedule], n: New) -> anyhow::Result<Schedule> {
         at,
         mode: n.mode,
         model: n.model.filter(|m| !m.trim().is_empty()),
-        added: now(),
-        off: false,
-        last: None,
+        added: was.map_or_else(now, |w| w.added),
+        off: was.is_some_and(|w| w.off),
+        last: was.and_then(|w| w.last.clone()),
     })
+}
+
+/// A schedule turned on or off, and the list saved. The schedule as it now is.
+pub fn turn(config: &Path, name: &str, on: bool) -> anyhow::Result<Schedule> {
+    let mut all = load(config)?;
+    let s = all.iter_mut().find(|s| s.name == name).ok_or_else(|| anyhow::anyhow!("there is no schedule {name}"))?;
+    s.off = !on;
+    let s = s.clone();
+    save(config, &all)?;
+    Ok(s)
 }
 
 /// A schedule's runs: their records and their logs.
@@ -766,6 +791,8 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
         session: None,
         log: dir.join(format!("{id}.log")),
         question: None,
+        mode: Some(s.mode.clone()),
+        folder: Some(s.folder.clone()),
         id,
     };
     let _begun = Begun::new();
@@ -970,7 +997,7 @@ fn told(out: impl std::io::Read, log: &mut impl std::io::Write, mut session: imp
 pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) -> anyhow::Result<i32> {
     use std::io::Write as _;
     let exe = std::env::current_exe().context("this program's own path")?;
-    let usage = "code-arena schedule add NAME --every 2h [--at 09:00] [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] PROMPT…; list; run NAME; stop NAME; remove NAME; due; install; uninstall";
+    let usage = "code-arena schedule add NAME --every 2h [--at 09:00] [--mode plan|ask|auto-edit|yolo] [--model M] [-C FOLDER] PROMPT…; list; run NAME; stop NAME; on NAME; off NAME; logs NAME [RUN]; remove NAME; due; install; uninstall";
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         [] | ["list"] => {
@@ -1036,6 +1063,7 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
             let s = checked(
                 &all,
                 New { name: name.to_string(), prompt: prompt.join(" "), folder, every, at, mode, model },
+                false,
             )?;
             println!("Added: {}", s.line());
             all.push(s);
@@ -1043,6 +1071,33 @@ pub fn command(config: &Path, home: Option<&Path>, cwd: &Path, args: &[String]) 
             println!(
                 "It runs when `code-arena schedule due` runs: `code-arena schedule install` sets a timer of the system's for it."
             );
+            Ok(0)
+        }
+        [on @ ("on" | "off"), name] => {
+            let s = turn(config, name, *on == "on")?;
+            println!("{}: {}", if s.off { "Off" } else { "On" }, s.line());
+            if s.off {
+                println!("It does not run when due; `code-arena schedule run {name}` runs it still.");
+            }
+            Ok(0)
+        }
+        ["logs", name, run @ ..] if run.len() <= 1 => {
+            let s = load(config)?
+                .into_iter()
+                .find(|s| s.name == *name)
+                .ok_or_else(|| anyhow::anyhow!("no schedule {name}"))?;
+            let kept: Vec<Run> = runs(config, name).into_iter().filter(|r| r.started >= s.added).collect();
+            let r = match run.first() {
+                None => kept.last().ok_or_else(|| anyhow::anyhow!("{name} has not run yet"))?,
+                Some(id) => kept.iter().find(|r| r.id == *id).ok_or_else(|| {
+                    let ids: Vec<&str> = kept.iter().map(|r| r.id.as_str()).collect();
+                    anyhow::anyhow!("{name} has no run {id}; the runs kept: {}", ids.join(", "))
+                })?,
+            };
+            // Which run it is, apart from its output (which may be piped on).
+            eprintln!("{name}, run {} ({}): {}", r.id, r.words(now()), r.log.display());
+            let mut log = std::fs::File::open(&r.log).with_context(|| format!("its output {}", r.log.display()))?;
+            std::io::copy(&mut log, &mut std::io::stdout().lock())?;
             Ok(0)
         }
         ["remove", name] => {
@@ -1227,6 +1282,8 @@ mod tests {
             session: None,
             log,
             question: None,
+            mode: None,
+            folder: None,
         }
     }
 
@@ -1256,7 +1313,7 @@ mod tests {
             mode: mode.into(),
             model: None,
         };
-        let ok = checked(&[], n(" nightly ", 86_400, Some("09:00"), "plan", " tests ")).expect("ok");
+        let ok = checked(&[], n(" nightly ", 86_400, Some("09:00"), "plan", " tests "), false).expect("ok");
         assert_eq!((ok.name.as_str(), ok.prompt.as_str(), ok.at.as_deref()), ("nightly", "tests", Some("09:00")));
         for (bad, why) in [
             (n("", 3600, None, "plan", "p"), "name"),
@@ -1268,12 +1325,42 @@ mod tests {
             (n("x", 3600, None, "fast", "p"), "mode"),
             (n("x", 3600, None, "plan", " "), "prompt"),
         ] {
-            let e = checked(&[], bad).expect_err(why).to_string();
+            let e = checked(&[], bad, false).expect_err(why).to_string();
             assert!(e.contains(why), "{e}");
         }
         assert!(
-            checked(&[ok], n("nightly", 3600, None, "plan", "p")).expect_err("twice").to_string().contains("already")
+            checked(&[ok], n("nightly", 3600, None, "plan", "p"), false)
+                .expect_err("twice")
+                .to_string()
+                .contains("already")
         );
+    }
+
+    #[test]
+    fn a_change_keeps_when_it_was_added_and_whether_it_is_off_and_needs_the_schedule_there() {
+        let dir = tempfile::tempdir().expect("dir");
+        let n = |name: &str, every: u64, mode: &str| New {
+            name: name.into(),
+            prompt: "Look again.".into(),
+            folder: dir.path().into(),
+            every,
+            at: None,
+            mode: mode.into(),
+            model: None,
+        };
+        let was = Schedule { off: true, folder: dir.path().into(), ..s(86_400, Some("09:00"), 1000) };
+        let all = [was.clone()];
+        let changed = checked(&all, n("n", 7200, "auto-edit"), true).expect("changed");
+        assert_eq!((changed.every, changed.mode.as_str(), changed.at.as_deref()), (7200, "auto-edit", None));
+        assert_eq!((changed.added, changed.off), (1000, true), "its runs stay its own, and it stays off");
+        assert!(checked(&all, n("other", 7200, "plan"), true).expect_err("none").to_string().contains("no schedule"));
+        assert!(checked(&all, n("n", 30, "plan"), true).expect_err("checked").to_string().contains("minute"));
+        let config = tempfile::tempdir().expect("config");
+        save(config.path(), &all).expect("save");
+        assert!(!turn(config.path(), "n", true).expect("on").off);
+        assert!(!load(config.path()).expect("load")[0].off, "saved");
+        assert!(turn(config.path(), "n", false).expect("off").off);
+        assert!(turn(config.path(), "x", true).expect_err("none").to_string().contains("no schedule x"));
     }
 
     #[test]

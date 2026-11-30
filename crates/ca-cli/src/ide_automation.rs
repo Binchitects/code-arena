@@ -18,16 +18,23 @@
 //!   about). When
 //!   `schedules.json` cannot be read, `schedules` is empty and `error` says why (a `notice` says it too), and no
 //!   change is saved over it.
-//! - `schedule_save{name, every, at?, mode, folder, prompt, model?}` [T]: `every` is "30m", "2h", "1d" or seconds.
-//!   A `notice{text, of, key, error?}` (what was added, or why not), then `automation`.
+//! - `schedule_save{name, every, at?, mode, folder, prompt, model?, edit?}` [T]: `every` is "30m", "2h", "1d" or
+//!   seconds. With `edit: true` it changes the schedule of that name (its name stays; when it was added, whether it
+//!   is off and, unless `model` is given, its model are kept), else it adds one, refused when the name is taken. A
+//!   `notice{text, of, key, error?}` (what was added or changed, or why not), then `automation`.
 //! - `schedule_run{name}` [T]: `automation` at once (it is running), then, when its run ends, a `notice` (how it
 //!   ended and where its output is) and `automation` again.
 //! - `schedule_stop{name}` [T]: its run stopped, whichever process runs it (`schedules::stop`): once its end is
 //!   recorded (or it was asked and runs still), a `notice` saying so, or why it could not be, and `automation`.
 //! - `schedule_on{name, on}`, `schedule_remove{name}` [T]: a `notice` when it cannot be, and `automation`.
+//! - `schedule_log{name, run, after?}` [T]: a run's output (`run` is its id, as its job's id ends), from byte `after`
+//!   on (from its start without it), the last [`MOST_LOG`] bytes at most: `schedule_log{name, run, text, at, cut,
+//!   ended}`, where `at` is where the text ends (the next `after`), `cut` that what came before the text was left
+//!   out, and `ended` that the run has ended and all of its output was read; or `{name, run, error}`.
 //! - `arena_agents{key?}` [T]: `arena_agents{key, agents: [{id, name, description, enabled, mine, owner, trigger}],
 //!   error?}`; `error` says why there are none to show (not signed in, an Arena without them).
-//! - `arena_agent_run{id, text}` [T]: `arena_agent_run{key, id, run}` (the run's id), or with `error`.
+//! - `arena_agent_run{id, text, name?}` [T]: `arena_agent_run{key, id, run}` (the run's id), or with `error`. `name`,
+//!   the agent's, is its job's title (else its id).
 //! - `arena_agent_run_get{run}` [T]: `arena_agent_run_get{key, run, workflow, status, ended, waiting, error, answer,
 //!   told, steps: [{name, kind, status, output, error}]}`, or `{run, error}` when it cannot be read.
 //! - `arena_tasks{key?}` [T]: `arena_tasks{key, tasks: [{id, name, prompt, cron, time_zone, when, enabled, running,
@@ -72,6 +79,7 @@ impl Area for Here {
         ("schedule_stop", Rule::Turn),
         ("schedule_on", Rule::Turn),
         ("schedule_remove", Rule::Turn),
+        ("schedule_log", Rule::Turn),
         ("arena_agents", Rule::Turn),
         ("arena_agent_run", Rule::Turn),
         ("arena_agent_run_get", Rule::Turn),
@@ -152,6 +160,11 @@ impl Area for Here {
                     send(&out, listed(&config, Some(&folder), &Value::Null));
                 });
             }
+            "schedule_log" => {
+                let (out, run) = (sh.out.clone(), m["run"].as_str().unwrap_or("").to_string());
+                let after = m["after"].as_u64();
+                tokio::task::spawn_blocking(move || send(&out, log_of(&config, &name, &run, after)));
+            }
             "schedule_stop" => {
                 let (out, folder) = (sh.out.clone(), sh.folder.clone());
                 tokio::task::spawn_blocking(move || {
@@ -174,13 +187,14 @@ impl Area for Here {
                 let (sh, arena) = (sh.clone(), sh.arena.clone());
                 let (id, text) =
                     (m["id"].as_str().unwrap_or("").to_string(), m["text"].as_str().unwrap_or("").to_string());
+                let agent = m["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or(&id).to_string();
                 tokio::spawn(async move {
                     let v = match arena {
                         None => json!({"type": "arena_agent_run", "id": id, "error": NO_ARENA}),
                         Some(a) => started(&a, &id, &text).await,
                     };
                     if let Some(run) = v["run"].as_str() {
-                        crate::ide_jobs::arena_started(&sh.paths.jobs_dir(), &sh.session, &id, run, &text);
+                        crate::ide_jobs::arena_started(&sh.paths.jobs_dir(), &sh.session, &agent, run, &text);
                     }
                     send(&sh.out, keyed(v, &key));
                 });
@@ -316,7 +330,7 @@ fn loaded(config: &Path) -> Result<Vec<Schedule>, String> {
     schedules::load(config).map_err(|e| capital(&format!("{e:#}")))
 }
 
-/// A new schedule kept, from `schedule_save`: what was added, or why not.
+/// A new schedule kept, or one changed (`edit`), from `schedule_save`: what was added or changed, or why not.
 fn saved(config: &Path, m: &Value) -> Result<String, String> {
     let every = match &m["every"] {
         Value::Number(n) => n.as_u64(),
@@ -325,38 +339,86 @@ fn saved(config: &Path, m: &Value) -> Result<String, String> {
     }
     .ok_or("How often: every 30m, 2h, 1d.")?;
     let text = |k: &str| m[k].as_str().unwrap_or("").to_string();
+    let edit = m["edit"].as_bool() == Some(true);
     let mut all = loaded(config)?;
+    let name = text("name");
+    // A change that does not say its model keeps the one it has (the IDE's form has none to say).
+    let model = match &m["model"] {
+        Value::Null if edit => all.iter().find(|s| s.name == name.trim()).and_then(|s| s.model.clone()),
+        v => v.as_str().map(str::to_string),
+    };
     let s = schedules::checked(
         &all,
         New {
-            name: text("name"),
+            name,
             prompt: text("prompt"),
             folder: PathBuf::from(text("folder")),
             every,
             at: m["at"].as_str().map(str::to_string),
             mode: text("mode"),
-            model: m["model"].as_str().map(str::to_string),
+            model,
         },
+        edit,
     )
     .map_err(|e| capital(&format!("{e:#}")))?;
     let said = format!(
-        "Schedule {} added: it runs {}, next {}",
+        "Schedule {} {}: it runs {}, next {}",
         s.name,
+        if edit { "changed" } else { "added" },
         schedule_of(&s)["timing"].as_str().unwrap_or(""),
         words(s.next())
     );
-    all.push(s);
+    // A change takes the place of the schedule it changes, where it was in the list.
+    match all.iter().position(|x| x.name == s.name) {
+        Some(i) => all[i] = s,
+        None => all.push(s),
+    }
     schedules::save(config, &all).map_err(|e| e.to_string())?;
     Ok(said)
 }
 
 /// A schedule turned on or off.
 fn set_on(config: &Path, name: &str, on: bool) -> Result<String, String> {
-    let mut all = loaded(config)?;
-    let s = all.iter_mut().find(|s| s.name == name).ok_or_else(|| format!("There is no schedule {name}"))?;
-    s.off = !on;
-    schedules::save(config, &all).map_err(|e| e.to_string())?;
+    schedules::turn(config, name, on).map_err(|e| capital(&format!("{e:#}")))?;
     Ok(format!("{name} is {}", if on { "on" } else { "off" }))
+}
+
+/// The most of a run's output one `schedule_log` reply holds: its last part, when there is more.
+const MOST_LOG: u64 = 64 * 1024;
+
+/// The `schedule_log` reply: the output of the schedule's run `run` from byte `after` on (its last MOST_LOG bytes at
+/// most), found through the run's own record (never a path made of what was asked), cut where a character ends.
+fn log_of(config: &Path, name: &str, run: &str, after: Option<u64>) -> Value {
+    use std::io::{Read as _, Seek as _};
+    let no = |e: &str| json!({"type": "schedule_log", "name": name, "run": run, "error": e});
+    let Some(r) = schedules::runs(config, name).into_iter().find(|r| r.id == run) else {
+        return no("That run is not kept any more.");
+    };
+    let ended = !r.live(schedules::now());
+    let Ok(mut f) = std::fs::File::open(&r.log) else {
+        // Not written yet (its run is about to begin), or gone.
+        return json!({"type": "schedule_log", "name": name, "run": run, "text": "", "at": 0, "cut": false,
+                      "ended": ended});
+    };
+    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+    // A log shorter than what was read of it was written again: read from its start.
+    let from = after.filter(|a| *a <= size).unwrap_or(0);
+    let start = from.max(size.saturating_sub(MOST_LOG));
+    let mut bytes = Vec::new();
+    if f.seek(std::io::SeekFrom::Start(start)).is_err() || f.take(size - start).read_to_end(&mut bytes).is_err() {
+        return no("Its output could not be read.");
+    }
+    // Begun inside a character (its first part left out): from the next one. Ended inside one: up to it, the rest
+    // read next time.
+    let skip = if start > from { bytes.iter().take_while(|b| (**b & 0xC0) == 0x80).count() } else { 0 };
+    let end = match std::str::from_utf8(&bytes[skip..]) {
+        Ok(_) => bytes.len(),
+        Err(e) if e.error_len().is_none() => skip + e.valid_up_to(),
+        Err(_) => bytes.len(),
+    };
+    let text = String::from_utf8_lossy(&bytes[skip..end]).into_owned();
+    json!({"type": "schedule_log", "name": name, "run": run, "text": text, "at": start + end as u64,
+           "cut": start > from, "ended": ended && end == bytes.len()})
 }
 
 /// A schedule removed.
@@ -577,6 +639,71 @@ mod tests {
             n,
             json!({"type": "notice", "text": "once failed.", "of": "schedule_run", "error": true, "key": "k"})
         );
+    }
+
+    #[test]
+    fn a_schedule_is_changed_in_place_keeping_its_name_its_runs_whether_it_is_off_and_its_model() {
+        let (config, work) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("work"));
+        let other = tempfile::tempdir().expect("other");
+        let c = config.path();
+        saved(c, &save_msg(work.path(), "nightly", "1d")).expect("saved");
+        saved(c, &save_msg(work.path(), "later", "2h")).expect("saved");
+        let mut all = schedules::load(c).expect("load");
+        // Set from the command line: a model the IDE's form does not show, and off.
+        (all[0].model, all[0].off, all[0].added) = (Some("qwen-large".into()), true, 1000);
+        schedules::save(c, &all).expect("save");
+        let mut m = save_msg(other.path(), "nightly", "45m");
+        (m["mode"], m["prompt"], m["edit"]) = (json!("auto-edit"), json!("Tidy the notes."), json!(true));
+        let said = saved(c, &m).expect("changed");
+        assert!(said.starts_with("Schedule nightly changed: it runs every 45m, next "), "{said}");
+        let all = schedules::load(c).expect("load");
+        let names: Vec<&str> = all.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["nightly", "later"], "changed where it was, and no second one");
+        let s = &all[0];
+        assert_eq!((s.every, s.mode.as_str(), s.prompt.as_str()), (2700, "auto-edit", "Tidy the notes."));
+        assert_eq!(s.folder, std::fs::canonicalize(other.path()).expect("real"));
+        assert_eq!((s.model.as_deref(), s.off, s.added), (Some("qwen-large"), true, 1000));
+        // Adding over a name taken is refused still, and a change needs its schedule.
+        assert!(saved(c, &save_msg(work.path(), "nightly", "2h")).expect_err("taken").contains("already"));
+        let mut ghost = save_msg(work.path(), "ghost", "2h");
+        ghost["edit"] = json!(true);
+        assert_eq!(saved(c, &ghost).expect_err("none"), "There is no schedule ghost");
+        assert_eq!(schedules::load(c).expect("load").len(), 2);
+    }
+
+    #[test]
+    fn a_runs_output_is_read_on_from_where_it_was_left_and_only_through_its_record() {
+        use std::io::Write as _;
+        let (config, work) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("work"));
+        let c = config.path();
+        saved(c, &save_msg(work.path(), "once", "2h")).expect("saved");
+        run_one(c, Path::new("/no/such/code-arena"), "once", || {}).expect_err("did not start");
+        let r = schedules::runs(c, "once").pop().expect("a run");
+        let size = std::fs::metadata(&r.log).expect("log").len();
+        let v = log_of(c, "once", &r.id, None);
+        assert!(v["text"].as_str().is_some_and(|t| t.contains("did not start")), "{v}");
+        assert_eq!((v["at"].as_u64(), v["cut"].clone(), v["ended"].clone()), (Some(size), json!(false), json!(true)));
+        let append =
+            |b: &[u8]| std::fs::OpenOptions::new().append(true).open(&r.log).expect("log").write_all(b).expect("write");
+        // Only what came since, and a character cut at the end is left for the next read.
+        append(b"m\xc3\xa1s\n\xc3");
+        let v = log_of(c, "once", &r.id, Some(size));
+        assert_eq!((v["text"].as_str(), v["at"].as_u64()), (Some("m\u{e1}s\n"), Some(size + 5)), "{v}");
+        assert_eq!(v["ended"], json!(false), "more of it is to be read");
+        append(&[0xa9]);
+        let v = log_of(c, "once", &r.id, v["at"].as_u64());
+        assert_eq!((v["text"].as_str(), v["ended"].clone()), (Some("\u{e9}"), json!(true)));
+        // A long output: its last part, from a whole character.
+        append("a\u{e9}".repeat(MOST_LOG as usize).as_bytes());
+        let v = log_of(c, "once", &r.id, Some(0));
+        let text = v["text"].as_str().expect("text");
+        assert!(text.len() as u64 <= MOST_LOG && text.ends_with("a\u{e9}"), "{}", text.len());
+        assert!(!text.contains('\u{fffd}'), "begun at a whole character");
+        assert_eq!(v["cut"], json!(true));
+        // Only a run's record says where its output is.
+        for (name, run) in [("once", "../../schedules"), ("nope", r.id.as_str()), ("once", "")] {
+            assert!(log_of(c, name, run, None)["error"].is_string(), "{name} {run}");
+        }
     }
 
     #[test]

@@ -166,8 +166,10 @@ fn schedule_job(s: &schedules::Schedule, r: &schedules::Run, now: i64) -> Job {
         Outcome::Waiting => (State::Waiting, Some(r.words(now))),
     };
     let mut j = Job::new(Kind::Schedule, &format!("{}/{}", s.name, r.id), s.name.clone(), state);
-    let mode = s.mode.clone();
-    j.scope = ca_core::job::Scope { edits: mode != "plan", mode, folder: s.folder.display().to_string() };
+    // As the schedule was when the run began: it may have been changed since.
+    let mode = r.mode.clone().unwrap_or_else(|| s.mode.clone());
+    let folder = r.folder.as_ref().unwrap_or(&s.folder).display().to_string();
+    j.scope = ca_core::job::Scope { edits: mode != "plan", mode, folder };
     j.owner = r.session.clone();
     j.started_ms = u64::try_from(r.started).ok().map(|t| t * 1000);
     j.ended_ms = r.ended.and_then(|t| u64::try_from(t).ok()).map(|t| t * 1000);
@@ -528,12 +530,21 @@ mod tests {
             session: Some("s9".into()),
             log: PathBuf::from("/l.log"),
             question: None,
+            mode: None,
+            folder: None,
         };
         let j = schedule_job(&s, &run(Outcome::Failed { code: Some(2) }), 200);
         assert_eq!((j.id.as_str(), j.state), ("schedule:nightly/20261129-090000.000", State::Failed));
         assert_eq!(j.result.as_deref(), Some("failed (exit code 2)"));
         assert_eq!((j.started_ms, j.ended_ms, j.owner.as_deref()), (Some(100_000), Some(160_000), Some("s9")));
         assert_eq!(j.scope, ca_core::job::Scope { mode: "auto-edit".into(), folder: "/w".into(), edits: true });
+        let before =
+            schedules::Run { mode: Some("plan".into()), folder: Some(PathBuf::from("/before")), ..run(Outcome::Ok) };
+        assert_eq!(
+            schedule_job(&s, &before, 200).scope,
+            ca_core::job::Scope { mode: "plan".into(), folder: "/before".into(), edits: false },
+            "a run's scope is the one it ran with, though its schedule was changed since"
+        );
         assert_eq!(schedule_job(&s, &run(Outcome::Ok), 200).state, State::Completed);
         assert_eq!(schedule_job(&s, &run(Outcome::Stopped), 200).state, State::Stopped);
         let waiting = schedules::Run { question: Some("Allow write_file x.txt?".into()), ..run(Outcome::Waiting) };

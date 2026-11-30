@@ -435,3 +435,38 @@ async fn a_run_whose_edit_was_refused_reads_waiting_with_the_call_it_waits_on() 
     let list = ok(code_arena(home.path()).args(["schedule", "list"]).output().expect("runs"));
     assert!(list.contains("(waiting for a decision; next "), "{list}");
 }
+
+#[tokio::test]
+async fn a_schedule_is_turned_off_and_on_and_the_output_of_its_runs_is_read_by_name() {
+    let (gateway, heard) = gateway("First words.").await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    add(home.path(), folder.path(), "nightly", 3 * 3600);
+    let cmd =
+        |args: &[&str]| with_gateway(home.path(), &gateway.uri()).arg("schedule").args(args).output().expect("runs");
+    let err = |out: &Output| String::from_utf8_lossy(&out.stderr).into_owned();
+    let none = cmd(&["logs", "nightly"]);
+    assert!(!none.status.success() && err(&none).contains("nightly has not run yet"), "{}", err(&none));
+    let off = ok(cmd(&["off", "nightly"]));
+    assert!(off.starts_with("Off: nightly") && off.contains("does not run when due"), "{off}");
+    assert_eq!(ok(cmd(&["due"])), "", "off: not run when due");
+    assert_eq!(heard.load(Ordering::SeqCst), 0);
+    let on = ok(cmd(&["on", "nightly"]));
+    assert!(on.starts_with("On: nightly") && on.contains("; next "), "{on}");
+    assert_eq!(ok(cmd(&["due"])).trim(), "1 schedule(s) ran.");
+    ok(cmd(&["run", "nightly"]));
+    let r = runs(home.path(), "nightly");
+    let ids: Vec<&str> = r.iter().map(|r| r["id"].as_str().expect("id")).collect();
+    assert_eq!(ids.len(), 2);
+    // The newest run's output, and which run it is apart from it.
+    let newest = cmd(&["logs", "nightly"]);
+    assert!(err(&newest).starts_with(&format!("nightly, run {} (ok): ", ids[1])), "{}", err(&newest));
+    assert!(ok(newest).contains("First words."));
+    let first = cmd(&["logs", "nightly", ids[0]]);
+    assert!(err(&first).contains(ids[0]));
+    assert!(ok(first).contains("First words."));
+    let bad = cmd(&["logs", "nightly", "20000101-000000.000"]);
+    assert!(!bad.status.success());
+    assert!(err(&bad).contains(&format!("the runs kept: {}, {}", ids[0], ids[1])), "{}", err(&bad));
+    let ghost = cmd(&["off", "ghost"]);
+    assert!(!ghost.status.success() && err(&ghost).contains("no schedule ghost"), "{}", err(&ghost));
+}
