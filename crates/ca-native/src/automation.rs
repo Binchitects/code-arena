@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use floem::action::exec_after;
 use floem::event::EventListener;
-use floem::reactive::{RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith, create_memo, create_rw_signal};
+use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal};
 use floem::style::{CursorStyle, FlexWrap, Position, TextOverflow};
 use floem::views::{
     Decorators, container, dyn_container, dyn_stack, empty, h_stack, h_stack_from_iter, label, scroll, stack, v_stack,
@@ -88,6 +88,8 @@ const EVERY_JOBS: Duration = Duration::from_secs(2);
 const EVERY_LOG: Duration = Duration::from_secs(1);
 /// How much of a run's output is kept to show: its last part.
 const MOST_TAIL: usize = 8 * 1024;
+/// How many of its last lines a run's row shows of its output.
+const MOST_SHOWN: usize = 16;
 
 /// A schedule, as the driver lists it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -579,13 +581,22 @@ impl Tail {
         self.ended = m["ended"].as_bool().unwrap_or(false);
     }
 
+    /// What its row shows of it: its last MOST_SHOWN lines.
+    pub fn shown(&self) -> &str {
+        let text = self.text.trim_end_matches('\n');
+        match text.char_indices().filter(|(_, c)| *c == '\n').nth_back(MOST_SHOWN - 1) {
+            Some((i, _)) => &text[i + 1..],
+            None => text,
+        }
+    }
+
     /// What is said over its output: why there is none, or that its first part is left out (and how to have it all).
     pub fn note(&self) -> Option<String> {
         if let Some(e) = &self.error {
             return Some(e.clone());
         }
         let (name, run) = self.parts()?;
-        if self.cut {
+        if self.cut || self.shown().len() < self.text.trim_end_matches('\n').len() {
             return Some(format!("Its first part is left out: `code-arena schedule logs {name} {run}` writes it all."));
         }
         (self.ended && self.text.trim().is_empty()).then(|| "It wrote nothing.".to_string())
@@ -1146,7 +1157,7 @@ fn run_item(ui: Ui, send: Send, j: Job) -> AnyView {
 /// The opened schedule's run's output: its last part, kept at its end as it grows.
 fn log_view(ui: Ui) -> impl IntoView {
     let (t, st) = (ui.colors, state(ui));
-    let text = create_memo(move |_| st.tail.with(|x| x.as_ref().map(|x| x.text.clone()).unwrap_or_default()));
+    let text = create_memo(move |_| st.tail.with(|x| x.as_ref().map(|x| x.shown().to_string()).unwrap_or_default()));
     let note = create_memo(move |_| st.tail.with(|x| x.as_ref().and_then(Tail::note)));
     let close = act(t, "close", "Close", move || close_run(ui));
     let top = h_stack((
@@ -1161,14 +1172,9 @@ fn log_view(ui: Ui) -> impl IntoView {
             .color(t.get().fg)
             .text_overflow(TextOverflow::Wrap)
             .min_width(0.0)
-            .max_width_full()
+            .width_full()
     });
-    let out = scroll(words)
-        .scroll_to_percent(move || {
-            text.track();
-            100.0
-        })
-        .style(move |s| s.width_full().max_height(240.0).apply_if(text.with(String::is_empty), |s| s.hide()));
+    let out = words.style(move |s| s.apply_if(text.with(String::is_empty), |s| s.hide()));
     v_stack((top, out)).style(move |s| {
         let c = t.get();
         s.gap(6.0)
@@ -1176,6 +1182,7 @@ fn log_view(ui: Ui) -> impl IntoView {
             .margin_right(8.0)
             .margin_vert(4.0)
             .padding(8.0)
+            .min_width(0.0)
             .border(1.0)
             .border_radius(4.0)
             .border_color(c.widget_border)
@@ -1738,6 +1745,15 @@ mod tests {
         t.took(&reply("Building.\n", 10, false, false));
         t.took(&reply("Built.\n", 17, false, true));
         assert_eq!((t.text.as_str(), t.at, t.ended, t.note()), ("Building.\nBuilt.\n", 17, true, None));
+        assert_eq!(t.shown(), "Building.\nBuilt.");
+        let mut many = Tail::of("schedule:n/r");
+        let lines: Vec<String> = (1..=MOST_SHOWN + 3).map(|i| format!("Step {i}.")).collect();
+        many.took(&json!({"name": "n", "run": "r", "text": lines.join("\n"), "at": 9, "cut": false, "ended": true}));
+        assert_eq!(many.shown(), lines[3..].join("\n"), "its last lines only");
+        assert!(
+            many.note().is_some_and(|n| n.contains("code-arena schedule logs n r")),
+            "the rest is said to be left out"
+        );
         assert_eq!(t.ask().expect("ask")["after"], json!(17));
         // More than it keeps: the last part, from a line's start.
         let long = "a line of the output\n".repeat(MOST_TAIL / 10);
