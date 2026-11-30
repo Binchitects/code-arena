@@ -109,13 +109,92 @@ fn open(ui: Ui, send: &Send, name: &str, text: &str) {
     }
 }
 
-/// The thread the session kept, as items.
+/// The items the thread was last made of (`thread_of`), each by what it was made from: a state that says them again
+/// (another face's sync, an account changed, the window behind) finds them by it.
+#[derive(Clone, Copy)]
+struct Made {
+    items: RwSignal<Vec<(u64, Item)>>,
+}
+
+impl crate::ext::State for Made {
+    fn new(ui: Ui) -> Made {
+        Made { items: ui.scope.create_rw_signal(Vec::new()) }
+    }
+}
+
+/// What an item is made from, in short: the messages it was read from (an answer, from all its turn's steps that
+/// were read into it), and whether the turn runs when that changes them (a call that has not ended is shown so).
+fn made_of(msg: &Value, running: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    msg.to_string().hash(&mut h);
+    let open = msg["tool_calls"].as_array().is_some_and(|c| c.iter().any(|c| c["done"] != true));
+    (open && running).hash(&mut h);
+    h.finish()
+}
+
+/// Two prints as one: `more` read into what `print` was made from, or the kind of item made from it.
+fn and(print: u64, more: u64) -> u64 {
+    print.rotate_left(5) ^ more.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+}
+
+/// An item's kind, in short: an item of one message is found again only as the same kind (a request, an answer,
+/// how its turn ended).
+fn kind_of(item: &Item) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::mem::discriminant(&item.kind).hash(&mut h);
+    h.finish()
+}
+
+/// The thread the session kept, as items. An item made from the same messages as one the thread was last made of is
+/// that item: its id and its signals, so its view is kept as it is drawn (laid out, scrolled to, selected, opened)
+/// rather than made again.
 pub fn thread_of(ui: Ui, m: &Value) -> Vec<Item> {
+    let (mut items, prints) = items_of(ui, m);
+    let made = ui.state::<Made>();
+    let mut had: std::collections::HashMap<u64, std::collections::VecDeque<Item>> = Default::default();
+    for (print, item) in made.items.with_untracked(Vec::clone) {
+        had.entry(print).or_default().push_back(item);
+    }
+    for (item, print) in items.iter_mut().zip(&prints) {
+        if let Some(old) = had.get_mut(print).and_then(std::collections::VecDeque::pop_front) {
+            *item = old;
+        }
+    }
+    made.items.set(prints.into_iter().zip(items.iter().cloned()).collect());
+    items
+}
+
+/// An earlier page of the thread (`older`), as items: put before those it was last made of, to be found again too.
+pub fn older_of(ui: Ui, m: &Value) -> Vec<Item> {
+    let (items, prints) = items_of(ui, m);
+    ui.state::<Made>().items.update(|l| {
+        let mut all: Vec<(u64, Item)> = prints.into_iter().zip(items.iter().cloned()).collect();
+        all.append(l);
+        *l = all;
+    });
+    items
+}
+
+/// The messages kept, as items, each with what it was made from.
+fn items_of(ui: Ui, m: &Value) -> (Vec<Item>, Vec<u64>) {
+    let running = m["running"] == true;
     let mut items = Vec::new();
+    let mut prints: Vec<u64> = Vec::new();
     for msg in m["messages"].as_array().into_iter().flatten() {
+        let (before, print) = (items.len(), made_of(msg, running));
         match msg["role"].as_str() {
             Some("user") => items.extend(super::question::kept(ui, msg)),
-            Some("assistant") => super::answer::kept(ui, msg, &mut items, m["running"] == true),
+            Some("assistant") => {
+                super::answer::kept(ui, msg, &mut items, running);
+                // A step read into the answer before it.
+                if items.len() == before
+                    && let Some(last) = prints.last_mut()
+                {
+                    *last = and(*last, print);
+                }
+            }
             Some("mark") if msg["type"] == "compaction" => items.push(super::compaction::kept(ui, msg)),
             _ => {}
         }
@@ -123,8 +202,9 @@ pub fn thread_of(ui: Ui, m: &Value) -> Vec<Item> {
         if let Some(kind) = super::answer::end_line(msg["ended"].as_str().unwrap_or(""), msg["error"].as_str()) {
             items.push(Item { id: ui.id(), kind });
         }
+        prints.extend(items[before..].iter().map(|i| and(print, kind_of(i))));
     }
-    items
+    (items, prints)
 }
 
 #[cfg(test)]
@@ -183,6 +263,50 @@ mod tests {
                 "answer"
             ]
         );
+    }
+
+    /// The thread said again (synced from another device, an account changed, the window behind) keeps the items it
+    /// had where they are made from the same messages: their ids, so their views are not made again, and their
+    /// signals, so what was done with them is kept (a summary opened). What changed is made again, and an item of a
+    /// message is found again only as the kind it was.
+    #[test]
+    fn the_thread_said_again_keeps_the_items_made_of_the_same_messages() {
+        let ui = crate::state::Ui::new();
+        let turn = |q: u64, answer: &str| {
+            [
+                serde_json::json!({"role": "user", "text": format!("question {q}"), "q": q}),
+                serde_json::json!({"role": "assistant", "text": answer, "turn": q, "ended": "stopped"}),
+            ]
+        };
+        let thread =
+            |turns: Vec<[Value; 2]>, running: bool| serde_json::json!({"messages": turns.concat(), "running": running});
+        let first = thread_of(ui, &thread(vec![turn(1, "One."), turn(2, "Two.")], false));
+        assert_eq!(first.len(), 6, "a question, its answer and how it ended, twice");
+        let Kind::Assistant(one) = first[1].kind else { panic!("an answer") };
+        one.open.set(true);
+        // The second answer is longer now, and a third turn came.
+        let again = thread_of(ui, &thread(vec![turn(1, "One."), turn(2, "Two, and more."), turn(3, "Three.")], false));
+        let ids = |items: &[Item]| items.iter().map(|i| i.id).collect::<Vec<_>>();
+        let (was, now) = (ids(&first), ids(&again));
+        assert_eq!(now[..4], was[..4], "the first turn, and the second's question");
+        assert!(now[4..].iter().all(|id| !was.contains(id)), "the answer that changed (and its end), and the new turn");
+        let Kind::Assistant(kept) = again[1].kind else { panic!("an answer") };
+        assert!(kept.open.get_untracked() && kept.text.get_untracked() == "One.", "the same answer, as it was left");
+        // Made from the same messages again: all of it kept; a call not ended reads otherwise while the turn runs.
+        let thrice = thread_of(ui, &thread(vec![turn(1, "One."), turn(2, "Two, and more."), turn(3, "Three.")], false));
+        assert_eq!(ids(&thrice), now);
+        let open = |running| {
+            let mut t = turn(1, "One.");
+            t[1]["tool_calls"] = serde_json::json!([{"id": "c1", "name": "run_shell", "done": false}]);
+            thread(vec![t], running)
+        };
+        let ended = thread_of(ui, &open(false));
+        let running = thread_of(ui, &open(true));
+        assert_eq!(running[0].id, ended[0].id);
+        assert_ne!(running[1].id, ended[1].id, "the call shown running, not ended");
+        // The first message alone: its answer's ending is not taken for the question's.
+        let alone = thread_of(ui, &serde_json::json!({"messages": [turn(1, "One.")[1].clone()]}));
+        assert!(matches!(alone[0].kind, Kind::Assistant(_)) && matches!(alone[1].kind, Kind::Notice(_)));
     }
 
     #[test]

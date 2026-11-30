@@ -649,7 +649,7 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
         // A question sent from here is read where it is answered.
         "user" if m["replay"] != true && m["carried"] != true => f.follow_on(),
         "older" if f.asked.get_untracked().is_some() && m["before_turn"].as_i64() == f.asked.get_untracked() => {
-            let mut older = super::stream::thread_of(ui, m);
+            let mut older = super::stream::older_of(ui, m);
             let earlier = m["earlier"].as_i64().unwrap_or(0);
             let from = f.content.get_untracked();
             change(f.earlier, earlier);
