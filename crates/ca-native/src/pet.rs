@@ -220,6 +220,14 @@ pub fn show_main(ui: Ui) {
     }
 }
 
+/// The main window, hidden while the PET was shown, shown again now that none is: not when the PET was asked for
+/// again meanwhile (that one is shown instead).
+fn back_to_main(ui: Ui) {
+    if WINDOW.with(Cell::get) == Shown::Closed && ui.state::<Pet>().hidden.get_untracked() {
+        show_main(ui);
+    }
+}
+
 /// Shown, when it is not.
 fn open(ui: Ui, send: &Send) {
     if WINDOW.with(Cell::get) == Shown::Closed {
@@ -259,9 +267,10 @@ fn make(ui: Ui, send: &Send) {
                     crate::automation::watching(ui, false);
                     let none = shift(|s| s.closed(wid));
                     // The IDE is never left with no window shown. On the window's timer: a window's change is made
-                    // when the app next handles its windows, which a hidden window alone never has it do.
+                    // when the app next handles its windows, which a hidden window alone never has it do. Not when
+                    // the PET was asked for again meanwhile: that one is shown instead.
                     if none && ui.state::<Pet>().hidden.get_untracked() {
-                        floem::action::exec_after(std::time::Duration::ZERO, move |_| show_main(ui));
+                        floem::action::exec_after(std::time::Duration::ZERO, move |_| back_to_main(ui));
                     }
                 })
                 .style(move |s| {
@@ -635,6 +644,20 @@ mod tests {
         asked.borrow_mut().clear();
         open_job(ui, &send, &job("sub-agent:s/yours-1", "sub-agent"));
         assert_eq!(*asked.borrow(), vec![json!({"type": "job_open", "id": "sub-agent:s/yours-1"})]);
+    }
+
+    #[test]
+    fn the_main_window_comes_back_only_when_no_pet_was_asked_for_again_meanwhile() {
+        let ui = Ui::new();
+        let hidden = ui.state::<Pet>().hidden;
+        hidden.set(true);
+        // The old PET's close came, then a toggle asked for a new one before the window's timer ran.
+        WINDOW.with(|w| w.set(Shown::Opening));
+        back_to_main(ui);
+        assert!(hidden.get_untracked(), "the new PET is shown instead");
+        WINDOW.with(|w| w.set(Shown::Closed));
+        back_to_main(ui);
+        assert!(!hidden.get_untracked(), "none: the main window again");
     }
 
     #[test]
