@@ -38,7 +38,7 @@ s open
 # The tests as they are: the test task (a terminal of its own) builds and runs them.
 $u click 600 300
 palette 'Run Test Task'
-until_ "the test task built the tests" 'ls target/debug/deps | grep -q "^heck-"'
+until_ "the test task built the tests" 'find target -type f -perm -u+x -name "heck-*" | grep -q .'
 sleep 3
 s tests-before
 # The change, asked of the agent: Ask mode holds the edit until it is allowed.
@@ -86,6 +86,8 @@ $u click 528 560
 sleep 1
 s output
 alive
+# The build's failure is said in a toast that stays (as VS Code's errors do), over the chat's box: cleared.
+palette 'Clear All Notifications'
 # A command of some seconds, and the mode switched while it runs, and back: the run goes on and ends.
 $u click 1050 720
 $u type 'build it'
