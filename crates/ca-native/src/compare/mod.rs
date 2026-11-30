@@ -454,6 +454,15 @@ pub fn changes_said(ui: Ui, now: &[Change]) {
     }
 }
 
+/// A compare whose side has just come compared at once while it has not been with both texts: the text that came
+/// may be the one it had (the agent's change gives the file's text, then the disk says it again), and then nothing
+/// is edited to compare it again.
+fn compare_come(ui: Ui, e: &Rc<Entry>) {
+    if !e.ready.get() && has_come(&e.left) && has_come(&e.right) {
+        run(ui, e);
+    }
+}
+
 /// A side's text put in place of what it had (a file read, read again).
 fn fill(doc: &TextDocument, text: &str) {
     let now = doc.text();
@@ -853,6 +862,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                         half.come.set(true);
                     }
                 }
+                compare_come(ui, &e);
             }
             true
         }
@@ -895,6 +905,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                         half.come.set(true);
                     }
                 }
+                compare_come(ui, &e);
             }
             true
         }
@@ -968,8 +979,9 @@ mod tests {
         assert!(!has_come(&e.right));
         apply(ui, &e, align::compare(before, "", true, None));
         assert_eq!(e.at.get_untracked(), None, "against the empty text the disk's side has before it comes");
+        // The disk says the text the change gave: nothing is edited, and the compare is asked at once all the same.
         assert!(take(ui, &json!({"type": "file", "path": "k.rs", "text": after}), &send));
-        run(ui, &e);
+        assert!(e.ready.get(), "compared with both texts once the file's has come");
         apply(ui, &e, align::compare(before, after, true, None));
         assert_eq!(e.at.get_untracked(), Some(0), "the first change is shown once both texts are compared");
         go(ui, path, true);
@@ -987,7 +999,6 @@ mod tests {
         open_with(ui, &send, Source::Before("s.rs".into()), Source::File("s.rs".into()), same);
         let e = entry("compare:before:s.rs ↔ file:s.rs").expect("open");
         assert!(take(ui, &json!({"type": "file", "path": "s.rs", "text": "x\ny\n"}), &send));
-        run(ui, &e);
         apply(ui, &e, align::compare("x\ny\n", "x\ny\n", true, None));
         apply(ui, &e, align::compare("x\ny\n", "x\nY\n", true, None));
         assert_eq!(e.at.get_untracked(), None, "no change was there when it was first compared");
@@ -1001,10 +1012,19 @@ mod tests {
         assert!(!has_come(&e.left));
         apply(ui, &e, align::compare("", "one\ntwo\n", true, None));
         assert_eq!(e.at.get_untracked(), None, "against the empty text the git side has before it comes");
-        fill(&e.left.doc, "one\n2\n");
-        e.left.come.set(true);
-        run(ui, &e);
+        let shown = |path: &str, text: &str| json!({"type": "git_shown", "key": GIT_KEY, "repo": "", "path": path, "rev": "HEAD", "text": text});
+        assert!(take(ui, &shown("h.rs", "one\n2\n"), &send));
+        assert!(e.ready.get());
         apply(ui, &e, align::compare("one\n2\n", "one\ntwo\n", true, None));
+        assert_eq!(e.at.get_untracked(), Some(0));
+
+        // A git side that comes empty (a file new since HEAD): nothing is edited, and it is compared all the same.
+        let (head, agent) = (Source::Head("n.rs".into()), Source::Before("n.rs".into()));
+        open_with(ui, &send, head.clone(), agent.clone(), (None, Some("new\n".into())));
+        let e = entry(&path_of(&head, &agent)).expect("open");
+        assert!(take(ui, &shown("n.rs", ""), &send));
+        assert!(e.ready.get());
+        apply(ui, &e, align::compare("", "new\n", true, None));
         assert_eq!(e.at.get_untracked(), Some(0));
     }
 
