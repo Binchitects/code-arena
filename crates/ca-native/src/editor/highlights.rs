@@ -587,15 +587,12 @@ struct Read {
     scan: Rc<Scan>,
 }
 
-/// How long after an edit the text is read again: the edits within it are read once.
-const RESCAN_AFTER: std::time::Duration = std::time::Duration::from_millis(40);
-
-/// When an editor's text is read again: a moment after an edit (one timer armed for the edits within it), never two
-/// reads at once (an edit made while one runs is read once it ends, the latest text then).
+/// When an editor's text is read again: at once after an edit when no read runs, else once that read ends, the text
+/// as it is then (the edits made meanwhile read once). Never two reads at once, nor a thread a key. Not after a
+/// moment's wait: until the text is read, its highlights stay where they were (`follow`), a column off as a key goes
+/// in, so a wait would leave them so for that long.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Rescan {
-    /// The moment's timer is armed.
-    armed: bool,
     /// A read runs.
     reading: bool,
     /// The text changed while the read ran: read it again once it ends.
@@ -603,14 +600,8 @@ struct Rescan {
 }
 
 impl Rescan {
-    /// An edit: whether to arm the moment's timer (none is).
+    /// An edit: whether to read now (else a read runs, and is followed by another).
     fn edited(&mut self) -> bool {
-        !std::mem::replace(&mut self.armed, true)
-    }
-
-    /// The moment after an edit: whether to read now (else a read runs, and is followed by another).
-    fn due(&mut self) -> bool {
-        self.armed = false;
         if self.reading {
             self.again = true;
             return false;
@@ -644,8 +635,8 @@ pub fn follow<V: IntoView + 'static>(
     let syntax = syntax_of(path);
     let read = create_rw_signal(None::<Read>);
     let link = create_rw_signal(None::<(usize, usize)>);
-    // The text read (off the window's thread) at once the first time, then a moment after an edit, one read at a
-    // time (`Rescan`): keys typed fast have it read once a moment, not once a key.
+    // The text read (off the window's thread) at once the first time and after an edit, one read at a time
+    // (`Rescan`): keys typed while a read runs are read once after it, not a thread a key.
     let rescan = create_rw_signal(Rescan::default());
     let go = floem::reactive::create_trigger();
     let reading = doc.clone();
@@ -679,11 +670,7 @@ pub fn follow<V: IntoView + 'static>(
             return;
         }
         if rescan.try_update(Rescan::edited) == Some(true) {
-            floem::action::exec_after(RESCAN_AFTER, move |_| {
-                if rescan.try_update(Rescan::due) == Some(true) {
-                    go.notify();
-                }
-            });
+            go.notify();
         }
     });
     // The lines looked at: those on screen and a screen above and below, again only when those on screen leave them.
@@ -831,19 +818,16 @@ mod tests {
     /// Keys typed fast: one timer for the edits within a moment, and one read at a time, the latest text read once
     /// the read before ends (never a thread a key).
     #[test]
-    fn edits_within_a_moment_are_read_once_and_never_two_reads_at_once() {
-        // The first read, at once (as the editor opens).
+    fn keys_typed_while_a_read_runs_are_read_once_after_it_and_never_two_reads_at_once() {
+        // The first read, at once (as the editor opens): thirty keys while it runs start none beside it.
         let mut r = Rescan { reading: true, ..Rescan::default() };
-        assert!(r.edited(), "the first edit arms the timer");
-        assert!((0..30).all(|_| !r.edited()), "the keys after it within the moment arm none");
-        assert!(!r.due(), "the moment comes while the first read runs: no second read beside it");
-        assert!(r.edited() && !r.edited(), "the next keys arm one timer again");
+        assert!((0..30).all(|_| !r.edited()));
         assert!(r.done(), "the read ends: the text is read again at once, as it is now");
-        assert!(!r.due(), "the timer comes while that read runs");
-        assert!(r.done() && !r.done(), "read once more, then nothing waits");
+        assert!(!r.edited() && r.done(), "a key during that read: one more");
+        assert!(!r.done(), "then nothing waits");
         assert_eq!(r, Rescan::default());
-        // At rest: a key's moment reads at once, and a read of a text that did not change ends there.
-        assert!(r.edited() && r.due());
+        // At rest: a key reads at once, and a read of a text that did not change ends there.
+        assert!(r.edited());
         r.idle();
         assert_eq!(r, Rescan::default());
     }

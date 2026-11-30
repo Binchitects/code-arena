@@ -111,14 +111,16 @@ fn open(ui: Ui, send: &Send, name: &str, text: &str) {
 
 /// The items the thread was last made of (`thread_of`), each by what it was made from: a state that says them again
 /// (another face's sync, an account changed, the window behind) finds them by it.
+/// Those of the session they were made for only: another session's are never found again in this one's.
 #[derive(Clone, Copy)]
 struct Made {
     items: RwSignal<Vec<(u64, Item)>>,
+    session: RwSignal<String>,
 }
 
 impl crate::ext::State for Made {
     fn new(ui: Ui) -> Made {
-        Made { items: ui.scope.create_rw_signal(Vec::new()) }
+        Made { items: ui.scope.create_rw_signal(Vec::new()), session: ui.scope.create_rw_signal(String::new()) }
     }
 }
 
@@ -153,9 +155,14 @@ fn kind_of(item: &Item) -> u64 {
 pub fn thread_of(ui: Ui, m: &Value) -> Vec<Item> {
     let (mut items, prints) = items_of(ui, m);
     let made = ui.state::<Made>();
+    let session = m["session"].as_str().unwrap_or("");
     let mut had: std::collections::HashMap<u64, std::collections::VecDeque<Item>> = Default::default();
-    for (print, item) in made.items.with_untracked(Vec::clone) {
-        had.entry(print).or_default().push_back(item);
+    if made.session.with_untracked(|s| s == session) {
+        for (print, item) in made.items.with_untracked(Vec::clone) {
+            had.entry(print).or_default().push_back(item);
+        }
+    } else {
+        made.session.set(session.to_string());
     }
     for (item, print) in items.iter_mut().zip(&prints) {
         if let Some(old) = had.get_mut(print).and_then(std::collections::VecDeque::pop_front) {
@@ -304,6 +311,11 @@ mod tests {
         let running = thread_of(ui, &open(true));
         assert_eq!(running[0].id, ended[0].id);
         assert_ne!(running[1].id, ended[1].id, "the call shown running, not ended");
+        // Another session's thread of the same messages is its own: nothing of this one's is found in it.
+        let mut other = open(true);
+        other["session"] = serde_json::json!("another");
+        let elsewhere = thread_of(ui, &other);
+        assert!(elsewhere.iter().all(|i| running.iter().all(|r| r.id != i.id)));
         // The first message alone: its answer's ending is not taken for the question's.
         let alone = thread_of(ui, &serde_json::json!({"messages": [turn(1, "One.")[1].clone()]}));
         assert!(matches!(alone[0].kind, Kind::Assistant(_)) && matches!(alone[1].kind, Kind::Notice(_)));

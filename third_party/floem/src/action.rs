@@ -118,19 +118,34 @@ impl TimerToken {
 thread_local! {
     static TIMERS_ARMED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static AFTER_PAINT: std::cell::RefCell<Vec<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static REPAINT_ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Code Arena: `then`, run on the window's timer once a window of this thread has painted its next frame, so work
-/// done a slice at a time lets a frame be drawn between its slices (a timer armed by the slice itself comes due
-/// while the slice is laid out, and so before the frame).
+/// Code Arena: `then`, run on the window's timer once a window of this thread has painted the frame it asked for
+/// (at once, when the updates are done and none asked for one), so work done a slice at a time lets a frame be drawn
+/// between its slices (a timer armed by the slice itself comes due while the slice is laid out, and so before the
+/// frame).
 pub fn after_paint(then: impl FnOnce() + 'static) {
     AFTER_PAINT.with(|a| a.borrow_mut().push(Box::new(then)));
 }
 
+/// Code Arena: a window asked for a frame.
+pub(crate) fn repaint_asked() {
+    REPAINT_ASKED.with(|r| r.set(true));
+}
+
 /// Code Arena: a frame was painted: what waited for it is armed on the timer.
 pub(crate) fn painted() {
+    REPAINT_ASKED.with(|r| r.set(false));
     for then in AFTER_PAINT.with(|a| std::mem::take(&mut *a.borrow_mut())) {
         exec_after(Duration::ZERO, move |_| then());
+    }
+}
+
+/// Code Arena: the windows' updates are done: with no frame asked for, what waits for one has none to wait for.
+pub(crate) fn updated() {
+    if !REPAINT_ASKED.with(|r| r.get()) {
+        painted();
     }
 }
 

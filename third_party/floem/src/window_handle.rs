@@ -1138,6 +1138,8 @@ impl WindowHandle {
     fn schedule_repaint(&self) {
         if let Some(window) = self.window.as_ref() {
             window.request_redraw();
+            // Code Arena: what waits for a frame waits for this one (`action::after_paint`).
+            crate::action::repaint_asked();
         }
     }
 

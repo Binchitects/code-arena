@@ -56,9 +56,11 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   a key in a floating view's window that opens the palette in the main window gives the main window the keys.
   `action::focus_window()` acts only on the window whose event is being handled.
 
-- `src/action.rs`, `src/window_handle.rs`: `action::after_paint(then)`, run on the timer once a window has painted
-  its next frame. The app takes the session's messages a slice at a time, the next slice on a timer armed by the one
-  before; that timer came due while the slice was laid out, so slice after slice was laid out with no frame painted
-  and no key typed meanwhile drawn (a long answer streamed held a key for its whole length, about 90 ms).
+- `src/action.rs`, `src/window_handle.rs`, `src/app_handle.rs`: `action::after_paint(then)`, run on the timer once
+  a window has painted the frame it asked for (at once when the updates are done and no window asked for one). The
+  app takes the session's messages a slice at a time, the next slice on a timer armed by the one before or when the
+  next message came; that timer came due while the slice was laid out, and the message's call came before the
+  frame, so slice after slice was laid out with no frame painted and no key typed meanwhile drawn (a long answer
+  streamed held a key for its whole length, about 90 ms; a terminal's output as it began, 120-180 ms).
 
 Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the same.

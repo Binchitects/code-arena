@@ -494,9 +494,16 @@ mod tests {
         let ui = Ui::new();
         let send: Send = Rc::new(|_| {});
         let inbox = crate::inbox::Inbox::default();
-        let trigger = crate::take_incoming(ui, send, inbox.clone(), Rc::new(|_, _| {}), crate::inbox::BUDGET);
-        // A message comes in and the window's loop pulls the trigger, as it does when one is waiting.
+        // The frame after a slice, drawn when the test says so.
+        let frames: Rc<std::cell::RefCell<Vec<crate::Then>>> = Rc::default();
+        let to = frames.clone();
+        let later: crate::Later = Rc::new(move |_, then| to.borrow_mut().push(then));
+        let trigger = crate::take_incoming(ui, send, inbox.clone(), later, crate::inbox::BUDGET);
+        // A message comes in and the window's loop pulls the trigger, as it does when one is waiting, after the frame
+        // of the slice before.
         let incoming = |m: Value| {
+            let due: Vec<crate::Then> = frames.borrow_mut().drain(..).collect();
+            due.into_iter().for_each(|then| then());
             inbox.put(m);
             trigger.notify();
         };

@@ -149,8 +149,9 @@ async fn the_driver_answers_while_the_look_is_written_and_the_schedules_read_fro
     std::fs::remove_file(&slow_list).expect("the pipe gone");
     let listed = until(&mut page, |v| v["type"] == "automation").await;
     assert_eq!((&listed["key"], &listed["schedules"]), (&json!(1), &json!([])));
+    // The first write is of the look kept then: the first, or the second when it was kept before that write began.
     let first: Value = serde_json::from_str(&written.join().expect("read")).expect("a look");
-    assert_eq!(first["shared"]["draft"], "b");
+    assert!(first["shared"]["draft"] == "b" || first["shared"]["draft"] == "c", "{first}");
     // The IDE ends: the look kept last is on disk before it says bye.
     say(&mut page, json!({"type": "quit"})).await;
     until(&mut page, |v| v["type"] == "bye").await;

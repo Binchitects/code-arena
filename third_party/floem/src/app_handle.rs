@@ -487,6 +487,8 @@ impl ApplicationHandle {
             handle.process_update();
             while process_window_updates(window_id) {}
         }
+        // Code Arena: no frame asked for: what waits for one goes on (`action::after_paint`).
+        crate::action::updated();
     }
 
     fn request_timer(&mut self, timer: Timer, event_loop: &EventLoopWindowTarget<UserEvent>) {

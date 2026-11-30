@@ -244,10 +244,12 @@ fn watch_disk(ui: Ui, send: Send) {
 }
 
 /// Each message that comes in is taken in, once, a slice of them a frame (`inbox`): the window is called by a trigger
-/// when some are waiting and takes them for `budget`; when some are left it takes them after the window's next
-/// frame is drawn (`after_frame`), and the keys and clicks waiting are read. On the window's timer alone the next
-/// slice came before the frame: the timer was armed as the slice was taken, so it was due once the slice was laid
-/// out, and slice after slice was laid out with no frame drawn (nor a key typed meanwhile) until the last. What
+/// when some are waiting and takes them for `budget`; after a slice, what is left and what comes in meanwhile is
+/// taken once the window's next frame is drawn (`later`, the window's `after_frame`), and the keys and clicks waiting
+/// are read. Taken at once, the next slice came before the frame: a timer armed as the slice was taken was due once
+/// the slice was laid out, and a message come meanwhile called the window again at once, so slice after slice was
+/// laid out with no frame drawn (nor a key typed meanwhile) until the last (a key typed as a terminal's output began
+/// waited 120-180 ms, a long answer's words held one for all of them). What
 /// taking them reads is not followed: were it, a signal a part read while it took a message would have the messages
 /// taken again the next time that signal is set (an answer's words written twice). The trigger, for a test to pull
 /// as the window's loop does.
@@ -259,13 +261,26 @@ fn take_incoming(
     budget: std::time::Duration,
 ) -> floem::reactive::Trigger {
     let trigger = ui.scope.create_trigger();
+    // A slice was taken and the frame after it is not drawn yet: what comes meanwhile waits for that frame too.
+    let drawing = Rc::new(std::cell::Cell::new(false));
     {
         let inbox = inbox.clone();
         create_effect(move |_| {
             trigger.track();
+            if drawing.get() {
+                return;
+            }
             let slice = floem::reactive::untrack(|| inbox.take_for(budget, |m| ui.take(&m, &send)));
-            if slice.left {
-                later(std::time::Duration::ZERO, Box::new(move || trigger.notify()));
+            if slice.taken > 0 {
+                drawing.set(true);
+                let drawn = drawing.clone();
+                later(
+                    std::time::Duration::ZERO,
+                    Box::new(move || {
+                        drawn.set(false);
+                        trigger.notify();
+                    }),
+                );
             }
         });
     }
@@ -449,7 +464,17 @@ mod tests {
         let ui = Ui::new();
         let send: Send = Rc::new(|_| {});
         let inbox = inbox::Inbox::default();
-        let trigger = take_incoming(ui, send, inbox.clone(), Rc::new(|_, _| {}), inbox::BUDGET);
+        // The frames drawn, when the test says one is.
+        let frames: Rc<RefCell<Vec<Then>>> = Rc::default();
+        let later: Later = {
+            let to = frames.clone();
+            Rc::new(move |_, then| to.borrow_mut().push(then))
+        };
+        let frame = || {
+            let due: Vec<Then> = frames.borrow_mut().drain(..).collect();
+            due.into_iter().for_each(|then| then());
+        };
+        let trigger = take_incoming(ui, send, inbox.clone(), later, inbox::BUDGET);
         inbox.put(json!({"type": "user", "text": "why", "q": 1}));
         inbox.put(json!({"type": "text", "delta": "A"}));
         trigger.notify();
@@ -482,7 +507,7 @@ mod tests {
         }
         let mut slices = 0;
         while inbox.waiting() > 0 {
-            trigger.notify();
+            frame();
             slices += 1;
         }
         let spent = clock.elapsed();
@@ -555,6 +580,10 @@ mod tests {
             inbox.put(json!({"type": "test-slice", "n": n}));
         }
         trigger.notify();
+        // A message come in before the frame after that slice is drawn calls the window again: it waits for the frame.
+        inbox.put(json!({"type": "test-slice", "n": 5}));
+        trigger.notify();
+        assert_eq!(taken.get(), 1, "not taken before the frame");
         let mut armed = 0;
         let mut each_frame = vec![taken.get()];
         while !timers.borrow().is_empty() {
@@ -565,9 +594,9 @@ mod tests {
             due.into_iter().for_each(|then| then());
             each_frame.push(taken.get() - before);
         }
-        println!("5 messages with no time to spare: taken {each_frame:?} a frame, {armed} timers armed");
-        assert_eq!(each_frame, [1, 1, 1, 1, 1]);
-        assert_eq!(armed, 4, "none armed after the last slice, which leaves nothing");
+        println!("6 messages with no time to spare: taken {each_frame:?} a frame, {armed} timers armed");
+        assert_eq!(each_frame, [1, 1, 1, 1, 1, 1, 0], "the frame after the last slice finds nothing left");
+        assert_eq!(armed, 6, "none armed after a slice that took nothing");
         assert_eq!(inbox.waiting(), 0);
         ext::after("test.slice", |_, _, _| {});
     }
