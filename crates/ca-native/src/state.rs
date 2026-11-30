@@ -617,15 +617,14 @@ impl Ui {
         let dock = Dock::read(&v["dock"]).unwrap_or_else(|| crate::workbench_mode::first_dock(*self));
         let mut groups = Vec::new();
         dock.root.groups(&mut groups);
-        self.hidden.set(
-            v["hidden"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|x| x.as_u64().map(|x| x as u32))
-                .filter(|g| groups.contains(g))
-                .collect(),
-        );
+        let hidden = v["hidden"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_u64().map(|x| x as u32))
+            .filter(|g| groups.contains(g))
+            .collect();
+        crate::layout_commands::set_kept_hidden(*self, &dock, hidden);
         self.close_floating();
         self.dock.set(dock);
         self.open_floating();

@@ -108,6 +108,22 @@ pub fn kept_hidden(ui: Ui) -> HashSet<u32> {
     }
 }
 
+/// The groups hidden as a layout of `d` has them (`kept_hidden`'s other half): in Zen mode, the ones given back when
+/// it ends, every group of `d` hidden until then.
+pub fn set_kept_hidden(ui: Ui, d: &Dock, hidden: HashSet<u32>) {
+    let zen = ui.state::<Layout>().zen;
+    if zen.with_untracked(Option::is_some) {
+        zen.update(|z| {
+            if let Some(z) = z {
+                z.hidden = hidden;
+            }
+        });
+        set_hidden(ui, zen_hidden(d));
+    } else {
+        set_hidden(ui, hidden);
+    }
+}
+
 pub fn in_zen(ui: Ui) -> bool {
     !bars_shown(ui)
 }
