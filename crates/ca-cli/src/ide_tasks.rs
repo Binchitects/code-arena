@@ -546,12 +546,18 @@ pub fn detect(root: &Path, build: &str) -> Vec<Task> {
     out.extend(npm_tasks(root));
     if has("Cargo.toml") {
         let r: &[&str] = if release { &["--release"] } else { &[] };
+        let mut cargo = Vec::new();
         for (name, group) in [("build", Some("build")), ("check", None), ("test", Some("test")), ("run", None)] {
             let mut args = vec![name];
             args.extend(r);
-            out.push(found("cargo", name, "cargo", &args, group));
+            cargo.push(found("cargo", name, "cargo", &args, group));
         }
-        out.push(found("cargo", "clippy", "cargo", &["clippy"], None));
+        cargo.push(found("cargo", "clippy", "cargo", &["clippy"], None));
+        // What the compiler says goes to the Problems view, as rust-analyzer's cargo tasks have it.
+        for mut t in cargo {
+            t.matchers = ide_matchers::named("$rustc").into_iter().collect();
+            out.push(t);
+        }
     }
     if has("go.mod") {
         for (name, group) in [("build", "build"), ("test", "test")] {
@@ -1511,6 +1517,9 @@ mod tests {
         assert!(has("ctest: test", "ctest --test-dir build -C Release"));
         assert!(has("pytest: test", "python3 -m pytest"));
         assert!(labels("Debug").iter().any(|(l, c)| l == "cargo: build" && c == "cargo build"));
+        let cargo: Vec<Task> = detect(root, "Debug").into_iter().filter(|t| t.source == "cargo").collect();
+        assert_eq!(cargo.len(), 5);
+        assert!(cargo.iter().all(|t| t.matchers.len() == 1 && t.matchers[0].name == "$rustc"), "{cargo:?}");
         let web = detect(root, "Debug").into_iter().find(|t| t.label == "npm: test - web").expect("web");
         assert_eq!(web.group.as_deref(), Some("test"));
         assert_eq!(web.cwd, Some(root.join("web").display().to_string()));

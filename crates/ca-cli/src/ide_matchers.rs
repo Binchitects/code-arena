@@ -1,9 +1,11 @@
 //! Problem matchers: what a task's output says about the project's files, read line by line into the Problems
 //! view's items, as VS Code's tasks.json `problemMatcher` reads it.
 //!
-//! - A matcher is one of VS Code's own (`$msCompile`, `$tsc`, `$tsc-watch`, `$gcc`, `$eslint-compact`, `$go`), or
-//!   one written in tasks.json with a single-line `pattern` (and `base` to start from one of the own). A pattern of
-//!   several lines, or a name not known, is said in the book's errors and the task runs without it.
+//! - A matcher is one of VS Code's own (`$msCompile`, `$tsc`, `$tsc-watch`, `$gcc`, `$eslint-compact`, `$go`) or
+//!   rust-analyzer's `$rustc` (cargo's tasks have it), or one written in tasks.json (and `base` to start from one of
+//!   the own). Its `pattern` is one line's, or a list of several, each read on the line after the one before (rustc's
+//!   message, then its `--> file:line:col`), the problem said once the last has matched. A pattern that repeats
+//!   (`loop`), or a name not known, is said in the book's errors and the task runs without it.
 //! - Output is read by whole lines: the terminal's escapes are taken out, and a line written over with a carriage
 //!   return counts as what was written last.
 //! - A background matcher's `beginsPattern` starts a new round (what it found before is let go); its `endsPattern`
@@ -65,12 +67,16 @@ pub struct Matcher {
     pub locate: Locate,
     /// The folder a relative file is under, its variables not yet put in (`${workspaceFolder}`, `${cwd}`).
     pub base: String,
+    /// The first line's pattern.
     pub pattern: Pattern,
+    /// The patterns of the lines after it (none: one line says the whole problem), each read on the line after the
+    /// one before; what each names is taken from the first line that says it (the message: each said is added).
+    pub then: Vec<Pattern>,
     pub background: Option<Background>,
 }
 
-/// VS Code's own matchers of several lines, not read yet.
-const SEVERAL_LINES: &[&str] = &["$eslint-stylish", "$jshint-stylish", "$rustc", "$rustc-json", "$mixCompileError"];
+/// The matchers of VS Code and its extensions that are not read yet: a line that repeats (`loop`), or JSON.
+const NOT_READ: &[&str] = &["$eslint-stylish", "$jshint-stylish", "$rustc-json", "$mixCompileError"];
 
 const TSC_BEGINS: &str = r"^\s*(?:message TS6032:|\[?\D*.{1,2}[:.].{1,2}[:.].{1,2}\D*(├\D*\d{1,2}\D+┤)?(?:\]| -)) (Starting compilation in watch mode|File change detected\. Starting incremental compilation)\.\.\.";
 const TSC_ENDS: &str = r"^\s*(?:message TS6042:|\[?\D*.{1,2}[:.].{1,2}[:.].{1,2}\D*(├\D*\d{1,2}\D+┤)?(?:\]| -)) (?:Compilation complete\.|Found \d+ errors?\.) Watching for file changes\.";
@@ -88,6 +94,7 @@ pub fn named(name: &str) -> Option<Matcher> {
         locate,
         base: base.to_string(),
         pattern,
+        then: Vec::new(),
         background: None,
     };
     let ws = "${workspaceFolder}";
@@ -159,6 +166,26 @@ pub fn named(name: &str) -> Option<Matcher> {
                 ..p(r"^([^:]*: )?((.:)?[^:]*):(\d+)(:(\d+))?: (.*)$")
             },
         ),
+        // rust-analyzer's: rustc's (and cargo's) message, then the line under it that says where.
+        "$rustc" => Matcher {
+            then: vec![Pattern {
+                file: Some(1),
+                line: Some(2),
+                column: Some(3),
+                ..p(r"^[\s\->=]*(.*?):(\d*):(\d*)\s*$")
+            }],
+            ..m(
+                "rustc",
+                Locate::AutoDetect,
+                ws,
+                Pattern {
+                    severity: Some(1),
+                    code: Some(2),
+                    message: Some(3),
+                    ..p(r"^(warning|warn|error)(?:\[(.*?)\])?: (.*)$")
+                },
+            )
+        },
         _ => return None,
     })
 }
@@ -184,8 +211,8 @@ pub fn read(v: Option<&Value>) -> (Vec<Matcher>, Vec<String>) {
 
 fn by_name(name: &str) -> Result<Matcher, String> {
     named(name).ok_or_else(|| {
-        if SEVERAL_LINES.contains(&name) {
-            format!("the problem matcher '{name}' reads several lines, which is not done yet.")
+        if NOT_READ.contains(&name) {
+            format!("the problem matcher '{name}' is not read yet.")
         } else {
             format!("the problem matcher '{name}' is not known.")
         }
@@ -224,13 +251,26 @@ fn one(v: &Value) -> Result<Option<Matcher>, String> {
         None if !m.pattern.regexp.is_empty() => {}
         None => return Err("a problem matcher needs its \"pattern\".".into()),
         Some(Value::String(name)) => {
-            m.pattern = by_name(name).map_err(|_| format!("the problem pattern '{name}' is not known."))?.pattern;
+            let own = by_name(name).map_err(|_| format!("the problem pattern '{name}' is not known."))?;
+            (m.pattern, m.then) = (own.pattern, own.then);
         }
-        Some(Value::Array(a)) if a.len() == 1 => m.pattern = pattern_of(&a[0])?,
-        Some(Value::Array(_)) => {
-            return Err("a problem pattern of several lines is not read yet: only one pattern is.".into());
+        Some(Value::Array(a)) if a.len() == 1 => (m.pattern, m.then) = (pattern_of(&a[0])?, Vec::new()),
+        Some(Value::Array(a)) => {
+            if a.iter().any(|p| p.get("loop").and_then(Value::as_bool) == Some(true)) {
+                return Err("a problem pattern that repeats (\"loop\") is not read yet.".into());
+            }
+            let mut lines = a.iter().map(line_of).collect::<Result<Vec<_>, _>>()?.into_iter();
+            m.pattern = lines.next().unwrap_or_default();
+            m.then = lines.collect();
+            let all = || std::iter::once(&m.pattern).chain(&m.then);
+            let placed = m.pattern.whole_file || all().any(|p| p.line.is_some() || p.location.is_some());
+            if !placed || !all().any(|p| p.file.is_some()) || !all().any(|p| p.message.is_some()) {
+                return Err("a problem pattern of several lines needs its \"file\", \"message\" and \"line\" (or \
+                     \"location\") in one of its lines."
+                    .into());
+            }
         }
-        Some(one) => m.pattern = pattern_of(one)?,
+        Some(one) => (m.pattern, m.then) = (pattern_of(one)?, Vec::new()),
     }
     let bg = o.get("background").or_else(|| o.get("watching"));
     if let Some(bg) = bg.and_then(Value::as_object) {
@@ -257,15 +297,15 @@ fn locate_of(k: &str) -> Result<Locate, String> {
     })
 }
 
-fn pattern_of(v: &Value) -> Result<Pattern, String> {
+/// One line's pattern of several, as written: none of its groups taken for granted.
+fn line_of(v: &Value) -> Result<Pattern, String> {
     let o = v.as_object().ok_or("a problem pattern is an object.")?;
     let regexp = o.get("regexp").and_then(Value::as_str).ok_or("a problem pattern needs its \"regexp\".")?;
     let n = |k: &str| o.get(k).and_then(Value::as_u64).map(|n| n as usize);
-    let whole_file = o.get("kind").and_then(Value::as_str) == Some("file");
-    let mut pat = Pattern {
+    Ok(Pattern {
         regexp: regexp.to_string(),
-        whole_file,
-        file: n("file").or(Some(1)),
+        whole_file: o.get("kind").and_then(Value::as_str) == Some("file"),
+        file: n("file"),
         location: n("location"),
         line: n("line"),
         column: n("column"),
@@ -273,9 +313,16 @@ fn pattern_of(v: &Value) -> Result<Pattern, String> {
         end_column: n("endColumn"),
         severity: n("severity"),
         code: n("code"),
-        message: n("message").or(Some(0)),
-    };
-    if !whole_file && pat.location.is_none() && pat.line.is_none() {
+        message: n("message"),
+    })
+}
+
+/// A pattern of one line, with VS Code's defaults: the file the first group, the message the whole match.
+fn pattern_of(v: &Value) -> Result<Pattern, String> {
+    let mut pat = line_of(v)?;
+    pat.file = pat.file.or(Some(1));
+    pat.message = pat.message.or(Some(0));
+    if !pat.whole_file && pat.location.is_none() && pat.line.is_none() {
         // A pattern that names neither: the place is taken from the second group, the file being the first.
         pat.location = Some(2);
     }
@@ -341,10 +388,55 @@ fn plain(path: &Path) -> PathBuf {
     out
 }
 
+/// What a problem's lines have said so far, each group's text as matched (trimmed).
+#[derive(Default)]
+struct Said {
+    file: Option<String>,
+    location: Option<String>,
+    line: Option<String>,
+    column: Option<String>,
+    end_line: Option<String>,
+    end_column: Option<String>,
+    severity: Option<String>,
+    code: Option<String>,
+    message: Option<String>,
+}
+
+impl Said {
+    /// What a line's match says that was not said yet (the message: added to what was, on a line of its own).
+    fn add(&mut self, p: &Pattern, c: &regex::Captures) {
+        let group = |i: Option<usize>| i.and_then(|i| c.get(i)).map(|g| g.as_str().trim().to_string());
+        let fill = |to: &mut Option<String>, i: Option<usize>| {
+            if to.is_none() {
+                *to = group(i);
+            }
+        };
+        fill(&mut self.file, p.file);
+        fill(&mut self.location, p.location);
+        fill(&mut self.line, p.line);
+        fill(&mut self.column, p.column);
+        fill(&mut self.end_line, p.end_line);
+        fill(&mut self.end_column, p.end_column);
+        fill(&mut self.severity, p.severity);
+        fill(&mut self.code, p.code);
+        match (&mut self.message, group(p.message)) {
+            (Some(m), Some(more)) => {
+                m.push('\n');
+                m.push_str(&more);
+            }
+            (m, more) => *m = m.take().or(more),
+        }
+    }
+}
+
 /// A matcher ready to read lines with.
 struct Live {
     m: Matcher,
     re: Regex,
+    /// The expressions of the lines after the first.
+    then: Vec<Regex>,
+    /// A problem of several lines whose first lines have matched: the next line's pattern, and what they said.
+    started: Option<(usize, Said)>,
     begins: Option<Regex>,
     ends: Option<Regex>,
     base: PathBuf,
@@ -362,6 +454,8 @@ impl Live {
         };
         Ok(Live {
             re: re(&m.pattern.regexp)?,
+            then: m.then.iter().map(|p| re(&p.regexp)).collect::<Result<_, _>>()?,
+            started: None,
             begins: bg(|b| &b.begins)?,
             ends: bg(|b| &b.ends)?,
             m: m.clone(),
@@ -370,23 +464,43 @@ impl Live {
         })
     }
 
-    fn matched(&self, line: &str, root: &Path) -> Option<Found> {
+    /// A line read: the problem it ends, if it ends one. A line that is not the next of a problem begun lets that
+    /// problem go, and may begin one itself.
+    fn matched(&mut self, line: &str, root: &Path) -> Option<Found> {
+        if let Some((i, mut said)) = self.started.take()
+            && let Some(c) = self.then[i].captures(line)
+        {
+            said.add(&self.m.then[i], &c);
+            if i + 1 < self.then.len() {
+                self.started = Some((i + 1, said));
+                return None;
+            }
+            return self.found_of(said, root);
+        }
         let c = self.re.captures(line)?;
-        let p = &self.m.pattern;
-        let group = |i: Option<usize>| i.and_then(|i| c.get(i)).map(|g| g.as_str().trim());
-        let num = |i: Option<usize>| group(i).and_then(|g| g.parse::<usize>().ok());
-        let file = group(p.file).filter(|f| !f.is_empty())?;
-        let message = group(p.message).unwrap_or("").to_string();
+        let mut said = Said::default();
+        said.add(&self.m.pattern, &c);
+        if !self.then.is_empty() {
+            self.started = Some((0, said));
+            return None;
+        }
+        self.found_of(said, root)
+    }
+
+    /// The problem the lines said, when they said its file (and its line, unless it is the whole file's).
+    fn found_of(&self, said: Said, root: &Path) -> Option<Found> {
+        let num = |g: &Option<String>| g.as_deref().and_then(|g| g.parse::<usize>().ok());
+        let file = said.file.as_deref().filter(|f| !f.is_empty())?;
         let (mut line, mut col, mut end_line, mut end_col) =
-            (num(p.line), num(p.column), num(p.end_line), num(p.end_column));
-        if let Some(loc) = group(p.location) {
+            (num(&said.line), num(&said.column), num(&said.end_line), num(&said.end_column));
+        if let Some(loc) = &said.location {
             let n: Vec<usize> = loc.split([',', ':']).filter_map(|s| s.trim().parse().ok()).collect();
             line = n.first().copied();
             col = n.get(1).copied();
             end_line = n.get(2).copied();
             end_col = n.get(3).copied();
         }
-        if !p.whole_file && line.is_none() {
+        if !self.m.pattern.whole_file && line.is_none() {
             return None;
         }
         let written = Path::new(file);
@@ -400,7 +514,9 @@ impl Live {
             Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
             Err(_) => at.display().to_string(),
         };
-        let severity = group(p.severity)
+        let severity = said
+            .severity
+            .as_deref()
             .and_then(severity_of)
             .or_else(|| self.m.severity.as_deref().and_then(severity_of))
             .unwrap_or("error");
@@ -411,8 +527,8 @@ impl Live {
             end_line,
             end_col,
             severity,
-            code: group(p.code).unwrap_or("").to_string(),
-            message,
+            code: said.code.unwrap_or_default(),
+            message: said.message.unwrap_or_default(),
         })
     }
 }
@@ -643,6 +759,73 @@ mod tests {
         assert_eq!(f.severity, "error");
     }
 
+    /// `cargo build --color always` of the heck crate with a misspelled method, as a terminal gets it.
+    const CARGO_BUILD: &str = "\x1b[1m\x1b[92m   Compiling\x1b[0m heck v0.5.0 (/w)\r\n\
+\x1b[1m\x1b[91merror[E0599]\x1b[0m\x1b[1m: no method named `to_strin` found for struct `AsKebabCase<T>` in the current scope\x1b[0m\r\n\
+  \x1b[1m\x1b[94m--> \x1b[0msrc/kebab.rs:26:27\r\n\
+   \x1b[1m\x1b[94m|\x1b[0m\r\n\
+\x1b[1m\x1b[94m26\x1b[0m \x1b[1m\x1b[94m|\x1b[0m         AsKebabCase(self).to_strin()\r\n\
+\x1b[1m\x1b[96mhelp\x1b[0m: there is a method `to_string` with a similar name\r\n\
+\r\n\
+\x1b[1m\x1b[33mwarning\x1b[0m\x1b[1m: unused import: `string::ToString`\x1b[0m\r\n\
+ \x1b[1m\x1b[94m--> \x1b[0msrc/kebab.rs:3:30\r\n\
+  \x1b[1m\x1b[94m|\x1b[0m\r\n\
+  \x1b[1m\x1b[94m= \x1b[0m\x1b[1mnote\x1b[0m: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default\r\n\
+\r\n\
+\x1b[1mFor more information about this error, try `rustc --explain E0599`.\x1b[0m\r\n\
+\x1b[1m\x1b[33mwarning\x1b[0m: `heck` (lib) generated 1 warning\r\n\
+\x1b[1m\x1b[91merror\x1b[0m: could not compile `heck` (lib) due to 1 previous error; 1 warning emitted\r\n";
+
+    #[test]
+    fn rustc_s_message_and_the_line_under_it_that_says_where_are_one_problem() {
+        // Each own matcher's expressions read (one that did not would be left out of a run without a word).
+        for name in ["$msCompile", "$tsc", "$tsc-watch", "$gcc", "$eslint-compact", "$go", "$rustc"] {
+            assert!(Live::of(&named(name).expect(name)).is_ok(), "{name}");
+        }
+        let mut w = watch("$rustc");
+        // Fed in pieces, as a terminal's output comes: a line cut anywhere is read whole.
+        let (a, b) = CARGO_BUILD.split_at(200);
+        let changed = w.feed(a).problems | w.feed(b).problems;
+        assert!(changed);
+        let error = "no method named `to_strin` found for struct `AsKebabCase<T>` in the current scope";
+        assert_eq!(
+            w.items(),
+            vec![
+                json!({"path": "src/kebab.rs", "line": 26, "col": 27, "severity": "error", "code": "E0599",
+                       "message": error}),
+                json!({"path": "src/kebab.rs", "line": 3, "col": 30, "severity": "warning", "code": "",
+                       "message": "unused import: `string::ToString`"}),
+            ],
+            "cargo's own summary lines say no place, so they are no problem"
+        );
+        // A message whose next line does not say where is let go, and that line may begin the next problem.
+        let mut w = watch("$rustc");
+        w.feed("error: one\nwarning: two\n --> src/lib.rs:1:2\n");
+        let said: Vec<_> = w.items().iter().map(|i| i["message"].clone()).collect();
+        assert_eq!(said, [json!("two")]);
+    }
+
+    #[test]
+    fn a_pattern_of_several_lines_written_out_is_read_line_after_line() {
+        let v = json!({"owner": "x", "pattern": [
+            {"regexp": "^In (.*):$", "file": 1},
+            {"regexp": "^  (\\d+): (\\w+) (.*)$", "line": 1, "severity": 2, "message": 3},
+        ]});
+        let (ms, errors) = read(Some(&v));
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut w = Watch::new(&ms, Path::new("/w"), |b| PathBuf::from(b.replace("${workspaceFolder}", "/w")));
+        w.feed("In a.py:\n  4: warning bad name\nIn b.py:\nunrelated\n  9: error lost\n");
+        assert_eq!(
+            w.items(),
+            vec![
+                json!({"path": "a.py", "line": 4, "col": 0, "severity": "warning", "code": "", "message": "bad name"})
+            ]
+        );
+        let looped = json!({"pattern": [{"regexp": "^(.*)$", "file": 1}, {"regexp": "(\\d+) (.*)", "line": 1,
+            "message": 2, "loop": true}]});
+        assert!(read(Some(&looped)).1[0].contains("\"loop\""));
+    }
+
     #[test]
     fn lines_lose_their_escapes_and_keep_what_a_carriage_return_wrote_last() {
         let mut l = Lines::default();
@@ -668,7 +851,7 @@ mod tests {
         assert_eq!(ms[2].locate, Locate::Absolute);
         assert_eq!(ms[2].pattern, named("$tsc").expect("$tsc").pattern);
         assert_eq!(errors.len(), 4, "{errors:?}");
-        assert!(errors[0].contains("several lines") && errors[1].contains("'$nope' is not known"), "{errors:?}");
+        assert!(errors[0].contains("is not read yet") && errors[1].contains("'$nope' is not known"), "{errors:?}");
         assert!(errors[2].contains("several lines") && errors[3].contains("cannot be read"), "{errors:?}");
 
         let mut w = Watch::new(&ms[1..2], Path::new("/w"), |b| PathBuf::from(b.replace("${workspaceFolder}", "/w")));

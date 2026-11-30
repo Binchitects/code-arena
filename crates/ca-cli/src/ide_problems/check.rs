@@ -344,6 +344,7 @@ fn matchers() -> Vec<Matcher> {
         locate: Locate::AutoDetect,
         base: "${workspaceFolder}".to_string(),
         pattern: Pattern { regexp: regexp.to_string(), ..pattern },
+        then: Vec::new(),
         background: None,
     };
     let rustc = own(
