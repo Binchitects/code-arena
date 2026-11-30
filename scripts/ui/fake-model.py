@@ -166,6 +166,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif "(Code Arena: job" in text:
             ev({"content": "The build passed."})
             ev({}, "stop")
+        elif "slowly" in text:
+            # Lines that come over a while, as a long run's: its output grows while it is watched.
+            for i in range(1, 41):
+                ev({"content": f"Step {i} of 40 done.\n"})
+                time.sleep(0.5)
+            ev({}, "stop")
         elif "python" in text:
             ev({"content": "I'll count it in Python."})
             code = "import arena\nfiles = arena.local.list_dir(path='.')\nprint(str(files)[:120])\nsum(range(10))"

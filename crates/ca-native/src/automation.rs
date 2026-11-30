@@ -1,22 +1,31 @@
-//! The Automation view: what runs on its own, as the old Code Arena's has it, in three sections.
+//! The Automation view: what runs on its own, as the old Code Arena's has it, in four sections.
 //!
+//! - **Runs**: every run of what runs on its own, as the driver's `jobs` lists them (`jobs.rs` keeps the list):
+//!   the schedules' runs, the Arena agents' runs started here, the background tasks and the loops. Those at work
+//!   first, then the newest that ended. Each says what it is and where it stands ("Schedule · failed · 5 min ago"),
+//!   how it went or what it does now, what it waits to be told, and its scope ("mode auto-edit · may change files ·
+//!   in /w"); while the pointer is on it, Stop (while it runs), Open Log (a schedule's run: its output under it, read
+//!   on as it grows), Open Session (the session a schedule's run ran as), Show Steps (an Arena run, followed step by
+//!   step) and Open (a background task, in the Tasks view). The list is asked for again while one runs.
 //! - **Schedules here**: a prompt Code Arena runs in a folder every so often, as a session of its own. Each shows
-//!   its name (struck through while it is off), how often, "mode plan · next 2026-11-28 09:00", its prompt and
-//!   "Last 2026-11-28 08:00: ok"; while the pointer is on it, Run it now, Turn off (or on) and Remove. **New
-//!   schedule** (the section's +) opens a form: its name, how often (every 30 minutes to every 7 days), the time of
-//!   day for a day's, its mode, its folder and what it does. A note says they run while this IDE is open, and with
-//!   it closed once `code-arena schedule install` set the system's timer.
+//!   its name (struck through while it is off), how often, "mode plan · next 2026-11-28 09:00", its folder, its
+//!   prompt and "Last 2026-11-28 08:00: ok"; while the pointer is on it, Run it now (Stop while it runs), Edit…,
+//!   Turn off (or on) and Remove. **New schedule** (the section's +) opens a form: its name, how often (every 30
+//!   minutes to every 7 days), the time of day for a day's, its mode, its folder and what it does; Edit… opens the
+//!   same form on a schedule (its name stays). A note says they run while this IDE is open, and with it closed once
+//!   `code-arena schedule install` set the system's timer.
 //! - **Agents in Arena**: the person's Agent Studio agents and those shared with them. Run opens a form for what it
-//!   is given; the run is then followed step by step under the list until it ends.
+//!   is given, which says it runs in Arena with the agent's own access; the run is then a row of Runs, opened.
 //! - **Scheduled tasks in Arena**: each with its cron, its last run and its next, and Run it now in Arena.
 //!
-//! The session's side is the driver's `ide_automation.rs`; what a change said comes as a corner bubble.
+//! The session's side is the driver's `ide_automation.rs` and `ide_jobs.rs`; what a change said comes as a corner
+//! bubble.
 
 use std::time::Duration;
 
 use floem::action::exec_after;
 use floem::event::EventListener;
-use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal};
+use floem::reactive::{RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith, create_memo, create_rw_signal};
 use floem::style::{CursorStyle, FlexWrap, Position, TextOverflow};
 use floem::views::{
     Decorators, container, dyn_container, dyn_stack, empty, h_stack, h_stack_from_iter, label, scroll, stack, v_stack,
@@ -25,12 +34,13 @@ use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
 
 use crate::icons::icon;
+use crate::jobs::{Job, Jobs};
 use crate::layers::{self, Place};
 use crate::layout::View;
 use crate::state::{Send, Ui};
 use crate::widgets::form::{self, Form};
 use crate::widgets::tip::tooltip;
-use crate::widgets::{Theme, action, bold, caps, dialog, line, toast};
+use crate::widgets::{MONO_FONT, Theme, action, bold, caps, dialog, line, toast};
 
 /// Whether the view is in the window.
 pub const READY: bool = true;
@@ -68,6 +78,17 @@ const FOLLOW: Duration = Duration::from_secs(600);
 /// How often a run followed is asked for.
 const EVERY_RUN: Duration = Duration::from_secs(2);
 
+/// The kinds of job the Runs list shows: those that run on their own.
+const KINDS: [&str; 4] = ["schedule", "arena", "sub-agent", "loop"];
+/// How many runs that ended the list shows, under those at work.
+const MOST_ENDED: usize = 20;
+/// How often the jobs are asked for again while a run of the list is at work.
+const EVERY_JOBS: Duration = Duration::from_secs(2);
+/// How often a schedule's run that goes on is asked for what it wrote since, while its output is shown.
+const EVERY_LOG: Duration = Duration::from_secs(1);
+/// How much of a run's output is kept to show: its last part.
+const MOST_TAIL: usize = 8 * 1024;
+
 /// A schedule, as the driver lists it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Sched {
@@ -76,6 +97,9 @@ pub struct Sched {
     pub folder: String,
     /// "every 2h", "every 1d at 09:00".
     pub timing: String,
+    /// How often, as the driver takes it again ("2h", "45m"), and its time of day.
+    pub every_words: String,
+    pub at: Option<String>,
     pub mode: String,
     pub on: bool,
     pub running: bool,
@@ -94,6 +118,8 @@ impl Sched {
             prompt: s("prompt"),
             folder: s("folder"),
             timing: s("timing"),
+            every_words: s("every_words"),
+            at: v["at"].as_str().map(str::to_string),
             mode: s("mode"),
             on: v["on"].as_bool().unwrap_or(true),
             running: v["running"].as_bool().unwrap_or(false),
@@ -328,7 +354,8 @@ pub fn step_icon(status: &str) -> &'static str {
     }
 }
 
-/// What a new schedule sends, from the form's fields; why not, when a field is missing or wrong.
+/// What a new schedule sends, from the form's fields, or a change of the schedule of that name (`edit`); why not,
+/// when a field is missing or wrong.
 pub fn save_message(
     name: &str,
     every: &str,
@@ -336,6 +363,7 @@ pub fn save_message(
     mode: &str,
     folder: &str,
     prompt: &str,
+    edit: bool,
 ) -> Result<Value, &'static str> {
     if name.trim().is_empty() {
         return Err("Give the schedule a name.");
@@ -356,7 +384,212 @@ pub fn save_message(
     if daily && !at.is_empty() {
         m["at"] = json!(at);
     }
+    if edit {
+        m["edit"] = json!(true);
+    }
     Ok(m)
+}
+
+/// Whether a job is at work: it runs, or waits to be told something.
+fn at_work(j: &Job) -> bool {
+    j.state == "running" || j.state == "waiting"
+}
+
+/// The runs the Runs list shows, from the jobs as the driver lists them (newest first): every one at work, then
+/// the newest MOST_ENDED that ended.
+pub fn runs_of(all: &[Job]) -> Vec<Job> {
+    let (mut shown, ended): (Vec<&Job>, Vec<&Job>) =
+        all.iter().filter(|j| KINDS.contains(&j.kind.as_str())).partition(|j| at_work(j));
+    shown.extend(ended.into_iter().take(MOST_ENDED));
+    shown.into_iter().cloned().collect()
+}
+
+/// What a run's row offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Stop,
+    /// A schedule's run: its output, under its row.
+    Log,
+    /// An Arena run: its steps, under its row.
+    Steps,
+    /// The session a schedule's run ran as.
+    Session,
+    /// A background task, in the Tasks view.
+    Open,
+}
+
+impl Act {
+    /// Its codicon and its tip.
+    pub fn looks(self) -> (&'static str, &'static str) {
+        match self {
+            Act::Stop => ("debug-stop", "Stop"),
+            Act::Log => ("output", "Open Log"),
+            Act::Steps => ("list-tree", "Show Steps"),
+            Act::Session => ("comment-discussion", "Open Session"),
+            Act::Open => ("go-to-file", "Open"),
+        }
+    }
+}
+
+/// What a run's row offers: Stop while it is at work (not an Arena run, which goes on in Arena whatever is done
+/// here, nor a schedule's run that waits for a decision, of which nothing runs), and the way to what it did.
+pub fn acts_of(j: &Job) -> Vec<Act> {
+    let mut acts = Vec::new();
+    if at_work(j) && j.kind != "arena" && !(j.kind == "schedule" && j.state == "waiting") {
+        acts.push(Act::Stop);
+    }
+    match j.kind.as_str() {
+        "schedule" => {
+            acts.push(Act::Log);
+            if j.owner.is_some() {
+                acts.push(Act::Session);
+            }
+        }
+        "arena" => acts.push(Act::Steps),
+        "sub-agent" => acts.push(Act::Open),
+        _ => {}
+    }
+    acts
+}
+
+/// A time (milliseconds since 1970) as a row says it, in local time: "09:00" on the day of `now_ms`, else
+/// "2026-11-28 09:00". A time, not a time ago: a row is drawn again only when its job changes.
+pub fn clock(ms: u64, now_ms: u64) -> String {
+    use chrono::{Local, TimeZone};
+    let at = |ms: u64| Local.timestamp_millis_opt(ms as i64).single();
+    match (at(ms), at(now_ms)) {
+        (Some(t), Some(now)) if t.date_naive() == now.date_naive() => t.format("%H:%M").to_string(),
+        (Some(t), _) => t.format("%Y-%m-%d %H:%M").to_string(),
+        _ => String::new(),
+    }
+}
+
+/// What a run is and where it stands: "Schedule · failed · 09:02", "Background task · running since 09:00".
+pub fn state_line(j: &Job, now_ms: u64) -> String {
+    let kind = match j.kind.as_str() {
+        "schedule" => "Schedule",
+        "arena" => "Arena agent",
+        "sub-agent" => "Background task",
+        "loop" => "Loop",
+        k => k,
+    };
+    let state = match j.state.as_str() {
+        "waiting" => "waiting for a decision",
+        "completed" => "done",
+        s => s,
+    };
+    let when = match (j.started_ms, j.ended_ms) {
+        (_, Some(e)) => format!(" \u{b7} {}", clock(e, now_ms)),
+        (Some(b), None) if j.state == "running" => format!(" since {}", clock(b, now_ms)),
+        _ => String::new(),
+    };
+    format!("{kind} \u{b7} {state}{when}")
+}
+
+/// What a run may do: "mode auto-edit · may change files · in /w"; an Arena run's is Arena's.
+pub fn scope_line(j: &Job) -> String {
+    if j.kind == "arena" {
+        return "In Arena, with the agent's own tools and access".into();
+    }
+    let mut parts = Vec::new();
+    if !j.mode.is_empty() {
+        parts.push(format!("mode {}", j.mode));
+    }
+    parts.push(if j.edits { "may change files" } else { "changes no file" }.to_string());
+    if !j.folder.is_empty() {
+        parts.push(format!("in {}", j.folder));
+    }
+    parts.join(" \u{b7} ")
+}
+
+/// A run's codicon by where it stands.
+pub fn state_icon(state: &str) -> &'static str {
+    match state {
+        "running" => "loading",
+        "waiting" => "question",
+        "completed" => "pass",
+        "failed" => "error",
+        "interrupted" => "warning",
+        "stopped" => "circle-slash",
+        _ => "circle-large",
+    }
+}
+
+/// A schedule's run's output as its row shows it: its last part, read on as it grows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tail {
+    /// The run's job id: `schedule:NAME/RUN`.
+    pub id: String,
+    pub text: String,
+    /// Where what was read of its log ends: where the next read begins.
+    pub at: u64,
+    /// Its first part is not shown.
+    pub cut: bool,
+    /// The run has ended and all it wrote was read.
+    pub ended: bool,
+    pub error: Option<String>,
+}
+
+impl Tail {
+    pub fn of(id: &str) -> Tail {
+        Tail { id: id.to_string(), ..Tail::default() }
+    }
+
+    /// Its schedule's name and its run's id.
+    fn parts(&self) -> Option<(&str, &str)> {
+        self.id.strip_prefix("schedule:")?.split_once('/')
+    }
+
+    /// The ask for what it wrote since what was read.
+    pub fn ask(&self) -> Option<Value> {
+        let (name, run) = self.parts()?;
+        Some(json!({"type": "schedule_log", "name": name, "run": run, "after": self.at}))
+    }
+
+    /// Whether a `schedule_log` reply is of this run.
+    pub fn is(&self, m: &Value) -> bool {
+        self.parts().is_some_and(|(name, run)| m["name"] == name && m["run"] == run)
+    }
+
+    /// A `schedule_log` reply taken in: its text put at the end, the oldest let go past MOST_TAIL (from a line's
+    /// start).
+    pub fn took(&mut self, m: &Value) {
+        if let Some(e) = m["error"].as_str() {
+            (self.error, self.ended) = (Some(e.to_string()), true);
+            return;
+        }
+        // What came between was left out: what is shown no longer leads on to it.
+        if m["cut"].as_bool() == Some(true) {
+            self.text.clear();
+            self.cut = true;
+        }
+        self.text.push_str(m["text"].as_str().unwrap_or(""));
+        if self.text.len() > MOST_TAIL {
+            let mut from = self.text.len() - MOST_TAIL;
+            while !self.text.is_char_boundary(from) {
+                from += 1;
+            }
+            if let Some(nl) = self.text[from..].find('\n') {
+                from += nl + 1;
+            }
+            self.text.drain(..from);
+            self.cut = true;
+        }
+        self.at = m["at"].as_u64().unwrap_or(self.at);
+        self.ended = m["ended"].as_bool().unwrap_or(false);
+    }
+
+    /// What is said over its output: why there is none, or that its first part is left out (and how to have it all).
+    pub fn note(&self) -> Option<String> {
+        if let Some(e) = &self.error {
+            return Some(e.clone());
+        }
+        let (name, run) = self.parts()?;
+        if self.cut {
+            return Some(format!("Its first part is left out: `code-arena schedule logs {name} {run}` writes it all."));
+        }
+        (self.ended && self.text.trim().is_empty()).then(|| "It wrote nothing.".to_string())
+    }
 }
 
 /// "09:00".
@@ -381,12 +614,21 @@ struct Auto {
     folder: RwSignal<String>,
     agents: RwSignal<Option<Listed<Agent>>>,
     tasks: RwSignal<Option<Listed<Task>>>,
-    /// Which sections are open: Schedules here, Agents in Arena, Scheduled tasks in Arena.
-    open: [RwSignal<bool>; 3],
+    /// Which sections are open: Runs, Schedules here, Agents in Arena, Scheduled tasks in Arena.
+    open: [RwSignal<bool>; 4],
+    /// The run of the Runs list opened (its job id): its output or its steps shown under it.
+    opened: RwSignal<Option<String>>,
+    /// The opened Arena run, as it was last read.
     run: RwSignal<Option<Run>>,
+    /// The opened schedule's run's output.
+    tail: RwSignal<Option<Tail>>,
+    /// Whether the jobs are to be asked for again (one at a time).
+    asking: RwSignal<bool>,
     form: Form,
+    /// The schedule the form changes; none while it adds one.
+    editing: RwSignal<Option<String>>,
     name: RwSignal<String>,
-    every: RwSignal<&'static str>,
+    every: RwSignal<String>,
     at: RwSignal<String>,
     mode: RwSignal<&'static str>,
     dir: RwSignal<String>,
@@ -405,11 +647,20 @@ impl crate::ext::State for Auto {
             folder: s.create_rw_signal(String::new()),
             agents: s.create_rw_signal(None),
             tasks: s.create_rw_signal(None),
-            open: [s.create_rw_signal(true), s.create_rw_signal(true), s.create_rw_signal(true)],
+            open: [
+                s.create_rw_signal(true),
+                s.create_rw_signal(true),
+                s.create_rw_signal(true),
+                s.create_rw_signal(true),
+            ],
+            opened: s.create_rw_signal(None),
             run: s.create_rw_signal(None),
+            tail: s.create_rw_signal(None),
+            asking: s.create_rw_signal(false),
             form: Form::new(ui),
+            editing: s.create_rw_signal(None),
             name: s.create_rw_signal(String::new()),
-            every: s.create_rw_signal("1d"),
+            every: s.create_rw_signal("1d".to_string()),
             at: s.create_rw_signal("09:00".to_string()),
             mode: s.create_rw_signal("plan"),
             dir: s.create_rw_signal(String::new()),
@@ -427,6 +678,7 @@ fn state(ui: Ui) -> Auto {
 
 /// Everything asked for again.
 fn refresh(send: &Send) {
+    send(json!({"type": "jobs"}));
     send(json!({"type": "automation"}));
     send(json!({"type": "arena_agents"}));
     send(json!({"type": "arena_tasks"}));
@@ -435,6 +687,16 @@ fn refresh(send: &Send) {
 /// The New schedule form opened, its folder the session's.
 fn new_schedule(ui: Ui) {
     let st = state(ui);
+    // After a change of one: begun afresh.
+    if st.editing.get_untracked().is_some() {
+        st.editing.set(None);
+        st.form.close();
+        st.name.set(String::new());
+        st.prompt.set(String::new());
+        st.every.set("1d".into());
+        st.at.set("09:00".into());
+        st.mode.set("plan");
+    }
     // Opened afresh, it offers the session's folder now (another may have been opened since).
     let folder = st.folder.get_untracked();
     if !st.form.open.get_untracked() && !folder.is_empty() && st.dir.with_untracked(|d| *d != folder) {
@@ -443,16 +705,31 @@ fn new_schedule(ui: Ui) {
     st.form.show(None);
 }
 
+/// The form opened on a schedule, to change it: its fields as it has them.
+fn edit_schedule(ui: Ui, s: &Sched) {
+    let st = state(ui);
+    st.editing.set(Some(s.name.clone()));
+    st.name.set(s.name.clone());
+    st.every.set(if s.every_words.is_empty() { "1d".into() } else { s.every_words.clone() });
+    st.at.set(s.at.clone().unwrap_or_else(|| "09:00".into()));
+    st.mode.set(MODES.iter().find(|m| m.0 == s.mode).map_or("plan", |m| m.0));
+    st.dir.set(s.folder.clone());
+    st.prompt.set(s.prompt.clone());
+    st.form.show(None);
+}
+
 /// The schedule typed sent; the form closes when the driver says it was added.
 fn save(ui: Ui, send: &Send) {
     let st = state(ui);
+    let editing = st.editing.get_untracked();
     let m = save_message(
-        &st.name.get_untracked(),
-        st.every.get_untracked(),
+        editing.as_deref().unwrap_or(&st.name.get_untracked()),
+        &st.every.get_untracked(),
         &st.at.get_untracked(),
         st.mode.get_untracked(),
         &st.dir.get_untracked(),
         &st.prompt.get_untracked(),
+        editing.is_some(),
     );
     match m {
         Ok(m) => send(m),
@@ -466,8 +743,7 @@ fn save(ui: Ui, send: &Send) {
 fn run_agent(ui: Ui, send: &Send) {
     let st = state(ui);
     let Some(a) = st.agent.get_untracked() else { return };
-    send(json!({"type": "arena_agent_run", "id": a.id, "text": st.given.get_untracked().trim()}));
-    st.run.set(Some(Run { agent: a.name.clone(), ..Run::default() }));
+    send(json!({"type": "arena_agent_run", "id": a.id, "name": a.name, "text": st.given.get_untracked().trim()}));
     st.given.set(String::new());
     st.give.close();
 }
@@ -586,8 +862,10 @@ fn schedule_row(ui: Ui, send: Send, s: Sched) -> AnyView {
     let (s1, s2, s3) = (send.clone(), send.clone(), send);
     let on = s.on;
     let (glyph1, tip1, first) = s.first_act();
+    let edited = s.clone();
     let acts = vec![
         act(t, glyph1, tip1, move || s1(first.clone())),
+        act(t, "edit", "Edit\u{2026}", move || edit_schedule(ui, &edited)),
         if on {
             act(t, "circle-slash", "Turn off", move || s2(json!({"type": "schedule_on", "name": n2, "on": false})))
         } else {
@@ -603,18 +881,12 @@ fn schedule_row(ui: Ui, send: Send, s: Sched) -> AnyView {
     let lines = vec![
         desc(t, move || timing.clone()).into_any(),
         desc(t, move || mode.clone()).into_any(),
-        tooltip(
-            label(move || prompt.clone()).style(move |s| {
+        desc(t, move || format!("In {folder}")).into_any(),
+        label(move || prompt.clone())
+            .style(move |s| {
                 s.font_size(12.0).line_height(1.4).color(t.get().fg).text_overflow(TextOverflow::Wrap).min_width(0.0)
-            }),
-            move || {
-                label({
-                    let f = folder.clone();
-                    move || format!("In {f}")
-                })
-            },
-        )
-        .into_any(),
+            })
+            .into_any(),
         label(move || last.clone())
             .style(move |s| {
                 let c = t.get();
@@ -691,7 +963,7 @@ fn run_view(ui: Ui) -> impl IntoView {
     let (t, st) = (ui.colors, state(ui));
     let head = create_memo(move |_| st.run.with(|r| r.as_ref().map(Run::head)));
     let steps = create_memo(move |_| st.run.with(|r| r.as_ref().map(|r| r.steps.clone()).unwrap_or_default()));
-    let close = act(t, "close", "Close", move || st.run.set(None));
+    let close = act(t, "close", "Close", move || close_run(ui));
     let top = h_stack((
         label(move || head.get().unwrap_or_default()).style(move |s| {
             s.font_size(12.0)
@@ -740,6 +1012,176 @@ fn run_view(ui: Ui) -> impl IntoView {
     })
 }
 
+/// The opened run closed.
+fn close_run(ui: Ui) {
+    let st = state(ui);
+    st.opened.set(None);
+    st.run.set(None);
+    st.tail.set(None);
+}
+
+/// A run of the list opened (or closed, when it is): an Arena run's steps followed under it, a schedule's run's
+/// output read under it.
+fn toggle(ui: Ui, send: &Send, j: &Job) {
+    let st = state(ui);
+    if st.opened.with_untracked(|o| o.as_deref() == Some(&j.id)) {
+        close_run(ui);
+        return;
+    }
+    let own = j.id.split_once(':').map_or("", |(_, own)| own).to_string();
+    st.opened.set(Some(j.id.clone()));
+    match j.kind.as_str() {
+        "arena" => {
+            st.tail.set(None);
+            st.run.set(Some(Run { agent: j.title.clone(), run: own.clone(), ..Run::default() }));
+            send(json!({"type": "arena_agent_run_get", "run": own}));
+        }
+        "schedule" => {
+            st.run.set(None);
+            let tail = Tail::of(&j.id);
+            if let Some(ask) = tail.ask() {
+                send(ask);
+            }
+            st.tail.set(Some(tail));
+        }
+        _ => {}
+    }
+}
+
+/// What a run's action does.
+fn act_on(ui: Ui, send: &Send, j: &Job, a: Act) {
+    match a {
+        Act::Stop => send(json!({"type": "job_stop", "id": j.id})),
+        Act::Log | Act::Steps => toggle(ui, send, j),
+        Act::Session => {
+            if let Some(s) = &j.owner {
+                crate::sessions::resume(ui, send, s);
+            }
+        }
+        Act::Open => send(json!({"type": "job_open", "id": j.id})),
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// A run's row, as its job is listed now, and what it shows under it while it is opened.
+fn run_row(ui: Ui, send: Send, id: String) -> impl IntoView {
+    let (t, st) = (ui.colors, state(ui));
+    let jobs = ui.state::<Jobs>();
+    let job = {
+        let id = id.clone();
+        create_memo(move |_| jobs.items.with(|all| all.iter().find(|j| j.id == id).cloned()))
+    };
+    let row = {
+        let send = send.clone();
+        dyn_container(
+            move || job.get(),
+            move |j| match j {
+                Some(j) => run_item(ui, send.clone(), j),
+                None => empty().into_any(),
+            },
+        )
+        .style(|s| s.width_full())
+    };
+    let open = create_memo(move |_| st.opened.with(|o| o.as_deref() == Some(id.as_str())));
+    let under = dyn_container(
+        move || open.get().then(|| job.with_untracked(|j| j.as_ref().map(|j| j.kind.clone()))).flatten(),
+        move |kind| match kind.as_deref() {
+            Some("arena") => run_view(ui).into_any(),
+            Some("schedule") => log_view(ui).into_any(),
+            _ => empty().into_any(),
+        },
+    )
+    .style(|s| s.width_full());
+    v_stack((row, under)).style(move |s| s.width_full().color(t.get().side_fg))
+}
+
+/// A run's own row: where it stands, what it is, how it went, what it waits for, its scope, and its actions.
+fn run_item(ui: Ui, send: Send, j: Job) -> AnyView {
+    let t = ui.colors;
+    let acts = acts_of(&j)
+        .into_iter()
+        .map(|a| {
+            let (glyph, tip) = a.looks();
+            let (send, j) = (send.clone(), j.clone());
+            act(t, glyph, tip, move || act_on(ui, &send, &j, a))
+        })
+        .collect();
+    let (stand, scope) = (state_line(&j, now_ms()), scope_line(&j));
+    let (badly, waits) = (j.state == "failed" || j.state == "interrupted", j.state == "waiting");
+    let (result, question) = (j.result.clone().unwrap_or_default(), j.question.clone().unwrap_or_default());
+    let (no_result, no_question) = (result.is_empty(), question.is_empty());
+    let lines = vec![
+        label(move || stand.clone())
+            .style(move |s| {
+                let c = t.get();
+                let tone = if badly {
+                    c.error
+                } else if waits {
+                    c.warning
+                } else {
+                    c.desc
+                };
+                s.font_size(12.0).line_height(1.4).color(tone).min_width(0.0)
+            })
+            .into_any(),
+        desc(t, move || result.clone()).style(move |s| s.apply_if(no_result, |s| s.hide())).into_any(),
+        desc(t, move || question.clone()).style(move |s| s.apply_if(no_question, |s| s.hide())).into_any(),
+        desc(t, move || scope.clone()).into_any(),
+    ];
+    let opens = matches!(j.kind.as_str(), "schedule" | "arena");
+    let (title, glyph) = (j.title.clone(), state_icon(&j.state));
+    item(t, glyph, name_of(t, title, false).into_any(), acts, lines)
+        .on_click_stop(move |_| {
+            if opens {
+                toggle(ui, &send, &j);
+            }
+        })
+        .style(move |s| s.apply_if(opens, |s| s.cursor(CursorStyle::Pointer)))
+        .into_any()
+}
+
+/// The opened schedule's run's output: its last part, kept at its end as it grows.
+fn log_view(ui: Ui) -> impl IntoView {
+    let (t, st) = (ui.colors, state(ui));
+    let text = create_memo(move |_| st.tail.with(|x| x.as_ref().map(|x| x.text.clone()).unwrap_or_default()));
+    let note = create_memo(move |_| st.tail.with(|x| x.as_ref().and_then(Tail::note)));
+    let close = act(t, "close", "Close", move || close_run(ui));
+    let top = h_stack((
+        desc(t, move || note.get().unwrap_or_default()).style(|s| s.flex_grow(1.0_f32).flex_basis(0.0)),
+        close,
+    ))
+    .style(|s| s.gap(4.0).items_start().width_full());
+    let words = label(move || text.get()).style(move |s| {
+        s.font_family(MONO_FONT.clone())
+            .font_size(12.0)
+            .line_height(1.4)
+            .color(t.get().fg)
+            .text_overflow(TextOverflow::Wrap)
+            .min_width(0.0)
+            .max_width_full()
+    });
+    let out = scroll(words)
+        .scroll_to_percent(move || {
+            text.track();
+            100.0
+        })
+        .style(move |s| s.width_full().max_height(240.0).apply_if(text.with(String::is_empty), |s| s.hide()));
+    v_stack((top, out)).style(move |s| {
+        let c = t.get();
+        s.gap(6.0)
+            .margin_left(20.0)
+            .margin_right(8.0)
+            .margin_vert(4.0)
+            .padding(8.0)
+            .border(1.0)
+            .border_radius(4.0)
+            .border_color(c.widget_border)
+    })
+}
+
 /// What a section from Arena shows while it has nothing to list.
 fn waiting_or(t: Theme, said: impl Fn() -> Option<String> + 'static) -> impl IntoView {
     let said = create_memo(move |_| said());
@@ -751,6 +1193,7 @@ fn waiting_or(t: Theme, said: impl Fn() -> Option<String> + 'static) -> impl Int
 /// The view's own content.
 pub fn view(ui: Ui, send: Send) -> floem::AnyView {
     let (t, st) = (ui.colors, state(ui));
+    send(json!({"type": "jobs"}));
     if st.schedules.with_untracked(Option::is_none) {
         send(json!({"type": "automation"}));
     }
@@ -760,7 +1203,33 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
     if st.tasks.with_untracked(Option::is_none) {
         send(json!({"type": "arena_tasks"}));
     }
-    let [o1, o2, o3] = st.open;
+    let [o0, o1, o2, o3] = st.open;
+
+    let runs = {
+        let send = send.clone();
+        let jobs = ui.state::<Jobs>();
+        let ids =
+            create_memo(move |_| jobs.items.with(|all| runs_of(all).into_iter().map(|j| j.id).collect::<Vec<_>>()));
+        dyn_stack(move || ids.get(), Clone::clone, move |id| run_row(ui, send.clone(), id))
+            .style(|s| s.flex_col().width_full())
+    };
+    let no_runs = {
+        let jobs = ui.state::<Jobs>();
+        create_memo(move |_| jobs.items.with(|all| !all.iter().any(|j| KINDS.contains(&j.kind.as_str()))))
+    };
+    let runs_body = v_stack((
+        runs,
+        desc(t, || {
+            "Nothing has run yet: a schedule's runs, Arena agents run from here, background tasks and loops show here."
+                .into()
+        })
+        .style(move |s| {
+            s.padding_left(22.0).padding_right(8.0).padding_vert(4.0).apply_if(!no_runs.get(), |s| s.hide())
+        }),
+    ))
+    .style(move |s| s.width_full().apply_if(!o0.get(), |s| s.hide()));
+    let again = send.clone();
+    let runs_head = head(ui, "Runs", o0, act(t, "refresh", "Refresh", move || again(json!({"type": "jobs"}))));
 
     let schedules = {
         let send = send.clone();
@@ -791,8 +1260,7 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
             Some(_) => None,
         })
     });
-    let agents_body =
-        v_stack((agents, agents_said, run_view(ui))).style(move |s| s.width_full().apply_if(!o2.get(), |s| s.hide()));
+    let agents_body = v_stack((agents, agents_said)).style(move |s| s.width_full().apply_if(!o2.get(), |s| s.hide()));
     let again = send.clone();
     let agents_head =
         head(ui, "Agents in Arena", o2, act(t, "refresh", "Refresh", move || again(json!({"type": "arena_agents"}))));
@@ -821,7 +1289,7 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
     );
 
     scroll(
-        v_stack((sched_head, sched_body, agents_head, agents_body, tasks_head, tasks_body))
+        v_stack((runs_head, runs_body, sched_head, sched_body, agents_head, agents_body, tasks_head, tasks_body))
             .style(|s| s.width_full().min_width(0.0).padding_bottom(10.0)),
     )
     .style(move |s| s.size_full().min_height(0.0).color(t.get().side_fg))
@@ -837,16 +1305,18 @@ fn schedule_form(ui: Ui, send: Send) -> AnyView {
         move || save(ui, &send)
     };
     let name = f.named(ui, "Name", f.input(ui, st.name, "nightly-tests", go.clone()));
+    let name = container(name).style(move |s| s.width_full().apply_if(st.editing.with(Option::is_some), |s| s.hide()));
+    let name = name.into_any();
     let chips = h_stack_from_iter(EVERY.iter().map(|&(value, words)| {
         label(move || words)
             .on_click_stop(move |_| {
-                if st.every.get_untracked() != value {
-                    st.every.set(value);
+                if st.every.with_untracked(|e| e != value) {
+                    st.every.set(value.to_string());
                 }
             })
             .style(move |s| {
                 let c = t.get();
-                let on = st.every.get() == value;
+                let on = st.every.with(|e| e == value);
                 s.padding_horiz(8.0)
                     .padding_vert(3.0)
                     .border(1.0)
@@ -862,7 +1332,7 @@ fn schedule_form(ui: Ui, send: Send) -> AnyView {
     .style(|s| s.gap(4.0).flex_wrap(FlexWrap::Wrap));
     let every = f.named(ui, "Every", chips.into_any());
     let at = container(f.named(ui, "At", f.input(ui, st.at, "09:00", go.clone())))
-        .style(move |s| s.width_full().apply_if(!st.every.get().ends_with('d'), |s| s.hide()))
+        .style(move |s| s.width_full().apply_if(!st.every.with(|e| e.ends_with('d')), |s| s.hide()))
         .into_any();
     let modes = floem::views::v_stack_from_iter(
         MODES.iter().map(|&(value, words, hint)| f.radio(ui, st.mode, value, words, hint)),
@@ -878,13 +1348,20 @@ fn schedule_form(ui: Ui, send: Send) -> AnyView {
     let ready = move || st.name.with(|n| !n.trim().is_empty()) && st.prompt.with(|p| !p.trim().is_empty());
     let buttons = form::buttons(vec![
         form::button(ui, || "Cancel".into(), false, || true, move || f.close()),
-        form::button(ui, || "Add the Schedule".into(), true, ready, go),
+        form::button(
+            ui,
+            move || if st.editing.with(Option::is_some) { "Save the Changes" } else { "Add the Schedule" }.into(),
+            true,
+            ready,
+            go,
+        ),
     ]);
     f.host(
         ui,
-        || "New Schedule".into(),
+        move || st.editing.with(|e| e.as_ref().map_or("New Schedule".into(), |n| format!("Edit Schedule {n}"))),
         || {
-            "A prompt Code Arena runs on its own in a folder, as a session of its own (synced to Arena as any is)."
+            "A prompt Code Arena runs on its own in a folder, as a session of its own (synced to Arena as any is): \
+             what it may do is its mode's, in that folder."
                 .into()
         },
         vec![name, every, at, mode, dir, prompt],
@@ -910,11 +1387,9 @@ fn give_form(ui: Ui, send: Send) -> AnyView {
             st.agent.with(|a| {
                 a.as_ref()
                     .map(|a| {
-                        if a.description.is_empty() {
-                            "It runs in Arena; how it goes is shown here step by step.".to_string()
-                        } else {
-                            a.description.clone()
-                        }
+                        let scope = "It runs in Arena, with the agent's own tools and access (none of this machine's); \
+                                     how it goes is shown under Runs, step by step.";
+                        if a.description.is_empty() { scope.to_string() } else { format!("{} {scope}", a.description) }
                     })
                     .unwrap_or_default()
             })
@@ -968,6 +1443,72 @@ fn listed<T>(m: &Value, key: &str, of: impl Fn(&Value) -> T) -> Listed<T> {
 pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     let st = state(ui);
     match m["type"].as_str().unwrap_or("") {
+        // Asked for again a while later, while a run of the list is at work (one ask at a time). Left to the parts
+        // after it (`jobs.rs` keeps the list).
+        "jobs" => {
+            let busy = crate::jobs::listed(m).iter().any(|j| KINDS.contains(&j.kind.as_str()) && j.state == "running");
+            if busy && !st.asking.get_untracked() {
+                st.asking.set(true);
+                let send = send.clone();
+                exec_after(EVERY_JOBS, move |_| {
+                    if st.asking.try_get_untracked().is_some() {
+                        st.asking.set(false);
+                        send(json!({"type": "jobs"}));
+                    }
+                });
+            }
+            false
+        }
+        "schedule_log" => {
+            if !st.tail.with_untracked(|x| x.as_ref().is_some_and(|x| x.is(m))) {
+                return true;
+            }
+            let was = st.tail.with_untracked(|x| x.as_ref().is_some_and(|x| x.ended));
+            st.tail.update(|x| {
+                if let Some(x) = x {
+                    x.took(m);
+                }
+            });
+            match st.tail.with_untracked(|x| x.as_ref().map(|x| (x.ended, x.id.clone()))) {
+                // It ended: its row says how.
+                Some((true, _)) if !was => send(json!({"type": "jobs"})),
+                Some((false, id)) => {
+                    let send = send.clone();
+                    exec_after(EVERY_LOG, move |_| {
+                        let ask = st.tail.try_with_untracked(|x| {
+                            x.and_then(Option::as_ref).filter(|x| x.id == id).and_then(Tail::ask)
+                        });
+                        if let Some(ask) = ask {
+                            send(ask);
+                        }
+                    });
+                }
+                _ => {}
+            }
+            true
+        }
+        "job_stop" => {
+            match m["error"].as_str() {
+                Some(e) => toast::error(ui, e),
+                None => toast::info(ui, m["text"].as_str().unwrap_or("")),
+            };
+            true
+        }
+        "job_open" => {
+            match (m["error"].as_str(), m["agent_task"].as_str()) {
+                (Some(e), _) => {
+                    toast::error(ui, e);
+                }
+                (None, Some(task)) => crate::tasks_panel::open(ui, send, task, None),
+                _ => {}
+            }
+            true
+        }
+        "turn_end" => {
+            // A background task may have begun or ended in it.
+            send(json!({"type": "jobs"}));
+            false
+        }
         "automation" => {
             let got: Vec<Sched> =
                 m["schedules"].as_array().map(|a| a.iter().map(Sched::of).collect()).unwrap_or_default();
@@ -979,6 +1520,8 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             {
                 st.folder.set(f.to_string());
             }
+            // A schedule's run may have begun or ended.
+            send(json!({"type": "jobs"}));
             true
         }
         "arena_agents" => {
@@ -997,22 +1540,18 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         }
         "arena_agent_run" => {
             match (m["run"].as_str(), m["error"].as_str()) {
+                // Started: its row opened, its steps followed under it.
                 (Some(run), _) => {
-                    st.run.update(|r| {
-                        if let Some(r) = r {
-                            r.run = run.to_string();
-                        }
-                    });
+                    let agent = st.agent.with_untracked(|a| a.as_ref().map(|a| a.name.clone())).unwrap_or_default();
+                    st.opened.set(Some(format!("arena:{run}")));
+                    st.tail.set(None);
+                    st.run.set(Some(Run { agent, run: run.to_string(), ..Run::default() }));
+                    st.open[0].set(true);
+                    send(json!({"type": "jobs"}));
                     send(json!({"type": "arena_agent_run_get", "run": run}));
                 }
                 (None, e) => {
-                    let e = e.unwrap_or("The agent did not start.").to_string();
-                    st.run.update(|r| {
-                        if let Some(r) = r {
-                            r.error = Some(e.clone());
-                        }
-                    });
-                    toast::error(ui, &e);
+                    toast::error(ui, e.unwrap_or("The agent did not start."));
                 }
             }
             true
@@ -1023,11 +1562,16 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             if !st.run.with_untracked(|r| r.as_ref().is_some_and(|r| r.run == run)) {
                 return true;
             }
+            let was = st.run.with_untracked(|r| r.as_ref().map(|r| (r.status.clone(), r.ended)));
             st.run.update(|r| {
                 if let Some(r) = r {
                     r.took(m);
                 }
             });
+            // Where it stands changed: its row says so.
+            if st.run.with_untracked(|r| r.as_ref().map(|r| (r.status.clone(), r.ended))) != was {
+                send(json!({"type": "jobs"}));
+            }
             if st.run.with_untracked(|r| r.as_ref().is_some_and(Run::again)) {
                 follow(ui, send.clone(), run);
             }
@@ -1042,6 +1586,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 toast::info(ui, text);
                 if m["of"] == "schedule_save" {
                     st.form.close();
+                    st.editing.set(None);
                     st.name.set(String::new());
                     st.prompt.set(String::new());
                 }
@@ -1101,17 +1646,112 @@ mod tests {
 
     #[test]
     fn a_new_schedule_needs_its_fields_and_a_time_only_for_a_day() {
-        let m = save_message(" n ", "1d", "09:00", "plan", "/w", " go ").expect("ok");
+        let m = save_message(" n ", "1d", "09:00", "plan", "/w", " go ", false).expect("ok");
         assert_eq!(
             m,
             json!({"type": "schedule_save", "name": "n", "every": "1d", "mode": "plan", "folder": "/w", "prompt": "go", "at": "09:00"})
         );
-        assert!(save_message("n", "2h", "09:00", "plan", "/w", "go").expect("hours")["at"].is_null());
-        assert!(save_message("", "2h", "", "plan", "/w", "go").is_err());
-        assert!(save_message("n", "2h", "", "plan", "/w", " ").is_err());
-        assert!(save_message("n", "2h", "", "plan", "", "go").is_err());
-        assert!(save_message("n", "1d", "9:5", "plan", "/w", "go").is_err());
-        assert!(save_message("n", "7d", "", "plan", "/w", "go").expect("no time")["at"].is_null());
+        assert!(save_message("n", "2h", "09:00", "plan", "/w", "go", false).expect("hours")["at"].is_null());
+        assert!(save_message("", "2h", "", "plan", "/w", "go", false).is_err());
+        assert!(save_message("n", "2h", "", "plan", "/w", " ", false).is_err());
+        assert!(save_message("n", "2h", "", "plan", "", "go", false).is_err());
+        assert!(save_message("n", "1d", "9:5", "plan", "/w", "go", false).is_err());
+        assert!(save_message("n", "7d", "", "plan", "/w", "go", false).expect("no time")["at"].is_null());
+    }
+
+    #[test]
+    fn a_change_says_it_is_one_and_keeps_an_interval_the_form_does_not_offer() {
+        let s = Sched::of(&json!({"name": "n", "every_words": "45m", "at": null, "mode": "auto-edit"}));
+        assert_eq!((s.every_words.as_str(), s.at.as_deref()), ("45m", None));
+        let m = save_message("n", &s.every_words, "", "auto-edit", "/w", "go", true).expect("ok");
+        assert_eq!(
+            m,
+            json!({"type": "schedule_save", "name": "n", "every": "45m", "mode": "auto-edit", "folder": "/w",
+                   "prompt": "go", "edit": true})
+        );
+    }
+
+    fn job(kind: &str, state: &str) -> Job {
+        Job {
+            id: format!("{kind}:{state}"),
+            kind: kind.into(),
+            title: "T".into(),
+            state: state.into(),
+            ..Job::default()
+        }
+    }
+
+    #[test]
+    fn the_runs_are_those_that_run_on_their_own_at_work_first_then_the_newest_that_ended() {
+        let mut all = vec![job("shell", "running"), job("schedule", "completed"), job("task", "failed")];
+        all.extend((0..MOST_ENDED + 5).map(|i| Job { id: format!("loop:{i}"), ..job("loop", "stopped") }));
+        all.push(job("arena", "waiting"));
+        all.push(job("sub-agent", "running"));
+        let ids: Vec<String> = runs_of(&all).into_iter().map(|j| j.id).collect();
+        assert_eq!(ids[..3], ["arena:waiting", "sub-agent:running", "schedule:completed"]);
+        assert_eq!(ids.len(), 2 + MOST_ENDED, "every one at work, and the newest that ended");
+        assert!(!ids.iter().any(|i| i.starts_with("shell:") || i.starts_with("task:")), "the coding jobs stay theirs");
+    }
+
+    #[test]
+    fn a_run_offers_stop_only_where_stopping_does_something_and_the_way_to_what_it_did() {
+        let with = |j: Job, owner: Option<&str>| Job { owner: owner.map(str::to_string), ..j };
+        assert_eq!(acts_of(&with(job("schedule", "running"), None)), [Act::Stop, Act::Log]);
+        assert_eq!(acts_of(&with(job("schedule", "failed"), Some("s1"))), [Act::Log, Act::Session]);
+        assert_eq!(acts_of(&job("schedule", "waiting")), [Act::Log], "nothing of it runs");
+        assert_eq!(acts_of(&job("arena", "running")), [Act::Steps], "Arena has no stop");
+        assert_eq!(acts_of(&job("sub-agent", "running")), [Act::Stop, Act::Open]);
+        assert_eq!(acts_of(&job("loop", "running")), [Act::Stop]);
+        assert_eq!(acts_of(&job("loop", "interrupted")), []);
+    }
+
+    #[test]
+    fn a_run_says_what_it_is_where_it_stands_and_what_it_may_do() {
+        let now = 1_764_400_000_000;
+        let mut j = Job { mode: "auto-edit".into(), edits: true, folder: "/w".into(), ..job("schedule", "failed") };
+        (j.started_ms, j.ended_ms) = (Some(now - 60_000), Some(now));
+        assert_eq!(state_line(&j, now), format!("Schedule \u{b7} failed \u{b7} {}", clock(now, now)));
+        assert_eq!(clock(now, now).len(), "09:00".len(), "the day's time alone, the same day");
+        assert_eq!(clock(now - 3 * 86_400_000, now).len(), "2026-11-28 09:00".len(), "with its day, another day");
+        assert_eq!(scope_line(&j), "mode auto-edit \u{b7} may change files \u{b7} in /w");
+        let r = Job { started_ms: Some(now), mode: "plan".into(), ..job("sub-agent", "running") };
+        assert_eq!(state_line(&r, now), format!("Background task \u{b7} running since {}", clock(now, now)));
+        assert_eq!(scope_line(&r), "mode plan \u{b7} changes no file");
+        assert_eq!(state_line(&job("arena", "waiting"), 0), "Arena agent \u{b7} waiting for a decision");
+        assert_eq!(scope_line(&job("arena", "running")), "In Arena, with the agent's own tools and access");
+        assert_eq!(state_line(&job("schedule", "completed"), 0), "Schedule \u{b7} done");
+        assert_eq!((state_icon("interrupted"), state_icon("waiting")), ("warning", "question"));
+    }
+
+    #[test]
+    fn a_runs_output_is_read_on_from_where_it_was_left_and_only_its_last_part_kept() {
+        let mut t = Tail::of("schedule:nightly/20261129-090000.000");
+        assert_eq!(
+            t.ask(),
+            Some(json!({"type": "schedule_log", "name": "nightly", "run": "20261129-090000.000", "after": 0}))
+        );
+        let reply = |text: &str, at: u64, cut: bool, ended: bool| {
+            json!({"type": "schedule_log", "name": "nightly", "run": "20261129-090000.000", "text": text, "at": at,
+                   "cut": cut, "ended": ended})
+        };
+        assert!(t.is(&reply("", 0, false, false)) && !t.is(&json!({"name": "nightly", "run": "other"})));
+        t.took(&reply("Building.\n", 10, false, false));
+        t.took(&reply("Built.\n", 17, false, true));
+        assert_eq!((t.text.as_str(), t.at, t.ended, t.note()), ("Building.\nBuilt.\n", 17, true, None));
+        assert_eq!(t.ask().expect("ask")["after"], json!(17));
+        // More than it keeps: the last part, from a line's start.
+        let long = "a line of the output\n".repeat(MOST_TAIL / 10);
+        t.took(&reply(&long, 17 + long.len() as u64, false, false));
+        assert!(t.text.len() <= MOST_TAIL && t.text.starts_with("a line") && t.cut);
+        assert!(t.note().is_some_and(|n| n.contains("code-arena schedule logs nightly 20261129-090000.000")));
+        // What came between was left out by the driver: what is shown begins again.
+        t.took(&reply("later\n", 99_999, true, false));
+        assert_eq!((t.text.as_str(), t.cut), ("later\n", true));
+        let mut quiet = Tail::of("schedule:n/r");
+        quiet.took(&json!({"name": "n", "run": "r", "text": "", "at": 0, "cut": false, "ended": true}));
+        assert_eq!(quiet.note().as_deref(), Some("It wrote nothing."));
+        quiet.took(&json!({"name": "n", "run": "r", "error": "That run is not kept any more."}));
+        assert_eq!(quiet.note().as_deref(), Some("That run is not kept any more."));
     }
 
     #[test]

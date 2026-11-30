@@ -18,9 +18,10 @@ pub struct Job {
     pub title: String,
     /// running, waiting, completed, failed, interrupted or stopped.
     pub state: String,
-    /// The mode it works in, where one applies, and whether it may change files.
+    /// The mode it works in, where one applies, whether it may change files, and the folder it works in.
     pub mode: String,
     pub edits: bool,
+    pub folder: String,
     pub owner: Option<String>,
     pub started_ms: Option<u64>,
     pub ended_ms: Option<u64>,
@@ -39,6 +40,7 @@ impl Job {
             state: s("state"),
             mode: v["scope"]["mode"].as_str().unwrap_or("").to_string(),
             edits: v["scope"]["edits"].as_bool().unwrap_or(false),
+            folder: v["scope"]["folder"].as_str().unwrap_or("").to_string(),
             owner: opt("owner"),
             started_ms: v["started_ms"].as_u64(),
             ended_ms: v["ended_ms"].as_u64(),
@@ -76,7 +78,7 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
 }
 
 /// The jobs a `jobs` message lists.
-fn listed(m: &Value) -> Vec<Job> {
+pub fn listed(m: &Value) -> Vec<Job> {
     m["items"].as_array().map(|a| a.iter().map(Job::of).collect()).unwrap_or_default()
 }
 
@@ -104,6 +106,7 @@ mod tests {
                 state: "interrupted".into(),
                 mode: "auto-edit".into(),
                 edits: true,
+                folder: "/w".into(),
                 owner: Some("s1".into()),
                 started_ms: Some(5),
                 ended_ms: Some(9),

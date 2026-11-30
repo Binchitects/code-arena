@@ -36,12 +36,16 @@ pub const PARTS: [Part; 23] = [
         "automation",
         "Automation",
         "automation",
-        "What runs on its own. **Schedules here**: a prompt Code Arena runs in a folder every so often (every 30 \
+        "What runs on its own. **Runs**: every run of a schedule, of an Arena agent started here, of a background \
+task and of a loop, those at work first, each with where it stands, how it went and what it may do (its mode and \
+folder); ■ stops one, Open Log shows a schedule's run's output as it grows, Open Session takes up the session it ran \
+as, and an Arena run shows its steps. After a restart, a run the IDE was running when it closed reads interrupted. \
+**Schedules here**: a prompt Code Arena runs in a folder every so often (every 30 \
 minutes to every week, a day's at a time of day), as a session of its own in the mode chosen (**reads only** unless \
 you let it edit), its sessions synced to Arena as any. They run while this IDE is open, and with it closed once \
 `code-arena schedule install` has set up an OS timer (systemd, launchd or Task Scheduler); ▶ runs one now, ■ stops \
-one that runs (whoever started it), the switch turns one off. A run that could not ask about a change says what waits \
-for a decision. **Agents in Arena**: your Agent Studio agents and those shared with you, each run here with a text, \
+one that runs (whoever started it), the pencil changes one, the switch turns one off. A run that could not ask about \
+a change says what waits for a decision. **Agents in Arena**: your Agent Studio agents and those shared with you, each run here with a text, \
 how it goes shown step by step. **Scheduled tasks in Arena**: yours, run now with ▶; their answers come to you in \
 Arena. In the terminal: /schedule and /agents.",
     ),

@@ -231,7 +231,7 @@ fn current(ui: Ui) -> Option<String> {
 }
 
 /// Takes a session up, unless an answer is being written (then says why).
-fn resume(ui: Ui, send: &Send, id: &str) {
+pub(crate) fn resume(ui: Ui, send: &Send, id: &str) {
     if ui.running.get_untracked() {
         toast::info(ui, BUSY);
     } else if current(ui).as_deref() != Some(id) {
