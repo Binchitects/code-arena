@@ -323,10 +323,13 @@ async fn again(ctx: &mut Ctx<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// The settings read again from their files, as one was just written.
+/// The settings read again from their files, as one was just written: a deny rule a project's file took away
+/// meanwhile holds for the session still (`session::hold_denies`), carried as the session is prepared again.
 fn reread(ctx: &mut Ctx<'_>) {
     let (user, project) = files(&ctx.app.paths, ctx.p.agent.ctx.workspace.root());
-    ctx.app.settings = ctx.app.settings.again(&user, Some(&project));
+    let now = ctx.app.settings.again(&user, Some(&project));
+    let before = std::mem::replace(&mut ctx.app.settings, now);
+    crate::session::hold_denies(ctx.p, &before, &ctx.app.settings);
 }
 
 /// Trusts the project's hooks as they are, and prepares the session again so that they run.

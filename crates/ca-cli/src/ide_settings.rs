@@ -595,7 +595,7 @@ impl Area for Here {
 
 /// The session takes what bears on its permissions at once (`session::settings_changed`), and says what could not.
 fn changed(ctx: &mut Ctx<'_>, before: &ca_settings::Settings) {
-    let said = crate::session::settings_changed(ctx.p, ctx.app, before);
+    let said = crate::session::settings_changed(ctx.p, ctx.app, before, None);
     tell(ctx.sh, ctx.p, said);
 }
 

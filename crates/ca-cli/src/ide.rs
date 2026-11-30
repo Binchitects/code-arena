@@ -762,7 +762,7 @@ pub fn keep_setting(
     })?;
     let now = files.read(&app.settings);
     let before = std::mem::replace(&mut app.settings, now);
-    Ok((file, session::settings_changed(p, app, &before)))
+    Ok((file, session::settings_changed(p, app, &before, Some(layer))))
 }
 
 /// The colour theme chosen (`workbench.colorTheme`; empty: the system's light or dark).
