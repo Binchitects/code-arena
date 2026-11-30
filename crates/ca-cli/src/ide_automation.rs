@@ -187,7 +187,7 @@ impl Area for Here {
                 let (sh, arena) = (sh.clone(), sh.arena.clone());
                 let (id, text) =
                     (m["id"].as_str().unwrap_or("").to_string(), m["text"].as_str().unwrap_or("").to_string());
-                let agent = m["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or(&id).to_string();
+                let agent = agent_title(m);
                 tokio::spawn(async move {
                     let v = match arena {
                         None => json!({"type": "arena_agent_run", "id": id, "error": NO_ARENA}),
@@ -391,6 +391,10 @@ const MOST_LOG: u64 = 64 * 1024;
 fn log_of(config: &Path, name: &str, run: &str, after: Option<u64>) -> Value {
     use std::io::{Read as _, Seek as _};
     let no = |e: &str| json!({"type": "schedule_log", "name": name, "run": run, "error": e});
+    // Only a schedule's own name names its runs' folder.
+    if !schedules::load(config).is_ok_and(|all| all.iter().any(|s| s.name == name)) {
+        return no("That run is not kept any more.");
+    }
     let Some(r) = schedules::runs(config, name).into_iter().find(|r| r.id == run) else {
         return no("That run is not kept any more.");
     };
@@ -417,8 +421,14 @@ fn log_of(config: &Path, name: &str, run: &str, after: Option<u64>) -> Value {
         Err(_) => bytes.len(),
     };
     let text = String::from_utf8_lossy(&bytes[skip..end]).into_owned();
-    json!({"type": "schedule_log", "name": name, "run": run, "text": text, "at": start + end as u64,
+    json!({"type": "schedule_log", "name": name, "run": run, "after": after, "text": text, "at": start + end as u64,
            "cut": start > from, "ended": ended && end == bytes.len()})
+}
+
+/// What an Arena agent's run started from the IDE is called among the jobs: the agent's name, else its id.
+fn agent_title(m: &Value) -> String {
+    let id = m["id"].as_str().unwrap_or("");
+    m["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or(id).trim().to_string()
 }
 
 /// A schedule removed.
@@ -679,6 +689,8 @@ mod tests {
         saved(c, &save_msg(work.path(), "once", "2h")).expect("saved");
         run_one(c, Path::new("/no/such/code-arena"), "once", || {}).expect_err("did not start");
         let r = schedules::runs(c, "once").pop().expect("a run");
+        let real = std::fs::canonicalize(work.path()).expect("real");
+        assert_eq!((r.mode.as_deref(), r.folder.as_ref()), (Some("plan"), Some(&real)), "the scope it ran with");
         let size = std::fs::metadata(&r.log).expect("log").len();
         let v = log_of(c, "once", &r.id, None);
         assert!(v["text"].as_str().is_some_and(|t| t.contains("did not start")), "{v}");
@@ -689,6 +701,7 @@ mod tests {
         append(b"m\xc3\xa1s\n\xc3");
         let v = log_of(c, "once", &r.id, Some(size));
         assert_eq!((v["text"].as_str(), v["at"].as_u64()), (Some("m\u{e1}s\n"), Some(size + 5)), "{v}");
+        assert_eq!(v["after"].as_u64(), Some(size), "where it was asked from, said back");
         assert_eq!(v["ended"], json!(false), "more of it is to be read");
         append(&[0xa9]);
         let v = log_of(c, "once", &r.id, v["at"].as_u64());
@@ -701,9 +714,18 @@ mod tests {
         assert!(!text.contains('\u{fffd}'), "begun at a whole character");
         assert_eq!(v["cut"], json!(true));
         // Only a run's record says where its output is.
-        for (name, run) in [("once", "../../schedules"), ("nope", r.id.as_str()), ("once", "")] {
+        for (name, run) in
+            [("once", "../../schedules"), ("nope", r.id.as_str()), ("once", ""), ("../schedules/once", r.id.as_str())]
+        {
             assert!(log_of(c, name, run, None)["error"].is_string(), "{name} {run}");
         }
+    }
+
+    #[test]
+    fn an_arena_run_is_called_by_its_agents_name_among_the_jobs() {
+        assert_eq!(agent_title(&json!({"id": "a1", "name": " Reviewer "})), "Reviewer");
+        assert_eq!(agent_title(&json!({"id": "a1", "name": " "})), "a1", "no name said: its id");
+        assert_eq!(agent_title(&json!({"id": "a1"})), "a1");
     }
 
     #[test]

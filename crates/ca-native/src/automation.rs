@@ -142,6 +142,14 @@ impl Sched {
         !self.running && self.last_status.as_deref().is_some_and(|x| x.starts_with("waiting"))
     }
 
+    /// How often, its time of day and its mode, as the form shows them to change it: as it has them (an interval the
+    /// form does not offer too), and no time of day when it has none, so that a change sends none back.
+    pub fn form_fields(&self) -> (String, String, &'static str) {
+        let every = if self.every_words.is_empty() { "1d".to_string() } else { self.every_words.clone() };
+        let mode = MODES.iter().find(|m| m.0 == self.mode).map_or("plan", |m| m.0);
+        (every, self.at.clone().unwrap_or_default(), mode)
+    }
+
     /// Its first action: Stop while it runs, else Run now. Its codicon, its tip and what it sends.
     pub fn first_act(&self) -> (&'static str, &'static str, Value) {
         if self.running {
@@ -406,6 +414,13 @@ pub fn runs_of(all: &[Job]) -> Vec<Job> {
     shown.into_iter().cloned().collect()
 }
 
+/// Whether the jobs are to be asked for again a while later: a schedule's run or a background task is at work,
+/// whose end nothing else tells this view. An Arena run is told by its own asks (Show Steps), a loop by the turns
+/// it runs (`turn_end`), and either may read running for hours: asking for them would never stop.
+pub fn polls(all: &[Job]) -> bool {
+    all.iter().any(|j| matches!(j.kind.as_str(), "schedule" | "sub-agent") && j.state == "running")
+}
+
 /// What a run's row offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -530,6 +545,8 @@ pub struct Tail {
     /// The run has ended and all it wrote was read.
     pub ended: bool,
     pub error: Option<String>,
+    /// What it wrote since was asked for, and not told yet: one ask at a time.
+    pub asked: bool,
 }
 
 impl Tail {
@@ -540,6 +557,12 @@ impl Tail {
     /// Its schedule's name and its run's id.
     fn parts(&self) -> Option<(&str, &str)> {
         self.id.strip_prefix("schedule:")?.split_once('/')
+    }
+
+    /// Whether a reply of this run's is to what was asked last: from where what was read ends (a reply to an ask
+    /// before it, of a row closed and opened again, is not taken in twice).
+    pub fn fits(&self, m: &Value) -> bool {
+        self.is(m) && m["after"].as_u64().unwrap_or(0) == self.at
     }
 
     /// The ask for what it wrote since what was read.
@@ -719,11 +742,12 @@ fn new_schedule(ui: Ui) {
 /// The form opened on a schedule, to change it: its fields as it has them.
 fn edit_schedule(ui: Ui, s: &Sched) {
     let st = state(ui);
+    let (every, at, mode) = s.form_fields();
     st.editing.set(Some(s.name.clone()));
     st.name.set(s.name.clone());
-    st.every.set(if s.every_words.is_empty() { "1d".into() } else { s.every_words.clone() });
-    st.at.set(s.at.clone().unwrap_or_else(|| "09:00".into()));
-    st.mode.set(MODES.iter().find(|m| m.0 == s.mode).map_or("plan", |m| m.0));
+    st.every.set(every);
+    st.at.set(at);
+    st.mode.set(mode);
     st.dir.set(s.folder.clone());
     st.prompt.set(s.prompt.clone());
     st.form.show(None);
@@ -1049,9 +1073,10 @@ fn toggle(ui: Ui, send: &Send, j: &Job) {
         }
         "schedule" => {
             st.run.set(None);
-            let tail = Tail::of(&j.id);
+            let mut tail = Tail::of(&j.id);
             if let Some(ask) = tail.ask() {
                 send(ask);
+                tail.asked = true;
             }
             st.tail.set(Some(tail));
         }
@@ -1453,8 +1478,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         // Asked for again a while later, while a run of the list is at work (one ask at a time). Left to the parts
         // after it (`jobs.rs` keeps the list).
         "jobs" => {
-            let busy = crate::jobs::listed(m).iter().any(|j| KINDS.contains(&j.kind.as_str()) && j.state == "running");
-            if busy && !st.asking.get_untracked() {
+            if polls(&crate::jobs::listed(m)) && !st.asking.get_untracked() {
                 st.asking.set(true);
                 let send = send.clone();
                 exec_after(EVERY_JOBS, move |_| {
@@ -1467,13 +1491,14 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             false
         }
         "schedule_log" => {
-            if !st.tail.with_untracked(|x| x.as_ref().is_some_and(|x| x.is(m))) {
+            if !st.tail.with_untracked(|x| x.as_ref().is_some_and(|x| x.fits(m))) {
                 return true;
             }
             let was = st.tail.with_untracked(|x| x.as_ref().is_some_and(|x| x.ended));
             st.tail.update(|x| {
                 if let Some(x) = x {
                     x.took(m);
+                    x.asked = false;
                 }
             });
             match st.tail.with_untracked(|x| x.as_ref().map(|x| (x.ended, x.id.clone()))) {
@@ -1482,8 +1507,15 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 Some((false, id)) => {
                     let send = send.clone();
                     exec_after(EVERY_LOG, move |_| {
-                        let ask = st.tail.try_with_untracked(|x| {
-                            x.and_then(Option::as_ref).filter(|x| x.id == id).and_then(Tail::ask)
+                        if !st.tail.try_with_untracked(|x| x.is_some()) {
+                            return;
+                        }
+                        let mut ask = None;
+                        st.tail.update(|x| {
+                            if let Some(x) = x.as_mut().filter(|x| x.id == id && !x.asked) {
+                                ask = x.ask();
+                                x.asked = ask.is_some();
+                            }
                         });
                         if let Some(ask) = ask {
                             send(ask);
@@ -1670,6 +1702,13 @@ mod tests {
     fn a_change_says_it_is_one_and_keeps_an_interval_the_form_does_not_offer() {
         let s = Sched::of(&json!({"name": "n", "every_words": "45m", "at": null, "mode": "auto-edit"}));
         assert_eq!((s.every_words.as_str(), s.at.as_deref()), ("45m", None));
+        let day = Sched::of(&json!({"name": "d", "every_words": "1d", "mode": "yolo"}));
+        assert_eq!(day.form_fields(), ("1d".to_string(), String::new(), "yolo"), "no time of day put in");
+        let nine = Sched::of(&json!({"name": "d", "every_words": "45m", "at": "09:30", "mode": "fast"}));
+        assert_eq!(nine.form_fields(), ("45m".to_string(), "09:30".to_string(), "plan"));
+        // A day's schedule with no time of day, changed: still none (the form's At is left empty for it).
+        let d = save_message("d", "1d", "", "plan", "/w", "go", true).expect("ok");
+        assert!(d["at"].is_null(), "{d}");
         let m = save_message("n", &s.every_words, "", "auto-edit", "/w", "go", true).expect("ok");
         assert_eq!(
             m,
@@ -1698,6 +1737,12 @@ mod tests {
         assert_eq!(ids[..3], ["arena:waiting", "sub-agent:running", "schedule:completed"]);
         assert_eq!(ids.len(), 2 + MOST_ENDED, "every one at work, and the newest that ended");
         assert!(!ids.iter().any(|i| i.starts_with("shell:") || i.starts_with("task:")), "the coding jobs stay theirs");
+        assert!(polls(&[job("schedule", "running")]) && polls(&[job("sub-agent", "running")]));
+        for quiet in
+            [job("arena", "running"), job("loop", "running"), job("shell", "running"), job("schedule", "waiting")]
+        {
+            assert!(!polls(&[quiet.clone()]), "{} {}: nothing to learn by asking", quiet.kind, quiet.state);
+        }
     }
 
     #[test]
@@ -1742,6 +1787,8 @@ mod tests {
                    "cut": cut, "ended": ended})
         };
         assert!(t.is(&reply("", 0, false, false)) && !t.is(&json!({"name": "nightly", "run": "other"})));
+        let asked_from = |after: u64| json!({"name": "nightly", "run": "20261129-090000.000", "after": after});
+        assert!(t.fits(&asked_from(0)) && !t.fits(&asked_from(10)), "a reply to what was asked last only");
         t.took(&reply("Building.\n", 10, false, false));
         t.took(&reply("Built.\n", 17, false, true));
         assert_eq!((t.text.as_str(), t.at, t.ended, t.note()), ("Building.\nBuilt.\n", 17, true, None));
