@@ -607,7 +607,12 @@ fn walk_narrow(ui: Ui, n: &Node, rect: &dyn Fn(u32) -> Option<Rect>, turns: &Tur
 fn walk_fit(ui: Ui, n: &Node, rect: &dyn Fn(u32) -> Option<Rect>) {
     let Node::Split { id, dir, kids } = n else { return };
     let flex = kids.iter().position(Node::has_editor).unwrap_or(kids.len().saturating_sub(1));
-    let room = if kids[flex].has_editor() { editor_least(*dir) } else { least(*dir) };
+    // No room is kept for a part that takes it and is not drawn: the others are not made smaller for nothing.
+    let room = match &kids[flex] {
+        k if !drawn(ui, k)() => 0.0,
+        k if k.has_editor() => editor_least(*dir),
+        _ => least(*dir),
+    };
     if let Some(r) = rect(*id) {
         let extent = if *dir == Dir::Row { r.width() } else { r.height() };
         let drawn_fixed: Vec<u32> =
@@ -1364,6 +1369,8 @@ mod tests {
         };
         assert!(fit_in(ui, &rect), "settled at once");
         assert!(!ui.hidden(4) && fit_in(ui, &rect));
+        // Nor is the panel made smaller to keep room for it: it gives back only what overflows the row.
+        assert_eq!(ui.size(4).get_untracked(), 200.0);
     }
 
     #[test]
