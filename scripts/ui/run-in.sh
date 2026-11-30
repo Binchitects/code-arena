@@ -15,13 +15,26 @@ JSON
 mkdir -p /tmp/home/data
 printf '{"folders": {"/tmp/work": true}}\n' >/tmp/home/data/trust.json
 cd /tmp/work
-printf 'fn main() {\n    println!("hello");\n}\n' >src/main.rs
-printf 'pub struct Cart {\n    items: Vec<u32>,\n}\n\nimpl Cart {\n    pub fn total(&self) -> u32 {\n        self.items.iter().sum()\n    }\n}\n' >src/lib.rs
-printf 'The answer is 42.\n' >notes.txt
-printf '# Work\n\nA small project for UI tests.\n' >README.md
-git init -q -b main
-git -c user.name=Test -c user.email=test@example.invalid add -A
-git -c user.name=Test -c user.email=test@example.invalid commit -qm "start"
-printf 'A change not committed.\n' >>notes.txt
+commit() {
+  git init -q -b main
+  git -c user.name=Test -c user.email=test@example.invalid add -A
+  git -c user.name=Test -c user.email=test@example.invalid commit -qm "start"
+}
+if [ "${UI_PROJECT:-}" = heck ]; then
+  # A real crate that builds and tests offline (scripts/ui/journey.sh): heck 0.5.0, case conversion with no
+  # dependencies, copied from the cargo registry's sources the checkout keeps in .cargo-home.
+  heck=$(ls -d /src/.cargo-home/registry/src/*/heck-0.5.0 | head -1)
+  cp -r "$heck"/. /tmp/work/
+  rm -f .cargo-ok .cargo_vcs_info.json Cargo.toml.orig
+  printf '/target\nCargo.lock\n' >.gitignore
+  commit
+else
+  printf 'fn main() {\n    println!("hello");\n}\n' >src/main.rs
+  printf 'pub struct Cart {\n    items: Vec<u32>,\n}\n\nimpl Cart {\n    pub fn total(&self) -> u32 {\n        self.items.iter().sum()\n    }\n}\n' >src/lib.rs
+  printf 'The answer is 42.\n' >notes.txt
+  printf '# Work\n\nA small project for UI tests.\n' >README.md
+  commit
+  printf 'A change not committed.\n' >>notes.txt
+fi
 touch /tmp/ready
 exec sleep infinity

@@ -9,6 +9,7 @@
 # in ask mode, "guest" runs `uname -a` in the VM test-vm (vm_run: a fake VBoxManage on PATH has it ask the sign-in),
 # "picture" runs a command that makes a picture in .code-arena/media/,
 # "python" runs a run_code program that lists the folder through `import arena` and sums,
+# "kebab test" adds a test to the heck crate's src/kebab.rs and "misspell" breaks its build (scripts/ui/journey.sh),
 # "build" runs a command with no time limit (some seconds of output; its end is answered with a line),
 # "persian" answers in right-to-left and mixed text,
 # "think" thinks for some seconds before it answers (with its usage), "long code" answers a block of 300 lines,
@@ -172,6 +173,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 ev({"content": f"Step {i} of 40 done.\n"})
                 time.sleep(0.5)
             ev({}, "stop")
+        elif "kebab test" in text:
+            # The coding journey's change (scripts/ui/journey.sh, on the heck crate): one more kebab case test.
+            ev({"content": "Adding the test."})
+            last_test = '    t!(test13: "祝你一天过得愉快" => "祝你一天过得愉快");'
+            call("edit_file", {"path": "src/kebab.rs", "old_string": last_test,
+                               "new_string": last_test + '\n    t!(test14: "PascalCase" => "pascal-case");'})
+        elif "misspell" in text:
+            # The journey's broken change: a method name the compiler does not know, for the Problems view.
+            ev({"content": "Changing the call."})
+            call("edit_file", {"path": "src/kebab.rs", "old_string": "AsKebabCase(self).to_string()",
+                               "new_string": "AsKebabCase(self).to_strin()"})
         elif "python" in text:
             ev({"content": "I'll count it in Python."})
             code = "import arena\nfiles = arena.local.list_dir(path='.')\nprint(str(files)[:120])\nsum(range(10))"

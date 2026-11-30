@@ -17,10 +17,11 @@
 #   scripts/ui-test.sh log                 the window's output
 #   scripts/ui-test.sh stop                the container gone
 #
-# Two settings, by environment: UI_BIN is the window's program, a path inside this checkout (target/debug/code-arena
+# Settings, by environment: UI_BIN is the window's program, a path inside this checkout (target/debug/code-arena
 # by default), so a build to measure stays apart from the debug build; UI_MEMORY (6g, say) is a limit on the
 # container's memory, swap included, so a window that grows without end is killed (the container's memory.events
-# says so) instead of taking the machine's memory.
+# says so) instead of taking the machine's memory; UI_PROJECT=heck (at start) opens a real crate, heck, instead of the
+# small project (scripts/ui/journey.sh).
 #
 # To see that a change left the window as it was: scripts/ui/tour.sh takes a picture at each step of a fixed tour
 # (run it on the build before the change and on the one after), and scripts/ui/compare.py compares two tours.
@@ -46,8 +47,9 @@ open_window() {
   # software GPU (lavapipe), the renderer people's windows use, which draws less than tiny-skia (no cubic curves).
   skia='FLOEM_FORCE_TINY_SKIA=1'
   [ "${UI_GPU:-}" = 1 ] && skia='FLOEM_ALLOW_CPU_ADAPTER=1 WGPU_BACKEND=vulkan'
-  # The window's own process id is kept (a new sh's $$, kept by exec), so restart stops exactly it.
-  docker exec -d -e DISPLAY=:99 -w /tmp/work "$name" sh -c 'echo $$ >/tmp/app.pid; exec env SHELL=/bin/bash \
+  # The window's own process id is kept (a new sh's $$, kept by exec), so restart stops exactly it. The build image's
+  # target folder is not the window's, so a cargo task in the project builds into the project's own target/.
+  docker exec -d -e DISPLAY=:99 -w /tmp/work "$name" sh -c 'echo $$ >/tmp/app.pid; exec env -u CARGO_TARGET_DIR SHELL=/bin/bash \
     CODE_ARENA_HOME=/tmp/home ARENA_URL=https://arena.example ARENA_API_KEY=sk-test-only \
     ARENA_GATEWAY_URL=http://127.0.0.1:18733 ARENA_MODEL=qwen NO_PROXY=127.0.0.1 NO_COLOR=1 RUST_BACKTRACE=1 \
     '"$skia"' FONTCONFIG_FILE=/src/scripts/ui/fonts.conf XDG_RUNTIME_DIR=/tmp \
@@ -69,7 +71,8 @@ open_window() {
 case $cmd in
   start)
     docker rm -f "$name" >/dev/null 2>&1 || true
-    docker run -d --name "$name" ${UI_MEMORY:+--memory "$UI_MEMORY" --memory-swap "$UI_MEMORY"} -u "$(id -u):$(id -g)" -v "$(pwd)":/src -w /src code-arena-gui sh /src/scripts/ui/run-in.sh >/dev/null
+    docker run -d --name "$name" ${UI_MEMORY:+--memory "$UI_MEMORY" --memory-swap "$UI_MEMORY"} \
+      ${UI_PROJECT:+-e UI_PROJECT="$UI_PROJECT"} -u "$(id -u):$(id -g)" -v "$(pwd)":/src -w /src code-arena-gui sh /src/scripts/ui/run-in.sh >/dev/null
     until inside 'test -e /tmp/ready'; do sleep 0.2; done
     open_window
     echo "window open in $name"
@@ -95,5 +98,5 @@ case $cmd in
   sh) inside "$1" ;;
   log) inside 'cat /tmp/app.log' ;;
   stop) docker rm -f "$name" >/dev/null ;;
-  *) sed -n '2,28p' "$0"; exit 2 ;;
+  *) sed -n '2,29p' "$0"; exit 2 ;;
 esac
