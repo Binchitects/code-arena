@@ -208,7 +208,7 @@ fn body(ui: Ui, shown: groups::Shown) -> impl IntoView {
             }
             Some(Tab { diff: Some(lines), .. }) => {
                 unset();
-                crate::changes::diff_view(ui, lines).into_any()
+                crate::changes::diff_view(ui, lines, || None).into_any()
             }
             Some(tab) => {
                 tab.colours.set_theme(crate::highlight::theme_of(&ui.theme_json()));

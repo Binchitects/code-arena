@@ -407,9 +407,20 @@ fn count_text(n: usize) -> String {
     if n == 1 { "Agent changes: 1 file".into() } else { format!("Agent changes: {n} files") }
 }
 
-/// A file's changes, as VS Code's inline diff.
-pub fn diff_view(ui: Ui, lines: Rc<Vec<Line>>) -> impl IntoView {
+/// A diff's row height, and the rows kept in view above the change it is scrolled to.
+const DIFF_ROW: f64 = 19.0;
+const DIFF_CONTEXT: usize = 3;
+
+/// The row a diff opens at: its first change (none when nothing changed), as VS Code's diff editor opens.
+pub fn first_change(lines: &[Line]) -> Option<usize> {
+    lines.iter().position(|l| l.side != Side::Same)
+}
+
+/// A file's changes, as VS Code's inline diff, scrolled to its first change, or to the row `at` says when it says
+/// one (the compare's Next and Previous Change), again whenever it says another.
+pub fn diff_view(ui: Ui, lines: Rc<Vec<Line>>, at: impl Fn() -> Option<usize> + 'static) -> impl IntoView {
     let t = ui.colors;
+    let first = first_change(&lines);
     let all: im::Vector<(usize, Line)> = lines.iter().cloned().enumerate().collect();
     let number = move |n: Option<usize>| {
         label(move || n.map(|n| n.to_string()).unwrap_or_default()).style(move |s| {
@@ -419,7 +430,7 @@ pub fn diff_view(ui: Ui, lines: Rc<Vec<Line>>) -> impl IntoView {
     scroll(
         virtual_stack(
             VirtualDirection::Vertical,
-            VirtualItemSize::Fixed(Box::new(|| 19.0)),
+            VirtualItemSize::Fixed(Box::new(|| DIFF_ROW)),
             move || all.clone(),
             |(i, _): &(usize, Line)| *i,
             move |(_, l): (usize, Line)| {
@@ -444,12 +455,16 @@ pub fn diff_view(ui: Ui, lines: Rc<Vec<Line>>) -> impl IntoView {
                         (Side::Added, false) => Color::rgba8(0x9C, 0xCC, 0x2C, 0x40),
                         (Side::Same, _) => Color::TRANSPARENT,
                     };
-                    s.height(19.0).min_width_full().items_center().background(bg).color(c.editor_fg)
+                    s.height(DIFF_ROW).min_width_full().items_center().background(bg).color(c.editor_fg)
                 })
             },
         )
         .style(|s| s.flex_col().min_width_full()),
     )
+    .scroll_to(move || {
+        let row = at().or(first)?;
+        Some(floem::kurbo::Point::new(0.0, row.saturating_sub(DIFF_CONTEXT) as f64 * DIFF_ROW))
+    })
     .style(move |s| {
         let c = t.get();
         s.size_full().font_family(MONO_FONT.clone()).font_size(14.0).background(c.editor_bg).selectable(false)
@@ -529,6 +544,14 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_diff_opens_at_its_first_change() {
+        let l = |side: Side| Line { side, old: None, new: None, text: String::new() };
+        assert_eq!(first_change(&[l(Side::Same), l(Side::Same), l(Side::Removed), l(Side::Added)]), Some(2));
+        assert_eq!(first_change(&[l(Side::Same), l(Side::Added)]), Some(1));
+        assert_eq!(first_change(&[l(Side::Same)]), None, "nothing changed: it stays at its top");
+    }
 
     fn change(path: &str, before: Option<&str>, after: Option<&str>) -> Change {
         Change { path: path.into(), before: before.map(str::to_string), after: after.map(str::to_string) }

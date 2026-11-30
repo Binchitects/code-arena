@@ -266,6 +266,13 @@ pub fn inline(left: &str, right: &str, c: &Compared) -> Vec<Line> {
     out
 }
 
+/// The row of the inline view a hunk begins at (the last hunk's for one past it): the modified side's lines before
+/// it, and the original's lines that went in the hunks before it.
+pub fn inline_row(hunks: &[Hunk], i: usize) -> usize {
+    let i = i.min(hunks.len().saturating_sub(1));
+    hunks.get(i).map_or(0, |h| h.right.start + hunks[..i].iter().map(|h| h.left.len()).sum::<usize>())
+}
+
 /// What it adds to the window's registries, once at start.
 pub fn register(_ui: Ui, _send: &Send) {}
 
@@ -369,5 +376,22 @@ mod tests {
         let sides: Vec<Side> = rows.iter().map(|r| r.side).collect();
         assert_eq!(sides, [Side::Same, Side::Removed, Side::Added, Side::Same]);
         assert_eq!((rows[3].old, rows[3].new), (Some(3), Some(3)));
+    }
+
+    #[test]
+    fn each_hunk_s_row_in_the_inline_view_is_where_its_lines_begin() {
+        let left = "a\nb\nc\nd\ne\nf\ng\n";
+        let right = "a\nB\nc\nd\ne\nF\nF2\ng\nh\n";
+        let c = compare(left, right, false, None);
+        let rows = inline(left, right, &c);
+        assert_eq!(c.hunks.len(), 3, "{:?}", c.hunks);
+        for (i, h) in c.hunks.iter().enumerate() {
+            let at = inline_row(&c.hunks, i);
+            let first = if h.left.is_empty() { Side::Added } else { Side::Removed };
+            assert_eq!(rows[at].side, first, "hunk {i}");
+            assert!(at == 0 || rows[at - 1].side == Side::Same, "hunk {i} begins at row {at}");
+        }
+        assert_eq!(inline_row(&c.hunks, 9), inline_row(&c.hunks, 2), "one past the last is the last");
+        assert_eq!(inline_row(&[], 0), 0);
     }
 }

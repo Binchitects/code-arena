@@ -236,6 +236,9 @@ pub struct Entry {
     pub width: RwSignal<f64>,
     /// The two editors on screen (none: not shown, or inline).
     pub editors: RefCell<Option<(Editor, Editor)>>,
+    /// The hunk gone to last: the first once the texts are first compared (VS Code's diff editor opens at its first
+    /// change), then by Next and Previous Change. The inline view is scrolled to it.
+    pub at: RwSignal<Option<usize>>,
     /// The comparisons asked for (an older one's answer is dropped), and the edits waited after.
     asked: Cell<u64>,
     edits: Cell<u64>,
@@ -338,6 +341,7 @@ pub fn open_with(ui: Ui, send: &Send, left: Source, right: Source, texts: (Optio
             inline: ui.scope.create_rw_signal(None),
             width: ui.scope.create_rw_signal(0.0),
             editors: RefCell::new(None),
+            at: ui.scope.create_rw_signal(None),
             asked: Cell::new(0),
             edits: Cell::new(0),
         });
@@ -525,7 +529,11 @@ fn apply(ui: Ui, e: &Rc<Entry>, c: Compared) {
         // The side is not a tab of its own, so the decorations do not lay its lines out again themselves.
         half.doc.cache_rev().update(|r| *r += 1);
     }
+    let first = e.at.get_untracked().is_none() && !c.hunks.is_empty();
     e.compared.set(Rc::new(c));
+    if first {
+        go_to(e, 0);
+    }
 }
 
 /// An editor's caret put on its middle line on screen when it is off screen.
@@ -567,11 +575,32 @@ pub fn revert_at(ui: Ui, path: &str, line: usize) {
 /// says where from.
 pub fn go(_ui: Ui, path: &str, forward: bool) {
     let Some(e) = entry(path) else { return };
+    let c = e.compared.get_untracked();
+    // From the modified side's caret side by side; inline (no caret), from the hunk gone to last.
+    let from = match e.editors.borrow().as_ref() {
+        Some((_, r)) => Some(r.offset_to_line_col(r.cursor.with_untracked(|c| c.offset())).0),
+        None => {
+            e.at.get_untracked()
+                .and_then(|i| c.hunks.get(i.min(c.hunks.len().saturating_sub(1))))
+                .map(|h| h.right.start)
+        }
+    };
+    let i = match from {
+        Some(line) => align::next(&c.hunks, line, forward),
+        None if c.hunks.is_empty() => None,
+        None => Some(if forward { 0 } else { c.hunks.len() - 1 }),
+    };
+    if let Some(i) = i {
+        go_to(&e, i);
+    }
+}
+
+/// A hunk gone to: the inline view scrolled to it, or each side's caret put on it, centred.
+fn go_to(e: &Entry, i: usize) {
+    e.at.set(Some(i));
     let Some((l, r)) = e.editors.borrow().clone() else { return };
     let c = e.compared.get_untracked();
-    let line = r.offset_to_line_col(r.cursor.with_untracked(|c| c.offset())).0;
-    let Some(i) = align::next(&c.hunks, line, forward) else { return };
-    let h = &c.hunks[i];
+    let Some(h) = c.hunks.get(i) else { return };
     for (ed, line) in [(&l, h.left.start), (&r, h.right.start)] {
         let at = ed.offset_of_line(line.min(ed.last_line()));
         ed.cursor.update(|c| c.set_insert(Selection::caret(at)));
@@ -627,12 +656,13 @@ fn view(ui: Ui, send: Send, tab: &Tab) -> AnyView {
 
 /// The inline view: the lines that went and came, between those both have, as the Changes view's diff.
 fn inline_view(ui: Ui, e: &Rc<Entry>) -> AnyView {
-    let (compared, e) = (e.compared, e.clone());
+    let (compared, at, e) = (e.compared, e.at, e.clone());
     dyn_container(
         move || compared.get(),
         move |c| {
             let lines = align::inline(&e.left.doc.text().to_string(), &e.right.doc.text().to_string(), &c);
-            crate::changes::diff_view(ui, Rc::new(lines)).into_any()
+            let row = move || at.get().map(|i| align::inline_row(&c.hunks, i)).filter(|_| !c.hunks.is_empty());
+            crate::changes::diff_view(ui, Rc::new(lines), row).into_any()
         },
     )
     .style(|s| s.size_full())
@@ -898,6 +928,36 @@ mod tests {
         assert_eq!(Source::Rev(String::new(), "a.rs".into()).label(), "a.rs (Index)");
         assert_eq!(Source::Rev("main".into(), "a.rs".into()).label(), "a.rs (main)");
         assert_eq!(Source::Rev("HEAD".into(), "a.rs".into()).file(), Some("a.rs"));
+    }
+
+    #[test]
+    fn a_compare_opens_at_its_first_change_and_next_and_previous_go_round_its_changes_inline_too() {
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        register(ui, &send);
+        let (before, after) = ("a\nb\nc\nd\ne\nf\n", "a\nB\nc\nd\ne\nF\n");
+        open_with(
+            ui,
+            &send,
+            Source::Before("k.rs".into()),
+            Source::File("k.rs".into()),
+            (Some(before.into()), Some(after.into())),
+        );
+        let path = "compare:before:k.rs ↔ file:k.rs";
+        let e = entry(path).expect("the compare is open");
+        assert!(e.editors.borrow().is_none(), "not drawn: as the inline view, no editor's caret to go from");
+        assert_eq!(e.at.get_untracked(), None, "nothing compared yet");
+        apply(ui, &e, align::compare(before, after, true, None));
+        assert_eq!(e.at.get_untracked(), Some(0), "the first change is shown once the texts are compared");
+        go(ui, path, true);
+        assert_eq!(e.at.get_untracked(), Some(1));
+        go(ui, path, true);
+        assert_eq!(e.at.get_untracked(), Some(0), "past the last, the first");
+        go(ui, path, false);
+        assert_eq!(e.at.get_untracked(), Some(1), "before the first, the last");
+        // Compared again (the agent wrote once more): where it was is kept.
+        apply(ui, &e, align::compare(before, "a\nB\nc\nd\ne\nF\ng\n", true, None));
+        assert_eq!(e.at.get_untracked(), Some(1));
     }
 
     #[test]

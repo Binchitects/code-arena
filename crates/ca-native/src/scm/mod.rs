@@ -660,7 +660,7 @@ fn changes_tab(ui: Ui, send: Send, path: String) -> floem::AnyView {
         move || now.get(),
         move |c| match c {
             Some(Compared::Lines(lines)) if lines.is_empty() => note(ui, "No changes."),
-            Some(Compared::Lines(lines)) => crate::changes::diff_view(ui, lines).into_any(),
+            Some(Compared::Lines(lines)) => crate::changes::diff_view(ui, lines, || None).into_any(),
             Some(Compared::Note(n)) => note(ui, n),
             None => empty().into_any(),
         },
