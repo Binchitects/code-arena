@@ -42,6 +42,28 @@ const COOKIE: &str = "code_arena";
 /// A page's message, and which page sent it (a number per connection).
 pub type FromPage = (u64, Value);
 
+/// The field, first in a message, that says it is for one face only (the number its messages came with): a reply
+/// to what that face asked (its `state`), which the others, who have it already, are not sent.
+const TO_FACE: &str = "to_face";
+
+/// `v` for the face numbered `face` only: [`TO_FACE`] put first, so a face's way out reads it without parsing.
+pub fn to_face(face: u64, v: Value) -> Value {
+    let Value::Object(o) = v else { return v };
+    let mut m = serde_json::Map::with_capacity(o.len() + 1);
+    m.insert(TO_FACE.into(), json!(face));
+    m.extend(o);
+    Value::Object(m)
+}
+
+/// Whether a message sent to the faces (as JSON text) is for the face numbered `face`: every message is, but one
+/// for another face only ([`to_face`]).
+pub fn is_for(text: &str, face: u64) -> bool {
+    let rest = text.strip_prefix("{\"").and_then(|r| r.strip_prefix(TO_FACE)).and_then(|r| r.strip_prefix("\":"));
+    let Some(rest) = rest else { return true };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    rest[..digits].parse() == Ok(face)
+}
+
 /// The server, listening.
 pub struct Started {
     /// The address to open: with the run's key, which the first visit turns into a cookie.
@@ -275,6 +297,8 @@ where
     let writer = tokio::spawn(async move {
         loop {
             match out.recv().await {
+                // Another face's reply is not this page's.
+                Ok(text) if !is_for(&text, id) => {}
                 Ok(text) => {
                     if sink.send(Message::text(text)).await.is_err() {
                         break;
@@ -325,6 +349,20 @@ mod tests {
 
     fn get(port: u16, path: &str, extra: &str) -> String {
         format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{extra}\r\n")
+    }
+
+    #[test]
+    fn a_message_for_one_face_is_for_it_alone_and_every_other_is_for_all() {
+        let text = to_face(12, json!({"type": "state", "to": 3, "messages": []})).to_string();
+        assert!(text.starts_with("{\"to_face\":12,\"type\":\"state\""), "{text}");
+        assert!(is_for(&text, 12));
+        for other in [0, 1, 2, 120] {
+            assert!(!is_for(&text, other), "not for {other}");
+        }
+        // A message of anyone's, with a field of the same name further in, is everyone's.
+        for all in [json!({"type": "status"}), json!({"type": "media_save", "to_face": 3})] {
+            assert!((0..4).all(|f| is_for(&all.to_string(), f)));
+        }
     }
 
     #[tokio::test]

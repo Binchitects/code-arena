@@ -173,6 +173,18 @@ pub fn send(out: &broadcast::Sender<String>, v: Value) {
     let _ = out.send(v.to_string());
 }
 
+/// Sends a reply to the face that asked (its number as its messages came), or to every face when none did (the
+/// driver's own ask).
+pub fn send_to(out: &broadcast::Sender<String>, face: Option<u64>, v: Value) {
+    send(
+        out,
+        match face {
+            Some(f) => ca_server::to_face(f, v),
+            None => v,
+        },
+    );
+}
+
 /// A line in the thread, apart from the answer.
 pub fn say(out: &broadcast::Sender<String>, text: &str) {
     send(out, json!({"type": "notice", "text": text}));

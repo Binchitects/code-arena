@@ -67,6 +67,10 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// Why no run begins once the IDE ends.
 const CLOSING: &str = "Code Arena is closing: no schedule runs now.";
 
+/// Held while the schedules' file is changed from a face (saved, turned on or off, removed) or listed for one: one
+/// change at a time, each read where the one before left it.
+static CHANGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 const NO_ARENA: &str = "Sign in to Arena to see your agents and scheduled tasks there.";
 
 /// This area in the driver.
@@ -138,32 +142,41 @@ impl Area for Here {
         let config = sh.paths.config.clone();
         let key = m["key"].clone();
         let name = m["name"].as_str().unwrap_or("").to_string();
+        // The schedules' file is read and written off the loop (a slow disk holds no turn), a change at a time.
+        let (out, folder) = (sh.out.clone(), sh.folder.clone());
         match kind(m) {
             "automation" => {
-                let v = listed(&config, Some(&sh.folder), &key);
-                if let Some(e) = v["error"].as_str() {
-                    send(&sh.out, notice("schedule_list", &Value::Null, Err(e.to_string())));
-                }
-                send(&sh.out, v);
+                tokio::task::spawn_blocking(move || {
+                    // Read and sent between changes: the last list sent is never older than one sent before it.
+                    let _one = CHANGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let v = listed(&config, Some(&folder), &key);
+                    if let Some(e) = v["error"].as_str() {
+                        send(&out, notice("schedule_list", &Value::Null, Err(e.to_string())));
+                    }
+                    send(&out, v);
+                });
             }
             "schedule_save" => {
-                let said = saved(&config, m);
-                send(&sh.out, notice("schedule_save", &key, said));
-                send(&sh.out, listed(&config, Some(&sh.folder), &Value::Null));
+                let m = m.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _one = CHANGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let said = saved(&config, &m);
+                    send(&out, notice("schedule_save", &key, said));
+                    send(&out, listed(&config, Some(&folder), &Value::Null));
+                });
             }
             "schedule_on" | "schedule_remove" => {
-                let said = if kind(m) == "schedule_on" {
-                    set_on(&config, &name, m["on"].as_bool().unwrap_or(true))
-                } else {
-                    removed(&config, &name)
-                };
-                if said.is_err() {
-                    send(&sh.out, notice(kind(m), &key, said));
-                }
-                send(&sh.out, listed(&config, Some(&sh.folder), &Value::Null));
+                let (what, on) = (kind(m).to_string(), m["on"].as_bool().unwrap_or(true));
+                tokio::task::spawn_blocking(move || {
+                    let _one = CHANGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let said = if what == "schedule_on" { set_on(&config, &name, on) } else { removed(&config, &name) };
+                    if said.is_err() {
+                        send(&out, notice(&what, &key, said));
+                    }
+                    send(&out, listed(&config, Some(&folder), &Value::Null));
+                });
             }
             "schedule_run" => {
-                let (out, folder) = (sh.out.clone(), sh.folder.clone());
                 let Ok(exe) = std::env::current_exe() else {
                     send(&out, notice("schedule_run", &key, Err("This program's own path is not known.".into())));
                     return true;
@@ -177,12 +190,11 @@ impl Area for Here {
                 });
             }
             "schedule_log" => {
-                let (out, run) = (sh.out.clone(), m["run"].as_str().unwrap_or("").to_string());
+                let run = m["run"].as_str().unwrap_or("").to_string();
                 let after = m["after"].as_u64();
                 tokio::task::spawn_blocking(move || send(&out, log_of(&config, &name, &run, after)));
             }
             "schedule_stop" => {
-                let (out, folder) = (sh.out.clone(), sh.folder.clone());
                 tokio::task::spawn_blocking(move || {
                     send(&out, notice("schedule_stop", &key, stop_one(&config, &name, None)));
                     send(&out, listed(&config, Some(&folder), &Value::Null));

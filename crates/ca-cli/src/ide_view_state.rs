@@ -11,7 +11,7 @@
 //! that cannot be read (the system's error) is left as it is and not written over while this session holds it.
 //!
 //! The file is read once (the first time the folder's look is asked for) and held here: `state` reads it from
-//! memory, and every keep writes it through.
+//! memory, and every keep is written through, off the driver's loop ([`write_kept`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -160,13 +160,41 @@ fn read(file: &Path) -> (Look, Option<String>, bool) {
     }
 }
 
-/// The look kept, written to a temporary file and renamed over the one before. One over [`MAX`] is not kept.
-fn write(file: &Path, look: &Look) -> Result<(), String> {
+/// The look as it is written, or why it is not: one over [`MAX`] is not kept.
+fn text_of(look: &Look) -> Result<String, String> {
     let text = serde_json::to_string_pretty(&look.to_kept()).unwrap_or_default();
     if text.len() as u64 > MAX {
         return Err(format!("it is larger than {} KiB", MAX / 1024));
     }
-    replace(file, &text)
+    Ok(text)
+}
+
+/// The look to write next: the latest kept, its file and what is said when it cannot be written (one kept meanwhile
+/// takes its place, so the file ends as the last look kept). Written off the driver's loop ([`write_kept`]): a slow
+/// disk holds no turn and no other message.
+#[derive(Default)]
+pub struct Writes {
+    next: Mutex<Option<(PathBuf, String, &'static str)>>,
+    /// Held while a look is written: one at a time.
+    writing: Mutex<()>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The latest look kept and not yet written, written now (the driver calls it off its loop after each keep, and once
+/// more before `bye`, which waits for one being written). Why it was not, as the person is told it.
+pub fn write_kept(kept: &Kept) -> Result<(), String> {
+    let w = kept.of::<Writes>();
+    let _one = lock(&w.writing);
+    let Some((file, text, why)) = lock(&w.next).take() else { return Ok(()) };
+    replace(&file, &text).map_err(|e| format!("{why}: {e}"))
+}
+
+/// The look to be written next (by [`write_kept`]).
+fn write_soon(kept: &Kept, file: &Path, text: String, why: &'static str) {
+    *lock(&kept.of::<Writes>().next) = Some((file.to_path_buf(), text, why));
 }
 
 /// `text` written to a temporary file beside `file` and renamed over it, so a crash mid-write leaves the one before.
@@ -215,7 +243,8 @@ pub fn put(kept: &Kept, data: &Path, root: &Path, v: &mut Value) {
 }
 
 /// A face's look kept (`keep_view_state{state}`): what is shared, and the own part of the mode it says it is of
-/// (none: coding), whatever mode is chosen now (a face's look may come a moment after a switch).
+/// (none: coding), whatever mode is chosen now (a face's look may come a moment after a switch). It is held at once
+/// and written by [`write_kept`].
 pub fn keep(kept: &Kept, data: &Path, root: &Path, flat: &Value) -> Result<(), String> {
     let Some(flat) = flat.as_object() else { return Err("it is not a layout".into()) };
     with(kept, data, root, |file, look, problem| {
@@ -225,7 +254,7 @@ pub fn keep(kept: &Kept, data: &Path, root: &Path, flat: &Value) -> Result<(), S
         now.layouts.insert(mode, Value::Object(own));
         // A file that could not be read is not written over: the look is held for this session only.
         if let Some(file) = file {
-            write(file, &now)?;
+            write_soon(kept, file, text_of(&now)?, "The layout was not kept");
             *problem = None;
         }
         *look = now;
@@ -233,8 +262,8 @@ pub fn keep(kept: &Kept, data: &Path, root: &Path, flat: &Value) -> Result<(), S
     })
 }
 
-/// The folder's mode chosen (`workbench_mode{mode}`): what the faces are told, and why it was not kept on disk when
-/// it was not (the mode is chosen all the same).
+/// The folder's mode chosen (`workbench_mode{mode}`): what the faces are told, and why it is not kept on disk when
+/// that is known now (the mode is chosen all the same). It is written by [`write_kept`].
 pub fn switch(kept: &Kept, data: &Path, root: &Path, mode: &Value) -> Result<(Value, Option<String>), String> {
     let Some(mode) = mode_of(mode) else { return Err(format!("{mode} is not a mode: workflow or coding")) };
     let unkept = with(kept, data, root, |file, look, _| {
@@ -242,7 +271,8 @@ pub fn switch(kept: &Kept, data: &Path, root: &Path, mode: &Value) -> Result<(Va
         let Some(file) = file else {
             return Some("The mode was not kept for the next start: the layout kept could not be read.".to_string());
         };
-        write(file, look).err().map(|e| format!("The mode was not kept for the next start: {e}"))
+        let why = "The mode was not kept for the next start";
+        text_of(look).map(|text| write_soon(kept, file, text, why)).err().map(|e| format!("{why}: {e}"))
     });
     Ok((json!({"type": "workbench_mode", "mode": mode}), unkept))
 }
@@ -250,6 +280,50 @@ pub fn switch(kept: &Kept, data: &Path, root: &Path, mode: &Value) -> Result<(Va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A look kept and written, as the driver writes it once the keep is answered.
+    fn keep(kept: &Kept, data: &Path, root: &Path, flat: &Value) -> Result<(), String> {
+        let kept_now = super::keep(kept, data, root, flat);
+        write_kept(kept).expect("written");
+        kept_now
+    }
+
+    fn switch(kept: &Kept, data: &Path, root: &Path, mode: &Value) -> Result<(Value, Option<String>), String> {
+        let chosen = super::switch(kept, data, root, mode);
+        write_kept(kept).expect("written");
+        chosen
+    }
+
+    /// A keep is held at once and written apart from it: while a write takes its time (the disk slow), more looks
+    /// are kept and read back, and the file then ends as the last one kept, written once.
+    #[test]
+    fn a_look_is_held_at_once_and_the_last_one_kept_is_written_after() {
+        let data = tempfile::tempdir().expect("data");
+        let (kept, root) = (Kept::default(), Path::new("/work"));
+        let file = file_of(data.path(), root);
+        let slow = kept.of::<Writes>();
+        let writing = lock(&slow.writing);
+        for n in 0..3 {
+            super::keep(&kept, data.path(), root, &json!({"draft": n})).expect("held");
+            assert_eq!(state(&kept, data.path(), root)["view_state"]["draft"], n);
+        }
+        let (told, unkept) = super::switch(&kept, data.path(), root, &json!("workflow")).expect("chosen");
+        assert_eq!((told["mode"].as_str(), unkept), (Some("workflow"), None));
+        assert!(!file.exists(), "nothing written while the write before holds");
+        drop(writing);
+        write_kept(&kept).expect("written");
+        let v = state(&Kept::default(), data.path(), root);
+        assert_eq!((&v["workbench_mode"], &v["view_state"]["draft"]), (&json!("workflow"), &json!(2)));
+        // Nothing more to write: the file is left as it is.
+        std::fs::remove_file(&file).expect("rm");
+        write_kept(&kept).expect("nothing");
+        assert!(!file.exists());
+        // A write that fails says so, as the person reads it.
+        std::fs::create_dir_all(&file).expect("in the way");
+        super::keep(&kept, data.path(), root, &json!({"draft": 3})).expect("held");
+        let e = write_kept(&kept).expect_err("a folder where the file goes");
+        assert!(e.starts_with("The layout was not kept: "), "{e}");
+    }
 
     fn state(kept: &Kept, data: &Path, root: &Path) -> Value {
         let mut v = json!({});

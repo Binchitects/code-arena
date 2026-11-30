@@ -386,6 +386,8 @@ fn frame_in(
             let carry = tokio::spawn(async move {
                 loop {
                     let text = match out.recv().await {
+                        // Another face's reply is not this page's.
+                        Ok(text) if !crate::is_for(&text, page) => continue,
                         Ok(text) => text,
                         // Too far behind: the page asks for the whole state again.
                         Err(broadcast::error::RecvError::Lagged(_)) => json!({"type": "behind"}).to_string(),

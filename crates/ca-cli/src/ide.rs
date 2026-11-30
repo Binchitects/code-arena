@@ -600,6 +600,16 @@ fn turn_ends_last(messages: &mut [Value]) {
     }
 }
 
+/// The folder's look kept last, written off the loop; why it was not, said.
+fn write_look(sh: &Shared) {
+    let (kept, out) = (sh.kept.clone(), sh.out.clone());
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = crate::ide_view_state::write_kept(&kept) {
+            ide_ext::say(&out, &e);
+        }
+    });
+}
+
 /// An earlier page of the thread (`older{before_turn}`), read off the loop: `older{messages, earlier, first_turn,
 /// before_turn}`.
 fn older(sh: &Shared, m: &Value) {
@@ -992,9 +1002,11 @@ fn own_shared(sh: &Shared, m: &Value) -> bool {
             let text = sh.jobs.as_ref().and_then(|j| j.output(id as u32, 64_000)).unwrap_or_default();
             send(&sh.out, json!({"type": "job_output", "id": id, "text": last_lines(&text, 200)}));
         }
+        // The look is held at once and written off the loop: a slow disk holds no turn.
         "keep_view_state" => {
-            if let Err(e) = crate::ide_view_state::keep(&sh.kept, &sh.paths.data, sh.workspace.root(), &m["state"]) {
-                ide_ext::say(&sh.out, &format!("The layout was not kept: {e}"));
+            match crate::ide_view_state::keep(&sh.kept, &sh.paths.data, sh.workspace.root(), &m["state"]) {
+                Ok(()) => write_look(sh),
+                Err(e) => ide_ext::say(&sh.out, &format!("The layout was not kept: {e}")),
             }
         }
         // Workflow or Coding mode, chosen in a face: every face is told (the turn, the jobs and the tabs go on).
@@ -1002,8 +1014,9 @@ fn own_shared(sh: &Shared, m: &Value) -> bool {
             match crate::ide_view_state::switch(&sh.kept, &sh.paths.data, sh.workspace.root(), &m["mode"]) {
                 Ok((told, unkept)) => {
                     send(&sh.out, told);
-                    if let Some(e) = unkept {
-                        ide_ext::say(&sh.out, &e);
+                    match unkept {
+                        Some(e) => ide_ext::say(&sh.out, &e),
+                        None => write_look(sh),
                     }
                 }
                 Err(e) => ide_ext::say(&sh.out, &e),
@@ -1230,6 +1243,8 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         w.jobs.follow(&p.agent.ctx.jobs);
         // What waited for a turn to end comes first, in the order it was asked; then what the session runs next
         // by itself; then what the faces say.
+        // Which face said it (none: the driver's own), for a reply that is that face's alone.
+        let mut face = None;
         let msg = if let Some(m) = drv.later.next() {
             m
         } else if let Some((text, how)) = next_turn(&mut p.said_next, &drv.inbox) {
@@ -1244,7 +1259,10 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                 biased;
                 m = w.from_page.recv() => match m {
                     // A name of the driver's own is not a face's to send.
-                    Some((_, m)) if !ide_ext::kind(&m).starts_with('_') => m,
+                    Some((f, m)) if !ide_ext::kind(&m).starts_with('_') => {
+                        face = Some(f);
+                        m
+                    }
                     Some(_) => continue,
                     None => break,
                 },
@@ -1266,9 +1284,11 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         match ide_ext::rule(name) {
             None | Some(Rule::Side) => {}
             Some(Rule::Turn) => match name {
+                // The state a face asked for is its own: the others have theirs (a session switched, an account
+                // changed or messages synced in are the driver's own ask, and every face's).
                 "hello" | "state" => {
-                    send(&out, state(&p, app, &sh, false));
-                    send(&out, tasks(&sh));
+                    ide_ext::send_to(&out, face, state(&p, app, &sh, false));
+                    ide_ext::send_to(&out, face, tasks(&sh));
                 }
                 "send" => {
                     // One that waited for the turn's end goes with its words as they are now, or not at all.
@@ -1359,6 +1379,9 @@ async fn shutdown(p: &Prepared, sh: &Shared) {
     }
     let areas = sh.clone();
     let _ = tokio::task::spawn_blocking(move || crate::ide_trust::stop_all(&areas, crate::ide_trust::Why::Quit)).await;
+    // The look kept last is on disk before `bye` (one being written is waited for).
+    let kept = sh.kept.clone();
+    let _ = tokio::task::spawn_blocking(move || crate::ide_view_state::write_kept(&kept)).await;
     if let Some(s) = &p.sync {
         s.flush(std::time::Duration::from_secs(5)).await;
     }
@@ -1501,10 +1524,11 @@ async fn turn(
         let running = p.agent.turn(&message, &mut events);
         tokio::pin!(running);
         loop {
-            let m = tokio::select! {
+            // Which face said it (none: the driver's own).
+            let (face, m) = tokio::select! {
                 r = &mut running => break Some(r),
                 m = w.from_page.recv() => match m {
-                    Some((_, m)) if !ide_ext::kind(&m).starts_with('_') => m,
+                    Some((f, m)) if !ide_ext::kind(&m).starts_with('_') => (Some(f), m),
                     Some(_) => continue,
                     // The faces are gone: the IDE ends, the turn first.
                     None => {
@@ -1512,7 +1536,7 @@ async fn turn(
                         break None;
                     }
                 },
-                Some(m) = w.own.recv() => m,
+                Some(m) = w.own.recv() => (None, m),
                 () = replay.next(), if !replay.closed => continue,
                 // A job's end: the bars are told now; one with no time limit is carried on from after the turn.
                 Some(_) = w.jobs.ends.recv() => {
@@ -1520,19 +1544,20 @@ async fn turn(
                     continue;
                 }
             };
-            // `state{running: true}` with the thread before the turn, then the turn so far, in one go: every face
-            // draws its thread again from them (those that saw the turn as well, so none shows it twice).
+            // `state{running: true}` with the thread before the turn, then the turn so far, in one go: the face that
+            // asked (every face, at the driver's own ask) draws its thread again from them (one that saw the turn as
+            // well, so none shows it twice); the others go on with the thread they have.
             if matches!(ide_ext::kind(&m), "hello" | "state") {
                 replay.drain();
                 let mut v = before.clone();
                 crate::ide_view_state::put(&sh.kept, &sh.paths.data, sh.workspace.root(), &mut v);
-                send(&out, v);
+                ide_ext::send_to(&out, face, v);
                 for said in replay.kept.said() {
-                    send(&out, said);
+                    ide_ext::send_to(&out, face, said);
                 }
                 // What waits now: the turn so far says what was sent, not what was changed or taken back since.
                 crate::ide_chat::queue::said(sh, None);
-                send(&out, tasks(sh));
+                ide_ext::send_to(&out, face, tasks(sh));
                 cut_shown |= replay.kept.cut();
                 continue;
             }
