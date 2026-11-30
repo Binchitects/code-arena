@@ -33,6 +33,10 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   scope is disposed after the removal: an editor's cleanup in the same removal set a signal that an already removed
   view's style read, and indexing the empty stack panicked, so switching from Workflow back to Coding mode with the
   editor's lines offered in the chat box closed the window.
+- `src/id.rs`: a view that is gone is the stale view (`ViewId::view`), as its state is already the stale state.
+  `remove` leaves the view in the storage's `views`, so an update sent to it before it went was applied to it after:
+  a group's title (a `dyn_container`) built its child again in a scope disposed with the dock's old tree and read a
+  signal disposed with it, so switching from Coding to Workflow mode while a command ran closed the window.
 - `src/action.rs`: `timers_armed()`, the number of timers `exec_after` has armed on this thread, so the app's tests
   can count the timers a part of the window keeps running.
 

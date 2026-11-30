@@ -101,8 +101,13 @@ impl ViewId {
 
     pub(crate) fn view(&self) -> Rc<RefCell<Box<dyn View>>> {
         VIEW_STORAGE.with_borrow(|s| {
+            // Code Arena: a view that is gone is the stale one, as its state is the stale state. `remove` leaves
+            // the view in `views`, so an update sent to it before it went (a container's new value, from an
+            // effect of the tree removed with it) was applied to it after: it built its child again in a scope
+            // already disposed, read a signal disposed with it and panicked.
             s.views
                 .get(*self)
+                .filter(|_| s.view_ids.contains_key(*self))
                 .cloned()
                 .unwrap_or_else(|| s.stale_view.clone())
         })
@@ -569,5 +574,23 @@ impl ViewId {
     /// Get a layout in screen-coordinates for this view, if possible.
     pub fn screen_layout(&self) -> Option<ScreenLayout> {
         crate::screen_layout::try_create_screen_layout(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::views::{container, empty};
+    use crate::View;
+
+    // Code Arena: an update sent to a view that is gone reaches the stale view, not the view as it was (a container
+    // building its child again in a scope already disposed: switching the workbench's mode took the window down).
+    #[test]
+    fn a_view_that_is_gone_is_the_stale_one() {
+        let child = empty();
+        let id = child.id();
+        let _parent = container(child);
+        assert_eq!(id.view().borrow().id(), id, "a view that is there is itself");
+        id.remove();
+        assert_ne!(id.view().borrow().id(), id, "the stale view");
     }
 }
