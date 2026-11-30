@@ -86,10 +86,19 @@ pub fn clamp(at: Point, size: Size, monitors: &[Rect]) -> Point {
     Point::new(at.x.min(on.x1 - size.width).max(on.x0), at.y.min(on.y1 - size.height).max(on.y0))
 }
 
-/// Window `key`'s place on its monitors: where it was kept, clamped, else `first` (given the monitor that holds the
-/// main window), clamped.
-pub fn place_of(ui: Ui, key: &str, size: Size, monitors: &[Rect], first: impl Fn(Rect) -> Point) -> Point {
-    let at = kept(ui, key).unwrap_or_else(|| first(monitors.first().copied().unwrap_or_default()));
+/// Window `key`'s place on its monitors: where it was kept, clamped, else `first` given `home` (the monitor that
+/// holds the main window, or that window itself when the system names no monitor; the system's first monitor when
+/// neither is known), clamped. With nothing known, the screen's origin.
+pub fn place_of(
+    ui: Ui,
+    key: &str,
+    size: Size,
+    monitors: &[Rect],
+    home: Option<Rect>,
+    first: impl Fn(Rect) -> Point,
+) -> Point {
+    let home = home.or_else(|| monitors.first().copied());
+    let at = kept(ui, key).or_else(|| home.map(first)).unwrap_or(Point::ZERO);
     clamp(at, size, monitors)
 }
 
@@ -174,12 +183,19 @@ mod tests {
         let monitors = [Rect::new(0.0, 0.0, 1920.0, 1080.0)];
         let first = |m: Rect| Point::new(m.x1 - 344.0, m.y0 + 48.0);
         // Never kept: its first place.
-        assert_eq!(place_of(ui, "pet", W, &monitors, first), Point::new(1576.0, 48.0));
+        assert_eq!(place_of(ui, "pet", W, &monitors, None, first), Point::new(1576.0, 48.0));
+        // On two monitors, the one that holds the main window, whichever the system lists first.
+        let two = [Rect::new(0.0, 0.0, 1920.0, 1080.0), Rect::new(1920.0, 0.0, 3840.0, 1080.0)];
+        assert_eq!(place_of(ui, "pet", W, &two, Some(two[1]), first), Point::new(3496.0, 48.0));
+        // No monitor named: in from the main window's own corner; nothing known: on the screen, not left of it.
+        let main = Rect::new(100.0, 100.0, 1100.0, 900.0);
+        assert_eq!(place_of(ui, "pet", W, &[], Some(main), first), Point::new(756.0, 148.0));
+        assert_eq!(place_of(ui, "pet", W, &[], None, first), Point::ZERO);
         take(ui, &json!({"type": "state", "places": {"pet": {"x": 2600, "y": 70}, "bad": {"x": "1"}}}), &send);
         assert_eq!(kept(ui, "pet"), Some(Point::new(2600.0, 70.0)));
         assert_eq!(kept(ui, "bad"), None);
         // Kept where a monitor was: clamped onto the one there is.
-        assert_eq!(place_of(ui, "pet", W, &monitors, first), Point::new(1600.0, 70.0));
+        assert_eq!(place_of(ui, "pet", W, &monitors, None, first), Point::new(1600.0, 70.0));
         keep(ui, &send, "pet", Point::new(10.0, 20.0));
         keep(ui, &send, "pet", Point::new(10.0, 20.0));
         assert_eq!(*said.borrow(), vec![json!({"type": "place_keep", "key": "pet", "x": 10.0, "y": 20.0})]);

@@ -1234,6 +1234,19 @@ fn toggle(ui: Ui, send: &Send, j: &Job) {
     }
 }
 
+/// A run shown from another window (the PET's Open): the Automation view on screen, its Runs open, and the run's row
+/// opened, as a press on it opens it (left open when it is already).
+pub fn show_run(ui: Ui, send: &Send, j: &Job) {
+    ui.reveal(View::Automation);
+    let st = state(ui);
+    if !st.open[0].get_untracked() {
+        st.open[0].set(true);
+    }
+    if st.opened.with_untracked(|o| o.as_deref() != Some(&j.id)) {
+        toggle(ui, send, j);
+    }
+}
+
 /// What a run's action does.
 fn act_on(ui: Ui, send: &Send, j: &Job, a: Act) {
     match a {
@@ -1973,6 +1986,27 @@ mod tests {
             state: state.into(),
             ..Job::default()
         }
+    }
+
+    #[test]
+    fn a_run_shown_from_the_pet_is_opened_in_its_row_and_left_open_when_it_is() {
+        let ui = Ui::new();
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let send: Send = {
+            let to = asked.clone();
+            std::rc::Rc::new(move |v: Value| to.borrow_mut().push(v))
+        };
+        let st = state(ui);
+        st.open[0].set(false);
+        let run = Job { id: "arena:r1".into(), ..job("arena", "waiting") };
+        show_run(ui, &send, &run);
+        assert!(st.open[0].get_untracked(), "Runs open");
+        assert_eq!(st.opened.get_untracked().as_deref(), Some("arena:r1"));
+        assert_eq!(*asked.borrow(), vec![json!({"type": "arena_agent_run_get", "run": "r1"})], "its steps read");
+        // Shown again: still open (a press on its row would close it).
+        show_run(ui, &send, &run);
+        assert_eq!(st.opened.get_untracked().as_deref(), Some("arena:r1"));
+        assert_eq!(asked.borrow().len(), 1);
     }
 
     #[test]

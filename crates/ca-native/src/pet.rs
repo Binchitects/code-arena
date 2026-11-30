@@ -1,8 +1,10 @@
 //! The PET: a small window of its own that stays on top of the others (no frame; dragged by its title), with the
-//! jobs at work as the driver lists them (`jobs.rs`), each opened in the IDE with a press; one that waits on a
-//! question says it, with Allow once and Deny (`job_answer`: that one call, never more, so an answer here never
-//! widens the mode); and a quick task (`agent_task_new`, the Tasks view's own, which the driver refuses in plan mode
-//! when it may change files and allows one such task at a time: the PET says what the driver said).
+//! jobs at work as the driver lists them (`jobs.rs`), each opened in the IDE with a press (a schedule's or an Arena
+//! run as its row of Runs, a background task in the Tasks view; a command, a task, a debug session or a loop only
+//! shows the main window); one that waits on a question says it and what its call was asked with, with Allow once
+//! and Deny (`job_answer`: that one call, never more, so an answer here never widens the mode); and a quick task
+//! (`agent_task_new`, the Tasks view's own, which the driver refuses in plan mode when it may change files and
+//! allows one such task at a time: the PET says what the driver said).
 //!
 //! It is off by default (`pet.enabled`). On, the IDE that holds the desktop's guard (`code-arena pet` speaks to it,
 //! `ca-cli`'s `instance.rs`) opens it at start; View: Toggle PET (`codeArena.pet.toggle`) and `code-arena pet`
@@ -29,7 +31,7 @@ use crate::jobs::{Job, Jobs};
 use crate::settings;
 use crate::state::{Send, Ui};
 use crate::widgets::form::{self, Form};
-use crate::widgets::{action, caps, toast};
+use crate::widgets::{MONO_FONT, action, caps, toast};
 
 /// The command that shows or hides it.
 pub const TOGGLE: &str = "codeArena.pet.toggle";
@@ -46,6 +48,61 @@ enum Shown {
     Closed,
     Opening,
     Open(WindowId),
+}
+
+/// What a change of its window's state has done.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Do {
+    Nothing,
+    /// A window asked of the system.
+    Make,
+    /// This window closed.
+    Close(WindowId),
+}
+
+impl Shown {
+    /// Shown or hidden (View: Toggle PET, `code-arena pet`, its own close): hidden at once in what it says, so a
+    /// toggle pressed again before the system has made or closed its window does the other again.
+    fn toggled(self) -> (Shown, Do) {
+        match self {
+            Shown::Closed => (Shown::Opening, Do::Make),
+            Shown::Opening => (Shown::Closed, Do::Nothing),
+            Shown::Open(w) => (Shown::Closed, Do::Close(w)),
+        }
+    }
+
+    /// Hidden, whatever it is (the setting turned off).
+    fn hidden(self) -> (Shown, Do) {
+        match self {
+            Shown::Closed => (Shown::Closed, Do::Nothing),
+            s => s.toggled(),
+        }
+    }
+
+    /// The system made window `w`: it is the PET when one was asked for and is not yet; else it goes at once (hidden
+    /// again before it was made, or a second asked for meanwhile).
+    fn made(self, w: WindowId) -> (Shown, Do) {
+        match self {
+            Shown::Opening => (Shown::Open(w), Do::Nothing),
+            s => (s, Do::Close(w)),
+        }
+    }
+
+    /// Window `w` has closed: with it the PET is gone when it was the PET. True when none is shown or asked for, so
+    /// the main window, if hidden, is shown again (not when the PET was shown again meanwhile).
+    fn closed(self, w: WindowId) -> (Shown, bool) {
+        let now = if self == Shown::Open(w) { Shown::Closed } else { self };
+        (now, now == Shown::Closed)
+    }
+}
+
+/// Its window's state moved by `f`; what that has done.
+fn shift<T>(f: impl FnOnce(Shown) -> (Shown, T)) -> T {
+    WINDOW.with(|w| {
+        let (now, done) = f(w.get());
+        w.set(now);
+        done
+    })
 }
 
 thread_local! {
@@ -112,7 +169,7 @@ pub fn register(ui: Ui, send: &Send) {
         let enabled = enabled.get() == true;
         floem::reactive::untrack(|| {
             if !enabled {
-                close();
+                act(ui, &send, shift(Shown::hidden));
             } else if HOLDER.with(Cell::get) && !STARTED.with(|s| s.replace(true)) {
                 open(ui, &send);
             }
@@ -122,9 +179,15 @@ pub fn register(ui: Ui, send: &Send) {
 
 /// Shown when it is hidden, hidden when it is shown.
 fn toggle(ui: Ui, send: &Send) {
-    match WINDOW.with(Cell::get) {
-        Shown::Closed => open(ui, send),
-        _ => close(),
+    act(ui, send, shift(Shown::toggled));
+}
+
+/// What a change of state has to do done.
+fn act(ui: Ui, send: &Send, d: Do) {
+    match d {
+        Do::Nothing => {}
+        Do::Make => make(ui, send),
+        Do::Close(w) => floem::close_window(w),
     }
 }
 
@@ -157,13 +220,21 @@ pub fn show_main(ui: Ui) {
     }
 }
 
+/// Shown, when it is not.
 fn open(ui: Ui, send: &Send) {
-    if WINDOW.with(Cell::get) != Shown::Closed {
-        return;
+    if WINDOW.with(Cell::get) == Shown::Closed {
+        toggle(ui, send);
     }
-    WINDOW.with(|w| w.set(Shown::Opening));
-    let monitors = MAIN.with(Cell::get).map(|m| m.all_monitor_bounds()).unwrap_or_default();
-    let at = crate::places::place_of(ui, KEY, SIZE, &monitors, |m| Point::new(m.x1 - SIZE.width - IN.x, m.y0 + IN.y));
+}
+
+/// Its window asked of the system: on the monitor of the main window (in from that window's own top right corner
+/// when the system names no monitor), the first time.
+fn make(ui: Ui, send: &Send) {
+    let main = MAIN.with(Cell::get);
+    let monitors = main.map(|m| m.all_monitor_bounds()).unwrap_or_default();
+    let home = main.and_then(|m| m.monitor_bounds().or_else(|| m.bounds_on_screen_including_frame()));
+    let at =
+        crate::places::place_of(ui, KEY, SIZE, &monitors, home, |m| Point::new(m.x1 - SIZE.width - IN.x, m.y0 + IN.y));
     let config = WindowConfig::default()
         .title("PET — Code Arena")
         .size(SIZE)
@@ -174,12 +245,11 @@ fn open(ui: Ui, send: &Send) {
     let send = send.clone();
     floem::new_window(
         move |wid| {
-            // Hidden again before the system made it: it goes at once (a toggle pressed twice opens none).
-            if WINDOW.with(Cell::get) != Shown::Opening {
-                floem::close_window(wid);
+            // Hidden again before the system made it, or one made already: it goes at once.
+            if let Do::Close(w) = shift(|s| s.made(wid)) {
+                floem::close_window(w);
                 return empty().into_any();
             }
-            WINDOW.with(|w| w.set(Shown::Open(wid)));
             crate::automation::watching(ui, true);
             send(json!({"type": "jobs"}));
             let body = crate::places::watch(ui, send.clone(), KEY, view(ui, send.clone()));
@@ -187,12 +257,10 @@ fn open(ui: Ui, send: &Send) {
                 .on_event_cont(EventListener::KeyDown, |_| crate::widgets::tip::hide())
                 .on_event_cont(EventListener::WindowClosed, move |_| {
                     crate::automation::watching(ui, false);
-                    if WINDOW.with(Cell::get) == Shown::Open(wid) {
-                        WINDOW.with(|w| w.set(Shown::Closed));
-                    }
+                    let none = shift(|s| s.closed(wid));
                     // The IDE is never left with no window shown. On the window's timer: a window's change is made
                     // when the app next handles its windows, which a hidden window alone never has it do.
-                    if ui.state::<Pet>().hidden.get_untracked() {
+                    if none && ui.state::<Pet>().hidden.get_untracked() {
                         floem::action::exec_after(std::time::Duration::ZERO, move |_| show_main(ui));
                     }
                 })
@@ -212,12 +280,9 @@ fn open(ui: Ui, send: &Send) {
     );
 }
 
-/// Hidden: closed at once in what it says (the system closes the window a moment later), so a toggle pressed
-/// meanwhile opens it again rather than closing it twice.
-fn close() {
-    if let Shown::Open(w) = WINDOW.with(|w| w.replace(Shown::Closed)) {
-        floem::close_window(w);
-    }
+/// Hidden (its own close button).
+fn close(ui: Ui, send: &Send) {
+    act(ui, send, shift(Shown::hidden));
 }
 
 /// The jobs it shows: those at work, as listed (newest first).
@@ -259,25 +324,46 @@ fn heard(ui: Ui, m: &Value) {
     }
 }
 
-/// A job opened where the IDE shows it, the main window brought to the front first.
-fn open_job(ui: Ui, send: &Send, id: &str) {
+/// A job opened where the IDE shows it, the main window brought to the front first: a schedule's or an Arena run
+/// as its row of Runs (the Automation view's), opened; a background task in the Tasks view (`job_open`); the others
+/// (a command, a task, a debug session, a loop) have no place of their own there, and only the main window is shown.
+fn open_job(ui: Ui, send: &Send, j: &Job) {
     show_main(ui);
-    send(json!({"type": "job_open", "id": id}));
+    match j.kind.as_str() {
+        "schedule" | "arena" => crate::automation::show_run(ui, send, j),
+        _ => send(json!({"type": "job_open", "id": j.id})),
+    }
 }
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// A job's row: where it stands, what it waits on with Allow once and Deny, and Open.
+/// What a job's row shows under its question: what the call was asked with (what Allow once lets run, as the Runs
+/// row shows it; with the main window hidden, the PET is the only place it is seen), and the answers, yes then no,
+/// where it can be answered here.
+fn under_question(j: &Job) -> (Option<String>, Option<(Value, Value)>) {
+    let answers = crate::automation::answer_message(j, true).zip(crate::automation::answer_message(j, false));
+    (crate::automation::asked_with(j), answers)
+}
+
+/// A row's small lines, wrapped, as the Runs row's are.
+fn small(s: floem::style::Style) -> floem::style::Style {
+    s.font_size(12.0).line_height(1.4).padding_left(20.0).min_width(0.0).text_overflow(TextOverflow::Wrap)
+}
+
+/// A job's row: where it stands, what it waits on and what the call was asked with, with Allow once and Deny, and
+/// Open.
 fn row(ui: Ui, send: Send, j: Job) -> AnyView {
     let t = ui.colors;
     let line = crate::automation::state_line(&j, now_ms());
     let question = j.question.clone().unwrap_or_default();
     let waits = j.state == "waiting";
-    let (yes, no) = (crate::automation::answer_message(&j, true), crate::automation::answer_message(&j, false));
-    let answers: AnyView = match (yes, no) {
-        (Some(yes), Some(no)) => {
+    let (asked, answers) = under_question(&j);
+    let no_asked = asked.is_none();
+    let asked = asked.unwrap_or_default();
+    let answers: AnyView = match answers {
+        Some((yes, no)) => {
             let (s1, s2) = (send.clone(), send.clone());
             h_stack((
                 form::button(ui, || "Allow once".into(), true, || true, move || s1(yes.clone())),
@@ -288,7 +374,6 @@ fn row(ui: Ui, send: Send, j: Job) -> AnyView {
         }
         _ => empty().into_any(),
     };
-    let id = j.id.clone();
     let opens = send.clone();
     let title = j.title.clone();
     v_stack((
@@ -296,15 +381,16 @@ fn row(ui: Ui, send: Send, j: Job) -> AnyView {
             icon(crate::automation::state_icon(&j.state), 14.0).style(move |s| s.color(t.get().icon)),
             label(move || title.clone())
                 .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0).text_overflow(TextOverflow::Ellipsis)),
-            action(t, "go-to-file", move || open_job(ui, &opens, &id)),
+            action(t, "go-to-file", move || open_job(ui, &opens, &j)),
         ))
         .style(|s| s.gap(6.0).items_center().width_full()),
         label(move || line.clone()).style(move |s| {
             let c = t.get();
-            s.font_size(12.0).color(if waits { c.warning } else { c.desc }).padding_left(20.0)
+            small(s).color(if waits { c.warning } else { c.desc })
         }),
-        label(move || question.clone())
-            .style(move |s| s.font_size(12.0).padding_left(20.0).min_width(0.0).apply_if(!waits, |s| s.hide())),
+        label(move || question.clone()).style(move |s| small(s).apply_if(!waits, |s| s.hide())),
+        label(move || asked.clone())
+            .style(move |s| small(s).font_family(MONO_FONT.clone()).apply_if(no_asked, |s| s.hide())),
         answers.style(|s| s.padding_left(20.0)),
     ))
     .style(move |s| {
@@ -325,7 +411,10 @@ fn view(ui: Ui, send: Send) -> impl IntoView {
         )
         .style(|s| s.flex_grow(1.0_f32).height_full().items_center()),
         action(t, "window", move || show_main(ui)),
-        action(t, "close", close),
+        action(t, "close", {
+            let send = send.clone();
+            move || close(ui, &send)
+        }),
         action(t, "debug-disconnect", move || {
             show_main(ui);
             commands::run(ui, &s_quit, crate::workbench::QUIT);
@@ -364,7 +453,7 @@ fn view(ui: Ui, send: Send) -> impl IntoView {
     let list = scroll(
         dyn_stack(
             move || busy.get(),
-            |j| format!("{}|{}|{:?}|{:?}", j.id, j.state, j.ask, j.question),
+            |j| format!("{}|{}|{:?}|{:?}|{:?}", j.id, j.state, j.ask, j.question, crate::automation::asked_with(j)),
             move |j| row(ui, send.clone(), j),
         )
         .style(|s| s.flex_col().width_full()),
@@ -459,26 +548,103 @@ mod tests {
         ]});
         let shown = at_work(&crate::jobs::listed(&m));
         assert_eq!(shown.iter().map(|j| j.id.as_str()).collect::<Vec<_>>(), ["loop:2", "shell:1", "arena:r1"]);
-        assert!(crate::automation::answer_message(&shown[0], true).is_some());
-        assert!(crate::automation::answer_message(&shown[2], true).is_none(), "Arena's question is Arena's");
+        assert!(under_question(&shown[0]).1.is_some());
+        assert!(under_question(&shown[2]).1.is_none(), "Arena's question is Arena's");
         // Allow once is that one call: no more is sent than its number (no "always", no mode).
-        let yes = crate::automation::answer_message(&shown[0], true).expect("yes");
+        let (yes, no) = under_question(&shown[0]).1.expect("answers");
         assert_eq!(yes.as_object().map(|o| o.len()), Some(4));
+        assert_eq!((yes["answer"].as_str(), no["answer"].as_str()), (Some("yes"), Some("no")));
         assert_eq!(crate::automation::state_line(&shown[1], 0).split(" \u{b7} ").next(), Some("Command"));
     }
 
     #[test]
-    fn a_toggle_pressed_twice_before_its_window_is_made_leaves_none_asked_for() {
+    fn a_waiting_job_shows_what_its_call_was_asked_with_beside_its_answers() {
+        let m = json!({"items": [
+            {"id": "sub-agent:s/yours-1", "kind": "sub-agent", "title": "Fix it", "state": "waiting",
+             "question": "Allow edit_file to change this file? src/main.rs", "ask": 3,
+             "arguments": {"path": "src/main.rs", "content": "fn main() {}\n"}},
+            {"id": "shell:1", "kind": "shell", "title": "make", "state": "running", "arguments": {"command": "make"}},
+        ]});
+        let all = crate::jobs::listed(&m);
+        let (asked, answers) = under_question(&all[0]);
+        let asked = asked.expect("what Allow once lets run");
+        assert!(asked.contains("src/main.rs") && asked.contains("fn main() {}"), "{asked}");
+        assert!(answers.is_some(), "beside Allow once and Deny");
+        assert_eq!(under_question(&all[1]), (None, None), "at work, it waits on nothing");
+    }
+
+    /// The states a run of presses goes through, and what each did.
+    fn run(from: Shown, steps: &[&dyn Fn(Shown) -> (Shown, Do)]) -> (Shown, Vec<Do>) {
+        steps.iter().fold((from, Vec::new()), |(s, mut done), f| {
+            let (now, d) = f(s);
+            done.push(d);
+            (now, done)
+        })
+    }
+
+    #[test]
+    fn a_toggle_pressed_twice_before_its_window_is_made_leaves_none_and_three_times_one() {
+        let (w1, w2) = (WindowId::from(7), WindowId::from(8));
+        let toggle = &|s: Shown| s.toggled();
+        // Twice: one window asked for, and it goes as soon as it is made.
+        let (s, done) = run(Shown::Closed, &[toggle, toggle, &|s: Shown| s.made(w1)]);
+        assert_eq!((s, done), (Shown::Closed, vec![Do::Make, Do::Nothing, Do::Close(w1)]));
+        // Three times: two asked for, the first made is the PET and the second goes.
+        let (s, done) = run(Shown::Closed, &[toggle, toggle, toggle, &|s: Shown| s.made(w1), &|s: Shown| s.made(w2)]);
+        assert_eq!((s, done), (Shown::Open(w1), vec![Do::Make, Do::Nothing, Do::Make, Do::Nothing, Do::Close(w2)]));
+        // Turned off while it is asked for, or while none is: none, nothing more asked of the system.
+        assert_eq!(Shown::Opening.hidden(), (Shown::Closed, Do::Nothing));
+        assert_eq!(Shown::Closed.hidden(), (Shown::Closed, Do::Nothing));
+        assert_eq!(Shown::Open(w1).hidden(), (Shown::Closed, Do::Close(w1)));
+    }
+
+    #[test]
+    fn hidden_and_shown_again_before_the_old_window_closed_the_new_one_stays_and_the_main_window_stays_hidden() {
+        let (w1, w2) = (WindowId::from(7), WindowId::from(8));
+        // Hidden: no PET from that moment, so a press meanwhile shows a new one rather than closing it twice.
+        let (s, d) = Shown::Open(w1).toggled();
+        assert_eq!((s, d), (Shown::Closed, Do::Close(w1)));
+        let (s, d) = s.toggled();
+        assert_eq!((s, d), (Shown::Opening, Do::Make));
+        // The old one's close, before the new one is made or after: the new one is left, and the main window, hidden,
+        // is not shown again (a PET is there).
+        assert_eq!(s.closed(w1), (Shown::Opening, false));
+        let (s, _) = s.made(w2);
+        assert_eq!(s.closed(w1), (Shown::Open(w2), false));
+        // Its own close, none asked for since: none, and the main window comes back.
+        assert_eq!(Shown::Closed.closed(w2), (Shown::Closed, true));
+        assert_eq!(Shown::Open(w2).closed(w2), (Shown::Closed, true));
+    }
+
+    #[test]
+    fn a_job_opened_from_the_pet_is_a_run_s_row_or_the_driver_s_job_open() {
+        let ui = Ui::new();
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let send: Send = {
+            let to = asked.clone();
+            std::rc::Rc::new(move |v: Value| to.borrow_mut().push(v))
+        };
+        ui.state::<Pet>().hidden.set(true);
+        let job =
+            |id: &str, kind: &str| Job { id: id.into(), kind: kind.into(), state: "waiting".into(), ..Job::default() };
+        // An Arena run: its row of Runs, opened (its steps read), the main window no longer said hidden.
+        open_job(ui, &send, &job("arena:r1", "arena"));
+        assert_eq!(*asked.borrow(), vec![json!({"type": "arena_agent_run_get", "run": "r1"})]);
+        assert!(!ui.state::<Pet>().hidden.get_untracked(), "the main window shown");
+        // A background task: the driver opens it in the Tasks view.
+        asked.borrow_mut().clear();
+        open_job(ui, &send, &job("sub-agent:s/yours-1", "sub-agent"));
+        assert_eq!(*asked.borrow(), vec![json!({"type": "job_open", "id": "sub-agent:s/yours-1"})]);
+    }
+
+    #[test]
+    fn the_main_window_s_close_is_exit_s_until_the_pet_is_shown() {
         WINDOW.with(|w| w.set(Shown::Opening));
         assert!(!keeps_alive(), "the main window's close ends the IDE until the PET is shown");
-        close();
-        assert_eq!(WINDOW.with(Cell::get), Shown::Closed);
         assert!(!hides_main(Ui::new()), "no PET shown: the main window's close is Exit's");
-        // Shown, then hidden: hidden at once, so a toggle pressed before the system closes it opens it again.
         WINDOW.with(|w| w.set(Shown::Open(WindowId::from(7))));
         assert!(keeps_alive());
-        close();
-        assert_eq!(WINDOW.with(Cell::get), Shown::Closed);
+        assert_eq!(shift(Shown::toggled), Do::Close(WindowId::from(7)));
         assert!(!keeps_alive());
     }
 
