@@ -152,9 +152,13 @@ async fn the_driver_answers_while_the_look_is_written_and_the_schedules_read_fro
     // The first write is of the look kept then: the first, or the second when it was kept before that write began.
     let first: Value = serde_json::from_str(&written.join().expect("read")).expect("a look");
     assert!(first["shared"]["draft"] == "b" || first["shared"]["draft"] == "c", "{first}");
-    // The IDE ends: the look kept last is on disk before it says bye.
+    // One more look kept: a file of its own takes the place of the pipe, whichever look the pipe was renamed with.
+    say(&mut page, json!({"type": "keep_view_state", "state": {"draft": "d"}})).await;
+    // The IDE ends: the look kept last is on disk before it says bye, and before its stream ends (it ends with the
+    // process, `bye` sent or not).
     say(&mut page, json!({"type": "quit"})).await;
-    until(&mut page, |v| v["type"] == "bye").await;
+    while let Some(Ok(_)) = tokio::time::timeout(Duration::from_secs(20), page.next()).await.expect("ends in time") {}
+    assert!(std::fs::metadata(&look).expect("kept").is_file(), "a file where the look is kept, not the pipe");
     let last: Value = serde_json::from_slice(&std::fs::read(&look).expect("kept")).expect("a look");
-    assert_eq!(last["shared"]["draft"], "c");
+    assert_eq!(last["shared"]["draft"], "d");
 }

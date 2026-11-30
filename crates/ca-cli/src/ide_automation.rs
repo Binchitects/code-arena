@@ -46,15 +46,17 @@
 //!   next_words, last_status, last_words, last_link}], error?}`.
 //! - `arena_task_run{id, name?}` [T]: a `notice` (started, running already, or why not), then `arena_tasks`.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ca_arena::automation::{Agent, AgentRun, Started, Task};
 use ca_arena::{ArenaClient, Feature};
 use serde_json::{Value, json};
 
-use crate::ide_ext::{Area, Rule, Shared, kind, send};
+use crate::ide_ext::{Area, Kept, Rule, Shared, kind, send};
 use crate::schedules::{self, New, Schedule};
 
 /// How often the due schedules are looked for while the driver runs.
@@ -67,9 +69,43 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// Why no run begins once the IDE ends.
 const CLOSING: &str = "Code Arena is closing: no schedule runs now.";
 
-/// Held while the schedules' file is changed from a face (saved, turned on or off, removed) or listed for one: one
-/// change at a time, each read where the one before left it.
-static CHANGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The changes to the schedules' file a face asked for (saved, turned on or off, removed) and the lists it asked for,
+/// in the order they came: made off the driver's loop (a slow disk holds no turn) one at a time, each read where the
+/// one before left it, and the IDE's end waits for those still waiting ([`drain`]).
+#[derive(Default)]
+struct Changes {
+    waiting: Mutex<VecDeque<Box<dyn FnOnce() + Send>>>,
+    /// Held while the waiting ones are made: by one worker at a time.
+    making: Mutex<()>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A change (or a list) put after those waiting.
+fn queue(kept: &Kept, change: impl FnOnce() + Send + 'static) -> Arc<Changes> {
+    let c = kept.of::<Changes>();
+    lock(&c.waiting).push_back(Box::new(change));
+    c
+}
+
+/// A change (or a list) made after those waiting, off the loop.
+fn change(kept: &Kept, change: impl FnOnce() + Send + 'static) {
+    let c = queue(kept, change);
+    tokio::task::spawn_blocking(move || drain(&c));
+}
+
+/// The waiting changes made, in the order they came (one being made by another worker is waited for).
+fn drain(c: &Changes) {
+    let _one = lock(&c.making);
+    loop {
+        // Let go of before it is made: one asked for meanwhile is queued after it.
+        let next = lock(&c.waiting).pop_front();
+        let Some(change) = next else { return };
+        change();
+    }
+}
 
 const NO_ARENA: &str = "Sign in to Arena to see your agents and scheduled tasks there.";
 
@@ -97,9 +133,11 @@ impl Area for Here {
     ];
 
     fn start(sh: &Shared) {
-        // The IDE ends: the runs it started stop with it, those of the system's timer go on (`stop_runs`).
-        crate::ide_trust::on_stop(&sh.kept, "ide_automation", |_, why| {
+        // The IDE ends: the changes asked for before are made, and the runs it started stop with it, those of the
+        // system's timer go on (`stop_runs`).
+        crate::ide_trust::on_stop(&sh.kept, "ide_automation", |sh, why| {
             if why == crate::ide_trust::Why::Quit {
+                drain(&sh.kept.of::<Changes>());
                 schedules::stop_runs(STOP_WAIT);
             }
         });
@@ -142,13 +180,11 @@ impl Area for Here {
         let config = sh.paths.config.clone();
         let key = m["key"].clone();
         let name = m["name"].as_str().unwrap_or("").to_string();
-        // The schedules' file is read and written off the loop (a slow disk holds no turn), a change at a time.
         let (out, folder) = (sh.out.clone(), sh.folder.clone());
         match kind(m) {
             "automation" => {
-                tokio::task::spawn_blocking(move || {
-                    // Read and sent between changes: the last list sent is never older than one sent before it.
-                    let _one = CHANGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                // Read and sent between changes: the last list sent is never older than one sent before it.
+                change(&sh.kept, move || {
                     let v = listed(&config, Some(&folder), &key);
                     if let Some(e) = v["error"].as_str() {
                         send(&out, notice("schedule_list", &Value::Null, Err(e.to_string())));
@@ -158,8 +194,7 @@ impl Area for Here {
             }
             "schedule_save" => {
                 let m = m.clone();
-                tokio::task::spawn_blocking(move || {
-                    let _one = CHANGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                change(&sh.kept, move || {
                     let said = saved(&config, &m);
                     send(&out, notice("schedule_save", &key, said));
                     send(&out, listed(&config, Some(&folder), &Value::Null));
@@ -167,8 +202,7 @@ impl Area for Here {
             }
             "schedule_on" | "schedule_remove" => {
                 let (what, on) = (kind(m).to_string(), m["on"].as_bool().unwrap_or(true));
-                tokio::task::spawn_blocking(move || {
-                    let _one = CHANGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                change(&sh.kept, move || {
                     let said = if what == "schedule_on" { set_on(&config, &name, on) } else { removed(&config, &name) };
                     if said.is_err() {
                         send(&out, notice(&what, &key, said));
@@ -783,6 +817,36 @@ mod tests {
     fn save_msg(folder: &Path, name: &str, every: &str) -> Value {
         json!({"type": "schedule_save", "name": name, "every": every, "at": "09:00", "mode": "plan",
                "folder": folder.to_string_lossy(), "prompt": "Run the tests."})
+    }
+
+    /// Changes asked for one after another are made in that order, however many workers wait to make them, and the
+    /// IDE's end makes those still waiting before it says `bye`.
+    #[test]
+    fn the_schedules_changes_are_made_in_the_order_they_came_and_the_ides_end_waits_for_them() {
+        let kept = Kept::default();
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let c = kept.of::<Changes>();
+        // A change being made (a slow disk): those asked for meanwhile wait, each with a worker of its own.
+        let first = lock(&c.making);
+        let workers: Vec<_> = (0..5)
+            .map(|n| {
+                let made = made.clone();
+                let c = queue(&kept, move || lock(&made).push(n));
+                std::thread::spawn(move || drain(&c))
+            })
+            .collect();
+        drop(first);
+        for w in workers {
+            w.join().expect("made");
+        }
+        assert_eq!(*lock(&made), [0, 1, 2, 3, 4]);
+        // Asked for and not yet made when the IDE ends: made by its end.
+        for n in 5..7 {
+            let made = made.clone();
+            queue(&kept, move || lock(&made).push(n));
+        }
+        drain(&kept.of::<Changes>());
+        assert_eq!(*lock(&made), [0, 1, 2, 3, 4, 5, 6]);
     }
 
     #[test]

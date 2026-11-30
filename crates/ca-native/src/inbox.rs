@@ -5,7 +5,7 @@
 //! answer's words joined into one long message are taken a piece at a time ([`PIECE`]), and a slice takes at most
 //! [`WORDS_A_FRAME`] of them: taking words is quick, laying them out after is not (the clock of a slice does not see
 //! it), so the words of a burst are laid out and drawn over a few frames, a key typed meanwhile drawn between them.
-//! What waits is bounded: past [`MOST_WAITING`] messages (or [`MOST_WORDS`] bytes of words) the turn's own messages
+//! What waits is bounded: past [`MOST_WAITING`] of the turn's own messages (or [`MOST_WORDS`] bytes of words) they
 //! are let go and the window is told so ([`THREAD_BEHIND`]: it asks for the session's state, the turn so far said
 //! again).
 
@@ -28,7 +28,8 @@ pub const PIECE: usize = 1024;
 /// about 30 ms (with twice as many words a slice, about 43 ms).
 pub const WORDS_A_FRAME: usize = PIECE;
 
-/// The most messages that wait, as many as the session's channel holds for the window before it is left behind.
+/// The most of the turn's own messages that wait, as many as the session's channel holds for the window before it is
+/// left behind. Others count for nothing here: they are not said again, so none is let go.
 pub const MOST_WAITING: usize = 4096;
 
 /// The most bytes of an answer's words and thinking that wait (a terminal's output is held to its own most).
@@ -54,6 +55,8 @@ struct Queue {
     cut: usize,
     /// The bytes of words (and thinking) waiting.
     words: usize,
+    /// How many of the waiting messages are the turn's own.
+    turns: usize,
     /// The window was called to take what is waiting and has not yet found the queue empty.
     called: bool,
     /// A `THREAD_BEHIND` waits: the turn's messages that come meanwhile are let go (the state it asks for says them
@@ -70,14 +73,14 @@ impl Queue {
     /// Past the most that may wait: the turn's own messages let go, and one `THREAD_BEHIND` put after the rest.
     /// Once behind, the turn's messages are let go as they come, and what else waits is what must be taken.
     fn bound(&mut self) {
-        if self.behind || (self.waiting.len() <= MOST_WAITING && self.words <= MOST_WORDS) {
+        if self.behind || (self.turns <= MOST_WAITING && self.words <= MOST_WORDS) {
             return;
         }
         let before = self.waiting.len();
         self.waiting.retain(|m| !rebuilt(m));
         self.dropped += before - self.waiting.len();
-        // Words are all let go: the first message, the one cut in pieces if any, is another now.
-        (self.words, self.cut) = (0, 0);
+        // Words are all let go (they are the turn's): the first message, the one cut in pieces if any, is another now.
+        (self.words, self.turns, self.cut) = (0, 0, 0);
         self.behind = true;
         self.waiting.push_back(serde_json::json!({"type": THREAD_BEHIND}));
     }
@@ -94,6 +97,17 @@ fn words_of(m: &Value) -> usize {
         Some("text" | "reasoning") => m["delta"].as_str().map_or(0, str::len),
         _ => 0,
     }
+}
+
+/// An answer's words (or thinking) alone, which are cut in pieces ([`piece`]) and laid out a frame's worth at a time:
+/// their kind and words. One with more to it (words said again, as the state they follow is) is taken whole.
+fn words_alone(m: &Value) -> Option<(&str, &str)> {
+    let kind = m["type"].as_str().filter(|k| matches!(*k, "text" | "reasoning"))?;
+    let o = m.as_object()?;
+    if !o.keys().all(|k| matches!(k.as_str(), "type" | "delta")) {
+        return None;
+    }
+    Some((kind, o.get("delta")?.as_str()?))
 }
 
 /// What a slice of the waiting messages took: how many, and whether some are left for after the frame.
@@ -134,6 +148,7 @@ impl Inbox {
             if q.waiting.back_mut().is_some_and(|last| join(last, &m)) {
                 q.joined += 1;
             } else {
+                q.turns += usize::from(rebuilt(&m));
                 q.waiting.push_back(m);
             }
             q.bound();
@@ -146,7 +161,8 @@ impl Inbox {
     }
 
     /// Takes the waiting messages in order, one to `each` at a time, while `more` says there is time left (always
-    /// at least one) and until [`WORDS_A_FRAME`] of words were taken. When some are still waiting the slice says so,
+    /// at least one) and until [`WORDS_A_FRAME`] of an answer's words alone were taken (those said again are left to
+    /// the clock, as the state before them is). When some are still waiting the slice says so,
     /// and the window takes them after a frame (the reading thread does not call it meanwhile: it is on its way);
     /// when none are, the next message that comes in calls it.
     pub fn take(&self, mut more: impl FnMut() -> bool, mut each: impl FnMut(Value)) -> Slice {
@@ -160,7 +176,10 @@ impl Inbox {
                 // joined to it), its last piece taken with it.
                 let next = match q.waiting.front().map(|m| piece(m, &mut q.cut)) {
                     Some(Some(p)) => Some(p),
-                    Some(None) => q.waiting.pop_front().map(|m| rest_of(m, std::mem::take(&mut q.cut))),
+                    Some(None) => q.waiting.pop_front().map(|m| {
+                        q.turns = q.turns.saturating_sub(usize::from(rebuilt(&m)));
+                        rest_of(m, std::mem::take(&mut q.cut))
+                    }),
                     None => None,
                 };
                 let Some(m) = next else {
@@ -173,7 +192,7 @@ impl Inbox {
                 }
                 m
             };
-            words += words_of(&next);
+            words += words_alone(&next).map_or(0, |(_, w)| w.len());
             each(next);
             taken += 1;
             if words >= WORDS_A_FRAME || !more() {
@@ -212,17 +231,11 @@ impl Inbox {
 
 /// The next piece of an answer's words (or thinking) whose words from `cut` on are longer than [`PIECE`]: cut after
 /// the last space or line's end within it (in a word only when it has none), a message as `m` is, and `cut` moved on
-/// past it. `m` itself is left as it is (its words are not copied each piece). Only a message of words alone is cut:
-/// one with more to it is taken whole (words said again, as the state they follow is).
+/// past it. `m` itself is left as it is, and the piece made of its kind and the piece's words alone (the rest of `m`'s
+/// words are not copied). Only a message of words alone is cut ([`words_alone`]).
 fn piece(m: &Value, cut: &mut usize) -> Option<Value> {
-    if !matches!(m["type"].as_str(), Some("text" | "reasoning")) {
-        return None;
-    }
-    let o = m.as_object()?;
-    if !o.keys().all(|k| matches!(k.as_str(), "type" | "delta")) {
-        return None;
-    }
-    let words = o.get("delta")?.as_str()?.get(*cut..)?;
+    let (kind, words) = words_alone(m)?;
+    let words = words.get(*cut..)?;
     if words.len() <= PIECE {
         return None;
     }
@@ -233,10 +246,8 @@ fn piece(m: &Value, cut: &mut usize) -> Option<Value> {
     if let Some(space) = words[..at].rfind([' ', '\n']) {
         at = space + 1;
     }
-    let mut p = o.clone();
-    p.insert("delta".into(), Value::String(words[..at].to_string()));
     *cut += at;
-    Some(Value::Object(p))
+    Some(serde_json::json!({"type": kind, "delta": &words[..at]}))
 }
 
 /// A message taken whole: of its words, those from `cut` on (the pieces before were taken).
@@ -451,6 +462,12 @@ mod tests {
         assert_eq!(cut.len(), 2);
         assert_eq!(cut[0].len(), PIECE);
         assert_eq!(cut.concat(), "é".repeat(PIECE));
+        // A turn said again, however many words it has, is left to the clock: all of it in one slice with the time.
+        for _ in 0..3 {
+            inbox.put(json!({"to_face": 0, "type": "text", "delta": long, "replay": true}));
+        }
+        inbox.put(json!({"type": "status"}));
+        assert_eq!(inbox.take(|| true, |_| {}), Slice { taken: 4, left: false });
     }
 
     /// A window that takes nothing while the session goes on (its thread held): past the most that may wait, the
@@ -483,6 +500,24 @@ mod tests {
         let mut seen = Vec::new();
         inbox.take(|| true, |m| seen.push(m));
         assert_eq!(seen, [json!({"type": THREAD_BEHIND})]);
+        // Past the most of other messages (none the turn's, which are said again): none let go, and none behind.
+        let dropped = inbox.dropped();
+        inbox.put(json!({"type": "text", "delta": "Looking"}));
+        for n in 0..MOST_WAITING + 10 {
+            inbox.put(json!({"type": "notice", "text": n}));
+        }
+        assert_eq!((inbox.waiting(), inbox.dropped()), (MOST_WAITING + 11, dropped));
+        let mut seen = Vec::new();
+        while inbox.take(|| true, |m| seen.push(m)).left {}
+        assert!(seen.iter().all(|m| m["type"] != THREAD_BEHIND), "not behind");
+        // The turn's own counted as they wait: taken, they count no more.
+        for n in 0..MOST_WAITING {
+            inbox.put(json!({"type": "tool_progress", "id": "c1", "progress": n}));
+        }
+        inbox.put(json!({"type": "notice", "text": "x"}));
+        assert_eq!(inbox.dropped(), dropped);
+        inbox.put(json!({"type": "tool_end", "id": "c1"}));
+        assert_eq!(inbox.dropped(), dropped + MOST_WAITING + 1);
     }
 
     #[test]
