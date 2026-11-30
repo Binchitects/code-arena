@@ -1,7 +1,7 @@
 //! The MCP servers: the status bar's plug with how many are connected of how many (in the warning colours while one
 //! is down), and the MCP servers dialog it opens (also MCP: List Servers): each server with a dot for where it
 //! stands, what it says (its tools, or why it is not connected), where it is reached, when it is tried again by
-//! itself, and Try again; at the foot, which settings turn Arena's tools and Farzan Graph's on and off.
+//! itself, and Try again; at the foot, which settings turn Arena's tools and Core Intel's on and off.
 //!
 //! The servers come in the driver's `servers` (asked when the session is said, and said again by the driver
 //! whenever one changes); Try again sends `servers_retry{name}`, Try All Again `servers_retry{}`.
@@ -257,7 +257,7 @@ fn row(ui: Ui, send: Send, s: Server) -> AnyView {
 }
 
 /// The words at the dialog's foot: what turns the Arena's own servers on and off, and where the person's own are.
-pub const NOTE: &str = "Arena's tools and Farzan Graph's are turned on and off by the settings mcp.arenaTools and mcp.codeIntelTools. Your own servers are under mcpServers in settings.json.";
+pub const NOTE: &str = "Arena's tools and Core Intel's are turned on and off by the settings mcp.arenaTools and mcp.coreIntelTools. Your own servers are under mcpServers in settings.json.";
 
 /// The dialog's box, for the servers as they are now.
 fn dialog(ui: Ui, send: Send, all: Vec<Server>) -> AnyView {

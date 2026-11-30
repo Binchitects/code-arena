@@ -89,7 +89,7 @@ async fn the_persons_own_formatter_is_listed_runs_on_the_text_and_runs_only_in_a
     std::fs::create_dir_all(&config).expect("config");
     let settings = json!({
         "mcp.arenaTools": false,
-        "mcp.codeIntelTools": false,
+        "mcp.coreIntelTools": false,
         "arena.syncChats": false,
         "formatters": {
             "upper": {"name": "Upper", "command": "sh", "args": ["-c", "tr a-z A-Z"], "extensions": [".txt"]},

@@ -24,7 +24,7 @@ pub struct Connection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code_intel_url: Option<String>,
+    pub core_intel_url: Option<String>,
     /// A CA file to trust besides the system's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca: Option<PathBuf>,
@@ -131,8 +131,8 @@ impl Connection {
         if let Some(m) = env.get("ARENA_MCP_URL") {
             c.mcp_url = Some(m.to_string());
         }
-        if let Some(m) = env.get("ARENA_CODE_INTEL_URL") {
-            c.code_intel_url = Some(m.to_string());
+        if let Some(m) = env.get("ARENA_CORE_INTEL_URL") {
+            c.core_intel_url = Some(m.to_string());
         }
         if let Some(ca) = env.get("ARENA_CA_CERT") {
             c.ca = Some(PathBuf::from(ca));
@@ -244,10 +244,10 @@ impl Connection {
         self.mcp_url.clone().or_else(|| self.url.as_ref().map(|u| format!("{u}/mcp")))
     }
 
-    /// Farzan Graph's tools: as given, else `https://code-intel.DOMAIN/mcp`; none for an Arena reached by an
+    /// Core Intel's tools: as given, else `https://core-intel.DOMAIN/mcp`; none for an Arena reached by an
     /// address or as localhost.
-    pub fn code_intel_url(&self) -> Option<String> {
-        if let Some(u) = &self.code_intel_url {
+    pub fn core_intel_url(&self) -> Option<String> {
+        if let Some(u) = &self.core_intel_url {
             return Some(u.clone());
         }
         let url = url::Url::parse(self.url.as_deref()?).ok()?;
@@ -255,7 +255,7 @@ impl Connection {
         if is_address(host) || host == "localhost" {
             return None;
         }
-        Some(format!("{}://code-intel.{host}/mcp", url.scheme()))
+        Some(format!("{}://core-intel.{host}/mcp", url.scheme()))
     }
 }
 
@@ -354,10 +354,10 @@ mod tests {
         let c = Connection { url: Some("https://llm.example.com".into()), ..Default::default() };
         assert_eq!(c.gateway_url().as_deref(), Some("https://gateway.llm.example.com"));
         assert_eq!(c.mcp_url().as_deref(), Some("https://llm.example.com/mcp"));
-        assert_eq!(c.code_intel_url().as_deref(), Some("https://code-intel.llm.example.com/mcp"));
+        assert_eq!(c.core_intel_url().as_deref(), Some("https://core-intel.llm.example.com/mcp"));
         let ip = Connection { url: Some("http://10.0.0.5".into()), ..Default::default() };
         assert_eq!(ip.gateway_url(), None);
-        assert_eq!(ip.code_intel_url(), None);
+        assert_eq!(ip.core_intel_url(), None);
         let given = Connection { gateway: Some("https://gw.example.com/v1/".into()), ..c };
         assert_eq!(given.gateway_url().as_deref(), Some("https://gw.example.com"));
     }

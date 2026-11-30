@@ -103,7 +103,7 @@ async fn the_ide_says_its_settings_again_when_one_is_kept_or_a_file_changes_and_
     std::fs::create_dir_all(&config).expect("config");
     std::fs::write(
         config.join("settings.json"),
-        "{\n  // mine\n  \"mcp.arenaTools\": false,\n  \"mcp.codeIntelTools\": false,\n  \"arena.syncChats\": false,\n  \"editor.tabSize\": 8,\n  \"[python]\": {\n    \"editor.tabSize\": 2\n  }\n}\n",
+        "{\n  // mine\n  \"mcp.arenaTools\": false,\n  \"mcp.coreIntelTools\": false,\n  \"arena.syncChats\": false,\n  \"editor.tabSize\": 8,\n  \"[python]\": {\n    \"editor.tabSize\": 2\n  }\n}\n",
     )
     .expect("settings");
     std::fs::write(config.join("credentials.json"), "{}").expect("credentials");
@@ -199,7 +199,7 @@ async fn the_ide_says_its_settings_again_when_one_is_kept_or_a_file_changes_and_
     tokio::time::sleep(Duration::from_millis(20)).await;
     std::fs::write(
         config.join("settings.json"),
-        "{\"mcp.arenaTools\": false, \"mcp.codeIntelTools\": false, \"arena.syncChats\": false, \"editor.tabSize\": \"wide\", \"workbench.colorTheme\": \"Light Modern\"}",
+        "{\"mcp.arenaTools\": false, \"mcp.coreIntelTools\": false, \"arena.syncChats\": false, \"editor.tabSize\": \"wide\", \"workbench.colorTheme\": \"Light Modern\"}",
     )
     .expect("write");
     let s = until(page, settings).await;
@@ -233,7 +233,7 @@ async fn a_settings_file_changed_while_a_turn_runs_is_said_at_once_and_is_the_se
     let home = tempfile::tempdir().expect("home");
     let config = home.path().join("config");
     std::fs::create_dir_all(&config).expect("config");
-    let quiet = "\"mcp.arenaTools\": false, \"mcp.codeIntelTools\": false, \"arena.syncChats\": false";
+    let quiet = "\"mcp.arenaTools\": false, \"mcp.coreIntelTools\": false, \"arena.syncChats\": false";
     std::fs::write(config.join("settings.json"), format!("{{{quiet}}}")).expect("settings");
     let folder = tempfile::tempdir().expect("folder");
     let (_child, mut page) = ide(home.path(), folder.path(), &gateway.uri()).await;

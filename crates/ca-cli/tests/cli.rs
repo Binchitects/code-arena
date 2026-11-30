@@ -267,7 +267,7 @@ async fn the_persons_own_mcp_server_answers_a_call() {
     let settings = json!({
         "mcpServers": {"echo": {"command": "sh", "args": ["-c", ECHO_SERVER], "trust": true}},
         "mcp.arenaTools": false,
-        "mcp.codeIntelTools": false
+        "mcp.coreIntelTools": false
     });
     std::fs::write(home.path().join("config/settings.json"), settings.to_string()).expect("settings");
     let folder = tempfile::tempdir().expect("folder");
@@ -1271,7 +1271,7 @@ async fn a_plugin_installed_and_enabled_brings_its_skill_hook_and_server() {
     std::fs::create_dir_all(home.path().join("config")).expect("config");
     std::fs::write(
         home.path().join("config/settings.json"),
-        json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "compat.agents": ["other"]}).to_string(),
+        json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "compat.agents": ["other"]}).to_string(),
     )
     .expect("settings");
     // A plugin in another agent's layout (its manifest in .other-plugin/), read once compat.agents names it.
@@ -1463,7 +1463,7 @@ async fn the_model_runs_one_of_the_persons_arena_agents_and_reads_its_answer() {
     std::fs::create_dir_all(home.path().join("config")).expect("config");
     std::fs::write(
         home.path().join("config/settings.json"),
-        json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "arena.syncChats": false}).to_string(),
+        json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false}).to_string(),
     )
     .expect("settings");
     // What the Arena has is asked once and kept (doctor, or any command that needs it, does that).
@@ -1513,7 +1513,7 @@ async fn a_fork_carries_on_a_session_that_stays_as_it_was() {
     std::fs::create_dir_all(home.path().join("config")).expect("config");
     std::fs::write(
         home.path().join("config/settings.json"),
-        json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "arena.syncChats": false}).to_string(),
+        json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false}).to_string(),
     )
     .expect("settings");
     let folder = tempfile::tempdir().expect("folder");
@@ -1568,7 +1568,7 @@ async fn a_projects_output_style_takes_the_place_of_the_coding_instructions() {
     std::fs::create_dir_all(home.path().join("config")).expect("config");
     std::fs::write(
         home.path().join("config/settings.json"),
-        json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "arena.syncChats": false}).to_string(),
+        json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false}).to_string(),
     )
     .expect("settings");
     let project = tempfile::tempdir().expect("project");
@@ -1641,7 +1641,7 @@ async fn a_full_shared_cache_is_asked_again_and_the_engines_window_is_learned_an
     std::fs::create_dir_all(home.path().join("config")).expect("config");
     std::fs::write(
         home.path().join("config/settings.json"),
-        json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "arena.syncChats": false}).to_string(),
+        json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false}).to_string(),
     )
     .expect("settings");
     let folder = tempfile::tempdir().expect("folder");
@@ -1688,7 +1688,7 @@ async fn the_ide_streams_a_turn_to_its_page_and_refuses_others() {
     std::fs::create_dir_all(home.path().join("config")).expect("config");
     std::fs::write(
         home.path().join("config/settings.json"),
-        json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "arena.syncChats": false}).to_string(),
+        json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false}).to_string(),
     )
     .expect("settings");
     let folder = tempfile::tempdir().expect("folder");
@@ -1963,7 +1963,7 @@ async fn what_the_ide_is_asked_while_it_answers_is_answered_kept_for_the_turns_e
     std::fs::create_dir_all(home.path().join("config")).expect("config");
     std::fs::write(
         home.path().join("config/settings.json"),
-        json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "arena.syncChats": false}).to_string(),
+        json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false}).to_string(),
     )
     .expect("settings");
     let folder = tempfile::tempdir().expect("folder");
@@ -2206,7 +2206,7 @@ async fn a_plan_proposed_in_the_ide_is_reviewed_and_the_review_runs_as_the_next_
     std::fs::create_dir_all(home.path().join("config")).expect("config");
     std::fs::write(
         home.path().join("config/settings.json"),
-        json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "arena.syncChats": false}).to_string(),
+        json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false}).to_string(),
     )
     .expect("settings");
     let folder = tempfile::tempdir().expect("folder");
@@ -2313,7 +2313,7 @@ async fn a_goal_set_in_the_ide_is_worked_on_until_its_check_passes_and_loops_are
     std::fs::create_dir_all(home.path().join("config")).expect("config");
     std::fs::write(
         home.path().join("config/settings.json"),
-        json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "arena.syncChats": false}).to_string(),
+        json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false}).to_string(),
     )
     .expect("settings");
     let folder = tempfile::tempdir().expect("folder");
@@ -2431,7 +2431,7 @@ async fn what_the_ide_is_sent_is_kept_for_the_folder_and_listed_newest_first_wit
     std::fs::create_dir_all(home.path().join("config")).expect("config");
     std::fs::write(
         home.path().join("config/settings.json"),
-        json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "arena.syncChats": false}).to_string(),
+        json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false}).to_string(),
     )
     .expect("settings");
     let folder = tempfile::tempdir().expect("folder");
@@ -2574,7 +2574,7 @@ async fn lines_of_files_sent_from_the_ide_are_read_for_the_model_and_named_under
     std::fs::create_dir_all(home.path().join("config")).expect("config");
     std::fs::write(
         home.path().join("config/settings.json"),
-        json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "arena.syncChats": false}).to_string(),
+        json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false}).to_string(),
     )
     .expect("settings");
     let folder = tempfile::tempdir().expect("folder");
@@ -2664,7 +2664,7 @@ async fn an_extension_is_installed_from_a_vsix_the_ide_is_given_and_listed_to_ev
     std::fs::create_dir_all(home.path().join("config")).expect("config");
     std::fs::write(
         home.path().join("config/settings.json"),
-        json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "arena.syncChats": false}).to_string(),
+        json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false}).to_string(),
     )
     .expect("settings");
     let folder = tempfile::tempdir().expect("folder");
@@ -2771,7 +2771,7 @@ async fn ide_connect_dials_code_studio_with_the_folder_kept() {
     std::fs::create_dir_all(home.path().join("config")).expect("config");
     std::fs::write(
         home.path().join("config/settings.json"),
-        json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "arena.syncChats": false}).to_string(),
+        json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false}).to_string(),
     )
     .expect("settings");
     let folder = tempfile::tempdir().expect("folder");
@@ -2851,7 +2851,7 @@ async fn the_chats_own_commands_answer_in_the_ides_thread_and_the_status_line_fo
     std::fs::create_dir_all(home.path().join("config")).expect("config");
     std::fs::write(
         home.path().join("config/settings.json"),
-        json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "arena.syncChats": false,
+        json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false,
                "statusLine": {"type": "command", "command": "printf '\\033[32mon main\\033[0m\\n'"}})
         .to_string(),
     )

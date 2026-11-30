@@ -22,7 +22,7 @@ srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); srv.daemon_threads =
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 home = tempfile.mkdtemp(); work = tempfile.mkdtemp()
 os.makedirs(os.path.join(home, "config"))
-open(os.path.join(home, "config", "settings.json"), "w").write(json.dumps({"arena.syncChats": False, "mcp.arenaTools": False, "mcp.codeIntelTools": False}))
+open(os.path.join(home, "config", "settings.json"), "w").write(json.dumps({"arena.syncChats": False, "mcp.arenaTools": False, "mcp.coreIntelTools": False}))
 env = dict(os.environ, CODE_ARENA_HOME=home, ARENA_URL="https://arena.example", ARENA_API_KEY="sk-test-only",
            ARENA_GATEWAY_URL=f"http://127.0.0.1:{srv.server_port}", ARENA_MODEL="qwen", NO_PROXY="127.0.0.1", TERM="xterm-256color")
 pid, fd = pty.fork()

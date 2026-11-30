@@ -324,7 +324,7 @@ fn about(group: &str, server: Option<&ServerRow>) -> String {
         (OWN, _) => "Reads, searches and edits the folder's files, runs commands, git and the plan.".into(),
         ("Arena's project", _) => "Reads and writes the files of the Arena project this session is in.".into(),
         ("arena", _) => "Arena's own tools, served to Code Arena: what Arena's chat can call.".into(),
-        ("code-intel", _) => "Farzan Graph's code tools: what calls what, and where a name is used.".into(),
+        ("core-intel", _) => "Core Intel's code tools: what calls what, and where a name is used.".into(),
         (g, _) => format!("The tools of the MCP server {g}."),
     }
 }

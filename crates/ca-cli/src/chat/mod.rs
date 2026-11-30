@@ -211,7 +211,7 @@ fn help() -> &'static str {
 /skills               the skills; /skills import PATH [--to project|mine|arena] [--replace] (a .zip, a folder, a SKILL.md);\n\
                       /skills export NAME [PATH.zip]\n\
 /NAME [words]         a command or a skill, with your words\n\
-/mcp                  Arena's, Farzan Graph's and your MCP servers: connected or not, and why\n\
+/mcp                  Arena's, Core Intel's and your MCP servers: connected or not, and why\n\
 /plan                 the working plan; /plan approve [ask] | change N what | another why | reject why reviews a proposed one;\n\
                       /plan undo N puts the files back as before step N; /plan resume carries on the last session's plan\n\
 /checklist [N|NAME|off]  your checklists; turn one on (the model ticks each item), tick N, new NAME: a; b, edit N: a; b, delete N\n\

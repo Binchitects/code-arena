@@ -27,7 +27,7 @@ script = os.path.join(tools, "status.py")
 open(script, "w").write("import json, sys\nj = json.load(sys.stdin)\nprint(f\"[{j['model']['display_name']} | {j['mode']} | {j['output_style']['name']} | in {j['cost']['total_input_tokens']}]\")\n")
 os.makedirs(os.path.join(home, "config"))
 settings = os.path.join(home, "config", "settings.json")
-open(settings, "w").write(json.dumps({"arena.syncChats": False, "mcp.arenaTools": False, "mcp.codeIntelTools": False,
+open(settings, "w").write(json.dumps({"arena.syncChats": False, "mcp.arenaTools": False, "mcp.coreIntelTools": False,
                                       "statusLine": {"type": "command", "command": f"{sys.executable} -I {script}"}}))
 env = dict(os.environ, CODE_ARENA_HOME=home, ARENA_URL="https://arena.example", ARENA_API_KEY="sk-test-only",
            ARENA_GATEWAY_URL=f"http://127.0.0.1:{srv.server_port}", ARENA_MODEL="qwen", NO_PROXY="127.0.0.1", TERM="xterm-256color")

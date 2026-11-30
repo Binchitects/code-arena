@@ -70,7 +70,7 @@ impl Group {
             "Code Arena's own" => "tools",
             "Arena's project" => "project",
             "arena" => "cloud",
-            "code-intel" => "graph",
+            "core-intel" => "graph",
             _ => "server",
         }
     }

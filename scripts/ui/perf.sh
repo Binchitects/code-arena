@@ -1520,7 +1520,7 @@ fresh() {
   calm
   $u start >/dev/null
   # Commands run without asking (a "build" would wait for an approval in Ask mode), the window started again so.
-  settings='{"arena.syncChats": false, "mcp.arenaTools": false, "mcp.codeIntelTools": false, "agent.mode": "yolo"}'
+  settings='{"arena.syncChats": false, "mcp.arenaTools": false, "mcp.coreIntelTools": false, "agent.mode": "yolo"}'
   $u sh "echo '$settings' >/tmp/home/config/settings.json"
   [ -z "${1:-}" ] || $u sh "$1"
   $u restart

@@ -1,4 +1,4 @@
-//! MCP clients: streamable HTTP (Arena's tools, Farzan Graph's, a person's server at a URL) and stdio (a server run
+//! MCP clients: streamable HTTP (Arena's tools, Core Intel's, a person's server at a URL) and stdio (a server run
 //! as a child process). Each call has a deadline that the server's progress reports start again; past it the call
 //! is given up and the server told.
 
@@ -58,7 +58,7 @@ pub struct ToolInfo {
     pub read_only: bool,
     /// How long it may take, when it says (`_meta`'s `arena/timeoutSeconds` or `timeoutSeconds`).
     pub timeout: Option<Duration>,
-    /// Which of Arena's chat tools it is a function of (`_meta`'s `arena/tool`: web, python, code-intel…).
+    /// Which of Arena's chat tools it is a function of (`_meta`'s `arena/tool`: web, python, core-intel…).
     pub arena_tool: Option<String>,
 }
 

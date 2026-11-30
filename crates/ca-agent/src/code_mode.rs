@@ -838,7 +838,7 @@ mod tests {
         let mut t: Vec<Arc<dyn Tool>> = vec![
             Arc::new(Fake { name: "read_file", group: OWN }),
             Arc::new(Fake { name: "web_search", group: "arena" }),
-            Arc::new(Fake { name: "find-symbol", group: "code-intel" }),
+            Arc::new(Fake { name: "find-symbol", group: "core-intel" }),
         ];
         if with_code {
             t.push(Arc::new(RunCode));
@@ -875,7 +875,7 @@ mod tests {
         assert_eq!(names(&defs), ["read_file", "run_code"]);
         let about = &defs[1].description;
         assert!(about.contains("- arena.arena.web_search(query, limit=…): Does web_search."), "{about}");
-        assert!(about.contains("- arena.code_intel.find_symbol(query, limit=…)"), "{about}");
+        assert!(about.contains("- arena.core_intel.find_symbol(query, limit=…)"), "{about}");
         assert!(!about.contains("read_file("), "Code Arena's own stay direct: {about}");
         // Without run_code to call them, code mode keeps them direct; listed tools are loaded only while the model
         // calls them itself.
@@ -889,7 +889,7 @@ mod tests {
     #[test]
     fn names_are_python_identifiers() {
         assert_eq!(python_name(OWN, "read_file"), "arena.local.read_file");
-        assert_eq!(python_name("code-intel", "find-symbol"), "arena.code_intel.find_symbol");
+        assert_eq!(python_name("core-intel", "find-symbol"), "arena.core_intel.find_symbol");
         assert_eq!(python_name("tools", "class"), "arena.tools_.class_");
         assert_eq!(python_name("9lives", "--"), "arena._9lives.tool");
     }

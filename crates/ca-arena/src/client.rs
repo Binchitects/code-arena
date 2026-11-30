@@ -122,7 +122,7 @@ impl ArenaClient {
         self.call(Method::GET, path, None).await
     }
 
-    /// `GET /api/info`: public; the name, the version (shown, never used to decide anything), Farzan Graph's address.
+    /// `GET /api/info`: public; the name, the version (shown, never used to decide anything), Core Intel's address.
     pub async fn info(&self) -> Result<Info, ArenaError> {
         self.get("/api/info").await
     }

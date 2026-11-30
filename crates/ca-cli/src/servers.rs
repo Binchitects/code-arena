@@ -1,4 +1,4 @@
-//! The session's MCP servers: Arena's tools, Farzan Graph's, and the person's own (`mcpServers`). They connect in
+//! The session's MCP servers: Arena's tools, Core Intel's, and the person's own (`mcpServers`). They connect in
 //! the background; a session waits a few seconds for them, and one that answers later joins when it does. A server
 //! that went away is connected again at the next call.
 
@@ -52,7 +52,7 @@ pub struct Server {
     pub name: String,
     pub title: String,
     pub spec: Spec,
-    /// Tools named `mcp__<name>__<tool>` (the person's own); Arena's and Farzan Graph's keep their names.
+    /// Tools named `mcp__<name>__<tool>` (the person's own); Arena's and Core Intel's keep their names.
     pub prefixed: bool,
     pub trusted: bool,
     pub state: Arc<Mutex<State>>,
@@ -173,12 +173,12 @@ pub fn configured(app: &App, reserved: &[String]) -> (Vec<Server>, Vec<String>) 
         ));
     }
     if c.signed_in()
-        && app.settings.bool(&schema::CODE_INTEL_TOOLS)
-        && let Some(url) = c.code_intel_url()
+        && app.settings.bool(&schema::CORE_INTEL_TOOLS)
+        && let Some(url) = c.core_intel_url()
     {
         out.push(Server::new(
-            "code-intel",
-            "Farzan Graph's tools",
+            "core-intel",
+            "Core Intel's tools",
             Spec::Http { url, key: c.api_key.clone(), headers: vec![], ca: c.ca.clone() },
             false,
             false,
@@ -201,7 +201,7 @@ pub fn configured(app: &App, reserved: &[String]) -> (Vec<Server>, Vec<String>) 
         if v.get("disabled").and_then(Value::as_bool) == Some(true) {
             continue;
         }
-        if reserved.iter().any(|r| r == name) || name == "arena" || name == "code-intel" {
+        if reserved.iter().any(|r| r == name) || name == "arena" || name == "core-intel" {
             notes.push(format!("The MCP server {name:?} has a name Code Arena keeps for its own: give it another."));
             continue;
         }
@@ -459,8 +459,8 @@ fn make_tools(
         let name = if s.prefixed {
             format!("mcp__{}__{}", s.name, t.name)
         } else if taken.contains(&t.name) {
-            // Farzan Graph's own copy of a tool Arena serves is left out: no tool comes twice.
-            if s.name == "code-intel" {
+            // Core Intel's own copy of a tool Arena serves is left out: no tool comes twice.
+            if s.name == "core-intel" {
                 continue;
             }
             format!("arena_{}", t.name)

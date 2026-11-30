@@ -9,7 +9,7 @@ python3 /src/scripts/ui/fake-model.py 18733 >/tmp/fake-model.log 2>&1 &
 
 mkdir -p /tmp/home/config /tmp/work/src
 cat >/tmp/home/config/settings.json <<'JSON'
-{"arena.syncChats": false, "mcp.arenaTools": false, "mcp.codeIntelTools": false}
+{"arena.syncChats": false, "mcp.arenaTools": false, "mcp.coreIntelTools": false}
 JSON
 # The project is trusted, so the window opens without the trust question; to see it, remove this file and restart.
 mkdir -p /tmp/home/data

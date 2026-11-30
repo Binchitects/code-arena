@@ -10,7 +10,7 @@ use crate::state::{Send, Ui};
 
 /// The company's product and its code graph, as the old help names them.
 const PRODUCT: &str = "Farzan Arena";
-const CODE_INTEL: &str = "Farzan Graph";
+const CORE_INTEL: &str = "Core Intel";
 
 /// What Code Arena is for, under its name at the overlay's top.
 pub const ABOUT: &str = "An editor around the coding agent, for this folder: its files, a terminal, and the agent's \
@@ -521,7 +521,7 @@ references, F2 renames.",
             ],
         ),
         recipe(
-            &format!("Use Arena's and {CODE_INTEL}'s tools"),
+            &format!("Use Arena's and {CORE_INTEL}'s tools"),
             &[
                 "They connect by themselves once you are signed in: the plug in the status bar counts those \
 connected.",

@@ -90,7 +90,7 @@ async fn a_persons_own_server_is_listed_started_relayed_and_stopped_with_the_tru
     // `cat` says back what it is sent: what reached it is what comes back.
     let settings = json!({
         "mcp.arenaTools": false,
-        "mcp.codeIntelTools": false,
+        "mcp.coreIntelTools": false,
         "arena.syncChats": false,
         "tools.sandbox": "off",
         "languageServers": {"echo": {"command": ["cat"], "languages": ["plaintext"], "settings": {"echo": {"a": 1}}}},

@@ -14,7 +14,7 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
     ("ARENA_API_KEY", "the API key, for this run (CI, scripts); never printed"),
     ("ARENA_GATEWAY_URL", "the gateway, when it is not at https://gateway.DOMAIN"),
     ("ARENA_MCP_URL", "Arena's tools, when they are not at https://DOMAIN/mcp"),
-    ("ARENA_CODE_INTEL_URL", "Farzan Graph's tools, when they are not at https://code-intel.DOMAIN/mcp"),
+    ("ARENA_CORE_INTEL_URL", "Core Intel's tools, when they are not at https://core-intel.DOMAIN/mcp"),
     ("ARENA_CA_CERT", "a CA file to trust besides the system's, for this run"),
     ("SSL_CERT_FILE", "a CA file to trust, read last"),
     ("CODE_ARENA_HOME", "one folder for settings and data (config/ and data/), for a portable copy"),

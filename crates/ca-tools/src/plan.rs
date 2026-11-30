@@ -50,7 +50,7 @@ pub struct Step {
     pub check_output: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<String>,
-    /// What a change to its symbols reaches, as Farzan Graph found it.
+    /// What a change to its symbols reaches, as Core Intel found it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub impact: Option<String>,
 }

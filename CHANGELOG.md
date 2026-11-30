@@ -14,6 +14,14 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :boom: Breaking changes & Deprecations
+
+- **Farzan Graph is Core Intel** (Farzan Arena 8.4): its tools are the MCP server `core-intel`, its setting
+  `mcp.coreIntelTools` (was `mcp.codeIntelTools`), its address `ARENA_CORE_INTEL_URL` (was `ARENA_CODE_INTEL_URL`) or, when
+  not given, `https://core-intel.DOMAIN/mcp`, and its functions in code mode `arena.core_intel.*`. Arena's `/api/info` says
+  where it is as `coreIntelUrl`; from an Arena of 8.0 to 8.3 its `codeIntelUrl` is read as the same.
 ## v0.7.0 (2026-12-01)
 
 Two modes and a PET. The IDE now has **Workflow mode**, the chat first with the work that runs on its own beside

@@ -253,7 +253,7 @@ Customizable:
 
 Agent mode reaches the whole harness:
 
-- MCP servers: Arena's, Farzan Graph's, your own and the project's;
+- MCP servers: Arena's, Core Intel's, your own and the project's;
 - plugins, skills, commands and sub-agents;
 - hooks;
 - scheduled tasks, loops and goals;
@@ -278,7 +278,7 @@ viewport, not the alternate screen, so the scrollback stays the terminal's.
 One product, one binary; the edition is what it is connected to, and `version`, `doctor` and the chat's banner name it.
 
 - **Managed** (the enterprise edition): signed in to Farzan Arena. Everything: Arena's gateway and models, its MCP
-  tools and Farzan Graph, chats kept on the web both ways, Arena's memory, skills and checklists, projects, assistants,
+  tools and Core Intel, chats kept on the web both ways, Arena's memory, skills and checklists, projects, assistants,
   automation. And everything of the standalone edition, the person's own providers included, where Arena's admins
   allow them (its chat config's `codeArenaProviders`; not said: allowed).
 - **Standalone** (the home edition): no Arena, the person's own provider: Anthropic (its Messages API), OpenAI,
@@ -319,7 +319,7 @@ Code Arena also uses:
 
 - the gateway's `/v1/models`, `/v1/model/info` and `/v1/chat/completions`;
 - `/mcp` (Arena's tools);
-- `code-intel.DOMAIN/mcp` (Farzan Graph);
+- `core-intel.DOMAIN/mcp` (Core Intel);
 - `/api/chat/attachments` and its file routes;
 - `/api/downloads/code-arena/*` (updates and signatures);
 - the project routes `/api/projects/*`.
@@ -568,7 +568,7 @@ systems, and a **headline**: one thing to show.
 | version | headline | contents |
 |---|---|---|
 | **0.1** | *"It answers, on Arena 8.0 and 8.1."* `code-arena -p "…"` reads, edits and runs commands in a repository, on both servers, from one static binary on all six systems | workspace and crates' skeleton; CI on six runners; release workflow; build image; `login` (key and password, CA), `logout`, `models`, `doctor` (capabilities); gateway streaming with tool calls and mending; local file, grep, glob, shell and git tools; modes and approvals in `-p`; settings schema v0; `.code-arena/` creation |
-| **0.2** | *"A terminal agent you'd switch to."* `code-arena chat` with sessions, resume, compaction and MCP | TUI (line editor, history, Tab skips thinking, typed-while-running, Ctrl+Z); SQLite sessions; `--continue` and `--resume`; rewind and checkpoints; compaction and context accounting; big results kept aside; result condensing; Arena MCP, Farzan Graph and own MCP servers; tools on demand; ARENA.md and instruction files; commands, skills and sub-agent files; kept rules; sandbox; jobs (no time limit, background) |
+| **0.2** | *"A terminal agent you'd switch to."* `code-arena chat` with sessions, resume, compaction and MCP | TUI (line editor, history, Tab skips thinking, typed-while-running, Ctrl+Z); SQLite sessions; `--continue` and `--resume`; rewind and checkpoints; compaction and context accounting; big results kept aside; result condensing; Arena MCP, Core Intel and own MCP servers; tools on demand; ARENA.md and instruction files; commands, skills and sub-agent files; kept rules; sandbox; jobs (no time limit, background) |
 | **0.3** | *"Same chat, web and terminal."* A session continued on the web and back again | chat sync both ways (ids, branches, compaction, drafts, queue, turn lock, attachments); memory (Arena's and local); `.remember/`; skills from Arena and import/export; checklists; plans; goals; projects; assistants; capability negotiation complete with contract tests; and what 0.2 left (the checklist says each): other providers, Tab to skip thinking, `stream-json`, the Arena account's compaction threshold and its tokenizer, git's filters kept from running, a long turn compacting itself |
 | **0.4** | *"Agent mode."* The IDE's minimal agent window, smooth on a 10,000-message session | the server (key, cookie, checks); SolidJS shell; Agent mode (thread, box, status line, pins, density); approvals; queued messages; Answer again; Edit; Rewind to here; Context panel; Tasks panel; Settings editor generated from the schema (the editions' locks shown); perf CI with the first numbers against C# 8.1; and what 0.3 left (the checklist says each): a cut tool call redone in parts, files held open on Windows, llama.cpp's cache asked again, the engine's own window, assistants' tool groups, making a project and its views |
 | **0.5** | *"Coder mode."* VS Code's workbench, keys and settings | Monaco; explorer; tabs and previews; editor groups; quick open and palette; search and replace; terminals (pty); Source Control (stage by hunk, branches, sync); compare; quick diff; themes (Arena's and VS Code's); keybindings.json and the Keyboard Shortcuts editor; settings.json layers; hot exit; breadcrumbs; outline; zen mode |
@@ -730,7 +730,7 @@ that brings it. "Better" says what the rewrite changes. Items are ticked as they
 - [x] 0.1 Encodings (UTF-8, UTF-16, UTF-32 by BOM); Git bash paths on Windows
 - [x] 0.4 Files held open by others on Windows (moved from 0.3)
 - [x] 0.2 Arena's tools over MCP: names, `arena_` prefix, instructions passed on, media saved under `.code-arena/media/` (git-ignored), deadlines, progress, cancellation, keep-alive
-- [x] 0.2 Farzan Graph's tools (dedup with Arena's), background connection, retry with backoff, `/mcp`, address validation
+- [x] 0.2 Core Intel's tools (dedup with Arena's), background connection, retry with backoff, `/mcp`, address validation
 - [x] 0.2 Per-session tool choice (`/tools on|off`); tools on demand (`load_tools`, `tools.onDemandChars`)
 - [ ] 0.7 Code index: `code_search`, `code_symbol`, `code_outline`; secrets never read; CLI `index` and `search` (better: tree-sitter for many languages)
 - [ ] 0.8 VMs: list, power, snapshot, copy, run, screenshot, input, test, create, clone, delete on four hypervisors; guest sign-in from the keyring; CLI `vm …`
@@ -741,7 +741,7 @@ that brings it. "Better" says what the rewrite changes. Items are ticked as they
 - [x] 0.3 Checklists from Arena: list, turn on, `checklist_check`, tick and untick; make, edit and delete (on servers that have it); the repository's `.code-arena/checklists/`
 - [x] 0.3 The plan tool: steps with checks, files, symbols, waits, notes, status; checks enforced; checkpoints and `/plan undo N`; plans outlive sessions (`/plan resume`, `--plan`); synced to Arena's Plans
 - [ ] 0.7 Steps at once (`run_steps`): read-only sub-agents and workers in git worktrees, merged with `git apply --3way`
-- [x] 0.3 Reviewing a proposed plan: impact from Farzan Graph, second reading, approve, approve asking, change step, another way, reject
+- [x] 0.3 Reviewing a proposed plan: impact from Core Intel, second reading, approve, approve asking, change step, another way, reject
 - [ ] 0.7 Sub-agents (`task`): reading tools by default, named tools, never ask, at once up to Arena's limit, as an agent, an assistant or a model; Tasks panel with live work; your own background tasks
 - [ ] 0.7 Goal mode: check by command or condition, `goal_check`, budgets, pause, resume, cancel, the bar; several goals queued; until met
 - [ ] 0.7 Loops (`/loop`)

@@ -86,7 +86,7 @@ async fn a_tasks_output_becomes_its_problems_and_a_background_task_is_ready_at_i
     let home = tempfile::tempdir().expect("home");
     let config = home.path().join("config");
     std::fs::create_dir_all(&config).expect("config");
-    let settings = json!({"mcp.arenaTools": false, "mcp.codeIntelTools": false, "arena.syncChats": false});
+    let settings = json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false});
     std::fs::write(config.join("settings.json"), settings.to_string()).expect("settings");
     std::fs::write(config.join("credentials.json"), "{}").expect("credentials");
     let folder = tempfile::tempdir().expect("folder");

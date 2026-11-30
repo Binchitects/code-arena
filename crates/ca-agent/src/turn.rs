@@ -279,7 +279,7 @@ pub struct Agent {
     pub skip: Arc<Skip>,
     /// A proposed plan is read again with fresh eyes before the person's review (`plan.secondReading`).
     pub second_reading: bool,
-    /// The repository's key (`host/group/name`), for Farzan Graph's impact of a plan's symbols.
+    /// The repository's key (`host/group/name`), for Core Intel's impact of a plan's symbols.
     pub repo_key: Option<String>,
     /// The person's hooks (and a project's they trusted).
     pub hooks: Arc<crate::hooks::Hooks>,
@@ -607,7 +607,7 @@ impl Agent {
                 continue;
             }
             out.answer.push_str(&words);
-            // A plan proposed in this turn: grounded in Farzan Graph, and read again before the person's review.
+            // A plan proposed in this turn: grounded in Core Intel, and read again before the person's review.
             if self.read_plan_again(&plan_at_start, events).await {
                 continue;
             }
@@ -634,7 +634,7 @@ impl Agent {
         }
     }
 
-    /// A plan the turn proposed: what each step's symbols reach (Farzan Graph's `change_impact`), and a second reading
+    /// A plan the turn proposed: what each step's symbols reach (Core Intel's `change_impact`), and a second reading
     /// with fresh eyes. `true` when the reading has notes: the model hears them and changes the plan before it ends.
     async fn read_plan_again(&mut self, before: &ca_tools::plan::Plan, events: &mut dyn Events) -> bool {
         let mut plan = self.ctx.plan.get();
@@ -1964,7 +1964,7 @@ mod tests {
         assert!(last.contains("it says 42"), "{last}");
     }
 
-    /// Farzan Graph's `change_impact`, as a fake: two lines use the symbol, one a test.
+    /// Core Intel's `change_impact`, as a fake: two lines use the symbol, one a test.
     struct Impact;
     #[async_trait::async_trait]
     impl Tool for Impact {

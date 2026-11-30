@@ -11,9 +11,9 @@ pub struct Info {
     /// Shown only: features are never decided by it.
     #[serde(default)]
     pub version: Option<String>,
-    /// Where Farzan Graph's MCP is, when it is on (null: off).
-    #[serde(default)]
-    pub code_intel_url: Option<String>,
+    /// Where Core Intel's MCP is, when it is on (null: off). Arena 8.0 to 8.3 named it `codeIntelUrl`.
+    #[serde(default, alias = "codeIntelUrl")]
+    pub core_intel_url: Option<String>,
     #[serde(default)]
     pub support_contact: Option<String>,
 }
@@ -66,6 +66,16 @@ mod tests {
     #[test]
     fn info_without_new_fields_parses() {
         let info: Info = serde_json::from_str(r#"{"name":"Arena","version":"8.0.0"}"#).expect("parses");
-        assert_eq!(info.code_intel_url, None);
+        assert_eq!(info.core_intel_url, None);
+    }
+
+    #[test]
+    fn core_intel_is_found_under_8_4s_name_and_8_0s() {
+        let new: Info =
+            serde_json::from_str(r#"{"version":"8.4.0","coreIntelUrl":"https://core-intel.x/mcp"}"#).expect("parses");
+        assert_eq!(new.core_intel_url.as_deref(), Some("https://core-intel.x/mcp"));
+        let old: Info =
+            serde_json::from_str(r#"{"version":"8.3.0","codeIntelUrl":"https://code-intel.x/mcp"}"#).expect("parses");
+        assert_eq!(old.core_intel_url.as_deref(), Some("https://code-intel.x/mcp"));
     }
 }

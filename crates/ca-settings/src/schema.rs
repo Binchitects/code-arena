@@ -322,11 +322,11 @@ pub static ARENA_TOOLS: Setting = Setting {
     section: "MCP servers",
 };
 
-pub static CODE_INTEL_TOOLS: Setting = Setting {
-    key: "mcp.codeIntelTools",
+pub static CORE_INTEL_TOOLS: Setting = Setting {
+    key: "mcp.coreIntelTools",
     kind: Kind::Bool,
     default: "true",
-    description: "Farzan Graph's code search tools, at the address Arena gives (else https://code-intel.DOMAIN/mcp).",
+    description: "Core Intel's code search tools, at the address Arena gives (else https://core-intel.DOMAIN/mcp).",
     scope: Scope::User,
     env: None,
     section: "MCP servers",
@@ -533,7 +533,7 @@ pub static ALL: &[&Setting] = &[
     &MCP_SERVERS,
     &TOOL_SETTINGS,
     &ARENA_TOOLS,
-    &CODE_INTEL_TOOLS,
+    &CORE_INTEL_TOOLS,
     &TOOL_CHARS,
     &TOOL_MODE,
     &SERVER_WAIT,
