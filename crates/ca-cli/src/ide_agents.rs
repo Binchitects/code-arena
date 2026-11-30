@@ -11,13 +11,14 @@
 //!   steps, each a list of pieces `{kind: thinking | text | notice | tool, …}`), or `agent_task{id, error}`.
 //! - `agent_task_stop{id}` [T]: the sub-agent stops where it is; answered by `agent_task_stop{id, text | error}`,
 //!   and its `agent` event follows once it has.
-//! - `agent_task_new{prompt, title?, assistant?, edits}` [T]: a background task of the person's own, run as a
+//! - `agent_task_new{prompt, title?, assistant?, edits, key?}` [T]: a background task of the person's own, run as a
 //!   sub-agent beside the session (as one of Arena's assistants, by its id, or as Code Arena's own). It reads only,
 //!   or with `edits` changes files and runs commands as the session's mode allows (not in plan mode, and one such
 //!   task at a time). A call that would ask waits on its job's row: the job reads waiting with its question (its
 //!   `now` says it too) until `job_answer` (`ide_jobs`) allows that call once, or says no and so ends the task as
-//!   failed. Answered by `agent_task_new{id, text}` once it is in the list, or `agent_task_new{error}`; its `agent`
-//!   events follow, and its report reaches the agent with the person's next message.
+//!   failed. Answered by `agent_task_new{id, text}` once it is in the list, or `agent_task_new{error}`, each with the
+//!   `key` the request gave (the PET's own, `pet:3`); its `agent` events follow, and its report reaches the agent
+//!   with the person's next message.
 //!
 //! Event: `agent{id, call_id, title, assistant, status: working | done | failed | stopped, now, began, ms, tokens,
 //! calls, model, edits, yours, mode}`, when a sub-agent begins, at each piece of its work (at most every
@@ -55,7 +56,14 @@ impl Area for Here {
             "agent_tasks" => book.with(|b| list(b, &sh.session)),
             "agent_task" => book.with(|b| detail(b, &sh.session, id)),
             "agent_task_stop" => stop_task(&book, sh.jobs.as_deref(), &sh.session, &sh.session, id),
-            "agent_task_new" => new_task(sh, m),
+            "agent_task_new" => {
+                let mut reply = new_task(sh, m);
+                // The face that asked knows its reply by the key it gave.
+                if let Some(key) = m["key"].as_str() {
+                    reply["key"] = json!(key);
+                }
+                reply
+            }
             _ => return false,
         };
         send(&sh.out, reply);

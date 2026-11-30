@@ -80,6 +80,8 @@ mod outline;
 mod output;
 mod palette;
 mod peek;
+mod pet;
+mod places;
 mod plan_view;
 mod ports;
 mod problems;
@@ -125,6 +127,8 @@ use state::{Send, Ui};
 pub struct Hub {
     pub send: tokio::sync::mpsc::UnboundedSender<(u64, Value)>,
     pub recv: tokio::sync::broadcast::Receiver<String>,
+    /// Whether this IDE holds the desktop's guard (`code-arena pet` speaks to it): its PET opens at start.
+    pub pet: bool,
 }
 
 /// The native window's own number among the driver's faces (a page's are counted from 1).
@@ -132,7 +136,8 @@ const NATIVE: u64 = 0;
 
 /// Opens the native window and runs until it is closed. The messages come in from a thread of their own.
 pub fn launch(hub: Hub) {
-    let Hub { send: out, mut recv } = hub;
+    let Hub { send: out, mut recv, pet } = hub;
+    pet::set_holder(pet);
     let inbox = inbox::Inbox::default();
     let tx = inbox.clone();
     std::thread::spawn(move || {
@@ -274,8 +279,9 @@ fn window_later() -> Later {
 }
 
 /// The system's close of the main window (Alt+F4, the window manager's Close) is File > Exit: the window goes once
-/// Exit has asked what it asks and the session has ended what it started (`save.rs`). A floating view's window closes
-/// as asked. Exit runs on the window's next turn, not inside the system's event.
+/// Exit has asked what it asks and the session has ended what it started (`save.rs`); while the PET is shown it hides
+/// the window instead, and the IDE goes on until the PET's Quit. A floating view's window closes as asked. Exit runs
+/// on the window's next turn, not inside the system's event.
 fn close_is_exit(ui: Ui, send: Send, main: floem::window::WindowId) {
     let close = ui.scope.create_trigger();
     ui.scope.create_effect(move |first: Option<()>| {
@@ -287,6 +293,10 @@ fn close_is_exit(ui: Ui, send: Send, main: floem::window::WindowId) {
     floem::on_close_requested(move |id| {
         if id != main {
             return true;
+        }
+        if pet::keeps_alive() {
+            pet::hide_main(ui);
+            return false;
         }
         floem::ext_event::register_ext_trigger(close);
         false
@@ -310,6 +320,7 @@ fn app(
     ext::register(ui, &send);
     keep_view_state(ui, send.clone());
     watch_disk(ui, send.clone());
+    pet::set_main(main);
     close_is_exit(ui, send.clone(), main);
     workbench::view(ui, send)
 }

@@ -996,7 +996,7 @@ fn new_task(ui: Ui, send: &Send) {
 }
 
 /// What Start sends, from what was typed: none while there is nothing to do.
-fn start_message(prompt: &str, title: &str, assistant: &str, edits: bool) -> Option<Value> {
+pub(crate) fn start_message(prompt: &str, title: &str, assistant: &str, edits: bool) -> Option<Value> {
     let prompt = prompt.trim();
     if prompt.is_empty() {
         return None;

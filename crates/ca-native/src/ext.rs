@@ -199,6 +199,8 @@ pub const MODULES: &[Module] = &[
     module!(open_folder),
     module!(output),
     module!(peek),
+    module!(pet),
+    module!(places),
     module!(plan_view),
     module!(ports),
     module!(problems),

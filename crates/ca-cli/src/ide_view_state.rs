@@ -166,6 +166,11 @@ fn write(file: &Path, look: &Look) -> Result<(), String> {
     if text.len() as u64 > MAX {
         return Err(format!("it is larger than {} KiB", MAX / 1024));
     }
+    replace(file, &text)
+}
+
+/// `text` written to a temporary file beside `file` and renamed over it, so a crash mid-write leaves the one before.
+pub fn replace(file: &Path, text: &str) -> Result<(), String> {
     let dir = file.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let tmp = file.with_extension("json.tmp");

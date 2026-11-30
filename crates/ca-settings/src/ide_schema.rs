@@ -1217,6 +1217,14 @@ pub static ALL: &[&Setting] = &[
         "Code Arena",
         "The command the Problems view's Run check runs in the folder (its build, type check or linter), its errors and warnings read as problems. Empty: the first found of dotnet build, tsc, npm run lint, cargo check, go vet and ruff check.",
     ),
+    &row(
+        "pet.enabled",
+        Kind::Bool,
+        "false",
+        Scope::User,
+        "Code Arena",
+        "The PET: a small window that stays on top, with the jobs at work (Allow once or Deny for one that waits), a quick task and the way back to the IDE. Shown when the IDE opens and with View: Toggle PET or `code-arena pet` (a key of the desktop's may call it); while it is shown, closing the main window hides it and the IDE goes on, until the PET's Quit.",
+    ),
 ];
 
 #[cfg(test)]
@@ -1375,7 +1383,7 @@ mod tests {
         for key in OLD {
             assert!(find(key).is_some(), "{key} is not in the schema");
         }
-        assert_eq!(ALL.len(), 154, "a row added here is added to the count; tests/settings_read.rs wants it read");
+        assert_eq!(ALL.len(), 155, "a row added here is added to the count; tests/settings_read.rs wants it read");
         for s in ALL {
             assert!(SECTIONS.contains(&s.section), "{} is under {:?}, which is no section", s.key, s.section);
             assert!(s.env.is_none(), "{} is not read from the environment", s.key);

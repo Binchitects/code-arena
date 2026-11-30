@@ -447,7 +447,7 @@ pub fn save_message(
 }
 
 /// Whether a job is at work: it runs, or waits to be told something.
-fn at_work(j: &Job) -> bool {
+pub fn at_work(j: &Job) -> bool {
     j.state == "running" || j.state == "waiting"
 }
 
@@ -606,6 +606,9 @@ pub fn clock(ms: u64, now_ms: u64) -> String {
 /// What a run is and where it stands: "Schedule · failed · 09:02", "Background task · running since 09:00".
 pub fn state_line(j: &Job, now_ms: u64) -> String {
     let kind = match j.kind.as_str() {
+        "shell" => "Command",
+        "task" => "Task",
+        "debug" => "Debug session",
         "schedule" => "Schedule",
         "arena" => "Arena agent",
         "sub-agent" => "Background task",
@@ -1414,6 +1417,12 @@ fn waiting_or(t: Theme, said: impl Fn() -> Option<String> + 'static) -> impl Int
     desc(t, move || said.get().unwrap_or_default()).style(move |s| {
         s.padding_left(22.0).padding_right(8.0).padding_vert(4.0).apply_if(said.get().is_none(), |s| s.hide())
     })
+}
+
+/// Another window that shows the runs (the PET) has them followed as this view does while it is shown: asked for
+/// again while one is at work. `on` false once it is gone.
+pub fn watching(ui: Ui, on: bool) {
+    state(ui).views.update(|n| *n = if on { *n + 1 } else { n.saturating_sub(1) });
 }
 
 /// The view's own content.

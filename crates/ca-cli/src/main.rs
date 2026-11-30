@@ -34,6 +34,7 @@ mod ide_matchers;
 mod ide_media;
 mod ide_memory;
 mod ide_notebook;
+mod ide_places;
 mod ide_plan;
 #[cfg(test)]
 mod ide_probe;
@@ -53,6 +54,9 @@ mod ide_vars;
 mod ide_view_state;
 mod ide_vm;
 mod index_cli;
+// What a native launch claims is not built into an IDE served only to a browser.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+mod instance;
 mod log;
 mod loops;
 mod plugins;
@@ -232,6 +236,9 @@ enum Command {
     Install,
     /// Takes away what install added to the desktop.
     Uninstall,
+    /// The PET (the IDE's small window of jobs and quick tasks) shown or hidden in the IDE open now: for a key of
+    /// the desktop's to call.
+    Pet,
 }
 
 fn main() {
@@ -388,8 +395,29 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 // The native window has the main thread (the system's windows want it); the session's driver runs on
                 // the runtime's other threads, and their messages go between them in-process.
                 let (to_driver, from_ui) = tokio::sync::mpsc::unbounded_channel();
-                let (to_ui, _) = tokio::sync::broadcast::channel(4096);
+                let (to_ui, _) = tokio::sync::broadcast::channel::<String>(4096);
                 let recv = to_ui.subscribe();
+                // The first native IDE holds the guard (`instance`): a new session on its folder shows it instead.
+                let told = to_ui.clone();
+                let heard = move |v: instance::Verb| {
+                    if let Some(m) = v.message() {
+                        let _ = told.send(m.to_string());
+                    }
+                };
+                let folder = opts.cwd.clone().or_else(|| std::env::current_dir().ok());
+                let folder = folder.and_then(|f| std::fs::canonicalize(f).ok()).unwrap_or_default();
+                let claim = match resume {
+                    session::Resume::New => instance::claim(&app.paths.data, &folder, heard),
+                    _ => instance::Claim::Elsewhere,
+                };
+                let (_guard, pet) = match claim {
+                    instance::Claim::Shown => {
+                        eprintln!("Code Arena is open on {} already: it was brought to the front.", folder.display());
+                        return Ok(0);
+                    }
+                    instance::Claim::Held(g) => (Some(g), true),
+                    instance::Claim::Elsewhere => (None, false),
+                };
                 let args = ide::IdeArgs { opts, resume, face: ide::Face::Native { from_ui, to_ui } };
                 let (ended, driver_ended) = std::sync::mpsc::channel::<()>();
                 std::thread::spawn(move || {
@@ -408,7 +436,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                     }
                 });
                 let quit = to_driver.clone();
-                tokio::task::block_in_place(|| ca_native::launch(ca_native::Hub { send: to_driver, recv }));
+                tokio::task::block_in_place(|| ca_native::launch(ca_native::Hub { send: to_driver, recv, pet }));
                 // The window has gone, on the driver's `bye` or without it (it waited no longer, or was closed another
                 // way): the driver is told the IDE ends (a second `quit` is not read) and what it started is let end
                 // before this process does, for a while at most (an idle command it is still awaiting holds it).
@@ -440,6 +468,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Search { words, limit }) => {
             index_cli::search(&app, cli_common.cwd.as_deref(), &words.join(" "), limit)
         }
+        Some(Command::Pet) => instance::pet(&app.paths.data),
         Some(Command::Install) => desktop::command(true),
         Some(Command::Uninstall) => desktop::command(false),
         Some(Command::Version) => {

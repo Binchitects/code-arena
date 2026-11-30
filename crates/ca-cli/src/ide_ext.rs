@@ -716,6 +716,7 @@ macro_rules! listed {
             ide_media,
             ide_memory,
             ide_notebook,
+            ide_places,
             ide_plan,
             ide_problems,
             ide_review,

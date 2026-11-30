@@ -1,0 +1,273 @@
+//! One native IDE answers for the person's desktop: the first one opened holds the guard, the data folder's
+//! `ide.instance` (only the person may read it): the port on 127.0.0.1 it listens on, a secret key, its process and
+//! its folder. A later launch says one fixed word to it with that key, and nothing else is heard:
+//!
+//! - `code-arena pet` says `pet`: the holder shows its PET, or hides it (`{"type": "pet_toggle"}` to its window).
+//!   With no IDE open it says so and ends with 1.
+//! - `code-arena ide` (the native window, a new session) on the folder the holder works in says `show`: the holder
+//!   comes to the front (`{"type": "window_show"}`) and the launch ends. On another folder it runs on its own, as
+//!   before, without the guard (its PET is the holder's).
+//!
+//! Whether a holder is there is found by speaking to it, not by its process: a file whose holder does not answer
+//! was left by one that ended, and is taken over.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+/// The guard's file in the data folder.
+const FILE: &str = "ide.instance";
+/// How long a launch waits for the holder, to connect and to answer.
+const WAIT: Duration = Duration::from_secs(2);
+/// The most a word may take, its key with it.
+const MOST: u64 = 1024;
+
+/// What a later launch may say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verb {
+    /// The PET shown, or hidden.
+    Pet,
+    /// The main window brought to the front.
+    Show,
+    /// Nothing: whether the holder is there.
+    Ping,
+}
+
+impl Verb {
+    fn word(self) -> &'static str {
+        match self {
+            Verb::Pet => "pet",
+            Verb::Show => "show",
+            Verb::Ping => "ping",
+        }
+    }
+
+    fn of(word: &str) -> Option<Verb> {
+        [Verb::Pet, Verb::Show, Verb::Ping].into_iter().find(|v| v.word() == word)
+    }
+
+    /// What the holder's window is told, none for a ping.
+    pub fn message(self) -> Option<Value> {
+        match self {
+            Verb::Pet => Some(json!({"type": "pet_toggle"})),
+            Verb::Show => Some(json!({"type": "window_show"})),
+            Verb::Ping => None,
+        }
+    }
+}
+
+/// What a native launch found.
+pub enum Claim {
+    /// This IDE holds the guard; what the later launches say goes to the `heard` given to [`claim`].
+    Held(Guard),
+    /// The holder works in this folder: it was told to come to the front.
+    Shown,
+    /// The holder works in another folder (or the guard could not be taken): this IDE runs on its own.
+    Elsewhere,
+}
+
+/// The guard held: its file goes when it is dropped, unless another IDE has taken it over since.
+pub struct Guard {
+    file: PathBuf,
+    key: String,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if read(&self.file).is_some_and(|h| h.key == self.key) {
+            let _ = std::fs::remove_file(&self.file);
+        }
+    }
+}
+
+/// The holder as its file says.
+struct Holder {
+    port: u16,
+    key: String,
+    folder: String,
+}
+
+fn read(file: &Path) -> Option<Holder> {
+    let v: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    Some(Holder {
+        port: u16::try_from(v["port"].as_u64()?).ok()?,
+        key: v["key"].as_str()?.to_string(),
+        folder: v["folder"].as_str().unwrap_or("").to_string(),
+    })
+}
+
+/// A native launch on `folder` (as the system names it, made absolute): told to the holder when it works there,
+/// else the guard taken when no holder answers.
+pub fn claim(data: &Path, folder: &Path, heard: impl Fn(Verb) + Send + 'static) -> Claim {
+    let file = data.join(FILE);
+    let folder = folder.display().to_string();
+    if let Some(h) = read(&file) {
+        let verb = if h.folder == folder { Verb::Show } else { Verb::Ping };
+        if say(&h, verb).is_ok() {
+            return if verb == Verb::Show { Claim::Shown } else { Claim::Elsewhere };
+        }
+    }
+    match hold(data, &file, &folder, heard) {
+        Ok(g) => Claim::Held(g),
+        Err(e) => {
+            crate::log::line(&format!("the IDE's guard was not taken: {e}"));
+            Claim::Elsewhere
+        }
+    }
+}
+
+/// `verb` said to the holder: the folder it works in, or why it was not heard.
+pub fn signal(data: &Path, verb: Verb) -> Result<String, String> {
+    let h = read(&data.join(FILE)).ok_or("No Code Arena IDE is open.")?;
+    say(&h, verb).map_err(|e| format!("No Code Arena IDE answered ({e})."))?;
+    Ok(h.folder)
+}
+
+/// `code-arena pet`: the PET of the IDE open now shown, or hidden.
+pub fn pet(data: &Path) -> anyhow::Result<i32> {
+    match signal(data, Verb::Pet) {
+        Ok(_) => Ok(0),
+        Err(e) => {
+            eprintln!("{e} Open it with code-arena ide, then this shows its PET.");
+            Ok(1)
+        }
+    }
+}
+
+fn say(h: &Holder, verb: Verb) -> std::io::Result<()> {
+    let mut s = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, h.port)), WAIT)?;
+    s.set_read_timeout(Some(WAIT))?;
+    s.set_write_timeout(Some(WAIT))?;
+    writeln!(s, "{}", json!({"key": h.key, "verb": verb.word()}))?;
+    let mut answer = String::new();
+    BufReader::new(s.take(MOST)).read_line(&mut answer)?;
+    match serde_json::from_str::<Value>(&answer) {
+        Ok(v) if v["ok"] == true => Ok(()),
+        _ => Err(std::io::Error::other("it did not take the key")),
+    }
+}
+
+/// The guard taken: a listener on 127.0.0.1 and the file that names it.
+fn hold(data: &Path, file: &Path, folder: &str, heard: impl Fn(Verb) + Send + 'static) -> std::io::Result<Guard> {
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+    let port = listener.local_addr()?.port();
+    let key = ca_server::new_key()?;
+    std::fs::create_dir_all(data)?;
+    let text = json!({"port": port, "key": key, "pid": std::process::id(), "folder": folder}).to_string();
+    write_private(file, &text)?;
+    let expected = key.clone();
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            if let Some(verb) = heard_on(s, &expected).filter(|v| *v != Verb::Ping) {
+                heard(verb);
+            }
+        }
+    });
+    Ok(Guard { file: file.to_path_buf(), key })
+}
+
+/// What a connection said, when it gave the key; answered `{ok}` then.
+fn heard_on(mut s: TcpStream, key: &str) -> Option<Verb> {
+    s.set_read_timeout(Some(WAIT)).ok()?;
+    s.set_write_timeout(Some(WAIT)).ok()?;
+    let mut line = String::new();
+    BufReader::new((&s).take(MOST)).read_line(&mut line).ok()?;
+    let v: Value = serde_json::from_str(&line).ok()?;
+    let verb = Verb::of(v["verb"].as_str()?)?;
+    if !same(v["key"].as_str()?.as_bytes(), key.as_bytes()) {
+        return None;
+    }
+    writeln!(s, "{}", json!({"ok": true})).ok()?;
+    Some(verb)
+}
+
+/// Whether two keys are the same, in a time that does not say how much of them is.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// `text` written to `file`, readable by the person only.
+fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(file);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?;
+        f.write_all(text.as_bytes())
+    }
+    #[cfg(not(unix))]
+    std::fs::write(file, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    fn heard() -> (impl Fn(Verb) + Send + 'static, mpsc::Receiver<Verb>) {
+        let (tx, rx) = mpsc::channel();
+        (move |v| tx.send(v).unwrap_or(()), rx)
+    }
+
+    #[test]
+    fn the_first_ide_holds_the_guard_and_a_later_launch_tells_it_rather_than_open_a_second() {
+        let data = tempfile::tempdir().expect("data");
+        let (w, x) = (Path::new("/w"), Path::new("/x"));
+        assert!(signal(data.path(), Verb::Pet).is_err(), "no IDE open: nothing to tell");
+        let (h, said) = heard();
+        let Claim::Held(guard) = claim(data.path(), w, h) else { panic!("the first holds it") };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(data.path().join(FILE)).expect("file").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "only the person may read the key");
+        }
+        // `code-arena pet`: the holder hears it, and says where it works.
+        assert_eq!(signal(data.path(), Verb::Pet).as_deref(), Ok("/w"));
+        assert_eq!(said.recv_timeout(WAIT), Ok(Verb::Pet));
+        // A second window on the same folder: the first comes to the front instead.
+        let (h2, said2) = heard();
+        assert!(matches!(claim(data.path(), w, h2), Claim::Shown));
+        assert_eq!(said.recv_timeout(WAIT), Ok(Verb::Show));
+        // On another folder: it runs on its own, and the guard stays the first's (a ping tells the first nothing).
+        let (h3, _) = heard();
+        assert!(matches!(claim(data.path(), x, h3), Claim::Elsewhere));
+        assert_eq!(signal(data.path(), Verb::Pet).as_deref(), Ok("/w"));
+        assert_eq!(said.recv_timeout(WAIT), Ok(Verb::Pet));
+        assert!(said.try_recv().is_err(), "the ping was not passed on");
+        assert!(said2.try_recv().is_err());
+        // Its key is needed: one that is not it is not heard.
+        let mut h = read(&data.path().join(FILE)).expect("holder");
+        h.key = "0".repeat(h.key.len());
+        assert!(say(&h, Verb::Pet).is_err());
+        assert!(said.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(guard);
+        assert!(!data.path().join(FILE).exists(), "its file goes with it");
+    }
+
+    #[test]
+    fn a_guard_whose_holder_has_ended_is_taken_over_and_not_removed_by_the_one_before() {
+        let data = tempfile::tempdir().expect("data");
+        // A file left by an IDE that ended: its port answers no more.
+        let gone = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("bind");
+        let port = gone.local_addr().expect("addr").port();
+        drop(gone);
+        let left = json!({"port": port, "key": "k", "pid": 1, "folder": "/w"}).to_string();
+        std::fs::write(data.path().join(FILE), left).expect("w");
+        let (h, said) = heard();
+        let Claim::Held(first) = claim(data.path(), Path::new("/w"), h) else { panic!("taken over") };
+        assert_eq!(signal(data.path(), Verb::Pet).as_deref(), Ok("/w"));
+        assert_eq!(said.recv_timeout(WAIT), Ok(Verb::Pet));
+        // Taken over again (its file written anew by another): the first's going leaves the new one's file.
+        let (h2, _) = heard();
+        let second = hold(data.path(), &data.path().join(FILE), "/x", h2).expect("held");
+        drop(first);
+        assert_eq!(signal(data.path(), Verb::Ping).as_deref(), Ok("/x"));
+        drop(second);
+        assert!(read(&data.path().join(FILE)).is_none());
+    }
+}

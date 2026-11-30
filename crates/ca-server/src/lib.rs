@@ -64,7 +64,8 @@ struct Shared {
     next: AtomicU64,
 }
 
-fn new_key() -> std::io::Result<String> {
+/// A secret of 24 random bytes, in hex: the page's key, and the key another launch shows the IDE it holds.
+pub fn new_key() -> std::io::Result<String> {
     let mut b = [0u8; 24];
     getrandom::fill(&mut b).map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
