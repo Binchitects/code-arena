@@ -73,7 +73,15 @@ case $cmd in
     docker rm -f "$name" >/dev/null 2>&1 || true
     docker run -d --name "$name" ${UI_MEMORY:+--memory "$UI_MEMORY" --memory-swap "$UI_MEMORY"} \
       ${UI_PROJECT:+-e UI_PROJECT="$UI_PROJECT"} -u "$(id -u):$(id -g)" -v "$(pwd)":/src -w /src code-arena-gui sh /src/scripts/ui/run-in.sh >/dev/null
-    until inside 'test -e /tmp/ready'; do sleep 0.2; done
+    # The setup (scripts/ui/run-in.sh) may fail and the container stop: its output is said, not waited on for ever.
+    until inside 'test -e /tmp/ready' 2>/dev/null; do
+      if [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" != true ]; then
+        echo "the container stopped before it was ready; its output:" >&2
+        docker logs "$name" >&2
+        exit 1
+      fi
+      sleep 0.2
+    done
     open_window
     echo "window open in $name"
     ;;
