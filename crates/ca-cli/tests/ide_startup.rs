@@ -131,8 +131,14 @@ async fn the_models_listed_come_after_the_session_and_the_next_start_begins_with
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "qwen"}, {"id": "other"}]})))
         .mount(&server)
         .await;
+    let info = json!({"data": [{"model_name": "qwen", "model_info": {"max_input_tokens": 65536}}]});
+    Mock::given(path("/v1/model/info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(info))
+        .mount(&server)
+        .await;
     {
-        // No model named: the first listed is the session's once the list comes, and the banner goes.
+        // No model named: the first listed is the session's once the list comes, with its window, and the banner
+        // goes.
         let (_child, mut page) = ide(home.path(), folder.path(), &server.uri(), None).await;
         let page = &mut page;
         let state = until(page, |v| v["type"] == "state").await;
@@ -140,10 +146,9 @@ async fn the_models_listed_come_after_the_session_and_the_next_start_begins_with
             let changed = until(page, |v| v["type"] == "settings_changed").await;
             assert_eq!(models(&changed), ["qwen", "other"]);
         }
-        if state["model"] != "qwen" {
-            let status = until(page, |v| v["type"] == "status").await;
-            assert_eq!((&status["model"], &status["no_model"]), (&json!("qwen"), &json!(false)));
-        }
+        let now = if state["model"] != "qwen" { until(page, |v| v["type"] == "status").await } else { state };
+        assert_eq!((&now["model"], &now["no_model"]), (&json!("qwen"), &json!(false)));
+        assert_eq!(now["context"]["size"], 65536, "{now}");
     }
     let kept: Value =
         serde_json::from_str(&std::fs::read_to_string(home.path().join("data/account.json")).expect("kept"))
@@ -163,4 +168,5 @@ async fn the_models_listed_come_after_the_session_and_the_next_start_begins_with
     assert!(took < Duration::from_secs(10), "the first state came {took:?} after the start");
     assert_eq!(models(&state), ["qwen", "other"]);
     assert_eq!((&state["model"], &state["no_model"]), (&json!("qwen"), &json!(false)));
+    assert_eq!(state["context"]["size"], 65536, "the window as the models kept describe it");
 }

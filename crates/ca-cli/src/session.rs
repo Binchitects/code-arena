@@ -1141,11 +1141,13 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let account = if o.kept_account {
         Account::kept(&app.paths.data, &of)
     } else {
+        // Asked now and taken as answered (a part not answered is as if never kept); kept for the IDE's next start.
         let managed = app.edition() == ca_settings::Edition::Managed;
         let arena = if managed { app.arena().ok() } else { None };
-        let kept = Account::kept(&app.paths.data, &of).providers;
         let compact = !app.settings.given(&schema::COMPACT_AT);
-        ask_account(of, arena, gateway.clone(), compact, kept).await.keep(&app.paths.data)
+        let fresh = ask_account(of, arena, gateway.clone(), compact, None).await;
+        fresh.clone().keep(&app.paths.data);
+        fresh
     };
     if app.edition() == ca_settings::Edition::Managed
         && account.providers == Some(false)
@@ -1541,6 +1543,44 @@ pub fn rewind_to(p: &mut Prepared, n: usize, code: bool, chat: bool) -> anyhow::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Arena's gateway listing qwen, its chat config as given (none: it does not answer), and a provider of one's own.
+    async fn account_asked(config: Option<serde_json::Value>, kept: Option<bool>) -> Account {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "qwen"}]})))
+            .mount(&server)
+            .await;
+        let said = match config {
+            Some(c) => ResponseTemplate::new(200).set_body_json(c),
+            None => ResponseTemplate::new(503),
+        };
+        Mock::given(path("/api/code-arena/config")).respond_with(said).mount(&server).await;
+        let arena =
+            ca_arena::ArenaClient::new(&server.uri(), Some(ca_core::Secret::new("sk-test")), None).expect("arena");
+        let mut gateway = ca_llm::Gateway::new(&server.uri(), ca_core::Secret::new("sk-test"), None).expect("gateway");
+        let local =
+            ca_llm::providers::Provider::parse("local", &json!({"url": "http://127.0.0.1:9", "models": ["m1"]}))
+                .expect("provider");
+        gateway.set_providers(vec![(local, ca_core::Secret::new("sk-local"))]);
+        ask_account("a".into(), Some(arena), gateway, false, kept).await
+    }
+
+    #[tokio::test]
+    async fn the_models_asked_are_those_arenas_admins_allow_as_last_said_while_arena_does_not_answer() {
+        let ids = |a: &Account| a.listed.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        let off = account_asked(Some(json!({"codeArenaProviders": false})), None).await;
+        assert_eq!((ids(&off), off.providers), (vec!["qwen".to_string()], Some(false)));
+        let on = account_asked(Some(json!({})), Some(false)).await;
+        assert_eq!((ids(&on), on.providers), (vec!["qwen".to_string(), "local:m1".into()], Some(true)));
+        // Not answered: as it was last said, and nothing said for it to be kept.
+        let away = account_asked(None, Some(false)).await;
+        assert_eq!((ids(&away), away.providers), (vec!["qwen".to_string()], None));
+        let never = account_asked(None, None).await;
+        assert_eq!(ids(&never), ["qwen", "local:m1"]);
+    }
 
     #[test]
     fn a_projects_file_does_not_open_the_network_of_the_running_session_but_the_person_does() {

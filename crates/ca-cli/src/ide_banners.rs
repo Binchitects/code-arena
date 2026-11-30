@@ -62,6 +62,8 @@ pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
     let mut asking = lock(&kept.asking);
     if let Some(was) = asking.take() {
         was.abort();
+        // An answer it had already given is the earlier account's (a key since changed keeps the same Arena).
+        lock(&kept.account).take();
     }
     let kept = kept.clone();
     *asking = Some(rt.spawn(async move {
@@ -218,14 +220,20 @@ impl Area for Here {
             }
             let account = account.keep(&ctx.app.paths.data);
             let had = ctx.p.agent.gateway.providers().next().is_some();
+            let was = crate::ide::status(ctx.p, ctx.sh);
             crate::session::take_account(ctx.app, ctx.p, &account);
             if had && ctx.p.agent.gateway.providers().next().is_none() {
                 ctx.sh.say(crate::session::NO_PROVIDERS);
             }
-            if !account.listed.is_empty() {
+            // Only what changed is said: the faces' list, then the model, the window and the banner.
+            let ids: Vec<String> = account.listed.iter().map(|m| m.id.clone()).collect();
+            if !ids.is_empty() && ids != ctx.drv.models {
                 tell_models(ctx, Some(account.listed));
             }
-            send(&ctx.sh.out, crate::ide::status(ctx.p, ctx.sh));
+            let now = crate::ide::status(ctx.p, ctx.sh);
+            if now != was {
+                send(&ctx.sh.out, now);
+            }
             return true;
         }
         if kind(m) != "_arena_settings" {
