@@ -443,6 +443,9 @@ pub struct Rules {
     /// What the session kept for its own reasons since the rules were read from `permissions` (a trusted server's
     /// tools), as written.
     trusted: Vec<String>,
+    /// Deny rules the session holds though the setting no longer says them, as written: a project's file took them
+    /// away, which the agent may write unasked, so they hold until the next session ([`Rules::hold`]).
+    held: Vec<String>,
     /// What the person said in the session since then, as it nets out: each rule as written, with what was said of
     /// it. A taking away of a rule the person said in the session undoes that saying and is not kept; only one of a
     /// kept rule is, from its own list. Both are made again when the setting is read anew, so a change to it keeps
@@ -483,6 +486,34 @@ impl Rules {
     /// A rule the person allowed for this session.
     pub fn allow(&mut self, rule: &str) {
         self.say(rule, Said::Put(true));
+    }
+
+    /// Deny rules held for the rest of this session though the setting is read anew without them (a project's file
+    /// took them away): kept as the setting's own, so that the person may still take one away in the session. Those
+    /// newly held.
+    pub fn hold(&mut self, rules: &[String]) -> Vec<String> {
+        let mut newly = vec![];
+        for rule in rules {
+            let Some(r) = Rule::parse(rule) else { continue };
+            if self.held.iter().any(|h| Rule::parse(h).as_ref() == Some(&r)) {
+                continue;
+            }
+            self.held.push(rule.clone());
+            newly.push(rule.clone());
+        }
+        newly
+    }
+
+    /// The held rules put in the deny list, as the setting's own.
+    fn apply_held(&mut self) {
+        for rule in self.held.clone() {
+            if let Some(r) = Rule::parse(&rule) {
+                if !self.kept.1.contains(&r) {
+                    self.kept.1.push(r);
+                }
+                Self::put(&mut self.deny, &rule);
+            }
+        }
     }
 
     /// A rule kept for this session for the session's own reasons (a trusted server's tools: `mcp__name__*`).
@@ -555,9 +586,11 @@ impl Rules {
         r
     }
 
-    /// What the person said in the session `from` holds here too: the same session prepared again, its own rules
-    /// read anew.
+    /// What the person said in the session `from`, and the deny rules it held, hold here too: the same session
+    /// prepared again, its own rules read anew.
     pub fn carry(&mut self, from: &Rules) {
+        self.hold(&from.held);
+        self.apply_held();
         for (rule, said) in &from.said {
             self.say(rule, *said);
         }
@@ -1139,6 +1172,28 @@ mod tests {
         assert!(r.forget("write_file(x)"));
         holds(&r, "a kept allow taken away");
         assert_eq!(r.renew(&json!({"allow": ["write_file(x)"]})).written().0, Vec::<String>::new(), "it stays away");
+    }
+
+    #[test]
+    fn a_held_deny_stays_as_the_setting_is_read_anew_and_prepared_again_and_the_person_may_take_it_away() {
+        let r = Rules::from_setting(&json!({"deny": ["read_file(secret*)"]}));
+        // Read anew without it (a project's file took it away): held.
+        let mut r = r.clone();
+        assert_eq!(r.hold(&["read_file(secret*)".into()]), ["read_file(secret*)"]);
+        assert!(r.hold(&["read_file(secret*)".into()]).is_empty(), "held once");
+        let now = r.renew(&json!({"deny": []}));
+        assert_eq!(now.written().1, ["read_file(secret*)"]);
+        // And again, with another change to the setting.
+        let now = now.renew(&json!({"deny": ["write_file(x)"]}));
+        assert_eq!(now.written().1, ["write_file(x)", "read_file(secret*)"]);
+        let mut again = Rules::from_setting(&json!({}));
+        again.carry(&now);
+        assert_eq!(again.written().1, ["read_file(secret*)"], "prepared again");
+        let p = Policy::new(Mode::Yolo, again.clone());
+        assert!(matches!(p.decide("read_file", Kind::Read, "secret.txt"), Decision::Refuse(_)));
+        // The person takes it away in the session: it stays away.
+        assert!(again.forget("read_file(secret*)"));
+        assert_eq!(again.renew(&json!({})).written().1, Vec::<String>::new());
     }
 
     #[test]

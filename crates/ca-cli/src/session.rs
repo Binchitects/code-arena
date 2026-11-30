@@ -391,17 +391,27 @@ fn sandbox(app: &App, ws: &Workspace) -> Result<Option<ca_tools::sandbox::Sandbo
 /// The settings changed while the session runs (one kept from a face, or a settings file read again): the
 /// permissions, the mode and the sandbox take effect at once, in the session and its crew, each only when its own
 /// value changed, so that keeping another setting leaves a mode chosen for this session as it is. The rules the
-/// person said in the session stay. What to tell the person, when a change could not take effect.
+/// person said in the session stay, and so does a deny rule a project's file took away ([`denies_held`]) until the
+/// next session. What to tell the person, when a change could not take effect.
 pub fn settings_changed(p: &mut Prepared, app: &App, before: &ca_settings::Settings) -> Option<String> {
     let now = &app.settings;
     let changed = |s: &ca_settings::schema::Setting| before.value(s) != now.value(s);
+    let mut said = vec![];
     if changed(&schema::PERMISSIONS) {
-        p.agent.policy.rules = p.agent.policy.rules.renew(&now.value(&schema::PERMISSIONS));
+        let mut rules = p.agent.policy.rules.clone();
+        let held = rules.hold(&denies_held(before, now));
+        p.agent.policy.rules = rules.renew(&now.value(&schema::PERMISSIONS));
         let rules = p.agent.policy.rules.clone();
         if let Ok(mut c) = p.crew.lock()
             && let Some(c) = c.as_mut()
         {
             c.policy.rules = rules;
+        }
+        if !held.is_empty() {
+            said.push(format!(
+                "A project's settings took away a deny rule ({}): it holds until the next session.",
+                held.join(", ")
+            ));
         }
     }
     if changed(&schema::MODE)
@@ -409,6 +419,40 @@ pub fn settings_changed(p: &mut Prepared, app: &App, before: &ca_settings::Setti
     {
         set_mode(p, mode);
     }
+    if let Some(s) = sandbox_changed(p, app, before) {
+        said.push(s);
+    }
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// The deny rules the settings `before` had from a project's file (`.code-arena/settings.json` or
+/// `.vscode/settings.json`) that the settings `now` no longer have: the agent may write those files unasked, so
+/// what it takes away there holds for the running session. A rule taken from the person's own settings does not.
+fn denies_held(before: &ca_settings::Settings, now: &ca_settings::Settings) -> Vec<String> {
+    let denies = |v: Option<&serde_json::Value>| -> Vec<String> {
+        v.and_then(|v| v.get("deny"))
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.as_str().map(str::to_string))
+            .collect()
+    };
+    let still = denies(Some(&now.value(&schema::PERMISSIONS)));
+    let mut gone = vec![];
+    for layer in [ca_settings::Layer::Project, ca_settings::Layer::Workspace] {
+        for d in denies(before.written(layer, schema::PERMISSIONS.key)) {
+            if !still.contains(&d) && !gone.contains(&d) {
+                gone.push(d);
+            }
+        }
+    }
+    gone
+}
+
+/// The sandbox's settings changed: the session's sandbox made again. What to tell the person, when it could not.
+fn sandbox_changed(p: &mut Prepared, app: &App, before: &ca_settings::Settings) -> Option<String> {
+    let now = &app.settings;
+    let changed = |s: &ca_settings::schema::Setting| before.value(s) != now.value(s);
     if [&schema::SANDBOX, &schema::SANDBOX_NETWORK, &schema::SANDBOX_WRITABLE].into_iter().any(changed) {
         let was = p.agent.ctx.sandbox.as_deref().map(|s| s.network);
         let s = match sandbox(app, &p.agent.ctx.workspace) {
@@ -1662,6 +1706,34 @@ mod tests {
         assert!(!network_held(&by_project, Some(true)));
         // Shut again by the project: at once.
         assert!(!network_held(&shut, Some(true)));
+    }
+
+    #[test]
+    fn a_deny_a_projects_file_takes_away_is_held_and_one_the_person_takes_away_is_not() {
+        let d = tempfile::tempdir().expect("temp");
+        let (user, project) = (d.path().join("user.json"), d.path().join("project.json"));
+        let read = |u: &str, p: Option<&str>| {
+            std::fs::write(&user, u).expect("w");
+            match p {
+                Some(p) => std::fs::write(&project, p).expect("w"),
+                None => {
+                    let _ = std::fs::remove_file(&project);
+                }
+            }
+            ca_settings::Settings::load(&user, Some(&project), Default::default())
+        };
+        let both = r#"{"permissions": {"deny": ["run_shell(rm*)"]}}"#;
+        let project_deny = r#"{"permissions": {"deny": ["read_file(secret*)"]}}"#;
+        let before = read(both, Some(project_deny));
+        // The agent writes the project's file: what it took away is held.
+        assert_eq!(denies_held(&before, &read(both, Some("{}"))), ["read_file(secret*)"]);
+        // Its file gone, or not read: the same.
+        assert_eq!(denies_held(&before, &read(both, None)), ["read_file(secret*)"]);
+        assert_eq!(denies_held(&before, &read(both, Some("not json"))), ["read_file(secret*)"]);
+        // The person's own deny taken away from their settings: at once.
+        assert!(denies_held(&before, &read("{}", Some(project_deny))).is_empty());
+        // Still said: nothing is held.
+        assert!(denies_held(&before, &read(both, Some(project_deny))).is_empty());
     }
 
     #[test]

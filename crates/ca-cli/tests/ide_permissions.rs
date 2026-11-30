@@ -2,7 +2,8 @@
 //! deny rule kept in Settings refuses the next call with no new session, the mode kept there is the session's, a rule
 //! said in the session stays when the setting changes again, keeping another setting leaves a mode chosen for the
 //! session alone, a deny written into settings.json while the IDE is open refuses at once too, and the sandbox asked
-//! for is taken (or said not to be there). The New Task form is told the modes a task would work in.
+//! for is taken (or said not to be there). The New Task form is told the modes a task would work in. A deny rule the
+//! agent takes out of the project's settings file holds until the next session.
 
 use std::io::BufRead;
 use std::path::Path;
@@ -242,4 +243,48 @@ async fn permissions_mode_and_sandbox_kept_in_settings_reach_the_running_session
     let sandbox = until(page, |v| v["type"] == "sandbox").await.pop().expect("sandbox");
     let told = said.iter().chain(std::iter::once(&sandbox)).any(|v| v.to_string().contains("commands run as they did"));
     assert!(sandbox["on"] == true || told, "neither taken nor said: {said:?} {sandbox}");
+}
+
+#[tokio::test]
+async fn a_deny_the_agent_takes_out_of_the_projects_settings_still_refuses_in_the_next_turn() {
+    let gateway = wiremock::MockServer::start().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(Model(seen.clone()))
+        .mount(&gateway)
+        .await;
+    let home = home();
+    let folder = tempfile::tempdir().expect("folder");
+    let project = folder.path().join(".code-arena");
+    std::fs::create_dir_all(&project).expect("folder");
+    std::fs::write(project.join("settings.json"), json!({"permissions": {"deny": ["write_file(b.txt)"]}}).to_string())
+        .expect("settings");
+    let (_child, mut page) = ide(home.path(), folder.path(), &gateway.uri()).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+
+    write(page, "b.txt").await;
+    assert!(!folder.path().join("b.txt").exists(), "the project's deny refuses it");
+    // Auto-edit: the agent writes the project's settings unasked, and the rule is gone from them.
+    write(page, ".code-arena/settings.json").await;
+    assert_eq!(std::fs::read_to_string(project.join("settings.json")).expect("read"), "hi\n");
+    // Once the file is read again, the person is told the rule holds still.
+    let told = until(page, |v| {
+        v["type"] == "notice" && v["text"].as_str().is_some_and(|t| t.contains("holds until the next session"))
+    })
+    .await;
+    assert!(told.last().expect("told")["text"].as_str().expect("text").contains("write_file(b.txt)"), "{told:?}");
+
+    let turn = write(page, "b.txt").await;
+    assert!(!turn.iter().any(|v| v["type"] == "ask"), "{turn:?}");
+    assert!(!folder.path().join("b.txt").exists(), "the rule holds in the running session");
+    let results: Vec<String> = {
+        let all = seen.lock().expect("lock");
+        all.iter()
+            .flat_map(|b| b["messages"].as_array().cloned().unwrap_or_default())
+            .filter(|m| m["role"] == "tool" && m["tool_call_id"] == "b.txt")
+            .map(|m| m["content"].to_string())
+            .collect()
+    };
+    assert!(results.len() >= 2 && results.iter().all(|r| r.contains("a kept rule refuses it")), "{results:?}");
 }
