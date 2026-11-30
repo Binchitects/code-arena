@@ -7,7 +7,8 @@
 //! `{version, mode, shared: {editors, tabs, active, groups, draft, …}, layouts: {workflow, coding: {dock, hidden,
 //! sizes}}}`. A file kept before the modes (flat, no version) is read as the coding layout. The file is written to
 //! a temporary one and renamed over it, so a crash mid-write leaves the one before. One over [`MAX`], or one that
-//! cannot be read, is moved aside to `.bad`: the defaults are shown, and the faces say so (`view_state_problem`).
+//! is not a look, is moved aside to `.bad`: the defaults are shown, and the faces say so (`view_state_problem`). One
+//! that cannot be read (the system's error) is left as it is and not written over while this session holds it.
 //!
 //! The file is read once (the first time the folder's look is asked for) and held here: `state` reads it from
 //! memory, and every keep writes it through.
@@ -106,10 +107,12 @@ pub fn mode_of(v: &Value) -> Option<&'static str> {
     MODES.into_iter().find(|m| v.as_str() == Some(m))
 }
 
-/// A folder's look, held once read: the folder, the look, and what went wrong reading it (said in every `state`
-/// until the look is kept again).
+/// A folder's look, held once read: the folder, the look, what went wrong reading it (said in every `state` until
+/// the look is kept again), and whether the file could not be read (then it is not written over).
 #[derive(Default)]
-pub struct Held(Mutex<Option<(PathBuf, Look, Option<String>)>>);
+pub struct Held(Mutex<Option<Holding>>);
+
+type Holding = (PathBuf, Look, Option<String>, bool);
 
 /// Where the workbench's look for a folder is kept: the data folder's `ide/`, one file per folder, named by the
 /// folder's path (FNV-1a, so the same folder finds it again).
@@ -122,21 +125,29 @@ pub fn file_of(data: &Path, root: &Path) -> PathBuf {
     data.join("ide").join(format!("{h:016x}.json"))
 }
 
-/// The look the file holds, or the default and why: a file over [`MAX`], or one that cannot be read, moved aside.
-fn read(file: &Path) -> (Look, Option<String>) {
-    let read = match std::fs::metadata(file) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Look::default(), None),
+/// The look the file holds, or the default and why, and whether the file could not be read: a file over [`MAX`],
+/// or one that is not a look, moved aside (over the one moved aside before); one the system could not read left.
+fn read(file: &Path) -> (Look, Option<String>, bool) {
+    let bytes = match std::fs::metadata(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Look::default(), None, false),
         Ok(m) if m.len() > MAX => Err(format!("it is larger than {} KiB", MAX / 1024)),
-        _ => std::fs::read_to_string(file)
-            .map_err(|e| e.to_string())
-            .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))
-            .and_then(Look::from_kept),
+        _ => match std::fs::read(file) {
+            Ok(b) => Ok(b),
+            Err(e) => {
+                let said = format!(
+                    "The layout kept for this folder could not be read ({e}): it is left as it is and not written \
+                     over, and the default layout is shown."
+                );
+                return (Look::default(), Some(said), true);
+            }
+        },
     };
+    let read =
+        bytes.and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())).and_then(Look::from_kept);
     match read {
-        Ok(look) => (look, None),
+        Ok(look) => (look, None, false),
         Err(why) => {
             let bad = file.with_extension("json.bad");
-            let _ = std::fs::remove_file(&bad);
             let moved = match std::fs::rename(file, &bad) {
                 Ok(()) => format!("it was moved to {}", bad.display()),
                 Err(e) => format!("it could not be moved aside ({e})"),
@@ -144,7 +155,7 @@ fn read(file: &Path) -> (Look, Option<String>) {
             let said = format!(
                 "The layout kept for this folder could not be used ({why}): {moved}, and the default layout is shown."
             );
-            (Look::default(), Some(said))
+            (Look::default(), Some(said), false)
         }
     }
 }
@@ -164,20 +175,26 @@ fn write(file: &Path, look: &Look) -> Result<(), String> {
     })
 }
 
-/// The folder's look in hand, read from its file the first time (or when the folder is another).
-fn with<T>(kept: &Kept, data: &Path, root: &Path, f: impl FnOnce(&Path, &mut Look, &mut Option<String>) -> T) -> T {
+/// The folder's look in hand, read from its file the first time (or when the folder is another). `f` is given the
+/// file to write, none when it could not be read.
+fn with<T>(
+    kept: &Kept,
+    data: &Path,
+    root: &Path,
+    f: impl FnOnce(Option<&Path>, &mut Look, &mut Option<String>) -> T,
+) -> T {
     let held = kept.of::<Held>();
     let mut g = match held.0.lock() {
         Ok(g) => g,
         Err(e) => e.into_inner(),
     };
     let file = file_of(data, root);
-    if g.as_ref().is_none_or(|(at, _, _)| *at != file) {
-        let (look, problem) = read(&file);
-        *g = Some((file.clone(), look, problem));
+    if g.as_ref().is_none_or(|(at, ..)| *at != file) {
+        let (look, problem, unread) = read(&file);
+        *g = Some((file.clone(), look, problem, unread));
     }
-    let (_, look, problem) = g.as_mut().expect("read just now");
-    f(&file, look, problem)
+    let (_, look, problem, unread) = g.as_mut().expect("read just now");
+    f((!*unread).then_some(file.as_path()), look, problem)
 }
 
 /// The look's fields of `state`: `workbench_mode`, `view_state` (the mode's look, flat), `view_layouts` (each mode's
@@ -200,9 +217,12 @@ pub fn keep(kept: &Kept, data: &Path, root: &Path, flat: &Value) -> Result<(), S
         let mut now = look.clone();
         now.shared = shared;
         now.layouts.insert(mode, Value::Object(own));
-        write(file, &now)?;
+        // A file that could not be read is not written over: the look is held for this session only.
+        if let Some(file) = file {
+            write(file, &now)?;
+            *problem = None;
+        }
         *look = now;
-        *problem = None;
         Ok(())
     })
 }
@@ -213,6 +233,9 @@ pub fn switch(kept: &Kept, data: &Path, root: &Path, mode: &Value) -> Result<(Va
     let Some(mode) = mode_of(mode) else { return Err(format!("{mode} is not a mode: workflow or coding")) };
     let unkept = with(kept, data, root, |file, look, _| {
         look.mode = mode.to_string();
+        let Some(file) = file else {
+            return Some("The mode was not kept for the next start: the layout kept could not be read.".to_string());
+        };
         write(file, look).err().map(|e| format!("The mode was not kept for the next start: {e}"))
     });
     Ok((json!({"type": "workbench_mode", "mode": mode}), unkept))
@@ -301,6 +324,31 @@ mod tests {
             keep(&kept, data.path(), root, &json!({"draft": "y"})).expect("kept");
             assert_eq!(state(&kept, data.path(), root)["view_state_problem"], Value::Null);
         }
+    }
+
+    #[test]
+    fn a_look_the_system_cannot_read_is_left_as_it_is_and_not_written_over() {
+        let data = tempfile::tempdir().expect("data");
+        let root = Path::new("/work");
+        let file = file_of(data.path(), root);
+        // Not a file the program can read: a folder where it would be. The look moved aside before stays too.
+        std::fs::create_dir_all(&file).expect("in the way");
+        let bad = file.with_extension("json.bad");
+        std::fs::write(&bad, "before").expect("aside");
+        let kept = Kept::default();
+        let v = state(&kept, data.path(), root);
+        assert_eq!(v["view_state"], json!({}), "the defaults");
+        let said = v["view_state_problem"].as_str().unwrap_or_default();
+        assert!(said.contains("could not be read") && !said.contains(".json.bad"), "{said}");
+        assert!(file.is_dir(), "left where it is");
+        assert_eq!(std::fs::read_to_string(&bad).expect("aside"), "before");
+        // What is kept is held, not written over it; the mode is said not kept.
+        keep(&kept, data.path(), root, &json!({"draft": "y"})).expect("held");
+        let (_, unkept) = switch(&kept, data.path(), root, &json!("workflow")).expect("chosen");
+        assert!(unkept.is_some_and(|e| e.contains("not kept")));
+        assert!(file.is_dir());
+        let v = state(&kept, data.path(), root);
+        assert_eq!((&v["workbench_mode"], &v["view_state"]["draft"]), (&json!("workflow"), &json!("y")));
     }
 
     #[test]
