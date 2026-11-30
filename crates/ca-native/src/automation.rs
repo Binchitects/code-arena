@@ -459,6 +459,22 @@ pub fn next_ask(all: &[Job], now_ms: u64) -> Option<Duration> {
         .min()
 }
 
+/// Whether a schedule is read as running whose run the jobs no longer say is: it was read before its run ended.
+pub fn behind(schedules: &[Sched], all: &[Job]) -> bool {
+    schedules
+        .iter()
+        .any(|s| s.running && !all.iter().any(|j| j.kind == "schedule" && j.title == s.name && j.state == "running"))
+}
+
+/// Whether the schedules are asked for again, by a jobs reply that finds them `behind` (`lagging`: one that did was
+/// asked about already): once for each time they lag, so a reply of theirs, which asks for the jobs, never makes a
+/// loop of asks when the two say otherwise for longer.
+pub fn reread(lagging: &mut bool, behind: bool) -> bool {
+    let go = behind && !*lagging;
+    *lagging = behind;
+    go
+}
+
 /// The question asked before a run's session is opened when the run worked in another folder than the one open
 /// (`here`): Open Session works in the session's own folder.
 pub fn elsewhere(j: &Job, here: &str) -> Option<String> {
@@ -712,6 +728,8 @@ struct Auto {
     asking: RwSignal<bool>,
     /// How many of the view are drawn: the jobs are asked for again only while one is.
     views: RwSignal<u32>,
+    /// The schedules were asked for again as the jobs found them behind (see [`reread`]).
+    lagging: RwSignal<bool>,
     form: Form,
     /// The schedule the form changes; none while it adds one.
     editing: RwSignal<Option<Sched>>,
@@ -746,6 +764,7 @@ impl crate::ext::State for Auto {
             tail: s.create_rw_signal(None),
             asking: s.create_rw_signal(false),
             views: s.create_rw_signal(0),
+            lagging: s.create_rw_signal(false),
             form: Form::new(ui),
             editing: s.create_rw_signal(None),
             name: s.create_rw_signal(String::new()),
@@ -1263,19 +1282,27 @@ fn log_view(ui: Ui) -> impl IntoView {
         close,
     ))
     .style(|s| s.gap(4.0).items_start().width_full());
-    let words = label(move || text.get()).style(move |s| {
-        s.font_family(MONO_FONT.clone())
-            .font_size(12.0)
-            .line_height(1.4)
-            .color(t.get().fg)
-            .text_overflow(TextOverflow::Wrap)
-            .min_width(0.0)
-            .width_full()
-    });
+    // Its height once laid out (wrapped to the view): the scroll goes to its end only then, as it knows it.
+    let tall = create_rw_signal(0.0_f64);
+    let words = label(move || text.get())
+        .on_resize(move |r| {
+            if (tall.get_untracked() - r.height()).abs() >= 1.0 {
+                tall.set(r.height());
+            }
+        })
+        .style(move |s| {
+            s.font_family(MONO_FONT.clone())
+                .font_size(12.0)
+                .line_height(1.4)
+                .color(t.get().fg)
+                .text_overflow(TextOverflow::Wrap)
+                .min_width(0.0)
+                .width_full()
+        });
     // All that is kept, MOST_SHOWN lines of it seen at once and kept at its end as it grows.
     let out = scroll(words)
         .scroll_to_percent(move || {
-            text.track();
+            tall.track();
             100.0
         })
         .style(move |s| {
@@ -1566,10 +1593,21 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         // Asked for again a while later, while a run of the list is at work (one ask at a time). Left to the parts
         // after it (`jobs.rs` keeps the list).
         "jobs" => {
-            let shown = st.views.get_untracked() > 0;
-            if shown
-                && !st.asking.get_untracked()
-                && let Some(after) = next_ask(&crate::jobs::listed(m), now_ms())
+            if st.views.get_untracked() == 0 {
+                return false;
+            }
+            let all = crate::jobs::listed(m);
+            // A schedule's run ended since its schedule was read: its line says so too.
+            let lags = st.schedules.with_untracked(|s| s.as_ref().is_some_and(|s| behind(s, &all)));
+            let mut lagging = st.lagging.get_untracked();
+            if reread(&mut lagging, lags) {
+                send(json!({"type": "automation"}));
+                st.lagging.set(true);
+            } else if lagging != st.lagging.get_untracked() {
+                st.lagging.set(lagging);
+            }
+            if !st.asking.get_untracked()
+                && let Some(after) = next_ask(&all, now_ms())
             {
                 st.asking.set(true);
                 let send = send.clone();
@@ -2017,6 +2055,21 @@ mod tests {
         r.took(&json!({"run": "r1", "status": "done", "ended": true, "told": "Done.", "steps": []}));
         assert!(!r.arm() && !r.fire());
         assert_eq!(r.asked, 2);
+    }
+
+    #[test]
+    fn a_schedule_read_as_running_is_read_again_once_its_run_has_ended() {
+        let running = Sched { name: "T".into(), running: true, ..Sched::default() };
+        assert!(!behind(std::slice::from_ref(&running), &[job("schedule", "running")]), "it runs still");
+        assert!(behind(std::slice::from_ref(&running), &[job("schedule", "completed")]));
+        assert!(behind(std::slice::from_ref(&running), &[]));
+        assert!(!behind(&[Sched { running: false, ..running }], &[]), "read as it is");
+        // Asked once for each time it lags: the two saying otherwise for longer make no loop of asks.
+        let mut lagging = false;
+        assert!(reread(&mut lagging, true));
+        assert!(!reread(&mut lagging, true), "asked about already");
+        assert!(!reread(&mut lagging, false));
+        assert!(reread(&mut lagging, true), "it lags again");
     }
 
     #[test]
