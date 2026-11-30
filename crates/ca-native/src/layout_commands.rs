@@ -320,9 +320,15 @@ fn focus_home(ui: Ui, home: Home) {
     }
 }
 
-/// Increase/Decrease Current View Size: the part with the keys (none: the editor) bigger or smaller.
+/// Increase/Decrease Current View Size: the part with the keys bigger or smaller; none shown has them: the editor.
 fn resize_current(ui: Ui, by: f64) {
-    ui.resize_part(ui.part_with_keys().unwrap_or(crate::dock::EDITOR), by);
+    ui.resize_part(current_part(ui), by);
+}
+
+/// The part shown with the keys (one hidden since does not count), else the editor.
+pub fn current_part(ui: Ui) -> u32 {
+    let order = ui.drawn().with_untracked(|d| crate::docking::part_order(d, &|g| !ui.hidden(g)));
+    ui.part_with_keys().filter(|p| order.contains(p)).unwrap_or(crate::dock::EDITOR)
 }
 
 /// The main window brought to the front with the keys (a key in another window opened the palette in it).
@@ -764,6 +770,21 @@ mod tests {
         crate::commands::press(ui, &send, &alt_r(), Modifiers::ALT);
         assert_eq!(ui.menu.get_untracked(), Some(crate::menus::RUN));
         menu_keys_kept();
+    }
+
+    #[test]
+    fn the_view_size_commands_change_the_part_with_the_keys_or_the_editor_once_it_is_hidden() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        ui.focus_part(4);
+        assert!(crate::commands::run(ui, &send, GROW));
+        assert_eq!(ui.size(4).get_untracked(), 290.0, "the panel, which has the keys");
+        // Hidden with its keys (Ctrl+J): the editor is the part, and grows by the secondary side bar.
+        ui.toggle_group_of(View::Terminal);
+        assert_eq!(current_part(ui), crate::dock::EDITOR);
+        assert!(crate::commands::run(ui, &send, GROW));
+        assert_eq!((ui.size(4).get_untracked(), ui.size(5).get_untracked()), (290.0, 320.0));
     }
 
     #[test]

@@ -613,7 +613,9 @@ impl Ui {
         // The kept tabs that are not files, each made again by its kind; one of them shown last is shown again
         // once the files have come.
         crate::editor::kinds::restore_all(*self, send, v);
-        // Where the floating views' windows were, before they are opened again.
+        // Where the floating views' windows were, before they are opened again (the ones open now closed first,
+        // their places kept with the look before this one).
+        self.close_floating();
         crate::docking::restore_places(*self, &v["windows"]);
         self.restore_layout(v);
     }
