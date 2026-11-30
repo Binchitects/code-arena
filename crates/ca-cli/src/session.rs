@@ -209,8 +209,12 @@ pub fn settings_changed(p: &mut Prepared, app: &App, before: &ca_settings::Setti
         set_mode(p, mode);
     }
     if [&schema::SANDBOX, &schema::SANDBOX_NETWORK, &schema::SANDBOX_WRITABLE].into_iter().any(changed) {
+        let held = network_held(before, now, p.agent.ctx.sandbox.as_deref().map(|s| s.network));
         let s = match sandbox(app, &p.agent.ctx.workspace) {
-            Ok(s) => s.map(Arc::new),
+            Ok(s) => s.map(|mut s| {
+                s.network &= !held;
+                Arc::new(s)
+            }),
             // It stays as it was: commands do not start to run unguarded because a sandbox is asked for.
             Err((true, why)) => return Some(format!("{why}: commands run as they did.")),
             Err((false, _)) => None,
@@ -223,8 +227,25 @@ pub fn settings_changed(p: &mut Prepared, app: &App, before: &ca_settings::Setti
             c.ctx.sandbox = s.clone();
             c.policy.contain(s.as_deref());
         }
+        if held {
+            return Some(
+                "A project's settings let the sandbox reach the network: that holds from the next session, and until \
+                 then its commands cannot."
+                    .into(),
+            );
+        }
     }
     None
+}
+
+/// Whether the network stays shut for the running session though the settings now open it: the session's sandbox
+/// had none, and it was not the person's own settings that opened it but a project's file, which the agent may
+/// write unasked. A sandbox made tighter takes effect at once.
+fn network_held(before: &ca_settings::Settings, now: &ca_settings::Settings, running: Option<bool>) -> bool {
+    let key = schema::SANDBOX_NETWORK.key;
+    running == Some(false)
+        && now.bool(&schema::SANDBOX_NETWORK)
+        && before.written(ca_settings::Layer::User, key) == now.written(ca_settings::Layer::User, key)
 }
 
 /// Lines to say at the next prompt: each with whether it is a problem.
@@ -1369,6 +1390,30 @@ pub fn rewind_to(p: &mut Prepared, n: usize, code: bool, chat: bool) -> anyhow::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_projects_file_does_not_open_the_network_of_the_running_session_but_the_person_does() {
+        let d = tempfile::tempdir().expect("temp");
+        let (user, project) = (d.path().join("user.json"), d.path().join("project.json"));
+        let read = |u: &str, p: &str| {
+            std::fs::write(&user, u).expect("w");
+            std::fs::write(&project, p).expect("w");
+            ca_settings::Settings::load(&user, Some(&project), Default::default())
+        };
+        let shut = read(r#"{"tools.sandboxNetwork": false}"#, "{}");
+        // The agent writes the project's file: the running sandbox stays shut.
+        let by_project = read(r#"{"tools.sandboxNetwork": false}"#, r#"{"tools.sandboxNetwork": true}"#);
+        assert!(by_project.bool(&schema::SANDBOX_NETWORK), "the project's value is the one read");
+        assert!(network_held(&shut, &by_project, Some(false)));
+        // The person opens it in their own settings: at once.
+        let by_person = read(r#"{"tools.sandboxNetwork": true}"#, "{}");
+        assert!(!network_held(&shut, &by_person, Some(false)));
+        // No sandbox ran, or one that reached the network already: nothing is opened.
+        assert!(!network_held(&shut, &by_project, None));
+        assert!(!network_held(&shut, &by_project, Some(true)));
+        // Shut again by the project: at once.
+        assert!(!network_held(&by_project, &shut, Some(true)));
+    }
 
     fn ended(store: &Arc<Mutex<Store>>, id: &str, seq: i64) -> serde_json::Value {
         let details = store.lock().expect("lock").details(id, seq).expect("details");
