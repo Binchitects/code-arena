@@ -1232,6 +1232,19 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         kept,
     };
     drv.kept.of::<crate::ide_chat::pickers::Infos>().set(p.listed.clone());
+    // Asked to stop (Ctrl+C, a TERM or a HUP): the IDE ends as `quit` ends it, what it started stopped first; asked
+    // again, at once.
+    if let Ok(mut asked) = crate::run::stop_signals() {
+        let post = drv.post.clone();
+        tokio::spawn(async move {
+            if asked.recv().await.is_some() {
+                let _ = post.send(json!({"type": "quit"}));
+            }
+            if let Some(sig) = asked.recv().await {
+                std::process::exit(128 + sig);
+            }
+        });
+    }
     let mut sh = Shared::of(&p, app, &drv, &side);
     ide_ext::start(&sh);
     crate::ide_banners::ask_account(app, &drv);

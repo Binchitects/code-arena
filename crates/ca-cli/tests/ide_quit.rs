@@ -1,7 +1,7 @@
 //! The IDE ends as a handshake: told `quit`, the driver stops the turn that runs, the person's background tasks, the
 //! jobs and the schedule runs it started (and the commands they run), says `bye`, and the process ends; a schedule
-//! run the system's timer started goes on (Decision 1). Stop in the Automation view, unlike quitting, ends a
-//! schedule's run whichever process runs it, and the command the run runs.
+//! run the system's timer started goes on (Decision 1). A TERM ends it the same way. Stop in the Automation view,
+//! unlike quitting, ends a schedule's run whichever process runs it, and the command the run runs.
 #![cfg(target_os = "linux")]
 
 use std::io::BufRead;
@@ -358,4 +358,34 @@ async fn quit_while_a_task_of_the_persons_runs_a_command_stops_it_and_the_comman
     until(page, |v| v["type"] == "bye").await;
     assert!(!alive(command), "the task's command is gone by bye");
     assert!(ended(&mut ide).success());
+}
+
+/// A TERM ends the IDE as `quit` does: the session's background job and the schedule run it started are stopped,
+/// with the run's command, and the run reads interrupted.
+#[tokio::test]
+async fn a_term_ends_the_ide_as_quit_does_and_what_it_started_ends_with_it() {
+    let gateway = models(vec![
+        ("do the work", json!([shell("server", "echo $$ > job.pid; exec sleep 1000", true)])),
+        ("hold on", json!([shell("wait", WAITS, false)])),
+    ])
+    .await;
+    let (gateway, home, folder) = (gateway.uri(), home(), tempfile::tempdir().expect("folder"));
+    add(home.path(), &gateway, folder.path(), "mine", "hold on, mine");
+    let (mut ide, mut page) = ide(home.path(), folder.path(), &gateway, &["--mode", "yolo"]).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+    say(page, json!({"type": "send", "text": "do the work"})).await;
+    until(page, |v| v["type"] == "turn_end").await;
+    let job = kept_pid(folder.path(), "job.pid");
+    say(page, json!({"type": "schedule_run", "name": "mine"})).await;
+    let run = run_pid(home.path(), "mine");
+    let command = kept_pid(folder.path(), "run.pid");
+    assert!(alive(job) && alive(run) && alive(command));
+
+    let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(ide.0.id() as i32), nix::sys::signal::Signal::SIGTERM);
+    ended(&mut ide);
+    assert!(!alive(job), "the background job ended with the IDE");
+    assert!(!alive(run) && !alive(command), "the schedule's run and its command too");
+    let record = newest(home.path(), "mine").expect("its record");
+    assert_eq!(record["outcome"], json!({"state": "interrupted"}), "{record}");
 }
