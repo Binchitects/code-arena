@@ -595,10 +595,16 @@ impl Area for Here {
 
 /// The session takes what bears on its permissions at once (`session::settings_changed`), and says what could not.
 fn changed(ctx: &mut Ctx<'_>, before: &ca_settings::Settings) {
-    if let Some(said) = crate::session::settings_changed(ctx.p, ctx.app, before) {
-        crate::ide_ext::say(&ctx.sh.out, &said);
+    let said = crate::session::settings_changed(ctx.p, ctx.app, before);
+    tell(ctx.sh, ctx.p, said);
+}
+
+/// After a settings change the session took: what could not take effect said, and the session's status (its mode).
+pub fn tell(sh: &Shared, p: &crate::session::Prepared, said: Option<String>) {
+    if let Some(said) = said {
+        crate::ide_ext::say(&sh.out, &said);
     }
-    send(&ctx.sh.out, crate::ide::status(ctx.p, ctx.sh));
+    send(&sh.out, crate::ide::status(p, sh));
 }
 
 #[cfg(test)]

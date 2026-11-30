@@ -423,6 +423,28 @@ mod tests {
         assert!(r.ctx.checkpoints.original(&r.dir.path().join("made.txt")).is_some(), "still one of the changes");
     }
 
+    #[tokio::test]
+    async fn a_sub_agent_the_turn_calls_works_for_that_turn() {
+        let mut r = rig(Mode::AutoEdit).await;
+        let jobs = r.ctx.jobs.clone().expect("jobs");
+        r.ctx.checkpoints.begin(5);
+        jobs.begin_turn(5);
+        // The model's task call, from the session's agent in its turn at 5.
+        let mut caller = r.ctx.clone();
+        caller.owner = ca_tools::Owner::Session(Some(5));
+        let tool = ca_agent::task::TaskTool::new(r.crew.clone());
+        let run =
+            tokio::spawn(async move { tool.run(json!({"description": "tidy", "prompt": "Tidy."}), &caller).await });
+        r.reached().await;
+        r.let_go().await;
+        assert!(!within(run).await.expect("ran").is_error);
+        let made = r.dir.path().join("made.txt");
+        assert_eq!(jobs.current_turn(), Some(5), "the sub-agent took no turn of its own");
+        assert_eq!(r.ctx.checkpoints.preview(5), vec![(made.clone(), true)], "its edit is the turn's");
+        r.ctx.checkpoints.rewind(5);
+        assert!(!made.exists(), "rewinding the turn takes its sub-agent's edit back");
+    }
+
     /// An "always" said in the session while a loop's run is at work: its next command runs, where it was refused.
     #[cfg(unix)]
     #[tokio::test]

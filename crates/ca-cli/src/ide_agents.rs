@@ -737,6 +737,17 @@ mod tests {
     }
 
     #[test]
+    fn a_task_of_yours_says_the_mode_it_works_in_and_the_form_is_told_the_modes_a_task_would() {
+        // A yolo session's task that may change files works in auto-edit; one that reads, in plan.
+        assert_eq!(modes(ca_agent::Mode::Yolo), json!({"reading": "plan", "editing": "auto-edit"}));
+        assert_eq!(modes(ca_agent::Mode::Ask), json!({"reading": "plan", "editing": "ask"}));
+        let mut book = Vec::new();
+        let asked = Asked { title: "Tidy".into(), prompt: "Tidy it.".into(), assistant: None, edits: true };
+        admit(&mut book, "s1", "yours-1", &asked, ca_agent::Mode::Yolo).expect("admitted");
+        assert_eq!(row(&book[0])["mode"], "auto-edit");
+    }
+
+    #[test]
     fn one_task_of_yours_that_may_change_files_runs_at_a_time_and_none_in_plan_mode() {
         let mut b = Vec::new();
         let edits = Asked { prompt: "Fix it.".into(), title: "Fix".into(), assistant: None, edits: true };

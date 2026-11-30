@@ -150,13 +150,15 @@ pub fn set(ctx: &mut Ctx<'_>, m: &Value) {
         Ok(v) => v,
         Err(e) => return send(&ctx.drv.out, refused(e)),
     };
-    let root = ctx.p.agent.ctx.workspace.root().to_path_buf();
     let user = ca_settings::Layer::User;
     let value = if m["at"] == "account" { Value::Null } else { json!(at) };
-    let kept = crate::ide::keep_setting(ctx.app, &root, COMPACT_AT.key, &value, user, None)
-        .and_then(|_| crate::ide::keep_setting(ctx.app, &root, COMPACT_TARGET.key, &json!(target), user, None));
-    if let Err(e) = kept {
-        return send(&ctx.drv.out, refused(e));
+    let kept = crate::ide::keep_setting(ctx.app, ctx.p, COMPACT_AT.key, &value, user, None).and_then(|(_, said)| {
+        crate::ide_settings::tell(ctx.sh, ctx.p, said);
+        crate::ide::keep_setting(ctx.app, ctx.p, COMPACT_TARGET.key, &json!(target), user, None)
+    });
+    match kept {
+        Ok((_, said)) => crate::ide_settings::tell(ctx.sh, ctx.p, said),
+        Err(e) => return send(&ctx.drv.out, refused(e)),
     }
     crate::ide_settings::kept(ctx.sh, &ctx.app.settings);
     let w = &mut ctx.p.agent.window;

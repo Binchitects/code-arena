@@ -189,11 +189,13 @@ fn set_tool_mode(ctx: &mut Ctx<'_>, m: &Value) {
         );
         return;
     }
-    let root = ctx.p.agent.ctx.workspace.root().to_path_buf();
     let key = ca_settings::schema::TOOL_MODE.key;
-    if let Err(e) = crate::ide::keep_setting(ctx.app, &root, key, value, ca_settings::Layer::User, None) {
-        refuse(&ctx.sh.out, &asked, &format!("The tools' mode was not kept: {e}"));
-        return;
+    match crate::ide::keep_setting(ctx.app, ctx.p, key, value, ca_settings::Layer::User, None) {
+        Ok((_, said)) => crate::ide_settings::tell(ctx.sh, ctx.p, said),
+        Err(e) => {
+            refuse(&ctx.sh.out, &asked, &format!("The tools' mode was not kept: {e}"));
+            return;
+        }
     }
     ctx.p.agent.tool_mode = crate::session::tool_mode(&ctx.app.settings);
     crate::ide_settings::kept(ctx.sh, &ctx.app.settings);

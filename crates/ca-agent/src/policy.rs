@@ -493,7 +493,11 @@ impl Rules {
                 self.allow.len() + self.deny.len() != before
             }
         };
-        self.said.push((rule.to_string(), allow));
+        // A taking away that took nothing is not kept: made again, it would take away a rule added since (the
+        // person's allow forgets the rule first, and a deny saved in Settings after it must hold).
+        if allow.is_some() || done {
+            self.said.push((rule.to_string(), allow));
+        }
         done
     }
 
@@ -1077,6 +1081,16 @@ mod tests {
         // Said twice, kept once.
         again.allow("run_shell(npm test*)");
         assert_eq!(again.written().0.len(), 1);
+        // A rule allowed in the session (taken away first, as the IDE's allow does), then refused in Settings: the
+        // deny holds, read anew and prepared again.
+        let mut r = Rules::default();
+        assert!(!r.forget("write_file(x)"));
+        r.allow("write_file(x)");
+        let now = r.renew(&json!({"deny": ["write_file(x)"]}));
+        assert_eq!(now.written().1, ["write_file(x)"]);
+        let mut again = Rules::from_setting(&json!({"deny": ["write_file(x)"]}));
+        again.carry(&now);
+        assert_eq!(again.written().1, ["write_file(x)"]);
     }
 
     #[test]

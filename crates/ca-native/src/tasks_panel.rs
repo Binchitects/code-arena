@@ -327,6 +327,14 @@ fn mode_said(mode: &str) -> String {
     }
 }
 
+/// The pencil's tip on a task that may change files: what its mode lets run, when the session said it.
+fn pencil_tip(mode: &str) -> String {
+    match mode_said(mode) {
+        said if said.is_empty() => "May change files".into(),
+        said => format!("May change files, in {said}"),
+    }
+}
+
 /// The New Task form's line under "May change files and run commands": the mode the task would work in, with what it
 /// lets run (`modes`: the session's `task_modes`, reading and editing; none yet: nothing said).
 fn form_mode_line(modes: &(String, String), edits: bool) -> String {
@@ -575,8 +583,10 @@ fn row(ui: Ui, send: Send, id: String) -> impl IntoView {
             .color(c.desc)
             .apply_if(!me.with(|m| m.yours), |s| s.hide())
     });
-    let pencil = tooltip(icon("edit", 14.0).style(move |s| s.color(t.get().desc)), || label(|| "May change files"))
-        .style(move |s| s.apply_if(!me.with(|m| m.edits), |s| s.hide()));
+    let pencil = tooltip(icon("edit", 14.0).style(move |s| s.color(t.get().desc)), move || {
+        label(move || me.with(|m| pencil_tip(&m.mode)))
+    })
+    .style(move |s| s.apply_if(!me.with(|m| m.edits), |s| s.hide()));
     let (stop_send, open_send, open_id, stop_id) = (send.clone(), send, id.clone(), id);
     let stop_button = tooltip(action(t, "debug-stop", move || stop(&stop_send, &stop_id)), || label(|| "Stop"))
         .style(move |s| s.apply_if(status.get() != "working", |s| s.hide()));
@@ -1262,6 +1272,8 @@ mod tests {
     fn the_form_and_the_detail_name_the_mode_a_task_works_in_with_what_it_lets_run() {
         assert_eq!(mode_said("auto-edit"), "mode auto-edit (file edits run without asking; commands ask)");
         assert_eq!(mode_said(""), "");
+        assert_eq!(pencil_tip("ask"), "May change files, in mode ask (edits and commands ask first)");
+        assert_eq!(pencil_tip(""), "May change files");
         // A yolo session's task that may change files works in auto-edit, and says so; one reading only, in plan.
         let modes = ("plan".to_string(), "auto-edit".to_string());
         assert_eq!(

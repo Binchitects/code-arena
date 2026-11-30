@@ -640,15 +640,18 @@ fn context_detail(p: &Prepared) -> Value {
 
 /// A setting changed from the page: checked as the schema says (its kind, where it may be set, the edition's
 /// locks), kept in the person's settings.json or one of the project's two (`layer`), for every language or in one
-/// language's own block (`language`), and read again. `null` takes it out (its default).
+/// language's own block (`language`), and read again. `null` takes it out (its default). The session takes what
+/// bears on its permissions at once (`session::settings_changed`, also for a file changed meanwhile): the file, and
+/// what to tell the person when a change could not take effect.
 pub fn keep_setting(
     app: &mut App,
-    root: &Path,
+    p: &mut Prepared,
     key: &str,
     value: &Value,
     layer: ca_settings::Layer,
     language: Option<&str>,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, Option<String>), String> {
+    let root = p.agent.ctx.workspace.root().to_path_buf();
     let Some(setting) = ca_settings::schema::find(key) else {
         return Err(format!("there is no setting {key}"));
     };
@@ -669,7 +672,7 @@ pub fn keep_setting(
     if !value.is_null() && !setting.accepts(value) {
         return Err(format!("{key} does not take {value}"));
     }
-    let files = crate::ide_settings::Files::of(&app.paths, root);
+    let files = crate::ide_settings::Files::of(&app.paths, &root);
     let file = files.layer(layer).to_path_buf();
     let done = if value.is_null() {
         ca_settings::settings::forget_for(&file, language, key)
@@ -680,8 +683,9 @@ pub fn keep_setting(
         said if said.contains(&file.display().to_string()) => said,
         said => format!("{}: {said}", file.display()),
     })?;
-    app.settings = files.read(&app.settings);
-    Ok(file)
+    let now = files.read(&app.settings);
+    let before = std::mem::replace(&mut app.settings, now);
+    Ok((file, session::settings_changed(p, app, &before)))
 }
 
 /// The colour theme chosen (`workbench.colorTheme`; empty: the system's light or dark).
@@ -988,16 +992,14 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
         "context" => send(out, context_detail(p)),
         "set_setting" => {
             let key = m["key"].as_str().unwrap_or("");
-            let root = p.agent.ctx.workspace.root().to_path_buf();
             // Whose it is: the person's (the default), the project's own file, or VS Code's beside it.
             let layer = match m["where"].as_str() {
                 Some("project") => ca_settings::Layer::Project,
                 Some("workspace") => ca_settings::Layer::Workspace,
                 _ => ca_settings::Layer::User,
             };
-            let before = app.settings.clone();
-            match keep_setting(app, &root, key, &m["value"], layer, m["lang"].as_str()) {
-                Ok(file) => {
+            match keep_setting(app, p, key, &m["value"], layer, m["lang"].as_str()) {
+                Ok((file, said)) => {
                     let mut kept = json!({"type": "setting_kept", "key": key, "value": m["value"], "file": file.display().to_string()});
                     for echoed in ["lang", "where"] {
                         if m[echoed].is_string() {
@@ -1010,8 +1012,8 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
                     if key == ca_settings::schema::COLOR_THEME.key {
                         send(out, json!({"type": "theme", "theme": theme(app)}));
                     }
-                    // The session takes what bears on its permissions at once.
-                    if let Some(said) = session::settings_changed(p, app, &before) {
+                    // The session took what bears on its permissions.
+                    if let Some(said) = said {
                         ide_ext::say(out, &said);
                     }
                     send(out, status(p, sh));

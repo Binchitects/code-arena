@@ -1,7 +1,8 @@
 //! What the IDE's Settings say of permissions reaches the session at once, against the program as people run it: a
 //! deny rule kept in Settings refuses the next call with no new session, the mode kept there is the session's, a rule
 //! said in the session stays when the setting changes again, keeping another setting leaves a mode chosen for the
-//! session alone, and the sandbox asked for is taken (or said not to be there).
+//! session alone, a deny written into settings.json while the IDE is open refuses at once too, and the sandbox asked
+//! for is taken (or said not to be there). The New Task form is told the modes a task would work in.
 
 use std::io::BufRead;
 use std::path::Path;
@@ -162,7 +163,8 @@ async fn permissions_mode_and_sandbox_kept_in_settings_reach_the_running_session
     let folder = tempfile::tempdir().expect("folder");
     let (_child, mut page) = ide(home.path(), folder.path(), &gateway.uri()).await;
     let page = &mut page;
-    until(page, |v| v["type"] == "state").await;
+    let state = until(page, |v| v["type"] == "state").await.pop().expect("state");
+    assert_eq!(state["task_modes"], json!({"reading": "plan", "editing": "auto-edit"}));
 
     // Auto-edit: an edit runs unasked.
     write(page, "a.txt").await;
@@ -177,7 +179,8 @@ async fn permissions_mode_and_sandbox_kept_in_settings_reach_the_running_session
 
     // The mode kept in Settings is the session's at once: the next edit asks.
     set(page, "agent.mode", json!("ask")).await;
-    assert_eq!(mode(page).await, "ask");
+    let status = until(page, |v| v["type"] == "status").await.pop().expect("status");
+    assert_eq!((&status["mode"], &status["task_modes"]["editing"]), (&json!("ask"), &json!("ask")), "{status}");
     let ask = write(page, "c.txt").await.pop().expect("ask");
     assert_eq!(ask["type"], "ask", "{ask}");
     say(page, json!({"type": "answer", "id": ask["id"], "answer": "no"})).await;
@@ -209,8 +212,31 @@ async fn permissions_mode_and_sandbox_kept_in_settings_reach_the_running_session
     set(page, "workbench.colorTheme", json!("Default Dark Modern")).await;
     assert_eq!(mode(page).await, "auto-edit");
 
+    // A deny written into settings.json while the IDE is open: once the file is read again, the next edit it covers
+    // is refused.
+    let file = home.path().join("config").join("settings.json");
+    let mut settings: Value = serde_json::from_str(&std::fs::read_to_string(&file).expect("read")).expect("json");
+    settings["permissions"] = json!({"deny": ["write_file(e.txt)", "write_file(f.txt)"]});
+    std::fs::write(&file, settings.to_string()).expect("write");
+    // The watcher says the settings again, then the file's text; the session's status follows the settings, before
+    // or after the text.
+    let said = until(page, |v| {
+        v["type"] == "user_file" && v["text"].as_str().is_some_and(|t| t.contains("write_file(f.txt)"))
+    })
+    .await;
+    let at = said.iter().rposition(|v| v["type"] == "settings").expect("said again");
+    if !said[at..].iter().any(|v| v["type"] == "status") {
+        until(page, |v| v["type"] == "status").await;
+    }
+    let turn = write(page, "f.txt").await;
+    assert!(!turn.iter().any(|v| v["type"] == "ask"), "{turn:?}");
+    assert!(!folder.path().join("f.txt").exists());
+    assert!(result_of(&seen, "f.txt").contains("a kept rule refuses it"), "{}", result_of(&seen, "f.txt"));
+
     // The sandbox asked for is the session's, or the person is told there is none here and nothing changed.
     say(page, json!({"type": "set_setting", "key": "tools.sandbox", "value": "on"})).await;
+    // What the session says of it comes between the setting kept and the status after it.
+    until(page, |v| v["type"] == "setting_kept").await;
     let said = until(page, |v| v["type"] == "status").await;
     say(page, json!({"type": "sandbox"})).await;
     let sandbox = until(page, |v| v["type"] == "sandbox").await.pop().expect("sandbox");
