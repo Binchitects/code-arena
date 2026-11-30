@@ -39,7 +39,8 @@ pub enum LlmError {
 }
 
 /// A model as the gateway describes it (`/v1/model/info`, when it shares it).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ModelInfo {
     pub id: String,
     /// Its window, in tokens.
@@ -170,24 +171,29 @@ impl Gateway {
 
     /// The models the key may use (`/v1/models`), with their windows where `/v1/model/info` says them. Models that
     /// are not for chat (embeddings, speech) are left out.
+    /// Arena and each provider are asked at once, so a slow one costs its own wait only; the list keeps Arena's
+    /// first, then the providers' in their order.
     pub async fn models(&self) -> Result<Vec<ModelInfo>, LlmError> {
+        let providers = futures_util::future::join_all(self.providers.iter().map(|(p, k)| self.provider_models(p, k)));
+        let arena = async { if self.primary { Some(self.arena_models().await) } else { None } };
+        let (answers, mine) = futures_util::future::join(providers, arena).await;
         let mut theirs = Vec::new();
         let mut first_err = None;
-        for (p, k) in &self.providers {
-            match self.provider_models(p, k).await {
+        for a in answers {
+            match a {
                 Ok(m) => theirs.extend(m),
                 Err(e) => {
                     first_err.get_or_insert(e);
                 }
             }
         }
-        if !self.primary {
+        let Some(mine) = mine else {
             return match (theirs.is_empty(), first_err) {
                 (true, Some(e)) => Err(e),
                 _ => Ok(theirs),
             };
-        }
-        let mut mine = self.arena_models().await?;
+        };
+        let mut mine = mine?;
         mine.extend(theirs);
         Ok(mine)
     }
@@ -731,6 +737,57 @@ mod tests {
             }
         );
         assert_eq!(models[1].id, "bare");
+    }
+
+    /// A gateway that answers its first request only once the other has one too; each later one at once.
+    async fn waits_for_the_other(body: &'static str, both: std::sync::Arc<tokio::sync::Barrier>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let at = format!("http://{}", listener.local_addr().expect("address"));
+        let first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = listener.accept().await {
+                let (both, first) = (both.clone(), first.clone());
+                tokio::spawn(async move {
+                    let mut got = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match c.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => got.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        both.wait().await;
+                    }
+                    let listing = got.starts_with(b"GET /v1/models ");
+                    let (status, body) = if listing { ("200 OK", body) } else { ("404 Not Found", "{}") };
+                    let reply = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = c.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        at
+    }
+
+    #[tokio::test]
+    async fn models_asks_arena_and_each_provider_at_once() {
+        let both = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let arena = waits_for_the_other(r#"{"data": [{"id": "qwen"}]}"#, both.clone()).await;
+        let theirs = waits_for_the_other(r#"{"data": [{"id": "m1"}]}"#, both).await;
+        let mut g = Gateway::new(&arena, Secret::new("sk-test"), None).expect("gateway");
+        let local = Provider::parse("local", &serde_json::json!({"kind": "openai", "url": theirs})).expect("provider");
+        g.set_providers(vec![(local, Secret::new("sk-local"))]);
+        // Asked one after the other, the provider would wait for Arena's request for good (its own 20 s).
+        let models = tokio::time::timeout(Duration::from_secs(10), g.models())
+            .await
+            .expect("both asked at once")
+            .expect("models");
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["qwen", "local:m1"]);
     }
 
     #[tokio::test]
