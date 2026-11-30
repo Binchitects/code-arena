@@ -135,8 +135,7 @@ impl Ui {
         if let Some(s) = self.sizes.with_untracked(|m| m.get(&id).copied()) {
             return s;
         }
-        let first = dock::FIRST_SIZES.iter().find(|(i, _)| *i == id).map(|(_, s)| *s).unwrap_or(dock::NEW_SIZE);
-        let s = self.scope.create_rw_signal(first);
+        let s = self.scope.create_rw_signal(dock::first_size(id));
         self.sizes.update(|m| {
             m.insert(id, s);
         });
@@ -231,9 +230,15 @@ impl Ui {
         }
     }
 
+    /// Reset View Locations: the mode's first layout (Workflow's or Coding's).
     pub fn reset_dock(&self) {
-        self.dock.set(Dock::default());
+        self.dock.set(crate::workbench_mode::first_dock(*self));
         self.hidden.update(|h| h.clear());
+        self.close_floating();
+    }
+
+    /// The floating views' windows closed (their views stay floating in the dock).
+    pub fn close_floating(&self) {
         for (_, w) in WINDOWS.with(|w| std::mem::take(&mut *w.borrow_mut())) {
             floem::close_window(w);
         }

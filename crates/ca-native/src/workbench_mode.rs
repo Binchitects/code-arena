@@ -1,0 +1,276 @@
+//! Workflow and Coding mode: two layouts of one workbench. Workflow has the chat first and the Automation view
+//! shown; Coding is VS Code's. A switch swaps only the layout (where the views are, the groups hidden, the parts'
+//! sizes, `Ui::layout_state`): what is open, the draft, the turn, the jobs and the terminals stay as they are. The
+//! folder's mode and each mode's layout are kept by the session (`workbench_mode` and `view_layouts` in `state`); the
+//! window holds the layouts of the modes not shown, so a switch is made at once, here, and the session told.
+//!
+//! What every part has (`register`, `take`) is said in `ext.rs`.
+
+use std::collections::HashMap;
+
+use floem::IntoView;
+use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith};
+use floem::style::CursorStyle;
+use floem::views::{Decorators, h_stack, label};
+use serde_json::{Value, json};
+
+use crate::commands::{self, command};
+use crate::dock::Dock;
+use crate::ext::State;
+use crate::icons::icon;
+use crate::state::{Send, Ui};
+use crate::statusbar::{self, Side};
+use crate::widgets::tip::tooltip;
+
+pub const WORKFLOW: &str = "workbench.action.switchToWorkflowMode";
+pub const CODING: &str = "workbench.action.switchToCodingMode";
+pub const TOGGLE: &str = "workbench.action.toggleWorkbenchMode";
+
+/// The workbench's mode (the permission mode is another thing: `Ui::mode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Mode {
+    Workflow,
+    Coding,
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Workflow => "workflow",
+            Mode::Coding => "coding",
+        }
+    }
+
+    pub fn parse(v: &Value) -> Option<Mode> {
+        match v.as_str()? {
+            "workflow" => Some(Mode::Workflow),
+            "coding" => Some(Mode::Coding),
+            _ => None,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Mode::Workflow => "Workflow",
+            Mode::Coding => "Coding",
+        }
+    }
+
+    fn other(self) -> Mode {
+        match self {
+            Mode::Workflow => Mode::Coding,
+            Mode::Coding => Mode::Workflow,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Bench {
+    now: RwSignal<Mode>,
+    /// The layouts of the modes not shown, as `Ui::layout_state` gives them.
+    others: RwSignal<HashMap<Mode, Value>>,
+}
+
+impl State for Bench {
+    fn new(ui: Ui) -> Self {
+        Bench { now: ui.scope.create_rw_signal(Mode::Coding), others: ui.scope.create_rw_signal(HashMap::new()) }
+    }
+}
+
+/// The mode shown.
+pub fn now(ui: Ui) -> Mode {
+    ui.state::<Bench>().now.get_untracked()
+}
+
+/// The mode's first layout, with the views that are in the window.
+pub fn first_dock(ui: Ui) -> Dock {
+    match now(ui) {
+        Mode::Workflow => Dock::workflow(&crate::layout::ready()),
+        Mode::Coding => Dock::default(),
+    }
+}
+
+/// The mode switched to, here and at once: the leaving layout kept (for this mode, and by the session under its
+/// mode), the coming one put in place. `tell`: the session is told (not when it is the one that said).
+fn switch(ui: Ui, to: Mode, send: &Send, tell: bool) {
+    let me = ui.state::<Bench>();
+    let from = me.now.get_untracked();
+    if from == to {
+        return;
+    }
+    if ui.loaded.get_untracked() {
+        send(json!({"type": "keep_view_state", "state": ui.view_state()}));
+    }
+    let leaving = ui.layout_state();
+    let mut coming = Value::Null;
+    me.others.update(|o| {
+        o.insert(from, leaving);
+        coming = o.remove(&to).unwrap_or(Value::Null);
+    });
+    me.now.set(to);
+    ui.restore_layout(&coming);
+    if tell {
+        send(json!({"type": "workbench_mode", "mode": to.name()}));
+    }
+}
+
+pub fn register(_ui: Ui, _send: &Send) {
+    let is = |m: Mode| move |ui: Ui| now(ui) == m;
+    commands::add(
+        command(WORKFLOW, "View", "Switch to Workflow Mode", |ui, send| switch(ui, Mode::Workflow, send, true))
+            .when(is(Mode::Coding)),
+    );
+    commands::add(
+        command(CODING, "View", "Switch to Coding Mode", |ui, send| switch(ui, Mode::Coding, send, true))
+            .when(is(Mode::Workflow)),
+    );
+    commands::add(command(TOGGLE, "View", "Toggle Workflow and Coding Mode", |ui, send| {
+        switch(ui, now(ui).other(), send, true)
+    }));
+    {
+        use crate::menus::{Menu, VIEW, add, item};
+        add(Menu::TitleBar(VIEW), item(TOGGLE).title("Workflow or Coding Mode").group("2_parts").order(-3));
+    }
+    // The visible switch: the mode shown, and a click for the other.
+    statusbar::add("status.workbenchMode", Side::Left, 95, |ui, send| {
+        let t = ui.colors;
+        let me = ui.state::<Bench>();
+        let item =
+            h_stack((icon("layout", statusbar::ICON), label(move || format!("{} Mode", me.now.with(|m| m.title())))))
+                .style(|s| s.gap(4.0).items_center())
+                .on_click_stop(move |_| switch(ui, now(ui).other(), &send, true));
+        tooltip(item, move || label(move || format!("Switch to {} Mode", me.now.with(|m| m.other().title()))))
+            .style(move |s| statusbar::item(t, s).cursor(CursorStyle::Pointer))
+            .into_any()
+    });
+}
+
+pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
+    match m["type"].as_str().unwrap_or("") {
+        "state" => {
+            let to = Mode::parse(&m["workbench_mode"]).unwrap_or(Mode::Coding);
+            let me = ui.state::<Bench>();
+            if ui.loaded.get_untracked() {
+                // Another face chose while this one was away: its layout is the one sent.
+                if to != me.now.get_untracked() {
+                    me.others.update(|o| {
+                        o.insert(to, m["view_state"].clone());
+                    });
+                    switch(ui, to, send, false);
+                }
+                return false;
+            }
+            // The first look: the window's own `restore` puts the mode's layout in place, by the mode set here.
+            let others = m["view_layouts"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, v)| Some((Mode::parse(&json!(k))?, v.clone())))
+                .filter(|(k, _)| *k != to)
+                .collect();
+            me.others.set(others);
+            me.now.set(to);
+            if let Some(why) = m["view_state_problem"].as_str() {
+                crate::widgets::toast::warning(ui, why);
+            }
+        }
+        "workbench_mode" => {
+            if let Some(to) = Mode::parse(&m["mode"]) {
+                switch(ui, to, send, false);
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::layout::View;
+
+    fn window() -> (Ui, Send, Rc<RefCell<Vec<Value>>>) {
+        let ui = Ui::new();
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let send: Send = {
+            let to = said.clone();
+            Rc::new(move |v: Value| to.borrow_mut().push(v))
+        };
+        register(ui, &send);
+        (ui, send, said)
+    }
+
+    #[test]
+    fn a_switch_swaps_only_the_layout_and_back_gives_each_modes_own() {
+        crate::layout::also_ready(&[View::Automation]);
+        let (ui, send, said) = window();
+        let state = json!({"type": "state", "workbench_mode": "coding", "view_state": {}, "view_layouts": {}});
+        ui.take(&state, &send);
+        ui.loaded.set(true);
+        assert_eq!(now(ui), Mode::Coding);
+        assert_eq!(ui.dock.get_untracked(), Dock::default());
+        // Coding's layout changed: the panel hidden, the side bar wider. What is open is the modes' both.
+        ui.toggle_group_of(View::Terminal);
+        ui.size(2).set(333.0);
+        ui.draft.set("next".into());
+        let coding = ui.layout_state();
+        said.borrow_mut().clear();
+        assert!(commands::run(ui, &send, TOGGLE));
+        assert_eq!(now(ui), Mode::Workflow);
+        // The leaving look kept for coding first, then the session told.
+        let told: Vec<Value> = said.borrow().clone();
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told[0]["type"], "keep_view_state");
+        assert_eq!(told[0]["state"]["workbench_mode"], "coding");
+        assert_eq!(told[0]["state"]["hidden"], coding["hidden"]);
+        assert_eq!(told[1], json!({"type": "workbench_mode", "mode": "workflow"}));
+        // Workflow's first layout, nothing hidden, the first sizes; the draft as it was.
+        assert_eq!(ui.dock.get_untracked(), Dock::workflow(&crate::layout::ready()));
+        assert!(ui.hidden.get_untracked().is_empty());
+        assert_eq!(ui.size(2).get_untracked(), crate::dock::first_size(2));
+        assert_eq!(ui.draft.get_untracked(), "next");
+        assert_eq!(ui.view_state()["workbench_mode"], "workflow");
+        // Back: coding's own layout again.
+        ui.size(5).set(500.0);
+        assert!(commands::run(ui, &send, CODING));
+        assert_eq!(now(ui), Mode::Coding);
+        let back = ui.layout_state();
+        assert_eq!(
+            (&back["dock"], &back["hidden"], &back["sizes"]["2"]),
+            (&coding["dock"], &coding["hidden"], &json!(333.0))
+        );
+        assert_eq!(ui.size(5).get_untracked(), crate::dock::first_size(5), "workflow's size not carried over");
+        // The session's word that another face chose: switched, the session not told again.
+        said.borrow_mut().clear();
+        ui.take(&json!({"type": "workbench_mode", "mode": "workflow"}), &send);
+        assert_eq!(now(ui), Mode::Workflow);
+        assert_eq!(ui.size(5).get_untracked(), 500.0, "workflow's own sizes");
+        assert!(said.borrow().iter().all(|m| m["type"] != "workbench_mode"), "{:?}", said.borrow());
+        crate::layout::also_ready(&[]);
+    }
+
+    #[test]
+    fn the_first_look_is_the_folders_mode_with_its_layout_and_a_look_not_used_is_told() {
+        crate::layout::also_ready(&[View::Automation]);
+        let (ui, send, _) = window();
+        let coding = Dock::default().docked(View::Search, crate::dock::EDITOR, crate::dock::Side::Bottom).to_json();
+        let state = json!({"type": "state", "workbench_mode": "workflow", "view_state": {"draft": "hi"},
+                           "view_layouts": {"coding": {"dock": coding}},
+                           "view_state_problem": "The layout kept for this folder could not be used."});
+        ui.take(&state, &send);
+        assert_eq!(now(ui), Mode::Workflow);
+        assert_eq!(ui.dock.get_untracked(), Dock::workflow(&crate::layout::ready()), "workflow's first layout");
+        assert_eq!(crate::widgets::toast::count(ui), 1, "told");
+        ui.loaded.set(true);
+        assert!(commands::run(ui, &send, CODING));
+        assert_eq!(ui.dock.get_untracked().to_json(), coding, "coding's kept layout");
+        // Reset View Locations: the mode's own first layout.
+        assert!(commands::run(ui, &send, WORKFLOW));
+        ui.reset_dock();
+        assert_eq!(ui.dock.get_untracked(), Dock::workflow(&crate::layout::ready()));
+        crate::layout::also_ready(&[]);
+    }
+}

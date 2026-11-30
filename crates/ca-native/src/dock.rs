@@ -191,25 +191,35 @@ impl Dock {
     /// bar is part 2, the panel 4 and the secondary side bar 5, whichever views there are (their first sizes are
     /// kept by those numbers).
     pub fn of(views: &[View]) -> Dock {
+        Dock::first(views, false)
+    }
+
+    /// Workflow mode's first layout of these views: the chat first, at the window's left, then the side bar with
+    /// the Automation view first and shown, then the editor over the panel. The parts keep the numbers (and so the
+    /// first sizes) they have in [`Dock::of`].
+    pub fn workflow(views: &[View]) -> Dock {
+        Dock::first(views, true)
+    }
+
+    fn first(views: &[View], workflow: bool) -> Dock {
         let group = |id: u32, home: Home| {
-            let mine: Vec<View> = HOMES
+            let mut mine: Vec<View> = HOMES
                 .into_iter()
                 .filter(|(h, _)| *h == home)
                 .flat_map(|(_, all)| all.iter().copied())
                 .filter(|v| views.contains(v))
                 .collect();
+            if workflow && let Some(at) = mine.iter().position(|v| *v == View::Automation) {
+                let automation = mine.remove(at);
+                mine.insert(0, automation);
+            }
             let active = mine.first().copied().unwrap_or(View::Files);
             Node::Tabs { id, views: mine, active }
         };
-        let root = Node::Split {
-            id: 1,
-            dir: Dir::Row,
-            kids: vec![
-                group(2, Home::Side),
-                Node::Split { id: 3, dir: Dir::Column, kids: vec![Node::Editor, group(4, Home::Panel)] },
-                group(5, Home::Secondary),
-            ],
-        };
+        let (side, secondary) = (group(2, Home::Side), group(5, Home::Secondary));
+        let editor = Node::Split { id: 3, dir: Dir::Column, kids: vec![Node::Editor, group(4, Home::Panel)] };
+        let kids = if workflow { vec![secondary, side, editor] } else { vec![side, editor, secondary] };
+        let root = Node::Split { id: 1, dir: Dir::Row, kids };
         // A place with no view is taken out (and the split left with one part folded), nothing put back.
         Dock { root, next: 6, floating: Vec::new() }.tidied_for(views, false)
     }
@@ -623,8 +633,14 @@ impl Dock {
         json!({"root": node(&self.root), "next": self.next, "floating": self.floating.iter().map(|v| v.id()).collect::<Vec<_>>()})
     }
 
-    /// A dock kept before, read kindly: what it lacks put right; one kept in another form (or none) is the default.
+    /// [`Dock::read`], or the default (the tests' shorthand: the window falls back to the mode's own first layout).
+    #[cfg(test)]
     pub fn from_json(v: &Value) -> Dock {
+        Dock::read(v).unwrap_or_default()
+    }
+
+    /// A dock kept before, read kindly: what it lacks put right; none when it was kept in another form (or not).
+    pub fn read(v: &Value) -> Option<Dock> {
         fn node(v: &Value) -> Option<Node> {
             if v["editor"] == true {
                 return Some(Node::Editor);
@@ -642,19 +658,16 @@ impl Dock {
             };
             Some(Node::Split { id, dir, kids: v["kids"].as_array()?.iter().filter_map(node).collect() })
         }
-        match node(&v["root"]) {
-            Some(root) => {
-                let floating = v["floating"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|x| x.as_str().and_then(View::from_id))
-                    .collect();
-                Dock { root, next: v["next"].as_u64().unwrap_or(0) as u32, floating }.normalized()
-            }
-            None => Dock::default(),
-        }
+        let root = node(&v["root"])?;
+        let floating =
+            v["floating"].as_array().into_iter().flatten().filter_map(|x| x.as_str().and_then(View::from_id)).collect();
+        Some(Dock { root, next: v["next"].as_u64().unwrap_or(0) as u32, floating }.normalized())
     }
+}
+
+/// A part's first size, by its number: the default tree's own (`FIRST_SIZES`), or a new group's.
+pub fn first_size(id: u32) -> f64 {
+    FIRST_SIZES.iter().find(|(i, _)| *i == id).map(|(_, s)| *s).unwrap_or(NEW_SIZE)
 }
 
 /// Visual Studio's guide on a part: five squares in a cross at its middle (the centre one joins its tabs).
@@ -932,6 +945,30 @@ mod tests {
         ok(&d);
         assert_eq!(d.group_of(Scm), None);
         assert_eq!(d.group_of(DebugConsole), None);
+    }
+
+    #[test]
+    fn workflow_modes_first_layout_has_the_chat_first_and_the_automation_view_shown() {
+        crate::layout::also_ready(&[Automation]);
+        let views = crate::layout::ready();
+        let d = Dock::workflow(&views);
+        ok(&d);
+        let Node::Split { dir: Dir::Row, kids, .. } = &d.root else { panic!("{d:?}") };
+        assert_eq!(kids.iter().map(Node::id).collect::<Vec<_>>(), [5, 2, 3], "the chat, the side bar, the editor");
+        assert!(matches!(d.find(5), Some(Node::Tabs { active: Agent, .. })), "{d:?}");
+        assert!(
+            matches!(d.find(2), Some(Node::Tabs { views, active: Automation, .. })
+                if views[0] == Automation && views[1] == Files),
+            "{d:?}"
+        );
+        assert_eq!(Dock::from_json(&d.to_json()), d, "kept as any layout is");
+        // Coding's is VS Code's, as before; without the Automation view, workflow's side bar is as coding's.
+        assert!(matches!(Dock::of(&views).find(2), Some(Node::Tabs { active: Files, .. })));
+        crate::layout::also_ready(&[]);
+        let plain = Dock::workflow(&crate::layout::ready());
+        ok(&plain);
+        assert_eq!(plain.find(2), Dock::default().find(2));
+        assert_eq!(Dock::read(&Value::Null), None, "nothing kept is no layout, so a mode's own first one is used");
     }
 
     #[test]

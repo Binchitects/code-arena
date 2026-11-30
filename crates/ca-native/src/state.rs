@@ -536,8 +536,34 @@ impl Ui {
         });
     }
 
-    /// The look kept for this folder: where its views are, its parts' sizes.
+    /// The look kept for this folder: what both modes share (what is open, the draft, the parts' own choices), the
+    /// mode's own layout ([`Ui::layout_state`]), and the mode it is the look of (`workbench_mode`).
     pub fn view_state(&self) -> Value {
+        let mut v = self.shared_view_state();
+        if let (Some(v), Value::Object(own)) = (v.as_object_mut(), self.layout_state()) {
+            v.extend(own);
+            v.insert("workbench_mode".into(), json!(crate::workbench_mode::now(*self).name()));
+        }
+        v
+    }
+
+    /// The mode's own layout: where the views are, the groups hidden, the parts' sizes. A switch of mode swaps
+    /// only this.
+    pub fn layout_state(&self) -> Value {
+        // In Zen mode, the groups hidden before it (`layout_commands`): a start after it shows them.
+        let mut hidden: Vec<u32> = crate::layout_commands::kept_hidden(*self).into_iter().collect();
+        hidden.sort();
+        json!({
+            "dock": self.dock.get_untracked().to_json(),
+            "hidden": hidden,
+            "sizes": self.sizes.with_untracked(|m| {
+                m.iter().map(|(id, s)| (id.to_string(), json!(s.get_untracked()))).collect::<serde_json::Map<_, _>>()
+            }),
+        })
+    }
+
+    /// What both modes share of the look.
+    fn shared_view_state(&self) -> Value {
         let editors: Vec<String> =
             self.tabs.with_untracked(|t| t.iter().filter(|t| t.is_file()).map(|t| t.path.clone()).collect());
         // The tabs that are not files and are kept all the same (`editor::kinds`).
@@ -547,20 +573,12 @@ impl Ui {
         let tabs: Vec<String> = self.tabs.with_untracked(|t| {
             t.iter().map(|t| &t.path).filter(|p| editors.contains(p) || kind_tabs.contains(p)).cloned().collect()
         });
-        // In Zen mode, the groups hidden before it (`layout_commands`): a start after it shows them.
-        let mut hidden: Vec<u32> = crate::layout_commands::kept_hidden(*self).into_iter().collect();
-        hidden.sort();
         json!({
             "editors": editors,
             "kind_tabs": kind_tabs,
             "tabs": tabs,
             "active": active,
             "groups": crate::editor::groups::kept(*self),
-            "dock": self.dock.get_untracked().to_json(),
-            "hidden": hidden,
-            "sizes": self.sizes.with_untracked(|m| {
-                m.iter().map(|(id, s)| (id.to_string(), json!(s.get_untracked()))).collect::<serde_json::Map<_, _>>()
-            }),
             "draft": self.draft.get_untracked(),
             "search": crate::search::kept(*self),
             "activity_bar": crate::activity_bar::kept(*self),
@@ -589,8 +607,14 @@ impl Ui {
         // The kept tabs that are not files, each made again by its kind; one of them shown last is shown again
         // once the files have come.
         crate::editor::kinds::restore_all(*self, send, v);
-        // A layout kept in the old form (three containers) is read as the default.
-        let dock = Dock::from_json(&v["dock"]);
+        self.restore_layout(v);
+    }
+
+    /// A mode's own layout put in place ([`Ui::layout_state`]): none kept (or one kept in the old form, three
+    /// containers) is the mode's first layout. Every part's size is the one kept, or its first: no size is carried
+    /// over from the layout before.
+    pub fn restore_layout(&self, v: &Value) {
+        let dock = Dock::read(&v["dock"]).unwrap_or_else(|| crate::workbench_mode::first_dock(*self));
         let mut groups = Vec::new();
         dock.root.groups(&mut groups);
         self.hidden.set(
@@ -602,12 +626,24 @@ impl Ui {
                 .filter(|g| groups.contains(g))
                 .collect(),
         );
+        self.close_floating();
         self.dock.set(dock);
         self.open_floating();
-        for (id, size) in v["sizes"].as_object().into_iter().flatten() {
-            if let (Ok(id), Some(x)) = (id.parse::<u32>(), size.as_f64().filter(|x| x.is_finite())) {
-                self.size(id).set(x.clamp(77.0, 4000.0));
+        let kept: HashMap<u32, f64> = v["sizes"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, size)| Some((id.parse::<u32>().ok()?, size.as_f64().filter(|x| x.is_finite())?)))
+            .collect();
+        let made: Vec<u32> = self.sizes.with_untracked(|m| m.keys().copied().collect());
+        for id in made.into_iter().filter(|id| !kept.contains_key(id)) {
+            let first = crate::dock::first_size(id);
+            if self.size(id).get_untracked() != first {
+                self.size(id).set(first);
             }
+        }
+        for (id, x) in kept {
+            self.size(id).set(x.clamp(77.0, 4000.0));
         }
     }
 

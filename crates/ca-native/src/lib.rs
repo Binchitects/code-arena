@@ -114,6 +114,7 @@ mod update;
 mod vm_login;
 mod widgets;
 mod workbench;
+mod workbench_mode;
 mod workspaces;
 
 pub use model::summary;
@@ -169,7 +170,7 @@ type Then = Box<dyn FnOnce()>;
 type Later = Rc<dyn Fn(std::time::Duration, Then)>;
 
 /// The layout and the parts' sizes kept for the folder when they change: a moment after the last change (a sash
-/// dragged sends one, not one a pixel), and after the turn when one is running (the driver keeps it then).
+/// dragged sends one, not one a pixel), whether a turn runs or not (the driver keeps it at once either way).
 fn keep_view_state(ui: Ui, send: Send) {
     keep_view_state_by(ui, send, window_later());
 }
@@ -195,15 +196,14 @@ fn keep_view_state_by(ui: Ui, send: Send, later: Later) {
     });
     create_effect(move |_| {
         let g = generation.get();
-        let running = ui.running.get();
-        if !waiting.get_untracked() || running {
+        if !waiting.get_untracked() {
             return;
         }
         let send = send.clone();
         later(
             std::time::Duration::from_millis(500),
             Box::new(move || {
-                if generation.get_untracked() == g && !ui.running.get_untracked() && waiting.get_untracked() {
+                if generation.get_untracked() == g && waiting.get_untracked() {
                     waiting.set(false);
                     send(json!({"type": "keep_view_state", "state": ui.view_state()}));
                 }
@@ -352,15 +352,16 @@ mod tests {
         pass();
         assert_eq!(kept(), 2);
         assert_eq!(hidden(), Some(json!([])));
-        // A change made while a turn runs is kept once the turn has ended.
+        // A change made while a turn runs is kept as any is, a moment later: a long turn does not hold it back.
         ui.running.set(true);
         ui.toggle_group_of(View::Agent);
-        pass();
         assert_eq!(kept(), 2);
-        ui.running.set(false);
         pass();
         assert_eq!(kept(), 3);
         assert_eq!(hidden(), Some(json!([5])));
+        ui.running.set(false);
+        pass();
+        assert_eq!(kept(), 3, "the turn's end is no change");
         // Nothing changed since: nothing more is kept.
         pass();
         assert_eq!(kept(), 3);

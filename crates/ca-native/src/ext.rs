@@ -236,6 +236,7 @@ pub const MODULES: &[Module] = &[
     module!(widgets::quick),
     module!(widgets::toast),
     module!(widgets::tree),
+    module!(workbench_mode),
     module!(workspaces),
     // The parts the window began with. They never take a message away.
     module!(activity_bar),
