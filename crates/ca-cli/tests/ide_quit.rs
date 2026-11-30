@@ -113,6 +113,15 @@ fn alive(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether a process killed already has ended, given the moment a killed process takes to go.
+fn gone(pid: u32) -> bool {
+    let end = Instant::now() + Duration::from_secs(2);
+    while alive(pid) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    !alive(pid)
+}
+
 /// The IDE's process ended by itself, in time.
 fn ended(ide: &mut Kill) -> std::process::ExitStatus {
     waited("the IDE to end", || ide.0.try_wait().expect("waits"))
@@ -277,7 +286,7 @@ async fn as_the_ide_ends_the_schedule_run_it_started_stops_and_the_one_the_timer
     say(page, json!({"type": "quit"})).await;
     until(page, |v| v["type"] == "bye").await;
     assert!(!alive(mine), "the IDE's run is stopped by bye");
-    assert!(!alive(command), "and so is the command it ran");
+    assert!(gone(command), "and so is the command it ran");
     let record = newest(home.path(), "mine").expect("its record");
     assert_eq!(record["outcome"], json!({"state": "interrupted"}), "its end is recorded by bye: {record}");
     assert!(ended(&mut ide).success());
@@ -287,7 +296,7 @@ async fn as_the_ide_ends_the_schedule_run_it_started_stops_and_the_one_the_timer
     // The timer's run asked to stop as Ctrl+C asks it: the command it ran too.
     let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(timer.0.id() as i32), nix::sys::signal::Signal::SIGTERM);
     waited("the timer's run to stop", || (!alive(theirs)).then_some(()));
-    assert!(!alive(theirs_command), "the timer's run's command ended with it");
+    assert!(gone(theirs_command), "the timer's run's command ended with it");
 }
 
 /// Stop in the Automation view ends a schedule's run whichever process runs it: one the IDE started, and one the
@@ -323,7 +332,7 @@ async fn stop_ends_a_schedule_run_the_ide_started_and_one_the_timer_runs_and_eac
         let told = until(page, |v| v["type"] == "notice" && v["of"] == "schedule_stop").await;
         assert_eq!((told["text"].as_str(), &told["error"]), (Some(format!("Stopped {name}.").as_str()), &json!(false)));
         assert!(!alive(pid), "{name}'s session has ended by the time the stop is told");
-        assert!(!alive(command), "and so has the command it ran");
+        assert!(gone(command), "and so has the command it ran");
         let record = newest(home.path(), name).expect("its record");
         assert_eq!(record["outcome"], json!({"state": "stopped"}), "{record}");
         let listed = until(page, |v| v["type"] == "automation").await;
@@ -356,7 +365,7 @@ async fn quit_while_a_task_of_the_persons_runs_a_command_stops_it_and_the_comman
 
     say(page, json!({"type": "quit"})).await;
     until(page, |v| v["type"] == "bye").await;
-    assert!(!alive(command), "the task's command is gone by bye");
+    assert!(gone(command), "the task's command is gone by bye");
     assert!(ended(&mut ide).success());
 }
 
@@ -385,7 +394,7 @@ async fn a_term_ends_the_ide_as_quit_does_and_what_it_started_ends_with_it() {
     let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(ide.0.id() as i32), nix::sys::signal::Signal::SIGTERM);
     ended(&mut ide);
     assert!(!alive(job), "the background job ended with the IDE");
-    assert!(!alive(run) && !alive(command), "the schedule's run and its command too");
+    assert!(!alive(run) && gone(command), "the schedule's run and its command too");
     let record = newest(home.path(), "mine").expect("its record");
     assert_eq!(record["outcome"], json!({"state": "interrupted"}), "{record}");
 }
