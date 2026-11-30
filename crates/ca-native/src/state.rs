@@ -776,7 +776,7 @@ impl Ui {
                 self.themes.set(all);
                 self.apply_theme();
             }
-            "behind" => send(json!({"type": "state"})),
+            "behind" | crate::inbox::THREAD_BEHIND => send(json!({"type": "state"})),
             _ => {}
         }
         crate::ext::taken(*self, m, send);

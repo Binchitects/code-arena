@@ -6,8 +6,8 @@
 //! [`WORDS_A_FRAME`] of them: taking words is quick, laying them out after is not (the clock of a slice does not see
 //! it), so the words of a burst are laid out and drawn over a few frames, a key typed meanwhile drawn between them.
 //! What waits is bounded: past [`MOST_WAITING`] messages (or [`MOST_WORDS`] bytes of words) the turn's own messages
-//! are let go and the window is told it is `behind` (it asks for the session's state, the turn so far said again),
-//! as when the session's channel itself leaves it behind.
+//! are let go and the window is told so ([`THREAD_BEHIND`]: it asks for the session's state, the turn so far said
+//! again).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -34,7 +34,12 @@ pub const MOST_WAITING: usize = 4096;
 /// The most bytes of an answer's words and thinking that wait (a terminal's output is held to its own most).
 pub const MOST_WORDS: usize = 64 << 20;
 
-/// The turn's own messages, which the session says again (`state` and the turn so far) once the window is `behind`:
+/// What the window is told when the turn's messages were let go: it asks for the state again (the turn so far said
+/// again with it). Not `behind`, which the session's channel says when every kind may be lost, and on which the
+/// terminals, the language servers and the debugger take up their own again too.
+pub const THREAD_BEHIND: &str = "thread_behind";
+
+/// The turn's own messages, which the session says again (`state` and the turn so far) once the window asks for it:
 /// what is let go when too much waits.
 const REBUILT: &[&str] =
     &["text", "reasoning", "thought", "tool_waiting", "tool_start", "tool_progress", "tool_end", "step_end"];
@@ -51,7 +56,8 @@ struct Queue {
     words: usize,
     /// The window was called to take what is waiting and has not yet found the queue empty.
     called: bool,
-    /// A `behind` waits: the turn's messages that come meanwhile are let go (the state it asks for says them again).
+    /// A `THREAD_BEHIND` waits: the turn's messages that come meanwhile are let go (the state it asks for says them
+    /// again).
     behind: bool,
     wake: Option<Wake>,
     /// How many messages were joined to the one before them (for the tests).
@@ -61,7 +67,7 @@ struct Queue {
 }
 
 impl Queue {
-    /// Past the most that may wait: the turn's own messages let go, and one `behind` put after the rest.
+    /// Past the most that may wait: the turn's own messages let go, and one `THREAD_BEHIND` put after the rest.
     /// Once behind, the turn's messages are let go as they come, and what else waits is what must be taken.
     fn bound(&mut self) {
         if self.behind || (self.waiting.len() <= MOST_WAITING && self.words <= MOST_WORDS) {
@@ -73,7 +79,7 @@ impl Queue {
         // Words are all let go: the first message, the one cut in pieces if any, is another now.
         (self.words, self.cut) = (0, 0);
         self.behind = true;
-        self.waiting.push_back(serde_json::json!({"type": "behind"}));
+        self.waiting.push_back(serde_json::json!({"type": THREAD_BEHIND}));
     }
 }
 
@@ -162,7 +168,7 @@ impl Inbox {
                     return Slice { taken, left: false };
                 };
                 q.words = q.words.saturating_sub(words_of(&m));
-                if m["type"] == "behind" {
+                if m["type"] == THREAD_BEHIND {
                     q.behind = false;
                 }
                 m
@@ -206,14 +212,14 @@ impl Inbox {
 
 /// The next piece of an answer's words (or thinking) whose words from `cut` on are longer than [`PIECE`]: cut after
 /// the last space or line's end within it (in a word only when it has none), a message as `m` is, and `cut` moved on
-/// past it. `m` itself is left as it is (its words are not copied each piece). Only a message of words alone (or of
-/// words said again, `replay`) is cut: one with more to it is taken whole.
+/// past it. `m` itself is left as it is (its words are not copied each piece). Only a message of words alone is cut:
+/// one with more to it is taken whole (words said again, as the state they follow is).
 fn piece(m: &Value, cut: &mut usize) -> Option<Value> {
     if !matches!(m["type"].as_str(), Some("text" | "reasoning")) {
         return None;
     }
     let o = m.as_object()?;
-    if !o.keys().all(|k| matches!(k.as_str(), "type" | "delta" | "replay")) {
+    if !o.keys().all(|k| matches!(k.as_str(), "type" | "delta")) {
         return None;
     }
     let words = o.get("delta")?.as_str()?.get(*cut..)?;
@@ -428,8 +434,9 @@ mod tests {
         // A message with more to it than words is taken whole.
         let long = "a ".repeat(PIECE);
         inbox.put(json!({"type": "text", "delta": long, "q": 2}));
-        // Words said again are cut, each piece said again too.
-        inbox.put(json!({"type": "reasoning", "delta": long, "replay": true}));
+        // Words said again to this window (the turn so far, after the state it asked for) are taken whole too, as the
+        // state before them is.
+        inbox.put(json!({"to_face": 0, "type": "reasoning", "delta": long, "replay": true}));
         // One word longer than a piece: cut in it, at a character's edge.
         inbox.put(json!({"type": "status"}));
         inbox.put(json!({"type": "text", "delta": "é".repeat(PIECE)}));
@@ -438,10 +445,9 @@ mod tests {
         assert_eq!(seen[0]["delta"].as_str().map(str::len), Some(2 * PIECE));
         assert_eq!(seen[0]["q"], 2);
         assert_eq!((seen[1]["type"].as_str(), seen[1]["replay"].as_bool()), (Some("reasoning"), Some(true)));
-        assert_eq!((seen[2]["type"].as_str(), seen[2]["replay"].as_bool()), (Some("reasoning"), Some(true)));
-        assert_eq!(seen[1]["delta"].as_str().map(str::len), Some(PIECE));
-        assert_eq!(seen[3]["type"], "status");
-        let cut: Vec<&str> = seen[4..].iter().filter_map(|m| m["delta"].as_str()).collect();
+        assert_eq!(seen[1]["delta"].as_str().map(str::len), Some(2 * PIECE));
+        assert_eq!(seen[2]["type"], "status");
+        let cut: Vec<&str> = seen[3..].iter().filter_map(|m| m["delta"].as_str()).collect();
         assert_eq!(cut.len(), 2);
         assert_eq!(cut[0].len(), PIECE);
         assert_eq!(cut.concat(), "é".repeat(PIECE));
@@ -466,7 +472,7 @@ mod tests {
         let mut seen = Vec::new();
         inbox.take(|| true, |m| seen.push(m));
         let kinds: Vec<&str> = seen.iter().filter_map(|m| m["type"].as_str()).collect();
-        assert_eq!(kinds, ["file", "behind", "ask"]);
+        assert_eq!(kinds, ["file", THREAD_BEHIND, "ask"]);
         assert_eq!(inbox.dropped(), MOST_WAITING + 1 + 10);
         // Behind taken: what comes now is kept again.
         inbox.put(json!({"type": "text", "delta": "again"}));
@@ -476,7 +482,7 @@ mod tests {
         inbox.put(json!({"type": "text", "delta": "w".repeat(MOST_WORDS + 1)}));
         let mut seen = Vec::new();
         inbox.take(|| true, |m| seen.push(m));
-        assert_eq!(seen, [json!({"type": "behind"})]);
+        assert_eq!(seen, [json!({"type": THREAD_BEHIND})]);
     }
 
     #[test]

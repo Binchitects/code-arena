@@ -300,12 +300,15 @@ fn window_later() -> Later {
 const FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// What is done once the window's next frame is drawn (and the events that came meanwhile handled), or `FRAME_WAIT`
-/// later when none is: once, whichever comes first.
+/// later when none is: once, whichever comes first (the frame, first, lets that timer go).
 fn after_frame() -> Later {
     Rc::new(|_, then| {
         let (painted, waited) = first_of(then);
-        floem::action::after_paint(painted);
-        floem::action::exec_after(FRAME_WAIT, move |_| waited());
+        let fallback = floem::action::exec_after(FRAME_WAIT, move |_| waited());
+        floem::action::after_paint(move || {
+            fallback.cancel();
+            painted();
+        });
     })
 }
 
@@ -522,6 +525,27 @@ mod tests {
         assert_eq!(written, taken - 1, "the words written once a piece");
         assert!(answer.text.get_untracked().ends_with(" w499"));
         ext::after("test.burst", |_, _, _| {});
+    }
+
+    /// The turn's messages let go for want of room: the window asks for the state again (which says the turn so far),
+    /// and its terminals, language servers and debugger are left as they are, which the session's channel left behind
+    /// would have each take up again.
+    #[test]
+    fn the_turns_messages_let_go_ask_for_the_state_again_and_nothing_more() {
+        let ui = Ui::new();
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let send: Send = {
+            let to = said.clone();
+            Rc::new(move |v: Value| to.borrow_mut().push(v))
+        };
+        let kinds = |said: &Rc<RefCell<Vec<Value>>>| -> Vec<String> {
+            said.borrow_mut().drain(..).filter_map(|v| v["type"].as_str().map(str::to_string)).collect()
+        };
+        ui.take(&json!({"type": inbox::THREAD_BEHIND}), &send);
+        assert_eq!(kinds(&said), ["state"]);
+        ui.take(&json!({"type": "behind"}), &send);
+        let all = kinds(&said);
+        assert!(all.contains(&"state".to_string()) && all.contains(&"terms".to_string()), "{all:?}");
     }
 
     /// What a slice leaves waits for the next frame drawn, not for a timer that comes due while the slice is laid
