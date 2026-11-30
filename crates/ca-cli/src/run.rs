@@ -1,7 +1,9 @@
 //! `-p`: one answer, printed, then out. The answer on stdout, the progress on stderr. It cannot ask, so what would
 //! ask is refused unless the mode allows it; such a run ends with [`NEEDS_DECISION`] and lists those calls. Taken
 //! up again with `--resume SESSION --allow-once 'TOOL SUBJECT'`, the one call the person allowed runs, once; every
-//! other is refused as before, and the mode is the same.
+//! other is refused as before, and the mode is the same. A call is matched by its tool and its whole subject (a
+//! command, a path, a server tool's arguments as its question showed them), not by all it is asked with: an edit
+//! allowed by its path may write what it likes there.
 
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
@@ -80,7 +82,8 @@ pub struct RunArgs {
 }
 
 /// What a run that cannot ask answers: no, but for the call the person allowed (`--allow-once`), the first time
-/// it is asked about. The tool and the whole subject must match, so a call cut short or another is refused.
+/// it is asked about. The tool and the whole subject must match (not the rest of its arguments: an edit's content),
+/// so a call cut short or another is refused.
 struct AllowOnce {
     allowed: Option<(String, String)>,
     used: std::sync::atomic::AtomicBool,
@@ -99,6 +102,18 @@ impl AllowOnce {
             },
         };
         Ok(AllowOnce { allowed, used: Default::default() })
+    }
+
+    /// What the person is told when the call they allowed was never asked about (the run took another way, or
+    /// they named it otherwise than its run did): nothing ran by it.
+    fn unused(&self) -> Option<String> {
+        let (tool, subject) = self.allowed.as_ref()?;
+        (!self.used.load(std::sync::atomic::Ordering::SeqCst)).then(|| {
+            format!(
+                "The call allowed once was never asked about, so nothing ran by it: {tool} {subject}. It must name the \
+                 tool and the whole subject as needs_decision does (--output json has it whole)."
+            )
+        })
     }
 }
 
@@ -246,7 +261,7 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         bail!("the prompt is empty");
     }
     let goal = args.goal.as_deref().map(crate::goals::parse).transpose().map_err(anyhow::Error::msg)?;
-    let once = AllowOnce::new(args.allow_once.as_deref())?;
+    let once = Arc::new(AllowOnce::new(args.allow_once.as_deref())?);
     if once.allowed.is_some() && matches!(args.resume, Resume::New) {
         bail!("--allow-once lets a call of a run taken up again run: give --resume SESSION");
     }
@@ -267,7 +282,7 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         modelless: false,
         kept_account: false,
     };
-    let mut p = session::prepare(app, &opts, Arc::new(once), args.resume).await?;
+    let mut p = session::prepare(app, &opts, once.clone(), args.resume).await?;
     let model = p.agent.model.clone();
     // `-p "/NAME words"`: a command or a skill of the project's or yours.
     let prompt = if prompt.trim_start().starts_with('/') {
@@ -350,6 +365,9 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         sync.end_turn().await;
     }
     crate::session::say_notices(&p.notices, ui);
+    if let Some(said) = once.unused() {
+        ui.say(&ui.yellow(&said));
+    }
     let code = match &result {
         Err(_) => 1,
         Ok(_) if !refused.is_empty() => NEEDS_DECISION,
@@ -387,11 +405,24 @@ fn say_refused(ui: Ui, refused: &[ca_agent::Refused], mode: ca_agent::Mode, sess
         "Waiting for a decision: this run could not ask, so {} call(s) were not run (session {session}):",
         refused.len()
     )));
+    let mut cut = false;
     for r in refused {
-        let first: String = r.subject.lines().next().unwrap_or("").chars().take(200).collect();
-        ui.say(&format!("  {} {first}", r.tool));
+        let (line, whole) = first_line(&r.subject);
+        cut |= !whole;
+        ui.say(&format!("  {} {line}", r.tool));
+    }
+    if cut {
+        ui.say(&ui.dim("(… cut short here: --output json has each call whole, as --allow-once must name it)"));
     }
     ui.say(&ui.dim(&refused_hint(mode, session)));
+}
+
+/// A refused call's subject as stderr shows it: its first line, 200 characters at most, marked `…` when cut; and
+/// whether that is all of it.
+fn first_line(subject: &str) -> (String, bool) {
+    let first = subject.lines().next().unwrap_or("");
+    let shown: String = first.chars().take(200).collect();
+    if shown.len() == subject.len() { (shown, true) } else { (format!("{shown}…"), false) }
 }
 
 /// How the person lets refused calls run: one of them, once, in the same mode (`--allow-once`), or more in a wider
@@ -477,6 +508,26 @@ mod tests {
         let none = AllowOnce::new(None).expect("read");
         assert_eq!(none.ask(&asked("run_shell", "cargo test --all", &v)).await, None, "-p alone asks nobody");
         assert!(AllowOnce::new(Some("write_file")).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_person_is_told_when_the_call_they_allowed_was_never_asked_about() {
+        let v = json!({});
+        let once = AllowOnce::new(Some("run_shell cargo test --all")).expect("read");
+        let _ = once.ask(&asked("run_shell", "cargo test", &v)).await;
+        let said = once.unused().expect("told");
+        assert!(said.contains("never asked about") && said.contains("run_shell cargo test --all"), "{said}");
+        assert_eq!(once.ask(&asked("run_shell", "cargo test --all", &v)).await, Some(Answer::Yes));
+        assert_eq!(once.unused(), None, "it ran");
+        assert_eq!(AllowOnce::new(None).expect("read").unused(), None, "none was allowed");
+    }
+
+    #[test]
+    fn a_refused_subject_cut_short_on_stderr_says_so() {
+        assert_eq!(first_line("cargo test"), ("cargo test".to_string(), true));
+        assert_eq!(first_line("echo a\necho b"), ("echo a…".to_string(), false));
+        let long = "a".repeat(250);
+        assert_eq!(first_line(&long), (format!("{}…", "a".repeat(200)), false));
     }
 
     #[test]

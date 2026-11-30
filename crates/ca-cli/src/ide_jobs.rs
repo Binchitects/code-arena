@@ -19,10 +19,13 @@
 //!   the Automation view's Stop does (`schedule_stop`).
 //! - `job_answer{id, ask, answer: yes | no}` [T]: the question a job at work waits on answered (a background task's
 //!   or a loop's run's: nobody watches them, so a call that would ask waits on the job's row, and the job reads
-//!   `waiting` with its `question` and that question's number, `ask`, which the answer names: a late or repeated
-//!   answer never settles the question after it). Yes lets that one call run; no ends the job as failed, with the reason. There
-//!   is no "always": an answer here never widens the mode. Answered by `job_answer{id, text | error}`, then `jobs`
-//!   (which is also sent as a job begins and ends waiting).
+//!   `waiting` with its `question` (Laya's reading of a command on its second line), the call's `arguments` as the
+//!   turn's question shows them, and that question's number, `ask`, which the answer names: a late or repeated
+//!   answer never settles the question after it). Yes lets that one call run; no ends the job there, as failed,
+//!   with the reason (no later call of it runs). There is no "always": an answer here never widens the mode.
+//!   Answered by `job_answer{id, text | error}`, then `jobs`, which is also sent as a job begins and ends waiting,
+//!   as a task ends and as a loop's run is counted, listed as the driver has the session then. Of the lists sent,
+//!   none read before the last one sent comes after it.
 //! - `job_open{id}` [T]: where the job is shown, answered by `job_open{id, kind, …}` with one of `job` (the
 //!   agent's command: `job_output{id}`), `terminal`, `debug_session`, `agent_task` (`agent_task{id}`), `log` (a
 //!   schedule run's output), `arena_run` (`arena_agent_run_get{run}`) or `loop`; or `job_open{id, error}`.
@@ -63,16 +66,18 @@ impl Area for Here {
         let id = m["id"].as_str().unwrap_or("").to_string();
         match kind(&m) {
             "jobs" => {
-                tokio::task::spawn_blocking(move || send(&sh.out, message(&sh)));
+                let n = sh.kept.of::<Lists>().take();
+                tokio::task::spawn_blocking(move || tell(&sh, n));
             }
             "job_stop" => {
+                let n = sh.kept.of::<Lists>().take();
                 tokio::task::spawn_blocking(move || {
                     let reply = match stop(&sh, &id) {
                         Ok(text) => json!({"type": "job_stop", "id": id, "text": text}),
                         Err(e) => json!({"type": "job_stop", "id": id, "error": e}),
                     };
                     send(&sh.out, reply);
-                    send(&sh.out, message(&sh));
+                    tell(&sh, n);
                 });
             }
             "job_answer" => {
@@ -102,6 +107,36 @@ fn message(sh: &Shared) -> Value {
     json!({"type": "jobs", "items": list(sh)})
 }
 
+/// The `jobs` lists in the order they were asked for: each is read on a thread of its own, so one read earlier may
+/// be ready later, and it is then not sent, as a list read after it was.
+#[derive(Default)]
+struct Lists {
+    next: std::sync::atomic::AtomicU64,
+    sent: std::sync::Mutex<u64>,
+}
+
+impl Lists {
+    /// The number of a list about to be read.
+    fn take(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// List `n`, read: sent unless one read after it was sent already.
+    fn send(&self, n: u64, out: &tokio::sync::broadcast::Sender<String>, v: Value) {
+        let mut sent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+        if n > *sent {
+            *sent = n;
+            send(out, v);
+        }
+    }
+}
+
+/// List `n` read now and sent to the faces, unless a later one was sent first.
+fn tell(sh: &Shared, n: u64) {
+    let v = message(sh);
+    sh.kept.of::<Lists>().send(n, &sh.out, v);
+}
+
 /// Every job, newest first: each store's own, read as it is now, and waiting while a question of its waits.
 pub fn list(sh: &Shared) -> Vec<Job> {
     let mut all = shell_jobs(sh);
@@ -113,17 +148,17 @@ pub fn list(sh: &Shared) -> Vec<Job> {
     let asks = sh.kept.of::<crate::ide::Asks>();
     for j in all.iter_mut().filter(|j| !j.state.ended()) {
         if let Some((ask, q)) = asks.question(&j.id) {
-            (j.state, j.question, j.ask) = (State::Waiting, Some(q), Some(ask));
+            (j.state, j.question, j.ask, j.arguments) =
+                (State::Waiting, Some(q.question), Some(ask), Some(q.arguments));
         }
     }
     merged(all, recorded(&sh.paths.jobs_dir()))
 }
 
-/// The faces told every job again (off the driver's loop: the list reads files).
-fn changed(sh: &Shared) {
-    let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
-    let sh = sh.clone();
-    rt.spawn_blocking(move || send(&sh.out, message(&sh)));
+/// The faces told every job again, as the driver has them now: asked of the driver as a face asks, since the
+/// `Shared` a job was given is the session's as it was then (its mode, its session, its folder).
+pub fn changed(sh: &Shared) {
+    sh.post(json!({"type": "jobs"}));
 }
 
 /// `job_answer`: job `id`'s question `ask` answered yes or no. What was done, or why not.
@@ -163,16 +198,20 @@ struct JobAsker {
 
 /// The asker of job `job` (its id, `loop:2`), and where the reason comes when the person says no: the job then
 /// ends with it.
-pub fn asker(sh: &Shared, job: String, told: Told) -> (Arc<dyn Approver>, tokio::sync::oneshot::Receiver<String>) {
+pub fn asker(sh: &Shared, job: String, told: Told) -> crate::loops::Asker {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let a = JobAsker { job, sh: sh.clone(), told, denied: std::sync::Mutex::new(Some(tx)) };
     (Arc::new(a), rx)
 }
 
-/// Who the runs of the session's loops ask: each run's question waits on its loop's row (`loop:N`).
+/// Who the runs of the session's loops ask: each run's question waits on its loop's row (`loop:N`), and the row is
+/// told again as each run is counted.
 pub fn loop_asking(sh: &Shared) -> crate::loops::Asking {
-    let sh = sh.clone();
-    Arc::new(move |id| asker(&sh, format!("{}:{id}", Kind::Loop.name()), Box::new(|_| {})))
+    let (sh, ran) = (sh.clone(), sh.clone());
+    crate::loops::Asking {
+        ask: Arc::new(move |id| asker(&sh, format!("{}:{id}", Kind::Loop.name()), Box::new(|_| {}))),
+        ran: Arc::new(move |_| changed(&ran)),
+    }
 }
 
 /// A job's question while it waits: let go however its waiting ends (answered, or the job stopped meanwhile).
@@ -192,9 +231,16 @@ impl Drop for Waiting<'_> {
 #[async_trait::async_trait]
 impl Approver for JobAsker {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
-        // Whole: what is allowed is the call itself, not its first line.
+        // Whole: what is allowed is the call itself, not its first line; and Laya's reading, which may be why it
+        // asks. What it was asked with goes beside it, as the turn's card shows it (an edit's content).
         let question = format!("{} {}", q.title, q.subject);
-        let (id, rx) = self.sh.kept.of::<crate::ide::Asks>().put(Some((self.job.clone(), question.clone())));
+        let laya = q.risk.map(|r| format!("\n{}", r.line())).unwrap_or_default();
+        let asked = crate::ide::JobQuestion {
+            job: self.job.clone(),
+            question: format!("{question}{laya}"),
+            arguments: crate::ide::shown_arguments(q.arguments),
+        };
+        let (id, rx) = self.sh.kept.of::<crate::ide::Asks>().put(Some(asked));
         let waiting = Waiting { asker: self, id };
         (self.told)(Some(&question));
         changed(&self.sh);
@@ -206,6 +252,9 @@ impl Approver for JobAsker {
         if let Some(tx) = self.denied.lock().ok().and_then(|mut d| d.take()) {
             let _ = tx.send(format!("You did not allow it: {question}"));
         }
+        // Its run ends here, at the question: no later call of the same message runs (an edit the mode allows
+        // would, before the run saw the no). The one who asked drops the run from where it waits.
+        std::future::pending::<()>().await;
         Some(Answer::No)
     }
 }

@@ -2,7 +2,9 @@
 //! mode that edits waits on its job's row with the question; yes lets that one edit land and the next call waits
 //! again; an answer to a question already answered settles nothing; no ends the job as failed, with the reason; a
 //! turn of the session that ends meanwhile settles nothing; a task stopped while it waits lets its question go; and
-//! a loop's run in ask mode waits on the loop's row the same way.
+//! a loop's run in ask mode waits on the loop's row the same way, its row told as the driver has it now (the mode
+//! changed meanwhile), and a no ends that run as failed; and a no to the first of two calls of one message ends the
+//! run there, so the second does not run though the mode allows it.
 
 #![cfg(unix)]
 
@@ -133,8 +135,8 @@ fn last_persons(body: &Value) -> String {
 }
 
 /// A model whose task "write the notes" writes notes.txt, then more.txt, then reports; whose task "hold" writes
-/// held.txt; whose loop "keep the log" writes log.txt, then
-/// log2.txt; and that says "Done." to anything else.
+/// held.txt; whose loop "keep the log" writes log.txt, then log2.txt; whose task "run then write" runs a command and
+/// writes after.txt in one message; and that says "Done." to anything else.
 struct Model;
 
 impl wiremock::Respond for Model {
@@ -152,6 +154,15 @@ impl wiremock::Respond for Model {
                 "arguments": json!({"path": file, "content": "hi\n"}).to_string()}}]);
             stream(json!({"choices": [{"delta": {"tool_calls": call}, "finish_reason": "tool_calls"}]}))
         };
+        if asked.contains("run then write") && results == 0 {
+            let call = json!([
+                {"index": 0, "id": "r-ran", "function": {"name": "run_shell",
+                    "arguments": json!({"command": "touch ran.txt"}).to_string()}},
+                {"index": 1, "id": "w-after", "function": {"name": "write_file",
+                    "arguments": json!({"path": "after.txt", "content": "hi\n"}).to_string()}}
+            ]);
+            return stream(json!({"choices": [{"delta": {"tool_calls": call}, "finish_reason": "tool_calls"}]}));
+        }
         match (asked.contains("write the notes"), asked.contains("hold the file"), asked.contains("keep the log")) {
             (true, _, _) if results == 0 => writes("notes.txt"),
             (true, _, _) if results == 1 => writes("more.txt"),
@@ -163,13 +174,13 @@ impl wiremock::Respond for Model {
     }
 }
 
-/// The person's background task that may edit, started: its job's id.
-async fn task(page: &mut Page, prompt: &str) -> String {
+/// The person's background task that may edit, started in `mode`: its job's id.
+async fn task(page: &mut Page, prompt: &str, mode: &str) -> String {
     say(page, json!({"type": "agent_task_new", "prompt": prompt, "edits": true})).await;
     let started = until(page, |v| v["type"] == "agent_task_new").await;
     let id = started["id"].as_str().unwrap_or_else(|| panic!("started: {started}")).to_string();
     let row = until(page, |v| v["type"] == "agent" && v["id"] == id.as_str()).await;
-    assert_eq!(row["mode"], "ask", "{row}");
+    assert_eq!(row["mode"], mode, "{row}");
     id
 }
 
@@ -185,10 +196,11 @@ async fn a_task_in_ask_mode_waits_on_its_row_and_yes_lets_one_call_run_and_no_fa
     let state = until(page, |v| v["type"] == "state").await;
     let session = state["session"].as_str().expect("session").to_string();
 
-    let own = task(page, "write the notes").await;
+    let own = task(page, "write the notes", "ask").await;
     let id = format!("sub-agent:{session}/{own}");
     let j = waits_on(page, &id, "notes.txt").await;
     assert_eq!(j["question"], "Allow write_file to change this file? notes.txt", "{j}");
+    assert_eq!(j["arguments"]["content"], "hi\n", "what the edit writes is beside its question: {j}");
     let first = ask_of(&j);
     assert!(!root.join("notes.txt").exists(), "nothing lands before the answer");
 
@@ -242,7 +254,7 @@ async fn a_task_in_ask_mode_waits_on_its_row_and_yes_lets_one_call_run_and_no_fa
     assert_eq!(late["error"], "That job waits for no answer.", "{late}");
 
     // Stopped while it waits: it is stopped, and its question goes with it.
-    let own = task(page, "hold the file").await;
+    let own = task(page, "hold the file", "ask").await;
     let id = format!("sub-agent:{session}/{own}");
     let held = ask_of(&waits_on(page, &id, "held.txt").await);
     say(page, json!({"type": "job_stop", "id": id})).await;
@@ -262,15 +274,48 @@ async fn a_task_in_ask_mode_waits_on_its_row_and_yes_lets_one_call_run_and_no_fa
     let id = format!("loop:{n}");
     let j = waits_on(page, &id, "log.txt").await;
     assert_eq!(j["question"], "Allow write_file to change this file? log.txt", "{j}");
+    assert_eq!(j["scope"]["mode"], "ask", "{j}");
     assert!(!root.join("log.txt").exists(), "nothing lands before the answer");
+    // The session's mode changes while the run waits: the rows told from here on say so, as a list asked for does
+    // (its next run works in it), not as the session was when the loop began.
+    say(page, json!({"type": "mode", "mode": "auto-edit"})).await;
+    until(page, |v| v["type"] == "status" && v["mode"] == "auto-edit").await;
     let yes = answer(page, &id, ask_of(&j), "yes").await;
     assert_eq!(yes["text"], "Allowed once: Allow write_file to change this file? log.txt", "{yes}");
+    // Its run began in ask mode, so the next edit asks too.
     let j = waits_on(page, &id, "log2.txt").await;
+    assert_eq!(j["scope"]["mode"], "auto-edit", "told as the driver has it now: {j}");
     assert_eq!(std::fs::read_to_string(root.join("log.txt")).expect("landed"), "hi\n");
     let no = answer(page, &id, ask_of(&j), "no").await;
     assert_eq!(
         no["text"], "Not allowed: Allow write_file to change this file? log2.txt. Its run ends there, as failed.",
         "{no}"
     );
+    // The row is told the run failed once it is counted, with no question left on it.
+    let j = until(page, |v| {
+        job_in(v, &id).is_some_and(|j| j["result"].as_str().is_some_and(|r| r.contains("the last failed")))
+    })
+    .await;
+    let j = job_in(&j, &id).unwrap_or(Value::Null);
+    assert_eq!((&j["state"], &j["question"], &j["ask"]), (&json!("running"), &Value::Null, &Value::Null), "{j}");
     assert!(!root.join("log2.txt").exists());
+
+    // Auto-edit: a message of two calls, a command (which asks) and then an edit (which the mode allows). No to the
+    // command ends the run at it: the edit after it does not land.
+    let own = task(page, "run then write", "auto-edit").await;
+    let id = format!("sub-agent:{session}/{own}");
+    let j = until(page, |v| {
+        job_in(v, &id).is_some_and(|j| {
+            j["state"] == "waiting" && j["question"].as_str().is_some_and(|q| q.contains("touch ran.txt"))
+        })
+    })
+    .await;
+    let j = job_in(&j, &id).unwrap_or(Value::Null);
+    answer(page, &id, ask_of(&j), "no").await;
+    until(page, |v| v["type"] == "agent" && v["id"] == own.as_str() && v["status"] == "failed").await;
+    let j = until(page, |v| job_in(v, &id).is_some_and(|j| j["state"] == "failed")).await;
+    let j = job_in(&j, &id).unwrap_or(Value::Null);
+    assert_eq!(j["question"], Value::Null, "{j}");
+    assert!(!root.join("ran.txt").exists(), "the command said no to did not run");
+    assert!(!root.join("after.txt").exists(), "nothing after the no runs");
 }

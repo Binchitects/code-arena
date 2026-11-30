@@ -93,7 +93,8 @@ struct Cli {
     #[arg(long, value_name = "TEXT")]
     goal: Option<String>,
     /// With -p and --resume: the one call an earlier run could not ask about runs, once ('TOOL SUBJECT', as its
-    /// needs_decision names it); every other call is refused as before, in the same mode.
+    /// needs_decision names it, whole); every other call is refused as before, in the same mode. It is matched by
+    /// its tool and subject only: an edit allowed by its path may write any content there.
     #[arg(long = "allow-once", value_name = "CALL", requires = "print")]
     allow_once: Option<String>,
     /// Start the conversation in one of your chats in Arena: its number in /web's list, or its id.

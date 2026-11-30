@@ -106,6 +106,10 @@ pub struct Job {
     /// carries it, so a late or repeated one never settles the question that follows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<u64>,
+    /// What the call it waits on was asked with (an edit's content, a command's), cut as the turn's question shows
+    /// it, while it waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<serde_json::Value>,
 }
 
 impl Job {
@@ -123,6 +127,7 @@ impl Job {
             result: None,
             question: None,
             ask: None,
+            arguments: None,
         }
     }
 

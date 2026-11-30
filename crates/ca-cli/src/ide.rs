@@ -69,10 +69,19 @@ pub(crate) struct Asks {
     next: AtomicU64,
 }
 
-/// A question that waits: where its answer goes, and the job it holds with its question, for a job's.
+/// A question that waits: where its answer goes, and for a job's, the job and what it asks.
 struct Waits {
     tx: oneshot::Sender<Answer>,
-    job: Option<(String, String)>,
+    job: Option<JobQuestion>,
+}
+
+/// What a job waits to be told: the job's id, its question (with Laya's reading of a command), and the arguments
+/// of the call, as the turn's card shows them.
+#[derive(Clone)]
+pub(crate) struct JobQuestion {
+    pub job: String,
+    pub question: String,
+    pub arguments: Value,
 }
 
 impl Asks {
@@ -80,8 +89,8 @@ impl Asks {
         self.waiting.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A question put, the turn's or job `job`'s (its id and its question): its number, and where its answer comes.
-    pub(crate) fn put(&self, job: Option<(String, String)>) -> (u64, oneshot::Receiver<Answer>) {
+    /// A question put, the turn's or a job's: its number, and where its answer comes.
+    pub(crate) fn put(&self, job: Option<JobQuestion>) -> (u64, oneshot::Receiver<Answer>) {
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let (tx, rx) = oneshot::channel();
         self.held().insert(id, Waits { tx, job });
@@ -101,12 +110,12 @@ impl Asks {
     /// late or repeated answer), so it never settles a later question of the same job.
     pub(crate) fn settle_job(&self, job: &str, id: u64, answer: Answer) -> Option<String> {
         let mut held = self.held();
-        if !held.get(&id).is_some_and(|w| w.job.as_ref().is_some_and(|(j, _)| j == job)) {
+        if !held.get(&id).is_some_and(|w| w.job.as_ref().is_some_and(|q| q.job == job)) {
             return None;
         }
         let w = held.remove(&id)?;
         w.tx.send(answer).ok()?;
-        w.job.map(|(_, question)| question)
+        w.job.map(|q| q.question)
     }
 
     /// Question `id` let go: its asking ended another way.
@@ -120,8 +129,8 @@ impl Asks {
     }
 
     /// What job `job` waits to be told while it waits, and the question's number to answer it by.
-    pub(crate) fn question(&self, job: &str) -> Option<(u64, String)> {
-        self.held().iter().find_map(|(id, w)| w.job.as_ref().filter(|(j, _)| j == job).map(|(_, q)| (*id, q.clone())))
+    pub(crate) fn question(&self, job: &str) -> Option<(u64, JobQuestion)> {
+        self.held().iter().find_map(|(id, w)| w.job.as_ref().filter(|q| q.job == job).map(|q| (*id, q.clone())))
     }
 }
 
@@ -226,7 +235,7 @@ fn shown_result(text: &str) -> (String, bool) {
 }
 
 /// A call's arguments as the page shows them: each text's start, a longer one ending in "…".
-fn shown_arguments(v: &Value) -> Value {
+pub(crate) fn shown_arguments(v: &Value) -> Value {
     match v {
         Value::String(s) if s.chars().count() > SHOWN_ARGUMENT => {
             Value::String(s.chars().take(SHOWN_ARGUMENT).chain(std::iter::once('…')).collect())
@@ -1628,6 +1637,31 @@ fn keep_details(p: &Prepared, at: i64, sent: &Sent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jobs_question_is_settled_only_by_its_own_jobs_answer() {
+        let asks = Asks::default();
+        let q = |job: &str| JobQuestion { job: job.into(), question: format!("Run it? {job}"), arguments: json!({}) };
+        let (task, mut task_rx) = asks.put(Some(q("sub-agent:s1/yours-1")));
+        let (turns, mut turn_rx) = asks.put(None);
+        // The turn's answer (an "always" among them) does not reach a job's question.
+        assert!(!asks.settle(task, Answer::Always), "a turn's answer, by a job's number");
+        assert_eq!(task_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        // Another job's answer, by this question's number, settles nothing either.
+        assert_eq!(asks.settle_job("loop:1", task, Answer::Yes), None, "another job's answer");
+        assert_eq!(asks.question("sub-agent:s1/yours-1").map(|(n, _)| n), Some(task), "it waits on");
+        // Nor does a job's answer reach the turn's question.
+        assert_eq!(asks.settle_job("sub-agent:s1/yours-1", turns, Answer::Yes), None, "the turn's, as a job's");
+        assert_eq!(turn_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        // The turn's end lets its own go, and the job's waits on until its own answer.
+        asks.end_turn();
+        assert!(turn_rx.try_recv().is_err());
+        assert_eq!(
+            asks.settle_job("sub-agent:s1/yours-1", task, Answer::Yes).as_deref(),
+            Some("Run it? sub-agent:s1/yours-1")
+        );
+        assert_eq!(task_rx.try_recv(), Ok(Answer::Yes));
+    }
 
     #[test]
     fn how_a_turn_ended_is_said_with_its_last_message_not_its_request() {

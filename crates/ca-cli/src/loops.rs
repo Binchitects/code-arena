@@ -41,10 +41,18 @@ impl Drop for Loop {
 /// The loops' reports, waiting for the person's next message.
 pub type Reports = Arc<Mutex<Vec<String>>>;
 
-/// Who a run of loop N asks (the IDE's: its question waits on the loop's job row), and where the reason comes when
-/// the person says no; none in the terminal, where nobody can be asked.
-pub type Asking =
-    Arc<dyn Fn(u32) -> (Arc<dyn ca_agent::Approver>, tokio::sync::oneshot::Receiver<String>) + Send + Sync>;
+/// Who a run asks, and where the reason comes when the person says no (the run then ends with it).
+pub type Asker = (Arc<dyn ca_agent::Approver>, tokio::sync::oneshot::Receiver<String>);
+
+/// Where a loop's runs can be asked (the IDE's: a question waits on the loop's job row); none in the terminal, where
+/// nobody can be asked.
+#[derive(Clone)]
+pub struct Asking {
+    /// Who a run of loop N asks, and where the reason comes when the person says no.
+    pub ask: Arc<dyn Fn(u32) -> Asker + Send + Sync>,
+    /// Told that a run of loop N ended and is counted (its row reads it now).
+    pub ran: Arc<dyn Fn(u32) + Send + Sync>,
+}
 
 /// The mode a sub-agent works in when nobody is there to answer it (a loop's run, the person's background task): plan
 /// when it only reads, and otherwise never past the session's own mode nor past auto-edit, since nobody watches it to
@@ -199,7 +207,7 @@ fn start(
                     own.policy.mode = unattended(own.policy.mode, edits);
                     let denied = match &s.asking {
                         Some(asking) => {
-                            let (approver, denied) = asking(id);
+                            let (approver, denied) = (asking.ask)(id);
                             own.approver = approver;
                             Some(denied)
                         }
@@ -232,6 +240,9 @@ fn start(
                     }
                     if let Ok(mut q) = s.notices.lock() {
                         q.push((o.is_error, format!("Loop {id} ran ({k}): {first}")));
+                    }
+                    if let Some(asking) = &s.asking {
+                        (asking.ran)(id);
                     }
                 }
             }
@@ -548,6 +559,8 @@ mod tests {
             if let Some(tx) = self.denied.lock().expect("denied").take() {
                 let _ = tx.send(format!("You did not allow it: {}", q.subject));
             }
+            // As the IDE's: the run ends at the question.
+            std::future::pending::<()>().await;
             Some(ca_agent::Answer::No)
         }
     }
@@ -558,18 +571,24 @@ mod tests {
             let mut r = rig(Mode::Ask).await;
             let asked: Arc<Mutex<Vec<String>>> = Arc::default();
             let kept = asked.clone();
-            r.asking = Some(Arc::new(move |id| {
-                assert_eq!(id, 1, "asked as its loop");
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                let says = Says { yes, denied: Mutex::new(Some(tx)), asked: kept.clone() };
-                (Arc::new(says) as Arc<dyn ca_agent::Approver>, rx)
-            }));
+            let ran: Arc<Mutex<Vec<u32>>> = Arc::default();
+            let told = ran.clone();
+            r.asking = Some(Asking {
+                ask: Arc::new(move |id| {
+                    assert_eq!(id, 1, "asked as its loop");
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    let says = Says { yes, denied: Mutex::new(Some(tx)), asked: kept.clone() };
+                    (Arc::new(says) as Arc<dyn ca_agent::Approver>, rx)
+                }),
+                ran: Arc::new(move |id| told.lock().expect("ran").push(id)),
+            });
             let l = r.begin();
             r.reached().await;
             r.let_go().await;
             assert_eq!(*asked.lock().expect("asked"), ["made.txt"], "ask mode: the edit is asked about");
             assert_eq!(r.made(), yes, "the edit lands only when allowed");
             assert_eq!(l.last.load(Ordering::Relaxed), if yes { 1 } else { 2 }, "yes: {yes}");
+            assert_eq!(*ran.lock().expect("ran"), [1], "the run's end is told, once it is counted");
             let reports = r.reports.lock().expect("reports");
             if yes {
                 assert!(reports[0].contains("Done."), "{reports:?}");

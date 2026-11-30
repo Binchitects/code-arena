@@ -624,6 +624,8 @@ async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: 
     if let Ok(mut q) = sh.notices.lock() {
         q.push((o.is_error, format!("Your task {} ended: {first}", asked.title)));
     }
+    // The list as it ended: the last one told may have been read before (as its question was let go).
+    crate::ide_jobs::changed(&sh);
 }
 
 /// The job id of `session`'s task `id`, as `job_of` makes it.
@@ -637,8 +639,9 @@ fn waits(sh: &Shared, id: &str) -> crate::ide_jobs::Told {
     Box::new(move |question: Option<&str>| {
         let r = book.with(|b| {
             let t = b.iter_mut().find(|t| t.id == id && t.session == session && t.status == "working")?;
+            // One line, as every `now` is: the job's `question` has it whole.
             t.now = match question {
-                Some(q) => format!("Waits for you: {q}"),
+                Some(q) => format!("Waits for you: {q}").lines().next().unwrap_or("").chars().take(120).collect(),
                 None => "Working…".into(),
             };
             Some(row(t))
