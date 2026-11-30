@@ -53,6 +53,8 @@ pub enum Node {
 /// The editor's number (a part's number names its size; the window's whole is `ROOT`).
 pub const EDITOR: u32 = 0;
 pub const ROOT: u32 = u32::MAX;
+/// The greatest number a kept part keeps: far below `ROOT`, so numbering on from it never reaches it.
+pub const MOST_ID: u32 = u32::MAX / 2;
 
 impl Node {
     pub fn id(&self) -> u32 {
@@ -68,6 +70,37 @@ impl Node {
             Node::Tabs { .. } => false,
             Node::Split { kids, .. } => kids.iter().any(Node::has_editor),
         }
+    }
+
+    /// Every part's number in it (the editor's too), itself first, in the tree's order.
+    pub fn ids(&self, out: &mut Vec<u32>) {
+        out.push(self.id());
+        if let Node::Split { kids, .. } = self {
+            kids.iter().for_each(|k| k.ids(out));
+        }
+    }
+
+    /// Each part numbered once and at most [`MOST_ID`]: a part with a number a part before it in the tree has, or
+    /// one above that, is given a new one, above every other's (a layout written by hand, or kept wrong). The
+    /// others, the first sizes' numbers among them, keep theirs, and the same tree comes out the same (so it reads
+    /// back as it was kept). The first number a new part may take, after them.
+    fn renumber(&mut self) -> u32 {
+        fn walk(n: &mut Node, taken: &mut Vec<u32>, fresh: &mut u32) {
+            let (Node::Split { id, .. } | Node::Tabs { id, .. }) = n else { return };
+            if *id > MOST_ID || *id == EDITOR || taken.contains(id) {
+                *id = *fresh;
+                *fresh += 1;
+            }
+            taken.push(*id);
+            if let Node::Split { kids, .. } = n {
+                kids.iter_mut().for_each(|k| walk(k, taken, fresh));
+            }
+        }
+        let mut ids = Vec::new();
+        self.ids(&mut ids);
+        let mut fresh = ids.into_iter().filter(|i| *i <= MOST_ID).max().unwrap_or(EDITOR) + 1;
+        walk(self, &mut Vec::new(), &mut fresh);
+        fresh
     }
 
     /// The groups in it, by number.
@@ -579,7 +612,9 @@ impl Dock {
             floating.iter().copied().chain(crate::layout::VIEWS.into_iter().filter(|v| !ready.contains(v))).collect();
         let mut editor = false;
         let mut root = clean(self.root.clone(), &mut seen, &mut editor).unwrap_or(Node::Editor);
-        let mut next = self.next;
+        // A number two parts have, or one near `ROOT`, given anew; a next number past `MOST_ID` is not kept.
+        let fresh = root.renumber();
+        let mut next = if self.next > MOST_ID { fresh } else { self.next.max(fresh) };
         if !editor {
             root = Node::Split { id: next, dir: Dir::Row, kids: vec![root, Node::Editor] };
             next += 1;
@@ -603,17 +638,16 @@ impl Dock {
         d
     }
 
+    /// Every part's number, in the tree's order (a part's size is kept by it).
+    pub fn parts(&self) -> Vec<u32> {
+        let mut ids = Vec::new();
+        self.root.ids(&mut ids);
+        ids
+    }
+
     /// The greatest number a part of the tree has.
     fn most(&self) -> u32 {
-        fn all_ids(n: &Node, out: &mut Vec<u32>) {
-            out.push(n.id());
-            if let Node::Split { kids, .. } = n {
-                kids.iter().for_each(|k| all_ids(k, out));
-            }
-        }
-        let mut ids = Vec::new();
-        all_ids(&self.root, &mut ids);
-        ids.into_iter().filter(|i| *i != ROOT).max().unwrap_or(0)
+        self.parts().into_iter().filter(|i| *i != ROOT).max().unwrap_or(0)
     }
 
     pub fn to_json(&self) -> Value {
@@ -661,7 +695,9 @@ impl Dock {
         let root = node(&v["root"])?;
         let floating =
             v["floating"].as_array().into_iter().flatten().filter_map(|x| x.as_str().and_then(View::from_id)).collect();
-        Some(Dock { root, next: v["next"].as_u64().unwrap_or(0) as u32, floating }.normalized())
+        // A next number too great for one is past `MOST_ID` too (and so not kept), not cut to a small one.
+        let next = v["next"].as_u64().map_or(0, |n| u32::try_from(n).unwrap_or(ROOT));
+        Some(Dock { root, next, floating }.normalized())
     }
 }
 
@@ -751,6 +787,13 @@ mod tests {
         let mut editors = 0;
         walk(&d.root, None, &mut editors);
         assert_eq!(editors, 1);
+        // Each part numbered once, the editor alone `EDITOR`, none near `ROOT`, and the next number above them.
+        let mut ids = d.parts();
+        assert!(ids.iter().all(|i| *i <= MOST_ID), "{d:?}");
+        assert!(d.next > d.most() && d.next <= MOST_ID, "{d:?}");
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), d.parts().len(), "each part numbered once: {d:?}");
     }
 
     #[test]
@@ -892,6 +935,46 @@ mod tests {
         let d = Dock::from_json(&kept);
         ok(&d);
         assert!(d.group_of(Agent).is_some());
+    }
+
+    #[test]
+    fn a_kept_number_two_parts_have_or_one_near_the_root_is_given_anew_and_the_others_keep_theirs() {
+        // The secondary side bar kept under the side bar's number: the side bar keeps it (and its size), the
+        // secondary is given one above every other's.
+        let mut kept = Dock::default().to_json();
+        kept["root"]["kids"][2]["id"] = json!(2);
+        let d = Dock::from_json(&kept);
+        ok(&d);
+        assert_eq!(d.side_bar(), Some(2));
+        assert!(matches!(d.find(2), Some(Node::Tabs { views, .. }) if views.contains(&Files)), "{d:?}");
+        assert_eq!(d.group_of(Agent), Some(5), "{d:?}");
+        assert_eq!(d.group_of(Terminal), Some(4), "the panel's number as it was");
+        assert_eq!(Dock::from_json(&d.to_json()), d, "read back as it is kept");
+        // A split and a group under one number: the first in the tree keeps it.
+        let mut kept = Dock::default().to_json();
+        kept["root"]["kids"][1]["id"] = json!(5);
+        let d = Dock::from_json(&kept);
+        ok(&d);
+        assert!(matches!(d.find(5), Some(Node::Split { .. })), "{d:?}");
+        assert_eq!(d.group_of(Agent), Some(6));
+        // A group numbered next to `ROOT`: numbering on from it would reach it, and a part docked after it would
+        // be numbered past the greatest number there is.
+        let mut kept = Dock::default().to_json();
+        kept["root"]["kids"][2]["id"] = json!(u32::MAX - 1);
+        let d = Dock::from_json(&kept);
+        ok(&d);
+        assert_eq!(d.group_of(Agent), Some(5));
+        let docked = d.docked(Search, ROOT, Side::Bottom).docked(Outline, EDITOR, Side::Right);
+        ok(&docked);
+        // A next number next to `ROOT`, or past what a number holds: the one after the parts'.
+        for next in [json!(u32::MAX - 1), json!(u64::MAX)] {
+            let mut kept = Dock::default().to_json();
+            kept["next"] = next;
+            let d = Dock::from_json(&kept);
+            ok(&d);
+            assert_eq!(d.next, 6);
+            ok(&d.docked(Search, EDITOR, Side::Right).floated(Agent).docked(Agent, ROOT, Side::Left));
+        }
     }
 
     #[test]
