@@ -5,15 +5,21 @@
 //! - `code-arena pet` says `pet`: the holder shows its PET, or hides it (`{"type": "pet_toggle"}` to its window).
 //!   With no IDE open it says so and ends with 1.
 //! - `code-arena ide` (the native window, a new session) on the folder the holder works in says `show`: the holder
-//!   comes to the front (`{"type": "window_show"}`) and the launch ends. On another folder it runs on its own, as
-//!   before, without the guard (its PET is the holder's).
+//!   comes to the front (`{"type": "window_show"}`) and the launch ends. On another folder, or taking up a session
+//!   (`-c`, `--resume`), it runs on its own, as before, without the guard (its PET is the holder's); with no holder,
+//!   it holds the guard itself.
+//!
+//! The folder the guard names is the one the holder works in now: Open Folder (any switch to another folder)
+//! writes it again ([`moved`]).
 //!
 //! Whether a holder is there is found by speaking to it, not by its process: a file whose holder does not answer
 //! was left by one that ended, and is taken over.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -77,10 +83,22 @@ pub struct Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
+        let mut held = held();
+        if held.get(&self.file).is_some_and(|(k, _)| *k == self.key) {
+            held.remove(&self.file);
+        }
+        drop(held);
         if read(&self.file).is_some_and(|h| h.key == self.key) {
             let _ = std::fs::remove_file(&self.file);
         }
     }
+}
+
+/// The guards this process holds, by their file: each its key and port.
+fn held() -> std::sync::MutexGuard<'static, HashMap<PathBuf, (String, u16)>> {
+    static HELD: std::sync::LazyLock<Mutex<HashMap<PathBuf, (String, u16)>>> =
+        std::sync::LazyLock::new(Default::default);
+    HELD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The holder as its file says.
@@ -99,13 +117,13 @@ fn read(file: &Path) -> Option<Holder> {
     })
 }
 
-/// A native launch on `folder` (as the system names it, made absolute): told to the holder when it works there,
-/// else the guard taken when no holder answers.
-pub fn claim(data: &Path, folder: &Path, heard: impl Fn(Verb) + Send + 'static) -> Claim {
+/// A native launch on `folder` (as the system names it, made absolute): told to the holder when it works there and
+/// the launch is a new session (`new`), else the guard taken when no holder answers.
+pub fn claim(data: &Path, folder: &Path, new: bool, heard: impl Fn(Verb) + Send + 'static) -> Claim {
     let file = data.join(FILE);
     let folder = folder.display().to_string();
     if let Some(h) = read(&file) {
-        let verb = if h.folder == folder { Verb::Show } else { Verb::Ping };
+        let verb = if new && h.folder == folder { Verb::Show } else { Verb::Ping };
         if say(&h, verb).is_ok() {
             return if verb == Verb::Show { Claim::Shown } else { Claim::Elsewhere };
         }
@@ -117,6 +135,21 @@ pub fn claim(data: &Path, folder: &Path, heard: impl Fn(Verb) + Send + 'static) 
             Claim::Elsewhere
         }
     }
+}
+
+/// The holder (this process, when it holds the guard of `data`) works in `folder` now: its file says so.
+pub fn moved(data: &Path, folder: &Path) {
+    let file = data.join(FILE);
+    let Some((key, port)) = held().get(&file).cloned() else { return };
+    // As a launch names it: made absolute by the system.
+    let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()).display().to_string();
+    if read(&file).is_some_and(|h| h.key == key && h.folder != folder) {
+        let _ = write_private(&file, &content(port, &key, &folder));
+    }
+}
+
+fn content(port: u16, key: &str, folder: &str) -> String {
+    json!({"port": port, "key": key, "pid": std::process::id(), "folder": folder}).to_string()
 }
 
 /// `verb` said to the holder: the folder it works in, or why it was not heard.
@@ -156,8 +189,8 @@ fn hold(data: &Path, file: &Path, folder: &str, heard: impl Fn(Verb) + Send + 's
     let port = listener.local_addr()?.port();
     let key = ca_server::new_key()?;
     std::fs::create_dir_all(data)?;
-    let text = json!({"port": port, "key": key, "pid": std::process::id(), "folder": folder}).to_string();
-    write_private(file, &text)?;
+    write_private(file, &content(port, &key, folder))?;
+    held().insert(file.to_path_buf(), (key.clone(), port));
     let expected = key.clone();
     std::thread::spawn(move || {
         for s in listener.incoming().flatten() {
@@ -189,17 +222,20 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
-/// `text` written to `file`, readable by the person only.
+/// `text` written to `file`, readable by the person only: to a new file beside it, renamed over it, so a launch
+/// reading it meanwhile finds the one before or this one whole.
 fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
-    let _ = std::fs::remove_file(file);
+    let tmp = file.with_extension("instance.tmp");
+    let _ = std::fs::remove_file(&tmp);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?;
-        f.write_all(text.as_bytes())
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        f.write_all(text.as_bytes())?;
     }
     #[cfg(not(unix))]
-    std::fs::write(file, text)
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, file)
 }
 
 #[cfg(test)]
@@ -219,7 +255,7 @@ mod tests {
         let (w, x) = (Path::new("/w"), Path::new("/x"));
         assert!(signal(data.path(), Verb::Pet).is_err(), "no IDE open: nothing to tell");
         let (h, said) = heard();
-        let Claim::Held(guard) = claim(data.path(), w, h) else { panic!("the first holds it") };
+        let Claim::Held(guard) = claim(data.path(), w, true, h) else { panic!("the first holds it") };
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -231,14 +267,23 @@ mod tests {
         assert_eq!(said.recv_timeout(WAIT), Ok(Verb::Pet));
         // A second window on the same folder: the first comes to the front instead.
         let (h2, said2) = heard();
-        assert!(matches!(claim(data.path(), w, h2), Claim::Shown));
+        assert!(matches!(claim(data.path(), w, true, h2), Claim::Shown));
         assert_eq!(said.recv_timeout(WAIT), Ok(Verb::Show));
         // On another folder: it runs on its own, and the guard stays the first's (a ping tells the first nothing).
         let (h3, _) = heard();
-        assert!(matches!(claim(data.path(), x, h3), Claim::Elsewhere));
+        assert!(matches!(claim(data.path(), x, true, h3), Claim::Elsewhere));
+        // A session taken up on the same folder (`-c`) runs on its own too: it is not a second window of that one.
+        let (h4, _) = heard();
+        assert!(matches!(claim(data.path(), w, false, h4), Claim::Elsewhere));
         assert_eq!(signal(data.path(), Verb::Pet).as_deref(), Ok("/w"));
         assert_eq!(said.recv_timeout(WAIT), Ok(Verb::Pet));
-        assert!(said.try_recv().is_err(), "the ping was not passed on");
+        assert!(said.try_recv().is_err(), "the pings were not passed on");
+        // Open Folder in the holder: the guard names the folder it works in now.
+        moved(data.path(), x);
+        assert_eq!(signal(data.path(), Verb::Ping).as_deref(), Ok("/x"));
+        let (h5, _) = heard();
+        assert!(matches!(claim(data.path(), x, true, h5), Claim::Shown));
+        assert_eq!(said.recv_timeout(WAIT), Ok(Verb::Show));
         assert!(said2.try_recv().is_err());
         // Its key is needed: one that is not it is not heard.
         let mut h = read(&data.path().join(FILE)).expect("holder");
@@ -259,7 +304,8 @@ mod tests {
         let left = json!({"port": port, "key": "k", "pid": 1, "folder": "/w"}).to_string();
         std::fs::write(data.path().join(FILE), left).expect("w");
         let (h, said) = heard();
-        let Claim::Held(first) = claim(data.path(), Path::new("/w"), h) else { panic!("taken over") };
+        // Taken over by a session taken up (`-c`) as by a new one: whoever comes first while none answers holds it.
+        let Claim::Held(first) = claim(data.path(), Path::new("/w"), false, h) else { panic!("taken over") };
         assert_eq!(signal(data.path(), Verb::Pet).as_deref(), Ok("/w"));
         assert_eq!(said.recv_timeout(WAIT), Ok(Verb::Pet));
         // Taken over again (its file written anew by another): the first's going leaves the new one's file.
@@ -267,6 +313,8 @@ mod tests {
         let second = hold(data.path(), &data.path().join(FILE), "/x", h2).expect("held");
         drop(first);
         assert_eq!(signal(data.path(), Verb::Ping).as_deref(), Ok("/x"));
+        moved(data.path(), Path::new("/y"));
+        assert_eq!(signal(data.path(), Verb::Ping).as_deref(), Ok("/y"), "the one that holds it now names its folder");
         drop(second);
         assert!(read(&data.path().join(FILE)).is_none());
     }

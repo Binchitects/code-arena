@@ -146,6 +146,9 @@ pub fn hides_main(ui: Ui) -> bool {
 pub fn show_main(ui: Ui) {
     if let Some(m) = MAIN.with(Cell::get) {
         m.set_visible(true);
+        if m.is_minimized() {
+            m.minimized(false);
+        }
         m.focus();
     }
     let hidden = ui.state::<Pet>().hidden;
@@ -187,9 +190,10 @@ fn open(ui: Ui, send: &Send) {
                     if WINDOW.with(Cell::get) == Shown::Open(wid) {
                         WINDOW.with(|w| w.set(Shown::Closed));
                     }
-                    // The IDE is never left with no window shown.
+                    // The IDE is never left with no window shown. On the window's timer: a window's change is made
+                    // when the app next handles its windows, which a hidden window alone never has it do.
                     if ui.state::<Pet>().hidden.get_untracked() {
-                        show_main(ui);
+                        floem::action::exec_after(std::time::Duration::ZERO, move |_| show_main(ui));
                     }
                 })
                 .style(move |s| {
@@ -476,5 +480,21 @@ mod tests {
         close();
         assert_eq!(WINDOW.with(Cell::get), Shown::Closed);
         assert!(!keeps_alive());
+    }
+
+    #[test]
+    fn while_the_pet_is_shown_the_main_window_s_close_hides_it_and_showing_it_again_says_so() {
+        let ui = Ui::new();
+        let hidden = ui.state::<Pet>().hidden;
+        WINDOW.with(|w| w.set(Shown::Open(WindowId::from(7))));
+        assert!(!hides_main(ui), "no main window known: nothing to hide");
+        set_main(WindowId::from(8));
+        assert!(hides_main(ui));
+        assert!(hidden.get_untracked(), "the PET's close shows it again");
+        show_main(ui);
+        assert!(!hidden.get_untracked());
+        WINDOW.with(|w| w.set(Shown::Closed));
+        assert!(!hides_main(ui), "the PET gone: the close is Exit's");
+        assert!(!hidden.get_untracked());
     }
 }

@@ -199,6 +199,8 @@ pub async fn switch_in(ctx: &mut Ctx<'_>, resume: Resume, folder: Option<std::pa
     p.agent.inbox = Some(ctx.drv.inbox.clone());
     let (root, cwd) = (p.agent.ctx.workspace.root().to_path_buf(), p.agent.ctx.workspace.cwd().to_path_buf());
     *ctx.p = p;
+    // The desktop's guard, when this IDE holds it, names the folder worked in now.
+    crate::instance::moved(&ctx.app.paths.data, &cwd);
     // Nothing kept for the account (the gateway did not answer at the start, or the key changed): asked again.
     if ctx.p.listed.is_empty() {
         crate::ide_banners::ask_account(ctx.app, ctx.drv);

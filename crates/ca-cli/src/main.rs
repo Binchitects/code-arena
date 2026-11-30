@@ -406,10 +406,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 };
                 let folder = opts.cwd.clone().or_else(|| std::env::current_dir().ok());
                 let folder = folder.and_then(|f| std::fs::canonicalize(f).ok()).unwrap_or_default();
-                let claim = match resume {
-                    session::Resume::New => instance::claim(&app.paths.data, &folder, heard),
-                    _ => instance::Claim::Elsewhere,
-                };
+                let claim = instance::claim(&app.paths.data, &folder, resume == session::Resume::New, heard);
                 let (_guard, pet) = match claim {
                     instance::Claim::Shown => {
                         eprintln!("Code Arena is open on {} already: it was brought to the front.", folder.display());
