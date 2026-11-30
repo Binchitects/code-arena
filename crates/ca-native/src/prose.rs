@@ -1062,6 +1062,11 @@ fn number_line(&(n, colour): &(usize, floem::peniko::Color)) -> TextLayout {
     layout
 }
 
+/// A block's line numbers: none while its lines wrap (they are not shown), else one for each of its `count` lines.
+fn numbers_of(wrapped: bool, count: usize, colour: floem::peniko::Color) -> Vec<(usize, floem::peniko::Color)> {
+    if wrapped { Vec::new() } else { (1..=count).map(|n| (n, colour)).collect() }
+}
+
 /// A fenced block as VS Code's chat draws it: the editor's font at 13 px on the editor's background, in a bordered
 /// box, coloured by its language's grammar and the theme's token colours. Its bar names it (the file its fence
 /// names, or its language) and holds its actions: Open in the editor (for a file of the project), Wrap Lines (on;
@@ -1111,13 +1116,11 @@ pub(crate) fn code_with(
     create_effect(move |_| lines_id.update_state(Wrapped(wrap.get())));
     let lines = lines.style(move |s| s.apply_if(wrap.get(), |s| s.width_full().min_width(0.0)));
     // The lines' numbers, while they are not wrapped (a wrapped line would not stand by its number): each shaped
-    // once, in the theme's colour (a number of another colour is another).
+    // once, in the theme's colour (a number of another colour is another), and none before Wrap Lines is first
+    // turned off.
     let count = create_memo(move |_| text.with(|t| t.lines().count().max(1)));
-    let numbers = painted(18.0, number_line, move || {
-        let colour = t.get().line_number;
-        (1..=count.get()).map(|n| (n, colour)).collect()
-    })
-    .style(move |s| s.margin_right(12.0).flex_shrink(0.0_f32).apply_if(wrap.get(), |s| s.hide()));
+    let numbers = painted(18.0, number_line, move || numbers_of(wrap.get(), count.get(), t.get().line_number))
+        .style(move |s| s.margin_right(12.0).flex_shrink(0.0_f32).apply_if(wrap.get(), |s| s.hide()));
     let body = h_stack((numbers, scroll(lines).style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0)))).style(
         move |s| s.width_full().min_width(0.0).padding_horiz(12.0).padding_vert(8.0).apply_if(is_drawn(), |s| s.hide()),
     );
@@ -1358,6 +1361,13 @@ mod tests {
         kept_rows(rows, &[code(1, "x", red), code(2, "x", red), code(4, "x", red)], lay);
         assert_eq!(laid.get(), 7);
         assert_ne!((1, fg).key(), (1, red).key());
+    }
+
+    #[test]
+    fn a_blocks_line_numbers_are_laid_out_only_once_its_lines_no_longer_wrap() {
+        let fg = floem::peniko::Color::WHITE;
+        assert!(numbers_of(true, 300, fg).is_empty(), "wrapped (the default): no number is shaped");
+        assert_eq!(numbers_of(false, 3, fg), [(1, fg), (2, fg), (3, fg)]);
     }
 
     #[test]

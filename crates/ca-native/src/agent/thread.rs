@@ -224,11 +224,15 @@ fn trim(ui: Ui) {
     if !f.stick.get_untracked() || f.above.get_untracked().is_some() || f.asked.get_untracked().is_some() {
         return;
     }
-    let from = ui.items.with_untracked(|l| from_at(l, trimmed(l, drawn_at(l, f.from.get_untracked()), DRAWN_MOST)));
-    if f.from.get_untracked() != from {
+    let (now, at) =
+        ui.items.with_untracked(|l| (first_drawn(f, l), trimmed(l, drawn_at(l, f.from.get_untracked()), DRAWN_MOST)));
+    let from = ui.items.with_untracked(|l| from_at(l, at));
+    // Held at the old end only while views really go: a thread made again drew its last turns already, and is laid
+    // out at no other height for being named so.
+    if at > now {
         f.trimming.set(true);
-        f.from.set(from);
     }
+    change(f.from, from);
 }
 
 /// An item of the thread is drawn (an answer gone to for a quote): from its turn on, the place read kept.
@@ -635,8 +639,10 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             change(f.first_turn, m["first_turn"].as_i64().unwrap_or(1));
             change(f.asked, None);
             change(f.above, None);
-            change(f.from, None);
+            // Made first: what draws the thread, told `from` is gone, still holds the old items, and must draw only
+            // their last turns, never every turn kept.
             f.made.set(true);
+            change(f.from, None);
             change(f.phase, if m["running"] == true { Phase::Working } else { Phase::Idle });
             f.follow_on();
         }
@@ -807,6 +813,37 @@ mod tests {
         assert!(f.above.get_untracked().is_some(), "the place read is kept");
         draw_item(ui, 12);
         assert_eq!(drawn(), 10, "one drawn already: nothing changes");
+    }
+
+    #[test]
+    fn a_trimmed_thread_made_again_never_draws_its_kept_turns_and_is_not_held_at_an_old_end() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        // A long thread read at its end, trimmed to its last two turns.
+        ui.items.set(turns(ui, 6, 20 * 1024));
+        crate::ext::taken(ui, &json!({"type": "turn_end", "ok": true}), &send);
+        assert_eq!(f.from.get_untracked(), Some(9));
+        f.trimming.set(false);
+        // What the thread's list reads, as it reads it: each time it is told, how many items it would draw.
+        let drawn = Rc::new(RefCell::new(Vec::new()));
+        let runs = drawn.clone();
+        floem::reactive::create_effect(move |_| {
+            f.from.track();
+            runs.borrow_mut().push(ui.items.with(|l| l.len() - first_drawn(f, l)));
+        });
+        // Made again (a session switched, a question edited): the message, the window's items set, then the trim.
+        take(ui, &json!({"type": "state", "earlier": 0, "first_turn": 1}), &send);
+        ui.items.set(turns(ui, 6, 20 * 1024));
+        crate::ext::taken(ui, &json!({"type": "state"}), &send);
+        assert!(drawn.borrow().len() > 2, "told of each change");
+        assert!(drawn.borrow().iter().all(|&n| n <= 4), "never more than the last two turns: {:?}", drawn.borrow());
+        assert_eq!(f.from.get_untracked(), Some(9));
+        // No view went: the viewport is the person's at once, not held for a layout that need not come.
+        assert!(!f.trimming.get_untracked());
     }
 
     #[test]
