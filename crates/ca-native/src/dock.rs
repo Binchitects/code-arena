@@ -280,6 +280,12 @@ impl Dock {
         d.tidied(false)
     }
 
+    /// The group holding the first of a place's own views (`HOMES`) that is in the tree: the side bar, the panel,
+    /// the secondary side bar wherever they were moved.
+    pub fn home_group(&self, home: Home) -> Option<u32> {
+        HOMES.iter().filter(|(h, _)| *h == home).flat_map(|(_, views)| views.iter()).find_map(|v| self.group_of(*v))
+    }
+
     /// The group a view is in.
     pub fn group_of(&self, v: View) -> Option<u32> {
         let mut groups = Vec::new();

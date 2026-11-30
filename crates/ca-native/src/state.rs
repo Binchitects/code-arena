@@ -652,6 +652,8 @@ impl Ui {
         for (id, x) in kept {
             self.size(id).set(x.clamp(77.0, 4000.0));
         }
+        // Fitted to the window once laid out, as after a resize: what has no room in it is hidden for the while.
+        crate::docking::fit_soon(*self);
     }
 
     /// A folder in the Explorer opened or closed; its entries asked for the first time it opens.

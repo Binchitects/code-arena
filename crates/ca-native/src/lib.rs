@@ -160,10 +160,16 @@ pub fn launch(hub: Hub) {
     std::thread::spawn(|| {
         std::sync::LazyLock::force(&highlight::SYNTAXES);
     });
-    // VS Code's own title bar, drawn by the app (the system's frame is off), as VS Code's "custom" title bar.
-    let config = WindowConfig::default().title("Code Arena").size((1280.0, 800.0)).undecorated(true);
+    // VS Code's own title bar, drawn by the app (the system's frame is off), as VS Code's "custom" title bar. The
+    // window is made no smaller than VS Code's (`WindowMinimumSize`, 400 x 270): the editor and the bars still fit
+    // there once the parts beside them are hidden for want of room (`docking::fit`).
+    let config =
+        WindowConfig::default().title("Code Arena").size((1280.0, 800.0)).min_size(MIN_WINDOW).undecorated(true);
     floem::Application::new().window(move |main| app(out, inbox, main), Some(config)).run();
 }
+
+/// The least the main window may be made: VS Code's.
+const MIN_WINDOW: (f64, f64) = (400.0, 270.0);
 
 /// A thing to do a moment later, and what does it then: the window's timer (a test has its own).
 type Then = Box<dyn FnOnce()>;

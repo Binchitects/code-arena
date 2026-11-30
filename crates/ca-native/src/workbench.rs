@@ -53,7 +53,7 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         .on_resize(move |r| {
             ui.window.set((r.width(), r.height()));
             // Once the parts are laid out at the window's new size, they are fitted into it.
-            floem::action::exec_after(std::time::Duration::ZERO, move |_| crate::docking::fit(ui));
+            crate::docking::fit_soon(ui);
         })
         .on_event_cont(EventListener::PointerMove, move |e| {
             if let Event::PointerMove(p) = e {

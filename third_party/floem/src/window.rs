@@ -14,6 +14,8 @@ use crate::view::IntoView;
 #[derive(Debug)]
 pub struct WindowConfig {
     pub(crate) size: Option<Size>,
+    // Code Arena: the least the window may be made, inside its frame.
+    pub(crate) min_size: Option<Size>,
     pub(crate) position: Option<Point>,
     pub(crate) show_titlebar: bool,
     pub(crate) transparent: bool,
@@ -36,6 +38,7 @@ impl Default for WindowConfig {
     fn default() -> Self {
         Self {
             size: None,
+            min_size: None,
             position: None,
             show_titlebar: true,
             transparent: false,
@@ -62,6 +65,14 @@ impl WindowConfig {
     #[inline]
     pub fn size(mut self, size: impl Into<Size>) -> Self {
         self.size = Some(size.into());
+        self
+    }
+
+    /// Code Arena: the least size the window may be made (its inside, without the frame). The window manager keeps
+    /// to it where there is one.
+    #[inline]
+    pub fn min_size(mut self, size: impl Into<Size>) -> Self {
+        self.min_size = Some(size.into());
         self
     }
 

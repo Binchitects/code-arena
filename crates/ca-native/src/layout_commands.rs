@@ -24,7 +24,7 @@ use floem::views::{Decorators, empty, stack_from_iter};
 use floem::{IntoView, View as _, ViewId, WindowIdExt};
 use serde_json::Value;
 
-use crate::dock::{Dir, Dock, HOMES, Home, Node, Side};
+use crate::dock::{Dir, Dock, Home, Node, Side};
 use crate::layout::View;
 use crate::state::{Send, Ui};
 
@@ -144,7 +144,7 @@ pub enum Place {
 
 /// The panel: the group holding the first of the panel's own views (the Terminal's) that is in the tree.
 pub fn panel_group(d: &Dock) -> Option<u32> {
-    HOMES.iter().filter(|(h, _)| *h == Home::Panel).flat_map(|(_, views)| views.iter()).find_map(|v| d.group_of(*v))
+    d.home_group(Home::Panel)
 }
 
 /// The split holding the part `id`, and its place in it.
@@ -287,10 +287,7 @@ fn move_panel(ui: Ui, place: Place) {
         ui.dock.set(next);
     }
     // The panel is shown where it went, at the size it had.
-    let mut hidden = ui.hidden.get_untracked();
-    if hidden.remove(&group) {
-        set_hidden(ui, hidden);
-    }
+    ui.unhide(group);
 }
 
 /// Ctrl+0: the primary side bar shown, with the view it shows.

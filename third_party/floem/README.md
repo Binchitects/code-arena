@@ -24,6 +24,9 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   Floem closed the window at once, and the app ended only when no window was left (never on macOS): Code Arena's
   main window now takes the request through its own Exit, which asks about unsaved changes and running work, lets the
   session end what it started, and then quits the whole app.
+- `src/window.rs`, `src/app_handle.rs`: `WindowConfig::min_size`, the least inner size a window may be made
+  (winit's `with_min_inner_size`). Floem's `WindowConfig` had no way to set it, so the window could be made as narrow
+  as the system allows, narrower than its parts at their least.
 - `src/action.rs`: `timers_armed()`, the number of timers `exec_after` has armed on this thread, so the app's tests
   can count the timers a part of the window keeps running.
 

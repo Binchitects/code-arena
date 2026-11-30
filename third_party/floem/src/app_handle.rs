@@ -284,6 +284,7 @@ impl ApplicationHandle {
         view_fn: Box<dyn FnOnce(WindowId) -> Box<dyn View>>,
         #[allow(unused_variables)] WindowConfig {
             size,
+            min_size,
             position,
             show_titlebar,
             transparent,
@@ -343,6 +344,11 @@ impl ApplicationHandle {
 
         if let Some(logical_size) = logical_size {
             window_builder = window_builder.with_inner_size(logical_size);
+        }
+
+        // Code Arena: the window's least size.
+        if let Some(min) = min_size {
+            window_builder = window_builder.with_min_inner_size(LogicalSize::new(min.width, min.height));
         }
 
         #[cfg(not(target_os = "macos"))]
