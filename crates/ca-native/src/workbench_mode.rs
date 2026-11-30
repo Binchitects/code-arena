@@ -69,11 +69,18 @@ struct Bench {
     now: RwSignal<Mode>,
     /// The layouts of the modes not shown, as `Ui::layout_state` gives them.
     others: RwSignal<HashMap<Mode, Value>>,
+    /// The switches this window told the session of and it has not answered yet: every face is told each one, this
+    /// window too, so an answer while a later switch is still asked is an old one, not followed.
+    asked: RwSignal<u32>,
 }
 
 impl State for Bench {
     fn new(ui: Ui) -> Self {
-        Bench { now: ui.scope.create_rw_signal(Mode::Coding), others: ui.scope.create_rw_signal(HashMap::new()) }
+        Bench {
+            now: ui.scope.create_rw_signal(Mode::Coding),
+            others: ui.scope.create_rw_signal(HashMap::new()),
+            asked: ui.scope.create_rw_signal(0),
+        }
     }
 }
 
@@ -110,6 +117,7 @@ fn switch(ui: Ui, to: Mode, send: &Send, tell: bool) {
     me.now.set(to);
     ui.restore_layout(&coming);
     if tell {
+        me.asked.update(|n| *n += 1);
         send(json!({"type": "workbench_mode", "mode": to.name()}));
     }
 }
@@ -150,6 +158,8 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         "state" => {
             let to = Mode::parse(&m["workbench_mode"]).unwrap_or(Mode::Coding);
             let me = ui.state::<Bench>();
+            // A switch not answered before this (a reconnect) is answered by it.
+            me.asked.set(0);
             if ui.loaded.get_untracked() {
                 // Another face chose while this one was away: its layout is the one sent.
                 if to != me.now.get_untracked() {
@@ -175,7 +185,12 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             }
         }
         "workbench_mode" => {
-            if let Some(to) = Mode::parse(&m["mode"]) {
+            let asked = ui.state::<Bench>().asked;
+            if asked.get_untracked() > 0 {
+                asked.update(|n| *n -= 1);
+            }
+            // The last answer is the session's mode, followed (it is the one shown, unless another face chose).
+            if let Some(to) = Mode::parse(&m["mode"]).filter(|_| asked.get_untracked() == 0) {
                 switch(ui, to, send, false);
             }
         }
@@ -243,7 +258,11 @@ mod tests {
             (&coding["dock"], &coding["hidden"], &json!(333.0))
         );
         assert_eq!(ui.size(5).get_untracked(), crate::dock::first_size(5), "workflow's size not carried over");
-        // The session's word that another face chose: switched, the session not told again.
+        // The session's answers to this window's two switches; then its word that another face chose: switched, the
+        // session not told again.
+        ui.take(&json!({"type": "workbench_mode", "mode": "workflow"}), &send);
+        ui.take(&json!({"type": "workbench_mode", "mode": "coding"}), &send);
+        assert_eq!(now(ui), Mode::Coding);
         said.borrow_mut().clear();
         ui.take(&json!({"type": "workbench_mode", "mode": "workflow"}), &send);
         assert_eq!(now(ui), Mode::Workflow);
@@ -257,6 +276,59 @@ mod tests {
         assert_eq!(now(ui), Mode::Coding);
         assert_eq!((ui.dock.get_untracked().to_json(), ui.size(2).get_untracked()), (kept, 250.0));
         assert!(said.borrow().iter().all(|m| m["type"] != "workbench_mode"), "{:?}", said.borrow());
+        crate::layout::also_ready(&[]);
+    }
+
+    #[test]
+    fn a_switch_in_zen_mode_stays_in_it_and_keeps_each_modes_own_hidden_groups() {
+        crate::layout::also_ready(&[View::Automation]);
+        let (ui, send, said) = window();
+        ui.take(&json!({"type": "state", "workbench_mode": "coding", "view_state": {}, "view_layouts": {}}), &send);
+        ui.loaded.set(true);
+        ui.toggle_group_of(View::Terminal);
+        let panel = ui.dock.with_untracked(crate::layout_commands::panel_group).expect("a panel");
+        assert_eq!(ui.layout_state()["hidden"], json!([panel]));
+        crate::layout_commands::toggle_zen(ui);
+        said.borrow_mut().clear();
+        assert!(commands::run(ui, &send, TOGGLE));
+        // Still in Zen, every group of workflow's layout hidden; what is kept for workflow is its own (none hidden).
+        assert!(crate::layout_commands::in_zen(ui));
+        assert_eq!(ui.hidden.get_untracked(), ui.dock.with_untracked(crate::layout_commands::zen_hidden));
+        assert_eq!(said.borrow()[0]["state"]["hidden"], json!([panel]), "coding's kept as it was before Zen");
+        let flow = ui.view_state();
+        assert_eq!((&flow["workbench_mode"], &flow["hidden"]), (&json!("workflow"), &json!([])));
+        // Out of Zen, workflow's own; back, coding's.
+        crate::layout_commands::toggle_zen(ui);
+        assert!(ui.hidden.get_untracked().is_empty());
+        assert!(commands::run(ui, &send, CODING));
+        assert_eq!(ui.hidden.get_untracked(), [panel].into());
+        crate::layout::also_ready(&[]);
+    }
+
+    #[test]
+    fn the_answer_to_an_older_switch_of_this_window_is_not_followed_and_the_last_one_is() {
+        crate::layout::also_ready(&[View::Automation]);
+        let (ui, send, said) = window();
+        ui.take(&json!({"type": "state", "workbench_mode": "coding", "view_state": {}, "view_layouts": {}}), &send);
+        ui.loaded.set(true);
+        assert!(commands::run(ui, &send, TOGGLE));
+        assert!(commands::run(ui, &send, TOGGLE));
+        assert_eq!(now(ui), Mode::Coding);
+        said.borrow_mut().clear();
+        // The first answer comes while coding is shown again: the layout stays, nothing more is kept.
+        ui.take(&json!({"type": "workbench_mode", "mode": "workflow"}), &send);
+        assert_eq!(now(ui), Mode::Coding);
+        assert!(said.borrow().is_empty(), "{:?}", said.borrow());
+        ui.take(&json!({"type": "workbench_mode", "mode": "coding"}), &send);
+        assert_eq!(now(ui), Mode::Coding);
+        // Then another face's choice is followed.
+        ui.take(&json!({"type": "workbench_mode", "mode": "workflow"}), &send);
+        assert_eq!(now(ui), Mode::Workflow);
+        // A switch the session never answered (it was away): its next `state` answers it.
+        assert!(commands::run(ui, &send, CODING));
+        ui.take(&json!({"type": "state", "workbench_mode": "coding", "view_state": {}}), &send);
+        ui.take(&json!({"type": "workbench_mode", "mode": "workflow"}), &send);
+        assert_eq!(now(ui), Mode::Workflow);
         crate::layout::also_ready(&[]);
     }
 

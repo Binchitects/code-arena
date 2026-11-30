@@ -2,7 +2,7 @@
 // one JSON message at a time; the thread is a store, so a streamed token changes one text node.
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
-import { type Mode, modeOf } from "./mode";
+import { Asked, type Mode, modeOf } from "./mode";
 
 export type Tool = { name: string; subject: string; done: boolean; ok?: boolean; text?: string; cut?: boolean };
 
@@ -65,8 +65,11 @@ export const [workbenchMode, setWorkbenchMode] = createSignal<Mode | undefined>(
 /** Workflow or Coding mode chosen here: shown at once, and the session told (it tells the other faces). */
 export function chooseMode(m: Mode): void {
   setWorkbenchMode(m);
-  send({ type: "workbench_mode", mode: m });
+  if (send({ type: "workbench_mode", mode: m })) asked.asked();
 }
+
+/** This page's switches not answered yet: the answers to older ones are not followed. */
+const asked = new Asked();
 
 /** Why the look kept for the folder could not be used was said: once a page. */
 let lookTold = false;
@@ -87,8 +90,11 @@ export const [tasks, setTasks] = createStore<Tasks>({ waiting: 0, jobs: [] });
 let socket: WebSocket | undefined;
 let wait = 500;
 
-export function send(v: Record<string, unknown>): void {
-  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(v));
+/** Whether it was sent: not while the page is away from the session. */
+export function send(v: Record<string, unknown>): boolean {
+  if (socket?.readyState !== WebSocket.OPEN) return false;
+  socket.send(JSON.stringify(v));
+  return true;
 }
 
 /** The answer being written: the last assistant item, made when there is none after the last message. */
@@ -144,6 +150,7 @@ function onMessage(m: any): void {
         context: m.context,
       });
       setItems(fromStored(m.messages ?? []));
+      asked.state();
       setWorkbenchMode(modeOf(m.workbench_mode) ?? "coding");
       if (m.view_state_problem && !lookTold) {
         lookTold = true;
@@ -151,7 +158,7 @@ function onMessage(m: any): void {
       }
       break;
     case "workbench_mode":
-      if (modeOf(m.mode)) setWorkbenchMode(modeOf(m.mode)!);
+      if (asked.answered() && modeOf(m.mode)) setWorkbenchMode(modeOf(m.mode)!);
       break;
     case "status":
       setSession({ model: m.model, mode: m.mode, running: m.running, thinking: m.thinking, context: m.context, branch: m.branch });

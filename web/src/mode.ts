@@ -13,3 +13,23 @@ export function modeOf(v: unknown): Mode | undefined {
 export function layoutKey(mode: Mode, folder: string): string {
   return `code-arena.${mode}:${folder}`;
 }
+
+/**
+ * The switches this page told the session of and it has not answered yet. Every face is told each one, this page
+ * too, so an answer while a later switch is still asked is an old one: not followed. The last answer is the
+ * session's mode, and is. A `state` answers them all (a reconnect: an answer may have been lost).
+ */
+export class Asked {
+  #n = 0;
+  asked(): void {
+    this.#n += 1;
+  }
+  /** A `workbench_mode` came: whether it is followed. */
+  answered(): boolean {
+    if (this.#n > 0) this.#n -= 1;
+    return this.#n === 0;
+  }
+  state(): void {
+    this.#n = 0;
+  }
+}
