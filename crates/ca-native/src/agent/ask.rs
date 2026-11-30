@@ -64,12 +64,7 @@ impl Asked {
     pub fn of(m: &Value) -> Asked {
         let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
         let tool = s("tool");
-        let raw = s("subject");
-        let subject = ["[no time limit] ", "[in the background] "]
-            .iter()
-            .find_map(|p| raw.strip_prefix(p))
-            .map(str::to_string)
-            .unwrap_or(raw);
+        let subject = plain(&s("subject")).to_string();
         let title = s("title");
         Asked {
             title,
@@ -92,6 +87,11 @@ impl Asked {
             None
         }
     }
+}
+
+/// A call's subject past how a command waits, which the question says on a line of its own.
+pub fn plain(subject: &str) -> &str {
+    ["[no time limit] ", "[in the background] "].iter().find_map(|p| subject.strip_prefix(p)).unwrap_or(subject)
 }
 
 /// What the card says once answered.

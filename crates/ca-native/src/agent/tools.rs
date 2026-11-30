@@ -152,7 +152,7 @@ fn card(ui: Ui, send: Send, tools: RwSignal<Vec<Tool>>, n: usize, tick: RwSignal
     let me = create_memo(move |_| tools.with(|ts| ts.get(n).cloned().unwrap_or_default()));
     let st = create_memo(move |_| me.with(|m| calls::state(m, running.get())));
     let open = create_rw_signal_here(false);
-    let shown = create_memo(move |_| open.get() || st.get() == State::Waiting);
+    let shown = create_memo(move |_| open.get() || (st.get() == State::Waiting && me.with(calls::opens_while_waiting)));
     let elapsed = move || me.with(|m| m.began.map(|b| b.elapsed()).unwrap_or_default());
     let status = create_memo(move |_| {
         let s = st.get();
@@ -193,7 +193,7 @@ fn card(ui: Ui, send: Send, tools: RwSignal<Vec<Tool>>, n: usize, tick: RwSignal
     let body = dyn_container(
         move || body_key.get(),
         move |(open, _)| {
-            if open { body(ui, body_send.clone(), me.get_untracked(), st.get_untracked()) } else { empty().into_any() }
+            if open { body(ui, body_send.clone(), me.get_untracked()) } else { empty().into_any() }
         },
     )
     .style(|s| s.width_full().min_width(0.0));
@@ -327,16 +327,13 @@ fn chip(ui: Ui, send: Send, c: Chip) -> impl IntoView {
         })
 }
 
-/// A card opened: the question when it waits, what it was asked with, and what it gave.
-fn body(ui: Ui, send: Send, tool: Tool, st: State) -> AnyView {
+/// A card opened: what it was asked with, and what it gave. A waiting call's question is the question card's, under
+/// it.
+fn body(ui: Ui, send: Send, tool: Tool) -> AnyView {
     let t = ui.colors;
     let heading =
         move |words: &'static str| label(move || words).style(move |s| caps(s).font_size(11.0).color(t.get().desc));
     let mut parts: Vec<AnyView> = Vec::new();
-    if st == State::Waiting {
-        let ask = format!("Allow {} to run with these arguments?", tool.name);
-        parts.push(label(move || ask.clone()).style(move |s| bold(s).line_height(1.4).color(t.get().fg)).into_any());
-    }
     let asked = calls::asked(&tool.arguments);
     if asked != calls::Asked::default() {
         parts.push(heading("Asked with").into_any());

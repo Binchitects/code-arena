@@ -38,6 +38,19 @@ pub fn state(t: &Tool, running: bool) -> State {
     }
 }
 
+/// Whether a waiting call's card opens by itself: when it was asked with more than the question under it says (its
+/// subject, and how a command waits), so an edit's text, say, is read before it is allowed. The question is the
+/// question card's alone.
+pub fn opens_while_waiting(t: &Tool) -> bool {
+    let subject = super::ask::plain(&t.subject);
+    match t.arguments.as_object() {
+        Some(o) => {
+            o.iter().any(|(k, v)| v.as_str() != Some(subject) && !matches!(k.as_str(), "no_time_limit" | "background"))
+        }
+        None => !t.arguments.is_null(),
+    }
+}
+
 /// A time as VS Code says one: "320 ms", "1.4s", "2m 5s".
 pub fn took(ms: u64) -> String {
     match ms {
@@ -434,6 +447,26 @@ mod tests {
         assert_eq!(lang_of(&call("run_shell", json!({"command": "ls"})), "command"), "sh");
         assert_eq!(lang_of(&call("run_code", json!({"code": "print(1)"})), "code"), "python");
         assert_eq!(lang_of(&call("write_file", json!({"path": "a/b.rs", "content": "x"})), "content"), "rs");
+    }
+
+    #[test]
+    fn a_waiting_card_opens_by_itself_only_on_what_its_question_does_not_say() {
+        let waiting = |name: &str, subject: &str, arguments: Value| Tool {
+            name: name.into(),
+            subject: subject.into(),
+            arguments,
+            status: "waiting".into(),
+            ..Tool::default()
+        };
+        // A command: the question says it and how it waits.
+        let build = json!({"command": "make", "no_time_limit": true});
+        assert!(!opens_while_waiting(&waiting("run_shell", "[no time limit] make", build)));
+        assert!(!opens_while_waiting(&waiting("run_shell", "ls", json!({"command": "ls"}))));
+        assert!(!opens_while_waiting(&waiting("list_jobs", "", Value::Null)));
+        // An edit: the question says its file, the card what it writes.
+        let edit = json!({"path": "a.rs", "old_string": "a", "new_string": "b"});
+        assert!(opens_while_waiting(&waiting("edit_file", "a.rs", edit)));
+        assert!(opens_while_waiting(&waiting("run_shell", "ls", json!({"command": "ls", "timeout": 5}))));
     }
 
     #[test]

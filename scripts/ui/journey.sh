@@ -47,7 +47,7 @@ $u type 'Add a kebab test for PascalCase'
 $u key Return
 sleep 3
 s change-asked
-$u click 960 595
+$u click 960 571
 until_ "the edit is in the file" 'git diff | grep -q "^+.*test14"'
 sleep 1
 s change-made

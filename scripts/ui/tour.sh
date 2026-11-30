@@ -23,7 +23,7 @@ s start
 $u click 1000 300; $u type 'hello there'; $u key Return; sleep 3; s agent-answer
 $u type 'please run it'; $u key Return; sleep 3; s agent-ask
 $u type 'queued one'; $u key Return; s agent-queued
-$u click 961 563; sleep 6; s agent-allowed
+$u click 961 512; sleep 6; s agent-allowed
 $u click 1000 719; $u type 'make a plan'; $u key Return; sleep 8; s agent-plan
 $u click 941 747; s pick-mode; esc
 $u click 997 747; s pick-model; esc
