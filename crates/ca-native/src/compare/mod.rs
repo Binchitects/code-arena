@@ -219,7 +219,7 @@ pub struct Half {
     pub key: String,
     /// Whether it is the file's own text (edited, saved).
     pub editable: bool,
-    /// Whether its text has come (a side read from git is empty until it has).
+    /// Whether its text has come (a side read from git, or asked of the disk, is empty until it has).
     come: Cell<bool>,
 }
 
@@ -236,9 +236,14 @@ pub struct Entry {
     pub width: RwSignal<f64>,
     /// The two editors on screen (none: not shown, or inline).
     pub editors: RefCell<Option<(Editor, Editor)>>,
-    /// The hunk gone to last: the first once the texts are first compared (VS Code's diff editor opens at its first
-    /// change), then by Next and Previous Change. The inline view is scrolled to it.
+    /// The hunk gone to last: the first when the two texts are first compared once both have come (VS Code's diff
+    /// editor opens at its first change), then by Next and Previous Change. The inline view is scrolled to it.
     pub at: RwSignal<Option<usize>>,
+    /// Whether a comparison asked once both texts had come was shown: only the first goes to the first change, not
+    /// one after an edit (a caret typing in two texts that were the same is not moved), nor one asked before a side
+    /// came (against its empty text).
+    revealed: Cell<bool>,
+    ready: Cell<bool>,
     /// The comparisons asked for (an older one's answer is dropped), and the edits waited after.
     asked: Cell<u64>,
     edits: Cell<u64>,
@@ -330,7 +335,8 @@ pub fn open_with(ui: Ui, send: &Send, left: Source, right: Source, texts: (Optio
             };
             let colours = crate::highlight::Colours::new(doc.clone(), &key);
             folding::attach(ui, &key, &doc);
-            let come = Cell::new(source.git_rev().is_none());
+            let asked = source.on_disk().is_some() && known_text(ui, &source).is_none();
+            let come = Cell::new(source.git_rev().is_none() && !asked);
             Half { source, doc, colours, key, editable, come }
         };
         let e = Rc::new(Entry {
@@ -342,6 +348,8 @@ pub fn open_with(ui: Ui, send: &Send, left: Source, right: Source, texts: (Optio
             width: ui.scope.create_rw_signal(0.0),
             editors: RefCell::new(None),
             at: ui.scope.create_rw_signal(None),
+            revealed: Cell::new(false),
+            ready: Cell::new(false),
             asked: Cell::new(0),
             edits: Cell::new(0),
         });
@@ -474,6 +482,10 @@ fn soon(ui: Ui, path: &str) {
 pub fn run(ui: Ui, e: &Rc<Entry>) {
     let n = e.asked.get() + 1;
     e.asked.set(n);
+    // Only the answer that is the last asked is shown, so from here on every one shown is of the texts as they came.
+    if has_come(&e.left) && has_come(&e.right) {
+        e.ready.set(true);
+    }
     let (left, right) = (e.left.doc.text().to_string(), e.right.doc.text().to_string());
     let trim = crate::settings::now(ui, "diffEditor.ignoreTrimWhitespace", None).as_bool().unwrap_or(true);
     let ms = crate::settings::now(ui, "diffEditor.maxComputationTime", None).as_f64().unwrap_or(5000.0);
@@ -529,10 +541,14 @@ fn apply(ui: Ui, e: &Rc<Entry>, c: Compared) {
         // The side is not a tab of its own, so the decorations do not lay its lines out again themselves.
         half.doc.cache_rev().update(|r| *r += 1);
     }
-    let first = e.at.get_untracked().is_none() && !c.hunks.is_empty();
+    let first = !e.revealed.get() && e.ready.get();
+    let changed = !c.hunks.is_empty();
     e.compared.set(Rc::new(c));
     if first {
-        go_to(e, 0);
+        e.revealed.set(true);
+        if changed {
+            go_to(e, 0);
+        }
     }
 }
 
@@ -834,6 +850,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 for half in [&e.left, &e.right] {
                     if !half.editable && half.source.on_disk() == Some(path) {
                         fill(&half.doc, text);
+                        half.come.set(true);
                     }
                 }
             }
@@ -947,8 +964,14 @@ mod tests {
         let e = entry(path).expect("the compare is open");
         assert!(e.editors.borrow().is_none(), "not drawn: as the inline view, no editor's caret to go from");
         assert_eq!(e.at.get_untracked(), None, "nothing compared yet");
+        // The file's side is asked of the disk: what is compared before it comes is not gone to.
+        assert!(!has_come(&e.right));
+        apply(ui, &e, align::compare(before, "", true, None));
+        assert_eq!(e.at.get_untracked(), None, "against the empty text the disk's side has before it comes");
+        assert!(take(ui, &json!({"type": "file", "path": "k.rs", "text": after}), &send));
+        run(ui, &e);
         apply(ui, &e, align::compare(before, after, true, None));
-        assert_eq!(e.at.get_untracked(), Some(0), "the first change is shown once the texts are compared");
+        assert_eq!(e.at.get_untracked(), Some(0), "the first change is shown once both texts are compared");
         go(ui, path, true);
         assert_eq!(e.at.get_untracked(), Some(1));
         go(ui, path, true);
@@ -958,6 +981,31 @@ mod tests {
         // Compared again (the agent wrote once more): where it was is kept.
         apply(ui, &e, align::compare(before, "a\nB\nc\nd\ne\nF\ng\n", true, None));
         assert_eq!(e.at.get_untracked(), Some(1));
+
+        // Two texts the same at first: a change typed later is not gone to (the caret stays where it types).
+        let same = (Some("x\ny\n".to_string()), Some("x\ny\n".to_string()));
+        open_with(ui, &send, Source::Before("s.rs".into()), Source::File("s.rs".into()), same);
+        let e = entry("compare:before:s.rs ↔ file:s.rs").expect("open");
+        assert!(take(ui, &json!({"type": "file", "path": "s.rs", "text": "x\ny\n"}), &send));
+        run(ui, &e);
+        apply(ui, &e, align::compare("x\ny\n", "x\ny\n", true, None));
+        apply(ui, &e, align::compare("x\ny\n", "x\nY\n", true, None));
+        assert_eq!(e.at.get_untracked(), None, "no change was there when it was first compared");
+
+        // A side still to come (read from git): its empty text compared is not gone to; once it has come, it is.
+        let head = Source::Head("h.rs".into());
+        let agent = Source::Before("h.rs".into());
+        open_with(ui, &send, head.clone(), agent.clone(), (None, Some("one\ntwo\n".into())));
+        let e = entry(&path_of(&head, &agent)).expect("open");
+        assert!(has_come(&e.right), "a text given is there at once");
+        assert!(!has_come(&e.left));
+        apply(ui, &e, align::compare("", "one\ntwo\n", true, None));
+        assert_eq!(e.at.get_untracked(), None, "against the empty text the git side has before it comes");
+        fill(&e.left.doc, "one\n2\n");
+        e.left.come.set(true);
+        run(ui, &e);
+        apply(ui, &e, align::compare("one\n2\n", "one\ntwo\n", true, None));
+        assert_eq!(e.at.get_untracked(), Some(0));
     }
 
     #[test]
