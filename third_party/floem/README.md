@@ -28,6 +28,11 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   (winit's `with_min_inner_size`), and `WindowConfig::least_size` to read it back (the app's tests check its own).
   Floem's `WindowConfig` had no way to set it, so the window could be made as narrow as the system allows, narrower
   than its parts at their least.
+- `src/view_state.rs`: a style or animation set for an entry its view's stack does not have is let go. A view that
+  is gone has the shared stale state, whose stacks are empty, and a removed subtree's effects still run until its
+  scope is disposed after the removal: an editor's cleanup in the same removal set a signal that an already removed
+  view's style read, and indexing the empty stack panicked, so switching from Workflow back to Coding mode with the
+  editor's lines offered in the chat box closed the window.
 - `src/action.rs`: `timers_armed()`, the number of timers `exec_after` has armed on this thread, so the app's tests
   can count the timers a part of the window keeps running.
 

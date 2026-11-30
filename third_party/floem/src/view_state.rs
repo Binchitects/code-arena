@@ -56,12 +56,20 @@ impl<T> Stack<T> {
     pub fn push(&mut self, value: T) {
         self.stack.push(value);
     }
+    // Code Arena: an entry the stack does not have is let go. A view's style or animation can still be set once the
+    // view is gone (an effect of a removed subtree runs before its scope is disposed: a view removed earlier in the
+    // same removal sets a signal from its cleanup), and a view that is gone has the shared stale state, whose stacks
+    // are empty: indexing them panicked.
     pub fn set(&mut self, offset: StackOffset<T>, value: T) {
-        self.stack[offset.offset] = value;
+        if let Some(entry) = self.stack.get_mut(offset.offset) {
+            *entry = value;
+        }
     }
 
     pub fn update(&mut self, offset: StackOffset<T>, update: impl Fn(&mut T) + 'static) {
-        update(&mut self.stack[offset.offset]);
+        if let Some(entry) = self.stack.get_mut(offset.offset) {
+            update(entry);
+        }
     }
 }
 
@@ -306,5 +314,25 @@ impl ViewState {
 
     pub(crate) fn update_cleanup_listener(&mut self, action: impl Fn() + 'static) {
         self.cleanup_listener = Some(Rc::new(action));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use floem_reactive::{RwSignal, SignalGet, SignalUpdate};
+
+    use crate::views::{empty, Decorators};
+    use crate::View;
+
+    // Code Arena: a view's style told again once the view is gone (its state the shared stale one) is let go, not
+    // a panic: switching the workbench's mode back took the window down so.
+    #[test]
+    fn a_style_told_after_its_view_is_gone_is_let_go() {
+        let wide = RwSignal::new(1.0);
+        let view = empty().style(move |s| s.width(wide.get()));
+        let id = view.id();
+        id.remove();
+        wide.set(2.0);
+        assert!(id.state().borrow().style.stack.is_empty(), "the stale state is left as it was");
     }
 }
