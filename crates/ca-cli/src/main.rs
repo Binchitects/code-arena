@@ -407,7 +407,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 let folder = opts.cwd.clone().or_else(|| std::env::current_dir().ok());
                 let folder = folder.and_then(|f| std::fs::canonicalize(f).ok()).unwrap_or_default();
                 let claim = instance::claim(&app.paths.data, &folder, resume == session::Resume::New, heard);
-                let (_guard, pet) = match claim {
+                let (guard, pet) = match claim {
                     instance::Claim::Shown => {
                         eprintln!("Code Arena is open on {} already: it was brought to the front.", folder.display());
                         return Ok(0);
@@ -434,6 +434,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                 });
                 let quit = to_driver.clone();
                 tokio::task::block_in_place(|| ca_native::launch(ca_native::Hub { send: to_driver, recv, pet }));
+                // No window is left to show: the next launch holds the guard itself (the driver let it go at Exit).
+                drop(guard);
                 // The window has gone, on the driver's `bye` or without it (it waited no longer, or was closed another
                 // way): the driver is told the IDE ends (a second `quit` is not read) and what it started is let end
                 // before this process does, for a while at most (an idle command it is still awaiting holds it).

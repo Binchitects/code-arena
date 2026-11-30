@@ -1343,6 +1343,8 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
             }
         }
     }
+    // The window goes: a launch from now on opens its own rather than be sent to it (`instance`).
+    crate::instance::leaving(&app.paths.data);
     shutdown(&p, &sh).await;
     Ok(0)
 }

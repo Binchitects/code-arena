@@ -49,8 +49,9 @@ fn file_of(data: &Path) -> PathBuf {
     data.join(FILE)
 }
 
-/// The places in hand, read from the file the first time they are asked for. Kept with the file written under the
-/// same lock, so two keeps write in the order they were made, each with all that was kept before it.
+/// The places in hand, read from the file the first time they are asked for. A keep reads the file again and writes
+/// it under the same lock, so two keeps write in the order they were made, each with all that was kept before it,
+/// here or by another IDE under the same data folder.
 #[derive(Default)]
 pub struct Places(Mutex<Option<Map<String, Value>>>);
 
@@ -67,7 +68,7 @@ impl Places {
     /// Place `key` kept at `x`, `y` and written through. A new key past [`MOST`] is not kept.
     pub fn keep(&self, file: &Path, key: &str, x: f64, y: f64) {
         let mut held = self.held();
-        let all = held.get_or_insert_with(|| read(file));
+        let all = held.insert(read(file));
         let at = json!({"x": x, "y": y});
         if all.get(key) == Some(&at) || (!all.contains_key(key) && all.len() >= MOST) {
             return;
@@ -129,7 +130,8 @@ mod tests {
         let later = Places::default().all(&file);
         assert_eq!(later.get("pet"), Some(&json!({"x": 1210.0, "y": 90.0})));
         assert_eq!(later.get("float:files"), Some(&json!({"x": -1900.0, "y": 10.0})));
-        assert!(!file.with_extension("json.tmp").exists(), "written by a rename");
+        let left: Vec<_> = std::fs::read_dir(data.path()).expect("dir").flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, [std::ffi::OsString::from(FILE)], "written by a rename");
         // What is not a place is not taken from a message, nor from the file.
         for m in [
             json!({"type": "place_keep", "key": "pet", "x": "1", "y": 2}),
@@ -146,6 +148,20 @@ mod tests {
         assert_eq!(Value::Object(read(&file)), json!({"pet": {"x": 5.0, "y": 6.0}}));
         std::fs::write(&file, "not json").expect("w");
         assert!(read(&file).is_empty());
+    }
+
+    #[test]
+    fn two_ides_under_one_data_folder_keep_each_other_s_places() {
+        let data = tempfile::tempdir().expect("data");
+        let file = file_of(data.path());
+        let (one, two) = (Places::default(), Places::default());
+        assert!(one.all(&file).is_empty() && two.all(&file).is_empty(), "both have read it");
+        one.keep(&file, "pet", 1.0, 2.0);
+        two.keep(&file, "float:files", 3.0, 4.0);
+        one.keep(&file, "pet", 5.0, 6.0);
+        let all = Places::default().all(&file);
+        assert_eq!(all.get("pet"), Some(&json!({"x": 5.0, "y": 6.0})));
+        assert_eq!(all.get("float:files"), Some(&json!({"x": 3.0, "y": 4.0})), "the other's place kept");
     }
 
     #[test]

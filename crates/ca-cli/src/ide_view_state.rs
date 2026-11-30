@@ -170,10 +170,11 @@ fn write(file: &Path, look: &Look) -> Result<(), String> {
 }
 
 /// `text` written to a temporary file beside `file` and renamed over it, so a crash mid-write leaves the one before.
+/// The temporary file is this process's own: two IDEs under one data folder never write the same one.
 pub fn replace(file: &Path, text: &str) -> Result<(), String> {
     let dir = file.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = file.with_extension("json.tmp");
+    let tmp = file.with_extension(format!("json.{}.tmp", std::process::id()));
     std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, file)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
@@ -266,7 +267,8 @@ mod tests {
         assert_ne!(file, file_of(data.path(), Path::new("/work/two")), "another folder, another file");
         // Read again by another driver, from the file alone.
         assert_eq!(state(&Kept::default(), data.path(), Path::new("/work/one"))["view_state"], look);
-        assert!(!file.with_extension("json.tmp").exists(), "written by a rename, nothing left beside it");
+        let beside = std::fs::read_dir(file.parent().expect("dir")).expect("dir").flatten().map(|e| e.path());
+        assert_eq!(beside.collect::<Vec<_>>(), [file], "written by a rename, nothing left beside it");
     }
 
     #[test]
