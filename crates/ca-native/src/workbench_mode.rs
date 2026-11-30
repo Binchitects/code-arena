@@ -249,6 +249,14 @@ mod tests {
         assert_eq!(now(ui), Mode::Workflow);
         assert_eq!(ui.size(5).get_untracked(), 500.0, "workflow's own sizes");
         assert!(said.borrow().iter().all(|m| m["type"] != "workbench_mode"), "{:?}", said.borrow());
+        // Back after the session was away, another face having chosen coding: its kept look is the one put in place.
+        let kept = Dock::default().docked(View::Search, crate::dock::EDITOR, crate::dock::Side::Bottom).to_json();
+        let again =
+            json!({"type": "state", "workbench_mode": "coding", "view_state": {"dock": kept, "sizes": {"2": 250.0}}});
+        ui.take(&again, &send);
+        assert_eq!(now(ui), Mode::Coding);
+        assert_eq!((ui.dock.get_untracked().to_json(), ui.size(2).get_untracked()), (kept, 250.0));
+        assert!(said.borrow().iter().all(|m| m["type"] != "workbench_mode"), "{:?}", said.borrow());
         crate::layout::also_ready(&[]);
     }
 
