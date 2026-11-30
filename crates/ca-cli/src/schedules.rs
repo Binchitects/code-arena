@@ -830,7 +830,8 @@ fn own_group(cmd: &mut std::process::Command) {
 /// `When::Again(RUN)` takes up the run RUN that ended waiting for a decision, the person having allowed the first
 /// call it waits on once: a new run, as that run's session, in the mode and the folder it ran in (never the
 /// schedule's as it is now: a change since widens nothing), told to go on with `--resume SESSION --allow-once CALL`.
-/// RUN is then recorded allowed, and taken up by this one; it is refused when RUN no longer waits.
+/// RUN is recorded allowed, and taken up by this one, once that `-p` says its session goes on, and `began` is called
+/// then: a `-p` that does not start leaves RUN waiting, to be answered again. It is refused when RUN no longer waits.
 pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce()) -> anyhow::Result<Option<Run>> {
     let find = || -> anyhow::Result<Schedule> {
         load(config)?.into_iter().find(|s| s.name == name).ok_or_else(|| anyhow::anyhow!("no schedule {name}"))
@@ -876,13 +877,25 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
     };
     let _begun = Begun::new();
     record(&dir, &r)?;
-    if let Some(w) = &waited {
-        record(&dir, &Run { outcome: Outcome::Allowed, taken_up: Some(r.id.clone()), ..w.run.clone() })?;
+    let mut began = Some(began);
+    let mut begin = || {
+        if let Some(b) = began.take() {
+            b();
+        }
+    };
+    if waited.is_none() {
+        begin();
     }
-    began();
     // Recorded running: from here on, whatever happens, how it ended is recorded.
-    let again = waited.as_ref().map(|w| w.call.as_str());
-    r.outcome = started(exe, &s, &dir, &mut r, again).unwrap_or(Outcome::Failed { code: None });
+    let (again, mut allowed) = (waited.as_ref().map(|w| w.call.as_str()), waited.as_ref());
+    let goes_on = |r: &Run| {
+        // Its session goes on: the run it takes up is answered.
+        if let Some(w) = allowed.take() {
+            let _ = record(&dir, &Run { outcome: Outcome::Allowed, taken_up: Some(r.id.clone()), ..w.run.clone() });
+            begin();
+        }
+    };
+    r.outcome = started(exe, &s, &dir, &mut r, again, goes_on).unwrap_or(Outcome::Failed { code: None });
     r.ended = Some(now());
     record(&dir, &r)?;
     let _ = std::fs::remove_file(stop_file(&dir, &r.id));
@@ -954,8 +967,16 @@ pub fn stop(config: &Path, name: &str, id: Option<&str>, within: std::time::Dura
 
 /// Its `code-arena -p` started, followed to its end (its pid and its session added to its record as they come). How
 /// it ended; an error when its log could not be opened (so it did not start). In the mode and the folder its record
-/// has; `again`, the call allowed once, as its session taken up again (`-p --resume`), told to go on.
-fn started(exe: &Path, s: &Schedule, dir: &Path, r: &mut Run, again: Option<&str>) -> std::io::Result<Outcome> {
+/// has; `again`, the call allowed once, as its session taken up again (`-p --resume`), told to go on. `session` once
+/// the `-p` has said its session.
+fn started(
+    exe: &Path,
+    s: &Schedule,
+    dir: &Path,
+    r: &mut Run,
+    again: Option<&str>,
+    mut session: impl FnMut(&Run),
+) -> std::io::Result<Outcome> {
     use std::io::Write as _;
     let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&r.log)?;
     let mut cmd = std::process::Command::new(exe);
@@ -992,9 +1013,10 @@ fn started(exe: &Path, s: &Schedule, dir: &Path, r: &mut Run, again: Option<&str
     }
     let mut waiting = Vec::new();
     if let Some(out) = child.stdout.take() {
-        waiting = told(out, &mut log, |session| {
-            r.session = Some(session.to_string());
+        waiting = told(out, &mut log, |said| {
+            r.session = Some(said.to_string());
             let _ = record(dir, r);
+            session(r);
         });
     }
     let ended = child.wait();
@@ -1722,6 +1744,31 @@ mod tests {
         r
     }
 
+    /// A `code-arena` that says its session `s1` goes on, and ends.
+    #[cfg(unix)]
+    fn says_its_session(at: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let exe = at.join("code-arena");
+        std::fs::write(&exe, "#!/bin/sh\necho '{\"type\": \"start\", \"session\": \"s1\"}'\n").expect("write");
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        exe
+    }
+
+    #[test]
+    fn a_run_that_waits_whose_session_does_not_start_again_waits_still() {
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        kept(c, folder.path(), 3600, 0);
+        let w = waited(c, folder.path(), "20261129-090000.000", &["write_file x.txt"]);
+        let none = Path::new("/no/such/code-arena");
+        let failed = run(c, none, "n", When::Again(w.id.clone()), || panic!("not begun")).expect("tried").expect("ran");
+        assert_eq!(failed.outcome, Outcome::Failed { code: None });
+        let still = read(&runs_folder(c, "n"), &w.id).expect("kept");
+        assert_eq!((still.outcome, still.taken_up), (Outcome::Waiting, None), "its answer is not spent");
+        assert!(waiting(&runs_folder(c, "n"), "n", &w.id).is_ok(), "to be answered again");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_run_that_waits_is_taken_up_once_as_its_session_in_its_own_mode_and_folder() {
         let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
@@ -1732,8 +1779,11 @@ mod tests {
         all[0].mode = "yolo".into();
         save(c, &all).expect("save");
         let w = waited(c, folder.path(), "20261129-090000.000", &["write_file x.txt", "write_file y.txt"]);
-        let none = Path::new("/no/such/code-arena");
-        let r = run(c, none, "n", When::Again(w.id.clone()), || {}).expect("taken up").expect("ran");
+        let exe = says_its_session(folder.path());
+        let mut began = false;
+        let r = run(c, &exe, "n", When::Again(w.id.clone()), || began = true).expect("taken up").expect("ran");
+        assert!(began, "begun once its session said it goes on");
+        assert_eq!(r.outcome, Outcome::Ok);
         assert_eq!(r.session.as_deref(), Some("s1"), "the same session");
         assert_eq!((r.mode.as_deref(), r.folder.as_deref()), (Some("ask"), Some(folder.path())));
         assert_eq!(r.taken_up.as_deref(), Some(w.id.as_str()));
@@ -1742,7 +1792,7 @@ mod tests {
         assert_eq!(answered.words(now()), format!("allowed once (run {} goes on)", r.id));
         assert_eq!(last(c, "n").map(|l| l.id), Some(r.id.clone()), "the run that takes it up is the newest");
         // Answered twice: taken up once.
-        let again = run(c, none, "n", When::Again(w.id.clone()), || panic!("not begun")).expect_err("answered");
+        let again = run(c, &exe, "n", When::Again(w.id.clone()), || panic!("not begun")).expect_err("answered");
         assert!(again.to_string().contains("waits for no decision now"), "{again}");
         assert!(deny(c, "n", &w.id).is_err(), "nor denied after");
         assert_eq!(runs(c, "n").len(), 2);

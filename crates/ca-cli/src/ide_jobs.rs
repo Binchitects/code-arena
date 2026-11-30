@@ -607,11 +607,28 @@ pub fn arena_seen(dir: &Path, run: &str, status: &str, said: &str) -> bool {
     true
 }
 
+/// An Arena run the IDE started that it no longer follows (Arena cannot be asked how it goes): its record, while at
+/// work, is interrupted, with why. Whether it changed.
+pub fn arena_let_go(dir: &Path, run: &str, why: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(file_of(dir, &format!("arena:{run}"))) else { return false };
+    let Ok(mut r) = serde_json::from_str::<Record>(&text) else { return false };
+    if r.job.state.ended() {
+        return false;
+    }
+    r.job.state = State::Interrupted;
+    r.job.question = None;
+    r.job.result = Some(why.to_string());
+    r.job.ended_ms = Some(now_ms());
+    write(dir, &r);
+    true
+}
+
 /// How long after it began an Arena run whose record an IDE before this one left (at work, or interrupted as that
 /// IDE closed) is followed again when a driver starts: one older is left as it reads.
 const FOLLOW_AGAIN_MS: u64 = 24 * 3600 * 1000;
 
-/// The Arena runs an IDE started whose end it has not seen, begun within FOLLOW_AGAIN_MS: to be followed again.
+/// The Arena runs an IDE started whose end it has not seen, begun within FOLLOW_AGAIN_MS: to be followed again. Those
+/// an IDE that runs still follows (another window) are its own.
 pub fn arena_unended(dir: &Path) -> Vec<String> {
     let now = now_ms();
     records(dir)
@@ -619,6 +636,7 @@ pub fn arena_unended(dir: &Path) -> Vec<String> {
         .filter(|r| {
             r.job.kind == Kind::Arena && matches!(r.job.state, State::Running | State::Waiting | State::Interrupted)
         })
+        .filter(|r| r.runner.alive() != Some(true))
         .filter(|r| r.job.started_ms.is_some_and(|b| now.saturating_sub(b) < FOLLOW_AGAIN_MS))
         .filter_map(|r| Job::own_id(&r.job.id).map(|(_, own)| own.to_string()))
         .collect()
@@ -744,6 +762,42 @@ mod tests {
         let j = read(dir);
         assert_eq!((j.state, j.result.as_deref()), (State::Completed, Some("Triage is done: 3 issues labelled")));
         assert!(j.ended_ms.is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn arena_runs_are_followed_again_only_when_no_running_ide_follows_them_and_within_a_day() {
+        let d = tempfile::tempdir().expect("temp");
+        let dir = d.path();
+        let now = now_ms();
+        let at_work = |own: &str, runner: Proc, started: u64| Record {
+            job: job(Kind::Arena, own, State::Running, started),
+            runner,
+        };
+        write(dir, &at_work("live", Proc::of(std::process::id()), now));
+        write(dir, &at_work("left", gone(), now - 3600 * 1000));
+        write(dir, &at_work("old", gone(), now - FOLLOW_AGAIN_MS - 1000));
+        write(dir, &Record { job: job(Kind::Arena, "done", State::Completed, now), runner: gone() });
+        assert_eq!(arena_unended(dir), ["left"], "another window follows `live`");
+    }
+
+    #[test]
+    fn an_arena_run_let_go_reads_interrupted_with_why_and_an_ended_one_is_left() {
+        let d = tempfile::tempdir().expect("temp");
+        let dir = d.path();
+        arena_started(dir, "s1", "Triage", "r7", "");
+        arena_seen(dir, "r7", "waiting", "Triage waits for its owner's approval in Arena.");
+        assert!(arena_let_go(dir, "r7", "Arena could not be asked: it may go on there."));
+        let j = recorded(dir).pop().expect("kept");
+        assert_eq!(
+            (j.state, j.question.as_deref(), j.result.as_deref()),
+            (State::Interrupted, None, Some("Arena could not be asked: it may go on there."))
+        );
+        assert!(j.ended_ms.is_some());
+        arena_seen(dir, "r7", "done", "Triage is done");
+        assert!(!arena_let_go(dir, "r7", "gone"), "it had ended");
+        assert_eq!(recorded(dir).pop().map(|j| j.state), Some(State::Completed));
+        assert!(!arena_let_go(dir, "r8", "gone"), "not the IDE's");
     }
 
     #[test]

@@ -497,8 +497,8 @@ fn ended(name: &str, r: &schedules::Run) -> Result<String, String> {
 
 /// `job_answer` for the schedule's run `run`, which ended waiting for a decision: yes (`said`) takes it up in a run
 /// of its own, as its session, in the mode and the folder it ran in, with the first call it waits on allowed once
-/// (it blocks until that run ends); no records it denied, and nothing more of it runs. `answered` with what was done
-/// (as the run begins), or why not; a `notice` as the run ends, and `automation` as it begins and ends.
+/// (it blocks until that run ends); no records it denied, and nothing more of it runs. Refused when the run's session
+/// is the one worked in here. `answered` with what was done (once that run's session says it goes on), or why not; a `notice` as the run ends, and `automation` as it begins and ends.
 pub(crate) fn answer_run(
     sh: &Shared,
     name: &str,
@@ -507,11 +507,11 @@ pub(crate) fn answer_run(
     answered: impl FnOnce(Result<String, String>),
 ) {
     let (config, out, folder) = (&sh.paths.config, &sh.out, sh.folder.as_str());
-    let call = schedules::runs(config, name)
-        .into_iter()
-        .find(|r| r.id == run)
-        .and_then(|r| r.calls.first().map(|c| schedules::shown_call(c)))
-        .unwrap_or_default();
+    // Only a run of the schedule's that is kept is answered (the face names it).
+    let Some(waited) = schedules::runs(config, name).into_iter().find(|r| r.id == run) else {
+        return answered(Err(format!("That run of {name} is not kept any more.")));
+    };
+    let call = waited.calls.first().map(|c| schedules::shown_call(c)).unwrap_or_default();
     match said {
         "no" => {
             answered(
@@ -525,6 +525,10 @@ pub(crate) fn answer_run(
             if schedules::asked().is_some() {
                 return answered(Err(CLOSING.into()));
             }
+            // Two processes would write the session: the driver's turns and the run's.
+            if waited.session.as_deref() == Some(sh.session.as_str()) {
+                return answered(Err("That run's session is open here: open another session, then allow it.".into()));
+            }
             let Ok(exe) = std::env::current_exe() else {
                 return answered(Err("This program's own path is not known.".into()));
             };
@@ -537,6 +541,13 @@ pub(crate) fn answer_run(
                 send(out, listed(config, Some(folder), &Value::Null));
             });
             let why = match r {
+                // Its session never said it went on: the run answered waits still.
+                Ok(Some(r)) if answered.is_some() => {
+                    format!(
+                        "{name} could not go on: {}. Its run waits still: answer it again.",
+                        r.words(schedules::now())
+                    )
+                }
                 Ok(Some(r)) => {
                     send(out, notice("schedule_run", &Value::Null, ended(name, &r)));
                     send(out, listed(config, Some(folder), &Value::Null));
@@ -546,7 +557,10 @@ pub(crate) fn answer_run(
                 Err(e) => capital(&format!("{e:#}")),
             };
             match answered.take() {
-                Some(a) => a(Err(why)),
+                Some(a) => {
+                    a(Err(why));
+                    send(out, listed(config, Some(folder), &Value::Null));
+                }
                 // It had begun: how it ended could not be recorded.
                 None => send(out, notice("schedule_run", &Value::Null, Err(why))),
             }
@@ -661,12 +675,20 @@ fn follow_in(followed: Duration, waiting: bool) -> Duration {
     if waiting || followed >= FOLLOW_LONG { FOLLOW_SLOW } else { FOLLOW_EVERY }
 }
 
-/// Whether Arena's answer means asking again will not help (the run is gone, or not the person's to read).
+/// Whether Arena's answer means asking again will not help (the run is gone, or not the person's to read). Too many
+/// asks, one that took too long, and a page that is not Arena's (a proxy's while it restarts) pass.
 fn lasting(e: &ca_arena::ArenaError) -> bool {
     match e {
-        ca_arena::ArenaError::Net(_) => false,
-        ca_arena::ArenaError::Status { status, .. } => *status < 500,
+        ca_arena::ArenaError::Net(_) | ca_arena::ArenaError::Parse { .. } => false,
+        ca_arena::ArenaError::Status { status, .. } => *status < 500 && !matches!(status, 408 | 429),
         _ => true,
+    }
+}
+
+/// A run no longer followed: its record says so (it may go on in Arena), and the faces are told.
+fn let_go(sh: &Shared, run: &str, why: String) {
+    if crate::ide_jobs::arena_let_go(&sh.paths.jobs_dir(), run, &format!("{why}: it may go on there.")) {
+        crate::ide_jobs::changed(sh);
     }
 }
 
@@ -689,11 +711,11 @@ async fn follow(sh: Shared, arena: ArenaClient, run: String) {
                     return;
                 }
             }
-            Err(e) if lasting(&e) => return,
+            Err(e) if lasting(&e) => return let_go(&sh, &run, format!("Arena would not say how it goes ({e})")),
             Err(_) => {
                 unreached += 1;
                 if unreached >= MOST_UNREACHED {
-                    return;
+                    return let_go(&sh, &run, "Arena could not be asked for ten minutes".into());
                 }
             }
         }
@@ -981,5 +1003,13 @@ mod tests {
         let net = ca_arena::ArenaError::Status { status: 503, code: None, message: "busy".into() };
         let gone = ca_arena::ArenaError::Status { status: 404, code: None, message: "no such run".into() };
         assert!(!lasting(&net) && lasting(&gone));
+        for status in [408, 429] {
+            assert!(
+                !lasting(&ca_arena::ArenaError::Status { status, code: None, message: "later".into() }),
+                "{status}"
+            );
+        }
+        let page = ca_arena::ArenaError::Parse { path: "/runs/r1".into(), message: "not JSON".into() };
+        assert!(!lasting(&page), "a proxy's page while Arena restarts");
     }
 }

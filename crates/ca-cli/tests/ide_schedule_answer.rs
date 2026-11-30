@@ -259,3 +259,29 @@ async fn a_waiting_schedule_denied_from_its_row_fails_and_runs_no_more() {
     assert!(again["error"].is_string(), "{again}");
     assert_eq!(runs(home.path()).len(), 1);
 }
+
+#[tokio::test]
+async fn a_waiting_schedule_whose_session_is_open_here_is_not_allowed_till_another_is() {
+    let g = gateway(vec![writes("w1", "x.txt"), says("I could not write it.")]).await;
+    let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
+    add(home.path(), folder.path());
+    let (_ide, mut page) = ide(home.path(), folder.path(), &g.uri()).await;
+    run_now(&mut page).await;
+    let first = runs(home.path()).remove(0);
+    let session = first["session"].as_str().expect("its session").to_string();
+    let id = format!("schedule:notes/{}", first["id"].as_str().expect("id"));
+    job(&mut page, &id, "waiting").await;
+
+    // The run's session opened here, to read what it did: the driver works in it now.
+    say(&mut page, json!({"type": "session_resume", "id": session})).await;
+    until(&mut page, |v| v["type"] == "state" && v["session"] == session.as_str()).await;
+    let yes = answer(&mut page, &id, "yes").await;
+    assert_eq!(yes["error"], "That run's session is open here: open another session, then allow it.", "{yes}");
+    let all = runs(home.path());
+    assert_eq!((all.len(), &all[0]["outcome"]), (1, &json!({"state": "waiting"})), "no run began: {all:?}");
+    assert_eq!(asked(&g).await.len(), 2);
+
+    // A run the schedule never had is not answered.
+    let none = answer(&mut page, "schedule:notes/../../x", "yes").await;
+    assert_eq!(none["error"], "That run of notes is not kept any more.", "{none}");
+}

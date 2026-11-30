@@ -127,10 +127,21 @@ async fn the_driver_follows_each_arena_run_it_started_and_links_each_to_its_page
         "steps": [{"kind": "llm", "name": "Read", "status": "done", "output": "Nothing new."}]}),
     )
     .await;
+    // A run Arena will not say how it goes: let go at once, and its row says so.
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/agents/a3/run"))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({"id": "r3"})))
+        .mount(&arena)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/agents/runs/r3"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({"status": 404, "error": "no such run"})))
+        .mount(&arena)
+        .await;
     let (home, folder) = (tempfile::tempdir().expect("home"), tempfile::tempdir().expect("folder"));
     let (_ide, mut page) = ide(home.path(), folder.path(), &arena.uri()).await;
 
-    for (id, name) in [("a1", "Mailer"), ("a2", "Triage")] {
+    for (id, name) in [("a1", "Mailer"), ("a2", "Triage"), ("a3", "Lost")] {
         say(&mut page, json!({"type": "arena_agent_run", "id": id, "name": name, "text": ""})).await;
         let started = until(&mut page, |v| v["type"] == "arena_agent_run" && v["id"] == id).await;
         assert!(started["run"].is_string(), "{started}");
@@ -147,6 +158,18 @@ async fn the_driver_follows_each_arena_run_it_started_and_links_each_to_its_page
     assert_eq!(r1["ask"], Value::Null, "answered in Arena, not here");
     let r2 = job_in(&v, "arena:r2").expect("r2");
     assert!(r2["result"].as_str().is_some_and(|r| r.contains("Nothing new.")), "{r2}");
+    // Asked for: its change may have been told before the list above.
+    say(&mut page, json!({"type": "jobs"})).await;
+    let v =
+        until(&mut page, |v| v["type"] == "jobs" && job_in(v, "arena:r3").is_some_and(|j| j["state"] == "interrupted"))
+            .await;
+    let r3 = job_in(&v, "arena:r3").expect("r3");
+    assert!(
+        r3["result"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("Arena would not say how it goes (") && r.ends_with("it may go on there.")),
+        "{r3}"
+    );
 
     // Its steps, with its page in Arena: there it is answered or stopped.
     say(&mut page, json!({"type": "arena_agent_run_get", "run": "r1"})).await;
