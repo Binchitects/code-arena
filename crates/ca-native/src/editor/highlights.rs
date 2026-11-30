@@ -587,6 +587,50 @@ struct Read {
     scan: Rc<Scan>,
 }
 
+/// How long after an edit the text is read again: the edits within it are read once.
+const RESCAN_AFTER: std::time::Duration = std::time::Duration::from_millis(40);
+
+/// When an editor's text is read again: a moment after an edit (one timer armed for the edits within it), never two
+/// reads at once (an edit made while one runs is read once it ends, the latest text then).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Rescan {
+    /// The moment's timer is armed.
+    armed: bool,
+    /// A read runs.
+    reading: bool,
+    /// The text changed while the read ran: read it again once it ends.
+    again: bool,
+}
+
+impl Rescan {
+    /// An edit: whether to arm the moment's timer (none is).
+    fn edited(&mut self) -> bool {
+        !std::mem::replace(&mut self.armed, true)
+    }
+
+    /// The moment after an edit: whether to read now (else a read runs, and is followed by another).
+    fn due(&mut self) -> bool {
+        self.armed = false;
+        if self.reading {
+            self.again = true;
+            return false;
+        }
+        self.reading = true;
+        true
+    }
+
+    /// A read ended: whether to read again at once.
+    fn done(&mut self) -> bool {
+        self.reading = std::mem::take(&mut self.again);
+        self.reading
+    }
+
+    /// Nothing to read: the text is as it was read.
+    fn idle(&mut self) {
+        (self.reading, self.again) = (false, false);
+    }
+}
+
 /// The highlights of an editor of a file followed while it is on screen: its text read again after each edit (off
 /// the window's thread), its highlights looked for again when the caret, the lines on screen, the find widget's
 /// matches, the theme or the settings change. Its view is the editor with Ctrl+click on links.
@@ -600,27 +644,47 @@ pub fn follow<V: IntoView + 'static>(
     let syntax = syntax_of(path);
     let read = create_rw_signal(None::<Read>);
     let link = create_rw_signal(None::<(usize, usize)>);
-    let generation = create_rw_signal(0u64);
-    // The text read again after each edit (and once at first).
+    // The text read (off the window's thread) at once the first time, then a moment after an edit, one read at a
+    // time (`Rescan`): keys typed fast have it read once a moment, not once a key.
+    let rescan = create_rw_signal(Rescan::default());
+    let go = floem::reactive::create_trigger();
     let reading = doc.clone();
     create_effect(move |_| {
-        ui.edited.track();
+        go.track();
+        rescan.update(|r| r.reading = true);
         let text = reading.text();
         if read.with_untracked(|r| r.as_ref().is_some_and(|r| r.text.ptr_eq(&text))) {
+            rescan.update(Rescan::idle);
             return;
         }
-        generation.update(|g| *g += 1);
-        let g = generation.get_untracked();
         let back = text.clone();
         let done = floem::ext_event::create_ext_action(ui.scope, move |scan: Scan| {
-            if generation.try_get_untracked() == Some(g) {
-                read.set(Some(Read { text: back, scan: Rc::new(scan) }));
+            // The editor gone, nothing more is read.
+            if read.try_update(|r| *r = Some(Read { text: back, scan: Rc::new(scan) })).is_some()
+                && rescan.try_update(Rescan::done) == Some(true)
+            {
+                go.notify();
             }
         });
         std::thread::spawn(move || {
             let scan = if text.len() > MOST { Scan::default() } else { scan(&text.to_string(), syntax) };
             done(scan)
         });
+    });
+    let edited = doc.clone();
+    create_effect(move |first: Option<()>| {
+        ui.edited.track();
+        // Another editor's edit is none of this one's.
+        if first.is_none() || read.with_untracked(|r| r.as_ref().is_some_and(|r| r.text.ptr_eq(&edited.text()))) {
+            return;
+        }
+        if rescan.try_update(Rescan::edited) == Some(true) {
+            floem::action::exec_after(RESCAN_AFTER, move |_| {
+                if rescan.try_update(Rescan::due) == Some(true) {
+                    go.notify();
+                }
+            });
+        }
     });
     // The lines looked at: those on screen and a screen above and below, again only when those on screen leave them.
     let lines = create_rw_signal((0usize, 0usize));
@@ -763,6 +827,26 @@ pub fn take(_ui: Ui, _m: &Value, _send: &Send) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Keys typed fast: one timer for the edits within a moment, and one read at a time, the latest text read once
+    /// the read before ends (never a thread a key).
+    #[test]
+    fn edits_within_a_moment_are_read_once_and_never_two_reads_at_once() {
+        // The first read, at once (as the editor opens).
+        let mut r = Rescan { reading: true, ..Rescan::default() };
+        assert!(r.edited(), "the first edit arms the timer");
+        assert!((0..30).all(|_| !r.edited()), "the keys after it within the moment arm none");
+        assert!(!r.due(), "the moment comes while the first read runs: no second read beside it");
+        assert!(r.edited() && !r.edited(), "the next keys arm one timer again");
+        assert!(r.done(), "the read ends: the text is read again at once, as it is now");
+        assert!(!r.due(), "the timer comes while that read runs");
+        assert!(r.done() && !r.done(), "read once more, then nothing waits");
+        assert_eq!(r, Rescan::default());
+        // At rest: a key's moment reads at once, and a read of a text that did not change ends there.
+        assert!(r.edited() && r.due());
+        r.idle();
+        assert_eq!(r, Rescan::default());
+    }
 
     const ON: Opts = Opts {
         match_brackets: MatchBrackets::Always,

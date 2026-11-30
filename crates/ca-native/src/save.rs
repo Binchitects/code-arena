@@ -15,10 +15,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::time::Duration;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use floem::event::EventListener;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith};
+use floem::views::editor::core::xi_rope::Rope;
+use floem::views::editor::text::Document;
 use floem::views::{Decorators, empty};
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
@@ -52,16 +55,18 @@ pub enum How {
 pub struct Saves {
     /// Each file's text as last sent to be saved (by its hash), and whether it was auto save's.
     sent: RwSignal<HashMap<String, (u64, bool)>>,
-    /// Each file's text as last kept aside by hot exit (by its hash).
-    backed: RwSignal<HashMap<String, u64>>,
+    /// Each file's text as last kept aside by hot exit: the document's text itself, which an edit makes another (so
+    /// a tab not edited since is passed over without its text read).
+    backed: RwSignal<HashMap<String, Rope>>,
     /// The texts kept aside at the last exit for files whose tabs are not open yet, put back when they come.
     pending: RwSignal<HashMap<String, String>>,
     /// Whether the kept texts were asked for (once a window).
     asked: RwSignal<bool>,
     /// Whether their answer is still to come.
     waiting: RwSignal<bool>,
-    /// Counted up at each edit: a timer that finds it moved on is of an edit before the last.
-    typed: RwSignal<u64>,
+    /// The quiet after the last edit that hot exit waits for, and auto save's ("afterDelay").
+    backup: RwSignal<Quiet>,
+    auto: RwSignal<Quiet>,
     /// The files auto save was paused for, said once each.
     paused: RwSignal<HashSet<String>>,
     /// Exit told the session `quit`: the window goes at its `bye`.
@@ -81,12 +86,52 @@ impl crate::ext::State for Saves {
             pending: ui.scope.create_rw_signal(HashMap::new()),
             asked: ui.scope.create_rw_signal(false),
             waiting: ui.scope.create_rw_signal(false),
-            typed: ui.scope.create_rw_signal(0),
+            backup: ui.scope.create_rw_signal(Quiet::default()),
+            auto: ui.scope.create_rw_signal(Quiet::default()),
             paused: ui.scope.create_rw_signal(HashSet::new()),
             quitting: ui.scope.create_rw_signal(false),
             left: ui.scope.create_rw_signal(false),
         }
     }
+}
+
+/// How long after the last edit hot exit keeps the tabs not saved aside.
+const BACKUP_AFTER: Duration = Duration::from_secs(1);
+
+/// The quiet after the last edit, waited for by one timer: armed at the first edit, and when it comes before the
+/// last edit is old enough, armed again for what is left (not a timer a key).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Quiet {
+    armed: bool,
+    last: Option<Instant>,
+}
+
+impl Quiet {
+    /// An edit at `now`: whether to arm the timer (none is).
+    fn edited(&mut self, now: Instant) -> bool {
+        self.last = Some(now);
+        !std::mem::replace(&mut self.armed, true)
+    }
+
+    /// The timer came at `now`: none when the last edit is `wait` old (what waited is done now), else how long to
+    /// arm it again for.
+    fn due(&mut self, now: Instant, wait: Duration) -> Option<Duration> {
+        let left = self.last.map_or(Duration::ZERO, |l| (l + wait).saturating_duration_since(now));
+        if left.is_zero() {
+            self.armed = false;
+            return None;
+        }
+        Some(left)
+    }
+}
+
+/// `then` once the edits have been quiet for `wait` (read each time the timer comes), the timer armed for `after`.
+fn after_quiet(quiet: RwSignal<Quiet>, after: Duration, wait: Rc<dyn Fn() -> Duration>, then: Rc<dyn Fn()>) {
+    floem::action::exec_after(after, move |_| match quiet.try_update(|q| q.due(Instant::now(), wait())) {
+        Some(None) => then(),
+        Some(Some(left)) => after_quiet(quiet, left, wait, then),
+        None => {}
+    });
 }
 
 fn hash_of(text: &str) -> u64 {
@@ -270,13 +315,13 @@ fn back_up(ui: Ui) {
     tell(ui, |send| {
         for p in dirty_files(ui) {
             let Some(tab) = ui.tab(&p) else { continue };
-            let text = tab.text();
-            let h = hash_of(&text);
-            if s.backed.with_untracked(|b| b.get(&p) != Some(&h)) {
+            let text = tab.doc.text();
+            if s.backed.with_untracked(|b| b.get(&p).is_none_or(|kept| !kept.ptr_eq(&text))) {
+                let whole = text.to_string();
                 s.backed.update(|b| {
-                    b.insert(p.clone(), h);
+                    b.insert(p.clone(), text);
                 });
-                send(json!({"type": "backup", "path": p, "text": text}));
+                send(json!({"type": "backup", "path": p, "text": whole}));
             }
         }
     });
@@ -290,7 +335,7 @@ fn put_back(ui: Ui, tab: &Tab, text: &str, send: &Send) {
     }
     ui.edit_to(tab, text);
     ui.state::<Saves>().backed.update(|b| {
-        b.insert(tab.path.clone(), hash_of(text));
+        b.insert(tab.path.clone(), tab.doc.text());
     });
 }
 
@@ -496,27 +541,28 @@ pub fn register(ui: Ui, _send: &Send) {
     menu(bar(crate::menus::FILE), item(REVERT).group("2_close"));
     layers::add(Place::Over, "save.watch", 0, watcher);
     let s = ui.state::<Saves>();
-    // Each edit counted; a second after the last one the tabs not saved are kept aside, and after files.autoSaveDelay
-    // auto save ("afterDelay") saves them. Nothing more is done per key.
+    // A second after the last edit the tabs not saved are kept aside, and after files.autoSaveDelay auto save
+    // ("afterDelay") saves them: one timer each for the edits before (`Quiet`). Nothing more is done per key.
+    let auto_wait =
+        move || Duration::from_millis(settings::now(ui, "files.autoSaveDelay", None).as_u64().unwrap_or(1000));
     ui.scope.create_effect(move |first: Option<()>| {
         ui.edited.with(|_| ());
         if first.is_none() {
             return;
         }
-        let n = s.typed.get_untracked() + 1;
-        s.typed.set(n);
-        floem::action::exec_after(Duration::from_secs(1), move |_| {
-            if s.typed.get_untracked() == n {
-                back_up(ui);
-            }
-        });
-        if settings::now(ui, "files.autoSave", None) == "afterDelay" {
-            let wait = settings::now(ui, "files.autoSaveDelay", None).as_u64().unwrap_or(1000);
-            floem::action::exec_after(Duration::from_millis(wait), move |_| {
-                if s.typed.get_untracked() == n && settings::now(ui, "files.autoSave", None) == "afterDelay" {
+        let now = Instant::now();
+        if s.backup.try_update(|q| q.edited(now)) == Some(true) {
+            after_quiet(s.backup, BACKUP_AFTER, Rc::new(|| BACKUP_AFTER), Rc::new(move || back_up(ui)));
+        }
+        if settings::now(ui, "files.autoSave", None) == "afterDelay"
+            && s.auto.try_update(|q| q.edited(now)) == Some(true)
+        {
+            let save = move || {
+                if settings::now(ui, "files.autoSave", None) == "afterDelay" {
                     auto_save(ui, dirty_files(ui));
                 }
-            });
+            };
+            after_quiet(s.auto, auto_wait(), Rc::new(auto_wait), Rc::new(save));
         }
     });
     // "onFocusChange": the editor left is saved.
@@ -678,9 +724,21 @@ mod tests {
     use super::*;
     use floem::views::editor::core::editor::EditType;
     use floem::views::editor::core::selection::Selection;
-    use floem::views::editor::text::Document;
     use std::cell::RefCell;
-    use std::rc::Rc;
+
+    /// Keys typed one after another: one timer for them all, armed again for what is left of the quiet when it
+    /// comes before the last key is old enough (not a timer a key).
+    #[test]
+    fn keys_typed_one_after_another_wait_on_one_timer_for_the_quiet_after_the_last() {
+        let mut q = Quiet::default();
+        let (at, ms) = (Instant::now(), Duration::from_millis);
+        assert!(q.edited(at), "the first key arms it");
+        assert!((1..50).all(|n| !q.edited(at + ms(n * 10))), "none for the keys after it");
+        // It comes a second after the first key: the last was 490 ms after it, so it waits that long again.
+        assert_eq!(q.due(at + ms(1000), BACKUP_AFTER), Some(ms(490)));
+        assert_eq!(q.due(at + ms(1490), BACKUP_AFTER), None, "quiet: done, and the next key arms it again");
+        assert!(q.edited(at + ms(2000)));
+    }
 
     fn window() -> (Ui, Send, Rc<RefCell<Vec<Value>>>) {
         let ui = Ui::new();
