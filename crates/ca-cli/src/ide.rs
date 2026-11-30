@@ -41,6 +41,7 @@ pub const MESSAGES: &[(&str, Rule)] = &[
     ("job_output", Rule::Turn),
     ("themes", Rule::Turn),
     ("keep_view_state", Rule::Turn),
+    ("workbench_mode", Rule::Turn),
     ("older", Rule::Turn),
     ("context", Rule::Latest),
     ("model", Rule::Queue),
@@ -551,14 +552,6 @@ fn older(sh: &Shared, m: &Value) {
     });
 }
 
-/// The workbench's look kept for a folder, as `state` gives it.
-fn view_state(data: &Path, root: &Path) -> Value {
-    std::fs::read_to_string(view_state_at(data, root))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .unwrap_or(Value::Null)
-}
-
 /// The session as a page that just connected needs it: who and where, and its last turns.
 pub(crate) fn state(p: &Prepared, app: &App, sh: &Shared, running: bool) -> Value {
     let tools = sh.kept.of::<Tools>();
@@ -602,29 +595,10 @@ pub(crate) fn state(p: &Prepared, app: &App, sh: &Shared, running: bool) -> Valu
         // How many turns come before those, for 'Show earlier' (`older{before_turn: first_turn}`).
         "earlier": earlier,
         "first_turn": first_turn,
-        "view_state": view_state(&app.paths.data, p.agent.ctx.workspace.root()),
     });
+    crate::ide_view_state::put(&sh.kept, &app.paths.data, p.agent.ctx.workspace.root(), &mut v);
     ide_ext::state(sh, Some(p), &mut v);
     v
-}
-
-/// Where the workbench's look for a folder is kept (where its views are, its parts' sizes): the data folder's
-/// `ide/`, one file per folder, named by the folder's path (FNV-1a, so the same folder finds it again).
-fn view_state_at(data: &Path, root: &Path) -> PathBuf {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in root.to_string_lossy().bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    data.join("ide").join(format!("{h:016x}.json"))
-}
-
-fn keep_view_state(data: &Path, root: &Path, value: &Value) -> std::io::Result<()> {
-    let file = view_state_at(data, root);
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(file, serde_json::to_string_pretty(value).unwrap_or_default())
 }
 
 pub fn thinking_name(t: &ca_llm::Thinking) -> String {
@@ -800,7 +774,7 @@ fn keep_address(data: &Path, url: &str) -> Option<PathBuf> {
 /// MACHINE" with the folder's id kept beside its view state.
 fn connect_studio(app: &App, local: ca_server::relay::Local, root: &Path) {
     let (Some(url), Some(key)) = (&app.connection.url, &app.connection.api_key) else { return };
-    let id = ca_server::relay::kept_id(&view_state_at(&app.paths.data, root).with_extension("studio"));
+    let id = ca_server::relay::kept_id(&crate::ide_view_state::file_of(&app.paths.data, root).with_extension("studio"));
     let folder = root.file_name().map_or_else(|| root.to_string_lossy(), |n| n.to_string_lossy());
     let name = format!("{folder} on {}", crate::account::machine_name());
     let (project, branch) = ca_server::relay::git_facts(root);
@@ -946,8 +920,20 @@ fn own_shared(sh: &Shared, m: &Value) -> bool {
             send(&sh.out, json!({"type": "job_output", "id": id, "text": last_lines(&text, 200)}));
         }
         "keep_view_state" => {
-            if let Err(e) = keep_view_state(&sh.paths.data, sh.workspace.root(), &m["state"]) {
+            if let Err(e) = crate::ide_view_state::keep(&sh.kept, &sh.paths.data, sh.workspace.root(), &m["state"]) {
                 ide_ext::say(&sh.out, &format!("The layout was not kept: {e}"));
+            }
+        }
+        // Workflow or Coding mode, chosen in a face: every face is told (the turn, the jobs and the tabs go on).
+        "workbench_mode" => {
+            match crate::ide_view_state::switch(&sh.kept, &sh.paths.data, sh.workspace.root(), &m["mode"]) {
+                Ok((told, unkept)) => {
+                    send(&sh.out, told);
+                    if let Some(e) = unkept {
+                        ide_ext::say(&sh.out, &e);
+                    }
+                }
+                Err(e) => ide_ext::say(&sh.out, &e),
             }
         }
         // The themes' folders are read off the loop: a turn is not kept waiting for them.
@@ -1463,7 +1449,7 @@ async fn turn(
             if matches!(ide_ext::kind(&m), "hello" | "state") {
                 replay.drain();
                 let mut v = before.clone();
-                v["view_state"] = view_state(&sh.paths.data, sh.workspace.root());
+                crate::ide_view_state::put(&sh.kept, &sh.paths.data, sh.workspace.root(), &mut v);
                 send(&out, v);
                 for said in replay.kept.said() {
                     send(&out, said);
@@ -1752,15 +1738,5 @@ mod tests {
         assert!(standalone["/web"].as_str().is_some_and(|why| why.contains("managed edition")), "{standalone}");
         assert!(standalone["arena.syncChats"].as_str().is_some_and(|why| why.contains("Farzan Arena")));
         assert_eq!(locked(ca_settings::Edition::Managed), json!({}));
-    }
-
-    #[test]
-    fn the_workbenchs_look_is_kept_for_its_folder() {
-        let data = tempfile::tempdir().expect("data");
-        let look = json!({"layout": {"primary": ["files"]}});
-        keep_view_state(data.path(), Path::new("/work/one"), &look).expect("kept");
-        let file = view_state_at(data.path(), Path::new("/work/one"));
-        assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&file).expect("read")).expect("json"), look);
-        assert_ne!(file, view_state_at(data.path(), Path::new("/work/two")), "another folder, another file");
     }
 }

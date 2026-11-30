@@ -50,6 +50,7 @@ mod ide_tools;
 mod ide_trust;
 mod ide_update;
 mod ide_vars;
+mod ide_view_state;
 mod ide_vm;
 mod index_cli;
 mod log;

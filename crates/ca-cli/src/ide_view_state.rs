@@ -1,0 +1,316 @@
+//! The workbench's look kept for a folder, and its mode: Workflow (the Automation view and the chat first) or
+//! Coding (the editor's). Both modes share what is open (the editors, the tabs, the draft); each has its own layout
+//! (where the views are, the groups hidden, the parts' sizes), so a switch swaps only that.
+//!
+//! The faces send and are sent the look flat, as a face has it (`keep_view_state{state}`, `state.view_state`), with
+//! the mode it is a look of (`workbench_mode`); here it is kept in an envelope, one file per folder:
+//! `{version, mode, shared: {editors, tabs, active, groups, draft, …}, layouts: {workflow, coding: {dock, hidden,
+//! sizes}}}`. A file kept before the modes (flat, no version) is read as the coding layout. The file is written to
+//! a temporary one and renamed over it, so a crash mid-write leaves the one before. One over [`MAX`], or one that
+//! cannot be read, is moved aside to `.bad`: the defaults are shown, and the faces say so (`view_state_problem`).
+//!
+//! The file is read once (the first time the folder's look is asked for) and held here: `state` reads it from
+//! memory, and every keep writes it through.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde_json::{Map, Value, json};
+
+use crate::ide_ext::Kept;
+
+/// The most a folder's look may take on disk.
+pub const MAX: u64 = 1 << 20;
+/// The envelope's form.
+const VERSION: u64 = 1;
+/// What in a face's look is the mode's own; the rest is shared by both modes.
+const OWN: [&str; 3] = ["dock", "hidden", "sizes"];
+/// The workbench's modes. `state.mode` stays the permission mode: this is `workbench_mode`.
+pub const MODES: [&str; 2] = ["workflow", "coding"];
+/// A folder's mode before one is chosen, and the mode of a look kept before the modes.
+const FIRST_MODE: &str = "coding";
+
+/// A folder's look as it is kept.
+#[derive(Clone, Debug, PartialEq)]
+struct Look {
+    mode: String,
+    shared: Map<String, Value>,
+    /// By mode: the mode's own part (`OWN`).
+    layouts: Map<String, Value>,
+}
+
+impl Default for Look {
+    fn default() -> Look {
+        Look { mode: FIRST_MODE.into(), shared: Map::new(), layouts: Map::new() }
+    }
+}
+
+impl Look {
+    /// A look as the faces send it, split: the mode it is of (none: coding), what is shared, and the mode's own part.
+    fn split(flat: &Map<String, Value>) -> (String, Map<String, Value>, Map<String, Value>) {
+        let mode = mode_of(&flat.get("workbench_mode").cloned().unwrap_or(Value::Null)).unwrap_or(FIRST_MODE);
+        let (mut shared, mut own) = (Map::new(), Map::new());
+        for (k, v) in flat {
+            if OWN.contains(&k.as_str()) {
+                own.insert(k.clone(), v.clone());
+            } else if k != "workbench_mode" {
+                shared.insert(k.clone(), v.clone());
+            }
+        }
+        (mode.to_string(), shared, own)
+    }
+
+    /// The look read from what the file holds: an envelope, or a flat look kept before the modes (as coding's).
+    fn from_kept(v: Value) -> Result<Look, String> {
+        let Value::Object(o) = v else { return Err("it is not a layout".into()) };
+        match o.get("version") {
+            None => {
+                let (_, shared, own) = Look::split(&o);
+                let mut layouts = Map::new();
+                layouts.insert(FIRST_MODE.into(), Value::Object(own));
+                Ok(Look { mode: FIRST_MODE.into(), shared, layouts })
+            }
+            Some(n) if n.as_u64() == Some(VERSION) => {
+                let mode = o.get("mode").and_then(mode_of).unwrap_or(FIRST_MODE).to_string();
+                let shared = o.get("shared").and_then(Value::as_object).cloned().unwrap_or_default();
+                let layouts = o
+                    .get("layouts")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(m, l)| MODES.contains(&m.as_str()) && l.is_object())
+                    .map(|(m, l)| (m.clone(), l.clone()))
+                    .collect();
+                Ok(Look { mode, shared, layouts })
+            }
+            Some(n) => Err(format!("it is kept in a form this version does not read (version {n})")),
+        }
+    }
+
+    fn to_kept(&self) -> Value {
+        json!({"version": VERSION, "mode": self.mode, "shared": self.shared, "layouts": self.layouts})
+    }
+
+    /// The look of its mode, flat, as the faces read it.
+    fn flat(&self) -> Value {
+        let mut v = self.shared.clone();
+        if let Some(Value::Object(own)) = self.layouts.get(&self.mode) {
+            v.extend(own.clone());
+        }
+        Value::Object(v)
+    }
+}
+
+/// A mode by its name, when it is one.
+pub fn mode_of(v: &Value) -> Option<&'static str> {
+    MODES.into_iter().find(|m| v.as_str() == Some(m))
+}
+
+/// A folder's look, held once read: the folder, the look, and what went wrong reading it (said in every `state`
+/// until the look is kept again).
+#[derive(Default)]
+pub struct Held(Mutex<Option<(PathBuf, Look, Option<String>)>>);
+
+/// Where the workbench's look for a folder is kept: the data folder's `ide/`, one file per folder, named by the
+/// folder's path (FNV-1a, so the same folder finds it again).
+pub fn file_of(data: &Path, root: &Path) -> PathBuf {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in root.to_string_lossy().bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    data.join("ide").join(format!("{h:016x}.json"))
+}
+
+/// The look the file holds, or the default and why: a file over [`MAX`], or one that cannot be read, moved aside.
+fn read(file: &Path) -> (Look, Option<String>) {
+    let read = match std::fs::metadata(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Look::default(), None),
+        Ok(m) if m.len() > MAX => Err(format!("it is larger than {} KiB", MAX / 1024)),
+        _ => std::fs::read_to_string(file)
+            .map_err(|e| e.to_string())
+            .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))
+            .and_then(Look::from_kept),
+    };
+    match read {
+        Ok(look) => (look, None),
+        Err(why) => {
+            let bad = file.with_extension("json.bad");
+            let _ = std::fs::remove_file(&bad);
+            let moved = match std::fs::rename(file, &bad) {
+                Ok(()) => format!("it was moved to {}", bad.display()),
+                Err(e) => format!("it could not be moved aside ({e})"),
+            };
+            let said = format!(
+                "The layout kept for this folder could not be used ({why}): {moved}, and the default layout is shown."
+            );
+            (Look::default(), Some(said))
+        }
+    }
+}
+
+/// The look kept, written to a temporary file and renamed over the one before. One over [`MAX`] is not kept.
+fn write(file: &Path, look: &Look) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(&look.to_kept()).unwrap_or_default();
+    if text.len() as u64 > MAX {
+        return Err(format!("it is larger than {} KiB", MAX / 1024));
+    }
+    let dir = file.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, file)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+/// The folder's look in hand, read from its file the first time (or when the folder is another).
+fn with<T>(kept: &Kept, data: &Path, root: &Path, f: impl FnOnce(&Path, &mut Look, &mut Option<String>) -> T) -> T {
+    let held = kept.of::<Held>();
+    let mut g = match held.0.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    let file = file_of(data, root);
+    if g.as_ref().is_none_or(|(at, _, _)| *at != file) {
+        let (look, problem) = read(&file);
+        *g = Some((file.clone(), look, problem));
+    }
+    let (_, look, problem) = g.as_mut().expect("read just now");
+    f(&file, look, problem)
+}
+
+/// The look's fields of `state`: `workbench_mode`, `view_state` (the mode's look, flat), `view_layouts` (each mode's
+/// own part, for a face that swaps them itself) and `view_state_problem` when the kept look could not be used.
+pub fn put(kept: &Kept, data: &Path, root: &Path, v: &mut Value) {
+    with(kept, data, root, |_, look, problem| {
+        v["workbench_mode"] = json!(look.mode);
+        v["view_state"] = look.flat();
+        v["view_layouts"] = Value::Object(look.layouts.clone());
+        v["view_state_problem"] = json!(problem);
+    });
+}
+
+/// A face's look kept (`keep_view_state{state}`): what is shared, and the own part of the mode it says it is of
+/// (none: coding), whatever mode is chosen now (a face's look may come a moment after a switch).
+pub fn keep(kept: &Kept, data: &Path, root: &Path, flat: &Value) -> Result<(), String> {
+    let Some(flat) = flat.as_object() else { return Err("it is not a layout".into()) };
+    with(kept, data, root, |file, look, problem| {
+        let (mode, shared, own) = Look::split(flat);
+        let mut now = look.clone();
+        now.shared = shared;
+        now.layouts.insert(mode, Value::Object(own));
+        write(file, &now)?;
+        *look = now;
+        *problem = None;
+        Ok(())
+    })
+}
+
+/// The folder's mode chosen (`workbench_mode{mode}`): what the faces are told, and why it was not kept on disk when
+/// it was not (the mode is chosen all the same).
+pub fn switch(kept: &Kept, data: &Path, root: &Path, mode: &Value) -> Result<(Value, Option<String>), String> {
+    let Some(mode) = mode_of(mode) else { return Err(format!("{mode} is not a mode: workflow or coding")) };
+    let unkept = with(kept, data, root, |file, look, _| {
+        look.mode = mode.to_string();
+        write(file, look).err().map(|e| format!("The mode was not kept for the next start: {e}"))
+    });
+    Ok((json!({"type": "workbench_mode", "mode": mode}), unkept))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(kept: &Kept, data: &Path, root: &Path) -> Value {
+        let mut v = json!({});
+        put(kept, data, root, &mut v);
+        v
+    }
+
+    #[test]
+    fn the_workbenchs_look_is_kept_for_its_folder() {
+        let data = tempfile::tempdir().expect("data");
+        let kept = Kept::default();
+        let look = json!({"editors": ["a.rs"], "dock": {"root": 1}});
+        keep(&kept, data.path(), Path::new("/work/one"), &look).expect("kept");
+        let file = file_of(data.path(), Path::new("/work/one"));
+        assert_ne!(file, file_of(data.path(), Path::new("/work/two")), "another folder, another file");
+        // Read again by another driver, from the file alone.
+        assert_eq!(state(&Kept::default(), data.path(), Path::new("/work/one"))["view_state"], look);
+        assert!(!file.with_extension("json.tmp").exists(), "written by a rename, nothing left beside it");
+    }
+
+    #[test]
+    fn each_mode_has_its_own_layout_and_both_share_what_is_open() {
+        let data = tempfile::tempdir().expect("data");
+        let (kept, root) = (Kept::default(), Path::new("/work"));
+        let coding = json!({"editors": ["a.rs"], "draft": "hi", "dock": {"c": 1}, "hidden": [4], "sizes": {"2": 300}});
+        keep(&kept, data.path(), root, &coding).expect("kept");
+        let told = switch(&kept, data.path(), root, &json!("workflow")).expect("switched");
+        assert_eq!(told, (json!({"type": "workbench_mode", "mode": "workflow"}), None));
+        // Workflow has no layout of its own yet: only what is shared.
+        let v = state(&kept, data.path(), root);
+        assert_eq!(v["workbench_mode"], "workflow");
+        assert_eq!(v["view_state"], json!({"editors": ["a.rs"], "draft": "hi"}));
+        // Workflow's look kept: coding's layout stays as it was, and a look kept late for coding goes to coding.
+        let flow = json!({"workbench_mode": "workflow", "editors": ["a.rs", "b.rs"], "draft": "hi", "dock": {"w": 1}});
+        keep(&kept, data.path(), root, &flow).expect("kept");
+        let v = state(&Kept::default(), data.path(), root);
+        assert_eq!(v["view_state"], json!({"editors": ["a.rs", "b.rs"], "draft": "hi", "dock": {"w": 1}}));
+        assert_eq!(v["view_layouts"]["coding"], json!({"dock": {"c": 1}, "hidden": [4], "sizes": {"2": 300}}));
+        switch(&kept, data.path(), root, &json!("coding")).expect("switched");
+        let v = state(&kept, data.path(), root);
+        assert_eq!(v["view_state"]["dock"], json!({"c": 1}));
+        assert_eq!(v["view_state"]["editors"], json!(["a.rs", "b.rs"]), "what is open is shared");
+        assert!(switch(&kept, data.path(), root, &json!("zen")).is_err(), "no such mode");
+        assert_eq!(state(&kept, data.path(), root)["workbench_mode"], "coding");
+    }
+
+    #[test]
+    fn a_look_kept_before_the_modes_is_the_coding_layout() {
+        let data = tempfile::tempdir().expect("data");
+        let root = Path::new("/work");
+        let file = file_of(data.path(), root);
+        std::fs::create_dir_all(file.parent().expect("dir")).expect("dir");
+        let old =
+            json!({"editors": ["a.rs"], "dock": {"d": 1}, "hidden": [2], "sizes": {"5": 400}, "search": {"q": 1}});
+        std::fs::write(&file, old.to_string()).expect("old");
+        let v = state(&Kept::default(), data.path(), root);
+        assert_eq!((v["workbench_mode"].as_str(), &v["view_state"]), (Some("coding"), &old));
+        assert_eq!(v["view_state_problem"], Value::Null);
+    }
+
+    #[test]
+    fn a_look_that_cannot_be_used_is_moved_aside_and_said_once_kept_again_it_is_not() {
+        let data = tempfile::tempdir().expect("data");
+        let root = Path::new("/work");
+        let file = file_of(data.path(), root);
+        std::fs::create_dir_all(file.parent().expect("dir")).expect("dir");
+        let big = json!({"draft": "x".repeat(MAX as usize)}).to_string();
+        for (text, why) in [("{\"dock\": ", "EOF"), ("[1, 2]", "not a layout"), (big.as_str(), "larger than 1024 KiB")]
+        {
+            std::fs::write(&file, text).expect("kept");
+            let kept = Kept::default();
+            let v = state(&kept, data.path(), root);
+            assert_eq!(v["view_state"], json!({}), "the defaults");
+            let said = v["view_state_problem"].as_str().unwrap_or_default();
+            assert!(said.contains(why) && said.contains(".json.bad"), "{said}");
+            assert!(!file.exists());
+            assert_eq!(std::fs::read_to_string(file.with_extension("json.bad")).expect("aside"), text);
+            keep(&kept, data.path(), root, &json!({"draft": "y"})).expect("kept");
+            assert_eq!(state(&kept, data.path(), root)["view_state_problem"], Value::Null);
+        }
+    }
+
+    #[test]
+    fn a_look_too_large_to_keep_is_not_kept_and_the_one_before_stays() {
+        let data = tempfile::tempdir().expect("data");
+        let (kept, root) = (Kept::default(), Path::new("/work"));
+        keep(&kept, data.path(), root, &json!({"draft": "small"})).expect("kept");
+        let e = keep(&kept, data.path(), root, &json!({"draft": "x".repeat(MAX as usize)})).expect_err("too large");
+        assert!(e.contains("larger than"), "{e}");
+        assert_eq!(state(&Kept::default(), data.path(), root)["view_state"], json!({"draft": "small"}));
+        assert_eq!(state(&kept, data.path(), root)["view_state"], json!({"draft": "small"}));
+    }
+}
