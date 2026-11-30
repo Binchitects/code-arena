@@ -92,7 +92,7 @@ impl Area for Here {
             "session_new" => Ok(Resume::New),
             "session_resume" => match m["id"].as_str() {
                 Some(id) if id == ctx.p.session => return true,
-                Some(id) => Ok(Resume::Id(id.to_string())),
+                Some(id) => taken_up(&ctx.sh.paths.config, id),
                 None => Err("Which session to take up?".to_string()),
             },
             "session_fork" => fork(ctx, m),
@@ -129,6 +129,15 @@ impl Area for Here {
                 ctx.sh.say(&e);
             }
         }
+    }
+}
+
+/// A session to take up by its id, unless a schedule's run writes it still: taken up then, its open turn would be
+/// taken for one Code Arena closed during, and two processes would write it.
+fn taken_up(config: &std::path::Path, id: &str) -> Result<Resume, String> {
+    match crate::schedules::running_as(config, id) {
+        Some(name) => Err(format!("That session is the run of {name} at work now: open it once the run has ended.")),
+        None => Ok(Resume::Id(id.to_string())),
     }
 }
 
@@ -257,6 +266,50 @@ fn found(store: &ca_session::Store, folder: &str, words: &str) -> Vec<Value> {
 mod tests {
     use super::*;
     use ca_llm::Message;
+
+    #[test]
+    fn a_session_a_schedules_run_writes_still_is_not_taken_up() {
+        use crate::schedules::{self, Outcome, Proc};
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        let s = schedules::Schedule {
+            name: "nightly".into(),
+            prompt: "p".into(),
+            folder: folder.path().to_path_buf(),
+            every: 3600,
+            at: None,
+            mode: "plan".into(),
+            model: None,
+            added: schedules::now(),
+            off: false,
+            last: None,
+        };
+        schedules::save(c, &[s]).expect("save");
+        let dir = schedules::runs_folder(c, "nightly");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let run = |outcome: Outcome| schedules::Run {
+            id: "20261130-090000.000".into(),
+            runner: Proc::of(std::process::id()),
+            pid: None,
+            started: schedules::now(),
+            ended: None,
+            outcome,
+            session: Some("s1".into()),
+            log: dir.join("r.log"),
+            question: None,
+            mode: None,
+            folder: None,
+        };
+        let write = |r: &schedules::Run| {
+            std::fs::write(dir.join(format!("{}.json", r.id)), serde_json::to_string(r).expect("json")).expect("write")
+        };
+        write(&run(Outcome::Running));
+        let e = taken_up(c, "s1").expect_err("its run is at work");
+        assert!(e.contains("nightly") && e.contains("once the run has ended"), "{e}");
+        assert!(taken_up(c, "s2") == Ok(Resume::Id("s2".into())), "another session");
+        write(&run(Outcome::Failed { code: Some(1) }));
+        assert!(taken_up(c, "s1") == Ok(Resume::Id("s1".into())), "its run ended");
+    }
 
     #[test]
     fn the_folders_sessions_are_listed_newest_first_with_the_one_worked_in_marked() {

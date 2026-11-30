@@ -30,7 +30,8 @@
 //! - `schedule_log{name, run, after?}` [T]: a run's output (`run` is its id, as its job's id ends), from byte `after`
 //!   on (from its start without it), the last [`MOST_LOG`] bytes at most: `schedule_log{name, run, text, at, cut,
 //!   ended}`, where `at` is where the text ends (the next `after`), `cut` that what came before the text was left
-//!   out, and `ended` that the run has ended and all of its output was read; or `{name, run, error}`.
+//!   out, and `ended` that the run has ended and all of its output was read; or `{name, run, error}`. Every reply
+//!   says back the `after` it was asked with.
 //! - `arena_agents{key?}` [T]: `arena_agents{key, agents: [{id, name, description, enabled, mine, owner, trigger}],
 //!   error?}`; `error` says why there are none to show (not signed in, an Arena without them).
 //! - `arena_agent_run{id, text, name?}` [T]: `arena_agent_run{key, id, run}` (the run's id), or with `error`. `name`,
@@ -390,7 +391,8 @@ const MOST_LOG: u64 = 64 * 1024;
 /// most), found through the run's own record (never a path made of what was asked), cut where a character ends.
 fn log_of(config: &Path, name: &str, run: &str, after: Option<u64>) -> Value {
     use std::io::{Read as _, Seek as _};
-    let no = |e: &str| json!({"type": "schedule_log", "name": name, "run": run, "error": e});
+    // Every reply says where it was asked from: the view takes only one to what it asked last.
+    let no = |e: &str| json!({"type": "schedule_log", "name": name, "run": run, "after": after, "error": e});
     // Only a schedule's own name names its runs' folder.
     if !schedules::load(config).is_ok_and(|all| all.iter().any(|s| s.name == name)) {
         return no("That run is not kept any more.");
@@ -401,8 +403,8 @@ fn log_of(config: &Path, name: &str, run: &str, after: Option<u64>) -> Value {
     let ended = !r.live(schedules::now());
     let Ok(mut f) = std::fs::File::open(&r.log) else {
         // Not written yet (its run is about to begin), or gone.
-        return json!({"type": "schedule_log", "name": name, "run": run, "text": "", "at": 0, "cut": false,
-                      "ended": ended});
+        return json!({"type": "schedule_log", "name": name, "run": run, "after": after, "text": "", "at": 0,
+                      "cut": false, "ended": ended});
     };
     let size = f.metadata().map(|m| m.len()).unwrap_or(0);
     // A log shorter than what was read of it was written again: read from its start.
@@ -412,17 +414,21 @@ fn log_of(config: &Path, name: &str, run: &str, after: Option<u64>) -> Value {
     if f.seek(std::io::SeekFrom::Start(start)).is_err() || f.take(size - start).read_to_end(&mut bytes).is_err() {
         return no("Its output could not be read.");
     }
-    // Begun inside a character (its first part left out): from the next one. Ended inside one: up to it, the rest
-    // read next time.
-    let skip = if start > from { bytes.iter().take_while(|b| (**b & 0xC0) == 0x80).count() } else { 0 };
-    let end = match std::str::from_utf8(&bytes[skip..]) {
-        Ok(_) => bytes.len(),
-        Err(e) if e.error_len().is_none() => skip + e.valid_up_to(),
-        Err(_) => bytes.len(),
-    };
-    let text = String::from_utf8_lossy(&bytes[skip..end]).into_owned();
+    let (text, end) = text_of(&bytes, start > from, ended);
     json!({"type": "schedule_log", "name": name, "run": run, "after": after, "text": text, "at": start + end as u64,
-           "cut": start > from, "ended": ended && end == bytes.len()})
+           "cut": start > from, "ended": ended})
+}
+
+/// What of a log's bytes read is said, and where what is said of them ends. Begun inside a character (its first part
+/// left out, `cut`): from the next one. Ended inside one while its run goes on: up to it, the rest read next time;
+/// once its run ended nothing more comes, and the part of a character is said as one that cannot be read.
+fn text_of(bytes: &[u8], cut: bool, ended: bool) -> (String, usize) {
+    let skip = if cut { bytes.iter().take_while(|b| (**b & 0xC0) == 0x80).count() } else { 0 };
+    let end = match std::str::from_utf8(&bytes[skip..]) {
+        Err(e) if !ended && e.error_len().is_none() => skip + e.valid_up_to(),
+        _ => bytes.len(),
+    };
+    (String::from_utf8_lossy(&bytes[skip..end]).into_owned(), end)
 }
 
 /// What an Arena agent's run started from the IDE is called among the jobs: the agent's name, else its id.
@@ -697,15 +703,15 @@ mod tests {
         assert_eq!((v["at"].as_u64(), v["cut"].clone(), v["ended"].clone()), (Some(size), json!(false), json!(true)));
         let append =
             |b: &[u8]| std::fs::OpenOptions::new().append(true).open(&r.log).expect("log").write_all(b).expect("write");
-        // Only what came since, and a character cut at the end is left for the next read.
+        // While its run goes on, a character cut at the end is left for the next read.
+        assert_eq!(text_of(b"m\xc3\xa1s\n\xc3", false, false), ("m\u{e1}s\n".to_string(), 5));
+        assert_eq!(text_of(b"\xa9ok", true, false), ("ok".to_string(), 3), "begun at a whole character");
+        // Its run ended (as this one has): nothing more comes, so all of it is said, and it reads ended.
         append(b"m\xc3\xa1s\n\xc3");
         let v = log_of(c, "once", &r.id, Some(size));
-        assert_eq!((v["text"].as_str(), v["at"].as_u64()), (Some("m\u{e1}s\n"), Some(size + 5)), "{v}");
+        assert_eq!((v["text"].as_str(), v["at"].as_u64()), (Some("m\u{e1}s\n\u{fffd}"), Some(size + 6)), "{v}");
         assert_eq!(v["after"].as_u64(), Some(size), "where it was asked from, said back");
-        assert_eq!(v["ended"], json!(false), "more of it is to be read");
-        append(&[0xa9]);
-        let v = log_of(c, "once", &r.id, v["at"].as_u64());
-        assert_eq!((v["text"].as_str(), v["ended"].clone()), (Some("\u{e9}"), json!(true)));
+        assert_eq!(v["ended"], json!(true), "all of it was read");
         // A long output: its last part, from a whole character.
         append("a\u{e9}".repeat(MOST_LOG as usize).as_bytes());
         let v = log_of(c, "once", &r.id, Some(0));
@@ -719,6 +725,11 @@ mod tests {
         {
             assert!(log_of(c, name, run, None)["error"].is_string(), "{name} {run}");
         }
+        let gone = log_of(c, "once", "20000101-000000.000", Some(42));
+        assert!(
+            gone["error"].is_string() && gone["after"] == json!(42),
+            "an error says where it was asked from: {gone}"
+        );
     }
 
     #[test]

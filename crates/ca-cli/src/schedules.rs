@@ -521,6 +521,17 @@ pub fn last(config: &Path, name: &str) -> Option<Run> {
     serde_json::from_str(&std::fs::read_to_string(newest).ok()?).ok()
 }
 
+/// The schedule whose run runs as `session` and may be at work still: its `code-arena -p` writes that session till
+/// it ends, so nothing else may take it up meanwhile. Only a schedule's newest run can be at work.
+pub fn running_as(config: &Path, session: &str) -> Option<String> {
+    let now = now();
+    load(config)
+        .ok()?
+        .into_iter()
+        .map(|s| s.name)
+        .find(|name| last(config, name).is_some_and(|r| r.session.as_deref() == Some(session) && r.live(now)))
+}
+
 /// A run's record, by its id.
 fn read(dir: &Path, id: &str) -> Option<Run> {
     serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{id}.json"))).ok()?).ok()
@@ -1440,6 +1451,21 @@ mod tests {
         drop(held);
         assert!(run(c, none, "n", When::Due, || {}).expect("ran").is_some());
         assert_eq!(run(c, none, "n", When::Due, || panic!("ran just now")).expect("looked"), None);
+    }
+
+    #[test]
+    fn a_session_a_run_writes_is_known_while_the_run_may_be_at_work() {
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        kept(c, folder.path(), 3600, 0);
+        let dir = runs_folder(c, "n");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let at_work = Run { session: Some("s1".into()), ..running(Proc::of(std::process::id()), now(), dir.join("l")) };
+        record(&dir, &at_work).expect("record");
+        assert_eq!(running_as(c, "s1").as_deref(), Some("n"));
+        assert_eq!(running_as(c, "s2"), None, "another session");
+        record(&dir, &Run { outcome: Outcome::Ok, ended: Some(now()), ..at_work }).expect("record");
+        assert_eq!(running_as(c, "s1"), None, "its run ended");
     }
 
     #[test]
