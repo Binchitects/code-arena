@@ -1,7 +1,7 @@
 //! The IDE ends as a handshake: told `quit`, the driver stops the turn that runs, the person's background tasks, the
-//! jobs and the schedule runs it started, says `bye`, and the process ends; a schedule run the system's timer started
-//! goes on (Decision 1). Stop in the Automation view, unlike quitting, ends a schedule's run whichever process runs
-//! it.
+//! jobs and the schedule runs it started (and the commands they run), says `bye`, and the process ends; a schedule
+//! run the system's timer started goes on (Decision 1). Stop in the Automation view, unlike quitting, ends a
+//! schedule's run whichever process runs it, and the command the run runs.
 #![cfg(target_os = "linux")]
 
 use std::io::BufRead;
@@ -248,10 +248,11 @@ fn run_pid(home: &Path, name: &str) -> u32 {
 
 #[tokio::test]
 async fn as_the_ide_ends_the_schedule_run_it_started_stops_and_the_one_the_timer_started_goes_on() {
-    let gateway = model("hold on", json!([shell("wait", "sleep 30", false)])).await;
+    let gateway = model("hold on", json!([shell("wait", WAITS, false)])).await;
     let (gateway, home, folder) = (gateway.uri(), home(), tempfile::tempdir().expect("folder"));
+    let elsewhere = tempfile::tempdir().expect("folder");
     add(home.path(), &gateway, folder.path(), "mine", "hold on, mine");
-    add(home.path(), &gateway, folder.path(), "theirs", "hold on, theirs");
+    add(home.path(), &gateway, elsewhere.path(), "theirs", "hold on, theirs");
     // The system's timer runs one, as a process of its own.
     let timer = Kill(
         code_arena(home.path(), &gateway)
@@ -262,6 +263,7 @@ async fn as_the_ide_ends_the_schedule_run_it_started_stops_and_the_one_the_timer
             .expect("runs"),
     );
     let theirs = run_pid(home.path(), "theirs");
+    let theirs_command = kept_pid(elsewhere.path(), "run.pid");
     // Its session begun, so the session store is made before the IDE opens it.
     waited("its session", || newest(home.path(), "theirs")?["session"].as_str().map(|_| ()));
     let (mut ide, mut page) = ide(home.path(), folder.path(), &gateway, &[]).await;
@@ -269,30 +271,34 @@ async fn as_the_ide_ends_the_schedule_run_it_started_stops_and_the_one_the_timer
     until(page, |v| v["type"] == "state").await;
     say(page, json!({"type": "schedule_run", "name": "mine"})).await;
     let mine = run_pid(home.path(), "mine");
-    assert!(alive(mine) && alive(theirs));
+    let command = kept_pid(folder.path(), "run.pid");
+    assert!(alive(mine) && alive(theirs) && alive(command));
 
     say(page, json!({"type": "quit"})).await;
     until(page, |v| v["type"] == "bye").await;
     assert!(!alive(mine), "the IDE's run is stopped by bye");
+    assert!(!alive(command), "and so is the command it ran");
     let record = newest(home.path(), "mine").expect("its record");
     assert_eq!(record["outcome"], json!({"state": "interrupted"}), "its end is recorded by bye: {record}");
     assert!(ended(&mut ide).success());
-    assert!(alive(theirs), "the timer's run goes on");
+    assert!(alive(theirs) && alive(theirs_command), "the timer's run goes on");
     assert_eq!(newest(home.path(), "theirs").expect("its record")["outcome"], json!({"state": "running"}));
 
-    // The timer's run asked to stop as Ctrl+C asks it.
+    // The timer's run asked to stop as Ctrl+C asks it: the command it ran too.
     let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(timer.0.id() as i32), nix::sys::signal::Signal::SIGTERM);
     waited("the timer's run to stop", || (!alive(theirs)).then_some(()));
+    assert!(!alive(theirs_command), "the timer's run's command ended with it");
 }
 
 /// Stop in the Automation view ends a schedule's run whichever process runs it: one the IDE started, and one the
 /// system's timer runs. Each reads stopped once the stop is told, and the timer's runner ends by itself.
 #[tokio::test]
 async fn stop_ends_a_schedule_run_the_ide_started_and_one_the_timer_runs_and_each_reads_stopped() {
-    let gateway = model("hold on", json!([shell("wait", "sleep 30", false)])).await;
+    let gateway = model("hold on", json!([shell("wait", WAITS, false)])).await;
     let (gateway, home, folder) = (gateway.uri(), home(), tempfile::tempdir().expect("folder"));
+    let elsewhere = tempfile::tempdir().expect("folder");
     add(home.path(), &gateway, folder.path(), "mine", "hold on, mine");
-    add(home.path(), &gateway, folder.path(), "theirs", "hold on, theirs");
+    add(home.path(), &gateway, elsewhere.path(), "theirs", "hold on, theirs");
     let mut timer = Kill(
         code_arena(home.path(), &gateway)
             .args(["schedule", "run", "theirs"])
@@ -302,18 +308,22 @@ async fn stop_ends_a_schedule_run_the_ide_started_and_one_the_timer_runs_and_eac
             .expect("runs"),
     );
     let theirs = run_pid(home.path(), "theirs");
+    let theirs_command = kept_pid(elsewhere.path(), "run.pid");
     waited("its session", || newest(home.path(), "theirs")?["session"].as_str().map(|_| ()));
     let (_ide, mut page) = ide(home.path(), folder.path(), &gateway, &[]).await;
     let page = &mut page;
     until(page, |v| v["type"] == "state").await;
     say(page, json!({"type": "schedule_run", "name": "mine"})).await;
     let mine = run_pid(home.path(), "mine");
+    let command = kept_pid(folder.path(), "run.pid");
 
-    for (name, pid) in [("mine", mine), ("theirs", theirs)] {
+    for (name, pid, command) in [("mine", mine, command), ("theirs", theirs, theirs_command)] {
+        assert!(alive(command), "{name}'s command runs");
         say(page, json!({"type": "schedule_stop", "name": name, "key": name})).await;
         let told = until(page, |v| v["type"] == "notice" && v["of"] == "schedule_stop").await;
         assert_eq!((told["text"].as_str(), &told["error"]), (Some(format!("Stopped {name}.").as_str()), &json!(false)));
         assert!(!alive(pid), "{name}'s session has ended by the time the stop is told");
+        assert!(!alive(command), "and so has the command it ran");
         let record = newest(home.path(), name).expect("its record");
         assert_eq!(record["outcome"], json!({"state": "stopped"}), "{record}");
         let listed = until(page, |v| v["type"] == "automation").await;

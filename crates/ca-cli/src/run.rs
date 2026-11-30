@@ -254,7 +254,46 @@ fn read_prompt(prompt: &str) -> anyhow::Result<String> {
     Ok(s)
 }
 
+/// What asks this process to stop (INT, TERM and HUP; on Windows Ctrl+C and Ctrl+Break, taken as INT), heard from
+/// now on in its place: each one, by its number, as it comes. Listened for on the runtime this is called on.
+pub fn stop_signals() -> std::io::Result<tokio::sync::mpsc::UnboundedReceiver<i32>> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    #[cfg(unix)]
+    for sig in [nix::sys::signal::Signal::SIGINT, nix::sys::signal::Signal::SIGTERM, nix::sys::signal::Signal::SIGHUP] {
+        let mut heard = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(sig as i32))?;
+        let tx = tx.clone();
+        tokio::spawn(async move { while heard.recv().await.is_some() && tx.send(sig as i32).is_ok() {} });
+    }
+    #[cfg(windows)]
+    {
+        // Ctrl+C's number; Ctrl+Break is taken as it.
+        const INT: i32 = 2;
+        let (mut c, mut b) = (tokio::signal::windows::ctrl_c()?, tokio::signal::windows::ctrl_break()?);
+        let tx2 = tx.clone();
+        tokio::spawn(async move { while c.recv().await.is_some() && tx.send(INT).is_ok() {} });
+        tokio::spawn(async move { while b.recv().await.is_some() && tx2.send(INT).is_ok() {} });
+    }
+    Ok(rx)
+}
+
+/// One run. Asked to stop (a schedule's Stop, the IDE that started it ending, Ctrl+C), it is dropped where it is, so
+/// that the command it runs, in a process group of its own, is ended with it; and it ends as the signal would have
+/// ended it (128 and the signal's number).
 pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
+    let mut asked = stop_signals().ok();
+    let asked = async {
+        match asked.as_mut() {
+            Some(a) => a.recv().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        r = run(app, args) => r,
+        Some(sig) = asked => Ok(128 + sig),
+    }
+}
+
+async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let ui = app.ui;
     let prompt = read_prompt(&args.prompt)?;
     if prompt.trim().is_empty() {
