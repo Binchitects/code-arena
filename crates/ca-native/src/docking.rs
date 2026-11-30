@@ -7,13 +7,13 @@
 //! (`ui.withhold`). A withheld view keeps its place in `ui.dock`, and in what is kept for the folder, so it is back
 //! where it was when it is withheld no more.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use floem::event::{Event, EventListener, EventPropagation};
 use floem::kurbo::{Point, Rect};
 use floem::peniko::Color;
-use floem::reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
+use floem::reactive::{Memo, RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith, create_memo};
 use floem::style::{CursorStyle, Position};
 use floem::views::{
     Decorators, container, dyn_container, empty, h_stack, h_stack_from_iter, label, v_stack, v_stack_from_iter,
@@ -33,6 +33,11 @@ thread_local! {
     static WINDOWS: RefCell<HashMap<View, floem::window::WindowId>> = RefCell::new(HashMap::new());
     /// How the window speaks to the session (a floating view's window draws its view with it).
     static SEND: RefCell<Option<Send>> = const { RefCell::new(None) };
+    /// Each group's body (what it shows under its title), by its number: what a part given the keys gives them to.
+    static BODIES: RefCell<HashMap<u32, ViewId>> = RefCell::new(HashMap::new());
+    /// The part last given the keys by a command (F6, Focus into Panel …): the part F6 goes on from while the keys
+    /// are in none (one with nothing to take them, a floating view's window).
+    static AIMED: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 pub fn set_send(send: Send) {
@@ -155,7 +160,7 @@ impl Ui {
         if self.dock.with_untracked(|d| d.floating.contains(&v)) {
             if yes {
                 if let Some(w) = WINDOWS.with(|w| w.borrow_mut().remove(&v)) {
-                    floem::close_window(w);
+                    close_float(*self, v, w);
                 }
             } else {
                 open_window(*self, v);
@@ -285,7 +290,7 @@ impl Ui {
         self.reveal(v);
         // Docked from a window of its own: the window goes.
         if let Some(w) = WINDOWS.with(|w| w.borrow_mut().remove(&v)) {
-            floem::close_window(w);
+            close_float(*self, v, w);
         }
     }
 
@@ -319,11 +324,385 @@ impl Ui {
         });
     }
 
+    /// The keys given to a part of the dock (a group, or `EDITOR`), shown first if it is hidden: to the first view
+    /// in it that takes them (a group's under its title; the editor's group with the keys), once it is drawn. It is
+    /// then the part F6 goes on from, though nothing in it takes them. The parts are in the main window: asked from
+    /// another (F6 in a floating view's), that window is brought to the front.
+    pub fn focus_part(&self, part: u32) {
+        AIMED.with(|a| a.set(Some(part)));
+        crate::layout_commands::focus_main_window();
+        if part != EDITOR {
+            self.unhide(part);
+        }
+        if part == EDITOR && self.active.with_untracked(Option::is_some) {
+            crate::editor::groups::give_keys_back(*self);
+            return;
+        }
+        let to = if part == EDITOR {
+            PARTS.with(|p| p.borrow().get(&EDITOR).copied())
+        } else {
+            BODIES.with(|b| b.borrow().get(&part).copied())
+        };
+        if let Some(to) = to {
+            to.request_focus_within();
+        }
+    }
+
+    /// F6 (`back`: Shift+F6): the keys to the next part shown, in the tree's order, around its end: from the part
+    /// that has them, else the one last given them, else the editor.
+    pub fn focus_next_part(&self, back: bool) {
+        let order = self.drawn().with_untracked(|d| part_order(d, &|g| !self.hidden(g)));
+        if let Some(next) = next_part(&order, self.part_with_keys(), back) {
+            self.focus_part(next);
+        }
+    }
+
+    /// A press in the window at `at`: the part shown there is the one F6 goes on from while the keys are in no view
+    /// (a press where nothing takes them, as on an editor with no file).
+    pub fn pressed_at(&self, at: Point) {
+        let order = self.drawn().with_untracked(|d| part_order(d, &|g| !self.hidden(g)));
+        if let Some(part) = part_at(&order, &rect_of, at) {
+            AIMED.with(|a| a.set(Some(part)));
+        }
+    }
+
+    /// The part of the dock the keys are in now (the one whose view has them), else the one last given them or
+    /// pressed in.
+    pub fn part_with_keys(&self) -> Option<u32> {
+        let holding = floem::action::focused_view().and_then(|mut v| {
+            let parts: HashMap<ViewId, u32> =
+                PARTS.with(|p| p.borrow().iter().filter(|(id, _)| **id != ROOT).map(|(id, v)| (*v, *id)).collect());
+            loop {
+                if let Some(id) = parts.get(&v) {
+                    return Some(*id);
+                }
+                v = v.parent()?;
+            }
+        });
+        holding.or_else(|| AIMED.with(Cell::get))
+    }
+
+    /// Increase/Decrease Current View Size: the part with the keys made `by` px bigger (or smaller), as a sash
+    /// would make it, never under its least (so a group is not closed by it). The part that takes the room (the
+    /// editor's) grows by the one beside it giving it the room; one alone in its split, by its split.
+    pub fn resize_part(&self, part: u32, by: f64) {
+        let d = self.drawn().get_untracked();
+        let mut part = part;
+        let mut by = by;
+        loop {
+            let Some((Node::Split { id: split, dir, kids }, at)) = crate::layout_commands::parent_of(&d.root, part)
+            else {
+                return;
+            };
+            let flex = kids.iter().position(Node::has_editor).unwrap_or(kids.len().saturating_sub(1));
+            let shown: Vec<bool> = kids.iter().map(|k| drawn(*self, k)()).collect();
+            let target = if at != flex {
+                Some(at)
+            } else {
+                // The nearest shown beside it, after it first.
+                let after = (at + 1..kids.len()).find(|j| shown[*j]);
+                let before = (0..at).rev().find(|j| shown[*j]);
+                after.or(before)
+            };
+            let Some(target) = target else {
+                part = *split;
+                continue;
+            };
+            if target != at {
+                by = -by;
+            }
+            let resized = kids[target].id();
+            let others: f64 = kids
+                .iter()
+                .enumerate()
+                .filter(|(j, k)| *j != flex && *j != target && shown[*j] && k.id() != resized)
+                .map(|(_, k)| self.size(k.id()).get_untracked())
+                .sum();
+            let want = (self.size(resized).get_untracked() + by).max(least(*dir));
+            resize(*self, *split, resized, *dir, kids[flex].has_editor(), others, want);
+            return;
+        }
+    }
+
     /// The floating views' windows closed (their views stay floating in the dock).
     pub fn close_floating(&self) {
-        for (_, w) in WINDOWS.with(|w| std::mem::take(&mut *w.borrow_mut())) {
-            floem::close_window(w);
+        for (v, w) in WINDOWS.with(|w| std::mem::take(&mut *w.borrow_mut())) {
+            close_float(*self, v, w);
         }
+    }
+}
+
+/// A floating view's window's first size.
+const FLOAT_SIZE: (f64, f64) = (460.0, 620.0);
+/// The most windows whose places are kept, and the sizes a kept place may have.
+const MOST_PLACES: usize = 64;
+const PLACE_SIZES: (f64, f64) = (120.0, 10_000.0);
+
+/// Where one of the app's own windows was last: its frame's top left on the screen (none: the system places it)
+/// and the size of what is inside the frame, as the window is opened again with them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowPlace {
+    pub at: Option<Point>,
+    pub size: floem::kurbo::Size,
+}
+
+/// The places of the app's own windows, by a name of each (`float.<view>` for a floating view's): kept with the
+/// look shared by both modes (`windows`), and set only when one changes.
+#[derive(Clone, Copy)]
+struct Places {
+    at: RwSignal<HashMap<String, WindowPlace>>,
+}
+
+impl crate::ext::State for Places {
+    fn new(ui: Ui) -> Places {
+        Places { at: ui.scope.create_rw_signal(HashMap::new()) }
+    }
+}
+
+/// The name a floating view's window's place is kept by.
+fn float_key(v: View) -> String {
+    format!("float.{}", v.id())
+}
+
+/// Where the window named `key` was last, if it was kept.
+pub fn window_place(ui: Ui, key: &str) -> Option<WindowPlace> {
+    ui.state::<Places>().at.with_untracked(|m| m.get(key).copied())
+}
+
+/// The window named `key` (made `size` big at first) is now there, or now so big.
+pub fn window_moved(ui: Ui, key: &str, at: Option<Point>, size: Option<floem::kurbo::Size>, first: (f64, f64)) {
+    let places = ui.state::<Places>().at;
+    let was = places.with_untracked(|m| m.get(key).copied());
+    let base = was.unwrap_or(WindowPlace { at: None, size: first.into() });
+    let next = WindowPlace { at: at.or(base.at), size: size.unwrap_or(base.size) };
+    if was != Some(next) && (was.is_some() || places.with_untracked(HashMap::len) < MOST_PLACES) {
+        places.update(|m| {
+            m.insert(key.to_string(), next);
+        });
+    }
+}
+
+/// Where a window is on the screen now, as the system says: its frame's top left (none where the system does not
+/// say: Wayland) and its inside's size. A move is not told by every system (X11 with no window manager, Wayland),
+/// so what the look keeps is read from the windows open then too.
+fn live_place(w: floem::window::WindowId) -> Option<WindowPlace> {
+    use floem::WindowIdExt;
+    let size = w.bounds_of_content_on_screen()?.size();
+    Some(WindowPlace { at: w.position_on_screen_including_frame(), size })
+}
+
+/// `now` over what was kept of a window: where the system does not say where it is, where it was is kept.
+fn over(kept: Option<WindowPlace>, now: WindowPlace) -> WindowPlace {
+    WindowPlace { at: now.at.or(kept.and_then(|k| k.at)), size: now.size }
+}
+
+/// A floating view's window closed, its place kept first.
+fn close_float(ui: Ui, v: View, w: floem::window::WindowId) {
+    if let Some(now) = live_place(w) {
+        let key = float_key(v);
+        window_moved(ui, &key, now.at, Some(now.size), FLOAT_SIZE);
+    }
+    floem::close_window(w);
+}
+
+/// What the look keeps change of: told when a window is moved or resized.
+pub fn track_places(ui: Ui) {
+    ui.state::<Places>().at.track();
+}
+
+/// The windows' places as the look keeps them.
+pub fn kept_places(ui: Ui) -> serde_json::Value {
+    let mut all = ui.state::<Places>().at.get_untracked();
+    // The floating windows open now where they are now.
+    for (v, w) in WINDOWS.with(|w| w.borrow().iter().map(|(v, w)| (*v, *w)).collect::<Vec<_>>()) {
+        if let Some(now) = live_place(w) {
+            let key = float_key(v);
+            let place = over(all.get(&key).copied(), now);
+            all.insert(key, place);
+        }
+    }
+    let mut keys: Vec<(String, WindowPlace)> = all.into_iter().collect();
+    keys.sort_by(|a, b| a.0.cmp(&b.0));
+    keys.into_iter()
+        .map(|(k, p)| {
+            let mut o = serde_json::json!({"width": p.size.width, "height": p.size.height});
+            if let Some(at) = p.at {
+                o["x"] = at.x.into();
+                o["y"] = at.y.into();
+            }
+            (k, o)
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// The windows' places read back from what the look kept (`kept_places`): a size out of bounds is brought into
+/// them, a place that is not numbers is left out (the system places that window).
+pub fn restore_places(ui: Ui, v: &serde_json::Value) {
+    let num = |x: &serde_json::Value| x.as_f64().filter(|x| x.is_finite());
+    let read: HashMap<String, WindowPlace> = v
+        .as_object()
+        .into_iter()
+        .flatten()
+        .take(MOST_PLACES)
+        .filter_map(|(k, p)| {
+            let (w, h) = (num(&p["width"])?, num(&p["height"])?);
+            let (least, most) = PLACE_SIZES;
+            let at = match (num(&p["x"]), num(&p["y"])) {
+                (Some(x), Some(y)) if x.abs() < 1e6 && y.abs() < 1e6 => Some(Point::new(x, y)),
+                _ => None,
+            };
+            Some((k.clone(), WindowPlace { at, size: (w.clamp(least, most), h.clamp(least, most)).into() }))
+        })
+        .collect();
+    let places = ui.state::<Places>().at;
+    if places.with_untracked(|m| *m != read) {
+        places.set(read);
+    }
+}
+
+/// Where Move View may put a view: into a group of the dock (its tabs), in a group of its own beside the editor,
+/// or in a window of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dest {
+    Into(u32),
+    Beside(Side),
+    Float,
+}
+
+impl Dest {
+    fn id(self) -> String {
+        match self {
+            Dest::Into(g) => format!("into:{g}"),
+            Dest::Beside(Side::Left) => "left".into(),
+            Dest::Beside(Side::Right) => "right".into(),
+            Dest::Beside(_) => "below".into(),
+            Dest::Float => "float".into(),
+        }
+    }
+
+    fn of(id: &str) -> Option<Dest> {
+        Some(match id {
+            "left" => Dest::Beside(Side::Left),
+            "right" => Dest::Beside(Side::Right),
+            "below" => Dest::Beside(Side::Bottom),
+            "float" => Dest::Float,
+            _ => Dest::Into(id.strip_prefix("into:")?.parse().ok()?),
+        })
+    }
+}
+
+/// A group of the dock by what it is to the person: the side bars and the panel by their names, another by the
+/// views it holds.
+fn group_name(d: &Dock, g: u32) -> String {
+    use crate::dock::Home;
+    if d.side_bar() == Some(g) {
+        return "Primary Side Bar".into();
+    }
+    if d.home_group(Home::Panel) == Some(g) {
+        return "Panel".into();
+    }
+    if d.home_group(Home::Secondary) == Some(g) {
+        return "Secondary Side Bar".into();
+    }
+    match d.find(g) {
+        Some(Node::Tabs { views, .. }) => views.iter().map(|v| v.title()).collect::<Vec<_>>().join(", "),
+        _ => String::new(),
+    }
+}
+
+/// Where a view is now, as Move View says it.
+fn where_now(d: &Dock, v: View) -> String {
+    match d.group_of(v) {
+        Some(g) => group_name(d, g),
+        None if d.floating.contains(&v) => "Floating".into(),
+        None => String::new(),
+    }
+}
+
+/// Where Move View offers to put `v`: every other group of the dock (its tabs), a group of its own left of, right
+/// of or below the editor, and a window of its own unless it is in one; with what each is called.
+pub fn destinations(d: &Dock, v: View) -> Vec<(Dest, String)> {
+    let mut groups = Vec::new();
+    d.root.groups(&mut groups);
+    let own = d.group_of(v);
+    let mut out: Vec<(Dest, String)> =
+        groups.into_iter().filter(|g| Some(*g) != own).map(|g| (Dest::Into(g), group_name(d, g))).collect();
+    out.push((Dest::Beside(Side::Left), "New Group Left of the Editor".into()));
+    out.push((Dest::Beside(Side::Right), "New Group Right of the Editor".into()));
+    out.push((Dest::Beside(Side::Bottom), "New Group Below the Editor".into()));
+    if !d.floating.contains(&v) {
+        out.push((Dest::Float, "New Window".into()));
+    }
+    out
+}
+
+impl Ui {
+    /// The view put where Move View was told, through the dock's own moves.
+    pub fn move_view(&self, v: View, to: Dest) {
+        match to {
+            Dest::Into(g) => self.dock_view(v, g, Side::Center),
+            Dest::Beside(side) => self.dock_view(v, EDITOR, side),
+            Dest::Float => self.float(v),
+        }
+    }
+}
+
+/// View: Move View, as VS Code's: a view chosen (each with where it is now), then where it goes.
+pub fn move_view_pick(ui: Ui) {
+    use crate::widgets::quick;
+    let d = ui.drawn().get_untracked();
+    let items: Vec<quick::Item> = crate::layout::VIEWS
+        .into_iter()
+        .filter(|v| ui.available(*v) && (d.group_of(*v).is_some() || d.floating.contains(v)))
+        .map(|v| quick::item(v.id(), v.title()).description(&where_now(&d, v)).icon(v.icon()))
+        .collect();
+    quick::pick("Move View").placeholder("Select a view to move").items(items).open(ui, move |item| {
+        let Some(v) = item.and_then(|i| View::from_id(&i.id)) else { return };
+        let d = ui.drawn().get_untracked();
+        let items = destinations(&d, v).into_iter().map(|(to, name)| quick::item(&to.id(), &name)).collect();
+        quick::pick(&format!("Move {}", v.title())).placeholder("Select a destination for the view").items(items).open(
+            ui,
+            move |item| {
+                if let Some(to) = item.and_then(|i| Dest::of(&i.id)) {
+                    ui.move_view(v, to);
+                }
+            },
+        );
+    });
+}
+
+/// The parts F6 goes through: the editor and each group shown, in the tree's order (left to right, top to bottom).
+pub fn part_order(d: &Dock, shown: &dyn Fn(u32) -> bool) -> Vec<u32> {
+    fn walk(n: &Node, shown: &dyn Fn(u32) -> bool, out: &mut Vec<u32>) {
+        match n {
+            Node::Editor => out.push(EDITOR),
+            Node::Tabs { id, .. } => {
+                if shown(*id) {
+                    out.push(*id);
+                }
+            }
+            Node::Split { kids, .. } => kids.iter().for_each(|k| walk(k, shown, out)),
+        }
+    }
+    let mut out = Vec::new();
+    walk(&d.root, shown, &mut out);
+    out
+}
+
+/// The part of `order` whose box (as `rect` has them) holds the point `at`.
+fn part_at(order: &[u32], rect: &dyn Fn(u32) -> Option<Rect>, at: Point) -> Option<u32> {
+    order.iter().copied().find(|id| rect(*id).is_some_and(|r| r.contains(at)))
+}
+
+/// The part after `from` in `order` (`back`: before it), around the ends; from none, or from one not shown, the
+/// editor (else the first).
+pub fn next_part(order: &[u32], from: Option<u32>, back: bool) -> Option<u32> {
+    let n = order.len();
+    match from.and_then(|f| order.iter().position(|p| *p == f)) {
+        Some(at) if back => Some(order[(at + n - 1) % n]),
+        Some(at) => Some(order[(at + 1) % n]),
+        None => order.iter().copied().find(|p| *p == EDITOR).or(order.first().copied()),
     }
 }
 
@@ -841,6 +1220,7 @@ fn group_view(ui: Ui, send: Send, id: u32, place: Place) -> impl IntoView {
         },
     )
     .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0).width_full());
+    BODIES.with(|b| b.borrow_mut().insert(id, body.id()));
     // Its look by where it is: a panel's under or over the editor, a side bar's beside it, its border on the
     // editor's side.
     let view = v_stack((top, title, body)).style(move |s| {
@@ -889,12 +1269,20 @@ fn open_window(ui: Ui, v: View) {
     if WINDOWS.with(|w| w.borrow().contains_key(&v)) {
         return;
     }
-    let config =
-        floem::window::WindowConfig::default().title(format!("{} — Code Arena", v.title())).size((460.0, 620.0));
+    // Where it was last, at the size it had.
+    let key = float_key(v);
+    let place = window_place(ui, &key);
+    let mut config = floem::window::WindowConfig::default()
+        .title(format!("{} — Code Arena", v.title()))
+        .size(place.map_or(FLOAT_SIZE.into(), |p| p.size));
+    if let Some(at) = place.and_then(|p| p.at) {
+        config = config.position(at);
+    }
     floem::new_window(
         move |wid| {
             WINDOWS.with(|w| w.borrow_mut().insert(v, wid));
             let t = ui.colors;
+            let keys = send.clone();
             let title = h_stack((
                 label(move || v.title().to_uppercase())
                     .style(move |s| caps(s).padding_left(20.0).color(t.get().side_title)),
@@ -909,8 +1297,24 @@ fn open_window(ui: Ui, v: View) {
             .style(|s| s.height(35.0).width_full().items_center().gap(2.0).padding_right(8.0).selectable(false));
             let body =
                 v_stack((title, v.body(ui, send).style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0))));
+            let (moved, resized) = (key.clone(), key.clone());
             crate::widgets::tip::window(ui.colors, body)
-                .on_event_cont(EventListener::KeyDown, |_| crate::widgets::tip::hide())
+                // The workbench's keys work here as in the main window (Ctrl+Shift+P, F6 …).
+                .on_event_cont(EventListener::KeyDown, move |e| {
+                    if let Event::KeyDown(k) = e {
+                        crate::workbench::key_down(ui, &keys, k, true);
+                    }
+                })
+                .on_event_cont(EventListener::WindowMoved, move |e| {
+                    if let Event::WindowMoved(at) = e {
+                        window_moved(ui, &moved, Some(*at), None, FLOAT_SIZE);
+                    }
+                })
+                .on_event_cont(EventListener::WindowResized, move |e| {
+                    if let Event::WindowResized(size) = e {
+                        window_moved(ui, &resized, None, Some(*size), FLOAT_SIZE);
+                    }
+                })
                 .on_event_cont(EventListener::WindowClosed, move |_| {
                     // Closed by its frame: back in the tree (unless docked already, which closed it).
                     if WINDOWS.with(|w| w.borrow_mut().remove(&v)).is_some() {
@@ -1140,6 +1544,154 @@ mod tests {
     use floem::kurbo::{Rect, Size};
 
     use super::*;
+
+    #[test]
+    fn f6_goes_through_the_parts_shown_in_the_trees_order_and_around_its_ends() {
+        let ui = Ui::new();
+        // The coding layout: the side bar (2), the editor over the panel (4), the secondary side bar (5).
+        let order = |ui: Ui| ui.drawn().with_untracked(|d| part_order(d, &|g| !ui.hidden(g)));
+        assert_eq!(order(ui), [2, EDITOR, 4, 5]);
+        let next = |from, back| next_part(&order(ui), from, back);
+        assert_eq!(next(Some(EDITOR), false), Some(4), "the editor, then the panel, as VS Code's F6");
+        assert_eq!(next(Some(5), false), Some(2), "around the end");
+        assert_eq!(next(Some(2), true), Some(5), "Shift+F6 around the start");
+        assert_eq!(next(Some(4), true), Some(EDITOR));
+        assert_eq!(next(None, false), Some(EDITOR), "the keys in no part: the editor");
+        // A part hidden is passed over; from one hidden since, the editor.
+        ui.toggle_group_of(View::Terminal);
+        assert_eq!(order(ui), [2, EDITOR, 5]);
+        assert_eq!(next(Some(EDITOR), false), Some(5));
+        assert_eq!(next(Some(4), false), Some(EDITOR));
+        assert_eq!(next_part(&[], None, false), None);
+        // A press in the editor where nothing takes the keys: F6 goes on from the editor, to the panel.
+        let boxes = |id: u32| match id {
+            2 => Some(Rect::new(48.0, 35.0, 308.0, 778.0)),
+            EDITOR => Some(Rect::new(308.0, 35.0, 900.0, 548.0)),
+            5 => Some(Rect::new(900.0, 35.0, 1280.0, 778.0)),
+            _ => None,
+        };
+        let order = order(ui);
+        assert_eq!(part_at(&order, &boxes, Point::new(600.0, 470.0)), Some(EDITOR));
+        assert_eq!(part_at(&order, &boxes, Point::new(100.0, 100.0)), Some(2));
+        assert_eq!(part_at(&order, &boxes, Point::new(20.0, 100.0)), None, "the activity bar is no part");
+    }
+
+    #[test]
+    fn a_part_given_the_keys_is_shown_and_is_the_one_f6_goes_on_from() {
+        let ui = Ui::new();
+        ui.toggle_group_of(View::Terminal);
+        assert!(ui.hidden(4));
+        // Focus into Panel: shown, and F6 goes on from it (nothing in a test's window takes the keys).
+        ui.focus_part(4);
+        assert!(!ui.hidden(4));
+        assert_eq!(ui.part_with_keys(), Some(4));
+        ui.focus_next_part(false);
+        assert_eq!(ui.part_with_keys(), Some(5));
+        ui.focus_next_part(true);
+        ui.focus_next_part(true);
+        assert_eq!(ui.part_with_keys(), Some(EDITOR));
+    }
+
+    #[test]
+    fn a_views_size_is_changed_from_the_keys_as_by_its_sash_and_never_down_to_closing_it() {
+        let ui = Ui::new();
+        let size = |id: u32| ui.size(id).get_untracked();
+        ui.resize_part(2, 60.0);
+        assert_eq!(size(2), 320.0, "the side bar wider");
+        ui.resize_part(4, -60.0);
+        assert_eq!(size(4), 170.0, "the panel lower");
+        // Made smaller again and again, a part stops at its least and stays shown (a sash would close it).
+        for _ in 0..10 {
+            ui.resize_part(4, -60.0);
+            ui.resize_part(2, -60.0);
+        }
+        assert_eq!((size(4), size(2)), (77.0, 170.0));
+        assert!(!ui.hidden(4) && !ui.hidden(2));
+        // The editor grows by the part beside it: the panel under it gives the room.
+        ui.resize_part(4, 120.0);
+        ui.resize_part(EDITOR, 60.0);
+        assert_eq!(size(4), 137.0);
+        // With the panel hidden, the editor's column is alone with the editor: the secondary side bar gives it.
+        ui.toggle_group_of(View::Terminal);
+        ui.resize_part(EDITOR, 60.0);
+        assert_eq!((size(4), size(5)), (137.0, 320.0));
+        assert!(!ui.sizes.with_untracked(|m| m.contains_key(&EDITOR)), "the editor has no size of its own");
+    }
+
+    #[test]
+    fn move_view_offers_every_other_group_a_new_one_beside_the_editor_and_a_window() {
+        let ui = Ui::new();
+        let d = ui.drawn().get_untracked();
+        let to = destinations(&d, View::Search);
+        let names: Vec<(&str, Dest)> = to.iter().map(|(dest, name)| (name.as_str(), *dest)).collect();
+        assert_eq!(
+            names,
+            [
+                ("Panel", Dest::Into(4)),
+                ("Secondary Side Bar", Dest::Into(5)),
+                ("New Group Left of the Editor", Dest::Beside(Side::Left)),
+                ("New Group Right of the Editor", Dest::Beside(Side::Right)),
+                ("New Group Below the Editor", Dest::Beside(Side::Bottom)),
+                ("New Window", Dest::Float),
+            ],
+            "not the side bar it is in"
+        );
+        for (dest, _) in &to {
+            assert_eq!(Dest::of(&dest.id()), Some(*dest));
+        }
+        assert_eq!(where_now(&d, View::Search), "Primary Side Bar");
+        // Taken: put there by the dock's own moves.
+        ui.move_view(View::Search, Dest::Into(4));
+        assert_eq!(ui.dock.with_untracked(|d| d.group_of(View::Search)), Some(4));
+        assert!(ui.view_shown(View::Search));
+        ui.move_view(View::Search, Dest::Float);
+        let d = ui.drawn().get_untracked();
+        assert!(d.floating.contains(&View::Search));
+        assert_eq!(where_now(&d, View::Search), "Floating");
+        assert!(!destinations(&d, View::Search).iter().any(|(to, _)| *to == Dest::Float), "in a window already");
+        ui.move_view(View::Search, Dest::Beside(Side::Left));
+        let d = ui.drawn().get_untracked();
+        assert!(d.floating.is_empty() && d.group_of(View::Search).is_some());
+        // The command asks which view first.
+        let send: Send = std::rc::Rc::new(|_| {});
+        crate::layout_commands::register(ui, &send);
+        assert!(crate::commands::run(ui, &send, crate::layout_commands::MOVE_VIEW));
+        assert!(crate::widgets::quick::is_open(ui));
+        crate::widgets::quick::cancel(ui);
+    }
+
+    #[test]
+    fn a_floating_windows_place_is_kept_with_the_look_and_read_back() {
+        let ui = Ui::new();
+        let key = float_key(View::Search);
+        assert_eq!(window_place(ui, &key), None);
+        // Opened at its first size, then moved and resized.
+        window_moved(ui, &key, None, Some(Size::new(460.0, 620.0)), FLOAT_SIZE);
+        window_moved(ui, &key, Some(Point::new(900.0, 120.0)), None, FLOAT_SIZE);
+        window_moved(ui, &key, None, Some(Size::new(500.0, 400.0)), FLOAT_SIZE);
+        let place = WindowPlace { at: Some(Point::new(900.0, 120.0)), size: Size::new(500.0, 400.0) };
+        assert_eq!(window_place(ui, &key), Some(place));
+        let kept = ui.view_state()["windows"].clone();
+        let want = serde_json::json!({"float.search": {"x": 900.0, "y": 120.0, "width": 500.0, "height": 400.0}});
+        assert_eq!(kept, want);
+        // A start after it: read back with the look, before the floating windows are opened again.
+        let next = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        next.take(&serde_json::json!({"type": "state", "view_state": {"windows": kept}}), &send);
+        assert_eq!(window_place(next, &key), Some(place));
+        // One kept wrong: a size brought into bounds, a place that is not numbers left to the system.
+        let wrong = serde_json::json!({"float.files": {"x": "a", "y": 1, "width": 1e9, "height": 5},
+            "float.agent": {"width": "wide"}});
+        restore_places(next, &wrong);
+        assert_eq!(window_place(next, "float.files"), Some(WindowPlace { at: None, size: Size::new(10_000.0, 120.0) }));
+        assert_eq!(window_place(next, "float.agent"), None);
+        assert_eq!(window_place(next, &key), None, "what is read back is all there is");
+        // Where the system says where a window is, that is kept; where it does not (Wayland), where it was.
+        let now = WindowPlace { at: None, size: Size::new(300.0, 200.0) };
+        assert_eq!(over(Some(place), now), WindowPlace { at: place.at, size: now.size });
+        let moved = WindowPlace { at: Some(Point::new(5.0, 6.0)), ..now };
+        assert_eq!(over(Some(place), moved), moved);
+    }
 
     #[test]
     fn parts_too_wide_for_the_window_give_back_the_room_from_the_split_and_not_from_what_overflows_it() {

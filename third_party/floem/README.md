@@ -39,5 +39,15 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   signal disposed with it, so switching from Coding to Workflow mode while a command ran closed the window.
 - `src/action.rs`: `timers_armed()`, the number of timers `exec_after` has armed on this thread, so the app's tests
   can count the timers a part of the window keeps running.
+- `src/id.rs`, `src/update.rs`, `src/app_state.rs`, `src/window_handle.rs`: `ViewId::request_focus_within()`, the
+  keys given to the first view in a subtree that may take them (as Tab would move them there; none may: the view
+  that had them gives them up). It is resolved once the window is styled, so a part shown in the same turn may take
+  them. Floem could give the keys only to a view named, and a part of the dock (F6, Focus into Panel) holds views
+  of every kind.
+- `src/app_state.rs`, `src/action.rs`: `action::focused_view()`, the view that has the keys in any of the app's
+  windows, so the app can tell which part of the dock F6 goes on from. Floem kept it per window, out of reach.
+- `src/window_id.rs`: `WindowIdExt::focus()`, a window brought to the front with the keys (winit's `focus_window`):
+  a key in a floating view's window that opens the palette in the main window gives the main window the keys.
+  `action::focus_window()` acts only on the window whose event is being handled.
 
 Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the same.

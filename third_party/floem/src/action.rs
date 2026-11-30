@@ -210,6 +210,11 @@ pub fn set_window_title(title: String) {
     add_update_message(UpdateMessage::SetWindowTitle { title });
 }
 
+/// Code Arena: the view that has the keys now, in whichever of the app's windows has them (none: no view has them).
+pub fn focused_view() -> Option<ViewId> {
+    crate::app_state::FOCUSED.with(|f| f.get())
+}
+
 /// Focus the window
 pub fn focus_window() {
     add_update_message(UpdateMessage::FocusWindow);

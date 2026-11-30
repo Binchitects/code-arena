@@ -144,9 +144,7 @@ fn open(ui: Ui, id: u64) {
                 .on_event_cont(EventListener::PointerDown, move |_| groups::focus(ui, id))
                 .on_event_cont(EventListener::KeyDown, move |e| {
                     if let Event::KeyDown(k) = e {
-                        crate::widgets::tip::hide();
-                        let pad = crate::accessibility::numpad(&k.key.logical_key, k.key.location);
-                        crate::workbench::key(ui, &keys, pad.as_ref().unwrap_or(&k.key.logical_key), k.modifiers);
+                        crate::workbench::key_down(ui, &keys, k, true);
                     }
                 })
                 .on_event_cont(EventListener::WindowGotFocus, move |_| got_focus(ui, id))

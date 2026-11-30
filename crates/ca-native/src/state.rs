@@ -591,6 +591,7 @@ impl Ui {
             "scm_tree": crate::scm::tree::kept(*self),
             "breakpoints": crate::debug::editor::kept(*self),
             "debug_view": crate::run_debug::kept(*self),
+            "windows": crate::docking::kept_places(*self),
         })
     }
 
@@ -612,6 +613,8 @@ impl Ui {
         // The kept tabs that are not files, each made again by its kind; one of them shown last is shown again
         // once the files have come.
         crate::editor::kinds::restore_all(*self, send, v);
+        // Where the floating views' windows were, before they are opened again.
+        crate::docking::restore_places(*self, &v["windows"]);
         self.restore_layout(v);
     }
 

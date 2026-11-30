@@ -28,6 +28,8 @@ type DeferredUpdateMessages = HashMap<ViewId, Vec<(ViewId, Box<dyn Any>)>>;
 
 pub(crate) enum UpdateMessage {
     Focus(ViewId),
+    /// Code Arena: the first view in this one's subtree (itself included) that can take the keys gets them.
+    FocusWithin(ViewId),
     ClearFocus(ViewId),
     ClearAppFocus,
     Active(ViewId),

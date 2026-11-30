@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use floem_winit::window::CursorIcon;
@@ -32,6 +33,9 @@ pub struct AppState {
     pub(crate) request_paint: bool,
     pub(crate) disabled: HashSet<ViewId>,
     pub(crate) keyboard_navigable: HashSet<ViewId>,
+    /// Code Arena: the views asked to give the keys to the first view in them that may take them
+    /// (`ViewId::request_focus_within`), resolved once the window is styled (a view just shown may take them).
+    pub(crate) focus_within: Vec<ViewId>,
     pub(crate) draggable: HashSet<ViewId>,
     pub(crate) dragging: Option<DragState>,
     pub(crate) drag_start: Option<(ViewId, Point)>,
@@ -69,6 +73,7 @@ impl AppState {
             request_compute_layout: false,
             disabled: HashSet::new(),
             keyboard_navigable: HashSet::new(),
+            focus_within: Vec::new(),
             draggable: HashSet::new(),
             dragging: None,
             drag_start: None,
@@ -309,7 +314,41 @@ impl AppState {
         }
     }
 
+    /// Code Arena: each view asked for with `ViewId::request_focus_within`, in turn: the first view in it (itself
+    /// first, then its children in order, depth first) that may take the keys gets them; what is hidden is passed
+    /// over whole. None may: the view that has them gives them up (to the window).
+    pub(crate) fn resolve_focus_within(&mut self) {
+        for id in std::mem::take(&mut self.focus_within) {
+            let mut todo = if id.is_hidden_recursive() { Vec::new() } else { vec![id] };
+            let mut found = None;
+            while let Some(v) = todo.pop() {
+                if v.style_has_hidden() {
+                    continue;
+                }
+                if self.can_focus(v) {
+                    found = Some(v);
+                    break;
+                }
+                todo.extend(v.children().into_iter().rev());
+            }
+            if self.focus != found {
+                let old = self.focus;
+                match found {
+                    Some(new) => self.focus = Some(new),
+                    None => self.clear_focus(),
+                }
+                self.focus_changed(old, self.focus);
+            }
+        }
+    }
+
     pub(crate) fn focus_changed(&mut self, old: Option<ViewId>, new: Option<ViewId>) {
+        // Code Arena: which view has the keys, for the app to ask (`action::focused_view`).
+        FOCUSED.with(|f| match new {
+            Some(id) => f.set(Some(id)),
+            None if f.get() == old => f.set(None),
+            None => {}
+        });
         if let Some(id) = new {
             // To apply the styles of the Focus selector
             if self.has_style_for_sel(id, StyleSelector::Focus)
@@ -331,4 +370,9 @@ impl AppState {
             old_id.apply_event(&EventListener::FocusLost, &Event::FocusLost);
         }
     }
+}
+
+thread_local! {
+    /// Code Arena: the view that was last given the keys in any of the app's windows (none once it lost them).
+    pub(crate) static FOCUSED: Cell<Option<ViewId>> = const { Cell::new(None) };
 }

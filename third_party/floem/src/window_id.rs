@@ -36,6 +36,8 @@ enum WindowUpdate {
     OuterLocation(Point),
     InnerSize(Size),
     RequestAttention(Option<UserAttentionType>),
+    /// Code Arena: the window brought to the front with the keys.
+    Focus,
     Minimize(bool),
     Maximize(bool),
     // macOS only
@@ -195,6 +197,11 @@ pub trait WindowIdExt: WindowIdExtSealed {
         self.add_window_update(WindowUpdate::RequestAttention(urgency.into()))
     }
 
+    /// Code Arena: bring this window to the front and give it the keys (as far as the system lets an app do so).
+    fn focus(&self) {
+        self.add_window_update(WindowUpdate::Focus)
+    }
+
     /// Force a repaint of this window through the native window's repaint mechanism,
     /// bypassing floem's normal repaint mechanism.
     ///
@@ -329,6 +336,9 @@ pub(crate) fn process_window_updates(id: &WindowId) -> bool {
                     with_window(id, |window| {
                         window.request_user_attention(att);
                     });
+                }
+                WindowUpdate::Focus => {
+                    with_window(id, |window| window.focus_window());
                 }
                 WindowUpdate::Minimize(minimize) => {
                     with_window(id, |window| {

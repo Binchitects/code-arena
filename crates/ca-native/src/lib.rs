@@ -195,6 +195,7 @@ fn keep_view_state_by(ui: Ui, send: Send, later: Later) {
         crate::activity_bar::track(ui);
         crate::scm::tree::track(ui);
         crate::debug::editor::track(ui);
+        crate::docking::track_places(ui);
         if ui.loaded.get_untracked() {
             // That a change waits is said before the changes are counted: the count is what tells the keeping
             // (said after it, the first change after a start waited for a second one to be kept).
@@ -373,6 +374,38 @@ mod tests {
         // Nothing changed since: nothing more is kept.
         pass();
         assert_eq!(kept(), 3);
+    }
+
+    #[test]
+    fn a_floating_window_moved_is_kept_with_the_look_once_it_stops() {
+        let ui = Ui::new();
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let send: Send = {
+            let to = said.clone();
+            Rc::new(move |v: Value| to.borrow_mut().push(v))
+        };
+        let timers: Rc<RefCell<Vec<Then>>> = Rc::default();
+        let later: Later = {
+            let to = timers.clone();
+            Rc::new(move |_, then| to.borrow_mut().push(then))
+        };
+        keep_view_state_by(ui, send, later);
+        ui.loaded.set(true);
+        // Dragged across the screen: one keep, a moment after, with where it stopped.
+        for x in [10.0, 20.0, 30.0] {
+            crate::docking::window_moved(
+                ui,
+                "float.search",
+                Some(floem::kurbo::Point::new(x, 5.0)),
+                None,
+                (460.0, 620.0),
+            );
+        }
+        let due: Vec<Then> = timers.borrow_mut().drain(..).collect();
+        due.into_iter().for_each(|then| then());
+        let kept: Vec<Value> = said.borrow().iter().filter(|m| m["type"] == "keep_view_state").cloned().collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["state"]["windows"]["float.search"]["x"], json!(30.0));
     }
 
     #[test]

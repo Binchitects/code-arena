@@ -31,6 +31,8 @@ pub const SKIP_SHELL: &[&str] = &[
     "workbench.action.nextEditor",
     "workbench.action.previousEditor",
     "workbench.action.focusActiveEditorGroup",
+    "workbench.action.focusNextPart",
+    "workbench.action.focusPreviousPart",
     "workbench.action.focusFirstEditorGroup",
     "workbench.action.focusSecondEditorGroup",
     "workbench.action.focusThirdEditorGroup",

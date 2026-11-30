@@ -332,6 +332,13 @@ impl ViewId {
         self.add_update_message(UpdateMessage::Focus(*self));
     }
 
+    /// Code Arena: the first view of this one's subtree (itself first, then its children in order, depth first)
+    /// that can take the keys (keyboard navigable, not disabled, not hidden) gets them, as Tab would move them
+    /// there. None can: the view that has them gives them up, so they are in no view of the subtree's either.
+    pub fn request_focus_within(&self) {
+        self.add_update_message(UpdateMessage::FocusWithin(*self));
+    }
+
     /// Clear the focus from this window
     pub fn clear_focus(&self) {
         self.add_update_message(UpdateMessage::ClearFocus(*self));

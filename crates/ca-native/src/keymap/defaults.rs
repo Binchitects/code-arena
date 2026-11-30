@@ -80,6 +80,9 @@ const TABLE: &[(&str, &str, &str, Option<&str>)] = &[
     ("ctrl+shift+w", "workbench.action.closeWindow", "", None),
     ("ctrl+q", "workbench.action.quit", "", None),
     ("ctrl+alt+i", "workbench.action.chat.open", "", Some("ctrl+cmd+i")),
+    // The parts in turn; F6 pauses a running debugger (the rule after it, which wins while it holds).
+    ("f6", "workbench.action.focusNextPart", "", None),
+    ("shift+f6", "workbench.action.focusPreviousPart", "", None),
     ("f5", "workbench.action.debug.start", "!inDebugMode", None),
     ("ctrl+f5", "workbench.action.debug.run", "!inDebugMode", None),
     ("f5", "workbench.action.debug.continue", "inDebugMode && debugState == 'stopped'", None),
@@ -180,5 +183,32 @@ mod tests {
         assert_eq!(super::super::label(&quick.keys, Os::Mac), "⌘P");
         let back = mac.iter().find(|r| r.command == "workbench.action.navigateBack").expect("back");
         assert_eq!(super::super::label(&back.keys, Os::Mac), "⌃-");
+    }
+
+    #[test]
+    fn f6_goes_to_the_next_part_and_shift_f6_to_the_one_before_but_f6_pauses_a_running_debugger() {
+        use floem::keyboard::{Key, Modifiers, NamedKey};
+        use floem::reactive::{SignalGet, SignalUpdate};
+        use serde_json::json;
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        crate::layout_commands::register(ui, &send);
+        crate::commands::add(crate::commands::command("workbench.action.debug.pause", "Debug", "Pause", |_, _| {}));
+        let f6 = Key::Named(NamedKey::F6);
+        let of = |m: Modifiers| super::super::command_of(ui, &f6, m);
+        assert_eq!(of(Modifiers::empty()).as_deref(), Some("workbench.action.focusNextPart"));
+        assert_eq!(of(Modifiers::SHIFT).as_deref(), Some("workbench.action.focusPreviousPart"));
+        assert_eq!(super::super::shown_keys("workbench.action.focusNextPart"), "F6");
+        // While a debugger runs, F6 is its Pause (the rule after), as VS Code has it; Shift+F6 still goes back.
+        let debugging = ui.scope.create_rw_signal(false);
+        super::super::context_key("inDebugMode", move |_| json!(debugging.get_untracked()));
+        super::super::context_key("debugState", move |_| {
+            json!(if debugging.get_untracked() { "running" } else { "inactive" })
+        });
+        debugging.set(true);
+        assert_eq!(of(Modifiers::empty()).as_deref(), Some("workbench.action.debug.pause"));
+        assert_eq!(of(Modifiers::SHIFT).as_deref(), Some("workbench.action.focusPreviousPart"));
+        debugging.set(false);
+        assert_eq!(of(Modifiers::empty()).as_deref(), Some("workbench.action.focusNextPart"));
     }
 }

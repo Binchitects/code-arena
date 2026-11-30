@@ -60,12 +60,14 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
                 ui.pointer.set((p.pos.x, p.pos.y));
             }
         })
+        .on_event_cont(EventListener::PointerDown, move |e| {
+            if let Event::PointerDown(p) = e {
+                ui.pressed_at(p.pos);
+            }
+        })
         .on_event_cont(EventListener::KeyDown, move |e| {
             if let Event::KeyDown(k) = e {
-                crate::widgets::tip::hide();
-                // A key of the number pad by its own name (Ctrl+Numpad0 is not Ctrl+0).
-                let pad = crate::accessibility::numpad(&k.key.logical_key, k.key.location);
-                key(ui, &keys, pad.as_ref().unwrap_or(&k.key.logical_key), k.modifiers);
+                key_down(ui, &keys, k, false);
             }
         })
         .style(move |s| {
@@ -242,6 +244,21 @@ fn register_menus() {
     add(bar(RUN), soon("Start Debugging", "F5"));
     add(bar(TERMINAL), soon("New Terminal", "Ctrl+Shift+`"));
     add(bar(HELP), item(ABOUT));
+}
+
+/// A key that came to the root of one of the app's windows (the main one, an editor group's or a floating view's:
+/// `other`) with no view there to take it: the tooltip goes, and the workbench's keys work. A key pad's key is
+/// taken by its own name (Ctrl+Numpad0 is not Ctrl+0). The palette and the quick pick are in the main window: one
+/// opened by a key in another window brings the main window to the front, so what is typed next goes to it.
+pub(crate) fn key_down(ui: Ui, send: &Send, k: &floem::keyboard::KeyEvent, other: bool) {
+    crate::widgets::tip::hide();
+    let asking = || ui.quick.with_untracked(Option::is_some) || crate::widgets::quick::is_open(ui);
+    let was = other && asking();
+    let pad = crate::accessibility::numpad(&k.key.logical_key, k.key.location);
+    key(ui, send, pad.as_ref().unwrap_or(&k.key.logical_key), k.modifiers);
+    if other && !was && asking() {
+        crate::layout_commands::focus_main_window();
+    }
 }
 
 /// VS Code's keys for the workbench: the command a key (or a chord of two) is bound to runs; Escape, bound to

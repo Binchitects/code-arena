@@ -35,6 +35,15 @@ pub const PANEL_BOTTOM: &str = "workbench.action.positionPanelBottom";
 pub const PANEL_LEFT: &str = "workbench.action.positionPanelLeft";
 pub const PANEL_RIGHT: &str = "workbench.action.positionPanelRight";
 pub const FOCUS_SIDE_BAR: &str = "workbench.action.focusSideBar";
+pub const FOCUS_PANEL: &str = "workbench.action.focusPanel";
+pub const FOCUS_SECONDARY: &str = "workbench.action.focusAuxiliaryBar";
+pub const FOCUS_NEXT_PART: &str = "workbench.action.focusNextPart";
+pub const FOCUS_PREVIOUS_PART: &str = "workbench.action.focusPreviousPart";
+pub const GROW: &str = "workbench.action.increaseViewSize";
+pub const SHRINK: &str = "workbench.action.decreaseViewSize";
+pub const MOVE_VIEW: &str = "workbench.action.moveView";
+/// How much Increase/Decrease Current View Size change a part by, as VS Code's.
+pub const SIZE_STEP: f64 = 60.0;
 
 /// The keys of the Konami code, in order.
 const KONAMI: [&str; 10] = ["up", "up", "down", "down", "left", "right", "left", "right", "b", "a"];
@@ -290,7 +299,7 @@ fn move_panel(ui: Ui, place: Place) {
     ui.unhide(group);
 }
 
-/// Ctrl+0: the primary side bar shown, with the view it shows.
+/// Ctrl+0: the primary side bar shown, with the view it shows, and the keys in it.
 fn focus_side_bar(ui: Ui) {
     let shown = ui.drawn().with_untracked(|d| match d.side_bar().and_then(|g| d.find(g)) {
         Some(Node::Tabs { active, .. }) => Some(*active),
@@ -298,6 +307,28 @@ fn focus_side_bar(ui: Ui) {
     });
     if let Some(v) = shown.or(Some(View::Files)) {
         ui.reveal(v);
+    }
+    if let Some(g) = ui.drawn().with_untracked(Dock::side_bar) {
+        ui.focus_part(g);
+    }
+}
+
+/// Focus into Panel, Focus into Secondary Side Bar: the group of that place shown, and the keys in it.
+fn focus_home(ui: Ui, home: Home) {
+    if let Some(g) = ui.drawn().with_untracked(|d| d.home_group(home)) {
+        ui.focus_part(g);
+    }
+}
+
+/// Increase/Decrease Current View Size: the part with the keys (none: the editor) bigger or smaller.
+fn resize_current(ui: Ui, by: f64) {
+    ui.resize_part(ui.part_with_keys().unwrap_or(crate::dock::EDITOR), by);
+}
+
+/// The main window brought to the front with the keys (a key in another window opened the palette in it).
+pub fn focus_main_window() {
+    if let Some(w) = window() {
+        w.focus();
     }
 }
 
@@ -417,6 +448,16 @@ pub fn register(ui: Ui, _send: &Send) {
     add(panel(PANEL_RIGHT, "Move Panel Right", Place::Right));
     add(panel(PANEL_BOTTOM, "Move Panel To Bottom", Place::Bottom));
     add(command(FOCUS_SIDE_BAR, "View", "Focus into Primary Side Bar", |ui, _| focus_side_bar(ui)).keys("Ctrl+0"));
+    add(command(FOCUS_PANEL, "View", "Focus into Panel", |ui, _| focus_home(ui, Home::Panel))
+        .enabled(|ui| ui.drawn().with(|d| d.home_group(Home::Panel).is_some())));
+    add(command(FOCUS_SECONDARY, "View", "Focus into Secondary Side Bar", |ui, _| focus_home(ui, Home::Secondary))
+        .enabled(|ui| ui.drawn().with(|d| d.home_group(Home::Secondary).is_some())));
+    // F6 and Shift+F6 are VS Code's table's (`keymap/defaults.rs`): F6 pauses a running debugger there.
+    add(command(FOCUS_NEXT_PART, "View", "Focus Next Part", |ui, _| ui.focus_next_part(false)));
+    add(command(FOCUS_PREVIOUS_PART, "View", "Focus Previous Part", |ui, _| ui.focus_next_part(true)));
+    add(command(GROW, "View", "Increase Current View Size", |ui, _| resize_current(ui, SIZE_STEP)));
+    add(command(SHRINK, "View", "Decrease Current View Size", |ui, _| resize_current(ui, -SIZE_STEP)));
+    add(command(MOVE_VIEW, "View", "Move View", |ui, _| crate::docking::move_view_pick(ui)));
 
     let open = |n: usize| {
         move |ui: Ui, _: &Send| {

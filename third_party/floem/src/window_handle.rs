@@ -733,6 +733,11 @@ impl WindowHandle {
         let mut paint = false;
         loop {
             self.process_update_messages();
+            // Code Arena: a view asked to give the keys to one in it, once what is shown is styled.
+            if !self.app_state.focus_within.is_empty() && !self.needs_style() {
+                self.app_state.resolve_focus_within();
+                continue;
+            }
             if !self.needs_layout()
                 && !self.needs_style()
                 && !self.has_deferred_update_messages()
@@ -840,6 +845,9 @@ impl WindowHandle {
                             cx.app_state.focus = Some(id);
                             cx.app_state.focus_changed(old, cx.app_state.focus);
                         }
+                    }
+                    UpdateMessage::FocusWithin(id) => {
+                        cx.app_state.focus_within.push(id);
                     }
                     UpdateMessage::ClearFocus(id) => {
                         if cx.app_state.focus == Some(id) {
