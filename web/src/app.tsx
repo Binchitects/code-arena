@@ -676,6 +676,9 @@ export function App() {
           Theme
         </button>
       </header>
+      <Show when={!workbenchMode()}>
+        <div class="loading muted">Connecting…</div>
+      </Show>
       <Show when={workflow()}>
         <div class="agent-face">
           <Agent />
