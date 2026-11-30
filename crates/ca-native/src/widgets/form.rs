@@ -187,7 +187,7 @@ impl Form {
                 Key::Named(NamedKey::Tab) => self.tab(id, m.shift()),
                 _ => {
                     let typed = text.with_untracked(|was| {
-                        crate::widgets::quick::secret_key(was, key, m, || floem::Clipboard::get_contents().ok())
+                        crate::widgets::quick::typed_key(was, key, m, || floem::Clipboard::get_contents().ok())
                             .filter(|now| now != was)
                     });
                     if let Some(now) = typed {

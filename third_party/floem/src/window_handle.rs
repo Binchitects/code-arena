@@ -551,6 +551,8 @@ impl WindowHandle {
     }
 
     pub(crate) fn focused(&mut self, focused: bool) {
+        // Code Arena: the view with the keys is this window's now (none: no window of the app has them).
+        self.app_state.window_focused(focused);
         if focused {
             self.event(Event::WindowGotFocus);
         } else {

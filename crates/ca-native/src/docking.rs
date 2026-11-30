@@ -438,8 +438,10 @@ const FLOAT_SIZE: (f64, f64) = (460.0, 620.0);
 const MOST_PLACES: usize = 64;
 const PLACE_SIZES: (f64, f64) = (120.0, 10_000.0);
 
-/// Where one of the app's own windows was last: its frame's top left on the screen (none: the system places it)
-/// and the size of what is inside the frame, as the window is opened again with them.
+/// Where one of the app's own windows was last: its frame's top left on the screen, in logical px (none: the system
+/// places it), and the size of what is inside the frame, as the window is opened again with them. The frame's on
+/// every system: what `position_on_screen_including_frame` and a move read, and where Floem puts a window's frame
+/// (on macOS too). Only a window shown as it is (not minimized, not maximized) is kept.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowPlace {
     pub at: Option<Point>,
@@ -447,7 +449,8 @@ pub struct WindowPlace {
 }
 
 /// The places of the app's own windows, by a name of each (`float.<view>` for a floating view's): kept with the
-/// look shared by both modes (`windows`), and set only when one changes.
+/// look shared by both modes (`windows`), and set only when one changes. That look is the folder's: a window whose
+/// place is not the folder's (T1's PET) needs a home of the user's for its key, behind the same calls.
 #[derive(Clone, Copy)]
 struct Places {
     at: RwSignal<HashMap<String, WindowPlace>>,
@@ -469,8 +472,12 @@ pub fn window_place(ui: Ui, key: &str) -> Option<WindowPlace> {
     ui.state::<Places>().at.with_untracked(|m| m.get(key).copied())
 }
 
-/// The window named `key` (made `size` big at first) is now there, or now so big.
+/// The window named `key` (made `size` big at first) is now there, or now so big. A size under a window's least
+/// is not its own (Windows tells a minimized window's as 0 x 0) and is not kept.
 pub fn window_moved(ui: Ui, key: &str, at: Option<Point>, size: Option<floem::kurbo::Size>, first: (f64, f64)) {
+    if size.is_some_and(|s| s.width < PLACE_SIZES.0 || s.height < PLACE_SIZES.0) {
+        return;
+    }
     let places = ui.state::<Places>().at;
     let was = places.with_untracked(|m| m.get(key).copied());
     let base = was.unwrap_or(WindowPlace { at: None, size: first.into() });
@@ -484,11 +491,52 @@ pub fn window_moved(ui: Ui, key: &str, at: Option<Point>, size: Option<floem::ku
 
 /// Where a window is on the screen now, as the system says: its frame's top left (none where the system does not
 /// say: Wayland) and its inside's size. A move is not told by every system (X11 with no window manager, Wayland),
-/// so what the look keeps is read from the windows open then too.
+/// so what the look keeps is read from the windows open then too. None while it is minimized or maximized: where
+/// it is then (Windows: -32000, -32000 and 0 x 0) is not where it goes back to.
 fn live_place(w: floem::window::WindowId) -> Option<WindowPlace> {
     use floem::WindowIdExt;
+    #[cfg(test)]
+    if let Some(p) = tests::LIVE.with(|l| l.borrow().get(&w).copied()) {
+        return Some(p);
+    }
+    if !as_it_is(w) {
+        return None;
+    }
     let size = w.bounds_of_content_on_screen()?.size();
     Some(WindowPlace { at: w.position_on_screen_including_frame(), size })
+}
+
+/// The window shown as it is: not minimized, not maximized (what is kept of it is only told then).
+fn as_it_is(w: floem::window::WindowId) -> bool {
+    use floem::WindowIdExt;
+    !w.is_minimized() && !w.is_maximized()
+}
+
+/// How much of a window's top (where it is held to be moved) must be on a screen for it to be put back there.
+const GRIP: (f64, f64) = (100.0, 20.0);
+/// How tall that top is taken to be.
+const TOP: f64 = 30.0;
+
+/// Where a kept place puts its window again: its frame's top left, while enough of the window's top is on one of
+/// the screens connected now (`screens`); else none, and the system places it (a screen unplugged since, a place
+/// kept wrong).
+fn on_screen(p: WindowPlace, screens: &[Rect]) -> Option<Point> {
+    let at = p.at?;
+    let top = Rect::new(at.x, at.y, at.x + p.size.width, at.y + TOP);
+    let need = (GRIP.0.min(p.size.width), GRIP.1);
+    screens
+        .iter()
+        .any(|s| {
+            let on = s.intersect(top);
+            on.width() >= need.0 && on.height() >= need.1
+        })
+        .then_some(at)
+}
+
+/// The screens connected now, as the main window is told them (none before it is open).
+fn screens() -> Vec<Rect> {
+    use floem::WindowIdExt;
+    crate::layout_commands::window().map(|w| w.all_monitor_bounds()).unwrap_or_default()
 }
 
 /// `now` over what was kept of a window: where the system does not say where it is, where it was is kept.
@@ -1275,7 +1323,7 @@ fn open_window(ui: Ui, v: View) {
     let mut config = floem::window::WindowConfig::default()
         .title(format!("{} — Code Arena", v.title()))
         .size(place.map_or(FLOAT_SIZE.into(), |p| p.size));
-    if let Some(at) = place.and_then(|p| p.at) {
+    if let Some(at) = place.and_then(|p| on_screen(p, &screens())) {
         config = config.position(at);
     }
     floem::new_window(
@@ -1305,13 +1353,21 @@ fn open_window(ui: Ui, v: View) {
                         crate::workbench::key_down(ui, &keys, k, true);
                     }
                 })
+                // Gone back to once the palette opened from here closed: its view has the keys again.
+                .on_event_cont(EventListener::WindowGotFocus, move |_| {
+                    crate::workbench::give_held_back(ui, Some(wid));
+                })
                 .on_event_cont(EventListener::WindowMoved, move |e| {
-                    if let Event::WindowMoved(at) = e {
+                    if let Event::WindowMoved(at) = e
+                        && as_it_is(wid)
+                    {
                         window_moved(ui, &moved, Some(*at), None, FLOAT_SIZE);
                     }
                 })
                 .on_event_cont(EventListener::WindowResized, move |e| {
-                    if let Event::WindowResized(size) = e {
+                    if let Event::WindowResized(size) = e
+                        && as_it_is(wid)
+                    {
                         window_moved(ui, &resized, None, Some(*size), FLOAT_SIZE);
                     }
                 })
@@ -1544,6 +1600,62 @@ mod tests {
     use floem::kurbo::{Rect, Size};
 
     use super::*;
+
+    thread_local! {
+        /// Where a test says a window is now (`live_place`), in place of the system.
+        pub(super) static LIVE: RefCell<HashMap<floem::window::WindowId, WindowPlace>> = RefCell::new(HashMap::new());
+    }
+
+    #[test]
+    fn a_minimized_windows_place_is_not_kept_and_one_off_the_screens_is_left_to_the_system() {
+        let ui = Ui::new();
+        let key = float_key(View::Search);
+        let place = WindowPlace { at: Some(Point::new(900.0, 120.0)), size: Size::new(500.0, 400.0) };
+        window_moved(ui, &key, place.at, Some(place.size), FLOAT_SIZE);
+        // Windows tells a minimized window's size as 0 x 0: not its own.
+        window_moved(ui, &key, None, Some(Size::new(0.0, 0.0)), FLOAT_SIZE);
+        assert_eq!(window_place(ui, &key), Some(place));
+        // One screen, 1920 x 1080, and one beside it.
+        let one = [Rect::new(0.0, 0.0, 1920.0, 1080.0)];
+        let two = [one[0], Rect::new(1920.0, 0.0, 3840.0, 1080.0)];
+        let at = |x: f64, y: f64, w: f64| WindowPlace { at: Some(Point::new(x, y)), size: Size::new(w, 400.0) };
+        assert_eq!(on_screen(place, &one), place.at);
+        // Where Windows puts a minimized window: never put back there.
+        assert_eq!(on_screen(at(-32_000.0, -32_000.0, 500.0), &one), None);
+        // On a screen unplugged since: the system places it; plugged in, there.
+        assert_eq!(on_screen(at(2400.0, 100.0, 500.0), &one), None);
+        assert_eq!(on_screen(at(2400.0, 100.0, 500.0), &two), Some(Point::new(2400.0, 100.0)));
+        // Too little of its top on a screen to take it by; a frame's edge a little off one is kept.
+        assert_eq!(on_screen(at(1850.0, 100.0, 500.0), &one), None);
+        assert_eq!(on_screen(at(100.0, 1070.0, 500.0), &one), None);
+        assert_eq!(on_screen(at(-7.0, 0.0, 500.0), &one), Some(Point::new(-7.0, 0.0)));
+        // No screen told (none open yet): the system places it.
+        assert_eq!(on_screen(place, &[]), None);
+        assert_eq!(on_screen(WindowPlace { at: None, ..place }, &one), None);
+    }
+
+    #[test]
+    fn a_look_read_back_has_its_own_window_places_and_not_those_of_the_windows_open_before_it() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        set_send(send.clone());
+        let key = float_key(View::Search);
+        // Search floating in a window now at 900, 120.
+        ui.float(View::Search);
+        let w = floem::window::WindowId::from(7_u64);
+        WINDOWS.with(|m| m.borrow_mut().insert(View::Search, w));
+        let open = WindowPlace { at: Some(Point::new(900.0, 120.0)), size: Size::new(500.0, 400.0) };
+        LIVE.with(|l| l.borrow_mut().insert(w, open));
+        // Another look read back (the other mode's, another folder's), Search floating at 40, 60 in it.
+        let dock = ui.dock.get_untracked().to_json();
+        let kept = serde_json::json!({"float.search": {"x": 40.0, "y": 60.0, "width": 300.0, "height": 500.0}});
+        ui.take(&serde_json::json!({"type": "state", "view_state": {"dock": dock, "windows": kept}}), &send);
+        let want = WindowPlace { at: Some(Point::new(40.0, 60.0)), size: Size::new(300.0, 500.0) };
+        assert_eq!(window_place(ui, &key), Some(want), "the look's, not the window's that was open");
+        assert!(!WINDOWS.with(|m| m.borrow().values().any(|x| *x == w)), "that window closed");
+        LIVE.with(|l| l.borrow_mut().clear());
+        WINDOWS.with(|m| m.borrow_mut().clear());
+    }
 
     #[test]
     fn f6_goes_through_the_parts_shown_in_the_trees_order_and_around_its_ends() {

@@ -682,6 +682,39 @@ fn row_view(ui: Ui, send: Send, i: usize, row: Row) -> impl IntoView {
 }
 
 /// The quick input, over the window: for the root's stack. Hidden while it is closed.
+/// A key of the quick input's list, not its text's: the arrows, Enter (Ctrl+Enter: a file to the side), Ctrl+P and
+/// Ctrl+Shift+P (the files, the commands again). False: another key.
+fn list_key(ui: Ui, send: &Send, key: &Key, m: Modifiers) -> bool {
+    match key {
+        Key::Named(NamedKey::ArrowDown) => step(ui, 1),
+        Key::Named(NamedKey::ArrowUp) => step(ui, -1),
+        Key::Named(NamedKey::Enter) => accept_in(ui, send, ui.quick_at.get_untracked(), m.contains(Modifiers::CONTROL)),
+        Key::Character(c) if m.contains(Modifiers::CONTROL) && c.eq_ignore_ascii_case("p") => {
+            open(ui, send, if m.contains(Modifiers::SHIFT) { Mode::Commands } else { Mode::Files })
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// A key pressed in another of the app's windows while the quick input is open in the main one, which the system
+/// may not have brought to the front (Wayland lets no app do so): taken as its box takes it, what is typed added at
+/// the end of what is there; Escape closes it.
+pub fn key(ui: Ui, send: &Send, key: &Key, m: Modifiers) {
+    if list_key(ui, send, key, m) {
+        return;
+    }
+    if matches!(key, Key::Named(NamedKey::Escape)) {
+        close(ui);
+    } else if let Some(text) = ui
+        .quick_text
+        .with_untracked(|was| crate::widgets::quick::typed_key(was, key, m, || floem::Clipboard::get_contents().ok()))
+        && ui.quick_text.with_untracked(|was| *was != text)
+    {
+        ui.quick_text.set(text);
+    }
+}
+
 pub fn view(ui: Ui, send: Send) -> impl IntoView {
     let t = ui.colors;
     create_effect(move |_| refresh(ui));
@@ -692,19 +725,7 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
     let input = text_input(ui.quick_text)
         .on_event(EventListener::KeyDown, move |e| {
             let Event::KeyDown(k) = e else { return EventPropagation::Continue };
-            let m = k.modifiers;
-            match &k.key.logical_key {
-                Key::Named(NamedKey::ArrowDown) => step(ui, 1),
-                Key::Named(NamedKey::ArrowUp) => step(ui, -1),
-                // Ctrl+Enter: the file opened to the side.
-                Key::Named(NamedKey::Enter) => {
-                    accept_in(ui, &keys, ui.quick_at.get_untracked(), m.contains(Modifiers::CONTROL))
-                }
-                Key::Character(c) if m.contains(Modifiers::CONTROL) && c.eq_ignore_ascii_case("p") => {
-                    open(ui, &keys, if m.contains(Modifiers::SHIFT) { Mode::Commands } else { Mode::Files })
-                }
-                _ => {}
-            }
+            list_key(ui, &keys, &k.key.logical_key, k.modifiers);
             // No key goes on to the workbench's own while the quick input has them (nor Tab to another view).
             EventPropagation::Stop
         })

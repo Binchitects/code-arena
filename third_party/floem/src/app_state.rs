@@ -342,6 +342,19 @@ impl AppState {
         }
     }
 
+    /// Code Arena: this window given the keys (`yes`) or left: the view that has them (`action::focused_view`) is
+    /// the one this window keeps them in, or none once it lost them. Floem keeps them per window, and a window gone
+    /// back to does not change its own (Alt+Tab, a press on the view that has them).
+    pub(crate) fn window_focused(&self, yes: bool) {
+        FOCUSED.with(|f| {
+            if yes {
+                f.set(self.focus);
+            } else if f.get().is_some() && f.get() == self.focus {
+                f.set(None);
+            }
+        });
+    }
+
     pub(crate) fn focus_changed(&mut self, old: Option<ViewId>, new: Option<ViewId>) {
         // Code Arena: which view has the keys, for the app to ask (`action::focused_view`).
         FOCUSED.with(|f| match new {
@@ -375,4 +388,80 @@ impl AppState {
 thread_local! {
     /// Code Arena: the view that was last given the keys in any of the app's windows (none once it lost them).
     pub(crate) static FOCUSED: Cell<Option<ViewId>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::Style;
+
+    /// A view under `parent` (none: a root), with no view drawn for it: enough for the focus to walk.
+    fn node(parent: Option<ViewId>) -> ViewId {
+        let id = ViewId::new();
+        if let Some(p) = parent {
+            id.set_parent(p);
+            let mut kids = p.children();
+            kids.push(id);
+            p.set_children_ids(kids);
+        }
+        id
+    }
+
+    #[test]
+    fn the_keys_go_to_the_first_view_within_that_takes_them_past_what_is_hidden() {
+        // root ─ part ─┬─ hidden ─ input_a
+        //              ├─ group ─ input_b
+        //              └─ input_c
+        let root = node(None);
+        let part = node(Some(root));
+        let hidden = node(Some(part));
+        let input_a = node(Some(hidden));
+        let group = node(Some(part));
+        let input_b = node(Some(group));
+        let input_c = node(Some(part));
+        hidden.state().borrow_mut().combined_style = Style::new().hide();
+        let mut state = AppState::new(root);
+        state.keyboard_navigable.extend([input_a, input_b, input_c]);
+
+        state.focus_within.push(part);
+        state.resolve_focus_within();
+        assert_eq!(state.focus, Some(input_b), "the hidden one passed over, depth first");
+        assert_eq!(FOCUSED.with(Cell::get), Some(input_b));
+        assert!(state.focus_within.is_empty());
+
+        // Its first one disabled: the next in order.
+        state.disabled.insert(input_b);
+        state.focus_within.push(part);
+        state.resolve_focus_within();
+        assert_eq!(state.focus, Some(input_c));
+
+        // Nothing within takes them: the view that had them gives them up.
+        state.focus_within.push(group);
+        state.resolve_focus_within();
+        assert_eq!(state.focus, None);
+        assert_eq!(FOCUSED.with(Cell::get), None);
+    }
+
+    #[test]
+    fn the_view_with_the_keys_is_the_one_of_the_window_gone_back_to() {
+        let (main, other) = (node(None), node(None));
+        let (in_main, in_other) = (node(Some(main)), node(Some(other)));
+        let mut main_state = AppState::new(main);
+        let mut other_state = AppState::new(other);
+        main_state.focus = Some(in_main);
+        other_state.focus = Some(in_other);
+        // The keys in the other window's view (it was given them last).
+        FOCUSED.with(|f| f.set(Some(in_other)));
+        // Alt+Tab back to the main window, whose view had them all along: it has them again.
+        other_state.window_focused(false);
+        main_state.window_focused(true);
+        assert_eq!(FOCUSED.with(Cell::get), Some(in_main));
+        // The main window left for another app: no view of the app has them. A window left after another was given
+        // them does not take them from it.
+        main_state.window_focused(false);
+        assert_eq!(FOCUSED.with(Cell::get), None);
+        other_state.window_focused(true);
+        main_state.window_focused(false);
+        assert_eq!(FOCUSED.with(Cell::get), Some(in_other));
+    }
 }

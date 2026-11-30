@@ -217,7 +217,8 @@ fn set_hidden(ui: Ui, next: HashSet<u32>) {
     }
 }
 
-fn window() -> Option<floem::window::WindowId> {
+/// The main window (none before it is open).
+pub(crate) fn window() -> Option<floem::window::WindowId> {
     MAIN.with(Cell::get).and_then(|v| v.window_id())
 }
 

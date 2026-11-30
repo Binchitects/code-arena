@@ -428,6 +428,14 @@ impl ApplicationHandle {
         let Ok(window) = window_builder.build(event_loop) else {
             return;
         };
+        // Code Arena: a position is where the window's frame goes on every system, as `outer_position` reads it
+        // back. winit puts the content there on macOS (and the frame there elsewhere), so a window opened again
+        // where it was read rose by its title bar each time.
+        if cfg!(target_os = "macos") {
+            if let Some(Point { x, y }) = position {
+                window.set_outer_position(LogicalPosition::new(x, y));
+            }
+        }
         let window_id = window.id();
         let window_handle = WindowHandle::new(
             window,

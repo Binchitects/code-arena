@@ -44,8 +44,14 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   that had them gives them up). It is resolved once the window is styled, so a part shown in the same turn may take
   them. Floem could give the keys only to a view named, and a part of the dock (F6, Focus into Panel) holds views
   of every kind.
-- `src/app_state.rs`, `src/action.rs`: `action::focused_view()`, the view that has the keys in any of the app's
-  windows, so the app can tell which part of the dock F6 goes on from. Floem kept it per window, out of reach.
+- `src/app_state.rs`, `src/action.rs`, `src/window_handle.rs`: `action::focused_view()`, the view that has the keys
+  in the window of the app that has them, so the app can tell which part of the dock F6 goes on from. Floem kept it
+  per window, out of reach; it is that window's again when the window is gone back to (`AppState::window_focused`).
+- `src/app_handle.rs`: a window opened at a position has its frame there on macOS too (`set_outer_position` once it
+  is built), as on the other systems and as `outer_position` reads it back; winit put the content there, so a window
+  opened again where it was rose by its title bar each time.
+- `src/window_tracking.rs`, `src/window_id.rs`: `WindowIdExt::all_monitor_bounds()`, every monitor connected now,
+  so a window is put back only where a screen still is.
 - `src/window_id.rs`: `WindowIdExt::focus()`, a window brought to the front with the keys (winit's `focus_window`):
   a key in a floating view's window that opens the palette in the main window gives the main window the keys.
   `action::focus_window()` acts only on the window whose event is being handled.

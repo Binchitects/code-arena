@@ -152,6 +152,21 @@ pub fn monitor_bounds(id: &WindowId) -> Option<Rect> {
     .unwrap_or(None)
 }
 
+/// Code Arena: the logical bounds of every monitor connected now, as the window `id` is told them (none: no such
+/// window).
+pub fn all_monitor_bounds(id: &WindowId) -> Vec<Rect> {
+    with_window_map(|m| {
+        m.with_window(id, |window| {
+            window
+                .available_monitors()
+                .map(|monitor| monitor_bounds_for_monitor(window, &monitor))
+                .collect()
+        })
+        .unwrap_or_default()
+    })
+    .unwrap_or_default()
+}
+
 pub fn monitor_bounds_for_monitor(window: &Window, monitor: &MonitorHandle) -> Rect {
     let scale = 1.0 / window.scale_factor();
     let pos = monitor.position();

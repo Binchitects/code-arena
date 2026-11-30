@@ -176,9 +176,12 @@ fn got_focus(ui: Ui, id: u64) {
         BACK.with(|b| *b.borrow_mut() = focused);
     }
     groups::focus(ui, id);
-    // Its editor has the keys (when it was focused already, as when the window was just made, nothing else gives
+    // The view that had the keys here before the palette was opened from here, once it closed in the main window;
+    // else its editor has them (when it was focused already, as when the window was just made, nothing else gives
     // them).
-    groups::give_keys_back(ui);
+    if crate::workbench::give_held_back(ui, WINDOWS.with(|w| w.borrow().get(&id).copied())).is_none() {
+        groups::give_keys_back(ui);
+    }
 }
 
 /// Another window come to the front: the keys back in the IDE's group they were in (a file opened from the

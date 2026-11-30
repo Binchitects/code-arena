@@ -682,6 +682,21 @@ fn press_of(key: &Key) -> Option<Press> {
     })
 }
 
+/// A key typed into the open pick or input box where its text is not a text box's (a secret's, or a key in another
+/// of the app's windows, which the system may not have brought the main one to the front for): the list's keys
+/// (Escape closes it), else what is typed added at the end.
+pub fn key(ui: Ui, key: &Key, m: Modifiers) {
+    let host = ui.state::<Host>();
+    if let Some(pressed) = press_of(key) {
+        press(ui, pressed);
+    } else if let Some(text) =
+        host.text.with_untracked(|was| typed_key(was, key, m, || floem::Clipboard::get_contents().ok()))
+        && host.text.with_untracked(|was| *was != text)
+    {
+        host.text.set(text);
+    }
+}
+
 /// A key of the list's, done.
 fn press(ui: Ui, key: Press) {
     let host = ui.state::<Host>();
@@ -696,9 +711,10 @@ fn press(ui: Ui, key: Press) {
     }
 }
 
-/// A secret after a key: a letter typed is added, Backspace takes the last away, Ctrl+V adds what was copied
-/// (`pasted` reads it). None: the key is not the secret's.
-pub(crate) fn secret_key(
+/// What a box holds after a key typed at its end (a secret's, or one in a window the box is not in): a letter
+/// typed is added, Backspace takes the last away, Ctrl+V adds what was copied (`pasted` reads it). None: the key
+/// is not the text's.
+pub(crate) fn typed_key(
     text: &str,
     key: &Key,
     m: Modifiers,
@@ -841,15 +857,7 @@ fn field(ui: Ui, serial: u64) -> AnyView {
         id = view.id();
         view.on_event(EventListener::KeyDown, move |e| {
             if let Event::KeyDown(k) = e {
-                let (key, m) = (&k.key.logical_key, k.modifiers);
-                if let Some(pressed) = press_of(key) {
-                    press(ui, pressed);
-                } else if let Some(text) =
-                    host.text.with_untracked(|was| secret_key(was, key, m, || floem::Clipboard::get_contents().ok()))
-                    && host.text.with_untracked(|was| *was != text)
-                {
-                    host.text.set(text);
-                }
+                key(ui, &k.key.logical_key, k.modifiers);
             }
             EventPropagation::Stop
         })
@@ -1285,7 +1293,7 @@ mod tests {
         press(ui, Press::Take);
         assert_eq!(taken.borrow().as_deref(), Some(" p w "), "with its spaces");
         let none = Modifiers::empty();
-        let key = |text: &str, key: Key, m: Modifiers| secret_key(text, &key, m, || Some("pa\nsted".into()));
+        let key = |text: &str, key: Key, m: Modifiers| typed_key(text, &key, m, || Some("pa\nsted".into()));
         assert_eq!(key("ab", Key::Character("c".into()), none).as_deref(), Some("abc"));
         assert_eq!(key("ab", Key::Character("C".into()), Modifiers::SHIFT).as_deref(), Some("abC"));
         assert_eq!(key("ab", Key::Named(NamedKey::Space), none).as_deref(), Some("ab "));

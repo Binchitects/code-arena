@@ -2,7 +2,8 @@
 //! buttons, the window's buttons), the 48 px activity bar, the side bars with their 35 px titles, the editor group,
 //! the panel with its tabs, and the 22 px status bar. Each part is resized by its sash.
 
-use floem::IntoView;
+use std::cell::Cell;
+
 use floem::action::{minimize_window, toggle_window_maximized};
 use floem::event::{Event, EventListener};
 use floem::keyboard::{Key, Modifiers, NamedKey};
@@ -14,6 +15,7 @@ use floem::views::{
     h_stack_from_iter, label, stack, stack_from_iter, v_stack_from_iter,
 };
 use floem::window::ResizeDirection;
+use floem::{IntoView, ViewId};
 
 use crate::icons::icon;
 use crate::layout::View;
@@ -248,15 +250,58 @@ fn register_menus() {
 
 /// A key that came to the root of one of the app's windows (the main one, an editor group's or a floating view's:
 /// `other`) with no view there to take it: the tooltip goes, and the workbench's keys work. A key pad's key is
-/// taken by its own name (Ctrl+Numpad0 is not Ctrl+0). The palette and the quick pick are in the main window: one
-/// opened by a key in another window brings the main window to the front, so what is typed next goes to it.
+/// taken by its own name (Ctrl+Numpad0 is not Ctrl+0).
 pub(crate) fn key_down(ui: Ui, send: &Send, k: &floem::keyboard::KeyEvent, other: bool) {
-    crate::widgets::tip::hide();
-    let asking = || ui.quick.with_untracked(Option::is_some) || crate::widgets::quick::is_open(ui);
-    let was = other && asking();
     let pad = crate::accessibility::numpad(&k.key.logical_key, k.key.location);
-    key(ui, send, pad.as_ref().unwrap_or(&k.key.logical_key), k.modifiers);
-    if other && !was && asking() {
+    key_in(ui, send, pad.as_ref().unwrap_or(&k.key.logical_key), k.modifiers, other);
+}
+
+thread_local! {
+    /// The view that had the keys in the window (not the main one) the quick input was opened from, given them back
+    /// when it closes by a key from there, or when that window is gone back to after it closed (`give_held_back`).
+    static HELD: Cell<Option<ViewId>> = const { Cell::new(None) };
+}
+
+/// Whether the palette or a quick pick (both in the main window) is open.
+fn asking(ui: Ui) -> bool {
+    ui.quick.with_untracked(Option::is_some) || crate::widgets::quick::is_open(ui)
+}
+
+/// The window `window` come to the front: once the quick input opened from it is closed (in the main window, which
+/// had the keys), the view of it that had them before has them again. The view given them, if any.
+pub(crate) fn give_held_back(ui: Ui, window: Option<floem::window::WindowId>) -> Option<ViewId> {
+    if asking(ui) {
+        return None;
+    }
+    let view = HELD.with(Cell::get).filter(|v| v.window_id() == window)?;
+    HELD.with(|h| h.set(None));
+    view.request_focus();
+    Some(view)
+}
+
+/// `key_down` once the key is named. The palette and the quick pick are in the main window: one opened by a key in
+/// another window brings the main window to the front. Not every system lets an app do so (Wayland does not), so
+/// that window's view gives up the keys, and what comes to its root while the quick input is open is the quick
+/// input's, as if typed in its box; once that closes it, the view has the keys again.
+pub(crate) fn key_in(ui: Ui, send: &Send, k: &Key, m: Modifiers, other: bool) {
+    crate::widgets::tip::hide();
+    if other && asking(ui) {
+        if crate::widgets::quick::is_open(ui) {
+            crate::widgets::quick::key(ui, k, m);
+        } else {
+            crate::palette::key(ui, send, k, m);
+        }
+        if !asking(ui)
+            && let Some(view) = HELD.with(Cell::take)
+        {
+            view.request_focus();
+        }
+        return;
+    }
+    key(ui, send, k, m);
+    if other && asking(ui) {
+        HELD.with(|h| h.set(floem::action::focused_view()));
+        floem::action::clear_app_focus();
         crate::layout_commands::focus_main_window();
     }
 }
@@ -685,6 +730,78 @@ fn status_side(s: floem::style::Style, side: crate::statusbar::Side) -> floem::s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_palette_opened_from_another_window_takes_the_keys_typed_there() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        crate::ext::register(ui, &send);
+        let (none, ctrl_shift) = (Modifiers::empty(), Modifiers::CONTROL | Modifiers::SHIFT);
+        let typed = |c: &str| Key::Character(c.into());
+        // Ctrl+Shift+P in a floating view's window: the palette, on the commands.
+        key_in(ui, &send, &typed("P"), ctrl_shift, true);
+        assert_eq!(ui.quick.get_untracked(), Some(crate::palette::Mode::Files));
+        assert_eq!(ui.quick_text.get_untracked(), ">");
+        // What is typed there next is the palette's (the main window may not have come to the front), not a key of
+        // the workbench's ("a" is none; Backspace is the text's).
+        key_in(ui, &send, &typed("t"), none, true);
+        key_in(ui, &send, &typed("o"), none, true);
+        key_in(ui, &send, &Key::Named(NamedKey::Backspace), none, true);
+        key_in(ui, &send, &Key::Named(NamedKey::Space), none, true);
+        assert_eq!(ui.quick_text.get_untracked(), ">t ");
+        // Escape closes it.
+        key_in(ui, &send, &Key::Named(NamedKey::Escape), none, true);
+        assert_eq!(ui.quick.get_untracked(), None);
+        // With it closed, a key there is the workbench's again: Ctrl+Shift+P opens it.
+        key_in(ui, &send, &typed("P"), ctrl_shift, true);
+        assert!(ui.quick.get_untracked().is_some());
+        crate::palette::close(ui);
+    }
+
+    #[test]
+    fn the_view_that_had_the_keys_has_them_again_when_its_window_is_gone_back_to_once_the_palette_closed() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        crate::ext::register(ui, &send);
+        // Search's box had the keys in its floating window when Ctrl+Shift+P was pressed there.
+        let view = ViewId::new();
+        HELD.with(|h| h.set(Some(view)));
+        crate::palette::open(ui, &send, crate::palette::Mode::Commands);
+        // Its window gone back to while the palette is still open: the palette keeps the keys from there.
+        assert_eq!(give_held_back(ui, view.window_id()), None);
+        // Closed in the main window, then another window gone back to: not that one's.
+        crate::palette::close(ui);
+        assert_eq!(give_held_back(ui, Some(floem::window::WindowId::from(7_u64))), None);
+        // Its own window gone back to: the box has the keys again, once.
+        assert_eq!(give_held_back(ui, view.window_id()), Some(view));
+        assert_eq!(give_held_back(ui, view.window_id()), None);
+    }
+
+    #[test]
+    fn a_quick_pick_opened_from_another_window_is_chosen_from_there() {
+        use crate::widgets::quick;
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let got = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let to = got.clone();
+        quick::pick("Move View")
+            .items(vec![quick::item("search", "Search"), quick::item("files", "Explorer")])
+            .open(ui, move |item| *to.borrow_mut() = Some(item.map(|i| i.id)));
+        let none = Modifiers::empty();
+        key_in(ui, &send, &Key::Named(NamedKey::ArrowDown), none, true);
+        key_in(ui, &send, &Key::Named(NamedKey::Enter), none, true);
+        assert_eq!(*got.borrow(), Some(Some("files".to_string())), "the second row, taken by the keys from there");
+        assert!(!quick::is_open(ui));
+        // Escape from there cancels one.
+        let to = got.clone();
+        quick::pick("Move View").items(vec![quick::item("search", "Search")]).open(ui, move |item| {
+            *to.borrow_mut() = Some(item.map(|i| i.id));
+        });
+        key_in(ui, &send, &Key::Character("x".into()), none, true);
+        key_in(ui, &send, &Key::Named(NamedKey::Escape), none, true);
+        assert_eq!(*got.borrow(), Some(None));
+        assert!(!quick::is_open(ui));
+    }
 
     #[test]
     fn the_title_under_the_pointer_spans_to_the_next_and_the_last_to_its_text() {

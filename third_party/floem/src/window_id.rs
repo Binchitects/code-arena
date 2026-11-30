@@ -121,6 +121,8 @@ pub trait WindowIdExt: WindowIdExtSealed {
     fn position_of_content_on_screen(&self) -> Option<Point>;
     /// Get the logical bounds of the monitor this window is on.
     fn monitor_bounds(&self) -> Option<Rect>;
+    /// Code Arena: the logical bounds of every monitor connected now (none: the window is gone).
+    fn all_monitor_bounds(&self) -> Vec<Rect>;
     /// Determine if this window is currently visible.  Note that if a
     /// call to set a window visible which is invisible has happened within
     /// the current event loop cycle, the state returned will not reflect that.
@@ -247,6 +249,10 @@ impl WindowIdExt for WindowId {
 
     fn monitor_bounds(&self) -> Option<Rect> {
         monitor_bounds(self)
+    }
+
+    fn all_monitor_bounds(&self) -> Vec<Rect> {
+        crate::window_tracking::all_monitor_bounds(self)
     }
 
     fn is_visible(&self) -> bool {
