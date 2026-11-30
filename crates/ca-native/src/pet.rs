@@ -133,12 +133,13 @@ pub fn keeps_alive() -> bool {
     matches!(WINDOW.with(Cell::get), Shown::Open(_))
 }
 
-/// The main window hidden (its close, while the PET is shown).
-pub fn hide_main(ui: Ui) {
-    if let Some(m) = MAIN.with(Cell::get) {
-        m.set_visible(false);
-        ui.state::<Pet>().hidden.set(true);
-    }
+/// The main window's close (its title bar's, or the system's), taken here while the PET is shown: the window is
+/// hidden and the IDE goes on. False when the close is File > Exit's to do.
+pub fn hides_main(ui: Ui) -> bool {
+    let Some(m) = MAIN.with(Cell::get).filter(|_| keeps_alive()) else { return false };
+    m.set_visible(false);
+    ui.state::<Pet>().hidden.set(true);
+    true
 }
 
 /// The main window shown and brought to the front.
@@ -207,11 +208,11 @@ fn open(ui: Ui, send: &Send) {
     );
 }
 
+/// Hidden: closed at once in what it says (the system closes the window a moment later), so a toggle pressed
+/// meanwhile opens it again rather than closing it twice.
 fn close() {
-    match WINDOW.with(Cell::get) {
-        Shown::Open(w) => floem::close_window(w),
-        Shown::Opening => WINDOW.with(|w| w.set(Shown::Closed)),
-        Shown::Closed => {}
+    if let Shown::Open(w) = WINDOW.with(|w| w.replace(Shown::Closed)) {
+        floem::close_window(w);
     }
 }
 
@@ -302,7 +303,9 @@ fn row(ui: Ui, send: Send, j: Job) -> AnyView {
             .style(move |s| s.font_size(12.0).padding_left(20.0).min_width(0.0).apply_if(!waits, |s| s.hide())),
         answers.style(|s| s.padding_left(20.0)),
     ))
-    .style(move |s| s.width_full().padding_horiz(10.0).padding_vert(6.0).hover(|s| s.background(t.get().list_hover)))
+    .style(move |s| {
+        s.width_full().gap(2.0).padding_horiz(10.0).padding_vert(6.0).hover(|s| s.background(t.get().list_hover))
+    })
     .into_any()
 }
 
@@ -386,6 +389,10 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         }
         "agent_task_new" if m["key"].as_str() == Some(format!("pet:{}", ASKED.with(Cell::get)).as_str()) => {
             heard(ui, m);
+            // Begun: listed now, and followed while it is at work (the driver says when it waits and when it ends).
+            if m["id"].is_string() {
+                send(json!({"type": "jobs"}));
+            }
             true
         }
         // An earlier quick task's late word, or another face's: not this one's.
@@ -406,7 +413,11 @@ mod tests {
         );
         assert_eq!(quick_task("   ", false, 4), None, "nothing to do: nothing sent");
         let ui = Ui::new();
-        let send: Send = std::rc::Rc::new(|_| {});
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let send: Send = {
+            let to = asked.clone();
+            std::rc::Rc::new(move |v: Value| to.borrow_mut().push(v))
+        };
         ASKED.with(|a| a.set(3));
         let p = ui.state::<Pet>();
         p.busy.set(true);
@@ -431,6 +442,7 @@ mod tests {
         ));
         assert_eq!(p.said.get_untracked(), Some((false, "Find the TODOs started.".to_string())));
         assert_eq!(p.prompt.get_untracked(), "");
+        assert_eq!(*asked.borrow(), vec![json!({"type": "jobs"})], "the jobs asked for once it began, not before");
     }
 
     #[test]
@@ -457,5 +469,12 @@ mod tests {
         assert!(!keeps_alive(), "the main window's close ends the IDE until the PET is shown");
         close();
         assert_eq!(WINDOW.with(Cell::get), Shown::Closed);
+        assert!(!hides_main(Ui::new()), "no PET shown: the main window's close is Exit's");
+        // Shown, then hidden: hidden at once, so a toggle pressed before the system closes it opens it again.
+        WINDOW.with(|w| w.set(Shown::Open(WindowId::from(7))));
+        assert!(keeps_alive());
+        close();
+        assert_eq!(WINDOW.with(Cell::get), Shown::Closed);
+        assert!(!keeps_alive());
     }
 }

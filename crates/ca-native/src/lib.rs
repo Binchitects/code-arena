@@ -294,8 +294,7 @@ fn close_is_exit(ui: Ui, send: Send, main: floem::window::WindowId) {
         if id != main {
             return true;
         }
-        if pet::keeps_alive() {
-            pet::hide_main(ui);
+        if pet::hides_main(ui) {
             return false;
         }
         floem::ext_event::register_ext_trigger(close);

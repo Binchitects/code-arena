@@ -421,11 +421,13 @@ fn title_bar(ui: Ui, send: Send) -> impl IntoView {
         layout_buttons,
         window("chrome-minimize", false, std::rc::Rc::new(minimize_window)),
         window("chrome-maximize", false, std::rc::Rc::new(toggle_window_maximized)),
-        // As File > Exit: what is not saved is kept aside or asked about first (`save.rs`).
+        // As File > Exit: what is not saved is kept aside or asked about first (`save.rs`). While the PET is shown,
+        // the window is hidden instead and the IDE goes on.
         window(
             "chrome-close",
             true,
             std::rc::Rc::new(move || match ui.out.get_untracked() {
+                _ if crate::pet::hides_main(ui) => {}
                 Some(send) => {
                     crate::commands::run(ui, &send, QUIT);
                 }
