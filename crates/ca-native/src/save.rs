@@ -618,6 +618,12 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         "saved" => saved(ui, m),
         // The session has ended what it started, or is gone: the window Exit kept open goes.
         "bye" | "driver_stopped" if s.quitting.get_untracked() => leave(ui),
+        // The process was asked to stop (a TERM, an INT or a HUP): Exit with nothing asked; what is not saved is kept
+        // aside when hot exit is on, as at Exit.
+        "stop_asked" => {
+            back_up(ui);
+            quit(ui, send);
+        }
         // Only the answer to this window's own asking, once: another would put older texts over newer typing.
         "backups" if s.waiting.get_untracked() => {
             s.waiting.set(false);
@@ -872,6 +878,19 @@ mod tests {
         assert_eq!(of(&asked, "quit").len(), 1);
         ui.take(&json!({"type": "driver_stopped"}), &send);
         assert!(ui.state::<Saves>().left.get_untracked(), "the session is gone: nothing more to wait for");
+    }
+
+    #[test]
+    fn a_stop_asked_of_the_process_quits_with_nothing_asked_and_the_window_goes_at_its_bye() {
+        let (ui, send, asked) = window();
+        ui.running.set(true);
+        ui.take(&json!({"type": "stop_asked"}), &send);
+        assert!(!dialog::is_open(ui), "a signal asks nothing, a turn running or not");
+        assert_eq!(of(&asked, "quit").len(), 1);
+        ui.take(&json!({"type": "stop_asked"}), &send);
+        assert_eq!(of(&asked, "quit").len(), 1, "once");
+        ui.take(&json!({"type": "bye"}), &send);
+        assert!(ui.state::<Saves>().left.get_untracked());
     }
 
     #[test]

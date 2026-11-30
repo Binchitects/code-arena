@@ -1167,6 +1167,7 @@ fn settled(sh: &mut Shared, p: &Prepared, app: &App, drv: &Driver, side: &Arc<Si
 pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
     let ui = app.ui;
     // The face's messages in, the session's out: the same for the native window and a browser's page.
+    let native = matches!(args.face, Face::Native { .. });
     let (from_page, out, served, studio, writers) = match args.face {
         Face::Native { from_ui, to_ui } => (from_ui, to_ui, None, None, None),
         Face::Browser { port, open, connect } => {
@@ -1233,12 +1234,17 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
     };
     drv.kept.of::<crate::ide_chat::pickers::Infos>().set(p.listed.clone());
     // Asked to stop (Ctrl+C, a TERM or a HUP): the IDE ends as `quit` ends it, what it started stopped first; asked
-    // again, at once.
+    // again, at once. The native window is told first: it keeps its unsaved text aside and sends `quit` itself, then
+    // goes at `bye` (one it did not ask for would not close it).
     if let Ok(mut asked) = crate::run::stop_signals() {
-        let post = drv.post.clone();
+        let (post, out) = (drv.post.clone(), out.clone());
         tokio::spawn(async move {
             if asked.recv().await.is_some() {
-                let _ = post.send(json!({"type": "quit"}));
+                if native {
+                    send(&out, json!({"type": "stop_asked"}));
+                } else {
+                    let _ = post.send(json!({"type": "quit"}));
+                }
             }
             if let Some(sig) = asked.recv().await {
                 std::process::exit(128 + sig);
