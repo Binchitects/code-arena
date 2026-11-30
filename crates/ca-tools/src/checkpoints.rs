@@ -1,7 +1,9 @@
 //! A checkpoint per turn: what each file the turn's tools wrote held before the turn first wrote it (or that it
 //! was not there). `/rewind` puts the files back from them. The last 50 turns are kept, in memory, for this run.
-//! What work no turn owns wrote (a background task, a loop's run) is kept apart: no rewind of a turn undoes it,
-//! but it is among the agent's changes.
+//! What work no turn owns wrote (a background task, a loop's run) is kept apart: a rewind of a turn leaves it,
+//! but it is among the agent's changes. Each copy is kept in the order it was taken, so that what a file held first
+//! is the earliest copy of it, whoever took that; a rewind that puts back a file a turn wrote before work apart did
+//! takes that work's later edit of it back too (a file goes back whole), and forgets its copy.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,12 +19,14 @@ pub struct Checkpoints {
 
 #[derive(Debug, Default)]
 struct Inner {
-    /// By the question's place: each file as it was before that turn wrote it (`None`: it was not there).
-    turns: BTreeMap<i64, BTreeMap<PathBuf, Option<Vec<u8>>>>,
+    /// By the question's place: each file as it was before that turn wrote it.
+    turns: BTreeMap<i64, Taken>,
     /// The plan's steps in the order they began in this run: each file as it was before that step wrote it.
     steps: Vec<(u32, Before)>,
     /// Each file as it was before work no turn owns first wrote it.
-    apart: Before,
+    apart: Taken,
+    /// The place of the next copy a turn or work apart takes: the earliest is what a file held first.
+    next: u64,
     /// What a file the person accepted the agent's changes to is compared with from then on: as it was when
     /// accepted (or the text accepted of it). The turns and the steps keep their own copies, for `/rewind` and
     /// `/plan undo`.
@@ -31,6 +35,9 @@ struct Inner {
 
 /// Each file as it was before something wrote it (`None`: it was not there).
 type Before = BTreeMap<PathBuf, Option<Vec<u8>>>;
+
+/// Each file as it was before something wrote it, with the place of that copy among all those taken.
+type Taken = BTreeMap<PathBuf, (u64, Option<Vec<u8>>)>;
 
 /// What a rewind of the code did.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -57,8 +64,10 @@ impl Checkpoints {
     pub fn before_write(&self, path: &Path, owner: &crate::Owner) {
         let Ok(mut g) = self.inner.lock() else { return };
         let before = std::fs::read(path).ok();
+        let at = g.next;
+        g.next += 1;
         let Some(turn) = owner.turn() else {
-            g.apart.entry(path.to_path_buf()).or_insert(before);
+            g.apart.entry(path.to_path_buf()).or_insert((at, before));
             return;
         };
         if let Some((_, step)) = g.steps.last_mut()
@@ -66,7 +75,7 @@ impl Checkpoints {
         {
             step.insert(path.to_path_buf(), before.clone());
         }
-        g.turns.entry(turn).or_default().entry(path.to_path_buf()).or_insert(before);
+        g.turns.entry(turn).or_default().entry(path.to_path_buf()).or_insert((at, before));
     }
 
     /// A step of the plan began: what its writes change is kept from now, for [`undo_step`](Self::undo_step).
@@ -113,17 +122,8 @@ impl Checkpoints {
     /// what the agent's changes are compared with.
     pub fn originals(&self) -> Vec<(PathBuf, Option<Vec<u8>>)> {
         let Ok(g) = self.inner.lock() else { return vec![] };
-        let mut out: BTreeMap<PathBuf, Option<Vec<u8>>> = BTreeMap::new();
-        // The earliest turn's copy of a file wins: later ones hold what an earlier turn already changed.
-        for files in g.turns.values().rev() {
-            for (p, before) in files {
-                out.insert(p.clone(), before.clone());
-            }
-        }
-        // What work apart wrote, where no turn did.
-        for (p, before) in &g.apart {
-            out.entry(p.clone()).or_insert_with(|| before.clone());
-        }
+        // The earliest copy of a file wins, a turn's or work apart's: later ones hold what was already changed.
+        let mut out = bare(earliest(g.turns.values().chain(std::iter::once(&g.apart))));
         for (p, before) in out.iter_mut() {
             if let Some(kept) = g.accepted.get(p) {
                 *before = kept.clone();
@@ -174,7 +174,7 @@ impl Checkpoints {
         let Ok(g) = self.inner.lock() else { return vec![] };
         let mut out: BTreeMap<PathBuf, bool> = BTreeMap::new();
         for (_, files) in g.turns.range(seq..).rev() {
-            for (p, before) in files {
+            for (p, (_, before)) in files {
                 out.insert(p.clone(), before.is_none());
             }
         }
@@ -184,17 +184,16 @@ impl Checkpoints {
     /// Puts every file back as it was before the turn at `seq`; the checkpoints of that turn and those after it go.
     pub fn rewind(&self, seq: i64) -> Restored {
         let Ok(mut g) = self.inner.lock() else { return Restored::default() };
-        let mut first_state: BTreeMap<PathBuf, Option<Vec<u8>>> = BTreeMap::new();
         // The earliest turn's "before" is what the file held before all of them.
-        for (_, files) in g.turns.range(seq..).rev() {
-            for (p, before) in files {
-                first_state.insert(p.clone(), before.clone());
-            }
-        }
+        let taken = earliest(g.turns.range(seq..).map(|(_, files)| files));
         let later: Vec<i64> = g.turns.range(seq..).map(|(k, _)| *k).collect();
         for k in later {
             g.turns.remove(&k);
         }
+        // Work apart that first wrote a file after those turns did: the file goes back to before its edit too, so its
+        // copy, of a text the file no longer holds, goes.
+        g.apart.retain(|p, (at, _)| taken.get(p).is_none_or(|t| *at < t.0));
+        let first_state = bare(taken);
         // What was accepted of a file put back is undone with it.
         for p in first_state.keys() {
             g.accepted.remove(p);
@@ -202,6 +201,24 @@ impl Checkpoints {
         drop(g);
         put_back(first_state)
     }
+}
+
+/// Each file's earliest copy among `all`.
+fn earliest<'a>(all: impl Iterator<Item = &'a Taken>) -> Taken {
+    let mut first: Taken = BTreeMap::new();
+    for files in all {
+        for (p, copy) in files {
+            if first.get(p).is_none_or(|t| copy.0 < t.0) {
+                first.insert(p.clone(), copy.clone());
+            }
+        }
+    }
+    first
+}
+
+/// The copies without their places.
+fn bare(taken: Taken) -> Before {
+    taken.into_iter().map(|(p, (_, before))| (p, before)).collect()
 }
 
 /// Each file as it was: written back, or removed when it was not there.
@@ -360,5 +377,40 @@ mod tests {
         std::fs::write(&its, "again").expect("w");
         assert_eq!(c.revert(&its).map(|r| r.put_back.len()), Some(1));
         assert_eq!(std::fs::read_to_string(&its).expect("r"), "the task's");
+
+        // One file both write, the task first: what it held first is the task's copy, and a rewind of the turn
+        // keeps the task's edit, still a change.
+        let f = d.path().join("both.txt");
+        std::fs::write(&f, "A").expect("w");
+        let c = Checkpoints::default();
+        c.begin(5);
+        c.before_write(&f, &task);
+        std::fs::write(&f, "B").expect("w");
+        c.before_write(&f, &at(5));
+        std::fs::write(&f, "C").expect("w");
+        assert_eq!(c.original(&f), Some(Some(b"A".to_vec())));
+        c.rewind(5);
+        assert_eq!(std::fs::read_to_string(&f).expect("r"), "B");
+        assert_eq!(c.original(&f), Some(Some(b"A".to_vec())), "the task's change is the agent's still");
+        c.revert(&f);
+        assert_eq!(std::fs::read_to_string(&f).expect("r"), "A");
+
+        // The turn first: the rewind puts the file back as it was before the turn, the task's later edit with it,
+        // and no copy of the task's is left to show a change nobody has.
+        std::fs::write(&f, "A").expect("w");
+        let c = Checkpoints::default();
+        c.begin(5);
+        c.before_write(&f, &at(5));
+        std::fs::write(&f, "B").expect("w");
+        c.before_write(&f, &task);
+        std::fs::write(&f, "C").expect("w");
+        assert_eq!(c.original(&f), Some(Some(b"A".to_vec())));
+        c.rewind(5);
+        assert_eq!(std::fs::read_to_string(&f).expect("r"), "A");
+        assert_eq!(c.original(&f), None, "no change is left");
+        // The task writes it again: a change from what it holds now.
+        c.before_write(&f, &task);
+        std::fs::write(&f, "D").expect("w");
+        assert_eq!(c.original(&f), Some(Some(b"A".to_vec())));
     }
 }
