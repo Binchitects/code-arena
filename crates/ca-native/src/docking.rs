@@ -92,15 +92,41 @@ impl crate::ext::State for Withheld {
     }
 }
 
-/// The groups hidden for want of room ([`fit`]): the window too narrow (or too low) for them beside the editor.
-/// They are hidden as Zen mode hides, for the while only: not in the groups hidden that the layout keeps
-/// (`ui.hidden`), and given back once the window has room for them again.
+/// What [`fit_soon`] did to fit the parts into the window, for the while only: none of it is in the layout kept.
 #[derive(Clone, Copy)]
-struct Narrowed(RwSignal<HashSet<u32>>);
+struct Narrowed {
+    /// The groups hidden for want of room: the window too narrow (or too low) for them beside the editor. They are
+    /// hidden as Zen mode hides: not in the groups hidden that the layout keeps (`ui.hidden`), and given back once
+    /// the window has room for them again.
+    groups: RwSignal<HashSet<u32>>,
+    /// The parts drawn smaller than their size for want of room: the size kept, and the one drawn. The kept one is
+    /// what is saved ([`Ui::kept_size`]) and what they are given back.
+    squeezed: RwSignal<HashMap<u32, (f64, f64)>>,
+    /// The group last shown as asked (Ctrl+B, an activity bar's click) while the window has no room for it: never
+    /// hidden for want of room, the others are in its place, until the person hides it or a layout is put in place.
+    asked: RwSignal<Option<u32>>,
+    /// A fit is to come on the window's next turn, with the passes it may chain: the triggers before it are one, and
+    /// it may chain as many passes as the one that may chain the most.
+    pending: RwSignal<Option<usize>>,
+}
 
 impl crate::ext::State for Narrowed {
     fn new(ui: Ui) -> Narrowed {
-        Narrowed(ui.scope.create_rw_signal(HashSet::new()))
+        // A group hidden or shown by the person (a key, its cross, Zen mode, a layout put in place): the others are
+        // fitted again, so one hidden for want of room comes back in the room it left.
+        let hidden = ui.hidden;
+        ui.scope.create_effect(move |first: Option<()>| {
+            hidden.with(|_| ());
+            if first.is_some() {
+                fit_soon(ui);
+            }
+        });
+        Narrowed {
+            groups: ui.scope.create_rw_signal(HashSet::new()),
+            squeezed: ui.scope.create_rw_signal(HashMap::new()),
+            asked: ui.scope.create_rw_signal(None),
+            pending: ui.scope.create_rw_signal(None),
+        }
     }
 }
 
@@ -156,23 +182,41 @@ impl Ui {
 
     /// Whether a group is hidden: by the person (kept with the layout), or for want of room for the while.
     pub fn hidden(&self, group: u32) -> bool {
-        self.hidden.with(|h| h.contains(&group)) || self.state::<Narrowed>().0.with(|n| n.contains(&group))
+        self.hidden.with(|h| h.contains(&group)) || self.state::<Narrowed>().groups.with(|n| n.contains(&group))
     }
 
-    /// A group shown as asked: out of the groups hidden, and out of those hidden for want of room (then it is
-    /// drawn however narrow the window is, until the window is resized). Each set only when it changes.
+    /// A group shown as asked: out of the groups hidden, and out of those hidden for want of room. Then it is the
+    /// one kept in a narrow window ([`Narrowed::asked`]) and the parts are fitted again, the others hidden in its
+    /// place. Each set only when it changes.
     pub fn unhide(&self, group: u32) {
+        let mut shown = false;
         if self.hidden.with_untracked(|h| h.contains(&group)) {
             self.hidden.update(|h| {
                 h.remove(&group);
             });
+            shown = true;
         }
-        let narrowed = self.state::<Narrowed>().0;
-        if narrowed.with_untracked(|n| n.contains(&group)) {
-            narrowed.update(|n| {
+        let st = self.state::<Narrowed>();
+        if st.groups.with_untracked(|n| n.contains(&group)) {
+            st.groups.update(|n| {
                 n.remove(&group);
             });
+            shown = true;
         }
+        if shown {
+            st.asked.set(Some(group));
+            fit_soon(*self);
+        }
+    }
+
+    /// A part's size as the layout keeps it: the one it is drawn with, or the one it had before it was drawn
+    /// smaller for want of room (and is given back).
+    pub fn kept_size(&self, id: u32) -> f64 {
+        let now = self.size(id).get_untracked();
+        self.state::<Narrowed>().squeezed.with_untracked(|m| match m.get(&id) {
+            Some(&(kept, drawn)) if drawn == now => kept,
+            _ => now,
+        })
     }
 
     /// Whether the view is on screen: its group shown, and it the one shown in it.
@@ -418,36 +462,82 @@ fn resize(ui: Ui, split: u32, part: u32, dir: Dir, editor: bool, others: f64, wa
     size.set(want.clamp(least(dir), most));
 }
 
-/// The parts fitted to their splits after the window is resized (and after a layout is put in place). In a split
-/// with too little room for its parts even at their least, the secondary side bar, then the panel, then the side
-/// bar are hidden for want of room ([`narrowed`]), never in the layout kept; they come back once it has the room.
-/// Then in each split the parts beside the one that takes the room give it back, the last first, down to their
-/// least. Hidden or given back, the parts are laid out anew first, and fitted once they are.
-pub fn fit(ui: Ui) {
-    if !fit_in(ui, &|id| rect_of(id).filter(|r| r.area() > 0.0)) {
-        fit_soon(ui);
+/// The parts fitted to their splits once the window has laid them out (a moment later, on its next turn): after
+/// the window is resized, a layout is put in place, or a group is hidden or shown. In a split with too little room
+/// for its parts even at their least, the secondary side bar, then the panel, then the side bar are hidden for want
+/// of room ([`narrowed`]); a part that is a split of its own goes with the latest of the homes in it. Then in each
+/// split the parts beside the one that takes the room give it back, the last first, down to their least. Neither is
+/// in the layout kept: the parts come back, at the sizes they had, once there is the room. Hidden or given back,
+/// the parts are laid out anew and fitted again, as many times at most as the tree is deep and one more.
+pub fn fit_soon(ui: Ui) {
+    soon(ui, passes(ui));
+}
+
+/// [`fit_soon`] after a layout is put in place: what was drawn smaller or shown as asked is of the one before.
+pub fn fit_anew(ui: Ui) {
+    let st = ui.state::<Narrowed>();
+    st.squeezed.set(HashMap::new());
+    st.asked.set(None);
+    fit_soon(ui);
+}
+
+/// The passes one trigger may chain: one for each depth of the tree (the parts hidden in a split change the boxes
+/// of the splits in it), and one to fit them.
+fn passes(ui: Ui) -> usize {
+    fn depth(n: &Node) -> usize {
+        match n {
+            Node::Split { kids, .. } => 1 + kids.iter().map(depth).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+    ui.drawn().with_untracked(|d| depth(&d.root)) + 1
+}
+
+fn soon(ui: Ui, left: usize) {
+    let pending = ui.state::<Narrowed>().pending;
+    if let Some(was) = pending.get_untracked() {
+        if left > was {
+            pending.set(Some(left));
+        }
+        return;
+    }
+    pending.set(Some(left));
+    floem::action::exec_after(std::time::Duration::ZERO, move |_| {
+        let left = pending.get_untracked().unwrap_or(0);
+        pending.set(None);
+        fit_chain(ui, &|id| rect_of(id).filter(|r| r.area() > 0.0), left, &|left| soon(ui, left));
+    });
+}
+
+/// One pass of [`fit_soon`]; when it hid parts or gave them back, `again` with the passes left, if any.
+fn fit_chain(ui: Ui, rect: &dyn Fn(u32) -> Option<Rect>, left: usize, again: &dyn Fn(usize)) {
+    if !fit_in(ui, rect) && left > 0 {
+        again(left - 1);
     }
 }
 
-/// [`fit`] once the window has laid its parts out (a moment later, on its next turn).
-pub fn fit_soon(ui: Ui) {
-    floem::action::exec_after(std::time::Duration::ZERO, move |_| fit(ui));
-}
-
-/// [`fit`] with the parts' boxes as `rect` has them: false when the groups hidden for want of room changed (the
+/// A pass with the parts' boxes as `rect` has them: false when the groups hidden for want of room changed (the
 /// parts are then not resized, their boxes being the old ones), true when they were fitted.
 fn fit_in(ui: Ui, rect: &dyn Fn(u32) -> Option<Rect>) -> bool {
+    let st = ui.state::<Narrowed>();
+    // The group shown as asked is so until the person hides it.
+    if let Some(g) = st.asked.get_untracked()
+        && ui.hidden.with_untracked(|h| h.contains(&g))
+    {
+        st.asked.set(None);
+    }
+    let asked = st.asked.get_untracked();
     let d = ui.drawn().get_untracked();
-    // Whose turn it is to be hidden: the secondary side bar's, the panel's, the side bar's.
+    // Whose turn it is to be hidden: the secondary side bar's, the panel's, the side bar's (a group holding two
+    // homes' views has the later turn); the group shown as asked has none.
     let turns: Vec<u32> = [dock::Home::Secondary, dock::Home::Panel, dock::Home::Side]
         .into_iter()
         .filter_map(|h| d.home_group(h))
         .collect();
     let mut out = HashSet::new();
-    walk_narrow(ui, &d.root, rect, &turns, &mut out);
-    let narrowed = ui.state::<Narrowed>().0;
-    if narrowed.with_untracked(|n| *n != out) {
-        narrowed.set(out);
+    walk_narrow(ui, &d.root, rect, &Turns { turns: &turns, asked }, &mut out);
+    if st.groups.with_untracked(|n| *n != out) {
+        st.groups.set(out);
         return false;
     }
     walk_fit(ui, &d.root, rect);
@@ -461,36 +551,59 @@ fn kept_shown(ui: Ui, n: &Node) -> bool {
     n.has_editor() || ui.hidden.with_untracked(|h| groups.iter().any(|g| !h.contains(g)))
 }
 
+/// The groups whose turn it is to be hidden for want of room, first to last, and the one shown as asked.
+struct Turns<'a> {
+    turns: &'a [u32],
+    asked: Option<u32>,
+}
+
+impl Turns<'_> {
+    /// A part's turn: a group's own, a split's the latest of its groups'; none for one holding the group asked.
+    fn of(&self, n: &Node) -> Option<usize> {
+        let mut groups = Vec::new();
+        n.groups(&mut groups);
+        if groups.iter().any(|g| Some(*g) == self.asked) {
+            return None;
+        }
+        groups.iter().filter_map(|g| self.turns.iter().rposition(|t| t == g)).max()
+    }
+}
+
 /// The groups hidden for want of room in `n` and the splits in it, by [`narrowed`] from the layout kept (so one
 /// hidden comes back once there is room again).
-fn walk_narrow(ui: Ui, n: &Node, rect: &dyn Fn(u32) -> Option<Rect>, turns: &[u32], out: &mut HashSet<u32>) {
+fn walk_narrow(ui: Ui, n: &Node, rect: &dyn Fn(u32) -> Option<Rect>, turns: &Turns, out: &mut HashSet<u32>) {
     let Node::Split { id, dir, kids } = n else { return };
     let flex = kids.iter().position(Node::has_editor).unwrap_or(kids.len().saturating_sub(1));
     let room = if kids[flex].has_editor() { editor_least(*dir) } else { least(*dir) };
     let fixed: Vec<&Node> =
         kids.iter().enumerate().filter(|(i, k)| *i != flex && kept_shown(ui, k)).map(|(_, k)| k).collect();
-    if let Some(r) = rect(*id) {
+    let mut gone = Vec::new();
+    let mut gone_groups = Vec::new();
+    // Room is kept only for a part that takes it and is shown: with it hidden, the parts beside it would be hidden
+    // for nothing, and the split then not drawn at all.
+    if kept_shown(ui, &kids[flex])
+        && let Some(r) = rect(*id)
+    {
         let extent = if *dir == Dir::Row { r.width() } else { r.height() };
-        let sizes: Vec<f64> = fixed.iter().map(|k| ui.size(k.id()).get_untracked()).collect();
-        let turn = |k: &Node| match k {
-            Node::Tabs { id, .. } => turns.iter().position(|t| t == id),
-            _ => None,
-        };
-        let order: Vec<Option<usize>> = fixed.iter().map(|k| turn(k)).collect();
+        let sizes: Vec<f64> = fixed.iter().map(|k| ui.kept_size(k.id())).collect();
+        let order: Vec<Option<usize>> = fixed.iter().map(|k| turns.of(k)).collect();
         for (k, hide) in fixed.iter().zip(narrowed(&sizes, &order, room, extent, least(*dir))) {
             if hide {
-                out.insert(k.id());
+                k.groups(&mut gone_groups);
+                gone.push(k.id());
             }
         }
     }
     for k in kids {
-        if kept_shown(ui, k) && !out.contains(&k.id()) {
+        if kept_shown(ui, k) && !gone.contains(&k.id()) {
             walk_narrow(ui, k, rect, turns, out);
         }
     }
+    out.extend(gone_groups);
 }
 
-/// In each split, the parts beside the one that takes the room give it back, the last first, down to their least.
+/// In each split, the parts beside the one that takes the room give it back, the last first, down to their least:
+/// drawn smaller, their kept sizes remembered ([`Narrowed::squeezed`]) and given back once there is the room.
 fn walk_fit(ui: Ui, n: &Node, rect: &dyn Fn(u32) -> Option<Rect>) {
     let Node::Split { id, dir, kids } = n else { return };
     let flex = kids.iter().position(Node::has_editor).unwrap_or(kids.len().saturating_sub(1));
@@ -499,9 +612,21 @@ fn walk_fit(ui: Ui, n: &Node, rect: &dyn Fn(u32) -> Option<Rect>) {
         let extent = if *dir == Dir::Row { r.width() } else { r.height() };
         let drawn_fixed: Vec<u32> =
             kids.iter().enumerate().filter(|(i, k)| *i != flex && drawn(ui, k)()).map(|(_, k)| k.id()).collect();
-        let now: Vec<f64> = drawn_fixed.iter().map(|k| ui.size(*k).get_untracked()).collect();
-        for ((k, was), to) in drawn_fixed.iter().zip(&now).zip(given_back(&now, room, extent, least(*dir))) {
-            if to != *was {
+        let kept: Vec<f64> = drawn_fixed.iter().map(|k| ui.kept_size(*k)).collect();
+        let squeezed = ui.state::<Narrowed>().squeezed;
+        for ((k, kept), to) in drawn_fixed.iter().zip(&kept).zip(given_back(&kept, room, extent, least(*dir))) {
+            let entry = (to < *kept).then_some((*kept, to));
+            if squeezed.with_untracked(|m| m.get(k).copied() != entry) {
+                squeezed.update(|m| match entry {
+                    Some(e) => {
+                        m.insert(*k, e);
+                    }
+                    None => {
+                        m.remove(k);
+                    }
+                });
+            }
+            if ui.size(*k).get_untracked() != to {
                 ui.size(*k).set(to);
             }
         }
@@ -1143,46 +1268,190 @@ mod tests {
         assert!(settle(ui, &window(1280.0)));
         let kept = ui.layout_state();
         assert!(settle(ui, &window(500.0)) && ui.hidden(side) && ui.hidden(5));
-        // Ctrl+B shows the side bar there, and keeps nothing; Ctrl+B again hides it, kept so.
+        // Ctrl+B shows the side bar there, fitted again at once, and keeps nothing.
+        let armed = floem::action::timers_armed();
         ui.toggle_group_of(View::Files);
+        assert_eq!(floem::action::timers_armed(), armed + 1, "fitted on the window's next turn");
         assert!(!ui.hidden(side));
+        // Fitted, it stays: drawn smaller than it is kept, as there is no room for it beside the editor.
+        assert!(settle(ui, &window(500.0)) && !ui.hidden(side) && ui.hidden(5));
+        assert_eq!(ui.size(side).get_untracked(), 452.0 - 220.0);
         assert_eq!(ui.layout_state(), kept);
+        // Ctrl+B again hides it, kept so; and shows it again.
         ui.toggle_group_of(View::Files);
         assert!(ui.hidden(side) && ui.layout_state()["hidden"] == serde_json::json!([side]));
         ui.toggle_group_of(View::Files);
         assert_eq!(ui.layout_state(), kept);
-        // The activity bar's click on the Agent shows the secondary side bar.
+        // The activity bar's click on the Agent shows the secondary side bar: the side bar goes in its place.
         ui.toggle_view(View::Agent);
-        assert!(ui.view_shown(View::Agent) && ui.layout_state() == kept);
-        // Zen mode in a narrow window, and out of it: the layout kept is the same all through.
-        assert!(settle(ui, &window(500.0)) && ui.hidden(5));
+        assert!(settle(ui, &window(500.0)));
+        assert!(ui.view_shown(View::Agent) && ui.hidden(side), "the one asked for is kept");
+        assert_eq!(ui.layout_state(), kept);
+        // At 600 px Ctrl+Alt+B the same: the chat is drawn in the room the side bar leaves, never past the window.
+        assert!(settle(ui, &window(600.0)) && !ui.hidden(5) && ui.hidden(side));
+        assert!(ui.size(5).get_untracked() + 220.0 <= 552.0);
+        // Wide again: every part back at the size it is kept at.
+        assert!(settle(ui, &window(1280.0)) && !ui.hidden(5) && !ui.hidden(side));
+        assert_eq!((ui.size(5).get_untracked(), ui.size(side).get_untracked()), (380.0, 260.0));
+        assert_eq!(ui.layout_state(), kept);
+        // Zen mode in a narrow window, and out of it: the layout kept is the same all through, and the Agent hidden
+        // by it is no longer the one asked for.
         toggle_zen(ui);
+        assert!(settle(ui, &window(500.0)));
         assert_eq!(ui.layout_state(), kept);
         toggle_zen(ui);
+        assert!(settle(ui, &window(500.0)));
         assert!(!in_zen(ui) && ui.hidden(5) && ui.layout_state() == kept);
+    }
+
+    #[test]
+    fn a_group_the_person_hides_gives_its_room_to_one_hidden_for_want_of_it() {
+        let ui = Ui::new();
+        let side = ui.dock.with_untracked(|d| d.side_bar()).expect("a side bar");
+        // 600 px: the side bar shown, the secondary side bar hidden for want of room.
+        assert!(settle(ui, &window(600.0)) && ui.hidden(5) && !ui.hidden(side));
+        let armed = floem::action::timers_armed();
+        ui.toggle_group_of(View::Files);
+        assert_eq!(floem::action::timers_armed(), armed + 1, "fitted again on the window's next turn");
+        assert!(settle(ui, &window(600.0)) && !ui.hidden(5), "back in the room the side bar left");
+        assert_eq!(ui.layout_state()["hidden"], serde_json::json!([side]));
+        assert_eq!(ui.layout_state()["sizes"]["5"], serde_json::json!(380.0));
+    }
+
+    #[test]
+    fn a_window_resized_step_by_step_keeps_every_size_as_it_was() {
+        let ui = Ui::new();
+        assert!(settle(ui, &window(1280.0)));
+        let kept = ui.layout_state();
+        let widths: Vec<f64> = (0..=110).map(|i| 1280.0 - 8.0 * i as f64).collect();
+        for w in widths.iter().chain(widths.iter().rev()) {
+            assert!(settle(ui, &window(*w)), "{w}");
+            assert_eq!(ui.layout_state(), kept, "{w}");
+        }
+        // In between, the parts are drawn smaller, and given back.
+        assert!(settle(ui, &window(850.0)));
+        assert_eq!(ui.size(5).get_untracked(), 802.0 - 220.0 - 260.0);
+        assert_eq!(ui.layout_state(), kept);
+        assert!(settle(ui, &window(1280.0)));
+        assert_eq!(ui.size(5).get_untracked(), 380.0);
+        // A part the person resizes while it is drawn smaller is kept at the size given.
+        assert!(settle(ui, &window(850.0)));
+        ui.size(5).set(300.0);
+        assert_eq!(ui.layout_state()["sizes"]["5"], serde_json::json!(300.0));
+        assert!(settle(ui, &window(1280.0)));
+        assert_eq!(ui.size(5).get_untracked(), 300.0);
+    }
+
+    #[test]
+    fn parts_beside_one_the_person_hid_are_not_hidden_for_its_room_so_the_fit_settles() {
+        let ui = Ui::new();
+        // A view docked right of the panel, and its group closed: the panel is the only part drawn in that row.
+        ui.dock_view(View::Search, 4, Side::Right);
+        let lone = ui.dock.with_untracked(|d| d.group_of(View::Search)).expect("docked");
+        let row = ui.dock.with_untracked(|d| match crate::layout_commands::parent_of(&d.root, 4) {
+            Some((Node::Split { id, dir: Dir::Row, kids }, 0)) if kids.len() == 2 && kids[1].id() == lone => *id,
+            other => panic!("{other:?}"),
+        });
+        ui.hidden.update(|h| {
+            h.insert(lone);
+        });
+        // A narrow editor column; the row has no box once none of it is drawn, as the window lays it out.
+        let rect = |id: u32| match id {
+            1 => Some(Rect::new(48.0, 35.0, 1000.0, 778.0)),
+            3 => Some(Rect::new(308.0, 35.0, 508.0, 778.0)),
+            r if r == row => (!ui.hidden(4) || !ui.hidden(lone)).then(|| Rect::new(308.0, 548.0, 508.0, 778.0)),
+            _ => None,
+        };
+        assert!(fit_in(ui, &rect), "settled at once");
+        assert!(!ui.hidden(4) && fit_in(ui, &rect));
+    }
+
+    #[test]
+    fn one_trigger_chains_no_more_passes_than_the_tree_is_deep_and_one() {
+        let ui = Ui::new();
+        // Boxes that never settle: narrow, then wide, at each pass.
+        let pass = std::cell::Cell::new(0_usize);
+        let rect = |id: u32| window(if pass.get() % 2 == 1 { 500.0 } else { 1280.0 })(id);
+        let next = std::cell::Cell::new(Some(passes(ui)));
+        while let Some(left) = next.take() {
+            pass.set(pass.get() + 1);
+            assert!(pass.get() <= 10, "bounded");
+            fit_chain(ui, &rect, left, &|l| next.set(Some(l)));
+        }
+        assert_eq!(pass.get(), passes(ui) + 1);
+        assert_eq!(passes(ui), 3, "the coding tree: the row, the editor over the panel");
+    }
+
+    #[test]
+    fn a_trigger_while_a_last_pass_is_to_come_keeps_its_own_passes_and_arms_no_second_timer() {
+        let ui = Ui::new();
+        let armed = floem::action::timers_armed();
+        // The last pass a trigger chained is to come; the window is resized before it runs.
+        soon(ui, 0);
+        fit_soon(ui);
+        assert_eq!(floem::action::timers_armed(), armed + 1, "one pass to come");
+        assert_eq!(ui.state::<Narrowed>().pending.get_untracked(), Some(passes(ui)), "with the resize's passes");
+    }
+
+    #[test]
+    fn a_part_that_is_a_split_has_the_latest_turn_of_the_homes_in_it_and_goes_whole() {
+        let ui = Ui::new();
+        let side = ui.dock.with_untracked(|d| d.side_bar()).expect("a side bar");
+        // A view docked under the side bar: the row is [the side bar over it, the editor's column, the chat].
+        ui.dock_view(View::Search, side, Side::Bottom);
+        let lone = ui.dock.with_untracked(|d| d.group_of(View::Search)).expect("docked");
+        assert_ne!(lone, side);
+        assert!(settle(ui, &window(600.0)));
+        assert!(ui.hidden(5) && !ui.hidden(side) && !ui.hidden(lone), "the chat's turn first");
+        assert!(settle(ui, &window(500.0)));
+        assert!(ui.hidden(side) && ui.hidden(lone), "the side bar's then, the split with it");
+        assert_eq!(ui.layout_state()["hidden"], serde_json::json!([]));
+        assert!(settle(ui, &window(1280.0)) && !ui.hidden(side) && !ui.hidden(lone) && !ui.hidden(5));
     }
 
     #[test]
     fn a_layout_put_in_place_is_fitted_to_the_window_once_laid_out() {
         let ui = Ui::new();
-        assert!(settle(ui, &window(500.0)) && ui.hidden(5));
+        // A wide window first: nothing hidden for want of room before the layout is put in place.
+        assert!(settle(ui, &window(1280.0)) && !ui.hidden(5) && !ui.hidden(2));
         let armed = floem::action::timers_armed();
         let workflow = Dock::workflow(&crate::layout::ready());
         ui.restore_layout(&serde_json::json!({"dock": workflow.to_json()}));
-        assert_eq!(floem::action::timers_armed(), armed + 1, "fitted on the window's next turn");
+        assert_eq!(floem::action::timers_armed(), armed + 1, "fitted on the window's next turn, once");
         // Workflow's row: the chat first, its turn first too.
+        assert!(!ui.hidden(5) && !ui.hidden(2));
         assert!(settle(ui, &window(500.0)));
         assert!(ui.hidden(5) && ui.hidden(2), "{:?}", ui.dock.get_untracked());
         assert_eq!(ui.layout_state()["hidden"], serde_json::json!([]));
     }
 
     #[test]
-    fn the_least_window_holds_the_editor_beside_the_activity_bar_and_is_narrower_than_the_parts() {
-        let (width, height) = crate::MIN_WINDOW;
+    fn a_layout_put_in_place_takes_nothing_drawn_smaller_or_shown_as_asked_from_the_one_before() {
+        let ui = Ui::new();
+        // 850 px: the chat drawn smaller than it is kept; 500 px: the chat shown as asked, the side bar in its place.
+        assert!(settle(ui, &window(850.0)) && ui.size(5).get_untracked() < 380.0);
+        assert!(settle(ui, &window(500.0)) && ui.hidden(5));
+        ui.toggle_group_of(View::Agent);
+        assert!(settle(ui, &window(500.0)) && !ui.hidden(5));
+        // A layout of its own, whose chat is kept at the size the old one was drawn at: kept so, and hidden for want
+        // of room as any.
+        let (drawn, side) = (ui.size(5).get_untracked(), ui.dock.with_untracked(|d| d.side_bar()).expect("a side bar"));
+        let dock = ui.dock.get_untracked().to_json();
+        ui.restore_layout(&serde_json::json!({"dock": dock, "sizes": {"5": drawn}}));
+        assert!(settle(ui, &window(500.0)) && ui.hidden(5) && ui.hidden(side), "nothing asked for in it");
+        assert_eq!(ui.layout_state()["sizes"]["5"], serde_json::json!(drawn));
+    }
+
+    #[test]
+    fn the_window_is_made_no_smaller_than_holds_the_editor_beside_the_activity_bar() {
+        let least_size = crate::window_config().least_size().expect("a least size");
+        let (width, height) = (least_size.width, least_size.height);
+        assert_eq!((width, height), crate::MIN_WINDOW);
         assert!(width >= 48.0 + editor_least(Dir::Row) && width <= 500.0);
         // The coding row's parts at their least do not fit in it: they are hidden for want of room there.
         assert!(2.0 * least(Dir::Row) + editor_least(Dir::Row) > width - 48.0);
-        assert!(height >= editor_least(Dir::Column) + least(Dir::Column));
+        // Down: the title bar (35 px) and the status bar (22), the editor and the panel at their least.
+        assert!(height >= 35.0 + 22.0 + editor_least(Dir::Column) + least(Dir::Column));
     }
 
     #[test]

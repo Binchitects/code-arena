@@ -148,7 +148,7 @@ pub fn panel_group(d: &Dock) -> Option<u32> {
 }
 
 /// The split holding the part `id`, and its place in it.
-fn parent_of(n: &Node, id: u32) -> Option<(&Node, usize)> {
+pub(crate) fn parent_of(n: &Node, id: u32) -> Option<(&Node, usize)> {
     let Node::Split { kids, .. } = n else { return None };
     if let Some(at) = kids.iter().position(|k| k.id() == id) {
         return Some((n, at));

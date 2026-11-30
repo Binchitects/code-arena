@@ -559,12 +559,11 @@ impl Ui {
         json!({
             "dock": dock.to_json(),
             "hidden": hidden,
-            "sizes": self.sizes.with_untracked(|m| {
-                m.iter()
-                    .filter(|(id, _)| parts.contains(id))
-                    .map(|(id, s)| (id.to_string(), json!(s.get_untracked())))
-                    .collect::<serde_json::Map<_, _>>()
-            }),
+            // As kept: one drawn smaller for want of room keeps the size it had.
+            "sizes": self.sizes.with_untracked(|m| m.keys().copied().filter(|id| parts.contains(id)).collect::<Vec<_>>())
+                .into_iter()
+                .map(|id| (id.to_string(), json!(self.kept_size(id))))
+                .collect::<serde_json::Map<_, _>>(),
         })
     }
 
@@ -653,7 +652,7 @@ impl Ui {
             self.size(id).set(x.clamp(77.0, 4000.0));
         }
         // Fitted to the window once laid out, as after a resize: what has no room in it is hidden for the while.
-        crate::docking::fit_soon(*self);
+        crate::docking::fit_anew(*self);
     }
 
     /// A folder in the Explorer opened or closed; its entries asked for the first time it opens.

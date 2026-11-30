@@ -76,6 +76,11 @@ impl WindowConfig {
         self
     }
 
+    /// Code Arena: the least size set with [`WindowConfig::min_size`], if any.
+    pub fn least_size(&self) -> Option<Size> {
+        self.min_size
+    }
+
     /// Sets a desired initial position for the window.
     ///
     /// If this is not set, some platform-specific position will be chosen.
