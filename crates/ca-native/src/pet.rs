@@ -356,6 +356,11 @@ fn under_question(j: &Job) -> (Option<String>, Option<(Value, Value)>) {
     (crate::automation::asked_with(j), answers)
 }
 
+/// What a job's row is drawn from, so it is drawn again when any of it changes: what the call was asked with too.
+fn row_key(j: &Job) -> String {
+    format!("{}|{}|{:?}|{:?}|{:?}", j.id, j.state, j.ask, j.question, crate::automation::asked_with(j))
+}
+
 /// A row's small lines, wrapped, as the Runs row's are.
 fn small(s: floem::style::Style) -> floem::style::Style {
     s.font_size(12.0).line_height(1.4).padding_left(20.0).min_width(0.0).text_overflow(TextOverflow::Wrap)
@@ -460,12 +465,7 @@ fn view(ui: Ui, send: Send) -> impl IntoView {
         s.padding_horiz(10.0).font_size(12.0).color(t.get().desc).apply_if(busy.with(|b| !b.is_empty()), |s| s.hide())
     });
     let list = scroll(
-        dyn_stack(
-            move || busy.get(),
-            |j| format!("{}|{}|{:?}|{:?}|{:?}", j.id, j.state, j.ask, j.question, crate::automation::asked_with(j)),
-            move |j| row(ui, send.clone(), j),
-        )
-        .style(|s| s.flex_col().width_full()),
+        dyn_stack(move || busy.get(), row_key, move |j| row(ui, send.clone(), j)).style(|s| s.flex_col().width_full()),
     )
     .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0).width_full());
     v_stack((title, quick, head, none, list))
@@ -580,6 +580,9 @@ mod tests {
         assert!(asked.contains("src/main.rs") && asked.contains("fn main() {}"), "{asked}");
         assert!(answers.is_some(), "beside Allow once and Deny");
         assert_eq!(under_question(&all[1]), (None, None), "at work, it waits on nothing");
+        // Asked again with other arguments: its row is drawn again.
+        let other = Job { arguments: json!({"path": "src/lib.rs", "content": "pub fn f() {}\n"}), ..all[0].clone() };
+        assert_ne!(row_key(&all[0]), row_key(&other));
     }
 
     /// The states a run of presses goes through, and what each did.
