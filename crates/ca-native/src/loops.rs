@@ -202,7 +202,7 @@ fn host(ui: Ui, send: Send) -> AnyView {
         ui,
         st.edits,
         "It may change files",
-        "Its commands are refused all the same: nobody is there to approve them.",
+        "Its commands are refused, but for those a kept rule or an \"always\" said in the session covers: nobody is there to approve them.",
     );
     let ready = move || st.prompt.with(|p| !p.trim().is_empty());
     let buttons = form::buttons(vec![

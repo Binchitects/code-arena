@@ -21,8 +21,9 @@ pub struct JobInfo {
     pub background: bool,
     pub running: bool,
     pub exit: Option<i32>,
-    /// The turn it belongs to (its question's place in the session); none for work no turn owns (a background task).
-    pub turn: Option<i64>,
+    /// Whose it is: a turn's (by its question's place in the session), or work's apart (a background task's, by its
+    /// name), which a turn's stop leaves alone.
+    pub owner: crate::Owner,
     /// It was stopped (by the person, or with its turn), not left to end.
     pub stopped: bool,
     /// When it began and when it ended, in milliseconds since the Unix epoch.
@@ -123,14 +124,13 @@ impl Jobs {
         cmd.process_group(0);
         let mut child = cmd.spawn()?;
         let id = self.jobs.lock().map(|j| j.len() as u32 + 1).unwrap_or(1);
-        let turn = owner.turn();
         let info = Arc::new(Mutex::new(JobInfo {
             id,
             command: command.to_string(),
             background,
             running: true,
             exit: None,
-            turn,
+            owner: owner.clone(),
             stopped: false,
             started_ms: now_ms(),
             ended_ms: None,
@@ -247,12 +247,18 @@ impl Jobs {
     /// Stops the jobs with no time limit that the turn at `seq` started (Ctrl+C or Stop on that turn); those in the
     /// background run on.
     pub fn stop_turn(&self, seq: i64) -> Vec<u32> {
-        let ids: Vec<u32> = self
-            .list()
-            .into_iter()
-            .filter(|i| i.running && !i.background && i.turn == Some(seq))
-            .map(|i| i.id)
-            .collect();
+        self.stop_owned(|o| o.turn() == Some(seq))
+    }
+
+    /// Stops the jobs with no time limit that the work apart named `name` started (`task ID`: the person stopped
+    /// that task); those in the background run on.
+    pub fn stop_apart(&self, name: &str) -> Vec<u32> {
+        self.stop_owned(|o| matches!(o, crate::Owner::Apart(n) if n == name))
+    }
+
+    fn stop_owned(&self, whose: impl Fn(&crate::Owner) -> bool) -> Vec<u32> {
+        let ids: Vec<u32> =
+            self.list().into_iter().filter(|i| i.running && !i.background && whose(&i.owner)).map(|i| i.id).collect();
         for id in &ids {
             self.stop(*id);
         }
@@ -317,7 +323,7 @@ mod tests {
         assert_eq!((e.id, e.exit, e.stopped), (id, Some(0), false));
         assert_eq!(e.tail, "building\nbuilt\n");
         let info = jobs.info(id).expect("info");
-        assert_eq!(info.turn, Some(7));
+        assert_eq!(info.owner.turn(), Some(7));
         assert!(!info.stopped && info.ended_ms.is_some_and(|e| e >= info.started_ms));
     }
 
@@ -338,7 +344,7 @@ mod tests {
         let task = sleep("task", false, crate::Owner::Apart("task 1".into()));
         assert_eq!(jobs.stop_turn(3), vec![long, helper]);
         assert!(jobs.info(task).expect("info").running, "a background task's job runs on past the turn's stop");
-        assert_eq!(jobs.info(task).expect("info").turn, None);
+        assert_eq!(jobs.info(task).expect("info").owner.turn(), None);
         for _ in 0..2 {
             let e = tokio::time::timeout(Duration::from_secs(10), ended.recv()).await.expect("in time").expect("told");
             assert!(e.stopped && [long, helper].contains(&e.id));
@@ -347,7 +353,9 @@ mod tests {
         let mut stopped = vec![ends.recv().await, ends.recv().await];
         stopped.sort();
         assert_eq!(stopped, vec![Some(long), Some(helper)]);
-        assert!(jobs.stop(task));
+        // The task stopped: its own job with it, and no other task's.
+        assert_eq!(jobs.stop_apart("task 2"), Vec::<u32>::new());
+        assert_eq!(jobs.stop_apart("task 1"), vec![task]);
         assert_eq!(tokio::time::timeout(Duration::from_secs(10), ends.recv()).await.expect("in time"), Some(task));
         assert!(jobs.info(server).expect("info").running);
         jobs.stop_all();

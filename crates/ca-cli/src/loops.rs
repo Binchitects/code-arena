@@ -1,7 +1,8 @@
 //! Loops: a prompt run every so often as a background sub-agent while the session is open (`/loop 30m PROMPT`). A
 //! run never overlaps the one before it (it is skipped, and counted); its report reaches the agent with the person's
 //! next message, and the person sees a line of it at the prompt. Nobody is there to answer a question, so a loop only
-//! reads, or with `--edits` edits files too as far as the session's mode allows (its commands are refused). Loops end
+//! reads, or with `--edits` edits files too as far as the session's mode allows (its commands are refused, but for
+//! those a kept rule or an "always" said in the session covers). Loops end
 //! with the session, and a loop that ends takes its run at work with it.
 
 use std::future::Future;
@@ -106,7 +107,7 @@ pub fn command(rest: &str, p: &mut Prepared) -> String {
                 "Loop {id}: every {}, {}: {prompt}. Its first run starts now; /loop stop {id} ends it.",
                 interval_words(secs),
                 if edits {
-                    "editing files as the session's mode allows (its commands are refused)"
+                    "editing files as the session's mode allows (its commands are refused unless a kept rule or an \"always\" said in the session covers them)"
                 } else {
                     "reading only"
                 }
@@ -179,7 +180,7 @@ fn start(
                         continue;
                     }
                     // Its own crew: nobody answers a question, so it reads only, or edits as far as the session's
-                    // mode allows now, with no command.
+                    // mode allows now, with no command a kept rule or an "always" does not cover.
                     let Some(mut own) = s.crew.lock().ok().and_then(|c| c.clone()) else { continue };
                     own.policy.mode = unattended(own.policy.mode, edits);
                     own.approver = Arc::new(ca_agent::NoAsking);
@@ -397,6 +398,24 @@ mod tests {
         assert!(!r.made(), "plan: the run only reads");
         assert_eq!(r.told(), (1, 1));
         assert!(r.reports.lock().expect("reports")[0].contains("Done."), "{:?}", r.reports);
+    }
+
+    #[tokio::test]
+    async fn a_loops_run_in_a_yolo_session_is_told_as_working_in_auto_edit() {
+        let mut r = rig(Mode::Yolo).await;
+        let heard: Arc<Mutex<Vec<Mode>>> = Arc::default();
+        let h = heard.clone();
+        r.crew.lock().expect("crew").as_mut().expect("crew").watch = Some(Arc::new(move |e| {
+            if let ca_agent::task::SubEvent::Started(b) = e {
+                h.lock().expect("heard").push(b.mode);
+            }
+        }));
+        // Told by an id, as the IDE tells a run.
+        r.ctx.call = Some("loop-run".into());
+        let _l = r.begin();
+        r.reached().await;
+        r.let_go().await;
+        assert_eq!(*heard.lock().expect("heard"), [Mode::AutoEdit]);
     }
 
     #[tokio::test]

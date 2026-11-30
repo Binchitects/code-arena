@@ -22,8 +22,8 @@
 //! calls, model, edits, yours, mode}`, when a sub-agent begins, at each piece of its work (at most every
 //! `ca_agent::task::SAY_EVERY` while it streams) and when it ends. `now` is what it is doing ("" once it ended),
 //! `began` when it began (milliseconds since 1970), `ms` how long it has worked, `tokens` how full its window got,
-//! `mode` the mode it works in ("" until known: a task of the person's says it from the start, as resolved from the
-//! session's). `state` and `status` say `task_modes{reading, editing}`: the modes a new task would work in.
+//! `mode` the mode it works in, as its own policy says (a task of the person's, a loop's run or a plan's step is not
+//! in the session's mode). `state` and `status` say `task_modes{reading, editing}`: the modes a new task would work in.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -53,7 +53,7 @@ impl Area for Here {
         let reply = match crate::ide_ext::kind(m) {
             "agent_tasks" => book.with(|b| list(b, &sh.session)),
             "agent_task" => book.with(|b| detail(b, &sh.session, id)),
-            "agent_task_stop" => book.with(|b| stop(b, &sh.session, id)),
+            "agent_task_stop" => stop_task(sh, &book, &sh.session, id),
             "agent_task_new" => new_task(sh, m),
             _ => return false,
         };
@@ -62,7 +62,7 @@ impl Area for Here {
     }
 
     async fn before_turn(ctx: &mut Ctx<'_>, _message: &str) {
-        let kept = Record::of(ctx.sh, ctx.p.agent.policy.mode);
+        let kept = Record::of(ctx.sh);
         let watch = watch(ctx.sh.kept.of::<Book>(), ctx.sh.out.clone(), ctx.p.session.clone(), kept);
         if let Ok(mut c) = ctx.p.crew.lock()
             && let Some(crew) = c.as_mut()
@@ -123,29 +123,25 @@ pub struct Task {
     stop: Arc<Stop>,
     /// One of the person's own tasks, not the agent's.
     yours: bool,
-    /// The mode it works in (`plan`, `auto-edit`, ...); empty until it is known.
+    /// The mode it works in (`plan`, `auto-edit`, ...).
     mode: String,
 }
 
 /// Where a sub-agent's job is kept on disk as it begins and as it ends (`ide_jobs`), so that how it ended is known
-/// after the IDE closed: the jobs' folder, the session's folder and the mode it works in.
+/// after the IDE closed: the jobs' folder and the session's folder.
 #[derive(Clone)]
 struct Record {
     dir: std::path::PathBuf,
     folder: String,
-    mode: String,
 }
 
 impl Record {
-    fn of(sh: &Shared, mode: ca_agent::Mode) -> Record {
-        Record { dir: sh.paths.jobs_dir(), folder: sh.folder.clone(), mode: mode.name().to_string() }
+    fn of(sh: &Shared) -> Record {
+        Record { dir: sh.paths.jobs_dir(), folder: sh.folder.clone() }
     }
 
     /// The task as its job, kept.
-    fn keep(&self, t: &mut Task) {
-        if t.mode.is_empty() {
-            t.mode.clone_from(&self.mode);
-        }
+    fn keep(&self, t: &Task) {
         crate::ide_jobs::keep(&self.dir, &job_of(t, &self.folder));
     }
 }
@@ -177,10 +173,16 @@ pub(crate) fn jobs(sh: &Shared) -> Vec<ca_core::job::Job> {
     sh.kept.of::<Book>().with(|b| b.iter().map(|t| job_of(t, &sh.folder)).collect())
 }
 
+/// The mode the person's task kept as work apart `name` (`task ID`) works in, while the book has it.
+pub(crate) fn mode_of_apart(sh: &Shared, name: &str) -> Option<String> {
+    let id = name.strip_prefix("task ")?;
+    sh.kept.of::<Book>().with(|b| b.iter().find(|t| t.id == id && t.session == sh.session).map(|t| t.mode.clone()))
+}
+
 /// `job_stop` of a sub-agent (`SESSION/ID`): its stop asked for. What it said, or why not.
 pub(crate) fn stop_job(sh: &Shared, own: &str) -> Result<String, String> {
     let (session, id) = own.split_once('/').unwrap_or((&sh.session, own));
-    let said = sh.kept.of::<Book>().with(|b| stop(b, session, id));
+    let said = stop_task(sh, &sh.kept.of::<Book>(), session, id);
     match said["error"].as_str() {
         Some(e) => Err(e.to_string()),
         None => Ok(said["text"].as_str().unwrap_or("").to_string()),
@@ -198,7 +200,7 @@ fn watch(book: Arc<Book>, out: broadcast::Sender<String>, session: String, kept:
         };
         let event = book.with(|b| {
             let event = hear(b, &session, e);
-            if turns && let Some(t) = b.iter_mut().find(|t| t.id == call && t.session == session) {
+            if turns && let Some(t) = b.iter().find(|t| t.id == call && t.session == session) {
                 kept.keep(t);
             }
             event
@@ -233,8 +235,8 @@ fn hear(book: &mut Vec<Task>, session: &str, e: SubEvent) -> Option<Value> {
             let mut t = begun(b, session);
             if let Some(was) = was.filter(|w| w.yours) {
                 // What it may do is what the person said, not what its tools could (the mode refuses the rest).
-                (t.title, t.assistant, t.yours, t.edits, t.began, t.began_at, t.mode) =
-                    (was.title, was.assistant, true, was.edits, was.began, was.began_at, was.mode);
+                (t.title, t.assistant, t.yours, t.edits, t.began, t.began_at) =
+                    (was.title, was.assistant, true, was.edits, was.began, was.began_at);
             }
             book.push(t);
             while book.len() > MOST_KEPT {
@@ -279,7 +281,7 @@ fn begun(b: Begun, session: &str) -> Task {
         step_ended: false,
         stop: b.stop,
         yours: false,
-        mode: String::new(),
+        mode: b.mode.name().to_string(),
     }
 }
 
@@ -406,6 +408,24 @@ fn detail(book: &[Task], session: &str, id: &str) -> Value {
     v
 }
 
+/// A task's stop asked for, and the commands of the person's own task stopped with it (a turn's Stop does not reach
+/// them: they are its own work).
+fn stop_task(sh: &Shared, book: &Book, session: &str, id: &str) -> Value {
+    let said = book.with(|b| stop(b, session, id));
+    if said.get("error").is_none()
+        && session == sh.session
+        && let Some(jobs) = &sh.jobs
+    {
+        jobs.stop_apart(&apart(id));
+    }
+    said
+}
+
+/// The name of the person's task `id` as work apart: what its commands and edits are kept as.
+pub(crate) fn apart(id: &str) -> String {
+    format!("task {id}")
+}
+
 fn stop(book: &[Task], session: &str, id: &str) -> Value {
     match book.iter().find(|t| t.id == id && t.session == session) {
         Some(t) if t.status == "working" => {
@@ -463,12 +483,12 @@ fn admit(book: &mut Vec<Task>, session: &str, id: &str, asked: &Asked, mode: ca_
             tools: vec![],
             model: String::new(),
             edits: asked.edits,
+            mode: crate::loops::unattended(mode, asked.edits),
             stop: Arc::default(),
         },
         session,
     );
     t.yours = true;
-    t.mode = crate::loops::unattended(mode, asked.edits).name().to_string();
     book.push(t);
     Ok(())
 }
@@ -494,9 +514,9 @@ fn new_task(sh: &Shared, m: &Value) -> Value {
     if let Err(e) = book.with(|b| admit(b, &sh.session, &id, &asked, mode)) {
         return json!({"type": "agent_task_new", "error": e});
     }
-    let kept = Record::of(sh, mode);
+    let kept = Record::of(sh);
     let r = book.with(|b| {
-        let t = b.iter_mut().find(|t| t.id == id && t.session == sh.session)?;
+        let t = b.iter().find(|t| t.id == id && t.session == sh.session)?;
         kept.keep(t);
         Some(row(t))
     });
@@ -512,7 +532,7 @@ fn new_task(sh: &Shared, m: &Value) -> Value {
 /// (`loops::unattended`), never asking. Its report waits for the person's next message.
 async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: Asked, mode: ca_agent::Mode) {
     let book = sh.kept.of::<Book>();
-    let kept = Record::of(&sh, mode);
+    let kept = Record::of(&sh);
     let end = |status: &'static str, error: String| {
         let r = book.with(|b| {
             let t = b.iter_mut().find(|t| t.id == id && t.session == sh.session)?;
@@ -569,7 +589,7 @@ async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: 
     let mut ctx = crew.ctx.clone();
     ctx.call = Some(id.clone());
     // Its commands and edits are its own: the session's Stop and rewind leave them alone.
-    ctx.owner = ca_tools::Owner::Apart(format!("task {id}"));
+    ctx.owner = ca_tools::Owner::Apart(apart(&id));
     let tool = ca_agent::task::TaskTool::new(Arc::new(Mutex::new(Some(crew))));
     let o = tool.run(json!({"description": asked.title, "prompt": asked.prompt}), &ctx).await;
     // It ended before its sub-agent began (no crew, no model): no news of it came.
@@ -607,6 +627,7 @@ mod tests {
             tools: vec!["read_file".into(), "grep".into()],
             model: "qwen".into(),
             edits: false,
+            mode: ca_agent::Mode::Plan,
             stop: Arc::default(),
         })
     }
@@ -745,6 +766,21 @@ mod tests {
         let asked = Asked { title: "Tidy".into(), prompt: "Tidy it.".into(), assistant: None, edits: true };
         admit(&mut book, "s1", "yours-1", &asked, ca_agent::Mode::Yolo).expect("admitted");
         assert_eq!(row(&book[0])["mode"], "auto-edit");
+    }
+
+    #[test]
+    fn every_row_says_the_mode_its_sub_agent_works_in_from_its_first_event() {
+        // A loop's run in a yolo session works in auto-edit, a plan's research step in plan: not the session's mode.
+        let mut b = Vec::new();
+        for (call, mode, name) in
+            [("loop-run", ca_agent::Mode::AutoEdit, "auto-edit"), ("c1-step-1", ca_agent::Mode::Plan, "plan")]
+        {
+            let SubEvent::Started(mut begun) = started(call) else { unreachable!() };
+            begun.mode = mode;
+            let e = hear(&mut b, "s1", SubEvent::Started(begun)).expect("told");
+            assert_eq!(e["mode"], name, "{call}");
+        }
+        assert_eq!(job_of(&b[0], "/w").scope.mode, "auto-edit", "and its job says it");
     }
 
     #[test]

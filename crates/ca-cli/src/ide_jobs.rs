@@ -123,12 +123,23 @@ fn shell_jobs(sh: &Shared) -> Vec<Job> {
                 None => (State::Failed, Some("ended without an exit code".to_string())),
             };
             let mut j = Job::new(Kind::Shell, &i.id.to_string(), i.command.clone(), state);
-            j.scope = ca_core::job::Scope { mode: sh.was.mode.clone(), folder: sh.folder.clone(), edits: true };
+            let mode = mode_of(&i.owner, &sh.was.mode, |name| crate::ide_agents::mode_of_apart(sh, name));
+            j.scope = ca_core::job::Scope { mode, folder: sh.folder.clone(), edits: true };
             j.owner = Some(sh.session.clone());
             (j.started_ms, j.ended_ms, j.result) = (Some(i.started_ms), i.ended_ms, result);
             j
         })
         .collect()
+}
+
+/// The mode a command runs in, by whose it is: the person's task's own (`apart` gives it by the task's name), else
+/// the session's.
+fn mode_of(owner: &ca_tools::Owner, session: &str, apart: impl FnOnce(&str) -> Option<String>) -> String {
+    match owner {
+        ca_tools::Owner::Apart(name) => apart(name),
+        _ => None,
+    }
+    .unwrap_or_else(|| session.to_string())
 }
 
 /// The schedules' kept runs (`schedule:NAME/RUN`): a run marked running whose processes have all ended was
@@ -452,6 +463,17 @@ mod tests {
         let j = read(dir);
         assert_eq!((j.state, j.result.as_deref()), (State::Completed, Some("Triage is done: 3 issues labelled")));
         assert!(j.ended_ms.is_some());
+    }
+
+    #[test]
+    fn a_command_of_a_task_of_yours_is_in_the_tasks_mode_and_the_sessions_in_the_sessions() {
+        use ca_tools::Owner;
+        let task = |name: &str| (name == "task yours-1").then(|| "plan".to_string());
+        assert_eq!(mode_of(&Owner::Apart("task yours-1".into()), "yolo", task), "plan");
+        assert_eq!(mode_of(&Owner::Session(Some(3)), "yolo", task), "yolo");
+        assert_eq!(mode_of(&Owner::Turn(3), "yolo", task), "yolo");
+        // Work apart the book does not know (a loop's run): the session's.
+        assert_eq!(mode_of(&Owner::Apart("loop 1".into()), "yolo", task), "yolo");
     }
 
     #[test]
