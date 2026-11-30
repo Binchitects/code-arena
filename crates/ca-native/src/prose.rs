@@ -1390,7 +1390,7 @@ mod tests {
         assert_eq!(done.get(), 2, "the two wider than 300");
         assert_eq!(r.iter().map(|r| r.wrapped_to).collect::<Vec<_>>(), [Some(300.0), None, Some(300.0)]);
         // A line comes (a block being written): only it is laid out, and wrapped if it must be.
-        r.push(rows(&[600.0]).pop().unwrap());
+        r.extend(rows(&[600.0]));
         wrap_rows(&mut r, Some(300.0), 18.0, wrap);
         assert_eq!(done.get(), 3);
         // Another width: those wider again; unwrapped: none.
