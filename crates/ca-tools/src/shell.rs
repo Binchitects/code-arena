@@ -216,7 +216,7 @@ async fn start_job(command: &str, background: bool, ctx: &Context) -> Output {
     let (shell, mut flags) = shell_for(ctx.shell.as_deref());
     flags.push(command.to_string());
     let (program, args) = ctx.command(&shell, &flags);
-    let id = match jobs.start(command, &program, &args, ctx.workspace.cwd(), HIDDEN_VARS, background) {
+    let id = match jobs.start(command, &program, &args, ctx.workspace.cwd(), HIDDEN_VARS, background, &ctx.owner) {
         Ok(id) => id,
         Err(e) => return Output::error(format!("{shell} could not start: {e}")),
     };

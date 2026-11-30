@@ -146,7 +146,9 @@ struct Session {
     notices: Notices,
 }
 
-fn begin(s: Session, id: u32, secs: u64, prompt: String, edits: bool) -> Loop {
+fn begin(mut s: Session, id: u32, secs: u64, prompt: String, edits: bool) -> Loop {
+    // Its runs' work is its own: no Stop or rewind of a turn reaches it.
+    s.ctx.owner = ca_tools::Owner::Apart(format!("loop {id}"));
     let (runs, skipped, last) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)), Arc::new(AtomicU8::new(0)));
     let task = start(s, id, secs, prompt.clone(), edits, [runs.clone(), skipped.clone()], last.clone());
     Loop { id, every: secs, prompt, edits, runs, skipped, last, task }
@@ -286,10 +288,15 @@ mod tests {
     }
 
     async fn rig(mode: Mode) -> Rig {
+        rig_with(mode, call("write_file", r#"{"path": "made.txt", "content": "made\n"}"#)).await
+    }
+
+    /// A session in `mode` whose loop run holds, then makes the call `then`, then reports.
+    async fn rig_with(mode: Mode, then: String) -> Rig {
         let model = MockServer::start().await;
         let answers = vec![
             call("hold", "{}"),
-            call("write_file", r#"{"path": "made.txt", "content": "made\n"}"#),
+            then,
             format!(
                 "data: {}\n\ndata: [DONE]\n\n",
                 json!({"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]})
@@ -301,7 +308,8 @@ mod tests {
             .await;
         let dir = tempfile::tempdir().expect("temp");
         let ws = ca_workspace::Workspace::open(dir.path(), &[]).expect("ws");
-        let ctx = Context::new(Arc::new(ws), None, Duration::from_secs(30));
+        let mut ctx = Context::new(Arc::new(ws), None, Duration::from_secs(30));
+        ctx.jobs = Some(Arc::default());
         let (reached, go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
         let (tx, alive) = mpsc::channel(1);
         let mut tools = ca_tools::builtin();
@@ -389,6 +397,49 @@ mod tests {
         assert!(!r.made(), "plan: the run only reads");
         assert_eq!(r.told(), (1, 1));
         assert!(r.reports.lock().expect("reports")[0].contains("Done."), "{:?}", r.reports);
+    }
+
+    #[tokio::test]
+    async fn a_loops_run_is_its_own_work_and_the_sessions_turn_stays_the_turn_at_work() {
+        let mut r = rig(Mode::AutoEdit).await;
+        let jobs = r.ctx.jobs.clone().expect("jobs");
+        // The session's turn at 5 is at work.
+        r.ctx.checkpoints.begin(5);
+        jobs.begin_turn(5);
+        let mine = r.dir.path().join("mine.txt");
+        std::fs::write(&mine, "one").expect("w");
+        let _l = r.begin();
+        r.reached().await;
+        r.let_go().await;
+        assert!(r.made());
+        // The run's sub-agent took nobody's place: Stop still reaches the session's turn, whose writes are its own.
+        assert_eq!(jobs.current_turn(), Some(5));
+        r.ctx.checkpoints.before_write(&mine, &ca_tools::Owner::Session(Some(5)));
+        std::fs::write(&mine, "two").expect("w");
+        assert_eq!(r.ctx.checkpoints.preview(0), vec![(mine.clone(), false)]);
+        r.ctx.checkpoints.rewind(0);
+        assert_eq!(std::fs::read_to_string(&mine).expect("r"), "one");
+        assert!(r.made(), "a rewind of the session leaves the loop's edit");
+        assert!(r.ctx.checkpoints.original(&r.dir.path().join("made.txt")).is_some(), "still one of the changes");
+    }
+
+    /// An "always" said in the session while a loop's run is at work: its next command runs, where it was refused.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_always_said_in_the_session_holds_at_once_in_a_run_at_work() {
+        let touch = call("run_shell", r#"{"command": "touch ran.txt"}"#);
+        for said in [false, true] {
+            let mut r = rig_with(Mode::AutoEdit, touch.clone()).await;
+            // The session's own policy: the crew's is a copy of it, taken before the run began.
+            let session = r.crew.lock().expect("crew").as_ref().expect("crew").policy.clone();
+            let _l = r.begin();
+            r.reached().await;
+            if said {
+                session.remember("run_shell", Kind::Shell, "touch ran.txt");
+            }
+            r.let_go().await;
+            assert_eq!(r.dir.path().join("ran.txt").exists(), said, "said always: {said}");
+        }
     }
 
     #[tokio::test]

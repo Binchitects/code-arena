@@ -314,7 +314,8 @@ async fn again(ctx: &mut Ctx<'_>) -> Result<(), String> {
     let id = ctx.p.session.clone();
     let stored = ctx.p.store.lock().ok().and_then(|s| s.summary(&id).ok()).is_some();
     crate::ide_sessions::switch_session(ctx, if stored { Resume::Id(id) } else { Resume::New }).await?;
-    ctx.p.agent.policy.rules = rules;
+    // Its rules are read anew from the settings as they are now, with what the person said in the session.
+    ctx.p.agent.policy.rules.carry(&rules);
     ctx.p.agent.thinking = thinking;
     Ok(())
 }

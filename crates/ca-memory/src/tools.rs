@@ -144,7 +144,7 @@ impl Tool for RememberProject {
                 project::FILE_CHARS
             ));
         }
-        ctx.checkpoints.before_write(&file);
+        ctx.checkpoints.before_write(&file, &ctx.owner);
         if let Some(d) = file.parent()
             && let Err(e) = std::fs::create_dir_all(d)
         {
@@ -288,7 +288,7 @@ impl Tool for SkillSave {
         }
         let file = self.memory.root.join(".code-arena").join("skills").join(&name).join("SKILL.md");
         let replaced = file.exists();
-        ctx.checkpoints.before_write(&file);
+        ctx.checkpoints.before_write(&file, &ctx.owner);
         if let Some(d) = file.parent()
             && let Err(e) = std::fs::create_dir_all(d)
         {

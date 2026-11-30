@@ -408,7 +408,7 @@ async fn merge(tree: &Path, base: &str, root: &Path, ctx: &Context) -> Result<()
     }
     let names = git(tree, &["diff", "--cached", "--name-only", base], None).await.unwrap_or_default();
     for n in names.lines().filter(|l| !l.trim().is_empty()) {
-        ctx.checkpoints.before_write(&root.join(n.trim()));
+        ctx.checkpoints.before_write(&root.join(n.trim()), &ctx.owner);
     }
     git(root, &["apply", "--3way", "--binary", "--whitespace=nowarn", "-"], Some(&diff))
         .await
@@ -440,9 +440,11 @@ impl Tool for RunSteps {
             return Output::error("run_steps is running already: wait for its report, then run the next steps.");
         }
         let _running = Running(&self.running);
-        let Some(crew) = self.crew.lock().ok().and_then(|c| c.clone()) else {
+        let Some(mut crew) = self.crew.lock().ok().and_then(|c| c.clone()) else {
             return Output::error("Not set up in this run.");
         };
+        // What the workers' changes merge into the project is the calling turn's to rewind.
+        crew.ctx.owner = ctx.owner.within();
         let plan = ctx.plan.get();
         if plan.review.as_deref() == Some(PROPOSED) {
             return Output::error("The plan waits for the person's review: it is carried out once approved.");

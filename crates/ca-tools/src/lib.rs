@@ -56,6 +56,46 @@ impl Output {
     }
 }
 
+/// Whose work a call is: what the commands it starts and the files it writes belong to, so that stopping or rewinding
+/// one turn reaches only what that turn did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owner {
+    /// The session's own agent: each of its turns takes what it starts, by the turn's place in the session (`None`
+    /// before its first).
+    Session(Option<i64>),
+    /// A sub-agent at work for the turn at this place: what it starts is that turn's.
+    Turn(i64),
+    /// Work that no turn owns, by its name (`task 3`, `loop 2`): a background task, a loop's run. A turn's stop and
+    /// rewind leave it alone.
+    Apart(String),
+}
+
+impl Default for Owner {
+    fn default() -> Self {
+        Owner::Session(None)
+    }
+}
+
+impl Owner {
+    /// The turn it belongs to, if any.
+    pub fn turn(&self) -> Option<i64> {
+        match self {
+            Owner::Session(t) => *t,
+            Owner::Turn(t) => Some(*t),
+            Owner::Apart(_) => None,
+        }
+    }
+
+    /// The owner of a sub-agent this one starts: the turn at work, or the same work apart.
+    pub fn within(&self) -> Owner {
+        match self {
+            Owner::Session(Some(t)) | Owner::Turn(t) => Owner::Turn(*t),
+            Owner::Session(None) => Owner::Apart("sub-agent".into()),
+            Owner::Apart(n) => Owner::Apart(n.clone()),
+        }
+    }
+}
+
 /// What every call runs with.
 #[derive(Debug, Clone)]
 pub struct Context {
@@ -79,6 +119,8 @@ pub struct Context {
     pub vm_login: Option<vm::Asker>,
     /// The folder's code index the code tools read; `None` makes one in memory for the workspace's root.
     pub index: Option<Arc<code_index::CodeIndex>>,
+    /// Whose work its calls are: the commands they start and the files they write are kept as that owner's.
+    pub owner: Owner,
 }
 
 impl Context {
@@ -103,6 +145,7 @@ impl Context {
             call: None,
             vm_login: None,
             index: None,
+            owner: Owner::default(),
         }
     }
 }

@@ -70,6 +70,8 @@ pub struct Task {
     pub model: String,
     pub edits: bool,
     pub yours: bool,
+    /// The mode it works in ("": not said).
+    pub mode: String,
     /// When the session said it.
     pub heard: Instant,
 }
@@ -89,6 +91,7 @@ impl Default for Task {
             model: String::new(),
             edits: false,
             yours: false,
+            mode: String::new(),
             heard: Instant::now(),
         }
     }
@@ -114,6 +117,7 @@ impl Task {
             model: text(v, "model"),
             edits: v["edits"] == true,
             yours: v["yours"] == true,
+            mode: text(v, "mode"),
             heard: Instant::now(),
         }
     }
@@ -305,6 +309,29 @@ pub fn meta(t: &Task, since: Option<u64>, ms: u64) -> String {
     }
     parts.push(if t.calls == 1 { "1 tool call".into() } else { format!("{} tool calls", t.calls) });
     parts.join(" · ")
+}
+
+/// A task's row line: [`meta`], then the mode it works in by its name, when the session said it.
+fn row_line(t: &Task, since: Option<u64>, ms: u64) -> String {
+    let line = meta(t, since, ms);
+    if t.mode.is_empty() { line } else { format!("{line} · mode {}", t.mode) }
+}
+
+/// A mode with what it lets run, as the mode switch says it: "mode auto-edit (file edits run without asking; commands
+/// ask)"; "" for none.
+fn mode_said(mode: &str) -> String {
+    match crate::agent::composer::mode_lets(mode) {
+        Some(lets) => format!("mode {mode} ({lets})"),
+        None if mode.is_empty() => String::new(),
+        None => format!("mode {mode}"),
+    }
+}
+
+/// The New Task form's line under "May change files and run commands": the mode the task would work in, with what it
+/// lets run (`modes`: the session's `task_modes`, reading and editing; none yet: nothing said).
+fn form_mode_line(modes: &(String, String), edits: bool) -> String {
+    let said = mode_said(if edits { &modes.1 } else { &modes.0 });
+    if said.is_empty() { said } else { format!("It works in {said}.") }
 }
 
 /// A status in words.
@@ -534,7 +561,7 @@ fn row(ui: Ui, send: Send, id: String) -> impl IntoView {
     let status = create_memo(move |_| me.with(|m| m.status.clone()));
     let line = create_memo(move |_| {
         st.spin.with(|_| ());
-        me.with(|m| meta(m, Some(unix_ms().saturating_sub(m.began)), m.ms_now()))
+        me.with(|m| row_line(m, Some(unix_ms().saturating_sub(m.began)), m.ms_now()))
     });
     let title = label(move || me.with(|m| m.title.clone()))
         .style(move |s| s.color(t.get().fg).text_ellipsis().min_width(0.0).flex_shrink(1.0_f32));
@@ -610,6 +637,10 @@ fn detail(ui: Ui, send: Send) -> impl IntoView {
                         format!("{} · {}", status_word(&d.task.status), meta(&d.task, since, d.task.ms_now()));
                     if !d.task.model.is_empty() {
                         words.push_str(&format!(" · {}", d.task.model));
+                    }
+                    // The row says the mode by its name; here with what it lets run.
+                    if !d.task.mode.is_empty() {
+                        words.push_str(&format!(" · {}", mode_said(&d.task.mode)));
                     }
                     words
                 })
@@ -928,6 +959,8 @@ struct NewTask {
     edits: RwSignal<bool>,
     /// Started, and not yet answered.
     busy: RwSignal<bool>,
+    /// The modes a task would work in, as the session says them (`task_modes`): reading only, and editing.
+    modes: RwSignal<(String, String)>,
 }
 
 impl crate::ext::State for NewTask {
@@ -939,6 +972,7 @@ impl crate::ext::State for NewTask {
             assistant: ui.scope.create_rw_signal(String::new()),
             edits: ui.scope.create_rw_signal(false),
             busy: ui.scope.create_rw_signal(false),
+            modes: ui.scope.create_rw_signal((String::new(), String::new())),
         }
     }
 }
@@ -1046,6 +1080,14 @@ fn new_task_host(ui: Ui, send: Send) -> AnyView {
         .style(move |s| s.width_full().min_width(0.0).apply_if(plan.get(), |s| s.hide()));
     let not_now = label(|| "May change files and run commands: not in plan mode.")
         .style(move |s| s.font_size(12.0).color(t.get().desc).apply_if(!plan.get(), |s| s.hide()));
+    let mode_line = create_memo(move |_| nt.modes.with(|m| form_mode_line(m, nt.edits.get() && !plan.get())));
+    let works_in = label(move || mode_line.get()).style(move |s| {
+        s.font_size(12.0)
+            .color(t.get().desc)
+            .text_overflow(TextOverflow::Wrap)
+            .min_width(0.0)
+            .apply_if(mode_line.with(String::is_empty), |s| s.hide())
+    });
     let ready = move || !nt.busy.get() && nt.prompt.with(|p| !p.trim().is_empty());
     let buttons = form::buttons(vec![
         form::button(ui, || "Cancel".into(), false, || true, move || f.close()),
@@ -1059,7 +1101,7 @@ fn new_task_host(ui: Ui, send: Send) -> AnyView {
              reaches the agent with your next message."
                 .into()
         },
-        vec![prompt, title, assistant.into_any(), edits.into_any(), not_now.into_any()],
+        vec![prompt, title, assistant.into_any(), edits.into_any(), not_now.into_any(), works_in.into_any()],
         buttons,
     )
 }
@@ -1071,11 +1113,26 @@ pub fn register(_ui: Ui, _send: &Send) {
 }
 
 /// The session's messages that are this part's, taken in; true takes one away from the parts after it.
+/// The modes a new task would work in, from `state` or `status` (`task_modes`), kept when they changed.
+fn take_modes(ui: Ui, m: &Value) {
+    let modes = (text(&m["task_modes"], "reading"), text(&m["task_modes"], "editing"));
+    let nt = ui.state::<NewTask>();
+    if m["task_modes"].is_object() && nt.modes.with_untracked(|was| *was != modes) {
+        nt.modes.set(modes);
+    }
+}
+
 pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     let st = state(ui);
     match m["type"].as_str().unwrap_or("") {
+        // What the session's mode makes of a new task, for the form; the others read these too.
+        "status" => {
+            take_modes(ui, m);
+            false
+        }
         // Another session: its own tasks.
         "state" => {
+            take_modes(ui, m);
             let session = m["session"].as_str().unwrap_or("");
             if !session.is_empty() && st.session.with_untracked(|s| s != session) {
                 st.session.set(session.to_string());
@@ -1195,6 +1252,24 @@ mod tests {
         assert_eq!(meta(&t, Some(2_000), 12_400), "as reviewer · now · 12 s · 3.4k tokens · 5 tool calls");
         let one = Task { calls: 1, ..Task::default() };
         assert_eq!(meta(&one, None, 61_000), "as sub-agent · 1 min 1 s · 1 tool call");
+        // A task of the person's says the mode it works in, by its name in the row.
+        let yours = Task::from_json(&json!({"mode": "auto-edit", "calls": 2}));
+        assert_eq!(row_line(&yours, None, 1_000), "as sub-agent · 1 s · 2 tool calls · mode auto-edit");
+        assert_eq!(row_line(&one, None, 61_000), meta(&one, None, 61_000));
+    }
+
+    #[test]
+    fn the_form_and_the_detail_name_the_mode_a_task_works_in_with_what_it_lets_run() {
+        assert_eq!(mode_said("auto-edit"), "mode auto-edit (file edits run without asking; commands ask)");
+        assert_eq!(mode_said(""), "");
+        // A yolo session's task that may change files works in auto-edit, and says so; one reading only, in plan.
+        let modes = ("plan".to_string(), "auto-edit".to_string());
+        assert_eq!(
+            form_mode_line(&modes, true),
+            "It works in mode auto-edit (file edits run without asking; commands ask)."
+        );
+        assert_eq!(form_mode_line(&modes, false), "It works in mode plan (read-only: no edits, no commands).");
+        assert_eq!(form_mode_line(&Default::default(), true), "", "nothing said before the session tells it");
         assert_eq!(
             [ago(59_000), ago(300_000), ago(7_200_000), ago(200_000_000)],
             ["now", "5 min ago", "2 h ago", "2 d ago"]

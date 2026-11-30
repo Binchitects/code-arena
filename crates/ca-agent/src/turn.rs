@@ -421,10 +421,14 @@ impl Agent {
             self.note(format!("(Code Arena: a hook of the person's says: {c})"));
         }
         let mut stops_blocked = 0;
-        // The turn's checkpoint: what each file holds before the turn first writes it.
-        self.ctx.checkpoints.begin(seq);
-        if let Some(j) = &self.ctx.jobs {
-            j.begin_turn(seq);
+        // The turn's checkpoint: what each file holds before the turn first writes it. Only the session's own agent
+        // begins one; a sub-agent's work is the turn's that called it, or its own apart.
+        if let ca_tools::Owner::Session(_) = self.ctx.owner {
+            self.ctx.owner = ca_tools::Owner::Session(Some(seq));
+            self.ctx.checkpoints.begin(seq);
+            if let Some(j) = &self.ctx.jobs {
+                j.begin_turn(seq);
+            }
         }
         let mut out = TurnOutcome::default();
         let mut carried = 0;

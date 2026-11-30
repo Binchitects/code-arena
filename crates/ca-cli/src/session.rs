@@ -158,6 +158,75 @@ pub fn set_mode(p: &mut Prepared, mode: ca_agent::Mode) {
     }
 }
 
+/// The sandbox the agent's commands run in, as the settings and this system allow (`None`: `tools.sandbox` is off).
+/// When there is none here: why, and whether that stops the session (`tools.sandbox` is on).
+fn sandbox(app: &App, ws: &Workspace) -> Result<Option<ca_tools::sandbox::Sandbox>, (bool, String)> {
+    let mode = app.settings.string(&schema::SANDBOX).unwrap_or_else(|| "auto".into());
+    if mode == "off" {
+        return Ok(None);
+    }
+    let kind = ca_tools::sandbox::find().map_err(|why| {
+        if mode == "on" {
+            (true, format!("tools.sandbox is on, but {why}"))
+        } else {
+            (false, format!("No sandbox: {why}. Commands run as you; the mode is what guards them."))
+        }
+    })?;
+    let extra: Vec<PathBuf> = app.settings.strings(&schema::SANDBOX_WRITABLE).into_iter().map(PathBuf::from).collect();
+    let own = vec![app.paths.config.clone(), app.paths.data.clone()];
+    let runtime = app.settings.env().get("XDG_RUNTIME_DIR").map(PathBuf::from);
+    Ok(Some(ca_tools::sandbox::Sandbox::new(
+        kind,
+        app.settings.bool(&schema::SANDBOX_NETWORK),
+        &ws.allowed(),
+        &extra,
+        // The system's home: its secrets stay hidden from a portable copy too (CODE_ARENA_HOME).
+        dirs::home_dir().as_deref(),
+        &own,
+        runtime.as_deref(),
+    )))
+}
+
+/// The settings changed while the session runs (one kept from a face, or a settings file read again): the
+/// permissions, the mode and the sandbox take effect at once, in the session and its crew, each only when its own
+/// value changed, so that keeping another setting leaves a mode chosen for this session as it is. The rules the
+/// person said in the session stay. What to tell the person, when a change could not take effect.
+pub fn settings_changed(p: &mut Prepared, app: &App, before: &ca_settings::Settings) -> Option<String> {
+    let now = &app.settings;
+    let changed = |s: &ca_settings::schema::Setting| before.value(s) != now.value(s);
+    if changed(&schema::PERMISSIONS) {
+        p.agent.policy.rules = p.agent.policy.rules.renew(&now.value(&schema::PERMISSIONS));
+        let rules = p.agent.policy.rules.clone();
+        if let Ok(mut c) = p.crew.lock()
+            && let Some(c) = c.as_mut()
+        {
+            c.policy.rules = rules;
+        }
+    }
+    if changed(&schema::MODE)
+        && let Some(mode) = now.string(&schema::MODE).as_deref().and_then(Mode::parse)
+    {
+        set_mode(p, mode);
+    }
+    if [&schema::SANDBOX, &schema::SANDBOX_NETWORK, &schema::SANDBOX_WRITABLE].into_iter().any(changed) {
+        let s = match sandbox(app, &p.agent.ctx.workspace) {
+            Ok(s) => s.map(Arc::new),
+            // It stays as it was: commands do not start to run unguarded because a sandbox is asked for.
+            Err((true, why)) => return Some(format!("{why}: commands run as they did.")),
+            Err((false, _)) => None,
+        };
+        p.agent.ctx.sandbox = s.clone();
+        p.agent.policy.contain(s.as_deref());
+        if let Ok(mut c) = p.crew.lock()
+            && let Some(c) = c.as_mut()
+        {
+            c.ctx.sandbox = s.clone();
+            c.policy.contain(s.as_deref());
+        }
+    }
+    None
+}
+
 /// Lines to say at the next prompt: each with whether it is a problem.
 pub type Notices = Arc<Mutex<Vec<(bool, String)>>>;
 
@@ -1044,34 +1113,14 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         })));
     }
     // The sandbox, as the settings and this system allow.
-    let sandbox_mode = app.settings.string(&schema::SANDBOX).unwrap_or_else(|| "auto".into());
-    if sandbox_mode != "off" {
-        match ca_tools::sandbox::find() {
-            Ok(kind) => {
-                let allowed = agent.ctx.workspace.allowed().to_vec();
-                let extra: Vec<PathBuf> =
-                    app.settings.strings(&schema::SANDBOX_WRITABLE).into_iter().map(PathBuf::from).collect();
-                let own = vec![app.paths.config.clone(), app.paths.data.clone()];
-                let runtime = app.settings.env().get("XDG_RUNTIME_DIR").map(PathBuf::from);
-                let s = ca_tools::sandbox::Sandbox::new(
-                    kind,
-                    app.settings.bool(&schema::SANDBOX_NETWORK),
-                    &allowed,
-                    &extra,
-                    // The system's home: its secrets stay hidden from a portable copy too (CODE_ARENA_HOME).
-                    dirs::home_dir().as_deref(),
-                    &own,
-                    runtime.as_deref(),
-                );
-                agent.ctx.sandbox = Some(Arc::new(s));
-                // Code run with no network may be said "always" to (run_code).
-                agent.policy.contain(agent.ctx.sandbox.as_deref());
-            }
-            Err(why) if sandbox_mode == "on" => bail!("tools.sandbox is on, but {why}"),
-            Err(why) => {
-                ui.say(&ui.dim(&format!("No sandbox: {why}. Commands run as you; the mode is what guards them.")))
-            }
+    match sandbox(app, &agent.ctx.workspace) {
+        Ok(s) => {
+            agent.ctx.sandbox = s.map(Arc::new);
+            // Code run with no network may be said "always" to (run_code).
+            agent.policy.contain(agent.ctx.sandbox.as_deref());
         }
+        Err((true, why)) => bail!("{why}"),
+        Err((false, why)) => ui.say(&ui.dim(&why)),
     }
     // The session's working plan: as the store has it, every change kept (and sent to Arena with the chat), each step's
     // writes kept by the checkpoints for /plan undo.
@@ -1130,7 +1179,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         ui.say(&ui.yellow(&n));
     }
     for s in configured.iter().filter(|s| s.trusted) {
-        agent.policy.rules.allow(&format!("mcp__{}__*", s.name));
+        agent.policy.rules.trust(&format!("mcp__{}__*", s.name));
     }
     let servers: crate::servers::Servers = Arc::new(configured);
     let wait = if o.interactive { app.settings.integer(&schema::SERVER_WAIT).max(0) as u64 } else { 25 };

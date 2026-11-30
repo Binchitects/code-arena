@@ -21,7 +21,7 @@ pub struct JobInfo {
     pub background: bool,
     pub running: bool,
     pub exit: Option<i32>,
-    /// The turn that started it (its question's place in the session).
+    /// The turn it belongs to (its question's place in the session); none for work no turn owns (a background task).
     pub turn: Option<i64>,
     /// It was stopped (by the person, or with its turn), not left to end.
     pub stopped: bool,
@@ -86,6 +86,7 @@ impl Jobs {
         rx
     }
 
+    /// The session's turn at work now (Stop reaches its jobs), as its own agent began it.
     pub fn current_turn(&self) -> Option<i64> {
         self.current_turn.lock().ok().and_then(|t| *t)
     }
@@ -96,7 +97,8 @@ impl Jobs {
         }
     }
 
-    /// Starts `program args…` in `cwd` as a job of its own.
+    /// Starts `program args…` in `cwd` as a job of its own, kept as `owner`'s.
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         &self,
         command: &str,
@@ -105,6 +107,7 @@ impl Jobs {
         cwd: &Path,
         hidden: &[&str],
         background: bool,
+        owner: &crate::Owner,
     ) -> std::io::Result<u32> {
         let mut cmd = tokio::process::Command::new(program);
         cmd.args(args)
@@ -120,7 +123,7 @@ impl Jobs {
         cmd.process_group(0);
         let mut child = cmd.spawn()?;
         let id = self.jobs.lock().map(|j| j.len() as u32 + 1).unwrap_or(1);
-        let turn = self.current_turn.lock().ok().and_then(|t| *t);
+        let turn = owner.turn();
         let info = Arc::new(Mutex::new(JobInfo {
             id,
             command: command.to_string(),
@@ -300,7 +303,15 @@ mod tests {
         jobs.begin_turn(7);
         let d = tempfile::tempdir().expect("temp");
         let id = jobs
-            .start("echo built", "sh", &["-c".into(), "echo building; echo built".into()], d.path(), &[], false)
+            .start(
+                "echo built",
+                "sh",
+                &["-c".into(), "echo building; echo built".into()],
+                d.path(),
+                &[],
+                false,
+                &crate::Owner::Session(Some(7)),
+            )
             .expect("start");
         let e = tokio::time::timeout(Duration::from_secs(10), ended.recv()).await.expect("in time").expect("told");
         assert_eq!((e.id, e.exit, e.stopped), (id, Some(0), false));
@@ -317,12 +328,27 @@ mod tests {
         let mut ends = jobs.ends();
         jobs.begin_turn(3);
         let d = tempfile::tempdir().expect("temp");
-        let long = jobs.start("sleep", "sh", &["-c".into(), "sleep 30".into()], d.path(), &[], false).expect("start");
-        let server = jobs.start("server", "sh", &["-c".into(), "sleep 30".into()], d.path(), &[], true).expect("start");
-        assert_eq!(jobs.stop_turn(3), vec![long]);
-        let e = tokio::time::timeout(Duration::from_secs(10), ended.recv()).await.expect("in time").expect("told");
-        assert!(e.stopped && jobs.info(long).expect("info").stopped);
-        assert_eq!(ends.recv().await, Some(long));
+        let sleep = |name: &str, background: bool, owner: crate::Owner| {
+            jobs.start(name, "sh", &["-c".into(), "sleep 30".into()], d.path(), &[], background, &owner).expect("start")
+        };
+        let long = sleep("sleep", false, crate::Owner::Session(Some(3)));
+        let server = sleep("server", true, crate::Owner::Session(Some(3)));
+        // A sub-agent at work for the turn: its job is the turn's. A background task's is its own.
+        let helper = sleep("helper", false, crate::Owner::Turn(3));
+        let task = sleep("task", false, crate::Owner::Apart("task 1".into()));
+        assert_eq!(jobs.stop_turn(3), vec![long, helper]);
+        assert!(jobs.info(task).expect("info").running, "a background task's job runs on past the turn's stop");
+        assert_eq!(jobs.info(task).expect("info").turn, None);
+        for _ in 0..2 {
+            let e = tokio::time::timeout(Duration::from_secs(10), ended.recv()).await.expect("in time").expect("told");
+            assert!(e.stopped && [long, helper].contains(&e.id));
+        }
+        assert!(jobs.info(long).expect("info").stopped);
+        let mut stopped = vec![ends.recv().await, ends.recv().await];
+        stopped.sort();
+        assert_eq!(stopped, vec![Some(long), Some(helper)]);
+        assert!(jobs.stop(task));
+        assert_eq!(tokio::time::timeout(Duration::from_secs(10), ends.recv()).await.expect("in time"), Some(task));
         assert!(jobs.info(server).expect("info").running);
         jobs.stop_all();
         assert!(jobs.wait(server, Duration::from_secs(10)).await);

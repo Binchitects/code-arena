@@ -2020,10 +2020,10 @@ mod tests {
         let s = Side::new(ws.clone(), cps.clone(), out, None, &std::env::temp_dir());
         cps.begin(0);
         let a = ws.resolve("a.txt").expect("a");
-        cps.before_write(&a);
+        cps.before_write(&a, &ca_tools::Owner::Session(Some(0)));
         std::fs::write(&a, "two\n").expect("w");
         let b = ws.resolve("b.txt").expect("b");
-        cps.before_write(&b);
+        cps.before_write(&b, &ca_tools::Owner::Session(Some(0)));
         std::fs::write(&b, "new\n").expect("w");
         let c = s.changes();
         let files = c["files"].as_array().expect("files");
@@ -2050,7 +2050,7 @@ mod tests {
         cps.begin(0);
         for (name, text) in [("a.txt", "two\n"), ("sub/b.txt", "new\n"), ("c.txt", "made\n")] {
             let p = ws.resolve(name).expect("p");
-            cps.before_write(&p);
+            cps.before_write(&p, &ca_tools::Owner::Session(Some(0)));
             std::fs::create_dir_all(p.parent().expect("dir")).expect("dir");
             std::fs::write(&p, text).expect("w");
         }

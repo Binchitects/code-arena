@@ -578,6 +578,7 @@ pub(crate) fn state(p: &Prepared, app: &App, sh: &Shared, running: bool) -> Valu
         "theme": theme(app),
         "model": p.agent.model,
         "mode": p.agent.policy.mode.name(),
+        "task_modes": crate::ide_agents::modes(p.agent.policy.mode),
         "thinking": thinking_name(&p.agent.thinking),
         "models": sh.models.as_slice(),
         "context": context(p),
@@ -691,6 +692,7 @@ fn theme(app: &App) -> String {
 /// What the status line shows, without the thread (after a turn, or a change: the page keeps its thread).
 pub(crate) fn status(p: &Prepared, sh: &Shared) -> Value {
     let mut v = json!({"type": "status", "model": p.agent.model, "mode": p.agent.policy.mode.name(),
+           "task_modes": crate::ide_agents::modes(p.agent.policy.mode),
            "thinking": thinking_name(&p.agent.thinking), "context": context(p), "running": false,
            "branch": ca_agent::instructions::git_branch(p.agent.ctx.workspace.root())});
     ide_ext::status(sh, Some(p), &mut v);
@@ -993,6 +995,7 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
                 Some("workspace") => ca_settings::Layer::Workspace,
                 _ => ca_settings::Layer::User,
             };
+            let before = app.settings.clone();
             match keep_setting(app, &root, key, &m["value"], layer, m["lang"].as_str()) {
                 Ok(file) => {
                     let mut kept = json!({"type": "setting_kept", "key": key, "value": m["value"], "file": file.display().to_string()});
@@ -1007,6 +1010,11 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
                     if key == ca_settings::schema::COLOR_THEME.key {
                         send(out, json!({"type": "theme", "theme": theme(app)}));
                     }
+                    // The session takes what bears on its permissions at once.
+                    if let Some(said) = session::settings_changed(p, app, &before) {
+                        ide_ext::say(out, &said);
+                    }
+                    send(out, status(p, sh));
                 }
                 Err(e) => send(out, json!({"type": "setting_refused", "key": key, "error": e})),
             }

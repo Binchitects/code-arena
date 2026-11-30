@@ -1,5 +1,7 @@
 //! A checkpoint per turn: what each file the turn's tools wrote held before the turn first wrote it (or that it
 //! was not there). `/rewind` puts the files back from them. The last 50 turns are kept, in memory, for this run.
+//! What work no turn owns wrote (a background task, a loop's run) is kept apart: no rewind of a turn undoes it,
+//! but it is among the agent's changes.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -15,12 +17,12 @@ pub struct Checkpoints {
 
 #[derive(Debug, Default)]
 struct Inner {
-    /// The turn writes go to now: its question's place in the session.
-    current: Option<i64>,
     /// By the question's place: each file as it was before that turn wrote it (`None`: it was not there).
     turns: BTreeMap<i64, BTreeMap<PathBuf, Option<Vec<u8>>>>,
     /// The plan's steps in the order they began in this run: each file as it was before that step wrote it.
     steps: Vec<(u32, Before)>,
+    /// Each file as it was before work no turn owns first wrote it.
+    apart: Before,
     /// What a file the person accepted the agent's changes to is compared with from then on: as it was when
     /// accepted (or the text accepted of it). The turns and the steps keep their own copies, for `/rewind` and
     /// `/plan undo`.
@@ -42,7 +44,6 @@ impl Checkpoints {
     /// A turn begins: its question is at `seq` in the session.
     pub fn begin(&self, seq: i64) {
         if let Ok(mut g) = self.inner.lock() {
-            g.current = Some(seq);
             g.turns.entry(seq).or_default();
             while g.turns.len() > KEPT {
                 let first = *g.turns.keys().next().unwrap_or(&seq);
@@ -51,20 +52,21 @@ impl Checkpoints {
         }
     }
 
-    /// Before a tool writes `path`: what it holds now is kept, once per turn and once per plan step.
-    pub fn before_write(&self, path: &Path) {
+    /// Before a tool writes `path` for `owner`: what it holds now is kept, once per turn and once per plan step, or
+    /// once for work no turn owns.
+    pub fn before_write(&self, path: &Path, owner: &crate::Owner) {
         let Ok(mut g) = self.inner.lock() else { return };
         let before = std::fs::read(path).ok();
+        let Some(turn) = owner.turn() else {
+            g.apart.entry(path.to_path_buf()).or_insert(before);
+            return;
+        };
         if let Some((_, step)) = g.steps.last_mut()
             && !step.contains_key(path)
         {
             step.insert(path.to_path_buf(), before.clone());
         }
-        let Some(cur) = g.current else { return };
-        let turn = g.turns.entry(cur).or_default();
-        if !turn.contains_key(path) {
-            turn.insert(path.to_path_buf(), before);
-        }
+        g.turns.entry(turn).or_default().entry(path.to_path_buf()).or_insert(before);
     }
 
     /// A step of the plan began: what its writes change is kept from now, for [`undo_step`](Self::undo_step).
@@ -118,6 +120,10 @@ impl Checkpoints {
                 out.insert(p.clone(), before.clone());
             }
         }
+        // What work apart wrote, where no turn did.
+        for (p, before) in &g.apart {
+            out.entry(p.clone()).or_insert_with(|| before.clone());
+        }
         for (p, before) in out.iter_mut() {
             if let Some(kept) = g.accepted.get(p) {
                 *before = kept.clone();
@@ -135,7 +141,7 @@ impl Checkpoints {
     /// when only a part of them was accepted. False when the agent wrote no such file in this run.
     pub fn set_original(&self, path: &Path, bytes: Option<Vec<u8>>) -> bool {
         let Ok(mut g) = self.inner.lock() else { return false };
-        if !g.turns.values().any(|t| t.contains_key(path)) {
+        if !g.turns.values().any(|t| t.contains_key(path)) && !g.apart.contains_key(path) {
             return false;
         }
         g.accepted.insert(path.to_path_buf(), bytes);
@@ -189,7 +195,6 @@ impl Checkpoints {
         for k in later {
             g.turns.remove(&k);
         }
-        g.current = None;
         // What was accepted of a file put back is undone with it.
         for p in first_state.keys() {
             g.accepted.remove(p);
@@ -221,6 +226,12 @@ fn put_back(first_state: BTreeMap<PathBuf, Option<Vec<u8>>>) -> Restored {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Owner;
+
+    /// The session's turn at `seq`.
+    fn at(seq: i64) -> Owner {
+        Owner::Session(Some(seq))
+    }
 
     #[test]
     fn files_go_back_as_they_were_before_the_turn() {
@@ -230,14 +241,14 @@ mod tests {
         std::fs::write(&a, "one").expect("w");
         let c = Checkpoints::default();
         c.begin(0);
-        c.before_write(&a);
+        c.before_write(&a, &at(0));
         std::fs::write(&a, "two").expect("w");
-        c.before_write(&a);
+        c.before_write(&a, &at(0));
         std::fs::write(&a, "three").expect("w");
         c.begin(4);
-        c.before_write(&a);
+        c.before_write(&a, &at(4));
         std::fs::write(&a, "four").expect("w");
-        c.before_write(&made);
+        c.before_write(&made, &at(4));
         std::fs::write(&made, "new").expect("w");
         assert_eq!(c.preview(4), vec![(a.clone(), false), (made.clone(), true)]);
         // What the changes are compared with: a.txt as before the first turn, made.txt as not there.
@@ -259,13 +270,13 @@ mod tests {
         let c = Checkpoints::default();
         c.begin(0);
         c.begin_step(1);
-        c.before_write(&a);
+        c.before_write(&a, &at(0));
         std::fs::write(&a, "step 1").expect("w");
         c.begin_step(2);
         let b = d.path().join("b.txt");
-        c.before_write(&b);
+        c.before_write(&b, &at(0));
         std::fs::write(&b, "made in step 2").expect("w");
-        c.before_write(&a);
+        c.before_write(&a, &at(0));
         std::fs::write(&a, "step 2").expect("w");
         assert_eq!(c.steps(), vec![1, 2]);
         let (steps, r) = c.undo_step(2).expect("begun");
@@ -286,16 +297,16 @@ mod tests {
         std::fs::write(&a, "one").expect("w");
         let c = Checkpoints::default();
         c.begin(0);
-        c.before_write(&a);
+        c.before_write(&a, &at(0));
         std::fs::write(&a, "two").expect("w");
-        c.before_write(&made);
+        c.before_write(&made, &at(0));
         std::fs::write(&made, "new").expect("w");
         assert!(c.accept(&a));
         assert_eq!(c.original(&a), Some(Some(b"two".to_vec())));
         assert!(!c.accept(&d.path().join("never.txt")), "a file the agent did not write is not accepted");
         // Written again: a change from the accepted text, which a revert goes back to.
         c.begin(2);
-        c.before_write(&a);
+        c.before_write(&a, &at(2));
         std::fs::write(&a, "three").expect("w");
         let r = c.revert(&a).expect("written");
         assert_eq!((std::fs::read_to_string(&a).expect("r"), r.put_back.len()), ("two".into(), 1));
@@ -319,10 +330,35 @@ mod tests {
         let c = Checkpoints::default();
         c.begin(0);
         for p in [&a, &b] {
-            c.before_write(p);
+            c.before_write(p, &at(0));
             std::fs::write(p, "changed").expect("w");
         }
         c.accept_all();
         assert!(c.originals().iter().all(|(p, before)| std::fs::read(p).ok() == *before));
+    }
+
+    #[test]
+    fn what_a_background_task_wrote_is_no_turns_to_rewind_but_is_among_the_changes() {
+        let d = tempfile::tempdir().expect("temp");
+        let (mine, its) = (d.path().join("mine.txt"), d.path().join("its.txt"));
+        std::fs::write(&mine, "one").expect("w");
+        let c = Checkpoints::default();
+        c.begin(3);
+        let task = Owner::Apart("task 1".into());
+        c.before_write(&its, &task);
+        std::fs::write(&its, "the task's").expect("w");
+        // The turn's sub-agent writes for the turn.
+        c.before_write(&mine, &Owner::Turn(3));
+        std::fs::write(&mine, "two").expect("w");
+        assert_eq!(c.preview(0), vec![(mine.clone(), false)]);
+        assert_eq!(c.originals(), vec![(its.clone(), None), (mine.clone(), Some(b"one".to_vec()))]);
+        c.rewind(0);
+        assert_eq!(std::fs::read_to_string(&mine).expect("r"), "one");
+        assert_eq!(std::fs::read_to_string(&its).expect("r"), "the task's", "a rewind leaves the task's edit");
+        // Still a change of the agent's, to accept or revert.
+        assert!(c.accept(&its));
+        std::fs::write(&its, "again").expect("w");
+        assert_eq!(c.revert(&its).map(|r| r.put_back.len()), Some(1));
+        assert_eq!(std::fs::read_to_string(&its).expect("r"), "the task's");
     }
 }

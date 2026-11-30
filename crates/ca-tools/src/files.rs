@@ -242,7 +242,7 @@ impl Tool for WriteFile {
         {
             return Output::error(format!("{shown}: its folder could not be made: {e}"));
         }
-        ctx.checkpoints.before_write(&real);
+        ctx.checkpoints.before_write(&real, &ctx.owner);
         let bytes = text::encode(&content, enc);
         if let Err(e) = write_held(|| std::fs::write(&real, &bytes), held_open).await {
             return Output::error(format!("{shown}: {}", io_words(&e)));
@@ -328,7 +328,7 @@ impl Tool for EditFile {
         let at = text.find(&old).unwrap_or(0);
         let first_line = text[..at].matches('\n').count() + 1;
         let changed = if all { text.replace(&old, &new) } else { text.replacen(&old, &new, 1) };
-        ctx.checkpoints.before_write(&real);
+        ctx.checkpoints.before_write(&real, &ctx.owner);
         let bytes = text::encode(&changed, enc);
         if let Err(e) = write_held(|| std::fs::write(&real, &bytes), held_open).await {
             return Output::error(format!("{shown}: {}", io_words(&e)));

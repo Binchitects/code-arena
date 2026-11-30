@@ -85,6 +85,12 @@ const MODES: [(&str, &str); 4] = [
     ("yolo", "nothing asks: edits and commands run at once"),
 ];
 
+/// What `mode` lets run without asking, in the words the mode switch shows ("file edits run without asking; commands
+/// ask"); none for a name that is no mode.
+pub(crate) fn mode_lets(mode: &str) -> Option<&'static str> {
+    MODES.iter().find(|(name, _)| *name == mode).map(|(_, lets)| *lets)
+}
+
 /// The command that stops the turn, under VS Code's id.
 pub const STOP: &str = "workbench.action.chat.cancel";
 
@@ -221,8 +227,8 @@ fn welcome_line(folder: &str, mode: &str) -> String {
     let project = folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
     let place = if project.is_empty() { "this folder" } else { project };
     let what = format!("Code Arena reads and changes the code in {place}, and runs commands.");
-    match MODES.iter().find(|(name, _)| *name == mode) {
-        Some((name, lets)) => format!("{what} Mode {}: {lets}.", capital(name)),
+    match mode_lets(mode) {
+        Some(lets) => format!("{what} Mode {}: {lets}.", capital(mode)),
         None => what,
     }
 }

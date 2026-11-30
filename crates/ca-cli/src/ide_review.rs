@@ -412,6 +412,7 @@ async fn pass(
     }));
     let mut ctx = crew.ctx.clone();
     ctx.call = Some(format!("review-{run}"));
+    ctx.owner = ca_tools::Owner::Apart(format!("review {run}"));
     let tool = TaskTool::new(Arc::new(Mutex::new(Some(crew))));
     let o = tool.run(json!({"description": title, "prompt": prompt}), &ctx).await;
     let ended = end.lock().ok().and_then(|mut g| g.take());

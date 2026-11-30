@@ -370,9 +370,12 @@ impl Tool for TaskTool {
                 .map(|d| format!("\n\n# Your instructions ({})\n\n{}", d.name, d.instructions))
                 .unwrap_or_default()
         );
+        let owner = ctx.owner.within();
         let mut ctx = crew.ctx.clone();
         // Its own plan: never the session's.
         ctx.plan = Arc::new(ca_tools::plan::PlanBook::default());
+        // Whose work it is: the calling turn's, or the work apart that started it (not the crew's, read before).
+        ctx.owner = owner;
         let mut sub = Agent {
             gateway: crew.gateway.clone(),
             model: def

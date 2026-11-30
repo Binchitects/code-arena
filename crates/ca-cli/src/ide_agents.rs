@@ -19,9 +19,11 @@
 //!   person's next message.
 //!
 //! Event: `agent{id, call_id, title, assistant, status: working | done | failed | stopped, now, began, ms, tokens,
-//! calls, model, edits, yours}`, when a sub-agent begins, at each piece of its work (at most every
+//! calls, model, edits, yours, mode}`, when a sub-agent begins, at each piece of its work (at most every
 //! `ca_agent::task::SAY_EVERY` while it streams) and when it ends. `now` is what it is doing ("" once it ended),
-//! `began` when it began (milliseconds since 1970), `ms` how long it has worked, `tokens` how full its window got.
+//! `began` when it began (milliseconds since 1970), `ms` how long it has worked, `tokens` how full its window got,
+//! `mode` the mode it works in ("" until known: a task of the person's says it from the start, as resolved from the
+//! session's). `state` and `status` say `task_modes{reading, editing}`: the modes a new task would work in.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -362,6 +364,16 @@ fn row(t: &Task) -> Value {
         "model": t.model,
         "edits": t.edits,
         "yours": t.yours,
+        "mode": t.mode,
+    })
+}
+
+/// The modes a task of the person's works in from a session in `mode`, as `state` and `status` tell the New Task
+/// form: reading only, and when it may change files.
+pub fn modes(mode: ca_agent::Mode) -> Value {
+    json!({
+        "reading": crate::loops::unattended(mode, false).name(),
+        "editing": crate::loops::unattended(mode, true).name(),
     })
 }
 
@@ -556,6 +568,8 @@ async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: 
     crew.watch = Some(watch(book.clone(), sh.out.clone(), sh.session.clone(), kept.clone()));
     let mut ctx = crew.ctx.clone();
     ctx.call = Some(id.clone());
+    // Its commands and edits are its own: the session's Stop and rewind leave them alone.
+    ctx.owner = ca_tools::Owner::Apart(format!("task {id}"));
     let tool = ca_agent::task::TaskTool::new(Arc::new(Mutex::new(Some(crew))));
     let o = tool.run(json!({"description": asked.title, "prompt": asked.prompt}), &ctx).await;
     // It ended before its sub-agent began (no crew, no model): no news of it came.

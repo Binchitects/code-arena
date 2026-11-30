@@ -2,7 +2,7 @@
 //! "always" to in this session.
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use ca_tools::Kind;
 use serde_json::Value;
@@ -438,14 +438,18 @@ fn wildcard(pattern: &str, text: &str) -> bool {
 pub struct Rules {
     allow: Vec<Rule>,
     deny: Vec<Rule>,
+    /// What the session kept for its own reasons since the rules were read from `permissions` (a trusted server's
+    /// tools), as written.
+    trusted: Vec<String>,
+    /// What the person said in the session since then, in order: each rule as written, allowed, refused or (`None`)
+    /// taken away. Both are made again when the setting is read anew, so a change to it keeps them.
+    said: Vec<(String, Option<bool>)>,
 }
 
 impl Rules {
     /// A rule that refuses, for this session.
     pub fn deny(&mut self, rule: &str) {
-        if let Some(r) = Rule::parse(rule) {
-            self.deny.push(r);
-        }
+        self.say(rule, Some(false));
     }
 
     /// The rules as written: (allow, deny).
@@ -460,18 +464,47 @@ impl Rules {
     /// A rule taken away, for this session, from both lists, as it is written (`run_shell(npm test*)`): whether
     /// there was one.
     pub fn forget(&mut self, rule: &str) -> bool {
-        let Some(gone) = Rule::parse(rule) else { return false };
-        let same = |r: &Rule| r.tool == gone.tool && r.pattern == gone.pattern;
-        let before = self.allow.len() + self.deny.len();
-        self.allow.retain(|r| !same(r));
-        self.deny.retain(|r| !same(r));
-        self.allow.len() + self.deny.len() != before
+        self.say(rule, None)
     }
 
-    /// A rule kept for this session only (a trusted server's tools: `mcp__name__*`).
+    /// A rule the person allowed for this session.
     pub fn allow(&mut self, rule: &str) {
-        if let Some(r) = Rule::parse(rule) {
-            self.allow.push(r);
+        self.say(rule, Some(true));
+    }
+
+    /// A rule kept for this session for the session's own reasons (a trusted server's tools: `mcp__name__*`).
+    pub fn trust(&mut self, rule: &str) {
+        if Self::put(&mut self.allow, rule) {
+            self.trusted.push(rule.to_string());
+        }
+    }
+
+    /// What the person said of `rule`: allowed, refused, or (`None`) taken away from both lists. Whether a rule was
+    /// added, or one taken away.
+    fn say(&mut self, rule: &str, allow: Option<bool>) -> bool {
+        let Some(r) = Rule::parse(rule) else { return false };
+        let done = match allow {
+            Some(true) => Self::put(&mut self.allow, rule),
+            Some(false) => Self::put(&mut self.deny, rule),
+            None => {
+                let before = self.allow.len() + self.deny.len();
+                self.allow.retain(|x| *x != r);
+                self.deny.retain(|x| *x != r);
+                self.allow.len() + self.deny.len() != before
+            }
+        };
+        self.said.push((rule.to_string(), allow));
+        done
+    }
+
+    /// `rule` in `list`, once.
+    fn put(list: &mut Vec<Rule>, rule: &str) -> bool {
+        match Rule::parse(rule) {
+            Some(r) if !list.contains(&r) => {
+                list.push(r);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -485,7 +518,26 @@ impl Rules {
                 .filter_map(|r| r.as_str().and_then(Rule::parse))
                 .collect()
         };
-        Rules { allow: list("allow"), deny: list("deny") }
+        Rules { allow: list("allow"), deny: list("deny"), ..Rules::default() }
+    }
+
+    /// The rules with `permissions` as it reads now: what the session trusted and what the person said in it are
+    /// kept, as they were said.
+    pub fn renew(&self, setting: &Value) -> Self {
+        let mut r = Rules::from_setting(setting);
+        for t in &self.trusted {
+            r.trust(t);
+        }
+        r.carry(self);
+        r
+    }
+
+    /// What the person said in the session `from` holds here too: the same session prepared again, its own rules
+    /// read anew.
+    pub fn carry(&mut self, from: &Rules) {
+        for (rule, allow) in &from.said {
+            self.say(rule, *allow);
+        }
     }
 }
 
@@ -626,7 +678,9 @@ impl std::fmt::Debug for Laya {
 pub struct Policy {
     pub mode: Mode,
     pub rules: Rules,
-    always: HashSet<String>,
+    /// What was said "always" to, one set for the session: its copies (the crew, each sub-agent at work, a loop's
+    /// run) share it, so what is said in one holds in all at once. The mode and `contained` stay each copy's own.
+    always: Arc<RwLock<HashSet<String>>>,
     pub laya: Option<Laya>,
     /// How each tool's calls ask, as the person set it in Configure Tools: "ask" asks every call in every mode,
     /// "allow" runs a call that changes something unasked (Laya still makes a risky command ask).
@@ -638,7 +692,7 @@ pub struct Policy {
 
 impl Policy {
     pub fn new(mode: Mode, rules: Rules) -> Self {
-        Self { mode, rules, always: HashSet::new(), laya: None, approvals: Default::default(), contained: false }
+        Self { mode, rules, always: Arc::default(), laya: None, approvals: Default::default(), contained: false }
     }
 
     /// Whether code runs contained, from the sandbox its commands run in: only one with no network is.
@@ -680,7 +734,7 @@ impl Policy {
             return Decision::Run;
         }
         if self.rules.allow.iter().any(|r| r.matches_all(tool, subject))
-            || self.always_key(tool, kind, subject).is_some_and(|k| self.always.contains(&k))
+            || self.always_key(tool, kind, subject).is_some_and(|k| self.always.read().is_ok_and(|a| a.contains(&k)))
         {
             return Decision::Run;
         }
@@ -692,9 +746,11 @@ impl Policy {
 
     /// "Always", for this session: every file edit; a plain command of one part by its first two words, its
     /// program and subcommand (`npm test …`). Nothing is kept for a call [`Policy::always_text`] offers none.
-    pub fn remember(&mut self, tool: &str, kind: Kind, subject: &str) {
-        if let Some(k) = self.always_key(tool, kind, subject) {
-            self.always.insert(k);
+    pub fn remember(&self, tool: &str, kind: Kind, subject: &str) {
+        if let Some(k) = self.always_key(tool, kind, subject)
+            && let Ok(mut a) = self.always.write()
+        {
+            a.insert(k);
         }
     }
 
@@ -786,7 +842,7 @@ mod tests {
 
     #[test]
     fn always_covers_a_commands_first_two_words() {
-        let mut p = Policy::new(Mode::Ask, Rules::default());
+        let p = Policy::new(Mode::Ask, Rules::default());
         p.remember("run_shell", Kind::Shell, "npm test src/a");
         assert_eq!(p.decide("run_shell", Kind::Shell, "npm test src/b"), Decision::Run);
         assert_eq!(p.decide("run_shell", Kind::Shell, "npm publish"), Decision::Ask);
@@ -839,7 +895,7 @@ mod tests {
 
     #[test]
     fn always_says_what_it_spares_and_covers_one_way_of_waiting() {
-        let mut p = Policy::new(Mode::Ask, Rules::default());
+        let p = Policy::new(Mode::Ask, Rules::default());
         p.remember("run_shell", Kind::Shell, "[no time limit] npm test");
         assert_eq!(p.decide("run_shell", Kind::Shell, "[no time limit] npm test -- a"), Decision::Run);
         assert_eq!(p.decide("run_shell", Kind::Shell, "npm test -- a"), Decision::Ask);
@@ -939,7 +995,7 @@ mod tests {
 
     #[test]
     fn always_covers_one_plain_command_and_no_chain() {
-        let mut p = Policy::new(Mode::Ask, Rules::default());
+        let p = Policy::new(Mode::Ask, Rules::default());
         // Security finding 3: "always" on `npm test` and on `cd foo` covered anything chained after them.
         p.remember("run_shell", Kind::Shell, "npm test");
         p.remember("run_shell", Kind::Shell, "cd foo");
@@ -977,6 +1033,50 @@ mod tests {
         assert_eq!(p.decide("run_shell", Kind::Shell, "make && make install"), Decision::Ask);
         assert_eq!(p.decide("run_shell", Kind::Shell, "sh -c 'rm -rf ~'"), Decision::Ask);
         assert_eq!(p.decide("run_shell", Kind::Shell, "bash -lc 'rm -rf ~'"), Decision::Ask);
+    }
+
+    #[test]
+    fn what_is_said_always_holds_at_once_in_every_copy_and_each_keeps_its_own_mode() {
+        let session = Policy::new(Mode::Ask, Rules::default());
+        // The crew's copy, taken before the turn, as a sub-agent at work has it: in a mode of its own.
+        let mut sub = session.clone();
+        sub.mode = Mode::Plan;
+        let mut task = session.clone();
+        task.mode = Mode::AutoEdit;
+        session.remember("run_shell", Kind::Shell, "npm test");
+        assert_eq!(task.decide("run_shell", Kind::Shell, "npm test -- a"), Decision::Run, "said in the session");
+        task.remember("run_shell", Kind::Shell, "cargo build");
+        assert_eq!(session.decide("run_shell", Kind::Shell, "cargo build"), Decision::Run, "said in a sub-agent");
+        // Its mode is its own still: plan refuses what was said always to.
+        assert!(matches!(sub.decide("run_shell", Kind::Shell, "npm test"), Decision::Refuse(_)));
+        assert_eq!(session.mode, Mode::Ask);
+        // Another session's is its own.
+        let other = Policy::new(Mode::Ask, Rules::default());
+        assert_eq!(other.decide("run_shell", Kind::Shell, "npm test"), Decision::Ask);
+    }
+
+    #[test]
+    fn rules_read_anew_keep_what_the_session_trusted_and_what_the_person_said() {
+        let mut r = Rules::from_setting(&json!({"deny": ["run_shell(rm*)"]}));
+        r.trust("mcp__tickets__*");
+        r.allow("run_shell(npm test*)");
+        // The setting's rule taken away for this session.
+        assert!(r.forget("run_shell(rm*)"));
+        let now = r.renew(&json!({"deny": ["run_shell(rm*)", "read_file(.env*)"], "allow": ["edit_file"]}));
+        let (allow, deny) = now.written();
+        assert_eq!(allow, ["edit_file", "mcp__tickets__*", "run_shell(npm test*)"]);
+        assert_eq!(deny, ["read_file(.env*)"], "the new deny holds; the one taken away stays away");
+        // The same session prepared again (a hook trusted): its rules read anew, with what the person said in it; what
+        // the session trusted before is its new preparing's to say.
+        let mut again = Rules::from_setting(&json!({"deny": ["read_file(.env*)", "run_shell(curl*)"]}));
+        again.carry(&now);
+        assert_eq!(
+            again.written(),
+            (vec!["run_shell(npm test*)".to_string()], vec!["read_file(.env*)".to_string(), "run_shell(curl*)".into()])
+        );
+        // Said twice, kept once.
+        again.allow("run_shell(npm test*)");
+        assert_eq!(again.written().0.len(), 1);
     }
 
     #[test]

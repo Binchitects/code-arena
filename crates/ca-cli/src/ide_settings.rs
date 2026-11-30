@@ -564,7 +564,8 @@ impl Area for Here {
         match kind(m) {
             "_settings_read" => {
                 if let Some(now) = ctx.sh.kept.of::<Live>().seen().now.clone() {
-                    ctx.app.settings = (*now).clone();
+                    let before = std::mem::replace(&mut ctx.app.settings, (*now).clone());
+                    changed(ctx, &before);
                 }
             }
             "vscode_import" => {
@@ -573,7 +574,9 @@ impl Area for Here {
                 let from = ctx.sh.home.as_deref().map(vscode_file);
                 let reply = match from.map(|f| import(&f, &files.user, &ctx.app.settings, &keys)) {
                     Some(Ok(done)) => {
-                        ctx.app.settings = files.read(&ctx.app.settings);
+                        let now = files.read(&ctx.app.settings);
+                        let before = std::mem::replace(&mut ctx.app.settings, now);
+                        changed(ctx, &before);
                         kept(ctx.sh, &ctx.app.settings);
                         json!({"type": "vscode_imported", "keys": done})
                     }
@@ -588,6 +591,14 @@ impl Area for Here {
         }
         true
     }
+}
+
+/// The session takes what bears on its permissions at once (`session::settings_changed`), and says what could not.
+fn changed(ctx: &mut Ctx<'_>, before: &ca_settings::Settings) {
+    if let Some(said) = crate::session::settings_changed(ctx.p, ctx.app, before) {
+        crate::ide_ext::say(&ctx.sh.out, &said);
+    }
+    send(&ctx.sh.out, crate::ide::status(ctx.p, ctx.sh));
 }
 
 #[cfg(test)]
