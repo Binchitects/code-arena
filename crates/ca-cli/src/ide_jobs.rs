@@ -17,13 +17,21 @@
 //! - `job_stop{id}` [T]: the job stopped by its own store; answered by `job_stop{id, text | error}`, then `jobs`.
 //!   Arena has no way to stop a run (it goes on there); a schedule's run is stopped whichever process runs it, as
 //!   the Automation view's Stop does (`schedule_stop`).
+//! - `job_answer{id, ask, answer: yes | no}` [T]: the question a job at work waits on answered (a background task's
+//!   or a loop's run's: nobody watches them, so a call that would ask waits on the job's row, and the job reads
+//!   `waiting` with its `question` and that question's number, `ask`, which the answer names: a late or repeated
+//!   answer never settles the question after it). Yes lets that one call run; no ends the job as failed, with the reason. There
+//!   is no "always": an answer here never widens the mode. Answered by `job_answer{id, text | error}`, then `jobs`
+//!   (which is also sent as a job begins and ends waiting).
 //! - `job_open{id}` [T]: where the job is shown, answered by `job_open{id, kind, …}` with one of `job` (the
 //!   agent's command: `job_output{id}`), `terminal`, `debug_session`, `agent_task` (`agent_task{id}`), `log` (a
 //!   schedule run's output), `arena_run` (`arena_agent_run_get{run}`) or `loop`; or `job_open{id, error}`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use ca_agent::{Answer, Approver, Question};
 use ca_core::job::{Job, Kind, State};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -40,7 +48,7 @@ struct Swept(AtomicBool);
 
 impl Area for Here {
     const MESSAGES: &'static [(&'static str, Rule)] =
-        &[("jobs", Rule::Turn), ("job_stop", Rule::Turn), ("job_open", Rule::Turn)];
+        &[("jobs", Rule::Turn), ("job_stop", Rule::Turn), ("job_answer", Rule::Turn), ("job_open", Rule::Turn)];
 
     fn start(sh: &Shared) {
         if sh.kept.of::<Swept>().0.swap(true, Ordering::SeqCst) {
@@ -67,6 +75,14 @@ impl Area for Here {
                     send(&sh.out, message(&sh));
                 });
             }
+            "job_answer" => {
+                let reply = match answer(&sh, &id, m["ask"].as_u64(), m["answer"].as_str().unwrap_or("")) {
+                    Ok(text) => json!({"type": "job_answer", "id": id, "text": text}),
+                    Err(e) => json!({"type": "job_answer", "id": id, "error": e}),
+                };
+                // The list follows from the job, as its waiting ends.
+                send(&sh.out, reply);
+            }
             "job_open" => {
                 tokio::task::spawn_blocking(move || send(&sh.out, open(&sh, &id)));
             }
@@ -86,7 +102,7 @@ fn message(sh: &Shared) -> Value {
     json!({"type": "jobs", "items": list(sh)})
 }
 
-/// Every job, newest first: each store's own, read as it is now.
+/// Every job, newest first: each store's own, read as it is now, and waiting while a question of its waits.
 pub fn list(sh: &Shared) -> Vec<Job> {
     let mut all = shell_jobs(sh);
     all.extend(crate::ide_tasks::jobs(sh));
@@ -94,7 +110,104 @@ pub fn list(sh: &Shared) -> Vec<Job> {
     all.extend(crate::ide_agents::jobs(sh));
     all.extend(crate::ide_goal::loop_jobs(sh));
     all.extend(schedule_jobs(&sh.paths.config));
+    let asks = sh.kept.of::<crate::ide::Asks>();
+    for j in all.iter_mut().filter(|j| !j.state.ended()) {
+        if let Some((ask, q)) = asks.question(&j.id) {
+            (j.state, j.question, j.ask) = (State::Waiting, Some(q), Some(ask));
+        }
+    }
     merged(all, recorded(&sh.paths.jobs_dir()))
+}
+
+/// The faces told every job again (off the driver's loop: the list reads files).
+fn changed(sh: &Shared) {
+    let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+    let sh = sh.clone();
+    rt.spawn_blocking(move || send(&sh.out, message(&sh)));
+}
+
+/// `job_answer`: job `id`'s question `ask` answered yes or no. What was done, or why not.
+fn answer(sh: &Shared, id: &str, ask: Option<u64>, said: &str) -> Result<String, String> {
+    let a = match said {
+        "yes" => Answer::Yes,
+        "no" => Answer::No,
+        _ => return Err("Answer yes or no.".into()),
+    };
+    let asks = sh.kept.of::<crate::ide::Asks>();
+    let Some(ask) = ask else { return Err("Say which question: its ask, as the job's row has it.".into()) };
+    let question = asks.settle_job(id, ask, a).ok_or_else(|| {
+        match asks.question(id) {
+            Some(_) => "That question was answered: the job waits on another now.",
+            None => "That job waits for no answer.",
+        }
+        .to_string()
+    })?;
+    Ok(match a {
+        Answer::Yes => format!("Allowed once: {question}"),
+        _ => format!("Not allowed: {question}. Its run ends there, as failed."),
+    })
+}
+
+/// What a job's waiting is told to: its question as it begins to wait, `None` as it ends.
+pub type Told = Box<dyn Fn(Option<&str>) + Send + Sync>;
+
+/// Who a job that nobody watches asks (a background task of the person's, a loop's run): its question waits on
+/// the job's row until `job_answer` settles it, and the job reads waiting meanwhile. Yes lets that one call run
+/// (never "always": the mode is not widened); no ends the job, as failed, with the reason that `denied` gives.
+struct JobAsker {
+    job: String,
+    sh: Shared,
+    told: Told,
+    denied: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<String>>>,
+}
+
+/// The asker of job `job` (its id, `loop:2`), and where the reason comes when the person says no: the job then
+/// ends with it.
+pub fn asker(sh: &Shared, job: String, told: Told) -> (Arc<dyn Approver>, tokio::sync::oneshot::Receiver<String>) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let a = JobAsker { job, sh: sh.clone(), told, denied: std::sync::Mutex::new(Some(tx)) };
+    (Arc::new(a), rx)
+}
+
+/// Who the runs of the session's loops ask: each run's question waits on its loop's row (`loop:N`).
+pub fn loop_asking(sh: &Shared) -> crate::loops::Asking {
+    let sh = sh.clone();
+    Arc::new(move |id| asker(&sh, format!("{}:{id}", Kind::Loop.name()), Box::new(|_| {})))
+}
+
+/// A job's question while it waits: let go however its waiting ends (answered, or the job stopped meanwhile).
+struct Waiting<'a> {
+    asker: &'a JobAsker,
+    id: u64,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.asker.sh.kept.of::<crate::ide::Asks>().forget(self.id);
+        (self.asker.told)(None);
+        changed(&self.asker.sh);
+    }
+}
+
+#[async_trait::async_trait]
+impl Approver for JobAsker {
+    async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
+        // Whole: what is allowed is the call itself, not its first line.
+        let question = format!("{} {}", q.title, q.subject);
+        let (id, rx) = self.sh.kept.of::<crate::ide::Asks>().put(Some((self.job.clone(), question.clone())));
+        let waiting = Waiting { asker: self, id };
+        (self.told)(Some(&question));
+        changed(&self.sh);
+        let said = rx.await.unwrap_or(Answer::No);
+        drop(waiting);
+        if said == Answer::Yes {
+            return Some(Answer::Yes);
+        }
+        if let Some(tx) = self.denied.lock().ok().and_then(|mut d| d.take()) {
+            let _ = tx.send(format!("You did not allow it: {question}"));
+        }
+        Some(Answer::No)
+    }
 }
 
 /// What the stores hold, and the records of those they no longer hold (an IDE before this one ran them), newest

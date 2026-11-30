@@ -1092,7 +1092,7 @@ pub(crate) async fn command(
         "/commit" => ui.say(&crate::commit::command(rest, p, ui).await),
         "/loop" => {
             session::refresh_crew(p, ui);
-            ui.say(&crate::loops::command(rest, p))
+            ui.say(&crate::loops::command(rest, p, None))
         }
         "/goal" => {
             ui.say(&crate::goals::command(rest, p));

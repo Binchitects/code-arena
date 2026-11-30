@@ -110,7 +110,7 @@ impl Area for Here {
                 let every = m["every"].as_str().unwrap_or("").to_string();
                 let added = loop_of(m).and_then(|(secs, prompt, edits)| {
                     crate::session::refresh_crew(ctx.p, ctx.p.ui);
-                    crate::loops::add(ctx.p, secs, prompt, edits)
+                    crate::loops::add(ctx.p, secs, prompt, edits, Some(crate::ide_jobs::loop_asking(ctx.sh)))
                 });
                 let mut reply = match added {
                     Ok(id) => {
@@ -153,7 +153,7 @@ impl Area for Here {
             }
             "/loop" => {
                 crate::session::refresh_crew(ctx.p, ctx.p.ui);
-                say(&out, &crate::loops::command(rest, ctx.p));
+                say(&out, &crate::loops::command(rest, ctx.p, Some(crate::ide_jobs::loop_asking(ctx.sh))));
                 loops_changed(ctx);
             }
             _ => return,

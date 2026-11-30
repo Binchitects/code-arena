@@ -261,3 +261,68 @@ async fn an_error_before_the_answer_is_a_json_result_too() {
     let out = code_arena(home.path()).args(["-p", "hi", "-C"]).arg(folder.path()).output().expect("runs");
     assert_eq!((out.status.code(), out.stdout.len()), (Some(1), 0));
 }
+
+#[tokio::test]
+async fn a_run_taken_up_again_lets_the_call_allowed_once_run_once_and_refuses_every_other() {
+    // The first run is refused the edit; the second, taken up with that call allowed, makes it, then tries another
+    // edit and the same one again: both are refused, in the same mode.
+    let first = gateway(vec![writes("w1", "x.txt"), says("I could not write it.")]).await;
+    let home = tempfile::tempdir().expect("home");
+    let folder = tempfile::tempdir().expect("folder");
+    let mut c = code_arena(home.path());
+    c.args(["-p", "write x.txt", "--mode", "ask", "--output", "json", "-C"]).arg(folder.path());
+    signed_in(&mut c, &first.uri());
+    let out = c.output().expect("runs");
+    assert_eq!(out.status.code(), Some(NEEDS_DECISION), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).expect("json");
+    let session = v["session"].as_str().expect("session").to_string();
+    let waited = &v["needs_decision"][0];
+    let call = format!("{} {}", waited["tool"].as_str().expect("tool"), waited["subject"].as_str().expect("subject"));
+    assert_eq!(call, "write_file x.txt");
+
+    let again = gateway(vec![
+        writes("w2", "x.txt"),
+        writes("w3", "y.txt"),
+        calls("w4", "write_file", json!({"path": "x.txt", "content": "again\n"})),
+        says("Wrote x.txt."),
+    ])
+    .await;
+    let mut c = code_arena(home.path());
+    c.args(["-p", "Go on.", "--resume", &session, "--allow-once", &call, "--mode", "ask", "--output", "json", "-C"])
+        .arg(folder.path());
+    signed_in(&mut c, &again.uri());
+    let out = c.output().expect("runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(NEEDS_DECISION), "stdout: {stdout}\nstderr: {stderr}");
+    let v: Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(v["session"], session.as_str(), "the same session: {v}");
+    assert_eq!(std::fs::read_to_string(folder.path().join("x.txt")).expect("written"), "hi\n", "once only");
+    assert!(!folder.path().join("y.txt").exists(), "another call stays refused");
+    let waiting: Vec<(&str, &str)> = v["needs_decision"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|w| (w["tool"].as_str().unwrap_or(""), w["subject"].as_str().unwrap_or("")))
+        .collect();
+    assert_eq!(waiting, [("write_file", "y.txt"), ("write_file", "x.txt")], "{v}");
+    // The model was told what it may do.
+    let asked = again.received_requests().await.expect("requests");
+    let turn = asked.iter().find(|r| r.url.path() == "/v1/chat/completions").expect("asked the model");
+    let request: Value = serde_json::from_slice(&turn.body).expect("json");
+    assert!(request.to_string().contains("the person allows this call once"), "{request}");
+}
+
+#[test]
+fn a_call_allowed_once_needs_a_run_taken_up_again() {
+    let home = tempfile::tempdir().expect("home");
+    let mut c = code_arena(home.path());
+    c.args(["-p", "go", "--allow-once", "write_file x.txt", "--output", "json"]);
+    signed_in(&mut c, "http://127.0.0.1:9");
+    let out = c.output().expect("runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(v["is_error"], true, "{v}");
+    assert!(v["result"].as_str().is_some_and(|r| r.contains("--resume SESSION")), "{v}");
+}

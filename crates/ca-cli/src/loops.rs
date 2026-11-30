@@ -1,8 +1,9 @@
 //! Loops: a prompt run every so often as a background sub-agent while the session is open (`/loop 30m PROMPT`). A
 //! run never overlaps the one before it (it is skipped, and counted); its report reaches the agent with the person's
-//! next message, and the person sees a line of it at the prompt. Nobody is there to answer a question, so a loop only
-//! reads, or with `--edits` edits files too as far as the session's mode allows (its commands are refused, but for
-//! those a kept rule or an "always" said in the session covers). Loops end
+//! next message, and the person sees a line of it at the prompt. A loop only reads, or with `--edits` edits files too
+//! as far as the session's mode allows. Nobody watches a run, so in the terminal what it would ask is refused (its
+//! commands, but for those a kept rule or an "always" said in the session covers); in the IDE the question waits on
+//! the loop's job row (`ide_jobs`' `job_answer`): yes lets that one call run, no ends that run as failed. Loops end
 //! with the session, and a loop that ends takes its run at work with it.
 
 use std::future::Future;
@@ -40,6 +41,11 @@ impl Drop for Loop {
 /// The loops' reports, waiting for the person's next message.
 pub type Reports = Arc<Mutex<Vec<String>>>;
 
+/// Who a run of loop N asks (the IDE's: its question waits on the loop's job row), and where the reason comes when
+/// the person says no; none in the terminal, where nobody can be asked.
+pub type Asking =
+    Arc<dyn Fn(u32) -> (Arc<dyn ca_agent::Approver>, tokio::sync::oneshot::Receiver<String>) + Send + Sync>;
+
 /// The mode a sub-agent works in when nobody is there to answer it (a loop's run, the person's background task): plan
 /// when it only reads, and otherwise never past the session's own mode nor past auto-edit, since none of its commands
 /// can be asked about. Plan stays plan, and ask still asks, so its edits are refused there too.
@@ -59,8 +65,8 @@ pub fn plan_refuses(session: Mode, edits: bool, what: &str) -> Result<(), String
     Ok(())
 }
 
-/// `/loop`, `/loop EVERY [--edits] PROMPT`, `/loop stop N`.
-pub fn command(rest: &str, p: &mut Prepared) -> String {
+/// `/loop`, `/loop EVERY [--edits] PROMPT`, `/loop stop N`; with `asking`, its runs' questions wait to be answered.
+pub fn command(rest: &str, p: &mut Prepared, asking: Option<Asking>) -> String {
     let words: Vec<&str> = rest.split_whitespace().collect();
     match words.as_slice() {
         [] => {
@@ -99,17 +105,20 @@ pub fn command(rest: &str, p: &mut Prepared) -> String {
             if prompt.is_empty() {
                 return "/loop 30m PROMPT: and what it does.".into();
             }
-            let id = match add(p, secs, prompt.clone(), edits) {
+            let asks = asking.is_some();
+            let id = match add(p, secs, prompt.clone(), edits, asking) {
                 Ok(id) => id,
                 Err(e) => return e,
             };
             format!(
                 "Loop {id}: every {}, {}: {prompt}. Its first run starts now; /loop stop {id} ends it.",
                 interval_words(secs),
-                if edits {
-                    "editing files as the session's mode allows (its commands are refused unless a kept rule or an \"always\" said in the session covers them)"
-                } else {
-                    "reading only"
+                match (edits, asks) {
+                    (true, true) =>
+                        "editing files as the session's mode allows (what it would ask waits on its job for your answer)",
+                    (true, false) =>
+                        "editing files as the session's mode allows (its commands are refused unless a kept rule or an \"always\" said in the session covers them)",
+                    (false, _) => "reading only",
                 }
             )
         }
@@ -117,8 +126,9 @@ pub fn command(rest: &str, p: &mut Prepared) -> String {
 }
 
 /// A loop added (its first run starts now): its number, or why it may not start in the session's mode. The crew is
-/// the session's as it is now (`session::refresh_crew` first), and each run reads it again.
-pub fn add(p: &mut Prepared, secs: u64, prompt: String, edits: bool) -> Result<u32, String> {
+/// the session's as it is now (`session::refresh_crew` first), and each run reads it again. Its runs ask through
+/// `asking`, or refuse what would ask.
+pub fn add(p: &mut Prepared, secs: u64, prompt: String, edits: bool, asking: Option<Asking>) -> Result<u32, String> {
     plan_refuses(p.agent.policy.mode, edits, "a loop")?;
     let id = p.loops.iter().map(|l| l.id).max().unwrap_or(0) + 1;
     let s = Session {
@@ -126,6 +136,7 @@ pub fn add(p: &mut Prepared, secs: u64, prompt: String, edits: bool) -> Result<u
         ctx: p.agent.ctx.clone(),
         reports: p.loop_reports.clone(),
         notices: p.notices.clone(),
+        asking,
     };
     p.loops.push(begin(s, id, secs, prompt, edits));
     Ok(id)
@@ -139,12 +150,13 @@ pub fn stop(p: &mut Prepared, id: u32) -> bool {
 }
 
 /// What a loop's runs work with: the session's crew (read again at each run, so that a run starts from the session's
-/// mode as it is then), its context, and where the reports go.
+/// mode as it is then), its context, where the reports go, and who its runs ask.
 struct Session {
     crew: Arc<Mutex<Option<Crew>>>,
     ctx: Context,
     reports: Reports,
     notices: Notices,
+    asking: Option<Asking>,
 }
 
 fn begin(mut s: Session, id: u32, secs: u64, prompt: String, edits: bool) -> Loop {
@@ -179,16 +191,34 @@ fn start(
                         skipped.fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
-                    // Its own crew: nobody answers a question, so it reads only, or edits as far as the session's
-                    // mode allows now, with no command a kept rule or an "always" does not cover.
+                    // Its own crew: nobody watches it, so it reads only, or edits as far as the session's mode
+                    // allows now. What would ask waits for the person's answer where they can give one, and is
+                    // refused where not (no command a kept rule or an "always" does not cover).
                     let Some(mut own) = s.crew.lock().ok().and_then(|c| c.clone()) else { continue };
                     own.policy.mode = unattended(own.policy.mode, edits);
-                    own.approver = Arc::new(ca_agent::NoAsking);
+                    let denied = match &s.asking {
+                        Some(asking) => {
+                            let (approver, denied) = asking(id);
+                            own.approver = approver;
+                            Some(denied)
+                        }
+                        None => {
+                            own.approver = Arc::new(ca_agent::NoAsking);
+                            None
+                        }
+                    };
                     own.say = Arc::new(|_| {});
                     let (prompt, ctx) = (prompt.clone(), s.ctx.clone());
                     run = Some(Box::pin(async move {
                         let t = ca_agent::task::TaskTool::new(Arc::new(Mutex::new(Some(own))));
-                        t.run(serde_json::json!({"description": format!("loop {id}"), "prompt": prompt}), &ctx).await
+                        let work = t.run(serde_json::json!({"description": format!("loop {id}"), "prompt": prompt}), &ctx);
+                        let Some(mut denied) = denied else { return work.await };
+                        // The person said no to a call it waited on: the run ends there, as failed.
+                        tokio::select! {
+                            biased;
+                            Ok(why) = &mut denied => Output::error(format!("The run ended:\n{why}")),
+                            o = work => o,
+                        }
                     }));
                 }
                 Some(o) = async { Some(run.as_mut()?.await) }, if run.is_some() => {
@@ -286,6 +316,8 @@ mod tests {
         reached: Arc<Notify>,
         go: Arc<Notify>,
         alive: mpsc::Receiver<()>,
+        /// Who its runs ask: none, as in the terminal.
+        asking: Option<Asking>,
     }
 
     async fn rig(mode: Mode) -> Rig {
@@ -342,6 +374,7 @@ mod tests {
             reached,
             go,
             alive,
+            asking: None,
         }
     }
 
@@ -353,6 +386,7 @@ mod tests {
                 ctx: self.ctx.clone(),
                 reports: self.reports.clone(),
                 notices: self.notices.clone(),
+                asking: self.asking.clone(),
             };
             begin(s, 1, 3600, "tidy the notes".into(), true)
         }
@@ -493,5 +527,56 @@ mod tests {
         r.let_go().await;
         assert!(!r.made(), "no edit after the stop");
         assert_eq!(r.told(), (0, 0), "no report after the stop");
+    }
+
+    /// Says yes to every question, or no with the reason, as the IDE's job asker does once the person answers; and
+    /// keeps what it was asked about.
+    struct Says {
+        yes: bool,
+        denied: Mutex<Option<tokio::sync::oneshot::Sender<String>>>,
+        asked: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ca_agent::Approver for Says {
+        async fn ask(&self, q: &ca_agent::Question<'_>) -> Option<ca_agent::Answer> {
+            self.asked.lock().expect("asked").push(q.subject.to_string());
+            if self.yes {
+                return Some(ca_agent::Answer::Yes);
+            }
+            if let Some(tx) = self.denied.lock().expect("denied").take() {
+                let _ = tx.send(format!("You did not allow it: {}", q.subject));
+            }
+            Some(ca_agent::Answer::No)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_loops_run_asks_where_someone_can_answer_and_a_no_ends_that_run_as_failed() {
+        for yes in [true, false] {
+            let mut r = rig(Mode::Ask).await;
+            let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+            let kept = asked.clone();
+            r.asking = Some(Arc::new(move |id| {
+                assert_eq!(id, 1, "asked as its loop");
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let says = Says { yes, denied: Mutex::new(Some(tx)), asked: kept.clone() };
+                (Arc::new(says) as Arc<dyn ca_agent::Approver>, rx)
+            }));
+            let l = r.begin();
+            r.reached().await;
+            r.let_go().await;
+            assert_eq!(*asked.lock().expect("asked"), ["made.txt"], "ask mode: the edit is asked about");
+            assert_eq!(r.made(), yes, "the edit lands only when allowed");
+            assert_eq!(l.last.load(Ordering::Relaxed), if yes { 1 } else { 2 }, "yes: {yes}");
+            let reports = r.reports.lock().expect("reports");
+            if yes {
+                assert!(reports[0].contains("Done."), "{reports:?}");
+            } else {
+                assert!(reports[0].contains("The run ended:\nYou did not allow it: made.txt"), "{reports:?}");
+                let notices = r.notices.lock().expect("notices");
+                assert_eq!(notices[0], (true, "Loop 1 ran (1): You did not allow it: made.txt".to_string()));
+            }
+        }
     }
 }

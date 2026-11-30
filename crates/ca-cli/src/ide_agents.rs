@@ -13,10 +13,11 @@
 //!   and its `agent` event follows once it has.
 //! - `agent_task_new{prompt, title?, assistant?, edits}` [T]: a background task of the person's own, run as a
 //!   sub-agent beside the session (as one of Arena's assistants, by its id, or as Code Arena's own). It reads only,
-//!   or with `edits` changes files and runs commands as the session's mode allows, never asking: what it would ask is
-//!   refused (not in plan mode, and one such task at a time). Answered by `agent_task_new{id, text}` once it is in
-//!   the list, or `agent_task_new{error}`; its `agent` events follow, and its report reaches the agent with the
-//!   person's next message.
+//!   or with `edits` changes files and runs commands as the session's mode allows (not in plan mode, and one such
+//!   task at a time). A call that would ask waits on its job's row: the job reads waiting with its question (its
+//!   `now` says it too) until `job_answer` (`ide_jobs`) allows that call once, or says no and so ends the task as
+//!   failed. Answered by `agent_task_new{id, text}` once it is in the list, or `agent_task_new{error}`; its `agent`
+//!   events follow, and its report reaches the agent with the person's next message.
 //!
 //! Event: `agent{id, call_id, title, assistant, status: working | done | failed | stopped, now, began, ms, tokens,
 //! calls, model, edits, yours, mode}`, when a sub-agent begins, at each piece of its work (at most every
@@ -529,7 +530,7 @@ fn new_task(sh: &Shared, m: &Value) -> Value {
 }
 
 /// The person's task at work: as their assistant (when they chose one), reading only or as far as the mode allows
-/// (`loops::unattended`), never asking. Its report waits for the person's next message.
+/// (`loops::unattended`), its questions waiting on its job's row. Its report waits for the person's next message.
 async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: Asked, mode: ca_agent::Mode) {
     let book = sh.kept.of::<Book>();
     let kept = Record::of(&sh);
@@ -583,7 +584,8 @@ async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: 
         return end("stopped", "Stopped by you.".into());
     }
     crew.policy.mode = crate::loops::unattended(mode, asked.edits);
-    crew.approver = Arc::new(ca_agent::NoAsking);
+    let (approver, mut denied) = crate::ide_jobs::asker(&sh, job_id(&sh.session, &id), waits(&sh, &id));
+    crew.approver = approver;
     crew.say = Arc::new(|_| {});
     crew.watch = Some(watch(book.clone(), sh.out.clone(), sh.session.clone(), kept.clone()));
     let mut ctx = crew.ctx.clone();
@@ -591,7 +593,26 @@ async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: 
     // Its commands and edits are its own: the session's Stop and rewind leave them alone.
     ctx.owner = ca_tools::Owner::Apart(apart(&id));
     let tool = ca_agent::task::TaskTool::new(Arc::new(Mutex::new(Some(crew))));
-    let o = tool.run(json!({"description": asked.title, "prompt": asked.prompt}), &ctx).await;
+    let work = tool.run(json!({"description": asked.title, "prompt": asked.prompt}), &ctx);
+    tokio::pin!(work);
+    let o = tokio::select! {
+        biased;
+        // The person said no to a call it waited on: it ends there, as failed (told first, so its own end as
+        // stopped changes nothing), and so do its commands.
+        Ok(why) = &mut denied => {
+            end("failed", why.clone());
+            let stop = book.with(|b| b.iter().find(|t| t.id == id && t.session == sh.session).map(|t| t.stop.clone()));
+            if let Some(stop) = stop {
+                stop.ask();
+            }
+            if let Some(jobs) = &sh.jobs {
+                jobs.stop_apart(&apart(&id));
+            }
+            let _ = (&mut work).await;
+            ca_tools::Output::error(why)
+        }
+        o = &mut work => o,
+    };
     // It ended before its sub-agent began (no crew, no model): no news of it came.
     if book.with(|b| b.iter().any(|t| t.id == id && t.session == sh.session && t.status == "working")) {
         end("failed", o.text.clone());
@@ -603,6 +624,29 @@ async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: 
     if let Ok(mut q) = sh.notices.lock() {
         q.push((o.is_error, format!("Your task {} ended: {first}", asked.title)));
     }
+}
+
+/// The job id of `session`'s task `id`, as `job_of` makes it.
+fn job_id(session: &str, id: &str) -> String {
+    format!("{}:{session}/{id}", ca_core::job::Kind::SubAgent.name())
+}
+
+/// What the person's task `id` says while a call of its waits for them: its `now`, told to the faces.
+fn waits(sh: &Shared, id: &str) -> crate::ide_jobs::Told {
+    let (book, out, session, id) = (sh.kept.of::<Book>(), sh.out.clone(), sh.session.clone(), id.to_string());
+    Box::new(move |question: Option<&str>| {
+        let r = book.with(|b| {
+            let t = b.iter_mut().find(|t| t.id == id && t.session == session && t.status == "working")?;
+            t.now = match question {
+                Some(q) => format!("Waits for you: {q}"),
+                None => "Working…".into(),
+            };
+            Some(row(t))
+        });
+        if let Some(r) = r {
+            send(&out, r);
+        }
+    })
 }
 
 /// A report's first line of words, short: after the line that says who reports ("sub-agent reports (…):").

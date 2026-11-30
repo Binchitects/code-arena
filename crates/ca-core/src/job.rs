@@ -102,6 +102,10 @@ pub struct Job {
     /// What it waits to be told, while it waits.
     #[serde(default)]
     pub question: Option<String>,
+    /// The number of the question it waits on, where it can be answered here (`job_answer{id, ask}`): an answer
+    /// carries it, so a late or repeated one never settles the question that follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<u64>,
 }
 
 impl Job {
@@ -118,6 +122,7 @@ impl Job {
             ended_ms: None,
             result: None,
             question: None,
+            ask: None,
         }
     }
 

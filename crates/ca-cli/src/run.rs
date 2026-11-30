@@ -1,12 +1,14 @@
 //! `-p`: one answer, printed, then out. The answer on stdout, the progress on stderr. It cannot ask, so what would
-//! ask is refused unless the mode allows it; such a run ends with [`NEEDS_DECISION`] and lists those calls.
+//! ask is refused unless the mode allows it; such a run ends with [`NEEDS_DECISION`] and lists those calls. Taken
+//! up again with `--resume SESSION --allow-once 'TOOL SUBJECT'`, the one call the person allowed runs, once; every
+//! other is refused as before, and the mode is the same.
 
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::bail;
-use ca_agent::{Call, Events, NoAsking};
+use ca_agent::{Answer, Approver, Call, Events, Question};
 use ca_tools::Output;
 use serde_json::json;
 
@@ -73,6 +75,40 @@ pub struct RunArgs {
     pub carry_plan: bool,
     /// `--goal TEXT`: the run works until the goal is met.
     pub goal: Option<String>,
+    /// `--allow-once 'TOOL SUBJECT'`: the call a run before this one could not ask about, allowed once.
+    pub allow_once: Option<String>,
+}
+
+/// What a run that cannot ask answers: no, but for the call the person allowed (`--allow-once`), the first time
+/// it is asked about. The tool and the whole subject must match, so a call cut short or another is refused.
+struct AllowOnce {
+    allowed: Option<(String, String)>,
+    used: std::sync::atomic::AtomicBool,
+}
+
+impl AllowOnce {
+    /// `TOOL SUBJECT`, as `needs_decision` names a call: the tool, a space, the subject.
+    fn new(call: Option<&str>) -> anyhow::Result<AllowOnce> {
+        let allowed = match call {
+            None => None,
+            Some(c) => match c.split_once(' ') {
+                Some((tool, subject)) if !tool.is_empty() && !subject.is_empty() => {
+                    Some((tool.to_string(), subject.to_string()))
+                }
+                _ => bail!("--allow-once 'TOOL SUBJECT': the call as the run's needs_decision names it"),
+            },
+        };
+        Ok(AllowOnce { allowed, used: Default::default() })
+    }
+}
+
+#[async_trait::async_trait]
+impl Approver for AllowOnce {
+    async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
+        let (tool, subject) = self.allowed.as_ref()?;
+        let it = q.tool == tool && q.subject == subject;
+        (it && !self.used.swap(true, std::sync::atomic::Ordering::SeqCst)).then_some(Answer::Yes)
+    }
 }
 
 /// The progress of a turn on stderr; the answer's words on stdout as they come (text output).
@@ -210,6 +246,16 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         bail!("the prompt is empty");
     }
     let goal = args.goal.as_deref().map(crate::goals::parse).transpose().map_err(anyhow::Error::msg)?;
+    let once = AllowOnce::new(args.allow_once.as_deref())?;
+    if once.allowed.is_some() && matches!(args.resume, Resume::New) {
+        bail!("--allow-once lets a call of a run taken up again run: give --resume SESSION");
+    }
+    // The model is told what it may do now, as the person allowed it.
+    let allowed = once.allowed.as_ref().map(|(tool, subject)| {
+        format!(
+            "(Code Arena: the person allows this call once, which an earlier run could not ask about: {tool} {subject})"
+        )
+    });
     let opts = Opts {
         cwd: args.cwd,
         add_dirs: args.add_dirs,
@@ -221,13 +267,17 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         modelless: false,
         kept_account: false,
     };
-    let mut p = session::prepare(app, &opts, Arc::new(NoAsking), args.resume).await?;
+    let mut p = session::prepare(app, &opts, Arc::new(once), args.resume).await?;
     let model = p.agent.model.clone();
     // `-p "/NAME words"`: a command or a skill of the project's or yours.
     let prompt = if prompt.trim_start().starts_with('/') {
         ca_agent::library::load(&p.sources).slash(prompt.trim()).unwrap_or(prompt)
     } else {
         prompt
+    };
+    let prompt = match allowed {
+        Some(said) => format!("{said}\n\n{prompt}"),
+        None => prompt,
     };
     let mut progress = Progress::new(ui, args.output == OutputFormat::Text);
     progress.plan = vec![p.agent.ctx.plan.clone()];
@@ -338,20 +388,21 @@ fn say_refused(ui: Ui, refused: &[ca_agent::Refused], mode: ca_agent::Mode, sess
         refused.len()
     )));
     for r in refused {
-        ui.say(&format!("  {} {}", r.tool, r.subject));
+        let first: String = r.subject.lines().next().unwrap_or("").chars().take(200).collect();
+        ui.say(&format!("  {} {first}", r.tool));
     }
     ui.say(&ui.dim(&refused_hint(mode, session)));
 }
 
-/// How the person lets refused calls run. In yolo mode no other mode would: what asked there (Laya, a hook, a tool
-/// set to ask, stopping a command) asks in every mode.
+/// How the person lets refused calls run: one of them, once, in the same mode (`--allow-once`), or more in a wider
+/// mode. In yolo mode no other mode would: what asked there (Laya, a hook, a tool set to ask, stopping a command)
+/// asks in every mode.
 fn refused_hint(mode: ca_agent::Mode, session: &str) -> String {
+    let once = format!("--resume {session} --allow-once 'TOOL SUBJECT' lets one of them run, once, in the same mode");
     if mode == ca_agent::Mode::Yolo {
-        format!("They ask in every mode: take them up with --resume {session}.")
+        format!("They ask in every mode: {once}.")
     } else {
-        format!(
-            "Run again with --mode auto-edit (edits) or --mode yolo (commands too), or take it up with --resume {session}."
-        )
+        format!("{once}; or run again with --mode auto-edit (edits) or --mode yolo (commands too).")
     }
 }
 
@@ -401,12 +452,39 @@ pub fn usage_line(out: &ca_agent::TurnOutcome) -> String {
 mod tests {
     use super::*;
 
+    fn asked<'a>(tool: &'a str, subject: &'a str, args: &'a serde_json::Value) -> Question<'a> {
+        Question {
+            tool,
+            subject,
+            title: "Allow it?",
+            arguments: args,
+            always: None,
+            risk: None,
+            timeless: false,
+            background: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_call_allowed_once_runs_once_and_only_it() {
+        let v = json!({});
+        let once = AllowOnce::new(Some("run_shell cargo test --all")).expect("read");
+        assert_eq!(once.ask(&asked("run_shell", "cargo test", &v)).await, None, "another command");
+        assert_eq!(once.ask(&asked("write_file", "cargo test --all", &v)).await, None, "another tool");
+        assert_eq!(once.ask(&asked("run_shell", "cargo test --all\nrm -rf x", &v)).await, None, "more than it");
+        assert_eq!(once.ask(&asked("run_shell", "cargo test --all", &v)).await, Some(Answer::Yes));
+        assert_eq!(once.ask(&asked("run_shell", "cargo test --all", &v)).await, None, "once only");
+        let none = AllowOnce::new(None).expect("read");
+        assert_eq!(none.ask(&asked("run_shell", "cargo test --all", &v)).await, None, "-p alone asks nobody");
+        assert!(AllowOnce::new(Some("write_file")).is_err());
+    }
+
     #[test]
     fn the_hint_offers_another_mode_only_where_one_would_let_the_call_run() {
         let ask = refused_hint(ca_agent::Mode::Ask, "s1");
-        assert!(ask.contains("--mode auto-edit") && ask.contains("--resume s1"), "{ask}");
+        assert!(ask.contains("--mode auto-edit") && ask.contains("--resume s1 --allow-once 'TOOL SUBJECT'"), "{ask}");
         let yolo = refused_hint(ca_agent::Mode::Yolo, "s1");
         assert!(!yolo.contains("--mode"), "{yolo}");
-        assert!(yolo.contains("--resume s1"), "{yolo}");
+        assert!(yolo.contains("--resume s1 --allow-once 'TOOL SUBJECT'"), "{yolo}");
     }
 }

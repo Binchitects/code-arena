@@ -92,6 +92,10 @@ struct Cli {
     /// Goal mode: work until this goal is met (with -p: the run ends when it is met, stops or is out of budget).
     #[arg(long, value_name = "TEXT")]
     goal: Option<String>,
+    /// With -p and --resume: the one call an earlier run could not ask about runs, once ('TOOL SUBJECT', as its
+    /// needs_decision names it); every other call is refused as before, in the same mode.
+    #[arg(long = "allow-once", value_name = "CALL", requires = "print")]
+    allow_once: Option<String>,
     /// Start the conversation in one of your chats in Arena: its number in /web's list, or its id.
     #[arg(long, value_name = "N|ID")]
     web: Option<String>,
@@ -292,6 +296,7 @@ struct Common {
     carry_plan: bool,
     web: Option<String>,
     goal: Option<String>,
+    allow_once: Option<String>,
 }
 
 fn cli_opts(c: &Common) -> session::Opts {
@@ -354,6 +359,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         carry_plan: cli.carry_plan,
         web: cli.web,
         goal: cli.goal,
+        allow_once: cli.allow_once,
     };
     match cli.command {
         Some(Command::Login { provider, kind, url, user, gateway, ca }) => {
@@ -462,6 +468,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                         resume,
                         carry_plan: cli_common.carry_plan,
                         goal: cli_common.goal.clone(),
+                        allow_once: cli_common.allow_once.clone(),
                     },
                 )
                 .await

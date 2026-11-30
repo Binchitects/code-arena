@@ -239,7 +239,7 @@ pub struct TurnOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
     pub tool: String,
-    /// What it was about (a path, a command): its first line, 200 characters at most.
+    /// What it was about (a path, a command), whole: what `-p --allow-once` is given to let it run.
     pub subject: String,
     /// The question's title ("Edit a file").
     pub title: String,
@@ -1228,9 +1228,8 @@ impl Agent {
 
     /// A call that could not ask, kept for the turn's outcome (a retried one once).
     fn note_refused(&mut self, tool: &str, subject: &str, title: &str) {
-        let first: String = subject.lines().next().unwrap_or("").chars().take(200).collect();
-        if !self.refused.iter().any(|r| r.tool == tool && r.subject == first) {
-            self.refused.push(Refused { tool: tool.into(), subject: first, title: title.into() });
+        if !self.refused.iter().any(|r| r.tool == tool && r.subject == subject) {
+            self.refused.push(Refused { tool: tool.into(), subject: subject.into(), title: title.into() });
         }
     }
 

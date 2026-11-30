@@ -60,23 +60,81 @@ const LICENSE_TEXT: &str = include_str!("../../../LICENSE");
 /// What one tool result shows in the page at most.
 const SHOWN_RESULT: usize = 4000;
 
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Answer>>>>;
+/// The questions that wait for the person: the turn's, shown as cards in the thread and settled by `answer{id}`,
+/// and those of the jobs at work beside it (a background task's, a loop's run's), each with its job's id and
+/// settled by `job_answer{id}` (`ide_jobs`). A turn's end lets go of its own questions, not the jobs'.
+#[derive(Default)]
+pub(crate) struct Asks {
+    waiting: Mutex<HashMap<u64, Waits>>,
+    next: AtomicU64,
+}
+
+/// A question that waits: where its answer goes, and the job it holds with its question, for a job's.
+struct Waits {
+    tx: oneshot::Sender<Answer>,
+    job: Option<(String, String)>,
+}
+
+impl Asks {
+    fn held(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Waits>> {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A question put, the turn's or job `job`'s (its id and its question): its number, and where its answer comes.
+    pub(crate) fn put(&self, job: Option<(String, String)>) -> (u64, oneshot::Receiver<Answer>) {
+        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, rx) = oneshot::channel();
+        self.held().insert(id, Waits { tx, job });
+        (id, rx)
+    }
+
+    /// The turn's question `id` answered; false when none of the turn's waits by that number.
+    fn settle(&self, id: u64, answer: Answer) -> bool {
+        let mut held = self.held();
+        if held.get(&id).is_none_or(|w| w.job.is_some()) {
+            return false;
+        }
+        held.remove(&id).is_some_and(|w| w.tx.send(answer).is_ok())
+    }
+
+    /// Job `job`'s question `id` answered: what it asked. None when the job waits on no question by that number (a
+    /// late or repeated answer), so it never settles a later question of the same job.
+    pub(crate) fn settle_job(&self, job: &str, id: u64, answer: Answer) -> Option<String> {
+        let mut held = self.held();
+        if !held.get(&id).is_some_and(|w| w.job.as_ref().is_some_and(|(j, _)| j == job)) {
+            return None;
+        }
+        let w = held.remove(&id)?;
+        w.tx.send(answer).ok()?;
+        w.job.map(|(_, question)| question)
+    }
+
+    /// Question `id` let go: its asking ended another way.
+    pub(crate) fn forget(&self, id: u64) {
+        self.held().remove(&id);
+    }
+
+    /// The turn's questions let go (each reads no); the jobs' wait on.
+    fn end_turn(&self) {
+        self.held().retain(|_, w| w.job.is_some());
+    }
+
+    /// What job `job` waits to be told while it waits, and the question's number to answer it by.
+    pub(crate) fn question(&self, job: &str) -> Option<(u64, String)> {
+        self.held().iter().find_map(|(id, w)| w.job.as_ref().filter(|(j, _)| j == job).map(|(_, q)| (*id, q.clone())))
+    }
+}
 
 /// The turn's questions, as cards in the page's thread; the first page to answer decides.
 struct PageApprover {
     out: broadcast::Sender<String>,
-    pending: Pending,
-    next: AtomicU64,
+    asks: Arc<Asks>,
 }
 
 #[async_trait::async_trait]
 impl Approver for PageApprover {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
-        let id = self.next.fetch_add(1, Ordering::SeqCst);
-        let (tx, rx) = oneshot::channel();
-        if let Ok(mut p) = self.pending.lock() {
-            p.insert(id, tx);
-        }
+        let (id, rx) = self.asks.put(None);
         send(&self.out, ask_message(id, q));
         // A turn stopped (its questions dropped) answers no.
         Some(rx.await.unwrap_or(Answer::No))
@@ -816,7 +874,7 @@ struct Wires {
     from_page: mpsc::UnboundedReceiver<ca_server::FromPage>,
     /// From the driver itself (an area's background work: `Shared::post`).
     own: mpsc::UnboundedReceiver<Value>,
-    pending: Pending,
+    pending: Arc<Asks>,
     jobs: JobWires,
     /// The faces said the IDE ends (`quit`), or are gone: no turn begins any more, and the loop ends.
     quit: bool,
@@ -1097,9 +1155,9 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
             (s.from_page, s.to_pages, Some((s.url, open)), connect.then_some(s.local))
         }
     };
-    let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
-    let approver: Arc<dyn ca_agent::Approver> =
-        Arc::new(PageApprover { out: out.clone(), pending: pending.clone(), next: AtomicU64::new(1) });
+    let kept = Kept::default();
+    let pending = kept.of::<Asks>();
+    let approver: Arc<dyn ca_agent::Approver> = Arc::new(PageApprover { out: out.clone(), asks: pending.clone() });
     let opts = Opts { interactive: true, modelless: true, kept_account: true, ..args.opts.clone() };
     let mut p = session::prepare(app, &opts, approver.clone(), args.resume).await?;
     let inbox = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -1149,7 +1207,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         models,
         arena: app.arena().ok(),
         later: Later::default(),
-        kept: Kept::default(),
+        kept,
     };
     drv.kept.of::<crate::ide_chat::pickers::Infos>().set(p.listed.clone());
     let mut sh = Shared::of(&p, app, &drv, &side);
@@ -1298,7 +1356,7 @@ async fn shutdown(p: &Prepared, sh: &Shared) {
 
 /// A message that came while a turn runs: answered now, kept for the turn's end or refused, by its rule.
 /// `true`: the person stopped the turn.
-fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Pending) -> bool {
+fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
     if sh.side.handle(m) || !ide_ext::meanwhile(m, &mut drv.later, &drv.out) {
         return false;
     }
@@ -1311,9 +1369,7 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Pending) -> bool {
                 "always" => Answer::Always,
                 _ => Answer::No,
             };
-            let tx = pending.lock().ok().and_then(|mut g| g.remove(&id));
-            if let Some(tx) = tx {
-                let _ = tx.send(answer);
+            if pending.settle(id, answer) {
                 send(out, json!({"type": "answered", "id": id, "answer": m["answer"]}));
             }
         }
@@ -1479,9 +1535,7 @@ async fn turn(
             }
         }
     };
-    if let Ok(mut g) = w.pending.lock() {
-        g.clear();
-    }
+    w.pending.end_turn();
     // Stopped: the calls it left running or waiting get their result now, kept beside them, and what the answer it
     // was writing got to is kept as its answer.
     if result.is_none() {
