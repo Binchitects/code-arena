@@ -553,11 +553,17 @@ impl Ui {
         // In Zen mode, the groups hidden before it (`layout_commands`): a start after it shows them.
         let mut hidden: Vec<u32> = crate::layout_commands::kept_hidden(*self).into_iter().collect();
         hidden.sort();
+        let dock = self.dock.get_untracked();
+        // The sizes of the parts there are: one of a part gone (or of the other mode's layout) is not kept.
+        let parts = dock.parts();
         json!({
-            "dock": self.dock.get_untracked().to_json(),
+            "dock": dock.to_json(),
             "hidden": hidden,
             "sizes": self.sizes.with_untracked(|m| {
-                m.iter().map(|(id, s)| (id.to_string(), json!(s.get_untracked()))).collect::<serde_json::Map<_, _>>()
+                m.iter()
+                    .filter(|(id, _)| parts.contains(id))
+                    .map(|(id, s)| (id.to_string(), json!(s.get_untracked())))
+                    .collect::<serde_json::Map<_, _>>()
             }),
         })
     }
@@ -617,6 +623,7 @@ impl Ui {
         let dock = Dock::read(&v["dock"]).unwrap_or_else(|| crate::workbench_mode::first_dock(*self));
         let mut groups = Vec::new();
         dock.root.groups(&mut groups);
+        let parts = dock.parts();
         let hidden = v["hidden"]
             .as_array()
             .into_iter()
@@ -633,6 +640,7 @@ impl Ui {
             .into_iter()
             .flatten()
             .filter_map(|(id, size)| Some((id.parse::<u32>().ok()?, size.as_f64().filter(|x| x.is_finite())?)))
+            .filter(|(id, _)| parts.contains(id))
             .collect();
         let made: Vec<u32> = self.sizes.with_untracked(|m| m.keys().copied().collect());
         for id in made.into_iter().filter(|id| !kept.contains_key(id)) {
@@ -903,6 +911,29 @@ mod tests {
         assert_eq!(fresh.dock.get_untracked(), crate::dock::Dock::default());
         let opened: Vec<_> = asked.borrow().iter().filter_map(|v| v["path"].as_str().map(str::to_string)).collect();
         assert_eq!(opened, ["a.rs", "b.rs", "a.rs"]);
+    }
+
+    #[test]
+    fn only_the_sizes_of_the_parts_there_are_are_kept() {
+        use crate::dock::{EDITOR, Side};
+        let ui = Ui::new();
+        ui.size(2).set(333.0);
+        // A view docked in a group of its own, that group resized, then the view put in the side bar's tabs: the
+        // group is gone, and its size with it.
+        ui.dock_view(View::Search, EDITOR, Side::Right);
+        let g = ui.dock.with_untracked(|d| d.group_of(View::Search)).expect("there");
+        ui.size(g).set(300.0);
+        ui.dock_view(View::Search, 2, Side::Center);
+        assert!(ui.dock.with_untracked(|d| d.find(g).is_none()));
+        let sizes = ui.layout_state()["sizes"].clone();
+        assert_eq!(sizes["2"], json!(333.0));
+        assert!(sizes.get(g.to_string()).is_none(), "{sizes}");
+        // A size kept for a part that is not there is not taken back.
+        let again = Ui::new();
+        again.restore_layout(&json!({"sizes": {"2": 300.0, "77": 500.0}}));
+        assert_eq!(again.size(2).get_untracked(), 300.0);
+        assert!(again.sizes.with_untracked(|m| !m.contains_key(&77)));
+        assert!(again.layout_state()["sizes"].get("77").is_none());
     }
 
     #[test]
