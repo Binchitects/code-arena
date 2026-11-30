@@ -11,7 +11,7 @@
 # "python" runs a run_code program that lists the folder through `import arena` and sums,
 # "build" runs a command with no time limit (some seconds of output; its end is answered with a line),
 # "persian" answers in right-to-left and mixed text,
-# "think" thinks for some seconds before it answers (with its usage),
+# "think" thinks for some seconds before it answers (with its usage), "long code" answers a block of 300 lines,
 # anything else streams a Markdown answer with a code block. A tool's
 # result is answered with a short line, so each turn ends.
 import http.server
@@ -170,6 +170,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ev({"content": "I'll count it in Python."})
             code = "import arena\nfiles = arena.local.list_dir(path='.')\nprint(str(files)[:120])\nsum(range(10))"
             call("run_code", {"code": code})
+        elif "long code" in text:
+            # A code block of 300 numbered lines, every tenth one long enough to wrap.
+            rows = [f"let line_{n} = {n};" + (" // a line long enough to wrap" * 6 if n % 10 == 0 else "") for n in range(1, 301)]
+            ev({"content": "A long block:\n\n```rust\n" + "\n".join(rows) + "\n```\n\nThat is all of it."})
+            ev({}, "stop")
         elif "burst" in text:
             # A long answer streamed as fast as the socket takes it: thousands of words before the window can draw.
             for word in ((ANSWER + "\n\n") * 40).split(" "):
