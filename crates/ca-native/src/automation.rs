@@ -554,6 +554,35 @@ pub fn result_line(j: &Job) -> Option<String> {
     j.result.clone().filter(|r| !r.is_empty() && !asks)
 }
 
+/// The most lines of what a call that waits was asked with that its row shows, and the most characters of each.
+const ASKED_LINES: usize = 12;
+const ASKED_LINE: usize = 200;
+
+/// What the call a run waits on was asked with, as its row shows it under the question (the chat's card shows it
+/// too): each argument by its name, a text on the lines after it, the first ASKED_LINES lines in all. None when it
+/// does not wait, or the driver gave none.
+pub fn asked_with(j: &Job) -> Option<String> {
+    if j.state != "waiting" || j.arguments.is_null() {
+        return None;
+    }
+    let a = crate::agent::calls::asked(&j.arguments);
+    let mut lines: Vec<String> = a.short.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+    for (k, text) in &a.code {
+        lines.push(format!("{k}:"));
+        lines.extend(text.lines().map(|l| format!("  {l}")));
+    }
+    lines.extend(a.rest.iter().flat_map(|r| r.lines().map(str::to_string)));
+    let more = lines.len().saturating_sub(ASKED_LINES);
+    lines.truncate(ASKED_LINES);
+    for l in lines.iter_mut().filter(|l| l.chars().count() > ASKED_LINE) {
+        *l = l.chars().take(ASKED_LINE).chain(std::iter::once('…')).collect();
+    }
+    if more > 0 {
+        lines.push(format!("… {more} more lines"));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 /// What answers the question a run waits on, yes (Allow once) or no, when it can be answered here: it waits, and the
 /// driver gave its question's number (an Arena run's is answered in Arena). A late answer names a question that was
 /// answered already, and settles nothing.
@@ -1279,6 +1308,9 @@ fn run_item(ui: Ui, send: Send, j: Job) -> AnyView {
     let (badly, waits) = (j.state == "failed" || j.state == "interrupted", j.state == "waiting");
     let (result, question) = (result_line(&j).unwrap_or_default(), j.question.clone().unwrap_or_default());
     let (no_result, no_question) = (result.is_empty(), question.is_empty());
+    let asked = asked_with(&j);
+    let no_asked = asked.is_none();
+    let asked = asked.unwrap_or_default();
     let lines = vec![
         label(move || stand.clone())
             .style(move |s| {
@@ -1295,6 +1327,9 @@ fn run_item(ui: Ui, send: Send, j: Job) -> AnyView {
             .into_any(),
         desc(t, move || result.clone()).style(move |s| s.apply_if(no_result, |s| s.hide())).into_any(),
         desc(t, move || question.clone()).style(move |s| s.apply_if(no_question, |s| s.hide())).into_any(),
+        desc(t, move || asked.clone())
+            .style(move |s| s.font_family(MONO_FONT.clone()).apply_if(no_asked, |s| s.hide()))
+            .into_any(),
         answers(t, &send, &j),
         desc(t, move || scope.clone()).into_any(),
     ];
@@ -1999,6 +2034,28 @@ mod tests {
         assert_eq!(result_line(&waits), None);
         let done = Job { result: said("Done."), question: None, ..job("sub-agent", "completed") };
         assert_eq!(result_line(&done).as_deref(), Some("Done."));
+    }
+
+    #[test]
+    fn a_run_that_waits_shows_what_its_call_was_asked_with_its_first_lines() {
+        let text: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+        let edit = Job {
+            arguments: json!({"path": "notes.md", "content": text}),
+            ask: Some(2),
+            ..job("sub-agent", "waiting")
+        };
+        let shown = asked_with(&edit).expect("shown");
+        let lines: Vec<&str> = shown.lines().collect();
+        assert_eq!(lines[..3], ["path: notes.md", "content:", "  line 1"]);
+        assert_eq!(lines.len(), ASKED_LINES + 1);
+        assert_eq!(lines[ASKED_LINES], "… 10 more lines");
+        let minified = Job { arguments: json!({"content": "x".repeat(5000)}), ..job("sub-agent", "waiting") };
+        let shown = asked_with(&minified).expect("shown");
+        assert_eq!(shown, format!("content:\n  {}…", "x".repeat(ASKED_LINE - 2)), "a long line is cut");
+        let short = Job { arguments: json!({"command": "ls"}), ..job("sub-agent", "waiting") };
+        assert_eq!(asked_with(&short).as_deref(), Some("command: ls"));
+        assert_eq!(asked_with(&Job { state: "completed".into(), ..edit }), None, "it waits no more");
+        assert_eq!(asked_with(&job("schedule", "waiting")), None, "none given");
     }
 
     #[test]
