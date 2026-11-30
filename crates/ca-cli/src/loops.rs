@@ -47,8 +47,9 @@ pub type Asking =
     Arc<dyn Fn(u32) -> (Arc<dyn ca_agent::Approver>, tokio::sync::oneshot::Receiver<String>) + Send + Sync>;
 
 /// The mode a sub-agent works in when nobody is there to answer it (a loop's run, the person's background task): plan
-/// when it only reads, and otherwise never past the session's own mode nor past auto-edit, since none of its commands
-/// can be asked about. Plan stays plan, and ask still asks, so its edits are refused there too.
+/// when it only reads, and otherwise never past the session's own mode nor past auto-edit, since nobody watches it to
+/// be asked about its commands as they come. Plan stays plan, and ask still asks: its edits are refused there in the
+/// terminal, and wait on the job's row for a yes in the IDE.
 pub fn unattended(session: Mode, edits: bool) -> Mode {
     match (edits, session) {
         (false, _) | (true, Mode::Plan) => Mode::Plan,

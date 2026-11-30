@@ -1581,6 +1581,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_call_keeps_its_whole_subject_for_allow_once_to_match() {
+        // Two lines, the first past 200 characters: what `-p --allow-once` is given must be the call itself.
+        let command = format!("echo {}\necho two", "a".repeat(250));
+        let args = serde_json::json!({"command": command}).to_string();
+        let (_s, mut a, _d, _) = agent(vec![call("run_shell", &args), say("I could not.", "stop")], Mode::Ask).await;
+        let out = a.turn("run it", &mut Quiet).await.expect("turn");
+        assert_eq!(out.refused.len(), 1, "{:?}", out.refused);
+        assert_eq!((out.refused[0].tool.as_str(), out.refused[0].subject.as_str()), ("run_shell", command.as_str()));
+    }
+
+    #[tokio::test]
     async fn an_edit_the_mode_allows_is_not_refused() {
         let (_s, mut a, _d, _) = agent(
             vec![call("write_file", r#"{"path": "x.txt", "content": "hi"}"#), say("Done.", "stop")],
