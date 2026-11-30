@@ -547,6 +547,13 @@ pub fn acts_of(j: &Job) -> Vec<Act> {
     acts
 }
 
+/// How a run went or goes, as its row says it under where it stands: none while it waits on a question its row
+/// shows (a task's "Waits for you: …" says the question again).
+pub fn result_line(j: &Job) -> Option<String> {
+    let asks = j.state == "waiting" && j.question.as_deref().is_some_and(|q| !q.is_empty());
+    j.result.clone().filter(|r| !r.is_empty() && !asks)
+}
+
 /// What answers the question a run waits on, yes (Allow once) or no, when it can be answered here: it waits, and the
 /// driver gave its question's number (an Arena run's is answered in Arena). A late answer names a question that was
 /// answered already, and settles nothing.
@@ -1270,7 +1277,7 @@ fn run_item(ui: Ui, send: Send, j: Job) -> AnyView {
         .collect();
     let (stand, scope) = (state_line(&j, now_ms()), scope_line(&j));
     let (badly, waits) = (j.state == "failed" || j.state == "interrupted", j.state == "waiting");
-    let (result, question) = (j.result.clone().unwrap_or_default(), j.question.clone().unwrap_or_default());
+    let (result, question) = (result_line(&j).unwrap_or_default(), j.question.clone().unwrap_or_default());
     let (no_result, no_question) = (result.is_empty(), question.is_empty());
     let lines = vec![
         label(move || stand.clone())
@@ -1986,6 +1993,12 @@ mod tests {
         assert_eq!(answer_message(&schedule, true).map(|m| m["ask"].clone()), Some(json!(1)));
         assert_eq!(answer_message(&job("arena", "waiting"), true), None, "answered in Arena");
         assert_eq!(answer_message(&Job { ask: Some(1), ..job("schedule", "completed") }, true), None, "answered");
+        // Its row says the question once.
+        let said = |r: &str| Some(r.to_string());
+        let waits = Job { result: said("Waits for you: Allow it?"), question: said("Allow it?"), ..task };
+        assert_eq!(result_line(&waits), None);
+        let done = Job { result: said("Done."), question: None, ..job("sub-agent", "completed") };
+        assert_eq!(result_line(&done).as_deref(), Some("Done."));
     }
 
     #[test]
