@@ -368,6 +368,7 @@ pub fn work_as(p: &mut Prepared, sync: &ca_sync::ChatSync, chosen: &ca_arena::pr
     }
     if let Some(m) = chosen.model.clone().filter(|m| !m.is_empty()) {
         p.agent.model = m.clone();
+        p.defaulted = false;
         sync.set_model(&m);
         said.push(format!("The model is {m}."));
     }

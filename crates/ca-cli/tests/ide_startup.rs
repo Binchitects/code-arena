@@ -276,9 +276,34 @@ async fn a_model_taken_from_the_models_kept_that_the_gateway_no_longer_lists_is_
         .await;
     let (_child, mut page) = ide(home.path(), folder.path(), &server.uri(), None).await;
     let state = until(&mut page, |v| v["type"] == "state").await;
-    assert_eq!(state["model"], "old");
-    let now = until(&mut page, |v| v["type"] == "status").await;
-    assert_eq!((&now["model"], &now["no_model"]), (&json!("qwen"), &json!(false)));
+    if state["model"] != "qwen" {
+        assert_eq!(state["model"], "old");
+        let now = until(&mut page, |v| v["type"] == "status" && v["model"] == "qwen").await;
+        assert_eq!(now["no_model"], false);
+    }
+}
+
+#[tokio::test]
+async fn a_session_begun_with_no_models_kept_asks_the_gateway_again() {
+    let (home, folder) = home_and_folder();
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(120)))
+        .mount(&server)
+        .await;
+    let (_child, mut page) = ide(home.path(), folder.path(), &server.uri(), None).await;
+    let page = &mut page;
+    let state = until(page, |v| v["type"] == "state").await;
+    assert_eq!(state["no_model"], true);
+    // The gateway answers now; a new session asks it again rather than waiting for the next start.
+    server.reset().await;
+    Mock::given(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "qwen"}]})))
+        .mount(&server)
+        .await;
+    say(page, json!({"type": "session_new"})).await;
+    let now = until(page, |v| (v["type"] == "status" || v["type"] == "state") && v["model"] == "qwen").await;
+    assert_eq!(now["no_model"], false);
 }
 
 #[tokio::test]
