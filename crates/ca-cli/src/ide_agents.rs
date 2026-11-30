@@ -53,7 +53,7 @@ impl Area for Here {
         let reply = match crate::ide_ext::kind(m) {
             "agent_tasks" => book.with(|b| list(b, &sh.session)),
             "agent_task" => book.with(|b| detail(b, &sh.session, id)),
-            "agent_task_stop" => stop_task(sh, &book, &sh.session, id),
+            "agent_task_stop" => stop_task(&book, sh.jobs.as_deref(), &sh.session, &sh.session, id),
             "agent_task_new" => new_task(sh, m),
             _ => return false,
         };
@@ -182,7 +182,7 @@ pub(crate) fn mode_of_apart(sh: &Shared, name: &str) -> Option<String> {
 /// `job_stop` of a sub-agent (`SESSION/ID`): its stop asked for. What it said, or why not.
 pub(crate) fn stop_job(sh: &Shared, own: &str) -> Result<String, String> {
     let (session, id) = own.split_once('/').unwrap_or((&sh.session, own));
-    let said = stop_task(sh, &sh.kept.of::<Book>(), session, id);
+    let said = stop_task(&sh.kept.of::<Book>(), sh.jobs.as_deref(), &sh.session, session, id);
     match said["error"].as_str() {
         Some(e) => Err(e.to_string()),
         None => Ok(said["text"].as_str().unwrap_or("").to_string()),
@@ -408,13 +408,13 @@ fn detail(book: &[Task], session: &str, id: &str) -> Value {
     v
 }
 
-/// A task's stop asked for, and the commands of the person's own task stopped with it (a turn's Stop does not reach
-/// them: they are its own work).
-fn stop_task(sh: &Shared, book: &Book, session: &str, id: &str) -> Value {
+/// A task of `session` asked to stop, and the commands of the person's own task stopped with it when it is of this
+/// driver's session (`own`), whose `jobs` they are: a turn's Stop does not reach them, as they are its own work.
+fn stop_task(book: &Book, jobs: Option<&ca_tools::jobs::Jobs>, own: &str, session: &str, id: &str) -> Value {
     let said = book.with(|b| stop(b, session, id));
     if said.get("error").is_none()
-        && session == sh.session
-        && let Some(jobs) = &sh.jobs
+        && session == own
+        && let Some(jobs) = jobs
     {
         jobs.stop_apart(&apart(id));
     }
@@ -766,6 +766,35 @@ mod tests {
         let asked = Asked { title: "Tidy".into(), prompt: "Tidy it.".into(), assistant: None, edits: true };
         admit(&mut book, "s1", "yours-1", &asked, ca_agent::Mode::Yolo).expect("admitted");
         assert_eq!(row(&book[0])["mode"], "auto-edit");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_a_task_of_yours_stops_its_commands_and_no_other_tasks() {
+        let (book, jobs) = (Book::default(), ca_tools::jobs::Jobs::default());
+        let asked = Asked { title: "Tidy".into(), prompt: "Tidy it.".into(), assistant: None, edits: false };
+        book.with(|b| {
+            admit(b, "s1", "yours-1", &asked, ca_agent::Mode::AutoEdit).expect("admitted");
+            admit(b, "s1", "yours-2", &asked, ca_agent::Mode::AutoEdit).expect("admitted");
+        });
+        let d = tempfile::tempdir().expect("temp");
+        let sleep = |id: &str| {
+            let owner = ca_tools::Owner::Apart(apart(id));
+            jobs.start("sleep", "sh", &["-c".into(), "sleep 30".into()], d.path(), &[], false, &owner).expect("start")
+        };
+        let (mine, other) = (sleep("yours-1"), sleep("yours-2"));
+        // Of another session: nothing of this one's stops.
+        assert!(stop_task(&book, Some(&jobs), "s1", "s2", "yours-1")["error"].is_string());
+        assert!(jobs.info(mine).expect("info").running);
+        assert!(stop_task(&book, Some(&jobs), "s1", "s1", "yours-1")["error"].is_null());
+        assert!(jobs.wait(mine, std::time::Duration::from_secs(10)).await);
+        assert!(jobs.info(mine).expect("info").stopped);
+        assert!(jobs.info(other).expect("info").running, "another task's command runs on");
+        // One that ended already stops nothing.
+        book.with(|b| b[1].status = "done");
+        assert!(stop_task(&book, Some(&jobs), "s1", "s1", "yours-2")["error"].is_string());
+        assert!(jobs.info(other).expect("info").running);
+        jobs.stop_all();
     }
 
     #[test]

@@ -410,7 +410,7 @@ mod tests {
                 h.lock().expect("heard").push(b.mode);
             }
         }));
-        // Told by an id, as the IDE tells a run.
+        // Given an id to be told by (as a plan's step is): what its sub-agent tells is the mode of the run's own policy.
         r.ctx.call = Some("loop-run".into());
         let _l = r.begin();
         r.reached().await;
