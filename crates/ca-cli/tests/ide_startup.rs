@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 use wiremock::matchers::path;
@@ -169,4 +169,86 @@ async fn the_models_listed_come_after_the_session_and_the_next_start_begins_with
     assert_eq!(models(&state), ["qwen", "other"]);
     assert_eq!((&state["model"], &state["no_model"]), (&json!("qwen"), &json!(false)));
     assert_eq!(state["context"]["size"], 65536, "the window as the models kept describe it");
+}
+
+/// Arena's gateway listing qwen, described with a window of 65,536, and answering any chat at once.
+async fn gateway_with_qwen() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "qwen"}]})))
+        .mount(&server)
+        .await;
+    let info = json!({"data": [{"model_name": "qwen", "model_info": {"max_input_tokens": 65536}}]});
+    Mock::given(path("/v1/model/info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(info))
+        .mount(&server)
+        .await;
+    let done = json!({"choices": [{"delta": {"content": "Nothing to do."}, "finish_reason": "stop"}]});
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("data: {done}\n\ndata: [DONE]\n\n")),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn say(page: &mut Page, m: Value) {
+    page.send(Message::Text(m.to_string().into())).await.expect("sent");
+}
+
+#[tokio::test]
+async fn a_background_task_begun_before_any_message_asks_the_model_chosen_once_the_models_came() {
+    let (home, folder) = home_and_folder();
+    let server = gateway_with_qwen().await;
+    let (_child, mut page) = ide(home.path(), folder.path(), &server.uri(), None).await;
+    let page = &mut page;
+    let state = until(page, |v| v["type"] == "state").await;
+    if state["model"] != "qwen" {
+        until(page, |v| v["type"] == "status" && v["model"] == "qwen").await;
+    }
+    say(page, json!({"type": "agent_task_new", "prompt": "Look at the folder.", "edits": false})).await;
+    until(page, |v| v["type"] == "agent" && (v["status"] == "done" || v["status"] == "failed")).await;
+    let asked: Vec<Value> = server
+        .received_requests()
+        .await
+        .expect("recorded")
+        .iter()
+        .filter(|r| r.url.path() == "/v1/chat/completions")
+        .filter_map(|r| serde_json::from_slice::<Value>(&r.body).ok())
+        .map(|b| b["model"].clone())
+        .collect();
+    assert!(!asked.is_empty(), "the task asked the gateway");
+    assert!(asked.iter().all(|m| m == "qwen"), "the task asked {asked:?}");
+}
+
+#[tokio::test]
+async fn a_new_session_after_a_provider_is_added_has_its_models_window() {
+    let (home, folder) = home_and_folder();
+    let server = gateway_with_qwen().await;
+    let provider = MockServer::start().await;
+    Mock::given(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "m1"}]})))
+        .mount(&provider)
+        .await;
+    let (_child, mut page) = ide(home.path(), folder.path(), &server.uri(), Some("qwen")).await;
+    let page = &mut page;
+    let state = until(page, |v| v["type"] == "state").await;
+    if state["context"]["size"] != 65536 {
+        until(page, |v| v["type"] == "status" && v["context"]["size"] == 65536).await;
+    }
+    let add = json!({"type": "provider_add", "name": "local", "kind": "openai", "url": provider.uri(),
+                     "api_key": "sk-local-test"});
+    say(page, add).await;
+    let added = until(page, |v| v["type"] == "provider_added").await;
+    assert_eq!(added["ok"], true, "{added}");
+    say(page, json!({"type": "session_new"})).await;
+    let new = until(page, |v| v["type"] == "state").await;
+    assert_eq!(new["model"], "qwen");
+    assert_eq!(new["context"]["size"], 65536, "the window as the gateway describes the model: {}", new["context"]);
+    let kept = std::fs::read_to_string(home.path().join("data/account.json")).expect("kept");
+    assert!(kept.contains("local:m1"), "the models kept are those with the provider: {kept}");
+    assert!(!kept.contains("sk-local-test"), "no key is kept");
 }

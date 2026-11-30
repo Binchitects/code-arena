@@ -52,25 +52,52 @@ pub fn offered(p: &crate::session::Prepared) -> Vec<String> {
 /// The account asked again in the background: the gateway's models, and in the Managed edition Arena's word on the
 /// person's providers and on when to compact. Taken between turns (`_account`); one asked before is let go.
 pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
+    // An earlier ask, and an answer it had already given, are an earlier account's (a key since changed keeps the
+    // same Arena; one signed out of has none to ask).
+    let kept = drv.kept.of::<Kept>();
+    let_go(&kept);
     let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
     let Ok(gateway) = app.gateway() else { return };
     let of = crate::session::Account::of(app);
     let providers = crate::session::Account::kept(&app.paths.data, &of).providers;
     let arena = drv.arena.clone().filter(|_| app.edition() == ca_settings::Edition::Managed);
     let compact = !app.settings.given(&ca_settings::schema::COMPACT_AT);
-    let (kept, post) = (drv.kept.of::<Kept>(), drv.post.clone());
-    let mut asking = lock(&kept.asking);
-    if let Some(was) = asking.take() {
-        was.abort();
-        // An answer it had already given is the earlier account's (a key since changed keeps the same Arena).
-        lock(&kept.account).take();
-    }
-    let kept = kept.clone();
-    *asking = Some(rt.spawn(async move {
+    let (kept2, post) = (kept.clone(), drv.post.clone());
+    let asking = rt.spawn(async move {
         let account = crate::session::ask_account(of, arena, gateway, compact, providers).await;
-        *lock(&kept.account) = Some(account);
+        *lock(&kept2.account) = Some(account);
         let _ = post.send(json!({"type": "_account"}));
-    }));
+    });
+    *lock(&kept.asking) = Some(asking);
+}
+
+/// A fresh account kept, taken into the session (`session::take_account`) and told; one still being asked is let
+/// go, this one being newer. Only what changed is said: the faces' list, then the model, the window and the banner.
+pub fn took(ctx: &mut Ctx<'_>, account: crate::session::Account) {
+    let_go(&ctx.sh.kept.of::<Kept>());
+    let account = account.keep(&ctx.app.paths.data);
+    let had = ctx.p.agent.gateway.providers().next().is_some();
+    let was = crate::ide::status(ctx.p, ctx.sh);
+    crate::session::take_account(ctx.app, ctx.p, &account);
+    if had && ctx.p.agent.gateway.providers().next().is_none() {
+        ctx.sh.say(crate::session::NO_PROVIDERS);
+    }
+    let ids: Vec<String> = account.listed.iter().map(|m| m.id.clone()).collect();
+    if !ids.is_empty() && ids != ctx.drv.models {
+        tell_models(ctx, Some(account.listed));
+    }
+    let now = crate::ide::status(ctx.p, ctx.sh);
+    if now != was {
+        send(&ctx.sh.out, now);
+    }
+}
+
+/// The account being asked let go, with an answer it had already given: an earlier account's.
+fn let_go(kept: &Kept) {
+    if let Some(was) = lock(&kept.asking).take() {
+        was.abort();
+    }
+    lock(&kept.account).take();
 }
 
 /// The driver's models replaced by those given (none: as they are), and the faces told (`settings_changed`).
@@ -215,24 +242,8 @@ impl Area for Here {
         if kind(m) == "_account" {
             let Some(account) = lock(&ctx.sh.kept.of::<Kept>().account).take() else { return true };
             // Asked for an account signed out of since: not this session's.
-            if account.of != crate::session::Account::of(ctx.app) {
-                return true;
-            }
-            let account = account.keep(&ctx.app.paths.data);
-            let had = ctx.p.agent.gateway.providers().next().is_some();
-            let was = crate::ide::status(ctx.p, ctx.sh);
-            crate::session::take_account(ctx.app, ctx.p, &account);
-            if had && ctx.p.agent.gateway.providers().next().is_none() {
-                ctx.sh.say(crate::session::NO_PROVIDERS);
-            }
-            // Only what changed is said: the faces' list, then the model, the window and the banner.
-            let ids: Vec<String> = account.listed.iter().map(|m| m.id.clone()).collect();
-            if !ids.is_empty() && ids != ctx.drv.models {
-                tell_models(ctx, Some(account.listed));
-            }
-            let now = crate::ide::status(ctx.p, ctx.sh);
-            if now != was {
-                send(&ctx.sh.out, now);
+            if account.of == crate::session::Account::of(ctx.app) {
+                took(ctx, account);
             }
             return true;
         }

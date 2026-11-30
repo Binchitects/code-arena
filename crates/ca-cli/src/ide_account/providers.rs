@@ -15,7 +15,6 @@
 //! - `provider_remove{name}` [Q]: forgotten with its key, the models asked again; `provider_removed{name, ok,
 //!   error?}`, then as above. One that is there only for its variable cannot be (the notice says which).
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use ca_core::Secret;
@@ -30,7 +29,7 @@ use crate::ide_ext::{Ctx, Shared, kind, send};
 const SHOWN_MODELS: usize = 4;
 
 /// The words when Arena's admins keep other providers out.
-pub const BANNED: &str = "Arena's admins do not let Code Arena use other providers (Admin → Settings → Code Arena): only Arena's models are offered.";
+pub const BANNED: &str = crate::session::NO_PROVIDERS;
 
 fn kind_name(k: Kind) -> &'static str {
     match k {
@@ -82,19 +81,13 @@ pub fn listed(conn: &Connection, models: &[String], allowed: bool) -> Value {
     json!({"type": "providers", "allowed": allowed, "items": items, "known": known})
 }
 
-/// Whether Arena's admins let the person's own providers be used: as the session asked when it began
-/// (`codeArenaProviders`; not said, or no answer: they do). Without Arena there is no one to ask.
-pub async fn allowed(edition: ca_settings::Edition, arena: Option<ca_arena::ArenaClient>) -> bool {
+/// Whether Arena's admins let the person's own providers be used (`codeArenaProviders`; not said: they do). None:
+/// no one said (no Arena to ask, outside the Managed edition, or no answer), and they are used.
+pub async fn allowed(edition: ca_settings::Edition, arena: Option<ca_arena::ArenaClient>) -> Option<bool> {
     if edition != ca_settings::Edition::Managed {
-        return true;
+        return None;
     }
-    let Some(a) = arena else { return true };
-    tokio::time::timeout(Duration::from_secs(8), a.config())
-        .await
-        .ok()
-        .and_then(|c| c.ok())
-        .and_then(|c| c.get("codeArenaProviders").and_then(Value::as_bool))
-        .unwrap_or(true)
+    crate::session::arena_allows(&arena?).await
 }
 
 /// What is asked for a provider, as `provider_add` gives it.
@@ -176,7 +169,7 @@ pub fn shared(sh: &Shared, m: &Value) -> bool {
     let (edition, arena, m) = (sh.edition, sh.arena.clone(), m.clone());
     let Ok(rt) = tokio::runtime::Handle::try_current() else { return true };
     rt.spawn(async move {
-        let ok = allowed(edition, arena).await;
+        let ok = allowed(edition, arena).await != Some(false);
         match Connection::load(&paths.credentials_file(), &env) {
             Ok(conn) => send(&out, keyed(listed(&conn, &models, ok), &m)),
             Err(e) => crate::ide_ext::say(&out, &format!("The providers could not be read: {e}")),
@@ -219,7 +212,7 @@ pub async fn idle(ctx: &mut Ctx<'_>, m: &Value) -> bool {
 /// Lists its models with the key to check it, keeps it, and has the session use it: how many models it has.
 async fn add(ctx: &mut Ctx<'_>, asked: &Asked) -> Result<usize, String> {
     let ok = allowed(ctx.sh.edition, ctx.sh.arena.clone()).await;
-    if !ok {
+    if ok == Some(false) {
         return Err(BANNED.to_string());
     }
     let file = ctx.app.paths.credentials_file();
@@ -269,28 +262,26 @@ async fn remove(ctx: &mut Ctx<'_>, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The providers read again, the session's gateway given them (unless Arena's admins keep them out), its models
-/// asked again and the faces told: `settings_changed` and `providers`.
-async fn refresh(ctx: &mut Ctx<'_>, allowed: bool) {
+/// The providers read again, the session's gateway given them (unless Arena's admins keep them out, `allowed`), its
+/// models asked again, kept for the account they now make and taken into the session (`ide_banners::took`), and the
+/// faces told: `settings_changed` as it changed, and `providers`.
+async fn refresh(ctx: &mut Ctx<'_>, allowed: Option<bool>) {
     match Connection::load(&ctx.app.paths.credentials_file(), ctx.app.settings.env()) {
         Ok(c) => ctx.app.connection = c,
         Err(e) => ctx.sh.say(&format!("The providers could not be read again: {e}")),
     }
-    let own = if allowed { ctx.app.providers() } else { Vec::new() };
+    let own = if allowed == Some(false) { Vec::new() } else { ctx.app.providers() };
     ctx.p.agent.gateway.set_providers(own);
-    if let Ok(Ok(models)) = tokio::time::timeout(Duration::from_secs(15), ctx.p.agent.gateway.models()).await {
-        ctx.drv.models = models.iter().map(|m| m.id.clone()).collect();
-        ctx.sh.kept.of::<crate::ide_chat::pickers::Infos>().set(models);
+    let of = crate::session::Account::of(ctx.app);
+    match tokio::time::timeout(Duration::from_secs(15), ctx.p.agent.gateway.models()).await {
+        Ok(Ok(listed)) => {
+            let account = crate::session::Account { of, listed, providers: allowed, compact_at: None };
+            crate::ide_banners::took(ctx, account);
+        }
+        // Not answered now: asked in the background, and taken between turns.
+        _ => crate::ide_banners::ask_account(ctx.app, ctx.drv),
     }
-    let mut now = ctx.sh.clone();
-    now.models = Arc::new(ctx.drv.models.clone());
-    let mut v = json!({});
-    crate::ide_chat::pickers::state(&now, &mut v);
-    send(
-        &ctx.sh.out,
-        json!({"type": "settings_changed", "models": now.models.as_slice(), "model_info": v["model_info"]}),
-    );
-    send(&ctx.sh.out, listed(&ctx.app.connection, &ctx.drv.models, allowed));
+    send(&ctx.sh.out, listed(&ctx.app.connection, &ctx.drv.models, allowed != Some(false)));
 }
 
 #[cfg(test)]

@@ -190,6 +190,10 @@ pub async fn switch_in(ctx: &mut Ctx<'_>, resume: Resume, folder: Option<std::pa
     p.agent.inbox = Some(ctx.drv.inbox.clone());
     let (root, cwd) = (p.agent.ctx.workspace.root().to_path_buf(), p.agent.ctx.workspace.cwd().to_path_buf());
     *ctx.p = p;
+    // Nothing kept for the account (the gateway did not answer at the start, or the key changed): asked again.
+    if ctx.p.listed.is_empty() {
+        crate::ide_banners::ask_account(ctx.app, ctx.drv);
+    }
     // A folder under the same root takes another side too: its shells begin in the folder now worked in.
     if root != ctx.side.workspace().root() || cwd != ctx.side.workspace().cwd() {
         let side = Arc::new(Side::new(

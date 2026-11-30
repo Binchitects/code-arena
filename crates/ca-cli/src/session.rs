@@ -144,6 +144,13 @@ impl Account {
     }
 }
 
+/// Arena's word on the person's own providers: its chat config's `codeArenaProviders` (not said there: they may be
+/// used), within 8 s. None: it did not answer.
+pub async fn arena_allows(arena: &ca_arena::ArenaClient) -> Option<bool> {
+    let c = tokio::time::timeout(Duration::from_secs(8), arena.config()).await.ok()?.ok()?;
+    Some(c.get("codeArenaProviders").and_then(serde_json::Value::as_bool).unwrap_or(true))
+}
+
 /// The account asked of the gateway and Arena (`arena` in the Managed edition only): Arena's word on the person's
 /// providers first, since the models listed are those it allows (as `providers` was kept, while it does not answer),
 /// and its compaction point meanwhile (`compact`: the person did not set one). Each Arena call waits 8 s at most.
@@ -155,11 +162,7 @@ pub async fn ask_account(
     providers: Option<bool>,
 ) -> Account {
     let theirs = gateway.providers().next().is_some();
-    let allowed = async {
-        let a = arena.as_ref().filter(|_| theirs)?;
-        let c = tokio::time::timeout(Duration::from_secs(8), a.config()).await.ok()?.ok()?;
-        Some(c.get("codeArenaProviders").and_then(serde_json::Value::as_bool).unwrap_or(true))
-    };
+    let allowed = async { arena_allows(arena.as_ref().filter(|_| theirs)?).await };
     let listed = async {
         let allowed = allowed.await;
         if allowed.or(providers) == Some(false) {
@@ -240,6 +243,9 @@ pub fn take_account(app: &App, p: &mut Prepared, account: &Account) -> bool {
     p.agent.window = window;
     p.agent.window.chars_per_token = learned;
     p.window_said = said;
+    // The sub-agents (background tasks, loops) take the model, the gateway and the window at once, not at the next
+    // message.
+    refresh_crew(p, p.ui);
     chosen
 }
 
