@@ -533,8 +533,55 @@ fn new_task(sh: &Shared, m: &Value) -> Value {
         send(&sh.out, r);
     }
     let text = format!("{} started.", asked.title);
-    tokio::spawn(run_own(sh.clone(), crew, id.clone(), asked, mode));
+    let run = tokio::spawn(run_own(sh.clone(), crew, id.clone(), asked, mode));
+    let runs = sh.kept.of::<Runs>();
+    let mut runs = runs.0.lock().unwrap_or_else(|e| e.into_inner());
+    runs.retain(|r| !r.run.is_finished());
+    runs.push(Run { id: id.clone(), jobs: sh.jobs.clone(), run });
     json!({"type": "agent_task_new", "id": id, "text": text})
+}
+
+/// The person's tasks begun in this driver, each with its run (`run_own`): what the IDE's end stops and waits for.
+#[derive(Default)]
+struct Runs(Mutex<Vec<Run>>);
+
+struct Run {
+    id: String,
+    /// The jobs of the session it began in, where its commands are.
+    jobs: Option<Arc<ca_tools::jobs::Jobs>>,
+    run: tokio::task::JoinHandle<()>,
+}
+
+/// The IDE ends: each task of the person's still at work is stopped as its Stop stops it (what it runs with it), and
+/// its run is waited for, `within` at most and then dropped, so that its commands have ended and its end is kept.
+pub async fn stop_yours(sh: &Shared, within: std::time::Duration) {
+    let runs = std::mem::take(&mut *sh.kept.of::<Runs>().0.lock().unwrap_or_else(|e| e.into_inner()));
+    let book = sh.kept.of::<Book>();
+    for r in &runs {
+        let stop = book.with(|b| b.iter().find(|t| t.id == r.id && t.status == "working").map(|t| t.stop.clone()));
+        if let Some(stop) = stop {
+            stop.ask();
+        }
+        if let Some(jobs) = &r.jobs {
+            jobs.stop_apart(&apart(&r.id));
+        }
+    }
+    let end = tokio::time::Instant::now() + within;
+    for mut r in runs {
+        if tokio::time::timeout_at(end, &mut r.run).await.is_err() {
+            r.run.abort();
+            let _ = r.run.await;
+            // It did not end by itself: its end is kept here.
+            let kept = Record::of(sh);
+            book.with(|b| {
+                if let Some(t) = b.iter_mut().find(|t| t.id == r.id && t.status == "working") {
+                    let error = Some("Stopped as the IDE ended.".to_string());
+                    ended(t, End { status: "stopped", report: String::new(), error });
+                    kept.keep(t);
+                }
+            });
+        }
+    }
 }
 
 /// The person's task at work: as their assistant (when they chose one), reading only or as far as the mode allows

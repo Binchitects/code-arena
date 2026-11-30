@@ -1,6 +1,7 @@
-//! The IDE ends as a handshake: told `quit`, the driver stops the turn that runs, the jobs and the schedule runs it
-//! started, says `bye`, and the process ends; a schedule run the system's timer started goes on (Decision 1). Stop in
-//! the Automation view, unlike quitting, ends a schedule's run whichever process runs it.
+//! The IDE ends as a handshake: told `quit`, the driver stops the turn that runs, the person's background tasks, the
+//! jobs and the schedule runs it started, says `bye`, and the process ends; a schedule run the system's timer started
+//! goes on (Decision 1). Stop in the Automation view, unlike quitting, ends a schedule's run whichever process runs
+//! it.
 #![cfg(target_os = "linux")]
 
 use std::io::BufRead;
@@ -139,20 +140,21 @@ fn last_persons(body: &Value) -> String {
     }
 }
 
-/// A model that makes `calls` when its last message from the person says `asked`, and says "Done." to anything else.
-struct Model {
-    asked: &'static str,
-    calls: Value,
-}
+/// A model that makes the calls given for what its last message from the person says, and says "Done." to anything
+/// else (and once a call has its result).
+struct Model(Vec<(&'static str, Value)>);
 
 impl wiremock::Respond for Model {
     fn respond(&self, req: &wiremock::Request) -> wiremock::ResponseTemplate {
         let body: Value = serde_json::from_slice(&req.body).expect("json");
         let done = body["messages"].as_array().is_some_and(|m| m.iter().any(|m| m["role"] == "tool"));
-        let event = if last_persons(&body).contains(self.asked) && !done {
-            json!({"choices": [{"delta": {"tool_calls": self.calls}, "finish_reason": "tool_calls"}]})
-        } else {
-            json!({"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]})
+        let persons = last_persons(&body);
+        let calls = self.0.iter().find(|(asked, _)| persons.contains(asked)).map(|(_, calls)| calls);
+        let event = match calls {
+            Some(calls) if !done => {
+                json!({"choices": [{"delta": {"tool_calls": calls}, "finish_reason": "tool_calls"}]})
+            }
+            _ => json!({"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]}),
         };
         wiremock::ResponseTemplate::new(200)
             .insert_header("content-type", "text/event-stream")
@@ -161,12 +163,29 @@ impl wiremock::Respond for Model {
 }
 
 async fn model(asked: &'static str, calls: Value) -> wiremock::MockServer {
+    models(vec![(asked, calls)]).await
+}
+
+async fn models(said: Vec<(&'static str, Value)>) -> wiremock::MockServer {
     let gateway = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
-        .respond_with(Model { asked, calls })
+        .respond_with(Model(said))
         .mount(&gateway)
         .await;
     gateway
+}
+
+/// A command that keeps its pid in `file` (in its folder), then waits.
+const WAITS: &str = "echo $$ > run.pid; exec sleep 30";
+
+/// The pid a command kept in `file` in `folder`, once it is there.
+fn kept_pid(folder: &Path, file: &str) -> u32 {
+    waited(&format!("the pid in {file}"), || std::fs::read_to_string(folder.join(file)).ok()?.trim().parse().ok())
+}
+
+/// The job `id` in a `jobs` message, when it has it.
+fn job_in(v: &Value, id: &str) -> Option<Value> {
+    (v["type"] == "jobs").then(|| v["items"].as_array()?.iter().find(|j| j["id"] == id).cloned()).flatten()
 }
 
 fn shell(id: &str, command: &str, background: bool) -> Value {
@@ -303,4 +322,30 @@ async fn stop_ends_a_schedule_run_the_ide_started_and_one_the_timer_runs_and_eac
         assert_eq!((&row["running"], &row["last_status"]), (&json!(false), &json!("stopped")), "{row}");
     }
     assert_eq!(ended(&mut timer).code(), Some(1), "the timer's runner ends once its run is stopped");
+}
+
+/// The person's background task allowed to run a command: quitting stops it, and its command, by `bye`.
+#[tokio::test]
+async fn quit_while_a_task_of_the_persons_runs_a_command_stops_it_and_the_command_by_bye() {
+    let gateway = model("the task's work", json!([shell("work", WAITS, false)])).await;
+    let home = home();
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut ide, mut page) = ide(home.path(), folder.path(), &gateway.uri(), &["--mode", "auto-edit"]).await;
+    let page = &mut page;
+    let state = until(page, |v| v["type"] == "state").await;
+    let session = state["session"].as_str().expect("session").to_string();
+    say(page, json!({"type": "agent_task_new", "prompt": "do the task's work", "edits": true})).await;
+    let started = until(page, |v| v["type"] == "agent_task_new").await;
+    let id = format!("sub-agent:{session}/{}", started["id"].as_str().unwrap_or_else(|| panic!("{started}")));
+    // Its command waits on its row: allowed once.
+    let v = until(page, |v| job_in(v, &id).is_some_and(|j| j["state"] == "waiting")).await;
+    let ask = job_in(&v, &id).and_then(|j| j["ask"].as_u64()).unwrap_or_else(|| panic!("its question: {v}"));
+    say(page, json!({"type": "job_answer", "id": id, "ask": ask, "answer": "yes"})).await;
+    let command = kept_pid(folder.path(), "run.pid");
+    assert!(alive(command), "the task's command runs");
+
+    say(page, json!({"type": "quit"})).await;
+    until(page, |v| v["type"] == "bye").await;
+    assert!(!alive(command), "the task's command is gone by bye");
+    assert!(ended(&mut ide).success());
 }

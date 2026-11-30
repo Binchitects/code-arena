@@ -1374,11 +1374,13 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
 }
 
 /// The IDE ends (`quit`, or the faces are gone), the turn stopped already: what the session and the areas started
-/// is stopped and has ended (the jobs, the tasks, the language and debug servers, the kernels, the schedule runs
-/// begun here), what Arena lacks of the session goes (a few seconds at most), then the faces are told `bye`. A save
-/// or a backup sent before `quit` was answered before it was read: they come in order, and are answered at once. The
-/// look kept and the schedules' changes, made off the loop, are made by then.
+/// is stopped and has ended (the person's background tasks, the jobs, the tasks, the language and debug servers,
+/// the kernels, the schedule runs begun here), what Arena lacks of the session goes (a few seconds at most), then
+/// the faces are told `bye`. A save or a backup sent before `quit` was answered before it was read: they come in
+/// order, and are answered at once. The look kept and the schedules' changes, made off the loop, are made by then.
 async fn shutdown(p: &Prepared, sh: &Shared) {
+    // The person's tasks first: one still at work could start a command after the jobs are stopped.
+    crate::ide_agents::stop_yours(sh, std::time::Duration::from_secs(5)).await;
     if let Some(j) = &p.agent.ctx.jobs {
         j.stop_all();
     }
