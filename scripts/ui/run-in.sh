@@ -24,6 +24,7 @@ if [ "${UI_PROJECT:-}" = heck ]; then
   # A real crate that builds and tests offline (scripts/ui/journey.sh): heck 0.5.0, case conversion with no
   # dependencies, copied from the cargo registry's sources the checkout keeps in .cargo-home.
   heck=$(ls -d /src/.cargo-home/registry/src/*/heck-0.5.0 | head -1)
+  [ -d "$heck" ] || { echo "heck 0.5.0 is not in .cargo-home's registry sources" >&2; exit 1; }
   cp -r "$heck"/. /tmp/work/
   rm -f .cargo-ok .cargo_vcs_info.json Cargo.toml.orig
   printf '/target\nCargo.lock\n' >.gitignore

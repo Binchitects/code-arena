@@ -55,13 +55,11 @@ s change-made
 $u click 993 419
 sleep 1.5
 s compare
+# The tests again, with the new one: built again after the edit.
 $u click 600 300
-$u key alt+F5
-sleep 0.7
-s compare-next-change
-# The tests again, with the new one.
 palette 'Run Test Task'
-sleep 8
+until_ "the test task built the tests again" 'find target -type f -perm -u+x -name "heck-*" -newer src/kebab.rs | grep -q .'
+sleep 3
 s tests-after
 # A change that breaks the build, then the build task: its errors go to Problems.
 $u click 1050 720
@@ -72,7 +70,14 @@ s broken-asked
 $u click 960 612
 until_ "the broken edit is in the file" 'git diff | grep -q to_strin'
 sleep 1
+# The compare has two changes now: Next Change goes to the second, Previous Change back to the first.
 $u click 600 300
+$u key alt+F5
+sleep 0.7
+s compare-next-change
+$u key shift+alt+F5
+sleep 0.7
+s compare-previous-change
 $u key ctrl+shift+b
 sleep 8
 s build-failed
