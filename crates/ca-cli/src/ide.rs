@@ -1167,14 +1167,14 @@ fn settled(sh: &mut Shared, p: &Prepared, app: &App, drv: &Driver, side: &Arc<Si
 pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
     let ui = app.ui;
     // The face's messages in, the session's out: the same for the native window and a browser's page.
-    let (from_page, out, served, studio) = match args.face {
-        Face::Native { from_ui, to_ui } => (from_ui, to_ui, None, None),
+    let (from_page, out, served, studio, writers) = match args.face {
+        Face::Native { from_ui, to_ui } => (from_ui, to_ui, None, None, None),
         Face::Browser { port, open, connect } => {
             if connect && (app.connection.url.is_none() || app.connection.api_key.is_none()) {
                 anyhow::bail!("Code Studio is Arena's: sign in first, code-arena login --url https://YOUR-ARENA");
             }
             let s = ca_server::start(port, ca_server::built_page()).await?;
-            (s.from_page, s.to_pages, Some((s.url, open)), connect.then_some(s.local))
+            (s.from_page, s.to_pages, Some((s.url, open)), connect.then_some(s.local), Some(s.writers))
         }
     };
     let kept = Kept::default();
@@ -1366,6 +1366,10 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
     // The window goes: a launch from now on opens its own rather than be sent to it (`instance`).
     crate::instance::leaving(&app.paths.data);
     shutdown(&p, &sh).await;
+    // `bye` reaches the pages before the process ends.
+    if let Some(w) = writers {
+        w.ended(std::time::Duration::from_secs(1)).await;
+    }
     Ok(0)
 }
 

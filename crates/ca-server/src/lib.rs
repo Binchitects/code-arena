@@ -10,7 +10,7 @@ pub mod relay;
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -75,6 +75,51 @@ pub struct Started {
     pub to_pages: broadcast::Sender<String>,
     /// The way in for the relay ([`relay::run`]): its pages join the session as these do.
     pub local: relay::Local,
+    /// The pages' writers at work: waited for after the session's last word (`bye`), so that it reaches them.
+    pub writers: Writers,
+}
+
+/// The pages' writers at work. A writer sends what every page is sent until the session says `bye`, which it sends,
+/// then closes its page and ends.
+#[derive(Clone, Default)]
+pub struct Writers(Arc<(AtomicUsize, tokio::sync::Notify)>);
+
+impl Writers {
+    /// Comes back once every writer has ended (each having sent `bye`), or once `within` has passed.
+    pub async fn ended(&self, within: std::time::Duration) {
+        let _ = tokio::time::timeout(within, async {
+            loop {
+                // Made before the count is read: an end told meanwhile is not missed.
+                let told = self.0.1.notified();
+                if self.0.0.load(Ordering::SeqCst) == 0 {
+                    return;
+                }
+                told.await;
+            }
+        })
+        .await;
+    }
+
+    /// One more writer at work, until what is given back is dropped.
+    fn begin(&self) -> Writing {
+        self.0.0.fetch_add(1, Ordering::SeqCst);
+        Writing(self.clone())
+    }
+}
+
+/// A writer at work.
+struct Writing(Writers);
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        (self.0).0.0.fetch_sub(1, Ordering::SeqCst);
+        (self.0).0.1.notify_waiters();
+    }
+}
+
+/// Whether a message is the session's last word, `bye`.
+fn is_bye(text: &str) -> bool {
+    text.len() < 64 && serde_json::from_str::<Value>(text).is_ok_and(|v| v["type"] == "bye")
 }
 
 struct Shared {
@@ -84,6 +129,7 @@ struct Shared {
     from_page: mpsc::UnboundedSender<FromPage>,
     to_pages: broadcast::Sender<String>,
     next: AtomicU64,
+    writers: Writers,
 }
 
 /// A secret of 24 random bytes, in hex: the page's key, and the key another launch shows the IDE it holds.
@@ -107,7 +153,9 @@ pub async fn start(port: u16, page: &'static [(&'static str, &'static [u8])]) ->
         from_page: tx,
         to_pages: out.clone(),
         next: AtomicU64::new(1),
+        writers: Writers::default(),
     });
+    let writers = shared.writers.clone();
     let local = relay::Local(shared.clone());
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
@@ -124,7 +172,7 @@ pub async fn start(port: u16, page: &'static [(&'static str, &'static [u8])]) ->
             });
         }
     });
-    Ok(Started { url: format!("http://127.0.0.1:{port}/?k={key}"), port, from_page: rx, to_pages: out, local })
+    Ok(Started { url: format!("http://127.0.0.1:{port}/?k={key}"), port, from_page: rx, to_pages: out, local, writers })
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -294,11 +342,20 @@ where
     let (mut sink, mut stream) = ws.split();
     let mut out = s.to_pages.subscribe();
     let _ = s.from_page.send((id, json!({"type": "hello"})));
+    let writing = s.writers.begin();
     let writer = tokio::spawn(async move {
+        let _writing = writing;
         loop {
             match out.recv().await {
                 // Another face's reply is not this page's.
                 Ok(text) if !is_for(&text, id) => {}
+                // The session's last word: the page is closed once it has it.
+                Ok(text) if is_bye(&text) => {
+                    if sink.send(Message::text(text)).await.is_ok() {
+                        let _ = sink.close().await;
+                    }
+                    break;
+                }
                 Ok(text) => {
                     if sink.send(Message::text(text)).await.is_err() {
                         break;
@@ -432,5 +489,38 @@ mod tests {
         ws.close(None).await.expect("close");
         let (_, bye) = s.from_page.recv().await.expect("bye");
         assert_eq!(bye["type"], "bye");
+    }
+
+    #[tokio::test]
+    async fn the_sessions_bye_is_sent_to_every_page_before_its_writers_are_said_to_have_ended() {
+        let mut s = start(0, PAGE).await.expect("start");
+        let port = s.port;
+        let key = s.url.split("k=").nth(1).expect("key").to_string();
+        let mut pages = vec![];
+        for _ in 0..3 {
+            let mut r = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+                format!("ws://127.0.0.1:{port}/ws").as_str(),
+            )
+            .expect("request");
+            r.headers_mut().insert("cookie", HeaderValue::from_str(&format!("code_arena={key}")).expect("h"));
+            r.headers_mut().insert("origin", HeaderValue::from_str(&format!("http://127.0.0.1:{port}")).expect("h"));
+            let (ws, _) = tokio_tungstenite::connect_async(r).await.expect("ws");
+            assert_eq!(s.from_page.recv().await.expect("hello").1["type"], "hello");
+            pages.push(ws);
+        }
+        for i in 0..200 {
+            s.to_pages.send(format!(r#"{{"type":"text","delta":"{i}"}}"#)).expect("broadcast");
+        }
+        s.to_pages.send(json!({"type": "bye"}).to_string()).expect("broadcast");
+        let began = std::time::Instant::now();
+        s.writers.ended(std::time::Duration::from_secs(5)).await;
+        assert!(began.elapsed() < std::time::Duration::from_secs(4), "the writers ended");
+        for mut ws in pages {
+            let mut last = String::new();
+            while let Some(Ok(Message::Text(t))) = ws.next().await {
+                last = t.to_string();
+            }
+            assert_eq!(last, r#"{"type":"bye"}"#, "each page has bye, last");
+        }
     }
 }
