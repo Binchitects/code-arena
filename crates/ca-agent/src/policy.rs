@@ -438,18 +438,30 @@ fn wildcard(pattern: &str, text: &str) -> bool {
 pub struct Rules {
     allow: Vec<Rule>,
     deny: Vec<Rule>,
+    /// The rules that did not come from the person in the session: the setting's and the trusted ones, (allow, deny).
+    kept: (Vec<Rule>, Vec<Rule>),
     /// What the session kept for its own reasons since the rules were read from `permissions` (a trusted server's
     /// tools), as written.
     trusted: Vec<String>,
-    /// What the person said in the session since then, in order: each rule as written, allowed, refused or (`None`)
-    /// taken away. Both are made again when the setting is read anew, so a change to it keeps them.
-    said: Vec<(String, Option<bool>)>,
+    /// What the person said in the session since then, as it nets out: each rule as written, with what was said of
+    /// it. A taking away of a rule the person said in the session undoes that saying and is not kept; only one of a
+    /// kept rule is, from its own list. Both are made again when the setting is read anew, so a change to it keeps
+    /// them, and a rule saved in it afterwards holds.
+    said: Vec<(String, Said)>,
+}
+
+/// What the person said of a rule in the session: put in a list, or a kept rule taken from one. `true` is the allow
+/// list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Said {
+    Put(bool),
+    Took(bool),
 }
 
 impl Rules {
     /// A rule that refuses, for this session.
     pub fn deny(&mut self, rule: &str) {
-        self.say(rule, Some(false));
+        self.say(rule, Said::Put(false));
     }
 
     /// The rules as written: (allow, deny).
@@ -464,39 +476,45 @@ impl Rules {
     /// A rule taken away, for this session, from both lists, as it is written (`run_shell(npm test*)`): whether
     /// there was one.
     pub fn forget(&mut self, rule: &str) -> bool {
-        self.say(rule, None)
+        let allowed = self.say(rule, Said::Took(true));
+        self.say(rule, Said::Took(false)) || allowed
     }
 
     /// A rule the person allowed for this session.
     pub fn allow(&mut self, rule: &str) {
-        self.say(rule, Some(true));
+        self.say(rule, Said::Put(true));
     }
 
     /// A rule kept for this session for the session's own reasons (a trusted server's tools: `mcp__name__*`).
     pub fn trust(&mut self, rule: &str) {
         if Self::put(&mut self.allow, rule) {
             self.trusted.push(rule.to_string());
+            self.kept.0.extend(Rule::parse(rule));
         }
     }
 
-    /// What the person said of `rule`: allowed, refused, or (`None`) taken away from both lists. Whether a rule was
-    /// added, or one taken away.
-    fn say(&mut self, rule: &str, allow: Option<bool>) -> bool {
+    /// What the person said of `rule`, done and noted: whether a rule was added, or one taken away.
+    fn say(&mut self, rule: &str, said: Said) -> bool {
         let Some(r) = Rule::parse(rule) else { return false };
-        let done = match allow {
-            Some(true) => Self::put(&mut self.allow, rule),
-            Some(false) => Self::put(&mut self.deny, rule),
-            None => {
-                let before = self.allow.len() + self.deny.len();
-                self.allow.retain(|x| *x != r);
-                self.deny.retain(|x| *x != r);
-                self.allow.len() + self.deny.len() != before
+        let same = |s: &(String, Said)| Rule::parse(&s.0).as_ref() == Some(&r);
+        let (done, noted) = match said {
+            Said::Put(allow) => {
+                let list = if allow { &mut self.allow } else { &mut self.deny };
+                // Noted though a kept rule says it already: the setting may say otherwise when read anew.
+                (Self::put(list, rule), true)
+            }
+            Said::Took(allow) => {
+                let (list, kept) = if allow { (&mut self.allow, &self.kept.0) } else { (&mut self.deny, &self.kept.1) };
+                let had = list.contains(&r);
+                list.retain(|x| *x != r);
+                // What the person put there in the session is unsaid; only a kept rule's taking away is noted, made
+                // again from the same list, so it never takes away a rule saved since in the other.
+                self.said.retain(|s| !(same(s) && s.1 == Said::Put(allow)));
+                (had, had && kept.contains(&r))
             }
         };
-        // A taking away that took nothing is not kept: made again, it would take away a rule added since (the
-        // person's allow forgets the rule first, and a deny saved in Settings after it must hold).
-        if allow.is_some() || done {
-            self.said.push((rule.to_string(), allow));
+        if noted && !self.said.iter().any(|s| same(s) && s.1 == said) {
+            self.said.push((rule.to_string(), said));
         }
         done
     }
@@ -522,11 +540,12 @@ impl Rules {
                 .filter_map(|r| r.as_str().and_then(Rule::parse))
                 .collect()
         };
-        Rules { allow: list("allow"), deny: list("deny"), ..Rules::default() }
+        let (allow, deny) = (list("allow"), list("deny"));
+        Rules { kept: (allow.clone(), deny.clone()), allow, deny, ..Rules::default() }
     }
 
     /// The rules with `permissions` as it reads now: what the session trusted and what the person said in it are
-    /// kept, as they were said.
+    /// kept.
     pub fn renew(&self, setting: &Value) -> Self {
         let mut r = Rules::from_setting(setting);
         for t in &self.trusted {
@@ -539,8 +558,8 @@ impl Rules {
     /// What the person said in the session `from` holds here too: the same session prepared again, its own rules
     /// read anew.
     pub fn carry(&mut self, from: &Rules) {
-        for (rule, allow) in &from.said {
-            self.say(rule, *allow);
+        for (rule, said) in &from.said {
+            self.say(rule, *said);
         }
     }
 }
@@ -1091,6 +1110,35 @@ mod tests {
         let mut again = Rules::from_setting(&json!({"deny": ["write_file(x)"]}));
         again.carry(&now);
         assert_eq!(again.written().1, ["write_file(x)"]);
+        // What the person said and then took away, or said twice through the IDE's allow (which forgets first),
+        // never takes away a deny saved in Settings afterwards: read anew, nor prepared again.
+        let deny_x = json!({"deny": ["write_file(x)"]});
+        let holds = |r: &Rules, case: &str| {
+            assert_eq!(r.renew(&deny_x).written().1, ["write_file(x)"], "{case}: read anew");
+            let mut again = Rules::from_setting(&deny_x);
+            again.carry(r);
+            assert_eq!(again.written().1, ["write_file(x)"], "{case}: prepared again");
+        };
+        let mut r = Rules::default();
+        r.allow("write_file(x)");
+        assert!(r.forget("write_file(x)"));
+        holds(&r, "allowed, then taken away");
+        let mut r = Rules::default();
+        r.deny("write_file(x)");
+        assert!(r.forget("write_file(x)"));
+        holds(&r, "refused, then taken away");
+        let mut r = Rules::default();
+        for _ in 0..2 {
+            r.forget("write_file(x)");
+            r.allow("write_file(x)");
+        }
+        holds(&r, "allowed twice");
+        assert_eq!(r.renew(&deny_x).written().0, ["write_file(x)"], "the allow said stays too: the deny wins");
+        // A kept allow taken away is taken from the allow list only: a deny saved since holds.
+        let mut r = Rules::from_setting(&json!({"allow": ["write_file(x)"]}));
+        assert!(r.forget("write_file(x)"));
+        holds(&r, "a kept allow taken away");
+        assert_eq!(r.renew(&json!({"allow": ["write_file(x)"]})).written().0, Vec::<String>::new(), "it stays away");
     }
 
     #[test]
