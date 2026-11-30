@@ -230,11 +230,21 @@ impl Ui {
         }
     }
 
-    /// Reset View Locations: the mode's first layout (Workflow's or Coding's).
+    /// Reset View Locations: the mode's first layout (Workflow's or Coding's), as a layout of its own is put in
+    /// place: nothing hidden, every part at its first size, no view floating. Zen mode is left first (else the
+    /// groups it gives back would be the old layout's), and the editor is one group again, side by side (its tabs
+    /// stay; the groups are both modes').
     pub fn reset_dock(&self) {
-        self.dock.set(crate::workbench_mode::first_dock(*self));
-        self.hidden.update(|h| h.clear());
-        self.close_floating();
+        if crate::layout_commands::in_zen(*self) {
+            crate::layout_commands::toggle_zen(*self);
+        }
+        self.restore_layout(&serde_json::Value::Null);
+        crate::editor::groups::change(*self, |m, order| {
+            if m.groups.len() > 1 {
+                m.join_all(order);
+            }
+            m.orient(false);
+        });
     }
 
     /// The floating views' windows closed (their views stay floating in the dock).
@@ -902,6 +912,48 @@ mod tests {
         assert_eq!(after.iter().sum::<f64>() + editor_least(Dir::Row), 805.0);
         // Where it is stays; only its size is its own.
         assert_eq!(own_rect(laid_out, Some(own)).origin(), laid_out.origin());
+    }
+
+    #[test]
+    fn reset_view_locations_gives_the_first_layout_back_whole() {
+        use crate::layout_commands::{in_zen, toggle_zen};
+        let send: Send = std::rc::Rc::new(|_| {});
+        let ui = Ui::new();
+        for path in ["a.rs", "b.rs"] {
+            ui.take(&serde_json::json!({"type": "file", "path": path, "text": "x\n", "modified": 1}), &send);
+        }
+        let groups = || crate::editor::groups::groups(ui).model.get_untracked();
+        // The editor split one under the other, the side bar wider, a view docked apart, the panel hidden, and Zen.
+        crate::editor::groups::split(ui, Some(true), true);
+        assert_eq!((groups().groups.len(), groups().vertical), (2, true));
+        let side = ui.size(2);
+        side.set(333.0);
+        ui.dock_view(View::Search, EDITOR, Side::Right);
+        ui.toggle_group_of(View::Terminal);
+        toggle_zen(ui);
+        assert!(in_zen(ui));
+        ui.reset_dock();
+        assert_eq!(ui.dock.get_untracked(), Dock::default());
+        // The size the side bar is drawn with (its signal, which the tree keeps) is its first again.
+        assert_eq!(side.get_untracked(), dock::first_size(2));
+        assert!(ui.hidden.get_untracked().is_empty());
+        assert!(!in_zen(ui), "left");
+        assert_eq!((groups().groups.len(), groups().vertical), (1, false));
+        assert_eq!(ui.tabs.with_untracked(Vec::len), 2, "the tabs stay");
+        // Kept so: nothing hidden, and no size but the first.
+        let kept = ui.layout_state();
+        assert_eq!(kept["hidden"], serde_json::json!([]));
+        assert!(
+            kept["sizes"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .all(|(id, s)| id.parse().is_ok_and(|id| s.as_f64() == Some(dock::first_size(id))))
+        );
+        // Zen mode after it hides the first layout's groups, and gives them all back.
+        toggle_zen(ui);
+        toggle_zen(ui);
+        assert!(ui.hidden.get_untracked().is_empty());
     }
 
     #[test]
