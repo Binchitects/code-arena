@@ -272,11 +272,11 @@ async fn refresh(ctx: &mut Ctx<'_>, allowed: Option<bool>) {
     }
     let own = if allowed == Some(false) { Vec::new() } else { ctx.app.providers() };
     ctx.p.agent.gateway.set_providers(own);
-    let of = crate::session::Account::of(ctx.app);
+    let of = crate::session::Account::of(&ctx.app.connection);
     match tokio::time::timeout(Duration::from_secs(15), ctx.p.agent.gateway.models()).await {
         Ok(Ok(listed)) => {
-            let account = crate::session::Account { of, listed, providers: allowed, compact_at: None };
-            crate::ide_banners::took(ctx, account);
+            let told = crate::session::Told { of, listed: Some(listed), providers: allowed, compact_at: None };
+            crate::ide_banners::answered(ctx, told);
         }
         // Not answered now: asked in the background, and taken between turns.
         _ => crate::ide_banners::ask_account(ctx.app, ctx.drv),

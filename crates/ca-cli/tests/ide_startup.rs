@@ -252,3 +252,49 @@ async fn a_new_session_after_a_provider_is_added_has_its_models_window() {
     assert!(kept.contains("local:m1"), "the models kept are those with the provider: {kept}");
     assert!(!kept.contains("sk-local-test"), "no key is kept");
 }
+
+#[tokio::test]
+async fn a_model_taken_from_the_models_kept_that_the_gateway_no_longer_lists_is_replaced_by_one_it_does() {
+    let (home, folder) = home_and_folder();
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "old"}, {"id": "qwen"}]})))
+        .mount(&server)
+        .await;
+    {
+        let (_child, mut page) = ide(home.path(), folder.path(), &server.uri(), None).await;
+        let state = until(&mut page, |v| v["type"] == "state").await;
+        if state["model"] != "old" {
+            until(&mut page, |v| v["type"] == "status" && v["model"] == "old").await;
+        }
+    }
+    // The admins took "old" away: the next start begins on it, as kept, and moves to one the gateway lists.
+    server.reset().await;
+    Mock::given(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "qwen"}]})))
+        .mount(&server)
+        .await;
+    let (_child, mut page) = ide(home.path(), folder.path(), &server.uri(), None).await;
+    let state = until(&mut page, |v| v["type"] == "state").await;
+    assert_eq!(state["model"], "old");
+    let now = until(&mut page, |v| v["type"] == "status").await;
+    assert_eq!((&now["model"], &now["no_model"]), (&json!("qwen"), &json!(false)));
+}
+
+#[tokio::test]
+async fn a_message_sent_while_the_models_are_still_being_asked_is_told_so_not_that_there_are_none() {
+    let (home, folder) = home_and_folder();
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(120)))
+        .mount(&server)
+        .await;
+    let (_child, mut page) = ide(home.path(), folder.path(), &server.uri(), None).await;
+    let page = &mut page;
+    let state = until(page, |v| v["type"] == "state").await;
+    assert_eq!((&state["model"], &state["no_model"]), (&json!(""), &json!(true)));
+    say(page, json!({"type": "send", "text": "hello"})).await;
+    let told = until(page, |v| v["type"] == "notice").await;
+    let text = told["text"].as_str().unwrap_or("");
+    assert!(text.starts_with("The gateway is still being asked for its models"), "{text}");
+}

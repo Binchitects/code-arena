@@ -34,7 +34,7 @@ impl Infos {
         *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = all;
     }
 
-    fn all(&self) -> Vec<ModelInfo> {
+    pub fn all(&self) -> Vec<ModelInfo> {
         self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 

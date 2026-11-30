@@ -326,7 +326,7 @@ async fn taken_up_again(ctx: &mut Ctx<'_>) {
         }
     }
     // The models as they were kept for this account, asked again in the background.
-    ctx.drv.models = crate::ide_banners::offered(ctx.p).into_iter().filter(|m| !m.is_empty()).collect();
+    ctx.drv.models = crate::ide_banners::offered(ctx.p);
     ctx.drv.kept.of::<crate::ide_chat::pickers::Infos>().set(ctx.p.listed.clone());
     crate::ide_banners::ask_account(ctx.app, ctx.drv);
     // Another session is told whole by the driver itself; the same one is told here.

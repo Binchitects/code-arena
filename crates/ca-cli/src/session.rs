@@ -89,18 +89,20 @@ pub struct Prepared {
     pub window_said: (u64, String),
     /// The models the session was prepared with: the gateway's, or as they were kept (`Opts::kept_account`).
     pub listed: Vec<ca_llm::ModelInfo>,
+    /// The model is the first of the models kept, not one named (`--model`, the settings, the session, the picker):
+    /// another is chosen when the gateway no longer lists it (`take_account`).
+    pub defaulted: bool,
 }
 
 /// Said when Arena's admins turn the person's own providers off.
 pub const NO_PROVIDERS: &str = "Arena's admins do not let Code Arena use other providers (Admin → Settings → Code Arena): only Arena's models are offered.";
 
 /// What the gateway and Arena said of the account the last time they were asked (`account.json` in the data folder):
-/// the models, and in the Managed edition whether the person's own providers may be used and when to compact. A part
-/// not answered (`None`, no model) is the one kept from before.
+/// the models, and in the Managed edition whether the person's own providers may be used and when to compact.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Account {
-    /// Whose it is: Arena's address, its gateway's and the providers' names (no key).
+    /// Whose it is: the edition, Arena's address, its gateway's and the providers' names (no key).
     pub of: String,
     pub listed: Vec<ca_llm::ModelInfo>,
     /// Arena's chat config's `codeArenaProviders` (not said there: true).
@@ -111,10 +113,10 @@ pub struct Account {
 
 impl Account {
     /// Whose an account is, as the app is signed in now.
-    pub fn of(app: &App) -> String {
-        let c = &app.connection;
+    pub fn of(c: &ca_settings::Connection) -> String {
         let names: Vec<&str> = c.usable_providers().map(|(n, _)| n.as_str()).collect();
-        format!("{} {} {}", c.url.as_deref().unwrap_or(""), c.gateway_url().unwrap_or_default(), names.join(","))
+        let (url, gateway) = (c.url.as_deref().unwrap_or(""), c.gateway_url().unwrap_or_default());
+        format!("{:?} {url} {gateway} {}", c.edition(), names.join(","))
     }
 
     fn file(data: &std::path::Path) -> PathBuf {
@@ -129,18 +131,40 @@ impl Account {
             .filter(|a| a.of == of)
             .unwrap_or_else(|| Account { of: of.to_string(), ..Default::default() })
     }
+}
 
-    /// The parts this one says, put over those kept: kept so, and the whole returned.
+/// What the gateway and Arena answered when the account was asked ([`ask_account`]): a part they did not answer is
+/// `None`, and the one kept stays ([`Told::keep`]); a part answered with nothing (no model, no compaction point) is
+/// kept so.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Told {
+    pub of: String,
+    pub listed: Option<Vec<ca_llm::ModelInfo>>,
+    pub providers: Option<bool>,
+    /// The account's compaction point; `Some(None)`: the account says none.
+    pub compact_at: Option<Option<i64>>,
+}
+
+impl Told {
+    /// The parts answered, put over those kept: kept so, and the whole returned.
     pub fn keep(self, data: &std::path::Path) -> Account {
         let mut all = Account::kept(data, &self.of);
-        if !self.listed.is_empty() {
-            all.listed = self.listed;
+        if let Some(listed) = self.listed {
+            all.listed = listed;
         }
         all.providers = self.providers.or(all.providers);
-        all.compact_at = self.compact_at.or(all.compact_at);
+        if let Some(c) = self.compact_at {
+            all.compact_at = c;
+        }
         let _ = std::fs::create_dir_all(data);
-        let _ = std::fs::write(Self::file(data), serde_json::to_string_pretty(&all).unwrap_or_default());
+        let _ = std::fs::write(Account::file(data), serde_json::to_string_pretty(&all).unwrap_or_default());
         all
+    }
+
+    /// As answered, a part not answered as if never kept (the command line's, which waits for the answer).
+    pub fn fresh(self) -> Account {
+        let compact_at = self.compact_at.flatten();
+        Account { of: self.of, listed: self.listed.unwrap_or_default(), providers: self.providers, compact_at }
     }
 }
 
@@ -154,28 +178,33 @@ pub async fn arena_allows(arena: &ca_arena::ArenaClient) -> Option<bool> {
 /// The account asked of the gateway and Arena (`arena` in the Managed edition only): Arena's word on the person's
 /// providers first, since the models listed are those it allows (as `providers` was kept, while it does not answer),
 /// and its compaction point meanwhile (`compact`: the person did not set one). Each Arena call waits 8 s at most.
+/// Arena's word on the providers is also given to `allows` as soon as it is said, before the models are listed.
 pub async fn ask_account(
     of: String,
     arena: Option<ca_arena::ArenaClient>,
     mut gateway: ca_llm::Gateway,
     compact: bool,
     providers: Option<bool>,
-) -> Account {
+    allows: impl FnOnce(bool),
+) -> Told {
     let theirs = gateway.providers().next().is_some();
     let allowed = async { arena_allows(arena.as_ref().filter(|_| theirs)?).await };
     let listed = async {
         let allowed = allowed.await;
+        if let Some(a) = allowed {
+            allows(a);
+        }
         if allowed.or(providers) == Some(false) {
             gateway.set_providers(vec![]);
         }
-        (allowed, gateway.models().await.unwrap_or_default())
+        (allowed, gateway.models().await.ok())
     };
     let compact_at = async {
         let a = arena.as_ref().filter(|_| compact)?;
-        tokio::time::timeout(Duration::from_secs(8), a.compact_at()).await.ok()?.ok()?
+        tokio::time::timeout(Duration::from_secs(8), a.compact_at()).await.ok()?.ok()
     };
     let ((providers, listed), compact_at) = tokio::join!(listed, compact_at);
-    Account { of, listed, providers, compact_at }
+    Told { of, listed, providers, compact_at }
 }
 
 /// The window for `model`, as the list describes it and the settings say (when it compacts: as the person set it
@@ -212,19 +241,29 @@ fn window_for(
     (window, window_said)
 }
 
+/// The person's own providers on a gateway as Arena's admins allow them (`said`): taken off when they do not, given
+/// back (`own`) when they do again; as they are while Arena has not said.
+fn gate(
+    gateway: &mut ca_llm::Gateway,
+    said: Option<bool>,
+    own: impl FnOnce() -> Vec<(ca_llm::providers::Provider, ca_core::Secret)>,
+) {
+    match said {
+        Some(false) => gateway.set_providers(vec![]),
+        Some(true) if gateway.providers().next().is_none() => gateway.set_providers(own()),
+        _ => {}
+    }
+}
+
 /// A fresh account taken into the session: the person's providers as Arena allows them now, the first model listed
-/// when the session had none, and the window as the list describes the model. Says whether the model was chosen here.
+/// when the session had none (or one defaulted from the models kept that the gateway no longer lists), and the window
+/// as the list describes the model; the sub-agents take it too. Says whether the model was chosen here.
 pub fn take_account(app: &App, p: &mut Prepared, account: &Account) -> bool {
     if app.edition() == ca_settings::Edition::Managed {
-        match account.providers {
-            Some(false) => p.agent.gateway.set_providers(vec![]),
-            Some(true) if p.agent.gateway.providers().next().is_none() => {
-                p.agent.gateway.set_providers(app.providers())
-            }
-            _ => {}
-        }
+        gate(&mut p.agent.gateway, account.providers, || app.providers());
     }
-    let chosen = p.agent.model.is_empty() && !account.listed.is_empty();
+    let gone = p.defaulted && !account.listed.iter().any(|m| m.id == p.agent.model);
+    let chosen = (p.agent.model.is_empty() || gone) && !account.listed.is_empty();
     if chosen {
         let model = account.listed[0].id.clone();
         if let Ok(s) = p.store.lock() {
@@ -235,9 +274,7 @@ pub fn take_account(app: &App, p: &mut Prepared, account: &Account) -> bool {
         }
         p.agent.model = model;
     }
-    if !account.listed.is_empty() {
-        p.listed = account.listed.clone();
-    }
+    p.listed.clone_from(&account.listed);
     let learned = p.agent.window.chars_per_token;
     let (window, said) = window_for(app, &p.agent.gateway, &p.agent.model, &p.listed, account.compact_at);
     p.agent.window = window;
@@ -1143,7 +1180,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // Managed: Arena's admins decide whether the person's own providers are used (its chat config's
     // codeArenaProviders; not said: they are), and the account when it compacts. The IDE takes them as they were
     // kept and asks again in the background.
-    let of = Account::of(app);
+    let of = Account::of(&app.connection);
     let account = if o.kept_account {
         Account::kept(&app.paths.data, &of)
     } else {
@@ -1151,9 +1188,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         let managed = app.edition() == ca_settings::Edition::Managed;
         let arena = if managed { app.arena().ok() } else { None };
         let compact = !app.settings.given(&schema::COMPACT_AT);
-        let fresh = ask_account(of, arena, gateway.clone(), compact, None).await;
-        fresh.clone().keep(&app.paths.data);
-        fresh
+        let told = ask_account(of, arena, gateway.clone(), compact, None, |_| {}).await;
+        told.clone().keep(&app.paths.data);
+        told.fresh()
     };
     if app.edition() == ca_settings::Edition::Managed
         && account.providers == Some(false)
@@ -1165,7 +1202,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let listed = account.listed.clone();
     let stored_model =
         if session.is_empty() { None } else { store.summary(&session).ok().map(|s| s.model).filter(|m| !m.is_empty()) };
-    let model = match o.model.clone().or(stored_model).or_else(|| app.settings.string(&schema::MODEL)) {
+    let named = o.model.clone().or(stored_model).or_else(|| app.settings.string(&schema::MODEL));
+    let defaulted = named.is_none() && o.kept_account && !listed.is_empty();
+    let model = match named {
         Some(m) => m,
         None if o.modelless => listed.first().map(|m| m.id.clone()).unwrap_or_default(),
         None => listed.first().map(|m| m.id.clone()).context("the gateway lists no model for your key")?,
@@ -1392,6 +1431,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         tools_off: vec![],
         window_said,
         listed,
+        defaulted,
         agent,
         store,
         session,
@@ -1550,8 +1590,9 @@ pub fn rewind_to(p: &mut Prepared, n: usize, code: bool, chat: bool) -> anyhow::
 mod tests {
     use super::*;
 
-    /// Arena's gateway listing qwen, its chat config as given (none: it does not answer), and a provider of one's own.
-    async fn account_asked(config: Option<serde_json::Value>, kept: Option<bool>) -> Account {
+    /// Arena's gateway listing qwen, its chat config as given (none: it does not answer), and a provider of one's own:
+    /// the answer, and Arena's word on the providers as it was given before the models were listed.
+    async fn account_asked(config: Option<serde_json::Value>, kept: Option<bool>) -> (Told, Option<bool>) {
         use wiremock::matchers::path;
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
@@ -1571,20 +1612,28 @@ mod tests {
             ca_llm::providers::Provider::parse("local", &json!({"url": "http://127.0.0.1:9", "models": ["m1"]}))
                 .expect("provider");
         gateway.set_providers(vec![(local, ca_core::Secret::new("sk-local"))]);
-        ask_account("a".into(), Some(arena), gateway, false, kept).await
+        let early = Mutex::new(None);
+        let told = ask_account("a".into(), Some(arena), gateway, false, kept, |a| {
+            *early.lock().expect("early") = Some(a);
+        })
+        .await;
+        (told, early.into_inner().expect("early"))
     }
 
     #[tokio::test]
     async fn the_models_asked_are_those_arenas_admins_allow_as_last_said_while_arena_does_not_answer() {
-        let ids = |a: &Account| a.listed.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
-        let off = account_asked(Some(json!({"codeArenaProviders": false})), None).await;
-        assert_eq!((ids(&off), off.providers), (vec!["qwen".to_string()], Some(false)));
-        let on = account_asked(Some(json!({})), Some(false)).await;
-        assert_eq!((ids(&on), on.providers), (vec!["qwen".to_string(), "local:m1".into()], Some(true)));
+        let ids = |a: &Told| a.listed.iter().flatten().map(|m| m.id.clone()).collect::<Vec<_>>();
+        let (off, early) = account_asked(Some(json!({"codeArenaProviders": false})), None).await;
+        assert_eq!((ids(&off), off.providers, early), (vec!["qwen".to_string()], Some(false), Some(false)));
+        let (on, early) = account_asked(Some(json!({})), Some(false)).await;
+        assert_eq!(
+            (ids(&on), on.providers, early),
+            (vec!["qwen".to_string(), "local:m1".into()], Some(true), Some(true))
+        );
         // Not answered: as it was last said, and nothing said for it to be kept.
-        let away = account_asked(None, Some(false)).await;
-        assert_eq!((ids(&away), away.providers), (vec!["qwen".to_string()], None));
-        let never = account_asked(None, None).await;
+        let (away, early) = account_asked(None, Some(false)).await;
+        assert_eq!((ids(&away), away.providers, early), (vec!["qwen".to_string()], None, None));
+        let (never, _) = account_asked(None, None).await;
         assert_eq!(ids(&never), ["qwen", "local:m1"]);
     }
 
@@ -1619,19 +1668,61 @@ mod tests {
     fn an_account_keeps_each_part_it_was_last_told_and_is_only_its_own() {
         let data = tempfile::tempdir().expect("data");
         let model = |id: &str| ca_llm::ModelInfo { id: id.into(), context: Some(8192), ..Default::default() };
-        let told =
-            Account { of: "a".into(), listed: vec![model("qwen")], providers: Some(false), compact_at: Some(70) };
-        assert_eq!(told.clone().keep(data.path()), told);
-        // Nothing answered (the gateway and Arena away): what was kept stays.
-        let away = Account { of: "a".into(), ..Default::default() };
-        assert_eq!(away.keep(data.path()), told);
-        assert_eq!(Account::kept(data.path(), "a"), told);
+        let all = Account { of: "a".into(), listed: vec![model("qwen")], providers: Some(false), compact_at: Some(70) };
+        let told = Told {
+            of: "a".into(),
+            listed: Some(vec![model("qwen")]),
+            providers: Some(false),
+            compact_at: Some(Some(70)),
+        };
+        assert_eq!(told.clone().keep(data.path()), all);
+        assert_eq!(told.fresh(), all);
+        // Nothing answered (the gateway and Arena away): what was kept stays; the command line takes none of it.
+        let away = Told { of: "a".into(), ..Default::default() };
+        assert_eq!(away.clone().keep(data.path()), all);
+        assert_eq!(Account::kept(data.path(), "a"), all);
+        assert_eq!(away.fresh(), Account { of: "a".into(), ..Default::default() });
         // One part answered: that part only.
-        let some = Account { of: "a".into(), providers: Some(true), ..Default::default() };
+        let some = Told { of: "a".into(), providers: Some(true), ..Default::default() };
         assert_eq!(some.keep(data.path()).providers, Some(true));
         assert_eq!(Account::kept(data.path(), "a").listed, [model("qwen")]);
+        // Answered with nothing (a key with no model now, an account with no compaction point): kept so.
+        let none = Told { of: "a".into(), listed: Some(vec![]), compact_at: Some(None), ..Default::default() };
+        let kept = none.keep(data.path());
+        assert_eq!((kept.listed.len(), kept.compact_at, kept.providers), (0, None, Some(true)));
         // Another's account (another Arena, another gateway) is not taken for this one.
         assert_eq!(Account::kept(data.path(), "b"), Account { of: "b".into(), ..Default::default() });
+    }
+
+    #[test]
+    fn an_account_signed_out_of_is_not_the_one_signed_in_though_the_address_stays() {
+        let key = Some(ca_core::Secret::new("sk-test"));
+        let url = Some("https://arena.example".to_string());
+        let signed_in = ca_settings::Connection { url: url.clone(), api_key: key, ..Default::default() };
+        let signed_out = ca_settings::Connection { url, ..Default::default() };
+        assert_ne!(Account::of(&signed_in), Account::of(&signed_out));
+        assert!(!Account::of(&signed_in).contains("sk-test"), "no key in it");
+    }
+
+    #[test]
+    fn the_persons_providers_are_taken_off_when_arenas_admins_say_so_and_given_back_when_they_allow_them() {
+        let own = || {
+            let p =
+                ca_llm::providers::Provider::parse("local", &json!({"url": "http://127.0.0.1:9", "models": ["m1"]}))
+                    .expect("provider");
+            vec![(p, ca_core::Secret::new("sk-local"))]
+        };
+        let mut gateway = ca_llm::Gateway::new("http://127.0.0.1:9", ca_core::Secret::new("sk-test"), None).expect("g");
+        gateway.set_providers(own());
+        let names = |g: &ca_llm::Gateway| g.providers().map(|p| p.name.clone()).collect::<Vec<_>>();
+        gate(&mut gateway, None, Vec::new);
+        assert_eq!(names(&gateway), ["local"], "not said: as they are");
+        gate(&mut gateway, Some(false), own);
+        assert!(names(&gateway).is_empty(), "turned off");
+        gate(&mut gateway, None, own);
+        assert!(names(&gateway).is_empty(), "not said again: still off");
+        gate(&mut gateway, Some(true), own);
+        assert_eq!(names(&gateway), ["local"], "allowed again: given back");
     }
 
     fn ended(store: &Arc<Mutex<Store>>, id: &str, seq: i64) -> serde_json::Value {

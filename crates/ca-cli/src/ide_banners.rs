@@ -13,14 +13,15 @@
 //! - `broadcast_dismiss{id}` [T]: hidden for the person (a critical one stays), the list said again at once and
 //!   Arena told (`POST …/broadcasts/{id}/dismiss`); Arena's refusal is a notice.
 //! - Arena's settings: `session::watch_settings` (the terminal's 30 s stamp poll of `GET /settings`) reads Arena's
-//!   skills again when the stamp moves; the gateway's models are then asked again and, between turns
-//!   (`_arena_settings`), the driver's models replaced and `settings_changed{models, model_info}` said, then
-//!   `library` (the skills as they are now) and a notice.
+//!   skills again when the stamp moves; between turns (`_arena_settings`) the account is then asked again (below),
+//!   `library` (the skills as they are now) said, and a notice.
 //! - The account: the session starts from the models and Arena's word on the account as they were kept
 //!   (`session::Account`), so `state` needs no answer from the network. [`ask_account`] asks them again in the
-//!   background; between turns (`_account`) they are kept, taken into the session (`session::take_account`), and,
-//!   when the gateway listed models, `settings_changed{models, model_info}` is said; then `status` (the model, the
-//!   window, and `no_model`/`signed_out` as `state` has them).
+//!   background (Arena's word on the person's providers as soon as it is said, then the whole); between turns
+//!   (`_account`) they are kept, taken into the session (`session::take_account`), and, when the gateway listed
+//!   models other than those the faces have, `settings_changed{models, model_info}` is said; then `status` (the
+//!   model, the window, and `no_model`/`signed_out` as `state` has them). A provider added or removed is taken the
+//!   same way ([`answered`]). A message sent while the models are still being asked is told so.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -33,20 +34,23 @@ use crate::ide_ext::{Area, Ctx, Rule, Sent, Shared, kind, send};
 pub struct Here;
 
 /// What this area keeps for the driver's life: its background work (ended when it begins again), the broadcasts
-/// last read, and the gateway's models asked once Arena's settings moved.
+/// last read, and the account being asked.
 #[derive(Default)]
 struct Kept {
     work: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     list: Mutex<Vec<Broadcast>>,
-    models: Mutex<Option<Vec<ca_llm::ModelInfo>>>,
-    /// The account being asked (let go when it is asked again), and its answer, until `_account` takes it.
+    /// The account being asked (let go when it is asked again), and its answer, until `_account` takes it: Arena's
+    /// word on the providers as soon as it is said, then the whole.
     asking: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    account: Mutex<Option<crate::session::Account>>,
+    account: Mutex<Option<crate::session::Told>>,
 }
 
-/// The models the pickers offer for a session: those it was prepared with, else its own model alone.
+/// The models the pickers offer for a session: those it was prepared with, else its own model alone (none when it
+/// has none).
 pub fn offered(p: &crate::session::Prepared) -> Vec<String> {
-    if p.listed.is_empty() { vec![p.agent.model.clone()] } else { p.listed.iter().map(|m| m.id.clone()).collect() }
+    let ids =
+        if p.listed.is_empty() { vec![p.agent.model.clone()] } else { p.listed.iter().map(|m| m.id.clone()).collect() };
+    ids.into_iter().filter(|m| !m.is_empty()).collect()
 }
 
 /// The account asked again in the background: the gateway's models, and in the Managed edition Arena's word on the
@@ -58,24 +62,38 @@ pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
     let_go(&kept);
     let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
     let Ok(gateway) = app.gateway() else { return };
-    let of = crate::session::Account::of(app);
+    let of = crate::session::Account::of(&app.connection);
     let providers = crate::session::Account::kept(&app.paths.data, &of).providers;
     let arena = drv.arena.clone().filter(|_| app.edition() == ca_settings::Edition::Managed);
     let compact = !app.settings.given(&ca_settings::schema::COMPACT_AT);
     let (kept2, post) = (kept.clone(), drv.post.clone());
     let asking = rt.spawn(async move {
-        let account = crate::session::ask_account(of, arena, gateway, compact, providers).await;
-        *lock(&kept2.account) = Some(account);
+        // Arena's word on the providers is taken as soon as it is said: a turn on a provider's model is not sent
+        // while the models are still being listed.
+        let allows = |a: bool| {
+            let early = crate::session::Told { of: of.clone(), providers: Some(a), ..Default::default() };
+            *lock(&kept2.account) = Some(early);
+            let _ = post.send(json!({"type": "_account"}));
+        };
+        let told = crate::session::ask_account(of.clone(), arena, gateway, compact, providers, allows).await;
+        *lock(&kept2.account) = Some(told);
         let _ = post.send(json!({"type": "_account"}));
     });
     *lock(&kept.asking) = Some(asking);
 }
 
-/// A fresh account kept, taken into the session (`session::take_account`) and told; one still being asked is let
-/// go, this one being newer. Only what changed is said: the faces' list, then the model, the window and the banner.
-pub fn took(ctx: &mut Ctx<'_>, account: crate::session::Account) {
+/// An account answered outside the background ask (a provider added or removed): the one being asked is let go,
+/// this one being newer, and it is taken as [`took`] takes an answer.
+pub fn answered(ctx: &mut Ctx<'_>, told: crate::session::Told) {
     let_go(&ctx.sh.kept.of::<Kept>());
-    let account = account.keep(&ctx.app.paths.data);
+    took(ctx, told);
+}
+
+/// A fresh answer kept, taken into the session (`session::take_account`) and told. Only what changed is said: the
+/// faces' list (when the models were answered), then the model, the window and the banner.
+fn took(ctx: &mut Ctx<'_>, told: crate::session::Told) {
+    let fresh = told.listed.is_some();
+    let account = told.keep(&ctx.app.paths.data);
     let had = ctx.p.agent.gateway.providers().next().is_some();
     let was = crate::ide::status(ctx.p, ctx.sh);
     crate::session::take_account(ctx.app, ctx.p, &account);
@@ -83,8 +101,9 @@ pub fn took(ctx: &mut Ctx<'_>, account: crate::session::Account) {
         ctx.sh.say(crate::session::NO_PROVIDERS);
     }
     let ids: Vec<String> = account.listed.iter().map(|m| m.id.clone()).collect();
-    if !ids.is_empty() && ids != ctx.drv.models {
-        tell_models(ctx, Some(account.listed));
+    let infos = ctx.sh.kept.of::<crate::ide_chat::pickers::Infos>().all();
+    if fresh && (ids != ctx.drv.models || account.listed != infos) {
+        tell_models(ctx, account.listed);
     }
     let now = crate::ide::status(ctx.p, ctx.sh);
     if now != was {
@@ -100,14 +119,12 @@ fn let_go(kept: &Kept) {
     lock(&kept.account).take();
 }
 
-/// The driver's models replaced by those given (none: as they are), and the faces told (`settings_changed`).
-fn tell_models(ctx: &mut Ctx<'_>, models: Option<Vec<ca_llm::ModelInfo>>) {
+/// The driver's models replaced by those given, and the faces told (`settings_changed`).
+fn tell_models(ctx: &mut Ctx<'_>, models: Vec<ca_llm::ModelInfo>) {
     let mut now = ctx.sh.clone();
-    if let Some(models) = models.filter(|ms| !ms.is_empty()) {
-        ctx.drv.models = models.iter().map(|m| m.id.clone()).collect();
-        ctx.sh.kept.of::<crate::ide_chat::pickers::Infos>().set(models);
-        now.models = Arc::new(ctx.drv.models.clone());
-    }
+    ctx.drv.models = models.iter().map(|m| m.id.clone()).collect();
+    ctx.sh.kept.of::<crate::ide_chat::pickers::Infos>().set(models);
+    now.models = Arc::new(ctx.drv.models.clone());
     let mut v = json!({"type": "settings_changed", "models": now.models.as_slice()});
     crate::ide_chat::pickers::state(&now, &mut v);
     send(&ctx.sh.out, json!({"type": "settings_changed", "models": v["models"], "model_info": v["model_info"]}));
@@ -116,6 +133,9 @@ fn tell_models(ctx: &mut Ctx<'_>, models: Option<Vec<ca_llm::ModelInfo>>) {
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// The words in place of an answer while the gateway is still being asked for its models.
+pub const BEING_ASKED: &str = "The gateway is still being asked for its models: the agent has no model yet. Send it again once the model picker lists them.";
 
 /// The words in place of an answer when the session has no model.
 pub fn no_model_text(signed_out: bool) -> &'static str {
@@ -185,19 +205,9 @@ impl Area for Here {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             }
         }));
-        // Arena's settings: once its skills are read again, the gateway's models asked again, and the rest between
-        // turns.
+        // Arena's settings: once its skills are read again, the rest between turns (the account asked again).
         let sh2 = sh.clone();
-        let changed = move || {
-            let sh = sh2.clone();
-            tokio::spawn(async move {
-                let asked = tokio::time::timeout(std::time::Duration::from_secs(15), sh.gateway.models()).await;
-                if let Ok(Ok(models)) = asked {
-                    *lock(&sh.kept.of::<Kept>().models) = Some(models);
-                }
-                sh.post(json!({"type": "_arena_settings"}));
-            });
-        };
+        let changed = move || sh2.post(json!({"type": "_arena_settings"}));
         let builtin = sh.settings.bool(&ca_settings::schema::BUILTIN_SKILLS);
         work.push(crate::session::watch_settings(arena, sh.paths.data.clone(), builtin, sh.notices.clone(), changed));
     }
@@ -242,7 +252,7 @@ impl Area for Here {
         if kind(m) == "_account" {
             let Some(account) = lock(&ctx.sh.kept.of::<Kept>().account).take() else { return true };
             // Asked for an account signed out of since: not this session's.
-            if account.of == crate::session::Account::of(ctx.app) {
+            if account.of == crate::session::Account::of(&ctx.app.connection) {
                 took(ctx, account);
             }
             return true;
@@ -250,8 +260,9 @@ impl Area for Here {
         if kind(m) != "_arena_settings" {
             return false;
         }
-        let models = lock(&ctx.sh.kept.of::<Kept>().models).take();
-        tell_models(ctx, models);
+        // The models as Arena allows them now, asked of the gateway as the person is signed in now (not the one the
+        // driver began with), told once they are listed.
+        ask_account(ctx.app, ctx.drv);
         crate::ide_chat::library::asked(ctx.sh, &Value::Null);
         ctx.sh.say("Arena's settings changed: its models and skills are read again, and used from your next message.");
         true
@@ -265,7 +276,10 @@ impl Area for Here {
         {
             return;
         }
-        ctx.sh.say(no_model_text(signed_out(ctx.sh)));
+        // While the gateway has not yet answered, the models are being asked, not missing.
+        let asking = lock(&ctx.sh.kept.of::<Kept>().asking).as_ref().is_some_and(|a| !a.is_finished());
+        let words = if asking && !signed_out(ctx.sh) { BEING_ASKED } else { no_model_text(signed_out(ctx.sh)) };
+        ctx.sh.say(words);
         sent.done = true;
     }
 
