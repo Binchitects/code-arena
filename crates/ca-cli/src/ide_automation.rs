@@ -13,9 +13,9 @@
 //!   last_question}]}`.
 //!   Dates are seconds since 1970 with their local words ("2026-11-28 09:00"); `folder` is the session's, where a
 //!   new schedule runs unless another is given (null when the due ones' run sent it). `last_status` is the newest
-//!   run's: "running", "ok", "failed (exit code N)", "failed (did not start)", "interrupted", "stopped" or "waiting
-//!   for a decision", and `last_question` what a run that waits is waiting to be told (the calls it could not ask
-//!   about). When
+//!   run's: "running", "ok", "failed (exit code N)", "failed (did not start)", "interrupted", "stopped", "allowed
+//!   once (run ID goes on)", "failed (not allowed)" or "waiting for a decision", and `last_question` what a run that
+//!   waits is waiting to be told (the calls it could not ask about). When
 //!   `schedules.json` cannot be read, `schedules` is empty and `error` says why (a `notice` says it too), and no
 //!   change is saved over it.
 //! - `schedule_save{name, every, at?, mode, folder, prompt, model?, edit?}` [T]: `every` is "30m", "2h", "1d" or
@@ -653,7 +653,7 @@ fn seen(sh: &Shared, r: &AgentRun) -> bool {
 const FOLLOW_EVERY: Duration = Duration::from_secs(2);
 const FOLLOW_SLOW: Duration = Duration::from_secs(30);
 const FOLLOW_LONG: Duration = Duration::from_secs(600);
-/// How many asks in a row may fail to reach Arena before a run is no longer followed.
+/// How many asks in a row may fail to reach Arena (FOLLOW_SLOW apart: ten minutes) before a run is no longer followed.
 const MOST_UNREACHED: u32 = 20;
 
 /// How long after a run followed for `followed` is asked for again.
@@ -697,7 +697,8 @@ async fn follow(sh: Shared, arena: ArenaClient, run: String) {
                 }
             }
         }
-        tokio::time::sleep(follow_in(began.elapsed(), waiting)).await;
+        // Arena out of reach (a network that drops a while): asked less often meanwhile.
+        tokio::time::sleep(follow_in(began.elapsed(), waiting || unreached > 0)).await;
     }
 }
 

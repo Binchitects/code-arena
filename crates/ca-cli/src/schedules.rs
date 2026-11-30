@@ -206,8 +206,9 @@ impl Run {
                 .any(|p| p.alive().unwrap_or(now - self.started < STALE_SECS))
     }
 
-    /// "ok", "failed (exit code 2)", "failed (did not start)", "interrupted", "stopped", "waiting for a decision" or
-    /// "running"; one marked running whose processes have all ended was interrupted.
+    /// "ok", "failed (exit code 2)", "failed (did not start)", "interrupted", "stopped", "waiting for a decision",
+    /// "allowed once (run ID goes on)", "failed (not allowed)" or "running"; one marked running whose processes have
+    /// all ended was interrupted.
     pub fn words(&self, now: i64) -> String {
         match self.outcome {
             Outcome::Running if self.live(now) => "running".into(),

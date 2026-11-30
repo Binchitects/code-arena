@@ -374,15 +374,26 @@ fn schedule_job(s: &schedules::Schedule, r: &schedules::Run, now: i64) -> Job {
     j.ended_ms = r.ended.and_then(|t| u64::try_from(t).ok()).map(|t| t * 1000);
     j.result = result;
     if r.outcome == Outcome::Waiting {
-        j.question = r.question.clone();
-        // It can be answered here once it names the call it waits on whole: Allow once lets the first run.
-        if r.calls.len() > 1 {
-            j.question =
-                Some(format!("{}\nAllow once lets the first run: {}.", j.question.unwrap_or_default(), first_call(r)));
-        }
+        // It can be answered here once it names the calls it waits on whole: Allow once lets the first run, so the
+        // row shows that one whole (a command's every line), as a turn's question does.
+        j.question = match r.calls.split_first() {
+            Some((call, rest)) => Some(waits_on(call, rest)),
+            None => r.question.clone(),
+        };
         j.ask = (!r.calls.is_empty()).then_some(SCHEDULE_ASK);
     }
     j
+}
+
+/// What a schedule's run waits on, as its row asks it: the call Allow once lets run, whole, and those after it.
+fn waits_on(call: &str, rest: &[String]) -> String {
+    let mut q = format!("It could not ask, so this waits for a decision: {call}");
+    if !rest.is_empty() {
+        let after: Vec<String> = rest.iter().map(|c| schedules::shown_call(c)).collect();
+        let wait = if rest.len() == 1 { "waits" } else { "wait" };
+        q.push_str(&format!("\n{} more {wait} after it: {}", rest.len(), after.join("; ")));
+    }
+    q
 }
 
 /// The number of the question a schedule's run waits on: a run waits once (a yes takes it up in a run of its own).
@@ -823,13 +834,17 @@ mod tests {
         assert_eq!(j.question.as_deref(), Some("Allow write_file x.txt?"), "what it waits to be told");
         assert_eq!(j.ask, None, "its record does not name its call whole: it is not answered here");
         // Named whole, it is answered here: Allow once lets the first of its calls run.
-        let calls = vec!["write_file x.txt".to_string(), "run_shell make\nall".to_string()];
+        let calls = vec!["run_shell echo ok\nrm -rf build".to_string(), "write_file x.txt".to_string()];
         let named = schedules::Run { calls: calls.clone(), ..waiting.clone() };
         let k = schedule_job(&s, &named, 200);
         assert_eq!(k.ask, Some(SCHEDULE_ASK));
         assert_eq!(
             k.question.as_deref(),
-            Some("Allow write_file x.txt?\nAllow once lets the first run: write_file x.txt.")
+            Some(
+                "It could not ask, so this waits for a decision: run_shell echo ok\nrm -rf build\n\
+                 1 more waits after it: write_file x.txt"
+            ),
+            "what Allow once lets run, every line of it"
         );
         let allowed = schedules::Run { taken_up: Some("R2".into()), ..run(Outcome::Allowed) };
         let k = schedule_job(&s, &allowed, 200);
@@ -839,7 +854,7 @@ mod tests {
         );
         let denied = schedules::Run { calls, question: Some("Allow?".into()), ..run(Outcome::Denied) };
         let k = schedule_job(&s, &denied, 200);
-        assert_eq!((k.state, k.result.as_deref()), (State::Failed, Some("You did not allow it: write_file x.txt")));
+        assert_eq!((k.state, k.result.as_deref()), (State::Failed, Some("You did not allow it: run_shell echo ok")));
         assert_eq!(k.question, None, "it waits no more");
         assert_eq!(
             unstoppable(&j).as_deref(),
