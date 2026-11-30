@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use floem::action::exec_after;
 use floem::event::EventListener;
-use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal};
+use floem::reactive::{RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith, create_memo, create_rw_signal};
 use floem::style::{CursorStyle, FlexWrap, Position, TextOverflow};
 use floem::views::{
     Decorators, container, dyn_container, dyn_stack, empty, h_stack, h_stack_from_iter, label, scroll, stack, v_stack,
@@ -82,14 +82,21 @@ const EVERY_RUN: Duration = Duration::from_secs(2);
 const KINDS: [&str; 4] = ["schedule", "arena", "sub-agent", "loop"];
 /// How many runs that ended the list shows, under those at work.
 const MOST_ENDED: usize = 20;
-/// How often the jobs are asked for again while a run of the list is at work.
+/// How often the jobs are asked for again while the view is shown and a run of the list is at work; less often once
+/// it has read running for LONG_RUN_MS (where processes are not looked at, a run left marked running by an IDE that
+/// was killed reads running for hours).
 const EVERY_JOBS: Duration = Duration::from_secs(2);
-/// How often a schedule's run that goes on is asked for what it wrote since, while its output is shown.
+const EVERY_JOBS_LONG: Duration = Duration::from_secs(30);
+const LONG_RUN_MS: u64 = 10 * 60 * 1000;
+/// How often a schedule's run that goes on is asked for what it wrote since, while its output is shown; less often
+/// once QUIET_READS reads in a row brought nothing.
 const EVERY_LOG: Duration = Duration::from_secs(1);
+const EVERY_LOG_QUIET: Duration = Duration::from_secs(10);
+const QUIET_READS: u32 = 30;
 /// How much of a run's output is kept to show: its last part.
 const MOST_TAIL: usize = 8 * 1024;
-/// How many of its last lines a run's row shows of its output.
-const MOST_SHOWN: usize = 16;
+/// How many lines of a run's output are seen at once under its row; the rest of what is kept is scrolled to.
+const MOST_SHOWN: f32 = 16.0;
 
 /// A schedule, as the driver lists it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -99,7 +106,8 @@ pub struct Sched {
     pub folder: String,
     /// "every 2h", "every 1d at 09:00".
     pub timing: String,
-    /// How often, as the driver takes it again ("2h", "45m"), and its time of day.
+    /// How often, in seconds and as the driver takes it again ("2h", "45m"), and its time of day.
+    pub every: u64,
     pub every_words: String,
     pub at: Option<String>,
     pub mode: String,
@@ -120,6 +128,7 @@ impl Sched {
             prompt: s("prompt"),
             folder: s("folder"),
             timing: s("timing"),
+            every: v["every"].as_u64().unwrap_or(0),
             every_words: s("every_words"),
             at: v["at"].as_str().map(str::to_string),
             mode: s("mode"),
@@ -148,6 +157,12 @@ impl Sched {
         let every = if self.every_words.is_empty() { "1d".to_string() } else { self.every_words.clone() };
         let mode = MODES.iter().find(|m| m.0 == self.mode).map_or("plan", |m| m.0);
         (every, self.at.clone().unwrap_or_default(), mode)
+    }
+
+    /// Whether it runs at a time of day with the interval chosen in the form: one of a day or more. Of the form's
+    /// own intervals those of days end in "d"; its own interval may be one the form does not offer ("36h").
+    pub fn by_day(own: Option<&Sched>, every: &str) -> bool {
+        own.filter(|s| s.every_words == every).map_or_else(|| every.ends_with('d'), |s| s.every >= 86_400)
     }
 
     /// Its first action: Stop while it runs, else Run now. Its codicon, its tip and what it sends.
@@ -297,6 +312,9 @@ pub struct Run {
     pub steps: Vec<Step>,
     /// How many times it was asked for.
     pub asked: u32,
+    /// The next ask is set to go a while later: one chain of asks, whatever replies come (a row closed and opened
+    /// again, a reply to an ask sent before).
+    pub next: bool,
 }
 
 impl Run {
@@ -338,6 +356,20 @@ impl Run {
             && self.asked * (EVERY_RUN.as_secs() as u32) < FOLLOW.as_secs() as u32
     }
 
+    /// Whether the reply just taken in sets the next ask going: it goes on, and none is set to go already.
+    pub fn arm(&mut self) -> bool {
+        let go = self.again() && !self.next;
+        self.next |= go;
+        go
+    }
+
+    /// Whether the ask that was set to go goes now (once), while it goes on.
+    pub fn fire(&mut self) -> bool {
+        let go = std::mem::take(&mut self.next) && self.again();
+        self.asked += u32::from(go);
+        go
+    }
+
     /// Its line over the steps: "Reviewer: running", or how it ended.
     pub fn head(&self) -> String {
         if let Some(e) = &self.error {
@@ -365,11 +397,11 @@ pub fn step_icon(status: &str) -> &'static str {
 }
 
 /// What a new schedule sends, from the form's fields, or a change of the schedule of that name (`edit`); why not,
-/// when a field is missing or wrong.
+/// when a field is missing or wrong. `at`: its time of day, for an interval of a day or more only (empty: none).
 pub fn save_message(
     name: &str,
     every: &str,
-    at: &str,
+    at: Option<&str>,
     mode: &str,
     folder: &str,
     prompt: &str,
@@ -384,14 +416,13 @@ pub fn save_message(
     if folder.trim().is_empty() {
         return Err("Say the folder it runs in.");
     }
-    let daily = every.ends_with('d');
-    let at = at.trim();
-    if daily && !at.is_empty() && !is_hhmm(at) {
+    let at = at.map(str::trim).filter(|a| !a.is_empty());
+    if at.is_some_and(|a| !is_hhmm(a)) {
         return Err("The time of day is like 09:00.");
     }
     let mut m = json!({"type": "schedule_save", "name": name.trim(), "every": every, "mode": mode,
                        "folder": folder.trim(), "prompt": prompt.trim()});
-    if daily && !at.is_empty() {
+    if let Some(at) = at {
         m["at"] = json!(at);
     }
     if edit {
@@ -414,11 +445,26 @@ pub fn runs_of(all: &[Job]) -> Vec<Job> {
     shown.into_iter().cloned().collect()
 }
 
-/// Whether the jobs are to be asked for again a while later: a schedule's run or a background task is at work,
-/// whose end nothing else tells this view. An Arena run is told by its own asks (Show Steps), a loop by the turns
-/// it runs (`turn_end`), and either may read running for hours: asking for them would never stop.
-pub fn polls(all: &[Job]) -> bool {
-    all.iter().any(|j| matches!(j.kind.as_str(), "schedule" | "sub-agent") && j.state == "running")
+/// How long after the jobs are to be asked for again (the view shown): while a schedule's run or a background task
+/// is at work, whose end nothing else tells this view; less often for one that has read running long. An Arena run
+/// is told by its own asks (Show Steps), a loop by the turns it runs (`turn_end`), and either may read running for
+/// hours: asking for them would never stop.
+pub fn next_ask(all: &[Job], now_ms: u64) -> Option<Duration> {
+    all.iter()
+        .filter(|j| matches!(j.kind.as_str(), "schedule" | "sub-agent") && j.state == "running")
+        .map(|j| match j.started_ms {
+            Some(b) if now_ms.saturating_sub(b) > LONG_RUN_MS => EVERY_JOBS_LONG,
+            _ => EVERY_JOBS,
+        })
+        .min()
+}
+
+/// The question asked before a run's session is opened when the run worked in another folder than the one open
+/// (`here`): Open Session works in the session's own folder.
+pub fn elsewhere(j: &Job, here: &str) -> Option<String> {
+    let bare = |f: &str| f.trim_end_matches(['/', '\\']).to_string();
+    (!j.folder.is_empty() && !here.is_empty() && bare(&j.folder) != bare(here))
+        .then(|| format!("Open Session works in {}", j.folder))
 }
 
 /// What a run's row offers.
@@ -449,7 +495,8 @@ impl Act {
 }
 
 /// What a run's row offers: Stop while it is at work (not an Arena run, which goes on in Arena whatever is done
-/// here, nor a schedule's run that waits for a decision, of which nothing runs), and the way to what it did.
+/// here, nor a schedule's run that waits for a decision, of which nothing runs), and the way to what it did: a
+/// schedule's run's session only once nothing of it runs (its `code-arena -p` writes it till then).
 pub fn acts_of(j: &Job) -> Vec<Act> {
     let mut acts = Vec::new();
     if at_work(j) && j.kind != "arena" && !(j.kind == "schedule" && j.state == "waiting") {
@@ -458,7 +505,7 @@ pub fn acts_of(j: &Job) -> Vec<Act> {
     match j.kind.as_str() {
         "schedule" => {
             acts.push(Act::Log);
-            if j.owner.is_some() {
+            if j.owner.is_some() && j.state != "running" {
                 acts.push(Act::Session);
             }
         }
@@ -547,6 +594,8 @@ pub struct Tail {
     pub error: Option<String>,
     /// What it wrote since was asked for, and not told yet: one ask at a time.
     pub asked: bool,
+    /// How many reads in a row brought nothing, while it goes on.
+    pub quiet: u32,
 }
 
 impl Tail {
@@ -600,17 +649,20 @@ impl Tail {
             self.text.drain(..from);
             self.cut = true;
         }
+        let text = m["text"].as_str().unwrap_or("");
+        self.quiet = if text.is_empty() { self.quiet.saturating_add(1) } else { 0 };
         self.at = m["at"].as_u64().unwrap_or(self.at);
         self.ended = m["ended"].as_bool().unwrap_or(false);
     }
 
-    /// What its row shows of it: its last MOST_SHOWN lines.
+    /// How long after it is asked again for what it wrote since: less often once it has written nothing for a while.
+    pub fn next_in(&self) -> Duration {
+        if self.quiet < QUIET_READS { EVERY_LOG } else { EVERY_LOG_QUIET }
+    }
+
+    /// What its row shows of it: all that is kept, scrolled through.
     pub fn shown(&self) -> &str {
-        let text = self.text.trim_end_matches('\n');
-        match text.char_indices().filter(|(_, c)| *c == '\n').nth_back(MOST_SHOWN - 1) {
-            Some((i, _)) => &text[i + 1..],
-            None => text,
-        }
+        self.text.trim_end_matches('\n')
     }
 
     /// What is said over its output: why there is none, or that its first part is left out (and how to have it all).
@@ -619,7 +671,7 @@ impl Tail {
             return Some(e.clone());
         }
         let (name, run) = self.parts()?;
-        if self.cut || self.shown().len() < self.text.trim_end_matches('\n').len() {
+        if self.cut {
             return Some(format!("Its first part is left out: `code-arena schedule logs {name} {run}` writes it all."));
         }
         (self.ended && self.text.trim().is_empty()).then(|| "It wrote nothing.".to_string())
@@ -658,9 +710,11 @@ struct Auto {
     tail: RwSignal<Option<Tail>>,
     /// Whether the jobs are to be asked for again (one at a time).
     asking: RwSignal<bool>,
+    /// How many of the view are drawn: the jobs are asked for again only while one is.
+    views: RwSignal<u32>,
     form: Form,
     /// The schedule the form changes; none while it adds one.
-    editing: RwSignal<Option<String>>,
+    editing: RwSignal<Option<Sched>>,
     name: RwSignal<String>,
     every: RwSignal<String>,
     at: RwSignal<String>,
@@ -691,6 +745,7 @@ impl crate::ext::State for Auto {
             run: s.create_rw_signal(None),
             tail: s.create_rw_signal(None),
             asking: s.create_rw_signal(false),
+            views: s.create_rw_signal(0),
             form: Form::new(ui),
             editing: s.create_rw_signal(None),
             name: s.create_rw_signal(String::new()),
@@ -718,18 +773,23 @@ fn refresh(send: &Send) {
     send(json!({"type": "arena_tasks"}));
 }
 
+/// The form's fields as a new schedule begins with them.
+fn afresh(st: Auto) {
+    st.editing.set(None);
+    st.name.set(String::new());
+    st.prompt.set(String::new());
+    st.every.set("1d".into());
+    st.at.set("09:00".into());
+    st.mode.set("plan");
+}
+
 /// The New schedule form opened, its folder the session's.
 fn new_schedule(ui: Ui) {
     let st = state(ui);
     // After a change of one: begun afresh.
-    if st.editing.get_untracked().is_some() {
-        st.editing.set(None);
+    if st.editing.with_untracked(Option::is_some) {
         st.form.close();
-        st.name.set(String::new());
-        st.prompt.set(String::new());
-        st.every.set("1d".into());
-        st.at.set("09:00".into());
-        st.mode.set("plan");
+        afresh(st);
     }
     // Opened afresh, it offers the session's folder now (another may have been opened since).
     let folder = st.folder.get_untracked();
@@ -743,7 +803,7 @@ fn new_schedule(ui: Ui) {
 fn edit_schedule(ui: Ui, s: &Sched) {
     let st = state(ui);
     let (every, at, mode) = s.form_fields();
-    st.editing.set(Some(s.name.clone()));
+    st.editing.set(Some(s.clone()));
     st.name.set(s.name.clone());
     st.every.set(every);
     st.at.set(at);
@@ -757,10 +817,11 @@ fn edit_schedule(ui: Ui, s: &Sched) {
 fn save(ui: Ui, send: &Send) {
     let st = state(ui);
     let editing = st.editing.get_untracked();
+    let (every, at) = (st.every.get_untracked(), st.at.get_untracked());
     let m = save_message(
-        editing.as_deref().unwrap_or(&st.name.get_untracked()),
-        &st.every.get_untracked(),
-        &st.at.get_untracked(),
+        editing.as_ref().map_or(&st.name.get_untracked(), |s| &s.name),
+        &every,
+        Sched::by_day(editing.as_ref(), &every).then_some(at.as_str()),
         st.mode.get_untracked(),
         &st.dir.get_untracked(),
         &st.prompt.get_untracked(),
@@ -1090,8 +1151,20 @@ fn act_on(ui: Ui, send: &Send, j: &Job, a: Act) {
         Act::Stop => send(json!({"type": "job_stop", "id": j.id})),
         Act::Log | Act::Steps => toggle(ui, send, j),
         Act::Session => {
-            if let Some(s) = &j.owner {
-                crate::sessions::resume(ui, send, s);
+            let Some(s) = j.owner.clone() else { return };
+            match elsewhere(j, &state(ui).folder.get_untracked()) {
+                None => crate::sessions::resume(ui, send, &s),
+                Some(q) => {
+                    let send = send.clone();
+                    dialog::ask(&q)
+                        .detail("Code Arena then works in that folder, in the mode it works in now.")
+                        .button("Open Session")
+                        .open(ui, move |a| {
+                            if a.yes() {
+                                crate::sessions::resume(ui, &send, &s);
+                            }
+                        });
+                }
             }
         }
         Act::Open => send(json!({"type": "job_open", "id": j.id})),
@@ -1199,7 +1272,15 @@ fn log_view(ui: Ui) -> impl IntoView {
             .min_width(0.0)
             .width_full()
     });
-    let out = words.style(move |s| s.apply_if(text.with(String::is_empty), |s| s.hide()));
+    // All that is kept, MOST_SHOWN lines of it seen at once and kept at its end as it grows.
+    let out = scroll(words)
+        .scroll_to_percent(move || {
+            text.track();
+            100.0
+        })
+        .style(move |s| {
+            s.width_full().max_height(MOST_SHOWN * 12.0 * 1.4).apply_if(text.with(String::is_empty), |s| s.hide())
+        });
     v_stack((top, out)).style(move |s| {
         let c = t.get();
         s.gap(6.0)
@@ -1225,6 +1306,7 @@ fn waiting_or(t: Theme, said: impl Fn() -> Option<String> + 'static) -> impl Int
 /// The view's own content.
 pub fn view(ui: Ui, send: Send) -> floem::AnyView {
     let (t, st) = (ui.colors, state(ui));
+    st.views.update(|n| *n += 1);
     send(json!({"type": "jobs"}));
     if st.schedules.with_untracked(Option::is_none) {
         send(json!({"type": "automation"}));
@@ -1324,6 +1406,7 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
         v_stack((runs_head, runs_body, sched_head, sched_body, agents_head, agents_body, tasks_head, tasks_body))
             .style(|s| s.width_full().min_width(0.0).padding_bottom(10.0)),
     )
+    .on_cleanup(move || st.views.update(|n| *n = n.saturating_sub(1)))
     .style(move |s| s.size_full().min_height(0.0).color(t.get().side_fg))
     .into_any()
 }
@@ -1363,8 +1446,9 @@ fn schedule_form(ui: Ui, send: Send) -> AnyView {
     }))
     .style(|s| s.gap(4.0).flex_wrap(FlexWrap::Wrap));
     let every = f.named(ui, "Every", chips.into_any());
+    let daily = create_memo(move |_| st.editing.with(|own| st.every.with(|e| Sched::by_day(own.as_ref(), e))));
     let at = container(f.named(ui, "At", f.input(ui, st.at, "09:00", go.clone())))
-        .style(move |s| s.width_full().apply_if(!st.every.with(|e| e.ends_with('d')), |s| s.hide()))
+        .style(move |s| s.width_full().apply_if(!daily.get(), |s| s.hide()))
         .into_any();
     let modes = floem::views::v_stack_from_iter(
         MODES.iter().map(|&(value, words, hint)| f.radio(ui, st.mode, value, words, hint)),
@@ -1390,7 +1474,7 @@ fn schedule_form(ui: Ui, send: Send) -> AnyView {
     ]);
     f.host(
         ui,
-        move || st.editing.with(|e| e.as_ref().map_or("New Schedule".into(), |n| format!("Edit Schedule {n}"))),
+        move || st.editing.with(|e| e.as_ref().map_or("New Schedule".into(), |s| format!("Edit Schedule {}", s.name))),
         || {
             "A prompt Code Arena runs on its own in a folder, as a session of its own (synced to Arena as any is): \
              what it may do is its mode's, in that folder."
@@ -1448,16 +1532,20 @@ pub fn register(_ui: Ui, _send: &Send) {
     layers::add(Place::Over, "automation.give", 30, |ui, send| give_form(ui, send));
 }
 
-/// The next ask for the run followed, while it goes on.
+/// The next ask for the run followed, while it goes on (the one set to go: see [`Run::arm`]).
 fn follow(ui: Ui, send: Send, run: String) {
     exec_after(EVERY_RUN, move |_| {
         let st = state(ui);
-        if st.run.with_untracked(|r| r.as_ref().is_some_and(|r| r.run == run && r.again())) {
-            st.run.update(|r| {
-                if let Some(r) = r {
-                    r.asked += 1;
-                }
-            });
+        if !st.run.try_with_untracked(|r| r.and_then(Option::as_ref).is_some_and(|r| r.run == run && r.next)) {
+            return;
+        }
+        let mut go = false;
+        st.run.update(|r| {
+            if let Some(r) = r {
+                go = r.fire();
+            }
+        });
+        if go {
             send(json!({"type": "arena_agent_run_get", "run": run}));
         }
     });
@@ -1478,13 +1566,19 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         // Asked for again a while later, while a run of the list is at work (one ask at a time). Left to the parts
         // after it (`jobs.rs` keeps the list).
         "jobs" => {
-            if polls(&crate::jobs::listed(m)) && !st.asking.get_untracked() {
+            let shown = st.views.get_untracked() > 0;
+            if shown
+                && !st.asking.get_untracked()
+                && let Some(after) = next_ask(&crate::jobs::listed(m), now_ms())
+            {
                 st.asking.set(true);
                 let send = send.clone();
-                exec_after(EVERY_JOBS, move |_| {
+                exec_after(after, move |_| {
                     if st.asking.try_get_untracked().is_some() {
                         st.asking.set(false);
-                        send(json!({"type": "jobs"}));
+                        if st.views.get_untracked() > 0 {
+                            send(json!({"type": "jobs"}));
+                        }
                     }
                 });
             }
@@ -1506,7 +1600,8 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 Some((true, _)) if !was => send(json!({"type": "jobs"})),
                 Some((false, id)) => {
                     let send = send.clone();
-                    exec_after(EVERY_LOG, move |_| {
+                    let after = st.tail.with_untracked(|x| x.as_ref().map_or(EVERY_LOG, Tail::next_in));
+                    exec_after(after, move |_| {
                         if !st.tail.try_with_untracked(|x| x.is_some()) {
                             return;
                         }
@@ -1545,7 +1640,9 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         }
         "turn_end" => {
             // A background task may have begun or ended in it.
-            send(json!({"type": "jobs"}));
+            if st.views.get_untracked() > 0 {
+                send(json!({"type": "jobs"}));
+            }
             false
         }
         "automation" => {
@@ -1560,7 +1657,9 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 st.folder.set(f.to_string());
             }
             // A schedule's run may have begun or ended.
-            send(json!({"type": "jobs"}));
+            if st.views.get_untracked() > 0 {
+                send(json!({"type": "jobs"}));
+            }
             true
         }
         "arena_agents" => {
@@ -1602,16 +1701,18 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 return true;
             }
             let was = st.run.with_untracked(|r| r.as_ref().map(|r| (r.status.clone(), r.ended)));
+            let mut again = false;
             st.run.update(|r| {
                 if let Some(r) = r {
                     r.took(m);
+                    again = r.arm();
                 }
             });
             // Where it stands changed: its row says so.
             if st.run.with_untracked(|r| r.as_ref().map(|r| (r.status.clone(), r.ended))) != was {
                 send(json!({"type": "jobs"}));
             }
-            if st.run.with_untracked(|r| r.as_ref().is_some_and(Run::again)) {
+            if again {
                 follow(ui, send.clone(), run);
             }
             true
@@ -1625,9 +1726,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 toast::info(ui, text);
                 if m["of"] == "schedule_save" {
                     st.form.close();
-                    st.editing.set(None);
-                    st.name.set(String::new());
-                    st.prompt.set(String::new());
+                    afresh(st);
                 }
             }
             true
@@ -1685,17 +1784,17 @@ mod tests {
 
     #[test]
     fn a_new_schedule_needs_its_fields_and_a_time_only_for_a_day() {
-        let m = save_message(" n ", "1d", "09:00", "plan", "/w", " go ", false).expect("ok");
+        let m = save_message(" n ", "1d", Some("09:00"), "plan", "/w", " go ", false).expect("ok");
         assert_eq!(
             m,
             json!({"type": "schedule_save", "name": "n", "every": "1d", "mode": "plan", "folder": "/w", "prompt": "go", "at": "09:00"})
         );
-        assert!(save_message("n", "2h", "09:00", "plan", "/w", "go", false).expect("hours")["at"].is_null());
-        assert!(save_message("", "2h", "", "plan", "/w", "go", false).is_err());
-        assert!(save_message("n", "2h", "", "plan", "/w", " ", false).is_err());
-        assert!(save_message("n", "2h", "", "plan", "", "go", false).is_err());
-        assert!(save_message("n", "1d", "9:5", "plan", "/w", "go", false).is_err());
-        assert!(save_message("n", "7d", "", "plan", "/w", "go", false).expect("no time")["at"].is_null());
+        assert!(Sched::by_day(None, "1d") && Sched::by_day(None, "7d") && !Sched::by_day(None, "2h"));
+        assert!(save_message("", "2h", None, "plan", "/w", "go", false).is_err());
+        assert!(save_message("n", "2h", None, "plan", "/w", " ", false).is_err());
+        assert!(save_message("n", "2h", None, "plan", "", "go", false).is_err());
+        assert!(save_message("n", "1d", Some("9:5"), "plan", "/w", "go", false).is_err());
+        assert!(save_message("n", "7d", Some(""), "plan", "/w", "go", false).expect("no time")["at"].is_null());
     }
 
     #[test]
@@ -1707,9 +1806,25 @@ mod tests {
         let nine = Sched::of(&json!({"name": "d", "every_words": "45m", "at": "09:30", "mode": "fast"}));
         assert_eq!(nine.form_fields(), ("45m".to_string(), "09:30".to_string(), "plan"));
         // A day's schedule with no time of day, changed: still none (the form's At is left empty for it).
-        let d = save_message("d", "1d", "", "plan", "/w", "go", true).expect("ok");
+        let d = save_message("d", "1d", Some(""), "plan", "/w", "go", true).expect("ok");
         assert!(d["at"].is_null(), "{d}");
-        let m = save_message("n", &s.every_words, "", "auto-edit", "/w", "go", true).expect("ok");
+        // A day and a half at 09:00: its time of day is shown and sent back, though its interval ends in "h".
+        let long = Sched::of(&json!({"name": "l", "every": 129_600, "every_words": "36h", "at": "09:00"}));
+        assert!(Sched::by_day(Some(&long), "36h") && !Sched::by_day(Some(&long), "2h"));
+        assert!(!Sched::by_day(Some(&s), "45m"), "45 minutes has no time of day");
+        let (every, at, _) = long.form_fields();
+        let l = save_message(
+            "l",
+            &every,
+            Sched::by_day(Some(&long), &every).then_some(at.as_str()),
+            "plan",
+            "/w",
+            "go",
+            true,
+        )
+        .expect("ok");
+        assert_eq!((l["every"].as_str(), l["at"].as_str()), (Some("36h"), Some("09:00")), "{l}");
+        let m = save_message("n", &s.every_words, None, "auto-edit", "/w", "go", true).expect("ok");
         assert_eq!(
             m,
             json!({"type": "schedule_save", "name": "n", "every": "45m", "mode": "auto-edit", "folder": "/w",
@@ -1737,18 +1852,38 @@ mod tests {
         assert_eq!(ids[..3], ["arena:waiting", "sub-agent:running", "schedule:completed"]);
         assert_eq!(ids.len(), 2 + MOST_ENDED, "every one at work, and the newest that ended");
         assert!(!ids.iter().any(|i| i.starts_with("shell:") || i.starts_with("task:")), "the coding jobs stay theirs");
-        assert!(polls(&[job("schedule", "running")]) && polls(&[job("sub-agent", "running")]));
+        let now = 1_764_400_000_000;
+        assert_eq!(next_ask(&[job("schedule", "running")], now), Some(EVERY_JOBS));
+        assert_eq!(next_ask(&[job("sub-agent", "running")], now), Some(EVERY_JOBS));
         for quiet in
             [job("arena", "running"), job("loop", "running"), job("shell", "running"), job("schedule", "waiting")]
         {
-            assert!(!polls(&[quiet.clone()]), "{} {}: nothing to learn by asking", quiet.kind, quiet.state);
+            assert_eq!(
+                next_ask(std::slice::from_ref(&quiet), now),
+                None,
+                "{} {}: nothing to learn by asking",
+                quiet.kind,
+                quiet.state
+            );
         }
+        // One that has read running long (as one left marked running does where processes are not looked at): asked
+        // about less often, unless another has just begun.
+        let long = Job { started_ms: Some(now - LONG_RUN_MS - 1), ..job("schedule", "running") };
+        assert_eq!(next_ask(std::slice::from_ref(&long), now), Some(EVERY_JOBS_LONG));
+        let new = Job { id: "sub-agent:new".into(), started_ms: Some(now - 1000), ..job("sub-agent", "running") };
+        assert_eq!(next_ask(&[long, new], now), Some(EVERY_JOBS));
     }
 
     #[test]
     fn a_run_offers_stop_only_where_stopping_does_something_and_the_way_to_what_it_did() {
         let with = |j: Job, owner: Option<&str>| Job { owner: owner.map(str::to_string), ..j };
         assert_eq!(acts_of(&with(job("schedule", "running"), None)), [Act::Stop, Act::Log]);
+        assert_eq!(
+            acts_of(&with(job("schedule", "running"), Some("s1"))),
+            [Act::Stop, Act::Log],
+            "its session is written by its run till it ends"
+        );
+        assert_eq!(acts_of(&with(job("schedule", "waiting"), Some("s1"))), [Act::Log, Act::Session]);
         assert_eq!(acts_of(&with(job("schedule", "failed"), Some("s1"))), [Act::Log, Act::Session]);
         assert_eq!(acts_of(&job("schedule", "waiting")), [Act::Log], "nothing of it runs");
         assert_eq!(acts_of(&job("arena", "running")), [Act::Steps], "Arena has no stop");
@@ -1794,13 +1929,10 @@ mod tests {
         assert_eq!((t.text.as_str(), t.at, t.ended, t.note()), ("Building.\nBuilt.\n", 17, true, None));
         assert_eq!(t.shown(), "Building.\nBuilt.");
         let mut many = Tail::of("schedule:n/r");
-        let lines: Vec<String> = (1..=MOST_SHOWN + 3).map(|i| format!("Step {i}.")).collect();
+        let lines: Vec<String> = (1..=40).map(|i| format!("Step {i}.")).collect();
         many.took(&json!({"name": "n", "run": "r", "text": lines.join("\n"), "at": 9, "cut": false, "ended": true}));
-        assert_eq!(many.shown(), lines[3..].join("\n"), "its last lines only");
-        assert!(
-            many.note().is_some_and(|n| n.contains("code-arena schedule logs n r")),
-            "the rest is said to be left out"
-        );
+        assert_eq!(many.shown(), lines.join("\n"), "all that is kept, to scroll through");
+        assert_eq!(many.note(), None, "nothing of it is left out");
         assert_eq!(t.ask().expect("ask")["after"], json!(17));
         // More than it keeps: the last part, from a line's start.
         let long = "a line of the output\n".repeat(MOST_TAIL / 10);
@@ -1815,6 +1947,22 @@ mod tests {
         assert_eq!(quiet.note().as_deref(), Some("It wrote nothing."));
         quiet.took(&json!({"name": "n", "run": "r", "error": "That run is not kept any more."}));
         assert_eq!(quiet.note().as_deref(), Some("That run is not kept any more."));
+        // An error of a run some of whose output was read: taken, as the driver says where it was asked from.
+        assert!(t.at > 0);
+        let gone = json!({"type": "schedule_log", "name": "nightly", "run": "20261129-090000.000", "after": t.at,
+                          "error": "That run is not kept any more."});
+        assert!(t.fits(&gone), "{gone}");
+        // Asked less often once it has written nothing for a while; at once again when it writes.
+        let mut idle = Tail::of("schedule:n/r");
+        let read = |text: &str| json!({"name": "n", "run": "r", "text": text, "at": 1, "cut": false, "ended": false});
+        idle.took(&read("x"));
+        for _ in 0..QUIET_READS {
+            assert_eq!(idle.next_in(), EVERY_LOG);
+            idle.took(&read(""));
+        }
+        assert_eq!(idle.next_in(), EVERY_LOG_QUIET);
+        idle.took(&read("y"));
+        assert_eq!(idle.next_in(), EVERY_LOG);
     }
 
     #[test]
@@ -1852,5 +2000,30 @@ mod tests {
         assert!(!gone.again() && gone.head() == "A: Not found");
         let long = Run { agent: "A".into(), asked: 1000, ..Run::default() };
         assert!(!long.again() && long.head().contains("goes on in Arena"));
+    }
+
+    #[test]
+    fn a_run_followed_is_asked_for_by_one_chain_of_asks() {
+        let mut r = Run { agent: "A".into(), run: "r1".into(), ..Run::default() };
+        // Two replies come (the row closed and opened again while an ask was out): one next ask is set going.
+        assert!(r.arm());
+        assert!(!r.arm(), "one is set to go already");
+        // The timer of an earlier chain and that of this one: only one asks.
+        assert!(r.fire());
+        assert!(!r.fire(), "the other finds none set to go");
+        assert_eq!(r.asked, 1);
+        assert!(r.arm() && r.fire());
+        // Once it ended, none is set going.
+        r.took(&json!({"run": "r1", "status": "done", "ended": true, "told": "Done.", "steps": []}));
+        assert!(!r.arm() && !r.fire());
+        assert_eq!(r.asked, 2);
+    }
+
+    #[test]
+    fn opening_a_runs_session_in_another_folder_is_asked_first() {
+        let j = Job { folder: "/other".into(), owner: Some("s1".into()), ..job("schedule", "failed") };
+        assert_eq!(elsewhere(&j, "/w").as_deref(), Some("Open Session works in /other"));
+        assert_eq!(elsewhere(&j, "/other/"), None, "the folder open");
+        assert_eq!(elsewhere(&job("schedule", "failed"), "/w"), None, "no folder said: as before");
     }
 }
