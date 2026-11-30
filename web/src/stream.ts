@@ -3,6 +3,7 @@
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { Asked, type Mode, modeOf } from "./mode";
+import { listedModels } from "./models";
 
 export type Tool = { name: string; subject: string; done: boolean; ok?: boolean; text?: string; cut?: boolean };
 
@@ -157,6 +158,11 @@ function onMessage(m: any): void {
         setItems(produce((l) => void l.push({ kind: "notice", text: m.view_state_problem })));
       }
       break;
+    case "settings_changed": {
+      const listed = listedModels(m);
+      if (listed) setSession("models", listed);
+      break;
+    }
     case "workbench_mode":
       if (asked.answered() && modeOf(m.mode)) setWorkbenchMode(modeOf(m.mode)!);
       break;

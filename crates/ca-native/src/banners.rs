@@ -142,6 +142,8 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             set_if_new(me.opening, None);
         }
         "broadcasts" => set_if_new(me.broadcasts, broadcasts(&m["items"])),
+        // A model chosen once the gateway listed its models, after the session began without one.
+        "status" if m.get("no_model").is_some() => set_if_new(me.no_model, no_model(m)),
         "settings_changed" => {
             let models: Vec<String> =
                 m["models"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
@@ -315,6 +317,19 @@ mod tests {
         );
         take(ui, &json!({"type": "settings_changed", "models": ["m1", "m2"]}), &send);
         assert_eq!(ui.models.get_untracked(), ["m1", "m2"]);
+    }
+
+    #[test]
+    fn the_no_model_banner_goes_when_a_status_says_there_is_a_model_now() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let me = ui.state::<Banners>();
+        take(ui, &json!({"type": "state", "no_model": true, "signed_out": false}), &send);
+        assert!(me.no_model.get_untracked().is_some());
+        take(ui, &json!({"type": "status", "model": "qwen"}), &send);
+        assert!(me.no_model.get_untracked().is_some(), "a status that does not say keeps it");
+        take(ui, &json!({"type": "status", "model": "qwen", "no_model": false, "signed_out": false}), &send);
+        assert_eq!(me.no_model.get_untracked(), None);
     }
 
     #[test]

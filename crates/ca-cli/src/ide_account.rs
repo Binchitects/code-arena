@@ -325,14 +325,10 @@ async fn taken_up_again(ctx: &mut Ctx<'_>) {
             return;
         }
     }
-    let models = tokio::time::timeout(std::time::Duration::from_secs(15), ctx.p.agent.gateway.models()).await;
-    match models {
-        Ok(Ok(ms)) if !ms.is_empty() => {
-            ctx.drv.models = ms.iter().map(|m| m.id.clone()).collect();
-            ctx.drv.kept.of::<crate::ide_chat::pickers::Infos>().set(ms);
-        }
-        _ => ctx.drv.models = vec![ctx.p.agent.model.clone()].into_iter().filter(|m| !m.is_empty()).collect(),
-    }
+    // The models as they were kept for this account, asked again in the background.
+    ctx.drv.models = crate::ide_banners::offered(ctx.p).into_iter().filter(|m| !m.is_empty()).collect();
+    ctx.drv.kept.of::<crate::ide_chat::pickers::Infos>().set(ctx.p.listed.clone());
+    crate::ide_banners::ask_account(ctx.app, ctx.drv);
     // Another session is told whole by the driver itself; the same one is told here.
     if ctx.p.session == id {
         let sh = Shared::of(ctx.p, ctx.app, ctx.drv, ctx.side);

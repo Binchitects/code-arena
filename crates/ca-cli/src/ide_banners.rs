@@ -16,6 +16,11 @@
 //!   skills again when the stamp moves; the gateway's models are then asked again and, between turns
 //!   (`_arena_settings`), the driver's models replaced and `settings_changed{models, model_info}` said, then
 //!   `library` (the skills as they are now) and a notice.
+//! - The account: the session starts from the models and Arena's word on the account as they were kept
+//!   (`session::Account`), so `state` needs no answer from the network. [`ask_account`] asks them again in the
+//!   background; between turns (`_account`) they are kept, taken into the session (`session::take_account`), and,
+//!   when the gateway listed models, `settings_changed{models, model_info}` is said; then `status` (the model, the
+//!   window, and `no_model`/`signed_out` as `state` has them).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -34,6 +39,49 @@ struct Kept {
     work: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     list: Mutex<Vec<Broadcast>>,
     models: Mutex<Option<Vec<ca_llm::ModelInfo>>>,
+    /// The account being asked (let go when it is asked again), and its answer, until `_account` takes it.
+    asking: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    account: Mutex<Option<crate::session::Account>>,
+}
+
+/// The models the pickers offer for a session: those it was prepared with, else its own model alone.
+pub fn offered(p: &crate::session::Prepared) -> Vec<String> {
+    if p.listed.is_empty() { vec![p.agent.model.clone()] } else { p.listed.iter().map(|m| m.id.clone()).collect() }
+}
+
+/// The account asked again in the background: the gateway's models, and in the Managed edition Arena's word on the
+/// person's providers and on when to compact. Taken between turns (`_account`); one asked before is let go.
+pub fn ask_account(app: &crate::app::App, drv: &crate::ide_ext::Driver) {
+    let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+    let Ok(gateway) = app.gateway() else { return };
+    let of = crate::session::Account::of(app);
+    let providers = crate::session::Account::kept(&app.paths.data, &of).providers;
+    let arena = drv.arena.clone().filter(|_| app.edition() == ca_settings::Edition::Managed);
+    let compact = !app.settings.given(&ca_settings::schema::COMPACT_AT);
+    let (kept, post) = (drv.kept.of::<Kept>(), drv.post.clone());
+    let mut asking = lock(&kept.asking);
+    if let Some(was) = asking.take() {
+        was.abort();
+    }
+    let kept = kept.clone();
+    *asking = Some(rt.spawn(async move {
+        let account = crate::session::ask_account(of, arena, gateway, compact, providers).await;
+        *lock(&kept.account) = Some(account);
+        let _ = post.send(json!({"type": "_account"}));
+    }));
+}
+
+/// The driver's models replaced by those given (none: as they are), and the faces told (`settings_changed`).
+fn tell_models(ctx: &mut Ctx<'_>, models: Option<Vec<ca_llm::ModelInfo>>) {
+    let mut now = ctx.sh.clone();
+    if let Some(models) = models.filter(|ms| !ms.is_empty()) {
+        ctx.drv.models = models.iter().map(|m| m.id.clone()).collect();
+        ctx.sh.kept.of::<crate::ide_chat::pickers::Infos>().set(models);
+        now.models = Arc::new(ctx.drv.models.clone());
+    }
+    let mut v = json!({"type": "settings_changed", "models": now.models.as_slice()});
+    crate::ide_chat::pickers::state(&now, &mut v);
+    send(&ctx.sh.out, json!({"type": "settings_changed", "models": v["models"], "model_info": v["model_info"]}));
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -77,8 +125,12 @@ fn modelless(model: &str, edition: ca_settings::Edition) -> bool {
 }
 
 impl Area for Here {
-    const MESSAGES: &'static [(&'static str, Rule)] =
-        &[("broadcasts", Rule::Turn), ("broadcast_dismiss", Rule::Turn), ("_arena_settings", Rule::Latest)];
+    const MESSAGES: &'static [(&'static str, Rule)] = &[
+        ("broadcasts", Rule::Turn),
+        ("broadcast_dismiss", Rule::Turn),
+        ("_arena_settings", Rule::Latest),
+        ("_account", Rule::Latest),
+    ];
 
     fn start(sh: &Shared) {
         let kept = sh.kept.of::<Kept>();
@@ -158,19 +210,29 @@ impl Area for Here {
     }
 
     async fn idle(ctx: &mut Ctx<'_>, m: &Value) -> bool {
+        if kind(m) == "_account" {
+            let Some(account) = lock(&ctx.sh.kept.of::<Kept>().account).take() else { return true };
+            // Asked for an account signed out of since: not this session's.
+            if account.of != crate::session::Account::of(ctx.app) {
+                return true;
+            }
+            let account = account.keep(&ctx.app.paths.data);
+            let had = ctx.p.agent.gateway.providers().next().is_some();
+            crate::session::take_account(ctx.app, ctx.p, &account);
+            if had && ctx.p.agent.gateway.providers().next().is_none() {
+                ctx.sh.say(crate::session::NO_PROVIDERS);
+            }
+            if !account.listed.is_empty() {
+                tell_models(ctx, Some(account.listed));
+            }
+            send(&ctx.sh.out, crate::ide::status(ctx.p, ctx.sh));
+            return true;
+        }
         if kind(m) != "_arena_settings" {
             return false;
         }
         let models = lock(&ctx.sh.kept.of::<Kept>().models).take();
-        let mut now = ctx.sh.clone();
-        if let Some(models) = models.filter(|ms| !ms.is_empty()) {
-            ctx.drv.models = models.iter().map(|m| m.id.clone()).collect();
-            ctx.sh.kept.of::<crate::ide_chat::pickers::Infos>().set(models);
-            now.models = Arc::new(ctx.drv.models.clone());
-        }
-        let mut v = json!({"type": "settings_changed", "models": now.models.as_slice()});
-        crate::ide_chat::pickers::state(&now, &mut v);
-        send(&ctx.sh.out, json!({"type": "settings_changed", "models": v["models"], "model_info": v["model_info"]}));
+        tell_models(ctx, models);
         crate::ide_chat::library::asked(ctx.sh, &Value::Null);
         ctx.sh.say("Arena's settings changed: its models and skills are read again, and used from your next message.");
         true
@@ -193,6 +255,13 @@ impl Area for Here {
         v["no_model"] = json!(modelless(model, sh.edition));
         v["signed_out"] = json!(signed_out(sh));
         v["broadcasts"] = json!(*lock(&sh.kept.of::<Kept>().list));
+    }
+
+    /// As `state` says them: a model chosen once the gateway listed its models clears the banner.
+    fn status(sh: &Shared, p: Option<&crate::session::Prepared>, v: &mut Value) {
+        let model = p.map_or(sh.was.model.as_str(), |p| p.agent.model.as_str());
+        v["no_model"] = json!(modelless(model, sh.edition));
+        v["signed_out"] = json!(signed_out(sh));
     }
 }
 
@@ -237,6 +306,7 @@ mod tests {
         assert_eq!(rule("broadcasts"), Some(Rule::Turn));
         assert_eq!(rule("broadcast_dismiss"), Some(Rule::Turn));
         assert_eq!(rule("_arena_settings"), Some(Rule::Latest));
+        assert_eq!(rule("_account"), Some(Rule::Latest));
         assert!(no_model_text(true).starts_with("Not signed in to an Arena: the editor, terminal, git and tasks work"));
         assert!(no_model_text(false).contains("the agent has no model"));
     }

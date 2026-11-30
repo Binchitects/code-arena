@@ -304,6 +304,7 @@ fn cli_opts(c: &Common) -> session::Opts {
         interactive: c.print.is_none(),
         carry_plan: c.carry_plan,
         modelless: false,
+        kept_account: false,
     }
 }
 

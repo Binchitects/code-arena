@@ -868,6 +868,7 @@ pub(crate) async fn command(
                 interactive: true,
                 carry_plan: false,
                 modelless: false,
+                kept_account: false,
             };
             let approver = p.agent.approver.clone();
             let inbox = p.agent.inbox.clone();
@@ -914,6 +915,7 @@ pub(crate) async fn command(
                     interactive: true,
                     carry_plan: false,
                     modelless: false,
+                    kept_account: false,
                 };
                 let approver = p.agent.approver.clone();
                 let inbox = p.agent.inbox.clone();
@@ -955,6 +957,7 @@ pub(crate) async fn command(
                 interactive: true,
                 carry_plan: false,
                 modelless: false,
+                kept_account: false,
             };
             let approver = p.agent.approver.clone();
             let inbox = p.agent.inbox.clone();
@@ -982,6 +985,7 @@ pub(crate) async fn command(
                 interactive: true,
                 carry_plan: false,
                 modelless: false,
+                kept_account: false,
             };
             let approver = p.agent.approver.clone();
             let inbox = p.agent.inbox.clone();
@@ -1525,6 +1529,7 @@ async fn web(rest: &str, p: &mut Prepared, app: &mut App, ui: Ui) -> anyhow::Res
         interactive: true,
         carry_plan: false,
         modelless: false,
+        kept_account: false,
     };
     let approver = p.agent.approver.clone();
     let inbox = p.agent.inbox.clone();

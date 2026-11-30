@@ -1099,7 +1099,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
     let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
     let approver: Arc<dyn ca_agent::Approver> =
         Arc::new(PageApprover { out: out.clone(), pending: pending.clone(), next: AtomicU64::new(1) });
-    let opts = Opts { interactive: true, modelless: true, ..args.opts.clone() };
+    let opts = Opts { interactive: true, modelless: true, kept_account: true, ..args.opts.clone() };
     let mut p = session::prepare(app, &opts, approver.clone(), args.resume).await?;
     let inbox = Arc::new(Mutex::new(Vec::<String>::new()));
     p.agent.inbox = Some(inbox.clone());
@@ -1133,12 +1133,9 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
     if let Some(local) = studio {
         connect_studio(app, local, p.agent.ctx.workspace.root());
     }
-    // The models the pickers offer: the gateway's (and the providers' of one's own), asked once.
-    let (models, infos): (Vec<String>, Vec<ca_llm::ModelInfo>) =
-        match tokio::time::timeout(std::time::Duration::from_secs(15), p.agent.gateway.models()).await {
-            Ok(Ok(ms)) => (ms.iter().map(|m| m.id.clone()).collect(), ms),
-            _ => (vec![p.agent.model.clone()], Vec::new()),
-        };
+    // The models the pickers offer: as they were kept (the gateway's, and the providers' of one's own), asked again
+    // in the background once the faces have the session.
+    let models = crate::ide_banners::offered(&p);
     let (post, own) = mpsc::unbounded_channel();
     let jobs = JobWires::new(&p.agent.ctx.jobs);
     let mut w = Wires { from_page, own, pending, jobs, quit: false };
@@ -1153,9 +1150,10 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         later: Later::default(),
         kept: Kept::default(),
     };
-    drv.kept.of::<crate::ide_chat::pickers::Infos>().set(infos);
+    drv.kept.of::<crate::ide_chat::pickers::Infos>().set(p.listed.clone());
     let mut sh = Shared::of(&p, app, &drv, &side);
     ide_ext::start(&sh);
+    crate::ide_banners::ask_account(app, &drv);
     loop {
         // What waits for the turn's end, and what the session would carry on with, is not begun once the IDE ends.
         if w.quit {

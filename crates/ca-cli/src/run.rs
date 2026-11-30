@@ -219,6 +219,7 @@ pub async fn run_once(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         interactive: false,
         carry_plan: args.carry_plan,
         modelless: false,
+        kept_account: false,
     };
     let mut p = session::prepare(app, &opts, Arc::new(NoAsking), args.resume).await?;
     let model = p.agent.model.clone();

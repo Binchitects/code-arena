@@ -2032,10 +2032,18 @@ async fn what_the_ide_is_asked_while_it_answers_is_answered_kept_for_the_turns_e
     let log = home.path().join("data").join("logs").join("code-arena.log");
     assert_eq!((&first["locked"], &first["log"]), (&json!({}), &json!(log.display().to_string())), "{first}");
     assert!(log.exists(), "{}", log.display());
-    // What the pickers offer: the model as the gateway describes it, the levels of thinking, the modes.
-    assert_eq!(first["models"], json!(["qwen", "small"]), "{first}");
+    // What the pickers offer: the model as the gateway describes it (the session comes first, from the models kept,
+    // none yet: the gateway's list comes after it, unless it was there before the page), the levels of thinking, the
+    // modes.
+    let listed = if first["models"] == json!(["qwen", "small"]) {
+        first.clone()
+    } else {
+        assert_eq!(first["models"], json!(["qwen"]), "{first}");
+        until(&mut page, &|v| v["type"] == "settings_changed").await.pop().expect("listed")
+    };
+    assert_eq!(listed["models"], json!(["qwen", "small"]), "{listed}");
     assert_eq!(
-        first["model_info"],
+        listed["model_info"],
         json!([{"id": "qwen", "tools": true, "thinking": true, "vision": false},
             {"id": "small", "context": 32768, "max_output": 4096, "tools": true, "thinking": false, "vision": false}])
     );
