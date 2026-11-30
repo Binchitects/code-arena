@@ -14,7 +14,8 @@ import { setEditorStatus } from "./editor-status";
 import { current, setPickerOpen } from "./theme-store";
 import { base, monacoColors, monacoRules, terminalColors } from "./themes";
 import { type Symbol as OutlineSymbol, outline } from "./outline";
-import { listen, send, session, setDetail } from "./stream";
+import { layoutKey } from "./mode";
+import { listen, send, session, setDetail, workbenchMode } from "./stream";
 
 (self as any).MonacoEnvironment = { getWorker: () => new EditorWorker() };
 
@@ -102,11 +103,9 @@ export const setPanelOpen = (v: boolean) => {
   if (v !== workbench.shown.panel) setWorkbench(toggle(plain(), "panel"));
 };
 
-const layoutKey = () => `code-arena.coder:${session.folder}`;
-
 function loadLayout(): Layout | undefined {
   try {
-    const t = localStorage.getItem(layoutKey());
+    const t = localStorage.getItem(layoutKey("coding", session.folder));
     return t ? (JSON.parse(t) as Layout) : undefined;
   } catch {
     return undefined;
@@ -127,7 +126,7 @@ function keepLayout() {
       workbench: plain(),
     };
     try {
-      localStorage.setItem(layoutKey(), JSON.stringify(layout));
+      localStorage.setItem(layoutKey("coding", session.folder), JSON.stringify(layout));
     } catch {
       // Not kept: the next visit starts as a new one.
     }
@@ -1299,7 +1298,9 @@ export default function Coder(props: { agent: () => JSX.Element }) {
   });
 
   onMount(() => {
+    // Kept mounted while Workflow mode shows the chat alone: its keys are the editor's only while it is shown.
     const keys = (e: KeyboardEvent) => {
+      if (workbenchMode() !== "coding") return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p" && e.shiftKey) {
         e.preventDefault();
         setPalette({ open: true, text: "", at: 0 });
@@ -1331,11 +1332,14 @@ export default function Coder(props: { agent: () => JSX.Element }) {
         setDragging(null);
       }
     };
+    const back = () => {
+      if (workbenchMode() === "coding") checkDisk();
+    };
     window.addEventListener("keydown", keys);
-    window.addEventListener("focus", checkDisk);
+    window.addEventListener("focus", back);
     onCleanup(() => {
       window.removeEventListener("keydown", keys);
-      window.removeEventListener("focus", checkDisk);
+      window.removeEventListener("focus", back);
     });
   });
   const shown = (w: Where) => workbench.shown[w] && workbench[w].length > 0;

@@ -1,11 +1,23 @@
-// Agent mode: the conversation in one column, the box, one status line. A turn's tool calls fold into a line, and
-// the questions the agent asks are cards in the thread.
+// Workflow mode: the conversation in one column, the box, one status line. A turn's tool calls fold into a line, and
+// the questions the agent asks are cards in the thread. Coding mode (`coder.tsx`) has the same chat in its workbench.
 import { For, Match, Show, Suspense, Switch, createEffect, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import { produce } from "solid-js/store";
 import { editorStatus } from "./editor-status";
 import { allThemes, choice, custom, pickerOpen, setChoice, setPickerOpen, setPreview } from "./theme-store";
 import { BUILT_IN } from "./themes";
-import { type Item, type Tool, detail, items, send, session, setDetail, setItems, tasks } from "./stream";
+import {
+  type Item,
+  type Tool,
+  chooseMode,
+  detail,
+  items,
+  send,
+  session,
+  setDetail,
+  setItems,
+  tasks,
+  workbenchMode,
+} from "./stream";
 
 const MODES = ["ask", "auto-edit", "plan", "yolo"];
 const THINKING = ["default", "off", "low", "medium", "high", "xhigh"];
@@ -618,27 +630,16 @@ function ThemePicker() {
 
 const Coder = lazy(() => import("./coder"));
 
-/** Which face the IDE shows, kept for the next visit. */
-const [face, setFace] = createSignal<"agent" | "coder">(
-  (() => {
-    try {
-      return localStorage.getItem("code-arena.face") === "coder" ? "coder" : "agent";
-    } catch {
-      return "agent";
-    }
-  })(),
-);
-
-function choose(f: "agent" | "coder") {
-  setFace(f);
-  try {
-    localStorage.setItem("code-arena.face", f);
-  } catch {
-    // Not kept: the next visit opens Agent mode.
-  }
-}
-
 export function App() {
+  // No face until the session's first `state` says the folder's mode (and the folder the Coding layout is of).
+  const coding = () => workbenchMode() === "coding";
+  const workflow = () => workbenchMode() === "workflow";
+  // The Coding face is loaded the first time it is shown, and stays: its tabs, editors and terminals are kept while
+  // Workflow mode shows the chat alone (one chat at a time: the one of the face shown).
+  const [coderShown, setCoderShown] = createSignal(false);
+  createEffect(() => {
+    if (coding()) setCoderShown(true);
+  });
   // Ctrl+K then Ctrl+T, as VS Code: the colour theme picker.
   onMount(() => {
     let chord = 0;
@@ -663,11 +664,11 @@ export function App() {
           <ThemePicker />
         </Show>
         <div class="faces" role="tablist" aria-label="Mode">
-          <button role="tab" aria-selected={face() === "agent"} classList={{ on: face() === "agent" }} onClick={() => choose("agent")}>
-            Agent
+          <button role="tab" aria-selected={workflow()} classList={{ on: workflow() }} onClick={() => chooseMode("workflow")}>
+            Workflow
           </button>
-          <button role="tab" aria-selected={face() === "coder"} classList={{ on: face() === "coder" }} onClick={() => choose("coder")}>
-            Coder
+          <button role="tab" aria-selected={coding()} classList={{ on: coding() }} onClick={() => chooseMode("coding")}>
+            Coding
           </button>
         </div>
         <span class="grow" />
@@ -675,10 +676,17 @@ export function App() {
           Theme
         </button>
       </header>
-      <Show when={face() === "coder"} fallback={<div class="agent-face"><Agent /></div>}>
-        <Suspense fallback={<div class="loading muted">Opening the editor…</div>}>
-          <Coder agent={() => <Agent />} />
-        </Suspense>
+      <Show when={workflow()}>
+        <div class="agent-face">
+          <Agent />
+        </div>
+      </Show>
+      <Show when={coderShown()}>
+        <div class="coder-face" classList={{ hidden: !coding() }}>
+          <Suspense fallback={<div class="loading muted">Opening the editor…</div>}>
+            <Coder agent={() => <Show when={coding()}><Agent /></Show>} />
+          </Suspense>
+        </div>
       </Show>
       <div class="status-row">
         <div class="column wide">

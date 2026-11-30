@@ -1,6 +1,8 @@
 // The live stream to Code Arena, and the thread as the page shows it. Everything the session does arrives here as
 // one JSON message at a time; the thread is a store, so a streamed token changes one text node.
+import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
+import { type Mode, modeOf } from "./mode";
 
 export type Tool = { name: string; subject: string; done: boolean; ok?: boolean; text?: string; cut?: boolean };
 
@@ -56,6 +58,18 @@ export const [session, setSession] = createStore<Session>({
 });
 
 export const [items, setItems] = createStore<Item[]>([]);
+
+/** Workflow or Coding mode, as the session keeps it for the folder: none until its first `state` says. */
+export const [workbenchMode, setWorkbenchMode] = createSignal<Mode | undefined>(undefined);
+
+/** Workflow or Coding mode chosen here: shown at once, and the session told (it tells the other faces). */
+export function chooseMode(m: Mode): void {
+  setWorkbenchMode(m);
+  send({ type: "workbench_mode", mode: m });
+}
+
+/** Why the look kept for the folder could not be used was said: once a page. */
+let lookTold = false;
 
 export const [detail, setDetail] = createStore<{ open: boolean; data?: Detail }>({ open: false });
 
@@ -130,6 +144,14 @@ function onMessage(m: any): void {
         context: m.context,
       });
       setItems(fromStored(m.messages ?? []));
+      setWorkbenchMode(modeOf(m.workbench_mode) ?? "coding");
+      if (m.view_state_problem && !lookTold) {
+        lookTold = true;
+        setItems(produce((l) => void l.push({ kind: "notice", text: m.view_state_problem })));
+      }
+      break;
+    case "workbench_mode":
+      if (modeOf(m.mode)) setWorkbenchMode(modeOf(m.mode)!);
       break;
     case "status":
       setSession({ model: m.model, mode: m.mode, running: m.running, thinking: m.thinking, context: m.context, branch: m.branch });
