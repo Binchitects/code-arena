@@ -1164,6 +1164,12 @@ fn settled(sh: &mut Shared, p: &Prepared, app: &App, drv: &Driver, side: &Arc<Si
     }
 }
 
+/// After a signal, how long the native window has to send `quit` before the session is told it itself.
+const STOP_ASKED_QUIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// After a signal, how long the native IDE has to end before the process is ended: past the window's wait for `bye`
+/// and the wait for the session after it (15 s).
+const STOP_ASKED_END: std::time::Duration = std::time::Duration::from_secs(25);
+
 pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
     let ui = app.ui;
     // The face's messages in, the session's out: the same for the native window and a browser's page.
@@ -1235,16 +1241,27 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
     drv.kept.of::<crate::ide_chat::pickers::Infos>().set(p.listed.clone());
     // Asked to stop (Ctrl+C, a TERM or a HUP): the IDE ends as `quit` ends it, what it started stopped first; asked
     // again, at once. The native window is told first: it keeps its unsaved text aside and sends `quit` itself, then
-    // goes at `bye` (one it did not ask for would not close it).
+    // goes at `bye` (one it did not ask for would not close it). A window that cannot act (frozen, or the message
+    // lost) does not keep the process: the session is told `quit` a while later itself (a second is not read), and
+    // the process ends later still, on a thread of its own, whatever the window and this runtime do.
     if let Ok(mut asked) = crate::run::stop_signals() {
         let (post, out) = (drv.post.clone(), out.clone());
         tokio::spawn(async move {
-            if asked.recv().await.is_some() {
-                if native {
-                    send(&out, json!({"type": "stop_asked"}));
-                } else {
-                    let _ = post.send(json!({"type": "quit"}));
+            let Some(first) = asked.recv().await else { return };
+            if native {
+                send(&out, json!({"type": "stop_asked"}));
+                std::thread::spawn(move || {
+                    std::thread::sleep(STOP_ASKED_END);
+                    std::process::exit(128 + first);
+                });
+                tokio::select! {
+                    again = asked.recv() => if let Some(sig) = again { std::process::exit(128 + sig) },
+                    _ = tokio::time::sleep(STOP_ASKED_QUIT) => {
+                        let _ = post.send(json!({"type": "quit"}));
+                    }
                 }
+            } else {
+                let _ = post.send(json!({"type": "quit"}));
             }
             if let Some(sig) = asked.recv().await {
                 std::process::exit(128 + sig);
