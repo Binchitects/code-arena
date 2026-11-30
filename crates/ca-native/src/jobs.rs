@@ -27,6 +27,8 @@ pub struct Job {
     pub ended_ms: Option<u64>,
     pub result: Option<String>,
     pub question: Option<String>,
+    /// The number of the question it waits on, where it can be answered here (`job_answer{id, ask, answer}`).
+    pub ask: Option<u64>,
 }
 
 impl Job {
@@ -46,6 +48,7 @@ impl Job {
             ended_ms: v["ended_ms"].as_u64(),
             result: opt("result"),
             question: opt("question"),
+            ask: v["ask"].as_u64(),
         }
     }
 }
@@ -94,9 +97,10 @@ mod tests {
              "scope": {"mode": "auto-edit", "folder": "/w", "edits": true}, "owner": "s1", "started_ms": 5,
              "ended_ms": 9, "result": "The IDE that ran it closed before it ended.", "question": null},
             {"id": "arena:r1", "kind": "arena", "title": "Triage", "state": "waiting", "question": "Approve?"},
+            {"id": "schedule:n/r", "kind": "schedule", "title": "n", "state": "waiting", "question": "Allow?", "ask": 1},
         ]});
         let all = listed(&m);
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 3);
         assert_eq!(
             all[0],
             Job {
@@ -112,10 +116,12 @@ mod tests {
                 ended_ms: Some(9),
                 result: Some("The IDE that ran it closed before it ended.".into()),
                 question: None,
+                ask: None,
             }
         );
         assert_eq!(all[1].state, "waiting");
         assert_eq!((all[1].mode.as_str(), all[1].question.as_deref()), ("", Some("Approve?")));
+        assert_eq!((all[1].ask, all[2].ask), (None, Some(1)), "only one that can be answered here has its number");
         assert!(listed(&json!({"type": "jobs"})).is_empty());
     }
 }

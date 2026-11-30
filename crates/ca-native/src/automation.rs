@@ -6,7 +6,11 @@
 //!   how it went or what it does now, what it waits to be told, and its scope ("mode auto-edit · may change files ·
 //!   in /w"); while the pointer is on it, Stop (while it runs), Open Log (a schedule's run: its output under it, read
 //!   on as it grows), Open Session (the session a schedule's run ran as), Show Steps (an Arena run, followed step by
-//!   step) and Open (a background task, in the Tasks view). The list is asked for again while one runs.
+//!   step) and Open (a background task, in the Tasks view). The list is asked for again while one runs. A run that
+//!   waits on a question the driver can put to it (a background task's or a loop's call beyond its mode, a
+//!   schedule's run that could not ask) shows Allow once and Deny under it. An Arena run goes on in Arena whatever is
+//!   done here, and is followed however long it runs: its steps say so, with Open in Arena, where it is stopped or
+//!   what it waits on answered (Arena offers neither from here).
 //! - **Schedules here**: a prompt Code Arena runs in a folder every so often, as a session of its own. Each shows
 //!   its name (struck through while it is off), how often, "mode plan · next 2026-11-28 09:00", its folder, its
 //!   prompt and "Last 2026-11-28 08:00: ok"; while the pointer is on it, Run it now (Stop while it runs), Edit…,
@@ -40,7 +44,7 @@ use crate::layout::View;
 use crate::state::{Send, Ui};
 use crate::widgets::form::{self, Form};
 use crate::widgets::tip::tooltip;
-use crate::widgets::{MONO_FONT, Theme, action, bold, caps, dialog, line, toast};
+use crate::widgets::{MONO_FONT, Theme, action, bold, button, caps, dialog, line, toast};
 
 /// Whether the view is in the window.
 pub const READY: bool = true;
@@ -73,10 +77,11 @@ const MODES: [(&str, &str, &str); 4] = [
 const NOTE: &str = "Schedules run while this IDE is open, and with it closed once `code-arena schedule install` has \
                     set up a timer of the system's.";
 
-/// How long an agent's run is followed here before it is left to Arena (it goes on there).
-const FOLLOW: Duration = Duration::from_secs(600);
-/// How often a run followed is asked for.
+/// How often the agent's run opened is asked for while it goes on, however long; less often once it has been
+/// followed FOLLOW_LONG, and while it waits for its owner's answer in Arena (which may take hours).
 const EVERY_RUN: Duration = Duration::from_secs(2);
+const EVERY_RUN_SLOW: Duration = Duration::from_secs(30);
+const FOLLOW_LONG: Duration = Duration::from_secs(600);
 
 /// The kinds of job the Runs list shows: those that run on their own.
 const KINDS: [&str; 4] = ["schedule", "arena", "sub-agent", "loop"];
@@ -310,6 +315,8 @@ pub struct Run {
     pub told: String,
     pub error: Option<String>,
     pub steps: Vec<Step>,
+    /// Its page in Arena, where it is stopped or what it waits on answered (Arena offers neither from here).
+    pub link: Option<String>,
     /// How many times it was asked for.
     pub asked: u32,
     /// The next ask is set to go a while later: one chain of asks, whatever replies come (a row closed and opened
@@ -330,6 +337,7 @@ impl Run {
         self.ended = v["ended"].as_bool().unwrap_or(false);
         self.waiting = v["waiting"].as_bool().unwrap_or(false);
         self.told = s("told");
+        self.link = v["link"].as_str().filter(|l| !l.is_empty()).map(str::to_string).or(self.link.take());
         self.steps = v["steps"]
             .as_array()
             .map(|a| {
@@ -348,12 +356,15 @@ impl Run {
             .unwrap_or_default();
     }
 
-    /// Whether to ask for it again: it goes on, and it was not followed too long.
+    /// Whether to ask for it again: it goes on (it runs, or waits for its owner in Arena), however long.
     pub fn again(&self) -> bool {
-        !self.ended
-            && !self.waiting
-            && self.error.is_none()
-            && self.asked * (EVERY_RUN.as_secs() as u32) < FOLLOW.as_secs() as u32
+        !self.ended && self.error.is_none()
+    }
+
+    /// How long after it is asked for again: less often while it waits, and once it has been followed long.
+    pub fn every(&self) -> Duration {
+        let followed = EVERY_RUN * self.asked;
+        if self.waiting || followed >= FOLLOW_LONG { EVERY_RUN_SLOW } else { EVERY_RUN }
     }
 
     /// Whether the reply just taken in sets the next ask going: it goes on, and none is set to go already.
@@ -370,18 +381,22 @@ impl Run {
         go
     }
 
-    /// Its line over the steps: "Reviewer: running", or how it ended.
+    /// Its line over the steps: "Reviewer: running… It goes on in Arena …", what it waits on, or how it ended.
     pub fn head(&self) -> String {
         if let Some(e) = &self.error {
             return format!("{}: {e}", self.agent);
         }
-        if self.ended || self.waiting {
+        if self.ended {
             return self.told.clone();
         }
-        if !self.again() {
-            return format!("{} goes on in Arena; its runs are there.", self.agent);
+        if self.waiting {
+            return format!("{} Open in Arena to answer it.", self.told);
         }
-        format!("{}: {}\u{2026}", self.agent, if self.status.is_empty() { "starting" } else { &self.status })
+        format!(
+            "{}: {}\u{2026} It goes on in Arena whatever is done here: Open in Arena to stop it.",
+            self.agent,
+            if self.status.is_empty() { "starting" } else { &self.status }
+        )
     }
 }
 
@@ -530,6 +545,14 @@ pub fn acts_of(j: &Job) -> Vec<Act> {
         _ => {}
     }
     acts
+}
+
+/// What answers the question a run waits on, yes (Allow once) or no, when it can be answered here: it waits, and the
+/// driver gave its question's number (an Arena run's is answered in Arena). A late answer names a question that was
+/// answered already, and settles nothing.
+pub fn answer_message(j: &Job, yes: bool) -> Option<Value> {
+    let ask = j.ask.filter(|_| j.state == "waiting")?;
+    Some(json!({"type": "job_answer", "id": j.id, "ask": ask, "answer": if yes { "yes" } else { "no" }}))
 }
 
 /// A time (milliseconds since 1970) as a row says it, in local time: "09:00" on the day of `now_ms`, else
@@ -1073,11 +1096,18 @@ fn task_row(ui: Ui, send: Send, k: Task) -> AnyView {
     item(t, glyph, name_of(t, k.name.clone(), !k.enabled).into_any(), acts, lines).into_any()
 }
 
-/// The run followed: its head line and its steps.
+/// The run followed: its head line, Open in Arena (where it is stopped or answered), and its steps.
 fn run_view(ui: Ui) -> impl IntoView {
     let (t, st) = (ui.colors, state(ui));
     let head = create_memo(move |_| st.run.with(|r| r.as_ref().map(Run::head)));
     let steps = create_memo(move |_| st.run.with(|r| r.as_ref().map(|r| r.steps.clone()).unwrap_or_default()));
+    let link = create_memo(move |_| st.run.with(|r| r.as_ref().and_then(|r| r.link.clone())));
+    let arena = container(act(t, "link-external", "Open in Arena", move || {
+        if let Some(l) = link.get_untracked() {
+            crate::citations::browse(&l);
+        }
+    }))
+    .style(move |s| s.flex_shrink(0.0_f32).apply_if(link.with(Option::is_none), |s| s.hide()));
     let close = act(t, "close", "Close", move || close_run(ui));
     let top = h_stack((
         label(move || head.get().unwrap_or_default()).style(move |s| {
@@ -1089,6 +1119,7 @@ fn run_view(ui: Ui) -> impl IntoView {
                 .flex_grow(1.0_f32)
                 .flex_basis(0.0)
         }),
+        arena,
         close,
     ))
     .style(|s| s.gap(4.0).items_start().width_full());
@@ -1257,6 +1288,7 @@ fn run_item(ui: Ui, send: Send, j: Job) -> AnyView {
             .into_any(),
         desc(t, move || result.clone()).style(move |s| s.apply_if(no_result, |s| s.hide())).into_any(),
         desc(t, move || question.clone()).style(move |s| s.apply_if(no_question, |s| s.hide())).into_any(),
+        answers(t, &send, &j),
         desc(t, move || scope.clone()).into_any(),
     ];
     let opens = matches!(j.kind.as_str(), "schedule" | "arena");
@@ -1268,6 +1300,18 @@ fn run_item(ui: Ui, send: Send, j: Job) -> AnyView {
             }
         })
         .style(move |s| s.apply_if(opens, |s| s.cursor(CursorStyle::Pointer)))
+        .into_any()
+}
+
+/// Allow once and Deny under the question a run waits on, where it can be answered here (a background task's, a
+/// loop's run's, a schedule's run's): the driver says which with its question's number. None else.
+fn answers(t: Theme, send: &Send, j: &Job) -> AnyView {
+    let (Some(yes), Some(no)) = (answer_message(j, true), answer_message(j, false)) else {
+        return empty().into_any();
+    };
+    let (s1, s2) = (send.clone(), send.clone());
+    h_stack((button(t, "Allow once", true, move || s1(yes.clone())), button(t, "Deny", false, move || s2(no.clone()))))
+        .style(|s| s.gap(8.0).margin_vert(3.0))
         .into_any()
 }
 
@@ -1560,8 +1604,8 @@ pub fn register(_ui: Ui, _send: &Send) {
 }
 
 /// The next ask for the run followed, while it goes on (the one set to go: see [`Run::arm`]).
-fn follow(ui: Ui, send: Send, run: String) {
-    exec_after(EVERY_RUN, move |_| {
+fn follow(ui: Ui, send: Send, run: String, after: Duration) {
+    exec_after(after, move |_| {
         let st = state(ui);
         if !st.run.try_with_untracked(|r| r.and_then(Option::as_ref).is_some_and(|r| r.run == run && r.next)) {
             return;
@@ -1659,7 +1703,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             }
             true
         }
-        "job_stop" => {
+        "job_stop" | "job_answer" => {
             match m["error"].as_str() {
                 Some(e) => toast::error(ui, e),
                 None => toast::info(ui, m["text"].as_str().unwrap_or("")),
@@ -1739,19 +1783,19 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 return true;
             }
             let was = st.run.with_untracked(|r| r.as_ref().map(|r| (r.status.clone(), r.ended)));
-            let mut again = false;
+            let mut again = None;
             st.run.update(|r| {
                 if let Some(r) = r {
                     r.took(m);
-                    again = r.arm();
+                    again = r.arm().then(|| r.every());
                 }
             });
             // Where it stands changed: its row says so.
             if st.run.with_untracked(|r| r.as_ref().map(|r| (r.status.clone(), r.ended))) != was {
                 send(json!({"type": "jobs"}));
             }
-            if again {
-                follow(ui, send.clone(), run);
+            if let Some(after) = again {
+                follow(ui, send.clone(), run, after);
             }
             true
         }
@@ -1931,6 +1975,20 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_waits_on_a_question_asked_here_is_answered_by_its_number() {
+        let task = Job { ask: Some(3), ..job("sub-agent", "waiting") };
+        assert_eq!(
+            answer_message(&task, true),
+            Some(json!({"type": "job_answer", "id": "sub-agent:waiting", "ask": 3, "answer": "yes"}))
+        );
+        assert_eq!(answer_message(&task, false).map(|m| m["answer"].clone()), Some(json!("no")));
+        let schedule = Job { ask: Some(1), ..job("schedule", "waiting") };
+        assert_eq!(answer_message(&schedule, true).map(|m| m["ask"].clone()), Some(json!(1)));
+        assert_eq!(answer_message(&job("arena", "waiting"), true), None, "answered in Arena");
+        assert_eq!(answer_message(&Job { ask: Some(1), ..job("schedule", "completed") }, true), None, "answered");
+    }
+
+    #[test]
     fn a_run_says_what_it_is_where_it_stands_and_what_it_may_do() {
         let now = 1_764_400_000_000;
         let mut j = Job { mode: "auto-edit".into(), edits: true, folder: "/w".into(), ..job("schedule", "failed") };
@@ -2018,26 +2076,40 @@ mod tests {
     }
 
     #[test]
-    fn a_run_is_followed_until_it_ends_or_waits() {
+    fn a_run_is_followed_until_it_ends_however_long_and_while_it_waits_less_often() {
         let mut r = Run { agent: "Reviewer".into(), run: "r1".into(), ..Run::default() };
         assert!(r.again());
-        assert_eq!(r.head(), "Reviewer: starting\u{2026}");
-        r.took(&json!({"run": "r1", "status": "running", "ended": false, "steps": [
+        assert_eq!(r.every(), EVERY_RUN);
+        let goes_on = " It goes on in Arena whatever is done here: Open in Arena to stop it.";
+        assert_eq!(r.head(), format!("Reviewer: starting\u{2026}{goes_on}"));
+        let page = "https://arena.example/studio/a1?run=r1";
+        r.took(&json!({"run": "r1", "status": "running", "ended": false, "link": page, "steps": [
             {"name": "Read", "status": "done", "output": "Looks right."}, {"kind": "llm", "status": "failed", "error": "No key"}]}));
-        assert_eq!(r.head(), "Reviewer: running\u{2026}");
+        assert_eq!(r.head(), format!("Reviewer: running\u{2026}{goes_on}"));
+        assert_eq!(r.link.as_deref(), Some(page), "where it is stopped");
         assert_eq!(
             r.steps[1],
             Step { name: "llm".into(), status: "failed".into(), said: "No key".into(), failed: true }
         );
         assert_eq!(step_icon(&r.steps[0].status), "pass");
+        // It waits for its owner in Arena: followed still, less often, and answered there.
+        let told = "Reviewer waits for its owner's approval in Arena (Agent Studio \u{2192} its runs).";
+        r.took(&json!({"run": "r1", "status": "waiting", "ended": false, "waiting": true, "told": told, "steps": []}));
+        assert!(r.again());
+        assert_eq!(r.every(), EVERY_RUN_SLOW);
+        assert_eq!(r.head(), format!("{told} Open in Arena to answer it."));
+        assert_eq!(r.link.as_deref(), Some(page), "kept from the reply before");
         r.took(&json!({"run": "r1", "status": "done", "ended": true, "told": "Reviewer is done: Looks right.", "steps": []}));
         assert!(!r.again());
         assert_eq!(r.head(), "Reviewer is done: Looks right.");
         let mut gone = Run { agent: "A".into(), ..Run::default() };
         gone.took(&json!({"run": "r1", "error": "Not found"}));
         assert!(!gone.again() && gone.head() == "A: Not found");
+        // Followed past ten minutes, less often.
         let long = Run { agent: "A".into(), asked: 1000, ..Run::default() };
-        assert!(!long.again() && long.head().contains("goes on in Arena"));
+        assert!(long.again());
+        assert_eq!(long.every(), EVERY_RUN_SLOW);
+        assert_eq!(Run { asked: 299, ..Run::default() }.every(), EVERY_RUN);
     }
 
     #[test]

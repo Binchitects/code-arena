@@ -148,6 +148,11 @@ pub enum Outcome {
     /// It ended having refused calls because it could not ask (`-p`'s exit code [`crate::run::NEEDS_DECISION`]):
     /// they wait for the person's decision, its record's `question` says which.
     Waiting,
+    /// It ended waiting, and the person allowed the first call it waits on once: the run its record's `taken_up`
+    /// names took its session up again with that call allowed ([`run`] with an [`Again`]).
+    Allowed,
+    /// It ended waiting, and the person did not allow the call it waits on: nothing more of it runs.
+    Denied,
 }
 
 /// One run of a schedule: `schedules/NAME/RUN_ID.json`, written by the process that runs it (which holds the
@@ -179,6 +184,13 @@ pub struct Run {
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<PathBuf>,
+    /// The calls it waits on, when it ended waiting, each as `-p --allow-once` takes it: its tool, a space, and its
+    /// whole subject (`question` cuts them to a line).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<String>,
+    /// Allowed: the run that took it up again. A run that takes one up: the run it takes up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_up: Option<String>,
 }
 
 impl Run {
@@ -205,6 +217,11 @@ impl Run {
             Outcome::Failed { code: None } => "failed (did not start)".into(),
             Outcome::Stopped => "stopped".into(),
             Outcome::Waiting => "waiting for a decision".into(),
+            Outcome::Allowed => match &self.taken_up {
+                Some(by) => format!("allowed once (run {by} goes on)"),
+                None => "allowed once".into(),
+            },
+            Outcome::Denied => "failed (not allowed)".into(),
         }
     }
 }
@@ -618,11 +635,49 @@ fn run_id(dir: &Path) -> String {
     chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default().format(AS).to_string()
 }
 
-/// Whether a run is one the timer found due (made only while it is due still) or one asked for now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Whether a run is one the timer found due (made only while it is due still), one asked for now, or one that takes
+/// up the run of that id, which waits for a decision, the person having allowed its call once.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum When {
     Due,
     Now,
+    Again(String),
+}
+
+/// A run that ended waiting for a decision, as it is taken up: its record, its session, and the call allowed once
+/// (the first it waits on, whole).
+struct Waited {
+    run: Run,
+    session: String,
+    call: String,
+}
+
+/// Why a run's question cannot be answered, when it cannot: it is not kept, or it does not wait (it was answered).
+fn waiting(dir: &Path, name: &str, id: &str) -> anyhow::Result<Waited> {
+    let Some(run) = read(dir, id) else { bail!("that run of {name} is not kept any more") };
+    if run.outcome != Outcome::Waiting {
+        bail!("that run of {name} waits for no decision now: {}", run.words(now()));
+    }
+    let Some(session) = run.session.clone() else { bail!("that run of {name} said no session to take up again") };
+    let Some(call) = run.calls.first().cloned() else {
+        bail!("that run of {name} does not name the call it waits on whole: run it again")
+    };
+    Ok(Waited { run, session, call })
+}
+
+/// The person did not allow the call the run `id` waits on: it is recorded denied (under the schedule's lock, so
+/// that it is not taken up meanwhile), and nothing more of it runs. Its record; refused when it does not wait, or
+/// while another run of the schedule holds the lock.
+pub fn deny(config: &Path, name: &str, id: &str) -> anyhow::Result<Run> {
+    if !load(config)?.iter().any(|s| s.name == name) {
+        bail!("no schedule {name}");
+    }
+    let Some(_held) = claim(config, name)? else { bail!("{name} is running now: answer once that run ends") };
+    let dir = runs_folder(config, name);
+    let w = waiting(&dir, name, id)?;
+    let r = Run { outcome: Outcome::Denied, ..w.run };
+    record(&dir, &r)?;
+    Ok(r)
 }
 
 /// What asks this process's runs to stop. From the command line: Ctrl+C, a TERM, its terminal closed (on Windows
@@ -770,6 +825,11 @@ fn own_group(cmd: &mut std::process::Command) {
 /// Runs it, in its folder, as its own session, unless another process runs it now (or, for `When::Due`, it is no
 /// longer due when its lock is held): its record is `schedules/NAME/RUN_ID.json`, its output `RUN_ID.log` beside
 /// it, and the last KEEP runs are kept. `began` once it is recorded running. Its record, when it ran.
+///
+/// `When::Again(RUN)` takes up the run RUN that ended waiting for a decision, the person having allowed the first
+/// call it waits on once: a new run, as that run's session, in the mode and the folder it ran in (never the
+/// schedule's as it is now: a change since widens nothing), told to go on with `--resume SESSION --allow-once CALL`.
+/// RUN is then recorded allowed, and taken up by this one; it is refused when RUN no longer waits.
 pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce()) -> anyhow::Result<Option<Run>> {
     let find = || -> anyhow::Result<Schedule> {
         load(config)?.into_iter().find(|s| s.name == name).ok_or_else(|| anyhow::anyhow!("no schedule {name}"))
@@ -791,6 +851,11 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
         return Ok(None);
     }
     let dir = runs_folder(config, name);
+    // Read under the lock, so that an answer given twice takes it up once.
+    let waited = match &when {
+        When::Again(id) => Some(waiting(&dir, name, id)?),
+        _ => None,
+    };
     std::fs::create_dir_all(&dir)?;
     let id = run_id(&dir);
     let mut r = Run {
@@ -799,18 +864,24 @@ pub fn run(config: &Path, exe: &Path, name: &str, when: When, began: impl FnOnce
         started: t,
         ended: None,
         outcome: Outcome::Running,
-        session: None,
+        session: waited.as_ref().map(|w| w.session.clone()),
         log: dir.join(format!("{id}.log")),
         question: None,
-        mode: Some(s.mode.clone()),
-        folder: Some(s.folder.clone()),
+        mode: Some(waited.as_ref().and_then(|w| w.run.mode.clone()).unwrap_or_else(|| s.mode.clone())),
+        folder: Some(waited.as_ref().and_then(|w| w.run.folder.clone()).unwrap_or_else(|| s.folder.clone())),
+        calls: vec![],
+        taken_up: waited.as_ref().map(|w| w.run.id.clone()),
         id,
     };
     let _begun = Begun::new();
     record(&dir, &r)?;
+    if let Some(w) = &waited {
+        record(&dir, &Run { outcome: Outcome::Allowed, taken_up: Some(r.id.clone()), ..w.run.clone() })?;
+    }
     began();
     // Recorded running: from here on, whatever happens, how it ended is recorded.
-    r.outcome = started(exe, &s, &dir, &mut r).unwrap_or(Outcome::Failed { code: None });
+    let again = waited.as_ref().map(|w| w.call.as_str());
+    r.outcome = started(exe, &s, &dir, &mut r, again).unwrap_or(Outcome::Failed { code: None });
     r.ended = Some(now());
     record(&dir, &r)?;
     let _ = std::fs::remove_file(stop_file(&dir, &r.id));
@@ -881,12 +952,22 @@ pub fn stop(config: &Path, name: &str, id: Option<&str>, within: std::time::Dura
 }
 
 /// Its `code-arena -p` started, followed to its end (its pid and its session added to its record as they come). How
-/// it ended; an error when its log could not be opened (so it did not start).
-fn started(exe: &Path, s: &Schedule, dir: &Path, r: &mut Run) -> std::io::Result<Outcome> {
+/// it ended; an error when its log could not be opened (so it did not start). In the mode and the folder its record
+/// has; `again`, the call allowed once, as its session taken up again (`-p --resume`), told to go on.
+fn started(exe: &Path, s: &Schedule, dir: &Path, r: &mut Run, again: Option<&str>) -> std::io::Result<Outcome> {
     use std::io::Write as _;
     let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&r.log)?;
     let mut cmd = std::process::Command::new(exe);
-    cmd.arg("-C").arg(&s.folder).arg("-p").arg(&s.prompt).arg("--mode").arg(&s.mode);
+    let (folder, mode) = (r.folder.as_ref().unwrap_or(&s.folder), r.mode.as_deref().unwrap_or(&s.mode));
+    cmd.arg("-C").arg(folder).arg("--mode").arg(mode);
+    match (again, &r.session) {
+        (Some(call), Some(session)) => {
+            cmd.arg("-p").arg(AGAIN).arg("--resume").arg(session).arg("--allow-once").arg(call);
+        }
+        _ => {
+            cmd.arg("-p").arg(&s.prompt);
+        }
+    }
     if let Some(m) = &s.model {
         cmd.arg("--model").arg(m);
     }
@@ -925,6 +1006,7 @@ fn started(exe: &Path, s: &Schedule, dir: &Path, r: &mut Run) -> std::io::Result
         Some(Some(0)) => Outcome::Ok,
         Some(Some(crate::run::NEEDS_DECISION)) => {
             r.question = Some(question(&waiting));
+            r.calls = waiting;
             Outcome::Waiting
         }
         Some(Some(code)) => Outcome::Failed { code: Some(code) },
@@ -933,18 +1015,29 @@ fn started(exe: &Path, s: &Schedule, dir: &Path, r: &mut Run) -> std::io::Result
     })
 }
 
+/// What a run that takes up one that waited is told (after `-p --allow-once`'s own word on the call allowed).
+const AGAIN: &str = "Go on.";
+
+/// A call as a line shows it: its tool and the first line of its subject, 100 characters of it at most.
+pub fn shown_call(call: &str) -> String {
+    let (tool, subject) = call.split_once(' ').unwrap_or((call, ""));
+    let subject: String = subject.lines().next().unwrap_or("").chars().take(100).collect();
+    format!("{tool} {subject}").trim_end().to_string()
+}
+
 /// What a run that ended waiting waits to be told: the calls it could not ask about (as `told` gives them).
 fn question(calls: &[String]) -> String {
     if calls.is_empty() {
         return "It could not ask, so a call waits for a decision.".into();
     }
-    format!("It could not ask, so these wait for a decision: {}.", calls.join("; "))
+    let shown: Vec<String> = calls.iter().map(|c| shown_call(c)).collect();
+    format!("It could not ask, so these wait for a decision: {}.", shown.join("; "))
 }
 
 /// A run's events (`--output stream-json`'s lines) written to its log as `-p` shows them: its words, each call
 /// with the first line of its result, its notices and its error. `session` with the session's id once it is said.
 /// A line that is not an event (an error said before the run began) is written as it is. The calls that wait for a
-/// decision, each as its tool and the first line of its subject.
+/// decision, each as its tool and its whole subject.
 fn told(out: impl std::io::Read, log: &mut impl std::io::Write, mut session: impl FnMut(&str)) -> Vec<String> {
     use std::io::BufRead as _;
     let mut at_start = true;
@@ -985,10 +1078,11 @@ fn told(out: impl std::io::Read, log: &mut impl std::io::Write, mut session: imp
                         waiting.len()
                     ));
                     for w in waiting {
-                        let subject = w["subject"].as_str().unwrap_or("").to_string();
-                        let call = format!("{} {}", w["tool"].as_str().unwrap_or(""), first(subject, 100));
-                        said.push(format!("  {call}"));
-                        calls.push(call.trim_end().to_string());
+                        // Whole, as `--allow-once` must name it; a line of the log shows its first line.
+                        let call =
+                            format!("{} {}", w["tool"].as_str().unwrap_or(""), w["subject"].as_str().unwrap_or(""));
+                        said.push(format!("  {}", shown_call(&call)));
+                        calls.push(call);
                     }
                 }
                 if said.is_empty() {
@@ -1295,6 +1389,8 @@ mod tests {
             question: None,
             mode: None,
             folder: None,
+            calls: vec![],
+            taken_up: None,
         }
     }
 
@@ -1592,6 +1688,81 @@ mod tests {
              Waiting for a decision: this run could not ask, so 1 call(s) were not run:\n  write_file x.txt\n\
              error: not an event\n"
         );
+    }
+
+    #[test]
+    fn a_call_that_waits_is_kept_whole_and_shown_by_its_first_line() {
+        let command = format!("cargo test \\\n  --all {}", "x".repeat(150));
+        let result = serde_json::json!({"type": "result", "result": "I could not.", "is_error": false, "session": "s1",
+            "needs_decision": [{"tool": "run_shell", "subject": command, "title": "Run a command"}]});
+        let waiting = told(result.to_string().as_bytes(), &mut Vec::new(), |_| {});
+        assert_eq!(waiting, [format!("run_shell {command}")], "whole, as --allow-once must name it");
+        assert_eq!(question(&waiting), "It could not ask, so these wait for a decision: run_shell cargo test \\.");
+        let long = format!("write_file {}", "a".repeat(150));
+        assert_eq!(shown_call(&long), format!("write_file {}", "a".repeat(100)));
+    }
+
+    /// A run of `n` that ended waiting on `calls`, as session `s1`, in ask mode in `folder`.
+    fn waited(config: &Path, folder: &Path, id: &str, calls: &[&str]) -> Run {
+        let dir = runs_folder(config, "n");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let r = Run {
+            id: id.into(),
+            outcome: Outcome::Waiting,
+            ended: Some(now()),
+            session: Some("s1".into()),
+            mode: Some("ask".into()),
+            folder: Some(folder.to_path_buf()),
+            calls: calls.iter().map(|c| c.to_string()).collect(),
+            question: Some(question(&calls.iter().map(|c| c.to_string()).collect::<Vec<_>>())),
+            ..running(GONE, now() - 60, dir.join(format!("{id}.log")))
+        };
+        record(&dir, &r).expect("record");
+        r
+    }
+
+    #[test]
+    fn a_run_that_waits_is_taken_up_once_as_its_session_in_its_own_mode_and_folder() {
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        kept(c, Path::new("/elsewhere"), 3600, 0);
+        // The schedule was changed since that run: it is taken up as it ran, never wider.
+        let mut all = load(c).expect("load");
+        all[0].mode = "yolo".into();
+        save(c, &all).expect("save");
+        let w = waited(c, folder.path(), "20261129-090000.000", &["write_file x.txt", "write_file y.txt"]);
+        let none = Path::new("/no/such/code-arena");
+        let r = run(c, none, "n", When::Again(w.id.clone()), || {}).expect("taken up").expect("ran");
+        assert_eq!(r.session.as_deref(), Some("s1"), "the same session");
+        assert_eq!((r.mode.as_deref(), r.folder.as_deref()), (Some("ask"), Some(folder.path())));
+        assert_eq!(r.taken_up.as_deref(), Some(w.id.as_str()));
+        let answered = read(&runs_folder(c, "n"), &w.id).expect("kept");
+        assert_eq!((answered.outcome, answered.taken_up.as_deref()), (Outcome::Allowed, Some(r.id.as_str())));
+        assert_eq!(answered.words(now()), format!("allowed once (run {} goes on)", r.id));
+        assert_eq!(last(c, "n").map(|l| l.id), Some(r.id.clone()), "the run that takes it up is the newest");
+        // Answered twice: taken up once.
+        let again = run(c, none, "n", When::Again(w.id.clone()), || panic!("not begun")).expect_err("answered");
+        assert!(again.to_string().contains("waits for no decision now"), "{again}");
+        assert!(deny(c, "n", &w.id).is_err(), "nor denied after");
+        assert_eq!(runs(c, "n").len(), 2);
+    }
+
+    #[test]
+    fn a_run_that_waits_is_denied_once_and_one_without_its_calls_whole_is_not_taken_up() {
+        let (config, folder) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("folder"));
+        let c = config.path();
+        kept(c, folder.path(), 3600, 0);
+        let w = waited(c, folder.path(), "20261129-090000.000", &["write_file x.txt"]);
+        let r = deny(c, "n", &w.id).expect("denied");
+        assert_eq!((r.outcome, r.words(now())), (Outcome::Denied, "failed (not allowed)".to_string()));
+        assert!(deny(c, "n", &w.id).is_err(), "once");
+        let none = Path::new("/no/such/code-arena");
+        assert!(run(c, none, "n", When::Again(w.id.clone()), || panic!("not begun")).is_err(), "nor taken up after");
+        // A record written before runs kept their calls whole.
+        let old = waited(c, folder.path(), "20261129-100000.000", &[]);
+        let e = run(c, none, "n", When::Again(old.id), || panic!("not begun")).expect_err("not whole");
+        assert!(e.to_string().contains("whole"), "{e}");
+        assert_eq!(runs(c, "n").len(), 2, "no run began");
     }
 
     #[test]

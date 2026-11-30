@@ -35,9 +35,13 @@
 //! - `arena_agents{key?}` [T]: `arena_agents{key, agents: [{id, name, description, enabled, mine, owner, trigger}],
 //!   error?}`; `error` says why there are none to show (not signed in, an Arena without them).
 //! - `arena_agent_run{id, text, name?}` [T]: `arena_agent_run{key, id, run}` (the run's id), or with `error`. `name`,
-//!   the agent's, is its job's title (else its id).
+//!   the agent's, is its job's title (else its id). The driver then follows the run till it ends, however long, as it
+//!   follows each it started (those an IDE before it did not see end too, begun within a day): each change is kept in
+//!   its job's record, and `jobs` is sent as where it stands changes.
 //! - `arena_agent_run_get{run}` [T]: `arena_agent_run_get{key, run, workflow, status, ended, waiting, error, answer,
-//!   told, steps: [{name, kind, status, output, error}]}`, or `{run, error}` when it cannot be read.
+//!   told, link, steps: [{name, kind, status, output, error}]}`, or `{run, error}` when it cannot be read. `link` is
+//!   the run's page in Arena: Arena has no way to stop a run or answer what it waits on from here, so both are done
+//!   there.
 //! - `arena_tasks{key?}` [T]: `arena_tasks{key, tasks: [{id, name, prompt, cron, time_zone, when, enabled, running,
 //!   next_words, last_status, last_words, last_link}], error?}`.
 //! - `arena_task_run{id, name?}` [T]: a `notice` (started, running already, or why not), then `arena_tasks`.
@@ -97,6 +101,17 @@ impl Area for Here {
         });
         if cfg!(test) || sh.kept.of::<Ticking>().0.swap(true, Ordering::SeqCst) {
             return;
+        }
+        // The Arena runs an IDE before this one started and did not see end are followed again.
+        if let Some(a) = sh.arena.clone() {
+            let sh = sh.clone();
+            tokio::spawn(async move {
+                let dir = sh.paths.jobs_dir();
+                let runs = tokio::task::spawn_blocking(move || crate::ide_jobs::arena_unended(&dir)).await;
+                for run in runs.unwrap_or_default() {
+                    tokio::spawn(follow(sh.clone(), a.clone(), run));
+                }
+            });
         }
         let (config, out) = (sh.paths.config.clone(), sh.out.clone());
         let Ok(exe) = std::env::current_exe() else { return };
@@ -190,14 +205,18 @@ impl Area for Here {
                     (m["id"].as_str().unwrap_or("").to_string(), m["text"].as_str().unwrap_or("").to_string());
                 let agent = agent_title(m);
                 tokio::spawn(async move {
-                    let v = match arena {
+                    let v = match &arena {
                         None => json!({"type": "arena_agent_run", "id": id, "error": NO_ARENA}),
-                        Some(a) => started(&a, &id, &text).await,
+                        Some(a) => started(a, &id, &text).await,
                     };
-                    if let Some(run) = v["run"].as_str() {
+                    let run = v["run"].as_str().map(str::to_string);
+                    if let Some(run) = &run {
                         crate::ide_jobs::arena_started(&sh.paths.jobs_dir(), &sh.session, &agent, run, &text);
                     }
                     send(&sh.out, keyed(v, &key));
+                    if let (Some(run), Some(a)) = (run, arena) {
+                        tokio::spawn(follow(sh, a, run));
+                    }
                 });
             }
             "arena_agent_run_get" => {
@@ -208,9 +227,9 @@ impl Area for Here {
                         None => json!({"type": "arena_agent_run_get", "run": run, "error": NO_ARENA}),
                         Some(a) => match a.agent_run(&run).await {
                             Ok(r) => {
-                                let told = crate::automation::told(&r);
-                                crate::ide_jobs::arena_seen(&sh.paths.jobs_dir(), &r.id, &r.status, &told);
-                                run_of(&r)
+                                // The face that asked asks for the jobs again when where it stands changed.
+                                seen(&sh, &r);
+                                run_of(&r, a.base())
                             }
                             Err(e) => json!({"type": "arena_agent_run_get", "run": run, "error": e.to_string()}),
                         },
@@ -460,6 +479,11 @@ fn run_one(config: &Path, exe: &Path, name: &str, began: impl FnOnce()) -> Resul
     let r = schedules::run(config, exe, &s.name, schedules::When::Now, began)
         .map_err(|e| capital(&format!("{e:#}")))?
         .ok_or_else(|| format!("{name} is running now"))?;
+    ended(name, &r)
+}
+
+/// How a run that ran ended, as its notice says it.
+fn ended(name: &str, r: &schedules::Run) -> Result<String, String> {
     let (said, log) = (r.words(schedules::now()), r.log.display());
     match r.outcome {
         schedules::Outcome::Ok => Ok(format!("{name} ran: ok (its output: {log})")),
@@ -468,6 +492,66 @@ fn run_one(config: &Path, exe: &Path, name: &str, began: impl FnOnce()) -> Resul
             Err(format!("{name}: {said}. {} (its output: {log})", r.question.as_deref().unwrap_or_default()))
         }
         _ => Err(format!("{name}: {said} (its output: {log})")),
+    }
+}
+
+/// `job_answer` for the schedule's run `run`, which ended waiting for a decision: yes (`said`) takes it up in a run
+/// of its own, as its session, in the mode and the folder it ran in, with the first call it waits on allowed once
+/// (it blocks until that run ends); no records it denied, and nothing more of it runs. `answered` with what was done
+/// (as the run begins), or why not; a `notice` as the run ends, and `automation` as it begins and ends.
+pub(crate) fn answer_run(
+    sh: &Shared,
+    name: &str,
+    run: &str,
+    said: &str,
+    answered: impl FnOnce(Result<String, String>),
+) {
+    let (config, out, folder) = (&sh.paths.config, &sh.out, sh.folder.as_str());
+    let call = schedules::runs(config, name)
+        .into_iter()
+        .find(|r| r.id == run)
+        .and_then(|r| r.calls.first().map(|c| schedules::shown_call(c)))
+        .unwrap_or_default();
+    match said {
+        "no" => {
+            answered(
+                schedules::deny(config, name, run)
+                    .map(|_| format!("Not allowed: {call}. {name}'s run ends there, as failed."))
+                    .map_err(|e| capital(&format!("{e:#}"))),
+            );
+            send(out, listed(config, Some(folder), &Value::Null));
+        }
+        "yes" => {
+            if schedules::asked().is_some() {
+                return answered(Err(CLOSING.into()));
+            }
+            let Ok(exe) = std::env::current_exe() else {
+                return answered(Err("This program's own path is not known.".into()));
+            };
+            let mut answered = Some(answered);
+            let again = schedules::When::Again(run.to_string());
+            let r = schedules::run(config, &exe, name, again, || {
+                if let Some(a) = answered.take() {
+                    a(Ok(format!("Allowed once: {call}. {name} goes on, as the same session.")));
+                }
+                send(out, listed(config, Some(folder), &Value::Null));
+            });
+            let why = match r {
+                Ok(Some(r)) => {
+                    send(out, notice("schedule_run", &Value::Null, ended(name, &r)));
+                    send(out, listed(config, Some(folder), &Value::Null));
+                    return;
+                }
+                Ok(None) => format!("{name} is running now: answer once that run ends"),
+                Err(e) => capital(&format!("{e:#}")),
+            };
+            match answered.take() {
+                Some(a) => a(Err(why)),
+                // It had begun: how it ended could not be recorded.
+                None => send(out, notice("schedule_run", &Value::Null, Err(why))),
+            }
+        }
+        _ => answered(Err("Answer yes or no.".into())),
     }
 }
 
@@ -535,8 +619,9 @@ async fn started(arena: &ArenaClient, id: &str, text: &str) -> Value {
     }
 }
 
-/// A run as it stands: the `arena_agent_run_get` reply.
-fn run_of(r: &AgentRun) -> Value {
+/// A run as it stands, in the Arena at `base`: the `arena_agent_run_get` reply. `link` is its page there, where it is
+/// stopped or what it waits on answered (Arena has no way to do either from here).
+fn run_of(r: &AgentRun, base: &str) -> Value {
     let steps: Vec<Value> = r
         .steps
         .iter()
@@ -552,8 +637,68 @@ fn run_of(r: &AgentRun) -> Value {
         "error": r.error,
         "answer": r.answer(),
         "told": crate::automation::told(r),
+        "link": r.page(base),
         "steps": steps,
     })
+}
+
+/// An Arena run as it was read, kept in its job's record. Whether where it stands changed.
+fn seen(sh: &Shared, r: &AgentRun) -> bool {
+    let told = crate::automation::told(r);
+    crate::ide_jobs::arena_seen(&sh.paths.jobs_dir(), &r.id, &r.status, &told)
+}
+
+/// How often a run the IDE started is asked for while it goes on; less often once it has gone on FOLLOW_LONG, or
+/// while it waits for its owner's answer in Arena (which may take hours).
+const FOLLOW_EVERY: Duration = Duration::from_secs(2);
+const FOLLOW_SLOW: Duration = Duration::from_secs(30);
+const FOLLOW_LONG: Duration = Duration::from_secs(600);
+/// How many asks in a row may fail to reach Arena before a run is no longer followed.
+const MOST_UNREACHED: u32 = 20;
+
+/// How long after a run followed for `followed` is asked for again.
+fn follow_in(followed: Duration, waiting: bool) -> Duration {
+    if waiting || followed >= FOLLOW_LONG { FOLLOW_SLOW } else { FOLLOW_EVERY }
+}
+
+/// Whether Arena's answer means asking again will not help (the run is gone, or not the person's to read).
+fn lasting(e: &ca_arena::ArenaError) -> bool {
+    match e {
+        ca_arena::ArenaError::Net(_) => false,
+        ca_arena::ArenaError::Status { status, .. } => *status < 500,
+        _ => true,
+    }
+}
+
+/// An Arena agent's run the IDE started, followed till it ends, however long it goes on (and while it waits for its
+/// owner there): each change of where it stands kept in its job's record, and the faces told the jobs again. Several
+/// are followed at once, one task each; it ends with the driver, or once Arena cannot be asked. (A face shows the
+/// steps of the one opened by asking for it, `arena_agent_run_get`.)
+async fn follow(sh: Shared, arena: ArenaClient, run: String) {
+    let began = std::time::Instant::now();
+    let (mut unreached, mut waiting) = (0, false);
+    loop {
+        match arena.agent_run(&run).await {
+            Ok(r) => {
+                unreached = 0;
+                waiting = r.status == "waiting";
+                if seen(&sh, &r) {
+                    crate::ide_jobs::changed(&sh);
+                }
+                if r.ended() {
+                    return;
+                }
+            }
+            Err(e) if lasting(&e) => return,
+            Err(_) => {
+                unreached += 1;
+                if unreached >= MOST_UNREACHED {
+                    return;
+                }
+            }
+        }
+        tokio::time::sleep(follow_in(began.elapsed(), waiting)).await;
+    }
 }
 
 /// One scheduled task, as the view shows it.
@@ -816,11 +961,24 @@ mod tests {
         let a = ArenaClient::new(&s.uri(), Some(Secret::new("sk-fake")), None).expect("client");
         let v = started(&a, "a1", " look at !12 ").await;
         assert_eq!(v, json!({"type": "arena_agent_run", "id": "a1", "run": "r1"}));
-        let r = run_of(&a.agent_run("r1").await.expect("run"));
+        let r = run_of(&a.agent_run("r1").await.expect("run"), a.base());
         assert_eq!((r["ended"].clone(), r["answer"].clone()), (json!(true), json!("Looks right.")));
         assert_eq!(r["steps"][0]["name"], json!("Read"));
         assert!(r["told"].as_str().is_some_and(|t| t.starts_with("Reviewer is done")));
+        // Arena says no agent for it: its link is Agent Studio's page.
+        assert_eq!(r["link"], json!(format!("{}/studio", s.uri())));
         let none = agents_listed(&ca_core::Paths::under(Path::new("/tmp/no-home")), None).await;
         assert_eq!(none["error"], json!(NO_ARENA));
+    }
+
+    #[test]
+    fn a_run_is_followed_past_ten_minutes_and_while_it_waits_less_often() {
+        assert_eq!(follow_in(Duration::from_secs(5), false), FOLLOW_EVERY);
+        assert_eq!(follow_in(Duration::from_secs(5), true), FOLLOW_SLOW, "it waits on its owner in Arena");
+        assert_eq!(follow_in(Duration::from_secs(11 * 60), false), FOLLOW_SLOW);
+        assert_eq!(follow_in(Duration::from_secs(48 * 3600), false), FOLLOW_SLOW, "still asked, however long");
+        let net = ca_arena::ArenaError::Status { status: 503, code: None, message: "busy".into() };
+        let gone = ca_arena::ArenaError::Status { status: 404, code: None, message: "no such run".into() };
+        assert!(!lasting(&net) && lasting(&gone));
     }
 }

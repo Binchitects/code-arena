@@ -44,11 +44,16 @@ pub struct Step {
     pub error: Option<String>,
 }
 
-/// An agent's run: running, waiting (for its owner's approval), done, failed, stopped.
+/// An agent's run: running, waiting (for its owner's approval), done, failed, stopped. Arena offers no way to stop
+/// one or to answer what it waits on from here (9.0 has neither route): both are done on its run's page
+/// ([`Self::page`]).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRun {
     pub id: String,
+    /// Its agent's id: the agent's page is Agent Studio's `/studio/ID`.
+    #[serde(default)]
+    pub workflow_id: Option<String>,
     #[serde(default)]
     pub workflow: Option<String>,
     pub status: String,
@@ -61,6 +66,16 @@ pub struct AgentRun {
 impl AgentRun {
     pub fn ended(&self) -> bool {
         matches!(self.status.as_str(), "done" | "failed" | "stopped")
+    }
+
+    /// Its page in the Arena at `base`, where its owner follows it, answers what it waits on and stops it: its
+    /// agent's runs, opened on it (Agent Studio's own page when its agent is not said).
+    pub fn page(&self, base: &str) -> String {
+        let base = base.trim_end_matches('/');
+        match self.workflow_id.as_deref().filter(|w| !w.is_empty()) {
+            Some(w) => format!("{base}/studio/{w}?run={}", self.id),
+            None => format!("{base}/studio"),
+        }
     }
 
     /// What it gave: the last step's output that says something.
@@ -261,5 +276,27 @@ mod tests {
         let tasks = c.scheduled().await.expect("tasks");
         assert_eq!(tasks[0].last_run.as_ref().map(|r| r.status.as_str()), Some("done"));
         assert!(matches!(c.run_scheduled("t1").await.expect("409"), Started::Running(w) if w.contains("wait")));
+    }
+
+    #[tokio::test]
+    async fn a_run_that_waits_is_read_with_the_page_it_is_answered_on() {
+        let s = MockServer::start().await;
+        Mock::given(path("/api/code-arena/agents/runs/r2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "r2", "workflowId": "a7", "workflow": "Mailer", "trigger": "manual", "status": "waiting",
+                "steps": [{"kind": "approval", "name": "Send it?", "status": "waiting"}]
+            })))
+            .mount(&s)
+            .await;
+        Mock::given(path("/api/code-arena/agents/runs/r3"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "r3", "status": "running"})))
+            .mount(&s)
+            .await;
+        let c = ArenaClient::new(&format!("{}/", s.uri()), Some(Secret::new("sk-x")), None).expect("client");
+        let r = c.agent_run("r2").await.expect("detail");
+        assert_eq!((r.status.as_str(), r.ended()), ("waiting", false));
+        assert_eq!(r.page(c.base()), format!("{}/studio/a7?run=r2", s.uri()));
+        // An Arena that does not say whose run it is: Agent Studio's own page.
+        assert_eq!(c.agent_run("r3").await.expect("detail").page(c.base()), format!("{}/studio", s.uri()));
     }
 }

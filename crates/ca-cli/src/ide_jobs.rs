@@ -26,6 +26,11 @@
 //!   Answered by `job_answer{id, text | error}`, then `jobs`, which is also sent as a job begins and ends waiting,
 //!   as a task ends and as a loop's run is counted, listed as the driver has the session then. Of the lists sent,
 //!   none read before the last one sent comes after it.
+//!   A schedule's run that ended waiting for a decision (it could not ask) reads `waiting` with `ask` 1 once its
+//!   record names the calls it waits on whole: yes takes it up in a new run of the schedule, as its session, in the
+//!   mode and the folder it ran in, with the first of those calls allowed once (`-p --resume --allow-once`), and the
+//!   run answered reads completed ("allowed once"); no reads it failed, not allowed. The reply comes as the new run
+//!   begins, a `notice` as it ends. An Arena run's question is answered in Arena (its run's `link`).
 //! - `job_open{id}` [T]: where the job is shown, answered by `job_open{id, kind, …}` with one of `job` (the
 //!   agent's command: `job_output{id}`), `terminal`, `debug_session`, `agent_task` (`agent_task{id}`), `log` (a
 //!   schedule run's output), `arena_run` (`arena_agent_run_get{run}`) or `loop`; or `job_open{id, error}`.
@@ -76,6 +81,30 @@ impl Area for Here {
                     };
                     send(&sh.out, reply);
                     tell(&sh);
+                });
+            }
+            "job_answer" if matches!(Job::own_id(&id), Some((Kind::Schedule, _))) => {
+                // A schedule's run ended waiting: a yes takes it up in a run of its own, which goes on till it ends.
+                let ok = m["ask"].as_u64() == Some(SCHEDULE_ASK);
+                let said = m["answer"].as_str().unwrap_or("").to_string();
+                tokio::task::spawn_blocking(move || {
+                    let own = id.split_once(':').map_or("", |(_, own)| own);
+                    let (name, run) = own.split_once('/').unwrap_or((own, ""));
+                    let answered = |r: Result<String, String>| {
+                        send(
+                            &sh.out,
+                            match r {
+                                Ok(text) => json!({"type": "job_answer", "id": id, "text": text}),
+                                Err(e) => json!({"type": "job_answer", "id": id, "error": e}),
+                            },
+                        );
+                        changed(&sh);
+                    };
+                    if !ok {
+                        return answered(Err("Say which question: its ask, as the job's row has it.".into()));
+                    }
+                    crate::ide_automation::answer_run(&sh, name, run, &said, answered);
+                    changed(&sh);
                 });
             }
             "job_answer" => {
@@ -331,6 +360,9 @@ fn schedule_job(s: &schedules::Schedule, r: &schedules::Run, now: i64) -> Job {
         Outcome::Failed { .. } => (State::Failed, Some(r.words(now))),
         Outcome::Stopped => (State::Stopped, None),
         Outcome::Waiting => (State::Waiting, Some(r.words(now))),
+        // Its question answered: yes took it up in a run of its own, no ended it.
+        Outcome::Allowed => (State::Completed, Some(r.words(now))),
+        Outcome::Denied => (State::Failed, Some(format!("You did not allow it: {}", first_call(r)))),
     };
     let mut j = Job::new(Kind::Schedule, &format!("{}/{}", s.name, r.id), s.name.clone(), state);
     // As the schedule was when the run began: it may have been changed since.
@@ -341,8 +373,24 @@ fn schedule_job(s: &schedules::Schedule, r: &schedules::Run, now: i64) -> Job {
     j.started_ms = u64::try_from(r.started).ok().map(|t| t * 1000);
     j.ended_ms = r.ended.and_then(|t| u64::try_from(t).ok()).map(|t| t * 1000);
     j.result = result;
-    j.question = r.question.clone();
+    if r.outcome == Outcome::Waiting {
+        j.question = r.question.clone();
+        // It can be answered here once it names the call it waits on whole: Allow once lets the first run.
+        if r.calls.len() > 1 {
+            j.question =
+                Some(format!("{}\nAllow once lets the first run: {}.", j.question.unwrap_or_default(), first_call(r)));
+        }
+        j.ask = (!r.calls.is_empty()).then_some(SCHEDULE_ASK);
+    }
     j
+}
+
+/// The number of the question a schedule's run waits on: a run waits once (a yes takes it up in a run of its own).
+const SCHEDULE_ASK: u64 = 1;
+
+/// The first call a schedule's run waits on, as a line shows it.
+fn first_call(r: &schedules::Run) -> String {
+    r.calls.first().map(|c| schedules::shown_call(c)).unwrap_or_default()
 }
 
 /// `job_stop`: the job stopped by its own store. What it said, or why it was not.
@@ -524,10 +572,10 @@ pub fn arena_started(dir: &Path, owner: &str, agent: &str, run: &str, text: &str
 }
 
 /// An Arena run as it was read: its record, when the IDE started it, brought up to date (`status`: Arena's
-/// running | waiting | done | failed | stopped).
-pub fn arena_seen(dir: &Path, run: &str, status: &str, said: &str) {
-    let Ok(text) = std::fs::read_to_string(file_of(dir, &format!("arena:{run}"))) else { return };
-    let Ok(mut r) = serde_json::from_str::<Record>(&text) else { return };
+/// running | waiting | done | failed | stopped). Whether it changed.
+pub fn arena_seen(dir: &Path, run: &str, status: &str, said: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(file_of(dir, &format!("arena:{run}"))) else { return false };
+    let Ok(mut r) = serde_json::from_str::<Record>(&text) else { return false };
     let state = match status {
         "done" => State::Completed,
         "failed" => State::Failed,
@@ -536,7 +584,7 @@ pub fn arena_seen(dir: &Path, run: &str, status: &str, said: &str) {
         _ => State::Running,
     };
     if r.job.state == state {
-        return;
+        return false;
     }
     r.job.state = state;
     r.job.question = (state == State::Waiting).then(|| said.to_string());
@@ -545,6 +593,24 @@ pub fn arena_seen(dir: &Path, run: &str, status: &str, said: &str) {
     r.job.ended_ms = state.ended().then(now_ms);
     r.runner = Proc::of(std::process::id());
     write(dir, &r);
+    true
+}
+
+/// How long after it began an Arena run whose record an IDE before this one left (at work, or interrupted as that
+/// IDE closed) is followed again when a driver starts: one older is left as it reads.
+const FOLLOW_AGAIN_MS: u64 = 24 * 3600 * 1000;
+
+/// The Arena runs an IDE started whose end it has not seen, begun within FOLLOW_AGAIN_MS: to be followed again.
+pub fn arena_unended(dir: &Path) -> Vec<String> {
+    let now = now_ms();
+    records(dir)
+        .into_iter()
+        .filter(|r| {
+            r.job.kind == Kind::Arena && matches!(r.job.state, State::Running | State::Waiting | State::Interrupted)
+        })
+        .filter(|r| r.job.started_ms.is_some_and(|b| now.saturating_sub(b) < FOLLOW_AGAIN_MS))
+        .filter_map(|r| Job::own_id(&r.job.id).map(|(_, own)| own.to_string()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -734,6 +800,8 @@ mod tests {
             question: None,
             mode: None,
             folder: None,
+            calls: vec![],
+            taken_up: None,
         };
         let j = schedule_job(&s, &run(Outcome::Failed { code: Some(2) }), 200);
         assert_eq!((j.id.as_str(), j.state), ("schedule:nightly/20261129-090000.000", State::Failed));
@@ -753,6 +821,26 @@ mod tests {
         let j = schedule_job(&s, &waiting, 200);
         assert_eq!((j.state, j.result.as_deref()), (State::Waiting, Some("waiting for a decision")));
         assert_eq!(j.question.as_deref(), Some("Allow write_file x.txt?"), "what it waits to be told");
+        assert_eq!(j.ask, None, "its record does not name its call whole: it is not answered here");
+        // Named whole, it is answered here: Allow once lets the first of its calls run.
+        let calls = vec!["write_file x.txt".to_string(), "run_shell make\nall".to_string()];
+        let named = schedules::Run { calls: calls.clone(), ..waiting.clone() };
+        let k = schedule_job(&s, &named, 200);
+        assert_eq!(k.ask, Some(SCHEDULE_ASK));
+        assert_eq!(
+            k.question.as_deref(),
+            Some("Allow write_file x.txt?\nAllow once lets the first run: write_file x.txt.")
+        );
+        let allowed = schedules::Run { taken_up: Some("R2".into()), ..run(Outcome::Allowed) };
+        let k = schedule_job(&s, &allowed, 200);
+        assert_eq!(
+            (k.state, k.result.as_deref(), k.ask),
+            (State::Completed, Some("allowed once (run R2 goes on)"), None)
+        );
+        let denied = schedules::Run { calls, question: Some("Allow?".into()), ..run(Outcome::Denied) };
+        let k = schedule_job(&s, &denied, 200);
+        assert_eq!((k.state, k.result.as_deref()), (State::Failed, Some("You did not allow it: write_file x.txt")));
+        assert_eq!(k.question, None, "it waits no more");
         assert_eq!(
             unstoppable(&j).as_deref(),
             Some("nightly's run waits for a decision: nothing of it runs to be stopped."),
