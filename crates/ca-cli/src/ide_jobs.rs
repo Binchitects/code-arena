@@ -66,18 +66,16 @@ impl Area for Here {
         let id = m["id"].as_str().unwrap_or("").to_string();
         match kind(&m) {
             "jobs" => {
-                let n = sh.kept.of::<Lists>().take();
-                tokio::task::spawn_blocking(move || tell(&sh, n));
+                tokio::task::spawn_blocking(move || tell(&sh));
             }
             "job_stop" => {
-                let n = sh.kept.of::<Lists>().take();
                 tokio::task::spawn_blocking(move || {
                     let reply = match stop(&sh, &id) {
                         Ok(text) => json!({"type": "job_stop", "id": id, "text": text}),
                         Err(e) => json!({"type": "job_stop", "id": id, "error": e}),
                     };
                     send(&sh.out, reply);
-                    tell(&sh, n);
+                    tell(&sh);
                 });
             }
             "job_answer" => {
@@ -131,10 +129,12 @@ impl Lists {
     }
 }
 
-/// List `n` read now and sent to the faces, unless a later one was sent first.
-fn tell(sh: &Shared, n: u64) {
+/// The list read now and sent to the faces, unless one read after it was sent first.
+fn tell(sh: &Shared) {
+    let lists = sh.kept.of::<Lists>();
+    let n = lists.take();
     let v = message(sh);
-    sh.kept.of::<Lists>().send(n, &sh.out, v);
+    lists.send(n, &sh.out, v);
 }
 
 /// Every job, newest first: each store's own, read as it is now, and waiting while a question of its waits.
@@ -228,16 +228,21 @@ impl Drop for Waiting<'_> {
     }
 }
 
+/// A job's question as its row shows it: whole, since what is allowed is the call itself, not its first line; and
+/// Laya's reading on a line of its own, when there is one, as it may be why the call asks.
+fn shown_question(q: &Question<'_>) -> String {
+    let laya = q.risk.map(|r| format!("\n{}", r.line())).unwrap_or_default();
+    format!("{} {}{laya}", q.title, q.subject)
+}
+
 #[async_trait::async_trait]
 impl Approver for JobAsker {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
-        // Whole: what is allowed is the call itself, not its first line; and Laya's reading, which may be why it
-        // asks. What it was asked with goes beside it, as the turn's card shows it (an edit's content).
+        // What it was asked with goes beside it, as the turn's card shows it (an edit's content).
         let question = format!("{} {}", q.title, q.subject);
-        let laya = q.risk.map(|r| format!("\n{}", r.line())).unwrap_or_default();
         let asked = crate::ide::JobQuestion {
             job: self.job.clone(),
-            question: format!("{question}{laya}"),
+            question: shown_question(q),
             arguments: crate::ide::shown_arguments(q.arguments),
         };
         let (id, rx) = self.sh.kept.of::<crate::ide::Asks>().put(Some(asked));
@@ -545,6 +550,41 @@ pub fn arena_seen(dir: &Path, run: &str, status: &str, said: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jobs_list_read_before_the_last_one_sent_is_not_sent_after_it() {
+        let (out, mut rx) = tokio::sync::broadcast::channel(8);
+        let lists = Lists::default();
+        let (first, second) = (lists.take(), lists.take());
+        lists.send(second, &out, json!({"n": 2}));
+        lists.send(first, &out, json!({"n": 1}));
+        assert_eq!(rx.try_recv().ok().as_deref(), Some(r#"{"n":2}"#));
+        assert!(rx.try_recv().is_err(), "the older list is not sent after the newer");
+        let third = lists.take();
+        lists.send(third, &out, json!({"n": 3}));
+        assert_eq!(rx.try_recv().ok().as_deref(), Some(r#"{"n":3}"#));
+    }
+
+    #[test]
+    fn a_jobs_question_says_laya_s_reading_on_a_line_of_its_own() {
+        let args = json!({"command": "rm -rf build"});
+        let mut q = Question {
+            tool: "run_shell",
+            subject: "rm -rf build",
+            title: "Run this command?",
+            arguments: &args,
+            always: None,
+            risk: None,
+            timeless: false,
+            background: false,
+        };
+        assert_eq!(shown_question(&q), "Run this command? rm -rf build");
+        q.risk = Some(ca_agent::Risk { destructive: 0.9, outside: 0.0, network: 0.1 });
+        assert_eq!(
+            shown_question(&q),
+            "Run this command? rm -rf build\nLaya: destructive 90%, outside the workspace 0%, network 10%"
+        );
+    }
 
     fn job(kind: Kind, own: &str, state: State, started: u64) -> Job {
         let mut j = Job::new(kind, own, own, state);

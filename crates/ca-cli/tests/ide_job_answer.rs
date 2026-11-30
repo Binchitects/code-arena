@@ -97,10 +97,11 @@ fn job_in(v: &Value, id: &str) -> Option<Value> {
     (v["type"] == "jobs").then(|| v["items"].as_array()?.iter().find(|j| j["id"] == id).cloned()).flatten()
 }
 
-/// The jobs as the driver lists them now: job `id`.
-async fn job(page: &mut Page, id: &str) -> Value {
+/// Job `id` in the jobs as the driver lists them once it reads `state`, asked for now. A list read before the change
+/// that led here (as a question was let go) may come first, and is passed over.
+async fn job(page: &mut Page, id: &str, state: &str) -> Value {
     say(page, json!({"type": "jobs"})).await;
-    let v = until(page, |v| v["type"] == "jobs").await;
+    let v = until(page, |v| job_in(v, id).is_some_and(|j| j["state"] == state)).await;
     job_in(&v, id).unwrap_or(Value::Null)
 }
 
@@ -157,7 +158,7 @@ impl wiremock::Respond for Model {
         if asked.contains("run then write") && results == 0 {
             let call = json!([
                 {"index": 0, "id": "r-ran", "function": {"name": "run_shell",
-                    "arguments": json!({"command": "touch ran.txt"}).to_string()}},
+                    "arguments": json!({"command": "touch ran.txt\ntrue"}).to_string()}},
                 {"index": 1, "id": "w-after", "function": {"name": "write_file",
                     "arguments": json!({"path": "after.txt", "content": "hi\n"}).to_string()}}
             ]);
@@ -208,7 +209,7 @@ async fn a_task_in_ask_mode_waits_on_its_row_and_yes_lets_one_call_run_and_no_fa
     say(page, json!({"type": "send", "text": "hello"})).await;
     let ended = until(page, |v| v["type"] == "turn_end").await;
     assert_eq!(ended["ok"], true, "{ended}");
-    let j = job(page, &id).await;
+    let j = job(page, &id, "waiting").await;
     assert_eq!(
         (&j["state"], &j["question"]),
         (&json!("waiting"), &json!("Allow write_file to change this file? notes.txt"))
@@ -233,7 +234,7 @@ async fn a_task_in_ask_mode_waits_on_its_row_and_yes_lets_one_call_run_and_no_fa
     // The same yes again (a second click, another face): it answered its own question, not this one.
     let again = answer(page, &id, first, "yes").await;
     assert_eq!(again["error"], "That question was answered: the job waits on another now.", "{again}");
-    let j = job(page, &id).await;
+    let j = job(page, &id, "waiting").await;
     assert_eq!((&j["state"], ask_of(&j)), (&json!("waiting"), second), "{j}");
     assert!(!root.join("more.txt").exists(), "a late yes allows nothing");
 
@@ -245,7 +246,7 @@ async fn a_task_in_ask_mode_waits_on_its_row_and_yes_lets_one_call_run_and_no_fa
     );
     let failed = until(page, |v| v["type"] == "agent" && v["id"] == own.as_str() && v["status"] == "failed").await;
     assert_eq!(failed["now"], "", "{failed}");
-    let j = job(page, &id).await;
+    let j = job(page, &id, "failed").await;
     assert_eq!(j["state"], "failed", "{j}");
     assert_eq!(j["question"], Value::Null, "{j}");
     assert_eq!(j["result"], "You did not allow it: Allow write_file to change this file? more.txt", "{j}");
@@ -261,7 +262,7 @@ async fn a_task_in_ask_mode_waits_on_its_row_and_yes_lets_one_call_run_and_no_fa
     let stopped = until(page, |v| v["type"] == "job_stop" && v["id"] == id.as_str()).await;
     assert_eq!(stopped["error"], Value::Null, "{stopped}");
     until(page, |v| v["type"] == "agent" && v["id"] == own.as_str() && v["status"] == "stopped").await;
-    let j = job(page, &id).await;
+    let j = job(page, &id, "stopped").await;
     assert_eq!((&j["state"], &j["question"]), (&json!("stopped"), &Value::Null), "{j}");
     assert!(!root.join("held.txt").exists());
     let late = answer(page, &id, held, "yes").await;
@@ -304,9 +305,16 @@ async fn a_task_in_ask_mode_waits_on_its_row_and_yes_lets_one_call_run_and_no_fa
     // command ends the run at it: the edit after it does not land.
     let own = task(page, "run then write", "auto-edit").await;
     let id = format!("sub-agent:{session}/{own}");
+    // Its row's `now` is one line, as every `now` is; the job's question has the command whole.
+    let row = until(page, |v| {
+        v["type"] == "agent" && v["id"] == own.as_str() && v["now"].as_str().is_some_and(|n| n.starts_with("Waits"))
+    })
+    .await;
+    let now = row["now"].as_str().unwrap_or("");
+    assert!(!now.contains('\n') && now.chars().count() <= 120 && now.contains("touch ran.txt"), "{row}");
     let j = until(page, |v| {
         job_in(v, &id).is_some_and(|j| {
-            j["state"] == "waiting" && j["question"].as_str().is_some_and(|q| q.contains("touch ran.txt"))
+            j["state"] == "waiting" && j["question"].as_str().is_some_and(|q| q.contains("touch ran.txt\ntrue"))
         })
     })
     .await;
