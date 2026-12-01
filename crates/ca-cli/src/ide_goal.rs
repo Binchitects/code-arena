@@ -162,14 +162,15 @@ impl Area for Here {
         sent.done = true;
     }
 
-    /// The goal's check after the turn, and its next turn while it is worked on.
+    /// What the goal's check said after the turn (the driver runs it, reading the faces meanwhile: `check_goal`),
+    /// and the goal's next turn while it is worked on.
     async fn after_turn(ctx: &mut Ctx<'_>, end: &TurnEnd) {
-        if !ctx.p.goals.get().working() {
-            return;
-        }
+        let Some(said) = &end.goal else { return };
         let out = ctx.sh.out.clone();
-        let next = crate::goals::after_turn(ctx.p, end.outcome.as_ref(), end.took, &|s| say(&out, &s)).await;
-        if let Some(next) = next
+        if !said.is_empty() {
+            say(&out, said);
+        }
+        if let Some(next) = ctx.p.goals.get().prompt()
             && ctx.p.said_next.is_none()
         {
             ctx.p.said_next = Some(next);

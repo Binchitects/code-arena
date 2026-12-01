@@ -175,19 +175,50 @@ pub async fn after_turn(
     took: std::time::Duration,
     say: &dyn Fn(String),
 ) -> Option<String> {
-    if !p.goals.get().working() {
-        return None;
-    }
-    // No outcome: stopped by the person, or failed. A turn that used the goal's steps ended well: its budget ends the
-    // goal.
-    let spent = spent(out, took, out.is_none());
-    crate::session::refresh_crew(p, p_ui(p));
-    let checker = SessionChecker { ctx: p.agent.ctx.clone(), crew: p.crew.clone() };
-    let said = goal::after_turn(&p.goals, spent, &checker).await;
+    let said = GoalCheck::of(p, out, took)?.run().await;
     if !said.is_empty() {
         say(said);
     }
     p.goals.get().prompt()
+}
+
+/// A goal's check after a turn, apart from the session: it holds none of it, so what the person says (Ctrl+C, the
+/// IDE's Stop, the goal's Pause) reaches the session while it runs.
+pub struct GoalCheck {
+    book: Arc<GoalBook>,
+    spent: TurnSpent,
+    checker: SessionChecker,
+    /// The goal it checks.
+    text: String,
+}
+
+impl GoalCheck {
+    /// The check of the goal worked on (`None`: none is).
+    pub fn of(p: &mut Prepared, out: Option<&ca_agent::TurnOutcome>, took: std::time::Duration) -> Option<GoalCheck> {
+        let text = p.goals.get().current.filter(|g| g.status == goal::WORKING)?.text;
+        // No outcome: stopped by the person, or failed. A turn that used the goal's steps ended well: its budget ends
+        // the goal.
+        let spent = spent(out, took, out.is_none());
+        crate::session::refresh_crew(p, p_ui(p));
+        let checker = SessionChecker { ctx: p.agent.ctx.clone(), crew: p.crew.clone() };
+        Some(GoalCheck { book: p.goals.clone(), spent, checker, text })
+    }
+
+    /// The check run, and the goal met, carried on or ended. What to say.
+    pub async fn run(&self) -> String {
+        goal::after_turn(&self.book, self.spent, &self.checker).await
+    }
+
+    /// The check stopped before it ended (its future dropped): the turn's spend is counted and the goal paused, as if
+    /// the turn itself had been stopped. What to say.
+    pub fn stopped(&self) -> String {
+        goal::check_stopped(&self.book, self.spent, &self.text)
+    }
+
+    /// The goal it checks is no longer the one worked on: the person paused, cancelled or set it aside meanwhile.
+    pub fn moot(&self) -> bool {
+        !self.book.get().current.is_some_and(|g| g.status == goal::WORKING && g.text == self.text)
+    }
 }
 
 /// The steps the next turn may take, set before every turn: while a goal with a limit of steps is worked on, what its
@@ -201,13 +232,6 @@ pub fn budget_turn(p: &mut Prepared) {
         .filter(|g| g.status == goal::WORKING)
         .and_then(Goal::steps_left)
         .map(|left| left.max(1) as usize);
-}
-
-/// The goal's check after a turn, stopped by the person while it ran: the turn's spend is counted and the goal is
-/// paused, as if the turn itself had been stopped.
-pub async fn check_stopped(p: &mut Prepared, out: Option<&ca_agent::TurnOutcome>, took: std::time::Duration) -> String {
-    let checker = SessionChecker { ctx: p.agent.ctx.clone(), crew: p.crew.clone() };
-    goal::after_turn(&p.goals, spent(out, took, true), &checker).await
 }
 
 /// What a goal's turn spent, from its outcome (none: it has none to say).

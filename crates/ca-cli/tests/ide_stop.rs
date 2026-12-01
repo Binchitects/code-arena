@@ -1,5 +1,6 @@
 //! A turn stopped, or a driver killed, while a call runs or waits for the person: every call the model made has a
 //! result when the next message is sent, so the request is one a model takes, and the thread shows the call ended.
+//! And a goal's check after a turn, stopped or made moot by the person while it runs.
 
 use std::io::BufRead;
 use std::path::Path;
@@ -314,4 +315,85 @@ async fn a_session_whose_driver_was_killed_while_a_question_waited_is_mended_whe
     assert!(calls.len() == 1 && calls[0].not_ended(), "{calls:?}");
     let asked = thread_request(&state, "carry on");
     assert_eq!((&asked["quote"], &asked["typed"]), (&json!("the part"), &json!("carry on")), "{asked}");
+}
+
+/// A model that answers the session "Done." and never answers the goal's check (a sub-agent that would run on): it
+/// says on `asked` when the check has asked it.
+struct CheckHangs {
+    asked: Arc<tokio::sync::Notify>,
+}
+
+impl wiremock::Respond for CheckHangs {
+    fn respond(&self, req: &wiremock::Request) -> wiremock::ResponseTemplate {
+        let body: Value = serde_json::from_slice(&req.body).expect("json");
+        if last_persons(&body).contains("Check whether this condition holds") {
+            self.asked.notify_one();
+            // Longer than any test waits: only a stop ends the check.
+            return wiremock::ResponseTemplate::new(200).set_delay(Duration::from_secs(600));
+        }
+        let event = json!({"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]});
+        wiremock::ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    }
+}
+
+/// The IDE with a goal set whose condition check has asked the model, and waits on it for ever.
+async fn checking(home: &Path, folder: &Path) -> (wiremock::MockServer, Kill, Page) {
+    let gateway = wiremock::MockServer::start().await;
+    let asked = Arc::new(tokio::sync::Notify::new());
+    wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(CheckHangs { asked: asked.clone() })
+        .mount(&gateway)
+        .await;
+    let (child, mut page) = ide(home, folder, &gateway.uri(), &["--mode", "yolo"]).await;
+    until(&mut page, |v| v["type"] == "state").await;
+    let goal = json!({"type": "goal_set", "text": "the notes say 42",
+                      "check": {"kind": "condition", "text": "notes.txt says 42"}, "budget": {}});
+    say(&mut page, goal).await;
+    // The check is the turn's last part: its `turn_end` comes once the check has ended.
+    tokio::time::timeout(Duration::from_secs(30), asked.notified()).await.expect("the check asks the model");
+    (gateway, child, page)
+}
+
+#[tokio::test]
+async fn a_stop_reaches_the_goals_check_after_the_turn_and_pauses_the_goal_with_its_turn_counted_once() {
+    let home = home();
+    let folder = tempfile::tempdir().expect("folder");
+    let (_gateway, _child, mut page) = checking(home.path(), folder.path()).await;
+    let page = &mut page;
+    // A face that comes while the check runs is shown the thread, the turn running.
+    say(page, json!({"type": "state"})).await;
+    let state = until(page, |v| v["type"] == "state" && v["running"] == true).await;
+    thread_request(&state, "the notes say 42");
+    say(page, json!({"type": "stop"})).await;
+    let end = until(page, |v| v["type"] == "turn_end").await;
+    assert_eq!(end["ok"], true, "the turn itself ended well: {end}");
+    until(page, |v| {
+        v["type"] == "notice"
+            && v["text"].as_str().is_some_and(|t| t.starts_with("The goal's check was stopped: the goal is paused"))
+    })
+    .await;
+    let tasks = until(page, |v| v["type"] == "tasks" && v["goal"]["status"] == "paused").await;
+    assert_eq!(tasks["goal"]["turns"], 1, "the turn is counted once: {tasks}");
+    // The session answers on, and carries nothing on by itself.
+    say(page, json!({"type": "send", "text": "anything else?"})).await;
+    let user = until(page, |v| v["type"] == "user").await;
+    assert_eq!((&user["text"], &user["carried"]), (&json!("anything else?"), &Value::Null), "{user}");
+    until(page, |v| v["type"] == "turn_end").await;
+}
+
+#[tokio::test]
+async fn a_goal_cancelled_while_its_check_runs_ends_the_check_and_stays_cancelled() {
+    let home = home();
+    let folder = tempfile::tempdir().expect("folder");
+    let (_gateway, _child, mut page) = checking(home.path(), folder.path()).await;
+    let page = &mut page;
+    say(page, json!({"type": "goal_cancel"})).await;
+    let reply = until(page, |v| v["type"] == "goal_cancel").await;
+    assert_eq!(reply["said"], "The goal is cancelled.", "{reply}");
+    let tasks = until(page, |v| v["type"] == "tasks" && v["goal"]["turns"] == 1).await;
+    assert_eq!(tasks["goal"]["status"], "cancelled", "not brought back by the check's end: {tasks}");
+    say(page, json!({"type": "state"})).await;
+    until(page, |v| v["type"] == "state").await;
 }

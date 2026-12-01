@@ -382,15 +382,37 @@ pub struct TurnSpent {
     pub stopped: bool,
 }
 
+impl TurnSpent {
+    /// What the turn spent, added to its goal's.
+    fn count(&self, g: &mut Goal) {
+        g.turns += 1;
+        g.steps += self.steps;
+        g.tokens += self.tokens;
+        g.ms += self.ms;
+    }
+}
+
+/// A goal turn's check that did not run to its end: the person stopped it, or quit. The turn's spend is counted on the
+/// goal `text` names, and a goal still worked on is paused, as a turn stopped pauses it (one the person paused,
+/// cancelled or set aside meanwhile stays as they left it). What to tell the person.
+pub fn check_stopped(book: &GoalBook, spent: TurnSpent, text: &str) -> String {
+    book.change(|g| {
+        let Some(c) = g.current.as_mut().filter(|c| c.text == text) else { return String::new() };
+        spent.count(c);
+        if c.status != WORKING {
+            return String::new();
+        }
+        c.status = PAUSED.into();
+        format!("The goal's check was stopped: the goal is paused ({}). /goal resume carries it on.", c.usage())
+    })
+}
+
 /// A goal turn ended: what it spent is counted, the check is run, and the goal is met, carries on, or stops (its budget,
 /// no progress, the person). What to tell the person.
 pub async fn after_turn(book: &GoalBook, spent: TurnSpent, checker: &dyn Checker) -> String {
     let Some(goal) = book.get().current.filter(|g| g.status == WORKING) else { return String::new() };
     let mut goal = goal;
-    goal.turns += 1;
-    goal.steps += spent.steps;
-    goal.tokens += spent.tokens;
-    goal.ms += spent.ms;
+    spent.count(&mut goal);
     if spent.stopped {
         goal.status = PAUSED.into();
         let said = format!("Stopped: the goal is paused ({}). /goal resume carries it on.", goal.usage());
@@ -417,6 +439,13 @@ pub async fn after_turn(book: &GoalBook, spent: TurnSpent, checker: &dyn Checker
     let one_line =
         |s: &str| s.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(300).collect::<String>();
     book.change(|g| {
+        // Paused, cancelled or set aside while the check ran: the person's word stands, the turn's spend is counted.
+        if !g.current.as_ref().is_some_and(|c| c.status == WORKING && c.text == goal.text) {
+            if let Some(c) = g.current.as_mut().filter(|c| c.text == goal.text) {
+                spent.count(c);
+            }
+            return String::new();
+        }
         g.current = Some(goal.clone());
         if passed {
             let how = if check.kind == "command" {
@@ -540,6 +569,70 @@ mod tests {
         let mut kept = Goal::new("z", None, Budget { steps: Some(4), until_met: true, ..Budget::default() });
         kept.steps = 10;
         assert!(kept.spent().is_none(), "until it is met wins over a limit");
+    }
+
+    /// Stops the goal's check: the person pauses or cancels the goal while it runs.
+    struct Meanwhile(Arc<GoalBook>, fn(&mut Goals));
+    #[async_trait::async_trait]
+    impl Checker for Meanwhile {
+        async fn command(&self, _t: &str) -> (bool, String) {
+            self.0.change(self.1);
+            (false, "Exit code 1.".into())
+        }
+        async fn condition(&self, t: &str) -> (bool, String) {
+            self.command(t).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_goal_paused_or_cancelled_while_its_check_runs_stays_so_its_turn_counted() {
+        let cmd = Check { kind: "command".into(), text: "false".into(), by: "person".into() };
+        let pause: fn(&mut Goals) = |g| g.current.as_mut().expect("goal").status = PAUSED.into();
+        let cancel: fn(&mut Goals) = |g| g.current.as_mut().expect("goal").status = CANCELLED.into();
+        for (change, status) in [(pause, PAUSED), (cancel, CANCELLED)] {
+            let book = Arc::new(GoalBook::default());
+            book.change(|g| g.set(Goal::new("x", Some(cmd.clone()), Budget::default()))).expect("set");
+            let said = after_turn(&book, spent(1), &Meanwhile(book.clone(), change)).await;
+            let g = book.get().current.expect("goal");
+            assert_eq!((said.as_str(), g.status.as_str(), g.turns, g.steps), ("", status, 1, 3));
+        }
+    }
+
+    /// A check that never ends.
+    struct Endless;
+    #[async_trait::async_trait]
+    impl Checker for Endless {
+        async fn command(&self, _t: &str) -> (bool, String) {
+            std::future::pending().await
+        }
+        async fn condition(&self, _t: &str) -> (bool, String) {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_check_stopped_counts_the_turn_once_and_pauses_the_goal() {
+        let book = GoalBook::default();
+        let when = Check { kind: "condition".into(), text: "it holds".into(), by: "person".into() };
+        book.change(|g| g.set(Goal::new("x", Some(when), Budget::default()))).expect("set");
+        {
+            let check = after_turn(&book, spent(1), &Endless);
+            tokio::pin!(check);
+            tokio::select! {
+                biased;
+                _ = &mut check => panic!("the check never ends"),
+                () = std::future::ready(()) => {}
+            }
+            // Dropped here, as Ctrl+C or the IDE's Stop drops it.
+        }
+        assert_eq!(book.get().current.expect("goal").turns, 0, "nothing is written before the check ends");
+        let said = check_stopped(&book, spent(1), "x");
+        let g = book.get().current.expect("goal");
+        assert_eq!((g.status.as_str(), g.turns, g.steps, g.tokens), (PAUSED, 1, 3, 1000));
+        assert!(said.contains("paused") && said.contains("1 turn, 3 steps"), "{said}");
+        // Another goal by then: nothing of this turn is put on it.
+        assert_eq!(check_stopped(&book, spent(1), "y"), "");
+        assert_eq!(book.get().current.expect("goal").turns, 1);
     }
 
     #[tokio::test]

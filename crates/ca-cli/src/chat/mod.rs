@@ -494,32 +494,34 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         session::keep_window(app, &p);
         // Goal mode: the check runs, and the next goal turn starts by itself while the goal is worked on. Ctrl+C stops
         // the check as it stops a turn: the goal is paused.
-        let took = started.elapsed();
-        let checked = {
-            let say = |s: String| ui.say(&ui.yellow(&s));
-            let check = crate::goals::after_turn(&mut p, outcome.as_ref(), took, &say);
-            tokio::pin!(check);
-            loop {
-                tokio::select! {
-                    next = &mut check => break Some(next),
-                    Some(ev) = keys.recv() => {
-                        let mut working = Working { ui, pending: &pending, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn };
-                        if working.key(ev) {
-                            break None;
+        if let Some(check) = crate::goals::GoalCheck::of(&mut p, outcome.as_ref(), started.elapsed()) {
+            let checked = {
+                let running = check.run();
+                tokio::pin!(running);
+                loop {
+                    tokio::select! {
+                        said = &mut running => break Some(said),
+                        Some(ev) = keys.recv() => {
+                            let mut working = Working { ui, pending: &pending, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn };
+                            if working.key(ev) {
+                                break None;
+                            }
                         }
                     }
                 }
-            }
-        };
-        match checked {
-            Some(Some(next)) => p.said_next = Some(next),
-            Some(None) => {}
-            None => {
+            };
+            let said = checked.unwrap_or_else(|| {
+                // A question its sub-agent asked is let go with it.
                 if let Ok(mut g) = pending.lock() {
                     g.take();
                 }
-                let said = crate::goals::check_stopped(&mut p, outcome.as_ref(), took).await;
-                ui.say(&ui.yellow(&format!("The goal's check was stopped. {said}")));
+                check.stopped()
+            });
+            if !said.is_empty() {
+                ui.say(&ui.yellow(&said));
+            }
+            if let Some(next) = p.goals.get().prompt() {
+                p.said_next = Some(next);
             }
         }
         // A line typed as the turn ended waits in the prompt.

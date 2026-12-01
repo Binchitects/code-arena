@@ -1641,7 +1641,14 @@ async fn turn(
     send(&out, tasks(sh));
     let took = started.elapsed();
     let ms = took.as_millis() as u64;
-    let mut end = TurnEnd { message, outcome: None, stopped: false, error: None, took, carried: how == How::Carried };
+    let mut end =
+        TurnEnd { message, outcome: None, stopped: false, error: None, took, carried: how == How::Carried, goal: None };
+    // The goal's check is the turn's last part: the faces see it running, and Stop reaches it.
+    let done = match &result {
+        Some(Ok(o)) => Some(o),
+        _ => None,
+    };
+    end.goal = check_goal(w, p, app, drv, sh, done, took, &mut end.stopped).await;
     match result {
         Some(Ok(o)) => {
             let used = usage(&o.usage, ms, &model);
@@ -1680,6 +1687,78 @@ async fn turn(
     if cut_shown {
         send(&out, state(p, app, sh, false));
     }
+}
+
+/// The goal's check after a turn, while a goal is worked on, before `turn_end` (the faces show the turn running) and
+/// with the faces read as the turn reads them: Stop and `quit` (or the faces gone) stop it, the turn's spend counted
+/// and the goal paused (`stopped` set: the chain ends, as after a turn stopped); the goal's Pause or Cancel (answered
+/// at once, as while the turn ran) ends it, the turn counted and the goal left as the person left it; an answer
+/// reaches the question its sub-agent asks, and the sub-agent's own Stop reaches it. What it said (`None`: no goal
+/// was worked on).
+#[allow(clippy::too_many_arguments)]
+async fn check_goal(
+    w: &mut Wires,
+    p: &mut Prepared,
+    app: &App,
+    drv: &mut Driver,
+    sh: &Shared,
+    outcome: Option<&ca_agent::TurnOutcome>,
+    took: std::time::Duration,
+    stopped: &mut bool,
+) -> Option<String> {
+    let check = crate::goals::GoalCheck::of(p, outcome, took)?;
+    let out = drv.out.clone();
+    let checked = {
+        let running = check.run();
+        tokio::pin!(running);
+        loop {
+            let (face, m) = tokio::select! {
+                said = &mut running => break Some(Some(said)),
+                m = w.from_page.recv() => match m {
+                    Some((f, m)) if !ide_ext::kind(&m).starts_with('_') => (Some(f), m),
+                    Some(_) => continue,
+                    None => {
+                        w.quit = true;
+                        break None;
+                    }
+                },
+                Some(m) = w.own.recv() => (None, m),
+                Some(_) = w.jobs.ends.recv() => {
+                    send(&out, tasks(sh));
+                    continue;
+                }
+            };
+            // The turn is kept: a face that comes now is shown the thread as it is, the turn still running.
+            if matches!(ide_ext::kind(&m), "hello" | "state") {
+                ide_ext::send_to(&out, face, state(p, app, sh, true));
+                ide_ext::send_to(&out, face, tasks(sh));
+                continue;
+            }
+            if ide_ext::kind(&m) == "quit" {
+                w.quit = true;
+                break None;
+            }
+            if during(&m, sh, drv, &w.pending) {
+                break None;
+            }
+            // Paused, cancelled or set aside meanwhile: the check has nothing left to decide.
+            if check.moot() {
+                break Some(None);
+            }
+        }
+    };
+    // A question its sub-agent asked is let go with it.
+    w.pending.end_turn();
+    Some(match checked {
+        Some(Some(said)) => said,
+        // The turn's spend is counted all the same; the goal stays as the person left it.
+        Some(None) => check.stopped(),
+        // The person's Stop, like a turn's, ends the chain.
+        None => {
+            *stopped = true;
+            check.stopped()
+        }
+    })
 }
 
 /// Keeps with the request the turn wrote at `at` what it was sent with (the areas' fields) and the words as typed,
@@ -1871,6 +1950,7 @@ mod tests {
             error: error.map(str::to_string),
             took: std::time::Duration::from_secs(1),
             carried: true,
+            goal: None,
         };
         let next = || Some("Goal (turn 3): make it pass".to_string());
         let mut said = next();
