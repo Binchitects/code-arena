@@ -425,7 +425,23 @@ pub fn settings_changed(
     if let Some(s) = sandbox_changed(p, app, before) {
         said.push(s);
     }
+    let browser = [&schema::BROWSER_ENABLED, &schema::BROWSER_EXECUTABLE, &schema::BROWSER_HEADLESS, &schema::BROWSER_ARGS];
+    if browser.into_iter().any(changed) {
+        // From the next time it starts: a running browser goes on as it was started.
+        p.agent.ctx.browser.configure(browser_config(app, p.agent.ctx.workspace.root()));
+    }
     (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// How the folder's browser is started, by the settings: its profile the folder's own, under the data folder.
+pub fn browser_config(app: &App, root: &std::path::Path) -> ca_tools::browser::Config {
+    ca_tools::browser::Config {
+        executable: app.settings.string(&schema::BROWSER_EXECUTABLE).filter(|e| !e.trim().is_empty()).map(Into::into),
+        headless: app.settings.bool(&schema::BROWSER_HEADLESS),
+        args: app.settings.strings(&schema::BROWSER_ARGS),
+        enabled: app.settings.bool(&schema::BROWSER_ENABLED),
+        ..ca_tools::browser::Config::of(&app.paths.data, root)
+    }
 }
 
 /// The deny rules a project's file took away between the settings `before` and `now` held for the running session,
@@ -1428,6 +1444,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     }
     // The code tools read the folder's kept index, the one the IDE's symbols come from.
     agent.ctx.index = Some(ca_tools::code_index::shared(agent.ctx.workspace.root(), Some(&app.paths.data)));
+    // The folder's browser (another session in the folder has the same one), and its tools when one is installed.
+    agent.ctx.browser = ca_tools::browser::Browsers::shared(browser_config(app, agent.ctx.workspace.root()));
+    agent.tools.extend(ca_tools::browser::tools(&agent.ctx.browser, agent.ctx.jobs.clone()));
     // A resumed session's summary is Code Arena's note, not the person's words.
     agent.notes = agent
         .history

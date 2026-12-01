@@ -280,9 +280,8 @@ fn drawer(root: &Path, path: Option<&OsStr>, trusted: bool) -> Option<Drawer> {
     if let Some(mmdc) = on_path("mmdc", path, ok) {
         return Some(Drawer::Mmdc(mmdc));
     }
-    let chrome = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"]
-        .into_iter()
-        .find_map(|name| on_path(name, path, ok))?;
+    // The Chromes the agent's browser is found among (`ca_tools::browser::candidates`).
+    let chrome = ca_tools::browser::candidates(path).into_iter().find(|c| ok(c))?;
     Some(Drawer::Chrome { chrome, mermaid: mermaid_js(root, path, trusted)? })
 }
 

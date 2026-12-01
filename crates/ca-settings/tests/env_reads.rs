@@ -18,6 +18,9 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/ide_format.rs", "std::env::var_os(\"PATH\")"),
     // Windows' own command shell, the last a terminal falls back to there.
     ("ca-cli/src/ide_files.rs", "std::env::var(\"COMSPEC\")"),
+    // Where a Chrome (or Chromium, Edge, Brave) is installed: on PATH, or where the system puts programs.
+    ("ca-tools/src/browser/mod.rs", "std::env::var_os(\"PATH\")"),
+    ("ca-tools/src/browser/mod.rs", "std::env::var_os(\"HOME\")"),
     // Where mermaid-cli or a Chrome is found, to draw a diagram.
     ("ca-cli/src/ide_media.rs", "std::env::var_os(\"PATH\")"),
     // `${env:NAME}` in a tasks.json or launch.json: a variable the person names there (never a key).
