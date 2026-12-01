@@ -10,9 +10,6 @@ use serde_json::Value;
 use crate::context::{self, Window};
 use crate::mend::{self, Mended};
 use crate::policy::{self, Answer, Approver, Decision, Policy, Question};
-
-/// What the model reads of one tool result; the middle of a longer one is cut.
-const RESULT_CHARS: usize = 16_000;
 /// Times in a row an answer cut at the output limit, or by a dropped stream, is carried on.
 const CARRY_ON: usize = 8;
 /// Steps in a row that repeat the one before them (the same calls, the same results) before the model is told.
@@ -1511,13 +1508,16 @@ impl Agent {
         }
     }
 
+    /// A result as the model reads it: whole within the result budget (the one a read fills with whole lines), else
+    /// kept aside and read by its start and its end.
     fn push_result(&mut self, call: &ToolCall, o: Output, note: Option<String>) {
-        let mut text = if o.text.chars().count() > RESULT_CHARS
+        let most = self.ctx.result_chars;
+        let mut text = if o.text.chars().count() > most
             && let Some(h) = self.aside.as_mut().and_then(|a| a.keep(&o.text))
         {
             context::aside_view(&o.text, &h)
         } else {
-            ca_tools::text::cut_middle(&o.text, RESULT_CHARS)
+            ca_tools::text::cut_middle(&o.text, most)
         };
         if let Some(n) = note {
             text.push_str("\n\n");
@@ -1932,24 +1932,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_result_too_big_for_the_window_is_kept_aside() {
+    async fn a_result_too_big_for_the_window_is_kept_aside_and_a_read_gives_whole_lines_within_it() {
         let (_s, mut a, d, seen) = agent(
-            vec![call("read_file", r#"{"path": "big.txt", "offset": 1, "limit": 2000}"#), say("ok", "stop")],
+            vec![
+                call("grep", r#"{"pattern": "line"}"#),
+                call("read_file", r#"{"path": "big.txt", "offset": 1, "limit": 2000}"#),
+                say("ok", "stop"),
+            ],
             Mode::Ask,
         )
         .await;
         std::fs::write(
             d.path().join("big.txt"),
-            (0..2000).map(|i| format!("line {i} {}\n", "x".repeat(20))).collect::<String>(),
+            (0..2000).map(|i| format!("line {i} {}\n", "x".repeat(60))).collect::<String>(),
         )
         .expect("write");
         let kept = Arc::new(std::sync::Mutex::new(vec![]));
         a.aside = Some(Box::new(Kept(kept.clone())));
         a.turn("read it", &mut Quiet).await.expect("turn");
-        assert_eq!(kept.lock().expect("lock").len(), 1);
-        let content = seen.lock().expect("lock")[1]["messages"][3]["content"].as_str().expect("t").to_string();
+        assert_eq!(kept.lock().expect("lock").len(), 1, "the grep's matches, not the read");
+        let seen = seen.lock().expect("lock");
+        let content = seen[1]["messages"][3]["content"].as_str().expect("t").to_string();
         assert!(content.contains("It is kept as r1: read_result"), "{}", &content[..200]);
         assert!(content.len() < 16_000);
+        let read = seen[2]["messages"][5]["content"].as_str().expect("t").to_string();
+        assert!(read.starts_with("     1\tline 0 ") && !read.contains("not shown"), "{}", &read[..200]);
+        assert!(read.chars().count() <= ca_tools::RESULT_CHARS);
+        let last = read.lines().rev().nth(1).and_then(|l| l.trim_start().split_once('\t')).expect("a line").0;
+        let next: usize = last.parse::<usize>().expect("n") + 1;
+        assert!(read.ends_with(&format!("… lines 1-{last} of 2000 shown; read on with offset {next}.")), "{read}");
     }
 
     #[tokio::test]

@@ -71,6 +71,11 @@ Sections used:
   files it changed) stay under its last step, and Copy All gives its steps as one answer. A long turn that
   summarizes its own earlier steps shows the **Chat compacted** mark between the two steps it falls between, live
   as when the session is read back.
+- `read_file` gives as many whole lines as fit in one result (16,000 characters), from its offset or from line 1,
+  then `… lines A-B of T shown; read on with offset B+1.`; `read_result` does the same with `from`. Before, a
+  range past that size reached the model as its first 80 and last 40 lines with a gap between, and a big file
+  read without a range as its first 30 lines. A range that fits is given as before, and a program that `run_code`
+  runs still reads all of a range it asks for.
 
 ### :bug: Bugs fixed
 

@@ -8,11 +8,10 @@ use serde_json::{Value, json};
 use crate::text::{self, Encoding};
 use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 
-/// Lines read at once when no range is given.
+/// Lines read at once at most (when no range is given, and the most a range gives).
 const PAGE: usize = 2000;
-/// Past this a file read without a range gives its start and how to read on.
-const BIG_LINES: usize = 500;
-const BIG_CHARS: usize = 24_000;
+/// Room a read cut at the result budget leaves for what goes with it (its footer, a hook's word).
+const READ_ROOM: usize = 200;
 /// Past this a file is not read whole into memory.
 const HUGE_BYTES: u64 = 16 * 1024 * 1024;
 /// A line longer than this is cut, so one minified line does not fill the window.
@@ -102,18 +101,58 @@ pub(crate) fn io_words(e: &std::io::Error) -> String {
     }
 }
 
+#[cfg(test)]
 fn numbered(lines: &[&str], first: usize) -> String {
-    let mut out = String::new();
-    for (i, line) in lines.iter().enumerate() {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if line.chars().count() > LONG_LINE {
-            let cut: String = line.chars().take(LONG_LINE).collect();
-            out.push_str(&format!("{:>6}\t{cut}… (line cut at {LONG_LINE} characters)\n", first + i));
-        } else {
-            out.push_str(&format!("{:>6}\t{line}\n", first + i));
-        }
+    lines.iter().enumerate().map(|(i, line)| numbered_line(line, first + i)).collect()
+}
+
+fn numbered_line(line: &str, n: usize) -> String {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    if line.chars().count() > LONG_LINE {
+        let cut: String = line.chars().take(LONG_LINE).collect();
+        format!("{n:>6}\t{cut}… (line cut at {LONG_LINE} characters)\n")
+    } else {
+        format!("{n:>6}\t{line}\n")
     }
-    out
+}
+
+/// Where a read cut at the result budget ends, and how to read on (`read_file`'s offset, `read_result`'s from).
+fn read_on(first: usize, last: usize, total: usize, by: &str) -> String {
+    format!("… lines {first}-{last} of {total} shown; read on with {by} {}.", last + 1)
+}
+
+/// Lines `first..=end` (from 1), each as `line` gives it with its number, as many whole ones as fit in `most`
+/// characters: all of them as they are when they fit with `footer` (what follows them when they end before the text
+/// does), else the lines from `first` that fit with the room left, and a line saying how to read on `by` its argument.
+pub fn lines_within(
+    lines: &[&str],
+    (first, end): (usize, usize),
+    most: usize,
+    footer: Option<String>,
+    by: &str,
+    line: impl Fn(&str, usize) -> String,
+) -> String {
+    let all: String = lines[first - 1..end].iter().enumerate().map(|(i, l)| line(l, first + i)).collect();
+    let footer = footer.unwrap_or_default();
+    if all.chars().count() + footer.chars().count() <= most {
+        return all + &footer;
+    }
+    let total = lines.len();
+    let mut out = String::new();
+    let mut used = 0;
+    let mut last = first - 1;
+    for (i, text) in lines[first - 1..end].iter().enumerate() {
+        let l = line(text, first + i);
+        let n = l.chars().count();
+        let after = read_on(first, first + i, total, by).chars().count();
+        if last >= first && used + n + after > most.saturating_sub(READ_ROOM) {
+            break;
+        }
+        used += n;
+        out.push_str(&l);
+        last = first + i;
+    }
+    out + &read_on(first, last, total, by)
 }
 
 pub struct ReadFile;
@@ -123,7 +162,7 @@ impl Tool for ReadFile {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: "read_file".into(),
-            description: "Reads a text file, its lines numbered, 2,000 lines at a time (offset, limit). A large file read without a range gives its first lines and its size; then read the part you need.".into(),
+            description: "Reads a text file, its lines numbered: from offset (else its first line), as many whole lines as fit in one result (2,000 at most, or limit), then the offset to read on from.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -165,27 +204,17 @@ impl Tool for ReadFile {
         };
         let lines: Vec<&str> = text.split_inclusive('\n').map(|l| l.strip_suffix('\n').unwrap_or(l)).collect();
         let total = lines.len();
-        let ranged = args.get("offset").is_some() || args.get("limit").is_some();
-        if !ranged && (total > BIG_LINES || text.chars().count() > BIG_CHARS) {
-            let head = numbered(&lines[..total.min(30)], 1);
-            return Output::ok(format!(
-                "{shown} has {total} lines ({} characters): its first 30 lines follow. Read the part you need with offset and limit, or find it with grep.\n{head}",
-                text.chars().count()
-            ));
-        }
         let offset = arg_u64(&args, "offset").unwrap_or(1).max(1) as usize;
         let limit = (arg_u64(&args, "limit").unwrap_or(PAGE as u64) as usize).clamp(1, PAGE);
         if offset > total.max(1) {
             return Output::error(format!("{shown} has {total} lines: offset {offset} is past its end"));
         }
-        let end = (offset - 1 + limit).min(total);
-        let mut out = numbered(&lines[offset - 1..end], offset);
         if total == 0 {
-            out = format!("{shown} is empty.");
-        } else if end < total {
-            out.push_str(&format!("… {} more lines: read on with offset {}.", total - end, end + 1));
+            return Output::ok(format!("{shown} is empty."));
         }
-        Output::ok(out)
+        let end = (offset - 1 + limit).min(total);
+        let more = (end < total).then(|| format!("… {} more lines: read on with offset {}.", total - end, end + 1));
+        Output::ok(lines_within(&lines, (offset, end), ctx.result_chars, more, "offset", numbered_line))
     }
 }
 
@@ -465,15 +494,80 @@ mod tests {
         assert_eq!(o.text, "     3\tline 3\n     4\tline 4\n… 6 more lines: read on with offset 5.");
     }
 
+    /// What a read gave, as its numbered lines: their numbers, and the line after them.
+    fn shown_lines(text: &str) -> (Vec<usize>, &str) {
+        let numbers =
+            text.lines().map_while(|l| l.trim_start().split_once('\t').and_then(|(n, _)| n.parse().ok())).collect();
+        (numbers, text.lines().last().unwrap_or(""))
+    }
+
     #[tokio::test]
-    async fn a_big_file_gives_its_start() {
+    async fn a_read_past_the_budget_gives_whole_lines_from_its_start_and_where_to_read_on() {
+        let (d, mut ctx) = context();
+        let text: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(d.path().join("a.txt"), text).expect("write");
+        ctx.result_chars = 300;
+        let o = ReadFile.run(json!({"path": "a.txt"}), &ctx).await;
+        assert_eq!(
+            o.text,
+            "     1\tline 1\n     2\tline 2\n     3\tline 3\n… lines 1-3 of 30 shown; read on with offset 4."
+        );
+        let o = ReadFile.run(json!({"path": "a.txt", "offset": 4, "limit": 20}), &ctx).await;
+        assert_eq!(
+            o.text,
+            "     4\tline 4\n     5\tline 5\n     6\tline 6\n… lines 4-6 of 30 shown; read on with offset 7."
+        );
+
+        // 500 lines of 40 characters, read whole by a range: the lines from 1, contiguous, within the budget.
         let (d, ctx) = context();
-        let text: String = (1..=900).map(|i| format!("l{i}\n")).collect();
+        let text: String = (1..=500).map(|i| format!("{:<40}\n", format!("row {i}"))).collect();
+        std::fs::write(d.path().join("rows.txt"), text).expect("write");
+        let o = ReadFile.run(json!({"path": "rows.txt", "offset": 1, "limit": 500}), &ctx).await;
+        let (numbers, footer) = shown_lines(&o.text);
+        let last = *numbers.last().expect("lines");
+        assert_eq!(numbers, (1..=last).collect::<Vec<_>>(), "no gap");
+        assert!(o.text.chars().count() <= ctx.result_chars - READ_ROOM, "{}", o.text.chars().count());
+        assert_eq!(footer, format!("… lines 1-{last} of 500 shown; read on with offset {}.", last + 1));
+        assert!(last > 300, "as many as fit: {last}");
+        let on = ReadFile.run(json!({"path": "rows.txt", "offset": last + 1}), &ctx).await;
+        assert_eq!(shown_lines(&on.text).0.first(), Some(&(last + 1)), "it reads on where it stopped");
+        assert!(on.text.ends_with(&format!("   500\t{:<40}\n", "row 500")), "the rest fits whole");
+    }
+
+    #[tokio::test]
+    async fn a_big_file_read_without_a_range_gives_its_first_whole_lines() {
+        let (d, ctx) = context();
+        let text: String = (1..=3000).map(|i| format!("l{i}\n")).collect();
         std::fs::write(d.path().join("big.txt"), text).expect("write");
         let o = ReadFile.run(json!({"path": "big.txt"}), &ctx).await;
-        assert!(o.text.starts_with("big.txt has 900 lines"));
-        assert!(o.text.contains("    30\tl30\n"));
-        assert!(!o.text.contains("l31\n"));
+        let (numbers, footer) = shown_lines(&o.text);
+        let last = *numbers.last().expect("lines");
+        assert_eq!(numbers, (1..=last).collect::<Vec<_>>());
+        assert!(last > 1000 && o.text.chars().count() <= ctx.result_chars, "{last}");
+        assert_eq!(footer, format!("… lines 1-{last} of 3000 shown; read on with offset {}.", last + 1));
+        // 500 lines and 24,000 characters: within the budget once numbered.
+        let text: String = (1..=500).map(|i| format!("{:<47}\n", format!("r{i}"))).collect();
+        assert_eq!(text.len(), 24_000);
+        std::fs::write(d.path().join("mid.txt"), text).expect("write");
+        let o = ReadFile.run(json!({"path": "mid.txt"}), &ctx).await;
+        assert!(o.text.chars().count() <= ctx.result_chars);
+        assert!(shown_lines(&o.text).1.starts_with("… lines 1-"), "{}", shown_lines(&o.text).1);
+    }
+
+    #[tokio::test]
+    async fn a_range_that_fits_the_budget_is_given_as_it_was() {
+        let (d, ctx) = context();
+        let text: String = (1..=400).map(|i| format!("{:<40}\n", format!("row {i}"))).collect();
+        std::fs::write(d.path().join("rows.txt"), &text).expect("write");
+        // 332 numbered lines of 48 characters and the line after them: just under the budget.
+        let o = ReadFile.run(json!({"path": "rows.txt", "offset": 1, "limit": 332}), &ctx).await;
+        let lines: Vec<&str> = text.lines().collect();
+        let whole = format!("{}… 68 more lines: read on with offset 333.", numbered(&lines[..332], 1));
+        assert!(whole.chars().count() > 15_900 && whole.chars().count() <= ctx.result_chars);
+        assert_eq!(o.text, whole);
+        // The end of a file, read from an offset, is read whole.
+        let o = ReadFile.run(json!({"path": "rows.txt", "offset": 390}), &ctx).await;
+        assert_eq!(o.text, numbered(&lines[389..], 390));
     }
 
     #[tokio::test]

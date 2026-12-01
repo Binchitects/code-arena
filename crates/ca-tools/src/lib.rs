@@ -22,7 +22,7 @@ use ca_llm::ToolDef;
 use ca_workspace::Workspace;
 use serde_json::Value;
 
-pub use files::{EditFile, ListDir, ReadFile, WriteFile};
+pub use files::{EditFile, ListDir, ReadFile, WriteFile, lines_within};
 pub use git::Git;
 pub use search::{Glob, Grep};
 pub use shell::{CommandOutput, HIDDEN_VARS, RunShell, StopCommand, shell_for};
@@ -96,10 +96,16 @@ impl Owner {
     }
 }
 
+/// What the model reads of one tool result at most, in characters: past it, the turn keeps the result aside and the
+/// model reads its start and its end. A read gives as many whole lines as fit in it.
+pub const RESULT_CHARS: usize = 16_000;
+
 /// What every call runs with.
 #[derive(Debug, Clone)]
 pub struct Context {
     pub workspace: Arc<Workspace>,
+    /// What the model reads of one result at most, in characters ([`RESULT_CHARS`]).
+    pub result_chars: usize,
     /// `tools.shell`, when set.
     pub shell: Option<String>,
     pub shell_timeout: Duration,
@@ -135,6 +141,7 @@ impl Context {
     pub fn new(workspace: Arc<Workspace>, shell: Option<String>, shell_timeout: Duration) -> Self {
         Context {
             workspace,
+            result_chars: RESULT_CHARS,
             shell,
             shell_timeout,
             checkpoints: Arc::new(checkpoints::Checkpoints::default()),

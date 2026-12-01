@@ -789,8 +789,7 @@ impl Agent {
         }
         let line: String = subject.lines().next().unwrap_or("").chars().take(70).collect();
         events.tool_progress(call_id, (made + 1) as f64, None, &format!("↳ {name} {line}"));
-        let mut ctx = self.ctx.clone();
-        ctx.call = Some(call_id.to_string());
+        let ctx = for_code(&self.ctx, call_id);
         let o = tool.run(args.clone(), &ctx).await;
         let o = Self::post_tool(&self.hooks.clone(), name, &args, o, events).await;
         for w in &o.wrote {
@@ -802,9 +801,31 @@ impl Agent {
     }
 }
 
+/// What a tool a program calls runs with: the call's context, and no result budget, since the program reads all a
+/// read gives (a range whole, as asked) and only what it prints reaches the model, within the run's own bound.
+fn for_code(ctx: &Context, call_id: &str) -> Context {
+    let mut ctx = ctx.clone();
+    ctx.call = Some(call_id.to_string());
+    ctx.result_chars = usize::MAX;
+    ctx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_program_reads_a_whole_range_with_no_result_budget() {
+        let dir = tempfile::tempdir().expect("temp");
+        let text: String = (1..=2000).map(|i| format!("{:<40}\n", format!("row {i}"))).collect();
+        std::fs::write(dir.path().join("rows.txt"), text).expect("write");
+        let ws = ca_workspace::Workspace::open(dir.path(), &[]).expect("ws");
+        let ctx = for_code(&Context::new(Arc::new(ws), None, Duration::from_secs(30)), "c1");
+        assert_eq!(ctx.call.as_deref(), Some("c1"));
+        let o = ca_tools::ReadFile.run(json!({"path": "rows.txt", "offset": 1, "limit": 2000}), &ctx).await;
+        assert_eq!(o.text.lines().count(), 2000, "every line asked, no footer");
+        assert!(o.text.ends_with(&format!("  2000\t{:<40}\n", "row 2000")));
+    }
 
     struct Fake {
         name: &'static str,

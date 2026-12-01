@@ -42,7 +42,7 @@ impl Tool for ReadResult {
     fn subject(&self, args: &Value) -> String {
         args.get("id").and_then(Value::as_str).unwrap_or_default().to_string()
     }
-    async fn run(&self, args: Value, _ctx: &Context) -> Output {
+    async fn run(&self, args: Value, ctx: &Context) -> Output {
         let id = args.get("id").and_then(Value::as_str).unwrap_or_default();
         let text = match self.store.lock().map(|s| s.result(&self.session, id)) {
             Ok(Ok(Some(t))) => t,
@@ -70,12 +70,10 @@ impl Tool for ReadResult {
         if from > lines.len() {
             return Output::error(format!("{id} has {} lines.", lines.len()));
         }
-        let mut out: String =
-            lines[from - 1..end].iter().enumerate().map(|(i, l)| format!("{:>6}\t{l}\n", from + i)).collect();
-        if end < lines.len() {
-            out.push_str(&format!("… {} more lines: from {}.", lines.len() - end, end + 1));
-        }
-        Output::ok(out)
+        let more = (end < lines.len()).then(|| format!("… {} more lines: from {}.", lines.len() - end, end + 1));
+        Output::ok(ca_tools::lines_within(&lines, (from, end), ctx.result_chars, more, "from", |l, n| {
+            format!("{n:>6}\t{l}\n")
+        }))
     }
 }
 
@@ -185,5 +183,35 @@ impl Tool for SessionRead {
             }
         }
         Output::ok(out.join("\n\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_page_of_a_kept_result_is_its_whole_lines_within_the_budget_and_where_to_read_on() {
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        let text: String = (1..=2000).map(|i| format!("{:<40}\n", format!("out {i}"))).collect();
+        let r = store.lock().expect("lock").keep_result(&id, &text).expect("keep");
+        let dir = tempfile::tempdir().expect("temp");
+        let ws = ca_workspace::Workspace::open(dir.path(), &[]).expect("ws");
+        let mut ctx = Context::new(Arc::new(ws), None, std::time::Duration::from_secs(30));
+        let read = ReadResult { store, session: id };
+        let o = read.run(json!({"id": r, "from": 1, "lines": 2000}), &ctx).await;
+        let shown: Vec<usize> =
+            o.text.lines().map_while(|l| l.trim_start().split_once('\t').and_then(|(n, _)| n.parse().ok())).collect();
+        let last = *shown.last().expect("lines");
+        assert_eq!(shown, (1..=last).collect::<Vec<_>>(), "no gap");
+        assert!(o.text.chars().count() <= ctx.result_chars, "{}", o.text.chars().count());
+        assert!(o.text.ends_with(&format!("… lines 1-{last} of 2000 shown; read on with from {}.", last + 1)));
+        // Within the budget, a page is given as it was.
+        let o = read.run(json!({"id": "r1", "from": 1999}), &ctx).await;
+        assert_eq!(o.text, format!("  1999\t{:<40}\n  2000\t{:<40}\n", "out 1999", "out 2000"));
+        ctx.result_chars = 300;
+        let o = read.run(json!({"id": "r1", "from": 5, "lines": 10}), &ctx).await;
+        assert_eq!(o.text, format!("     5\t{:<40}\n… lines 5-5 of 2000 shown; read on with from 6.", "out 5"));
     }
 }
