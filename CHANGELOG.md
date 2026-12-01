@@ -62,6 +62,10 @@ Sections used:
   in a later turn, the earlier turns are summarized first, so what is kept reads on from a summary of all
   before the turn; the session's kept summary carries the person's message (its first 8,000 characters, not
   its images) and the summary before it, not the plan of that time.
+- A turn whose goal the person paused or cancelled while it ran (the goal bar answers at once) is counted on
+  that goal, as one whose check is stopped is; before, its steps, tokens and time were left out. A goal
+  cancelled while its turn or its check runs says what it spent with that turn; before, its outcome said a
+  turn fewer than the goal had.
 - A session taken up again after a long turn's steps were summarized, and compacted again (`/compact`) before
   the person says anything more, keeps the summary it starts with whole in the next one, with the steps after
   it; before, that summary was cut at 8,000 characters as if it were the person's message, and what was cut

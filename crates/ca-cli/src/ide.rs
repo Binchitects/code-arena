@@ -1638,22 +1638,25 @@ async fn turn(
     }
     events.thought_ends(result.is_none());
     crate::ide_diffs::Diffs::keep(sh, &p.store);
-    send(&out, tasks(sh));
     let took = started.elapsed();
+    let done = match &result {
+        Some(Ok(o)) => Some(o),
+        _ => None,
+    };
+    // The goal's check after the turn, while a goal is worked on. The turn's spend is counted on a goal the person
+    // paused or cancelled while it ran, before the bars are told.
+    let check = crate::goals::GoalCheck::of(p, done, took);
+    send(&out, tasks(sh));
     let ms = took.as_millis() as u64;
     let mut end =
         TurnEnd { message, outcome: None, stopped: false, error: None, took, carried: how == How::Carried, goal: None };
     // The goal's check is the turn's last part: the faces see it running, and Stop reaches it. The turn's changes are
     // committed before it (`git.autoCommit`), as in the terminal.
-    let done = match &result {
-        Some(Ok(o)) => Some(o),
-        _ => None,
-    };
-    if done.is_some() && p.goals.get().working() {
+    if done.is_some() && check.is_some() {
         let mut ctx = Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh };
         crate::ide_chat::builtins::commit_turn(&mut ctx, done).await;
     }
-    end.goal = check_goal(w, p, app, drv, sh, done, took, &mut end.stopped).await;
+    end.goal = check_goal(w, p, app, drv, sh, check, &mut end.stopped).await;
     match result {
         Some(Ok(o)) => {
             let used = usage(&o.usage, ms, &model);
@@ -1707,11 +1710,10 @@ async fn check_goal(
     app: &App,
     drv: &mut Driver,
     sh: &Shared,
-    outcome: Option<&ca_agent::TurnOutcome>,
-    took: std::time::Duration,
+    check: Option<crate::goals::GoalCheck>,
     stopped: &mut bool,
 ) -> Option<String> {
-    let check = crate::goals::GoalCheck::of(p, outcome, took)?;
+    let check = check?;
     let out = drv.out.clone();
     let checked = {
         let running = check.run();

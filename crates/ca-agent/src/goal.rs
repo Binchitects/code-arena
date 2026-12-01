@@ -161,6 +161,12 @@ impl Goal {
         )
     }
 
+    /// The outcome of a goal the person cancelled: what it spent, as it stands (said again when a turn of its is
+    /// counted after the person cancelled it, as one that ran meanwhile is).
+    pub fn cancelled(&self) -> String {
+        format!("Cancelled by the person after {}.", self.usage())
+    }
+
     /// What of the budget is spent, when some of it is.
     pub fn spent(&self) -> Option<String> {
         let b = &self.budget;
@@ -333,6 +339,8 @@ pub type OnChange = Arc<dyn Fn(&Goals) + Send + Sync>;
 pub struct GoalBook {
     goals: Mutex<Goals>,
     on_change: Mutex<Option<OnChange>>,
+    /// The goal worked on when the turn running began (`None`: none was): its spend is counted on that goal.
+    turn_of: Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for GoalBook {
@@ -356,6 +364,32 @@ impl GoalBook {
         if let Ok(mut c) = self.on_change.lock() {
             *c = Some(f);
         }
+    }
+
+    /// A turn begins: it is the goal's worked on now, if any, whatever the person does with that goal while it runs.
+    pub fn turn_begins(&self) {
+        let text = self.get().current.filter(|g| g.status == WORKING).map(|g| g.text);
+        *self.turn_of.lock().unwrap_or_else(|e| e.into_inner()) = text;
+    }
+
+    /// The turn that began last ended, having spent `spent`: the goal to check after it (`None`: none is worked on
+    /// now). The goal the turn began on, paused or cancelled by the person while it ran (the goal bar answers at
+    /// once), is not checked, but the turn's spend is counted on it all the same, as when it is paused or cancelled
+    /// while its check runs. A turn that began while no goal was worked on is no goal's.
+    pub fn turn_ends(&self, spent: TurnSpent) -> Option<String> {
+        let began = self.turn_of.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(g) = self.get().current.filter(|g| g.status == WORKING) {
+            return Some(g.text);
+        }
+        let began = began?;
+        self.change(|g| {
+            if let Some(c) =
+                g.current.as_mut().filter(|c| c.text == began && (c.status == PAUSED || c.status == CANCELLED))
+            {
+                spent.count(c);
+            }
+        });
+        None
     }
 
     /// Changes them, and tells the session (kept, sent to Arena).
@@ -391,12 +425,15 @@ pub struct TurnSpent {
 }
 
 impl TurnSpent {
-    /// What the turn spent, added to its goal's.
+    /// What the turn spent, added to its goal's. A goal cancelled meanwhile says its spend with this turn.
     fn count(&self, g: &mut Goal) {
         g.turns += 1;
         g.steps += self.steps;
         g.tokens += self.tokens;
         g.ms += self.ms;
+        if g.status == CANCELLED {
+            g.outcome = Some(g.cancelled());
+        }
     }
 }
 
@@ -617,6 +654,77 @@ mod tests {
             let g = book.get().current.expect("goal");
             assert_eq!((said.as_str(), g.status.as_str(), g.turns, g.steps), ("", status, 1, 3));
         }
+    }
+
+    #[test]
+    fn a_turn_whose_goal_was_paused_or_cancelled_while_it_ran_is_counted_on_it_and_not_checked() {
+        let pause: fn(&mut Goals) = |g| g.current.as_mut().expect("goal").status = PAUSED.into();
+        let cancel: fn(&mut Goals) = |g| {
+            let c = g.current.as_mut().expect("goal");
+            c.status = CANCELLED.into();
+            c.outcome = Some(c.cancelled());
+        };
+        for (change, status) in [(pause, PAUSED), (cancel, CANCELLED)] {
+            let book = GoalBook::default();
+            book.change(|g| g.set(Goal::new("x", None, Budget::default()))).expect("set");
+            book.turn_begins();
+            book.change(change);
+            assert_eq!(book.turn_ends(spent(1)), None, "not checked");
+            let g = book.get().current.expect("goal");
+            assert_eq!((g.status.as_str(), g.turns, g.steps, g.tokens), (status, 1, 3, 1000));
+            // Counted once: the next turn's end puts nothing more on it.
+            assert_eq!(book.turn_ends(spent(1)), None);
+            assert_eq!(book.get().current.expect("goal").turns, 1);
+        }
+        // The cancelled goal's outcome says the turn it was cancelled in.
+        let book = GoalBook::default();
+        book.change(|g| g.set(Goal::new("x", None, Budget::default()))).expect("set");
+        book.turn_begins();
+        book.change(cancel);
+        book.turn_ends(spent(1));
+        assert_eq!(
+            book.get().current.expect("goal").outcome.as_deref(),
+            Some("Cancelled by the person after 1 turn, 3 steps, 0 min, 1k tokens.")
+        );
+    }
+
+    #[test]
+    fn a_turn_begun_while_the_goal_was_paused_is_not_the_goals() {
+        let book = GoalBook::default();
+        book.change(|g| g.set(Goal::new("x", None, Budget::default()))).expect("set");
+        book.change(|g| g.current.as_mut().expect("goal").status = PAUSED.into());
+        book.turn_begins();
+        assert_eq!(book.turn_ends(spent(1)), None);
+        assert_eq!(book.get().current.expect("goal").turns, 0, "the person's own message, the goal paused");
+        // Resumed while it ran: the goal is checked after it, as before.
+        book.turn_begins();
+        book.change(|g| g.current.as_mut().expect("goal").status = WORKING.into());
+        assert_eq!(book.turn_ends(spent(1)).as_deref(), Some("x"));
+        // Worked on as it began and as it ends: checked.
+        book.turn_begins();
+        assert_eq!(book.turn_ends(spent(1)).as_deref(), Some("x"));
+    }
+
+    #[tokio::test]
+    async fn a_goal_cancelled_while_its_check_runs_says_its_spend_with_that_turn() {
+        let cmd = Check { kind: "command".into(), text: "false".into(), by: "person".into() };
+        let cancel: fn(&mut Goals) = |g| {
+            let c = g.current.as_mut().expect("goal");
+            c.status = CANCELLED.into();
+            c.outcome = Some(c.cancelled());
+        };
+        let book = Arc::new(GoalBook::default());
+        book.change(|g| g.set(Goal::new("x", Some(cmd), Budget::default()))).expect("set");
+        after_turn(&book, spent(1), &Meanwhile(book.clone(), cancel)).await;
+        let g = book.get().current.expect("goal");
+        assert_eq!(g.turns, 1);
+        assert_eq!(g.outcome.as_deref(), Some("Cancelled by the person after 1 turn, 3 steps, 0 min, 1k tokens."));
+        // Stopped instead: the same.
+        let book = GoalBook::default();
+        book.change(|g| g.set(Goal::new("y", None, Budget::default()))).expect("set");
+        book.change(cancel);
+        check_stopped(&book, spent(1), "y");
+        assert!(book.get().current.expect("goal").outcome.expect("outcome").contains("after 1 turn,"));
     }
 
     /// A check that never ends.

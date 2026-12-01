@@ -99,7 +99,7 @@ pub fn cancel(g: &mut Goals) -> Result<String, String> {
     match &mut g.current {
         Some(c) if c.status == goal::WORKING || c.status == goal::PAUSED => {
             c.status = goal::CANCELLED.into();
-            c.outcome = Some(format!("Cancelled by the person after {}.", c.usage()));
+            c.outcome = Some(c.cancelled());
             Ok("The goal is cancelled.".into())
         }
         _ => Err("No goal to cancel.".into()),
@@ -193,12 +193,13 @@ pub struct GoalCheck {
 }
 
 impl GoalCheck {
-    /// The check of the goal worked on (`None`: none is).
+    /// The check of the goal worked on (`None`: none is; the turn's spend is counted on the goal it began on, when
+    /// the person paused or cancelled that goal while it ran).
     pub fn of(p: &mut Prepared, out: Option<&ca_agent::TurnOutcome>, took: std::time::Duration) -> Option<GoalCheck> {
-        let text = p.goals.get().current.filter(|g| g.status == goal::WORKING)?.text;
         // No outcome: stopped by the person, or failed. A turn that used the goal's steps ended well: its budget ends
         // the goal.
         let spent = spent(out, took, out.is_none());
+        let text = p.goals.turn_ends(spent)?;
         crate::session::refresh_crew(p, p_ui(p));
         let checker = SessionChecker { ctx: p.agent.ctx.clone(), crew: p.crew.clone() };
         Some(GoalCheck { book: p.goals.clone(), spent, checker, text })
@@ -223,8 +224,10 @@ impl GoalCheck {
 
 /// The steps the next turn may take, set before every turn: while a goal with a limit of steps is worked on, what its
 /// budget has left (at least one), whether the turn carries the goal on or is the person's own message; else none,
-/// and the turn runs until the model ends it or the person stops it.
+/// and the turn runs until the model ends it or the person stops it. The turn is the goal's worked on as it begins:
+/// its spend is counted on that goal at its end, even when the person paused or cancelled the goal meanwhile.
 pub fn budget_turn(p: &mut Prepared) {
+    p.goals.turn_begins();
     let goals = p.goals.get();
     p.agent.step_budget = goals
         .current
