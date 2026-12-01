@@ -203,12 +203,17 @@ impl Provider {
             .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
             .unwrap_or_default();
         let custom = k.is_none() || o.get("url").is_some();
-        let cache = match (kind, o.get("cache").and_then(Value::as_str)) {
-            (Kind::Anthropic, _) => Cache::None,
-            (_, Some(w)) => {
-                Cache::parse(w).ok_or(format!("{name}'s cache is dashscope, openai-key or none, not {w}"))?
-            }
-            (_, None) => Cache::of_url(&url),
+        let said = match o.get("cache").and_then(Value::as_str) {
+            Some(w) => Some(Cache::parse(w).ok_or(format!(
+                "{name}'s \"cache\" in credentials.json is dashscope, openai-key or none, not {w} (logging in to it \
+                 again drops it)"
+            ))?),
+            None => None,
+        };
+        // Anthropic's own route marks its system block itself.
+        let cache = match kind {
+            Kind::Anthropic => Cache::None,
+            Kind::OpenAi => said.unwrap_or_else(|| Cache::of_url(&url)),
         };
         Ok(Provider {
             name: name.into(),
@@ -601,9 +606,11 @@ mod tests {
         assert_eq!((said.cache, said.headers()), (Cache::DashScope, &[DASHSCOPE_CACHE_HEADER][..]));
         let off = Provider::parse("openai", &json!({"cache": "none"})).expect("p");
         assert_eq!(off.cache, Cache::None);
-        assert!(Provider::parse("p", &json!({"url": "http://x", "cache": "always"})).is_err());
-        // Anthropic's own route marks its system block itself.
+        let bad = Provider::parse("p", &json!({"url": "http://x", "cache": "always"})).expect_err("a bad word");
+        assert!(bad.contains("credentials.json") && bad.contains("always"), "{bad}");
+        // Anthropic's own route marks its system block itself; a word that is none of them is said there too.
         assert_eq!(Provider::parse("anthropic", &json!({"cache": "dashscope"})).expect("p").cache, Cache::None);
+        assert!(Provider::parse("anthropic", &json!({"cache": "always"})).is_err());
     }
 
     #[test]
@@ -642,19 +649,6 @@ mod tests {
         assert_eq!(b["messages"][4]["content"][0]["cache_control"], json!({"type": "ephemeral"}));
         let marks = serde_json::to_string(&b).expect("json").matches("cache_control").count();
         assert_eq!(marks, 2);
-    }
-
-    #[test]
-    fn a_glm_request_with_no_tools_keeps_its_text_whole_on_dashscope() {
-        let p = Provider::parse("qwen", &json!({"url": "https://dashscope.aliyuncs.com/compatible-mode"})).expect("p");
-        let side = json!({"model": "x", "messages": [{"role": "system", "content": "Title it."}, {"role": "user", "content": "hi"}]});
-        let b = openai_body(side.clone(), "glm-4.5", &Thinking::Default, &p, None);
-        assert_eq!(b["messages"], side["messages"], "glm drops a prompt of parts when no tools are there");
-        // With tools, or another model, the marks are there.
-        assert!(
-            openai_body(conversation(), "glm-4.5", &Thinking::Default, &p, None)["messages"][0]["content"].is_array()
-        );
-        assert!(openai_body(side, "qwen-max", &Thinking::Default, &p, None)["messages"][0]["content"].is_array());
     }
 
     #[test]
@@ -718,6 +712,19 @@ mod tests {
             let plain = openai_body(plain, "qwen-max", &Thinking::Default, &none, None);
             assert_eq!(bytes(&unmarked(marked)), bytes(&plain));
         }
+    }
+
+    #[test]
+    fn a_glm_request_with_no_tools_keeps_its_text_whole_on_dashscope() {
+        let p = Provider::parse("qwen", &json!({"url": "https://dashscope.aliyuncs.com/compatible-mode"})).expect("p");
+        let side = json!({"model": "x", "messages": [{"role": "system", "content": "Title it."}, {"role": "user", "content": "hi"}]});
+        let b = openai_body(side.clone(), "glm-4.5", &Thinking::Default, &p, None);
+        assert_eq!(b["messages"], side["messages"], "glm drops a prompt of parts when no tools are there");
+        // With tools, or another model, the marks are there.
+        assert!(
+            openai_body(conversation(), "glm-4.5", &Thinking::Default, &p, None)["messages"][0]["content"].is_array()
+        );
+        assert!(openai_body(side, "qwen-max", &Thinking::Default, &p, None)["messages"][0]["content"].is_array());
     }
 
     #[test]

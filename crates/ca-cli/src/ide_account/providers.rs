@@ -125,8 +125,20 @@ pub fn entry_for(asked: &Asked, had: Option<&ProviderEntry>) -> Result<(Provider
     if asked.kind.is_some() {
         entry.kind.clone_from(&asked.kind);
     }
+    drop_bad_cache(&mut entry);
     let provider = providers::Provider::parse(&asked.name, &entry.settings())?;
     Ok((entry, provider))
+}
+
+/// A kept cache hint that is none of the words it takes, dropped, so a provider logged in to again is not refused
+/// for it (its host's hint is used instead): the word dropped.
+pub fn drop_bad_cache(entry: &mut ProviderEntry) -> Option<String> {
+    entry.cache.take_if(|w| providers::Cache::parse(w).is_none())
+}
+
+/// What is said when a kept cache hint was dropped.
+pub fn dropped_cache(name: &str, word: &str) -> String {
+    format!("{name}'s \"cache\": \"{word}\" in credentials.json is none of dashscope, openai-key or none: dropped.")
 }
 
 /// The key to use: the one given, else a known provider's variable's (`true`: from the environment); a provider
@@ -217,7 +229,10 @@ async fn add(ctx: &mut Ctx<'_>, asked: &Asked) -> Result<usize, String> {
     }
     let file = ctx.app.paths.credentials_file();
     let mut conn = Connection::load(&file, &ca_settings::Env::default()).map_err(|e| e.to_string())?;
-    let (mut entry, provider) = entry_for(asked, conn.providers.get(&asked.name))?;
+    let had = conn.providers.get(&asked.name);
+    let kept_cache = had.and_then(|e| e.cache.clone());
+    let (mut entry, provider) = entry_for(asked, had)?;
+    let dropped = kept_cache.filter(|_| entry.cache.is_none());
     let (key, from_env) = key_for(asked, &provider, ctx.app.settings.env())?;
     let g = ca_llm::Gateway::standalone(vec![(provider, key.clone())], ctx.app.ca()).map_err(|e| e.to_string())?;
     let models = match tokio::time::timeout(Duration::from_secs(20), g.models()).await {
@@ -232,6 +247,9 @@ async fn add(ctx: &mut Ctx<'_>, asked: &Asked) -> Result<usize, String> {
     let shown: Vec<&str> = models.iter().take(SHOWN_MODELS).map(|m| m.id.as_str()).collect();
     let more = if models.len() > shown.len() { ", …" } else { "" };
     refresh(ctx, ok).await;
+    if let Some(w) = dropped {
+        ctx.sh.say(&dropped_cache(&asked.name, &w));
+    }
     ctx.sh.say(&format!(
         "Kept {}: {} models ({}{more}), named {}:MODEL in the model picker.",
         asked.name,
@@ -340,9 +358,16 @@ mod tests {
         assert_eq!(again.providers["gw"].cache.as_deref(), Some("dashscope"));
         let (entry, p) = entry_for(&Asked::of(&json!({"name": "gw"})), again.providers.get("gw")).expect("entry");
         assert_eq!((entry.cache.as_deref(), p.cache), (Some("dashscope"), providers::Cache::DashScope));
-        // A word that is none of them is said.
+        // A word that is none of them is said, and the provider left out; logged in to again, the word is dropped
+        // and the host's hint used, not the login refused.
         let bad = ProviderEntry { url: Some("http://x".into()), cache: Some("always".into()), ..Default::default() };
         assert!(providers::Provider::parse("x", &bad.settings()).is_err());
+        let (entry, p) = entry_for(&Asked::of(&json!({"name": "x"})), Some(&bad)).expect("logged in again");
+        assert_eq!((entry.cache, p.cache), (None, providers::Cache::None));
+        let mut kept = bad.clone();
+        assert_eq!(drop_bad_cache(&mut kept).as_deref(), Some("always"));
+        let mut good = ProviderEntry { cache: Some("dashscope".into()), ..bad };
+        assert_eq!((drop_bad_cache(&mut good), good.cache.as_deref()), (None, Some("dashscope")));
     }
 
     #[test]

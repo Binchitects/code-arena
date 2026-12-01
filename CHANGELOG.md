@@ -48,8 +48,9 @@ Sections used:
   MaaS hosts) is asked with DashScope's cache header and its `cache_control` marks on the last part of the system
   message and, in a streamed request, of the last message, as qwen-code sets them. `api.openai.com` is asked with
   a `prompt_cache_key` made from the session (sub-agents' requests carry their session's). A provider's
-  `"cache": "dashscope" | "openai-key" | "none"` in `credentials.json` says which for any address. Neither has
-  been tried against the real provider yet.
+  `"cache": "dashscope" | "openai-key" | "none"` in `credentials.json` says which for any address; another word
+  leaves the provider out until it is logged in to again, which drops the word. Neither has been tried against the
+  real provider yet.
 - A model that makes the same calls with the same results four steps in a row is told once to try another
   way or say what blocks it. The turn goes on: this is a note, not a limit.
 - A goal's check after a turn can be stopped. In the terminal Ctrl+C stops it as it stops a turn: the turn is
