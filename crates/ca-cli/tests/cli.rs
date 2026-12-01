@@ -1086,6 +1086,61 @@ async fn a_task_goes_to_a_sub_agent_that_reports_back() {
 }
 
 #[tokio::test]
+async fn a_standalone_sessions_requests_and_its_sub_agents_are_keyed_for_the_providers_cache() {
+    let provider = MockServer::start().await;
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    struct Model(std::sync::Arc<std::sync::Mutex<Vec<Value>>>);
+    impl Respond for Model {
+        fn respond(&self, r: &Request) -> ResponseTemplate {
+            let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+            self.0.lock().expect("heard").push(body.clone());
+            let text = body["messages"].to_string();
+            let ev = if text.contains("# You are a sub-agent") {
+                json!({"choices": [{"delta": {"content": "No bugs found in a.txt."}, "finish_reason": "stop"}]})
+            } else if text.contains("No bugs found") {
+                json!({"choices": [{"delta": {"content": "The reviewer found nothing."}, "finish_reason": "stop"}]})
+            } else {
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "t1", "function": {"name": "task", "arguments": "{\"description\":\"review a.txt\",\"prompt\":\"Review a.txt for bugs.\",\"agent\":\"reviewer\"}"}}]}, "finish_reason": "tool_calls"}]})
+            };
+            ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(sse(ev))
+        }
+    }
+    Mock::given(path("/v1/chat/completions")).respond_with(Model(heard.clone())).mount(&provider).await;
+    let home = tempfile::tempdir().expect("home");
+    std::fs::create_dir_all(home.path().join("config")).expect("config");
+    // A provider at an address no hint is known by, its cache said in the file.
+    std::fs::write(
+        home.path().join("config/credentials.json"),
+        json!({"providers": {"gpu": {"url": provider.uri(), "models": ["qwen3-coder"], "cache": "openai-key"}}})
+            .to_string(),
+    )
+    .expect("credentials");
+    let project = tempfile::tempdir().expect("project");
+    std::fs::create_dir(project.path().join(".git")).expect("a repository");
+    std::fs::write(project.path().join("a.txt"), "x\n").expect("w");
+    let out = code_arena(home.path())
+        .args(["-p", "have it reviewed", "--output", "json", "-C"])
+        .arg(project.path())
+        .output()
+        .expect("runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    let v: Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(v["result"], "The reviewer found nothing.", "{stderr}");
+    let session = v["session"].as_str().expect("the session");
+    let key = ca_llm::providers::cache_key(&format!("session:{session}"));
+    let heard = heard.lock().expect("heard");
+    assert!(heard.len() >= 3, "the turn, its sub-agent and the answer: {}", heard.len());
+    let sub = heard.iter().filter(|b| b["messages"].to_string().contains("# You are a sub-agent")).count();
+    assert_eq!(sub, 1, "the sub-agent asked");
+    for b in heard.iter() {
+        assert_eq!(b["prompt_cache_key"], key, "every request of the session, its sub-agent's too");
+        assert!(!b.to_string().contains(session), "the session's id itself is not sent");
+    }
+}
+
+#[tokio::test]
 async fn a_goal_is_worked_on_turn_after_turn_until_its_check_passes() {
     let gateway = MockServer::start().await;
     Mock::given(path("/v1/chat/completions"))
