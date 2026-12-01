@@ -42,9 +42,19 @@ fn code_arena(home: &Path) -> Command {
 struct Script(Vec<String>, AtomicUsize);
 
 impl Respond for Script {
+    /// Past its last answer it refuses every request, saying so: a run never goes on by itself.
     fn respond(&self, _r: &Request) -> ResponseTemplate {
-        let i = self.1.fetch_add(1, Ordering::SeqCst).min(self.0.len() - 1);
-        ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(self.0[i].clone())
+        let i = self.1.fetch_add(1, Ordering::SeqCst);
+        match self.0.get(i) {
+            Some(body) => ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(body.clone()),
+            None => ResponseTemplate::new(400).set_body_json(json!({"error": {"message": format!(
+                "The test's script has no answer for request {} (it has {}).",
+                i + 1,
+                self.0.len()
+            )}})),
+        }
     }
 }
 

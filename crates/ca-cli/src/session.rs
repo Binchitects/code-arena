@@ -77,8 +77,6 @@ pub struct Prepared {
     pub crew: Arc<Mutex<Option<ca_agent::task::Crew>>>,
     /// The session's goals (goal mode).
     pub goals: Arc<ca_agent::goal::GoalBook>,
-    /// The steps a turn may take, as the settings say (a goal turn takes fewer when its budget says so).
-    pub max_steps: usize,
     pub ui: crate::ui::Ui,
     /// Commits the model proposed, waiting for `/commit yes`.
     pub pending_commits: Option<crate::commit::Pending>,
@@ -337,7 +335,6 @@ pub fn refresh_crew(p: &mut Prepared, ui: crate::ui::Ui) {
         tools: a.tools.clone(),
         sources: p.sources.clone(),
         hooks: a.hooks.clone(),
-        max_steps: a.max_steps,
         window: a.window.clone(),
         say: Arc::new(move |line| ui.say(&ui.dim(&line))),
         watch,
@@ -820,11 +817,8 @@ pub fn reload_history(p: &mut Prepared) {
     let Ok(store) = p.store.lock() else { return };
     let Ok((history, _)) = model_history(&store, &p.session) else { return };
     drop(store);
-    p.agent.notes = history
-        .iter()
-        .enumerate()
-        .map(|(i, m)| i == 0 && m.content.starts_with("(Code Arena: the earlier part"))
-        .collect();
+    p.agent.notes =
+        history.iter().enumerate().map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART)).collect();
     p.agent.history = history;
 }
 
@@ -1135,7 +1129,8 @@ pub fn model_history(store: &Store, id: &str) -> anyhow::Result<(Vec<Message>, S
     let said = match (&view.summary, view.through) {
         (Some(s), Some(t)) => {
             history.push(Message::user(format!(
-                "(Code Arena: the earlier part of this conversation, messages 1 to {}, is summarized here; every message is kept.)\n\n{s}",
+                "{}, messages 1 to {}, is summarized here; every message is kept.)\n\n{s}",
+                ca_agent::EARLIER_PART,
                 t + 1
             )));
             format!("{total} messages (compacted: the model reads a summary of the first {})", t + 1)
@@ -1339,7 +1334,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         ),
         policy: Policy::new(mode, Rules::from_setting(&app.settings.value(&schema::PERMISSIONS))),
         approver,
-        max_steps: app.settings.integer(&schema::MAX_STEPS).max(1) as usize,
+        step_budget: None,
         system: {
             let style_name = app.settings.string(&schema::OUTPUT_STYLE).unwrap_or_else(|| "default".into());
             let style = ca_agent::output_style::find(&sources, &style_name);
@@ -1436,7 +1431,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         .history
         .iter()
         .enumerate()
-        .map(|(i, m)| i == 0 && m.content.starts_with("(Code Arena: the earlier part"))
+        .map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART))
         .collect();
     // What the session's store gives the model: results kept aside, and the session's own messages.
     agent.tools.extend(crate::session_tools::tools(store.clone(), session.clone(), folder.clone()));
@@ -1476,7 +1471,6 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // Goal mode: the session's goals, kept and sent to Arena; goal_check for the agent.
     let goals = crate::goals::book(&store, &session, sync.clone());
     agent.tools.push(Arc::new(ca_agent::goal::GoalCheckTool { book: goals.clone() }));
-    let max_steps = agent.max_steps;
     // Sub-agents: the task tool, starting from the session as it is at each turn.
     let crew: Arc<Mutex<Option<ca_agent::task::Crew>>> = Arc::new(Mutex::new(None));
     agent.tools.push(Arc::new(ca_agent::task::TaskTool::new(crew.clone())));
@@ -1508,7 +1502,6 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         nudge: false,
         crew,
         goals,
-        max_steps,
         ui,
         pending_commits: None,
         loops: vec![],
@@ -1637,11 +1630,8 @@ pub fn rewind_to(p: &mut Prepared, n: usize, code: bool, chat: bool) -> anyhow::
         store.truncate(&p.session, seq)?;
         let (history, _) = model_history(&store, &p.session)?;
         drop(store);
-        p.agent.notes = history
-            .iter()
-            .enumerate()
-            .map(|(i, m)| i == 0 && m.content.starts_with("(Code Arena: the earlier part"))
-            .collect();
+        p.agent.notes =
+            history.iter().enumerate().map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART)).collect();
         p.agent.history = history;
     }
     Ok(out)
@@ -1842,6 +1832,86 @@ mod tests {
         assert!(end_turn(&store.lock().expect("lock"), &id, Ended::Failed("the gateway said 400")));
         assert_eq!(ended(&store, &id, second), json!({"ended": "failed", "error": "the gateway said 400"}));
     }
+
+    /// A model that reads the notes four times, then answers; asked for a summary (no tools to call), it gives one.
+    struct ReadsFourTimes(std::sync::atomic::AtomicUsize);
+    impl wiremock::Respond for ReadsFourTimes {
+        fn respond(&self, r: &wiremock::Request) -> wiremock::ResponseTemplate {
+            use std::sync::atomic::Ordering;
+            let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
+            let ev = if body["tool_choice"] == "none" {
+                json!({"choices": [{"delta": {"content": "Read notes.txt again and again: it says 42."}, "finish_reason": "stop"}]})
+            } else if self.0.fetch_add(1, Ordering::SeqCst) < 4 {
+                let n = self.0.load(Ordering::SeqCst);
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": format!("c{n}"), "function": {"name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}}]}, "finish_reason": "tool_calls"}]})
+            } else {
+                json!({"choices": [{"delta": {"content": "It is 42."}, "finish_reason": "stop"}]})
+            };
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("data: {ev}\n\ndata: [DONE]\n\n"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_compacted_while_it_ran_is_read_back_from_its_summary_with_its_question() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(ReadsFourTimes(Default::default()))
+            .mount(&server)
+            .await;
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        let dir = tempfile::tempdir().expect("temp");
+        std::fs::write(dir.path().join("notes.txt"), "the answer is 42\n".repeat(150)).expect("notes");
+        let ws = Workspace::open(dir.path(), &[]).expect("ws");
+        let mut agent = Agent {
+            gateway: ca_llm::Gateway::new(&server.uri(), ca_core::Secret::new("sk-test"), None).expect("gateway"),
+            model: "m".into(),
+            thinking: Thinking::Default,
+            max_tokens: None,
+            tools: ca_tools::builtin(),
+            deferred: vec![],
+            joins: None,
+            ctx: Context::new(Arc::new(ws), None, Duration::from_secs(30)),
+            policy: Policy::new(Mode::Ask, Rules::default()),
+            approver: Arc::new(ca_agent::NoAsking),
+            step_budget: None,
+            system: "sys".into(),
+            history: vec![],
+            recorder: Some(Box::new(StoreRecorder { store: store.clone(), session: id.clone(), sync: None })),
+            inbox: None,
+            window: ca_agent::Window::new(Some(3_000), Some(200), Some(80), 25),
+            aside: None,
+            notes: vec![],
+            streamed: Default::default(),
+            tags: vec![],
+            skip: Arc::default(),
+            second_reading: false,
+            repo_key: None,
+            hooks: Arc::default(),
+            attached: Default::default(),
+            tool_mode: ca_agent::code_mode::ToolMode::Direct,
+            kernel: None,
+            refused: vec![],
+        };
+        let out = agent.turn("what do the notes say?", &mut Quiet).await.expect("turn");
+        assert_eq!(out.answer, "It is 42.");
+        let s = store.lock().expect("lock");
+        let total = s.summary(&id).expect("summary").messages;
+        let (history, said) = model_history(&s, &id).expect("history");
+        // Taken up again, the session reads the summary in place of the turn's earlier steps, the question in it.
+        assert!(said.contains("compacted"), "{said}");
+        let first = &history[0].content;
+        assert!(first.starts_with(ca_agent::EARLIER_PART), "{first}");
+        assert!(first.contains("what do the notes say?") && first.contains("it says 42"), "{first}");
+        assert!((history.len() as i64) < total, "not the whole turn: {} of {total}", history.len());
+        assert_eq!(history.last().map(|m| m.content.as_str()), Some("It is 42."));
+    }
+
+    /// Events nobody watches.
+    struct Quiet;
+    impl ca_agent::Events for Quiet {}
 
     #[test]
     fn a_turn_taken_in_from_elsewhere_was_never_open_and_is_left_as_it_is() {

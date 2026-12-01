@@ -13,8 +13,13 @@ use crate::policy::{self, Answer, Approver, Decision, Policy, Question};
 
 /// What the model reads of one tool result; the middle of a longer one is cut.
 const RESULT_CHARS: usize = 16_000;
-/// Times an answer cut at the output limit, or by a dropped stream, is carried on in one turn.
+/// Times in a row an answer cut at the output limit, or by a dropped stream, is carried on.
 const CARRY_ON: usize = 8;
+/// Steps in a row that repeat the one before them (the same calls, the same results) before the model is told.
+const REPEATS: usize = 3;
+
+/// How the note of a compaction's summary begins (the session's own, read back, says which messages it covers).
+pub const EARLIER_PART: &str = "(Code Arena: the earlier part of this conversation";
 
 /// What the model is told of a call the person said no to (a session read back knows such a call by it).
 pub const SAID_NO: &str = "The person said no to this call";
@@ -191,8 +196,6 @@ impl Sink for EventSink<'_> {
 #[derive(Debug)]
 pub enum TurnError {
     Llm(LlmError),
-    /// It took more requests than a turn may.
-    Steps(usize),
     /// A hook blocked the person's message (`UserPromptSubmit`), or stopped the session.
     Blocked(String),
     /// The model's call was cut off at its answer's limit twice in the same place.
@@ -203,7 +206,6 @@ impl std::fmt::Display for TurnError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TurnError::Llm(e) => write!(f, "{e}"),
-            TurnError::Steps(n) => write!(f, "the turn stopped after {n} requests to the model (agent.maxSteps)"),
             TurnError::Blocked(why) => write!(f, "{why}"),
             TurnError::Cut(name) => write!(
                 f,
@@ -233,6 +235,8 @@ pub struct TurnOutcome {
     pub wrote: Vec<PathBuf>,
     /// The calls that would have asked the person, in a run that could not ask: not run, they wait for a decision.
     pub refused: Vec<Refused>,
+    /// The turn ended because its goal's steps were used (`Agent::step_budget`), not on the model's answer.
+    pub budget_spent: bool,
 }
 
 /// A call that would have asked the person, in a run with nobody to ask: what it was, and the question it put.
@@ -258,7 +262,9 @@ pub struct Agent {
     pub ctx: Context,
     pub policy: Policy,
     pub approver: Arc<dyn Approver>,
-    pub max_steps: usize,
+    /// The steps the turn may take: the steps a budgeted goal has left, for a turn that works on it. None: the turn
+    /// runs until the model ends it or the person stops it.
+    pub step_budget: Option<usize>,
     pub system: String,
     pub history: Vec<Message>,
     /// Where each message goes as it is added (the session's store); none for a run that keeps nothing.
@@ -431,15 +437,28 @@ impl Agent {
             }
         }
         let mut out = TurnOutcome::default();
+        // Each of these holds only in a row: a step that went well clears it, so a long turn never runs out of them.
+        // Answers cut at the output limit, carried on since the last step with tool calls.
         let mut carried = 0;
+        // The window refused the last request, or the engine's shared cache was full for it.
         let mut overflowed = false;
         let mut shared_waited = false;
         // The last call cut off at the answer's limit: its tool and how its arguments began.
         let mut last_cut: Option<(String, String)> = None;
+        // The last step's calls and their results, and how many steps in a row made them again.
+        let mut last_step: Option<Vec<(String, String, String)>> = None;
+        let mut repeated = 0;
         self.skip.reset();
         self.refused.clear();
         let plan_at_start = self.ctx.plan.get();
         loop {
+            // A turn on a goal takes no more steps than its budget has left: it ends here, and the goal says so.
+            if self.step_budget.is_some_and(|b| out.steps >= b) {
+                events.notice("The goal's steps are used: the turn ends here.");
+                out.budget_spent = true;
+                out.refused = std::mem::take(&mut self.refused);
+                return Ok(out);
+            }
             self.take_joins(events);
             // A plan made in plan mode is proposed, for the person's review.
             self.ctx.planning = self.policy.mode == crate::policy::Mode::Plan;
@@ -452,9 +471,6 @@ impl Agent {
                     events.notice(&format!("› {text}  (sent while it worked)"));
                     self.add(Message::user(text), false);
                 }
-            }
-            if out.steps >= self.max_steps {
-                return Err(TurnError::Steps(out.steps));
             }
             self.condense_used_results();
             self.make_room(events, false).await;
@@ -543,6 +559,9 @@ impl Agent {
                 }
                 r => r?,
             };
+            // Asked well: a refusal later in the turn is compacted, or waited out, again.
+            overflowed = false;
+            shared_waited = false;
             self.window.learn(chars, c.usage.prompt);
             out.steps += 1;
             out.usage.add(c.usage);
@@ -557,12 +576,22 @@ impl Agent {
             let words = c.message.content.clone();
             // The answer is kept whole now.
             self.streamed = Streamed::default();
+            let answer_at = self.history.len();
             self.add(c.message, false);
+            let cut_call = !calls.is_empty() && matches!(finish, Finish::Length | Finish::Dropped);
+            if !cut_call {
+                last_cut = None;
+            }
+            if calls.is_empty() || cut_call {
+                last_step = None;
+                repeated = 0;
+            }
             if !calls.is_empty() {
                 out.tool_calls += calls.len();
+                carried = 0;
                 // Cut at the answer's limit: the last call is not whole (mended, it would write half a file). It does
                 // not run; the model does it in parts. Cut again the same way, the turn ends.
-                if matches!(finish, Finish::Length | Finish::Dropped) {
+                if cut_call {
                     let (whole, cut) = calls.split_at(calls.len() - 1);
                     let cut = &cut[0];
                     let key = (cut.name.clone(), cut.arguments.chars().take(400).collect::<String>());
@@ -594,6 +623,21 @@ impl Agent {
                     continue;
                 }
                 self.run_calls(&calls, events, &mut out).await;
+                // The same calls with the same results, step after step: the model is told once to try another way.
+                // A note only: the turn goes on.
+                let step = self.step_made(&calls, answer_at);
+                repeated = if last_step.as_ref() == Some(&step) { repeated + 1 } else { 0 };
+                last_step = Some(step);
+                if repeated == REPEATS {
+                    events.notice(&format!(
+                        "The model made the same calls with the same results {} times in a row: it is asked to try another way.",
+                        REPEATS + 1
+                    ));
+                    self.note(format!(
+                        "(Code Arena: your last {} steps made the same calls and got the same results. Doing it again will not change them: try something else, or say what blocks you.)",
+                        REPEATS + 1
+                    ));
+                }
                 continue;
             }
             if matches!(finish, Finish::Length | Finish::Dropped) && carried < CARRY_ON {
@@ -912,20 +956,18 @@ impl Agent {
         };
         self.history.clear();
         self.notes.clear();
-        // The plan as it stands goes with the summary: a compaction never loses it.
-        let plan = self.ctx.plan.get();
-        let plan_text = if plan.is_empty() {
-            String::new()
-        } else {
-            format!("\n\nYour working plan as it stands:\n{}", plan.text())
-        };
-        self.note(format!(
-            "(Code Arena: the earlier part of this conversation is summarized here; every message is kept.)\n\n{summary}{plan_text}"
-        ));
+        let plan_text = self.plan_text();
+        self.note(format!("{EARLIER_PART} is summarized here; every message is kept.)\n\n{summary}{plan_text}"));
         self.history.extend(kept);
         self.notes.extend(kept_notes);
         events.notice(&format!("Compacted: the model now reads about {} tokens.", self.context_used()));
         Ok(Some(summary))
+    }
+
+    /// The plan as it stands, to go with a summary: a compaction never loses it.
+    fn plan_text(&self) -> String {
+        let plan = self.ctx.plan.get();
+        if plan.is_empty() { String::new() } else { format!("\n\nYour working plan as it stands:\n{}", plan.text()) }
     }
 
     /// The steps of the turn running, after the person's message at `from`, summarized but the last ones (within
@@ -979,6 +1021,28 @@ impl Agent {
             }
             Ok(_) | Err(_) => fallback_summary(&older, &vec![false; older.len()]),
         };
+        // Kept with the session too, so that a session taken up again reads the summary, not the whole turn. What the
+        // session keeps reads from its last summary on, so this one carries the summary before it and the person's
+        // message. Messages of earlier turns not summarized yet (the engine refused a request, `force`) are not in it:
+        // the next compaction keeps them.
+        if (0..from).all(|i| self.notes.get(i).copied().unwrap_or(false))
+            && let Some(r) = self.recorder.as_mut()
+        {
+            let earlier = self.history[..from]
+                .iter()
+                .rev()
+                .find_map(|m| m.content.strip_prefix(EARLIER_PART))
+                .and_then(|t| t.split_once("\n\n"))
+                .map(|(_, t)| format!("{t}\n\n"))
+                .unwrap_or_default();
+            let kept_recorded =
+                (keep_from..self.history.len()).filter(|&i| !self.notes.get(i).copied().unwrap_or(false)).count();
+            let text = format!(
+                "{earlier}## The person's message of a long turn\n{}\n\n## That turn's steps, as far as they are summarized\n{summary}",
+                self.history[from].content
+            );
+            r.compacted(&text, kept_recorded);
+        }
         let kept: Vec<Message> = self.history.drain(keep_from..).collect();
         let kept_notes: Vec<bool> = if self.notes.len() > keep_from {
             self.notes.drain(keep_from..).collect()
@@ -987,13 +1051,32 @@ impl Agent {
         };
         self.history.truncate(from + 1);
         self.notes.truncate(from + 1);
+        let plan_text = self.plan_text();
         self.note(format!(
-            "(Code Arena: the earlier steps of this turn are summarized here; every step is kept.)\n\n{summary}"
+            "(Code Arena: the earlier steps of this turn are summarized here; every step is kept.)\n\n{summary}{plan_text}"
         ));
         self.history.extend(kept);
         self.notes.extend(kept_notes);
         events.notice(&format!("Compacted: the model now reads about {} tokens.", self.context_used()));
         Ok(Some(summary))
+    }
+
+    /// What a step did, to tell it from the next: each call's tool and arguments, with the result it got (the tool
+    /// messages after the answer at `answer_at`). Calls' ids are not compared: a model numbers them anew.
+    fn step_made(&self, calls: &[ToolCall], answer_at: usize) -> Vec<(String, String, String)> {
+        let results: Vec<&Message> =
+            self.history.iter().skip(answer_at + 1).filter(|m| m.role == ca_llm::Role::Tool).collect();
+        calls
+            .iter()
+            .map(|c| {
+                let result = results
+                    .iter()
+                    .find(|m| m.tool_call_id.as_deref() == Some(c.id.as_str()))
+                    .map(|m| m.content.clone())
+                    .unwrap_or_default();
+                (c.name.clone(), c.arguments.clone(), result)
+            })
+            .collect()
     }
 
     /// The calls of one answer: those that only read run at once; one that changes something runs after the calls
@@ -1448,19 +1531,36 @@ mod tests {
     use std::time::Duration;
     use wiremock::{Mock, MockServer, Request as WireRequest, Respond, ResponseTemplate};
 
-    /// A model that answers a script, one answer per request, and keeps what it was sent.
+    /// A model that answers a script, one answer per request, and keeps what it was sent. Past its last answer it
+    /// refuses every request (a turn never runs on by itself); [`FAIL`] and [`REFUSED`] in it refuse that request.
     struct Script {
         answers: Vec<String>,
         at: AtomicUsize,
         seen: Arc<std::sync::Mutex<Vec<Value>>>,
     }
 
+    /// In a script: this request fails (a refusal the gateway does not ask again).
+    const FAIL: &str = "(fail)";
+    /// In a script: the window refuses this request.
+    const REFUSED: &str = "(refused)";
+
     impl Respond for Script {
         fn respond(&self, req: &WireRequest) -> ResponseTemplate {
             self.seen.lock().expect("lock").push(serde_json::from_slice(&req.body).expect("json"));
             let i = self.at.fetch_add(1, Ordering::SeqCst);
-            let body = self.answers.get(i).cloned().unwrap_or_else(|| self.answers.last().cloned().unwrap_or_default());
-            ResponseTemplate::new(200).set_body_string(body)
+            let refuse = |message: String| {
+                ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": {"message": message}}))
+            };
+            match self.answers.get(i).map(String::as_str) {
+                None => refuse(format!(
+                    "The test's script has no answer for request {} (it has {}).",
+                    i + 1,
+                    self.answers.len()
+                )),
+                Some(FAIL) => refuse(format!("The test's script fails request {}.", i + 1)),
+                Some(REFUSED) => refuse("The prompt is too long for this model.".into()),
+                Some(body) => ResponseTemplate::new(200).set_body_string(body.to_string()),
+            }
         }
     }
 
@@ -1496,7 +1596,7 @@ mod tests {
             ctx: Context::new(Arc::new(ws), None, Duration::from_secs(30)),
             policy: Policy::new(mode, Rules::default()),
             approver: Arc::new(NoAsking),
-            max_steps: 20,
+            step_budget: None,
             system: "sys".into(),
             history: vec![],
             recorder: None,
@@ -1569,13 +1669,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_turn_that_failed_after_a_refusal_leaves_the_next_turn_none() {
-        let (_s, mut a, _d, _) =
-            agent(vec![call("write_file", r#"{"path": "x.txt", "content": "hi"}"#), say("Hello.", "stop")], Mode::Ask)
-                .await;
-        a.max_steps = 1;
-        assert!(matches!(a.turn("write x", &mut Quiet).await, Err(TurnError::Steps(_))));
+        let (_s, mut a, _d, _) = agent(
+            vec![call("write_file", r#"{"path": "x.txt", "content": "hi"}"#), FAIL.into(), say("Hello.", "stop")],
+            Mode::Ask,
+        )
+        .await;
+        assert!(matches!(a.turn("write x", &mut Quiet).await, Err(TurnError::Llm(_))));
         assert_eq!(a.refused.len(), 1, "the failed turn noted it: {:?}", a.refused);
-        a.max_steps = 20;
         let next = a.turn("say hello", &mut Quiet).await.expect("turn");
         assert!(next.refused.is_empty(), "{:?}", next.refused);
     }
@@ -1818,7 +1918,11 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(wiremock::matchers::path("/v1/chat/completions"))
-            .respond_with(Script { answers: vec![say("ok", "stop")], at: AtomicUsize::new(0), seen: seen.clone() })
+            .respond_with(Script {
+                answers: vec![say("## Goal\nan old question", "stop"), say("ok", "stop")],
+                at: AtomicUsize::new(0),
+                seen: seen.clone(),
+            })
             .mount(&server)
             .await;
         let (_s2, mut a, _d, _) = agent(vec![], Mode::Ask).await;
@@ -1832,10 +1936,127 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_step_limit_ends_a_runaway_turn() {
-        let (_s, mut a, _d, _) = agent(vec![call("list_dir", "{}")], Mode::Ask).await;
-        a.max_steps = 3;
-        assert!(matches!(a.turn("loop", &mut Quiet).await, Err(TurnError::Steps(3))));
+    async fn a_goal_turn_ends_at_its_budget_and_hands_over_its_steps() {
+        let list = || call("list_dir", "{}");
+        let (_s, mut a, _d, seen) = agent(vec![list(), list(), list(), say("Done.", "stop")], Mode::Ask).await;
+        a.step_budget = Some(3);
+        let out = a.turn("loop", &mut Quiet).await.expect("the budget ends the turn well");
+        assert!(out.budget_spent);
+        assert_eq!((out.steps, out.tool_calls), (3, 3));
+        assert_eq!(seen.lock().expect("lock").len(), 3, "no request past the budget");
+        assert_eq!(a.history.last().map(|m| m.role), Some(ca_llm::Role::Tool), "it ends on the last call's result");
+        // The next turn, with no budget, follows on from that result.
+        a.step_budget = None;
+        let next = a.turn("and now?", &mut Quiet).await.expect("turn");
+        assert_eq!((next.answer.as_str(), next.budget_spent), ("Done.", false));
+    }
+
+    /// A model that reads a file `steps` times, each time another part of it, then answers; asked for a summary (no
+    /// tools to call), it gives one.
+    struct Long(usize, AtomicUsize);
+    impl wiremock::Respond for Long {
+        fn respond(&self, r: &wiremock::Request) -> wiremock::ResponseTemplate {
+            let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+            let ev = if body["tool_choice"] == "none" {
+                serde_json::json!({"choices": [{"delta": {"content": "Read notes.txt, part after part."}, "finish_reason": "stop"}]})
+            } else {
+                let n = self.1.fetch_add(1, Ordering::SeqCst);
+                if n < self.0 {
+                    let args = serde_json::json!({"path": "notes.txt", "offset": n % 50 + 1, "limit": 1}).to_string();
+                    serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": format!("c{n}"), "function": {"name": "read_file", "arguments": args}}]}, "finish_reason": "tool_calls"}]})
+                } else {
+                    serde_json::json!({"choices": [{"delta": {"content": "All read."}, "finish_reason": "stop"}]})
+                }
+            };
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("data: {ev}\n\ndata: [DONE]\n\n"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_runs_past_200_steps_and_ends_on_the_models_answer() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(Long(250, AtomicUsize::new(0)))
+            .mount(&server)
+            .await;
+        let (_s, mut a, d, _) = agent(vec![], Mode::Ask).await;
+        a.gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
+        std::fs::write(d.path().join("notes.txt"), (1..=50).map(|i| format!("line {i}\n")).collect::<String>())
+            .expect("notes");
+        let out = a.turn("read it all", &mut Quiet).await.expect("turn");
+        assert_eq!(out.answer, "All read.");
+        assert_eq!((out.steps, out.tool_calls, out.budget_spent), (251, 250, false));
+    }
+
+    #[tokio::test]
+    async fn the_window_refusing_twice_in_one_turn_with_steps_between_compacts_both_times() {
+        let list = || call("list_dir", "{}");
+        let (_s, mut a, _d, seen) = agent(
+            vec![
+                list(),
+                REFUSED.into(),
+                say("## Goal\nlist the folder", "stop"),
+                list(),
+                REFUSED.into(),
+                say("## Goal\nlist the folder, again", "stop"),
+                say("Listed.", "stop"),
+            ],
+            Mode::Ask,
+        )
+        .await;
+        a.history.push(Message::user("an old question"));
+        a.history.push(Message::assistant("an old answer"));
+        let out = a.turn("list it", &mut Quiet).await.expect("the second refusal is compacted too");
+        assert_eq!(out.answer, "Listed.");
+        let summaries = seen.lock().expect("lock").iter().filter(|b| b["tool_choice"] == "none").count();
+        assert_eq!(summaries, 2);
+    }
+
+    #[tokio::test]
+    async fn answers_cut_at_the_limit_are_carried_on_again_after_a_step_with_calls() {
+        let mut answers: Vec<String> = (0..CARRY_ON).map(|_| say("more ", "length")).collect();
+        answers.push(call("list_dir", "{}"));
+        answers.push(say("and more ", "length"));
+        answers.push(say("the end.", "stop"));
+        let (_s, mut a, _d, _) = agent(answers, Mode::Ask).await;
+        let out = a.turn("tell me", &mut Quiet).await.expect("turn");
+        assert!(out.answer.ends_with("and more the end."), "{}", out.answer);
+        assert_eq!(out.steps, CARRY_ON + 3);
+    }
+
+    #[tokio::test]
+    async fn a_call_cut_again_after_a_step_that_was_not_cut_is_done_in_parts_again() {
+        let cut = r#"{"path": "big.txt", "content": "the same long start"#;
+        let (_s, mut a, _d, _) = agent(
+            vec![
+                cut_call("write_file", cut),
+                call("list_dir", "{}"),
+                cut_call("write_file", cut),
+                say("I will write it in parts.", "stop"),
+            ],
+            Mode::Yolo,
+        )
+        .await;
+        let out = a.turn("write big.txt", &mut Quiet).await.expect("not the same place twice in a row");
+        assert_eq!(out.answer, "I will write it in parts.");
+    }
+
+    #[tokio::test]
+    async fn the_same_calls_with_the_same_results_are_noted_once_and_the_turn_goes_on() {
+        let list = || call("list_dir", "{}");
+        let (_s, mut a, _d, seen) = agent(
+            vec![list(), list(), list(), list(), list(), list(), say("The folder holds notes.txt.", "stop")],
+            Mode::Ask,
+        )
+        .await;
+        let out = a.turn("what is here?", &mut Quiet).await.expect("a note, not an end");
+        assert_eq!((out.answer.as_str(), out.steps), ("The folder holds notes.txt.", 7));
+        let seen = seen.lock().expect("lock");
+        let notes =
+            |i: usize| seen[i]["messages"].to_string().matches("made the same calls and got the same results").count();
+        assert_eq!((notes(3), notes(4), notes(6)), (0, 1, 1), "after the fourth step alike, once");
     }
 
     /// Events that say when the model began to think.
@@ -1954,6 +2175,9 @@ mod tests {
         a.gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
         std::fs::write(d.path().join("notes.txt"), "the answer is 42\n".repeat(150)).expect("big");
         a.window = Window::new(Some(3_000), Some(200), Some(80), 25);
+        a.ctx.plan.set(ca_tools::plan::Plan { title: "Read the notes".into(), ..Default::default() });
+        let done = Arc::new(std::sync::Mutex::new(vec![]));
+        a.recorder = Some(Box::new(Compactions(done.clone())));
         let out = a.turn("what do the notes say?", &mut Quiet).await.expect("turn");
         assert_eq!(out.answer, "It is 42.");
         let seen = seen.lock().expect("seen");
@@ -1962,6 +2186,15 @@ mod tests {
         assert!(last.contains("what do the notes say?"), "the question is kept");
         assert!(last.contains("the earlier steps of this turn are summarized"), "{last}");
         assert!(last.contains("it says 42"), "{last}");
+        assert!(
+            last.contains(r"Your working plan as it stands:\nPlan: Read the notes"),
+            "the plan goes with it: {last}"
+        );
+        // Kept with the session too: what it reads back carries the question and the steps' summary.
+        let done = done.lock().expect("lock");
+        assert!(!done.is_empty(), "the summary is kept");
+        let (kept, _) = done.last().expect("kept");
+        assert!(kept.contains("what do the notes say?") && kept.contains("it says 42"), "{kept}");
     }
 
     /// Core Intel's `change_impact`, as a fake: two lines use the symbol, one a test.

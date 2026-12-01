@@ -35,7 +35,6 @@ pub struct Crew {
     pub tools: Vec<Arc<dyn Tool>>,
     pub sources: Vec<Source>,
     pub hooks: Arc<crate::hooks::Hooks>,
-    pub max_steps: usize,
     pub window: Window,
     /// What a sub-agent's steps show the person (a line each).
     pub say: Arc<dyn Fn(String) + Send + Sync>,
@@ -393,7 +392,8 @@ impl Tool for TaskTool {
             ctx,
             policy: crew.policy.clone(),
             approver: crew.approver.clone(),
-            max_steps: crew.max_steps,
+            // A sub-agent runs until it reports, or is stopped (its own Stop, or the turn that called it).
+            step_budget: None,
             system,
             history: vec![],
             recorder: None,
@@ -490,7 +490,6 @@ impl Tool for TaskTool {
                 o.wrote = out.wrote;
                 o
             }
-            Err(TurnError::Steps(n)) => Output::error(format!("{name} stopped after {n} steps without a report.")),
             Err(e) => Output::error(format!("{name} could not finish: {e}")),
         }
     }

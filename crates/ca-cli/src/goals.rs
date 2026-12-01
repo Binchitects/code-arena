@@ -1,5 +1,5 @@
 //! Goal mode in the terminal: `/goal TEXT [--check CMD | --when CONDITION] [--steps N] [--minutes N] [--tokens N]
-//! [--until-met]`, `/goal` (where it stands), `pause`, `resume`, `cancel`, `next`, `drop N`; and
+//! [--until-met]` (until it is met unless a limit is given; only the limits given count), `/goal` (where it stands), `pause`, `resume`, `cancel`, `next`, `drop N`; and
 //! `code-arena -p --goal TEXT`. After each goal turn the check runs (a command in the sandbox as run_shell runs one; a
 //! condition read by a fresh sub-agent), and the next turn starts by itself while the goal is worked on. The IDE's
 //! goal messages (`ide_goal.rs`) change the goals through the same functions.
@@ -132,6 +132,7 @@ pub fn parse(rest: &str) -> Result<Goal, String> {
     let mut text = Vec::new();
     let mut check: Option<Check> = None;
     let mut budget = Budget::default();
+    let mut until_met = false;
     let mut words = rest.split_whitespace().peekable();
     while let Some(w) = words.next() {
         let rest_of = |words: &mut std::iter::Peekable<std::str::SplitWhitespace<'_>>| {
@@ -151,13 +152,15 @@ pub fn parse(rest: &str) -> Result<Goal, String> {
             "--when" => {
                 check = Some(Check { kind: "condition".into(), text: rest_of(&mut words), by: "person".into() })
             }
-            "--steps" => budget.steps = number(rest_of(&mut words), "steps")?,
-            "--minutes" => budget.minutes = number(rest_of(&mut words), "minutes")?,
-            "--tokens" => budget.tokens = number(rest_of(&mut words), "tokens")?,
-            "--until-met" => budget.until_met = true,
+            "--steps" => budget.steps = Some(number(rest_of(&mut words), "steps")?),
+            "--minutes" => budget.minutes = Some(number(rest_of(&mut words), "minutes")?),
+            "--tokens" => budget.tokens = Some(number(rest_of(&mut words), "tokens")?),
+            "--until-met" => until_met = true,
             other => text.push(other),
         }
     }
+    // A limit given is a budget, unless --until-met says there is none.
+    budget.until_met = until_met || budget.steps.is_none() && budget.minutes.is_none() && budget.tokens.is_none();
     if check.as_ref().is_some_and(|c| c.text.is_empty()) {
         return Err("--check takes the command, --when the condition.".into());
     }
@@ -175,26 +178,47 @@ pub async fn after_turn(
     if !p.goals.get().working() {
         return None;
     }
-    let spent = TurnSpent {
-        steps: out.map(|o| o.steps as u64).unwrap_or(0),
-        tokens: out.map(|o| o.usage.prompt + o.usage.completion).unwrap_or(0),
-        ms: took.as_millis() as u64,
-        tool_calls: out.map(|o| o.tool_calls as u64).unwrap_or(0),
-        stopped: out.is_none(),
-    };
+    // No outcome: stopped by the person, or failed. A turn that used the goal's steps ended well: its budget ends the
+    // goal.
+    let spent = spent(out, took, out.is_none());
     crate::session::refresh_crew(p, p_ui(p));
     let checker = SessionChecker { ctx: p.agent.ctx.clone(), crew: p.crew.clone() };
     let said = goal::after_turn(&p.goals, spent, &checker).await;
     if !said.is_empty() {
         say(said);
     }
-    let next = p.goals.get();
-    let prompt = next.prompt()?;
-    // A goal turn takes no more steps than the budget has left.
-    if let Some(left) = next.current.as_ref().and_then(|g| g.steps_left()) {
-        p.agent.max_steps = p.agent.max_steps.min(left.max(1) as usize);
+    p.goals.get().prompt()
+}
+
+/// The steps the next turn may take, set before every turn: while a goal with a limit of steps is worked on, what its
+/// budget has left (at least one), whether the turn carries the goal on or is the person's own message; else none,
+/// and the turn runs until the model ends it or the person stops it.
+pub fn budget_turn(p: &mut Prepared) {
+    let goals = p.goals.get();
+    p.agent.step_budget = goals
+        .current
+        .as_ref()
+        .filter(|g| g.status == goal::WORKING)
+        .and_then(Goal::steps_left)
+        .map(|left| left.max(1) as usize);
+}
+
+/// The goal's check after a turn, stopped by the person while it ran: the turn's spend is counted and the goal is
+/// paused, as if the turn itself had been stopped.
+pub async fn check_stopped(p: &mut Prepared, out: Option<&ca_agent::TurnOutcome>, took: std::time::Duration) -> String {
+    let checker = SessionChecker { ctx: p.agent.ctx.clone(), crew: p.crew.clone() };
+    goal::after_turn(&p.goals, spent(out, took, true), &checker).await
+}
+
+/// What a goal's turn spent, from its outcome (none: it has none to say).
+fn spent(out: Option<&ca_agent::TurnOutcome>, took: std::time::Duration, stopped: bool) -> TurnSpent {
+    TurnSpent {
+        steps: out.map(|o| o.steps as u64).unwrap_or(0),
+        tokens: out.map(|o| o.usage.prompt + o.usage.completion).unwrap_or(0),
+        ms: took.as_millis() as u64,
+        tool_calls: out.map(|o| o.tool_calls as u64).unwrap_or(0),
+        stopped,
     }
-    Some(prompt)
 }
 
 fn p_ui(p: &Prepared) -> crate::ui::Ui {

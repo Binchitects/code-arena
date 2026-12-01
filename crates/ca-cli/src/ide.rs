@@ -1551,10 +1551,8 @@ async fn turn(
     ide_ext::before_turn(&mut Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh }, &message)
         .await;
     session::begin_turn(p, ui, &message).await;
-    // A turn the session carries on keeps the steps its goal's budget left it.
-    if how != How::Carried {
-        p.agent.max_steps = p.max_steps;
-    }
+    // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
+    crate::goals::budget_turn(p);
     session::before_message(p, &message).await;
     // The session as the turn begins: what answers meanwhile reads this.
     *sh = Shared::of(p, app, drv, side);

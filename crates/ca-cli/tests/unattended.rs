@@ -28,13 +28,24 @@ fn signed_in(c: &mut Command, gateway: &str) {
         .env("ARENA_MODEL", "qwen");
 }
 
-/// A model that answers one scripted event stream per request.
+/// A model that answers one scripted event stream per request. Past its last answer it refuses every request (a run
+/// never goes on by itself); [`FAIL`] in it refuses that request.
 struct Script(Vec<String>, AtomicUsize);
+
+/// In a script: this request fails (a refusal the gateway does not ask again).
+const FAIL: &str = "(fail)";
 
 impl Respond for Script {
     fn respond(&self, _r: &Request) -> ResponseTemplate {
-        let i = self.1.fetch_add(1, Ordering::SeqCst).min(self.0.len() - 1);
-        ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(self.0[i].clone())
+        let i = self.1.fetch_add(1, Ordering::SeqCst);
+        let refuse = |message: String| ResponseTemplate::new(400).set_body_json(json!({"error": {"message": message}}));
+        match self.0.get(i).map(String::as_str) {
+            None => refuse(format!("The test's script has no answer for request {} (it has {}).", i + 1, self.0.len())),
+            Some(FAIL) => refuse(format!("The test's script fails request {}.", i + 1)),
+            Some(body) => ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(body.to_string()),
+        }
     }
 }
 
@@ -165,12 +176,9 @@ async fn a_goal_run_reports_a_call_refused_in_an_earlier_turn() {
 
 #[tokio::test]
 async fn a_turn_that_fails_after_a_refusal_is_an_error_and_still_names_the_call() {
-    // One request a turn: the edit is refused, and the turn stops at its limit before it answers.
-    let g = gateway(vec![writes("w1", "x.txt"), says("unused")]).await;
+    // The edit is refused, and the next request fails before the model answers.
+    let g = gateway(vec![writes("w1", "x.txt"), FAIL.into()]).await;
     let home = tempfile::tempdir().expect("home");
-    let config = home.path().join("config");
-    std::fs::create_dir_all(&config).expect("config");
-    std::fs::write(config.join("settings.json"), json!({"agent.maxSteps": 1}).to_string()).expect("settings");
     let folder = tempfile::tempdir().expect("folder");
     let mut c = code_arena(home.path());
     c.args(["-p", "write x.txt", "--mode", "ask", "--output", "json", "-C"]).arg(folder.path());
@@ -189,17 +197,15 @@ async fn a_turn_that_fails_after_a_refusal_is_an_error_and_still_names_the_call(
 
 #[tokio::test]
 async fn a_sub_agent_that_fails_after_a_refusal_still_names_the_call() {
-    // One step a turn: the sub-agent is refused the edit and stops at its limit; then so does the session's agent.
+    // The sub-agent is refused the edit and its next request fails; then so does the session's agent's.
     let g = gateway(vec![
         calls("t1", "task", json!({"description": "write x", "prompt": "write x.txt"})),
         writes("w1", "x.txt"),
-        says("unused"),
+        FAIL.into(),
+        FAIL.into(),
     ])
     .await;
     let home = tempfile::tempdir().expect("home");
-    let config = home.path().join("config");
-    std::fs::create_dir_all(&config).expect("config");
-    std::fs::write(config.join("settings.json"), json!({"agent.maxSteps": 1}).to_string()).expect("settings");
     let folder = tempfile::tempdir().expect("folder");
     let mut c = code_arena(home.path());
     c.args(["-p", "write x.txt", "--mode", "ask", "--output", "json", "-C"]).arg(folder.path());
@@ -214,6 +220,34 @@ async fn a_sub_agent_that_fails_after_a_refusal_still_names_the_call() {
         (&json!("write_file"), &json!("x.txt")),
         "{v}"
     );
+}
+
+#[tokio::test]
+async fn a_goal_run_whose_steps_are_used_mid_turn_ends_the_goal_on_its_budget_and_exits_0() {
+    // The first turn is held to the goal's two steps: it ends well after them, counted, and the budget ends the goal.
+    let list = || calls("l1", "list_dir", json!({}));
+    let g = gateway(vec![list(), list()]).await;
+    let home = tempfile::tempdir().expect("home");
+    let folder = tempfile::tempdir().expect("folder");
+    let mut c = code_arena(home.path());
+    c.args(["-p", "go", "--goal", "make done.txt --check test -f done.txt --steps 2", "--mode", "ask"])
+        .args(["--output", "json", "-C"])
+        .arg(folder.path());
+    signed_in(&mut c, &g.uri());
+    let out = c.output().expect("runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+    let v: Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(v["is_error"], false, "{v}");
+    assert!(stderr.contains("The goal's steps are used: the turn ends here."), "{stderr}");
+    assert!(stderr.contains("its 2 steps are used: it stopped after 1 turn, 2 steps"), "{stderr}");
+    // The turn's steps: requests with the tools (the run may ask the model other things, a title).
+    let steps = g.received_requests().await.unwrap_or_default().into_iter().filter(|r| {
+        let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+        r.url.path() == "/v1/chat/completions" && body["tools"].as_array().is_some_and(|t| !t.is_empty())
+    });
+    assert_eq!(steps.count(), 2, "no request past the budget");
 }
 
 #[tokio::test]

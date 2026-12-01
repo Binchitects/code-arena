@@ -354,6 +354,8 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let mut refused: Vec<ca_agent::Refused> = vec![];
     loop {
         let started = std::time::Instant::now();
+        // A goal's turn takes no more steps than its budget left; without a goal, the run's turn runs until it ends.
+        crate::goals::budget_turn(&mut p);
         result = if args.output == OutputFormat::StreamJson {
             p.agent.turn(&prompt, &mut Lines).await
         } else {

@@ -1,6 +1,6 @@
 //! Goal mode: the agent works turn after turn until a goal is met as its check says (a command's exit code, or a
-//! condition a fresh sub-agent reads), within the budget the person set (steps, minutes, tokens; or until met); then it
-//! says how it checked. The person pauses, resumes or cancels it; more goals wait their turn. Kept with the session and
+//! condition a fresh sub-agent reads), within the budget the person set (steps, minutes, tokens, each only when they
+//! set it; with none, until it is met); then it says how it checked. The person pauses, resumes or cancels it; more goals wait their turn. Kept with the session and
 //! sent to Arena with the chat.
 
 use std::sync::{Arc, Mutex};
@@ -45,19 +45,63 @@ impl Check {
     }
 }
 
+/// The limits the person set a goal: each only when they set it (none: no limit of that kind). Without any, or with
+/// `until_met`, the goal is worked on until it is met.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Budget {
-    pub steps: u64,
-    pub minutes: u64,
-    pub tokens: u64,
+    #[serde(default)]
+    pub steps: Option<u64>,
+    #[serde(default)]
+    pub minutes: Option<u64>,
+    #[serde(default)]
+    pub tokens: Option<u64>,
+    /// No budget, whatever the limits say.
     #[serde(default)]
     pub until_met: bool,
 }
 
 impl Default for Budget {
+    /// Until it is met: a limit is the person's own, set only when they give it.
     fn default() -> Self {
-        Budget { steps: 200, minutes: 60, tokens: 5_000_000, until_met: false }
+        Budget { steps: None, minutes: None, tokens: None, until_met: true }
+    }
+}
+
+impl Budget {
+    /// No limit at all: the goal is worked on until it is met.
+    pub fn unlimited(&self) -> bool {
+        self.until_met || (self.steps.is_none() && self.minutes.is_none() && self.tokens.is_none())
+    }
+
+    /// Each limit set, as words, with what is left of it after `spent` (steps, ms, tokens).
+    fn left(&self, spent: (u64, u64, u64)) -> Vec<String> {
+        let mut v = Vec::new();
+        if let Some(s) = self.steps {
+            v.push(format!("{} steps", s.saturating_sub(spent.0)));
+        }
+        if let Some(m) = self.minutes {
+            v.push(format!("{} minutes", m.saturating_sub(spent.1 / 60_000)));
+        }
+        if let Some(t) = self.tokens {
+            v.push(format!("{}k tokens", t.saturating_sub(spent.2) / 1000));
+        }
+        v
+    }
+
+    /// Each limit set, as words.
+    fn limits(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if let Some(s) = self.steps {
+            v.push(format!("{s} steps"));
+        }
+        if let Some(m) = self.minutes {
+            v.push(format!("{m} min"));
+        }
+        if let Some(t) = self.tokens {
+            v.push(format!("{}k tokens", t / 1000));
+        }
+        v
     }
 }
 
@@ -119,24 +163,25 @@ impl Goal {
 
     /// What of the budget is spent, when some of it is.
     pub fn spent(&self) -> Option<String> {
-        if self.budget.until_met {
+        let b = &self.budget;
+        if b.until_met {
             return None;
         }
-        let b = &self.budget;
-        if self.steps >= b.steps {
-            Some(format!("its {} steps are used", b.steps))
-        } else if self.ms / 60_000 >= b.minutes {
-            Some(format!("its {} minutes are used", b.minutes))
-        } else if self.tokens >= b.tokens {
-            Some(format!("its {}k tokens are used", b.tokens / 1000))
+        if let Some(s) = b.steps.filter(|s| self.steps >= *s) {
+            Some(format!("its {s} steps are used"))
+        } else if let Some(m) = b.minutes.filter(|m| self.ms / 60_000 >= *m) {
+            Some(format!("its {m} minutes are used"))
         } else {
-            None
+            b.tokens.filter(|t| self.tokens >= *t).map(|t| format!("its {}k tokens are used", t / 1000))
         }
     }
 
-    /// Steps the next turn may take, within the budget.
+    /// Steps the next turn may take, within the budget (none: no limit of steps).
     pub fn steps_left(&self) -> Option<u64> {
-        (!self.budget.until_met).then(|| self.budget.steps.saturating_sub(self.steps))
+        if self.budget.until_met {
+            return None;
+        }
+        self.budget.steps.map(|s| s.saturating_sub(self.steps))
     }
 
     /// Arena's shape for it (`PUT /api/code-arena/chats/{id}/goal`).
@@ -201,15 +246,10 @@ impl Goals {
     /// The message the next goal turn starts with (`None`: no goal is worked on).
     pub fn prompt(&self) -> Option<String> {
         let g = self.current.as_ref().filter(|g| g.status == WORKING)?;
-        let budget = if g.budget.until_met {
+        let budget = if g.budget.unlimited() {
             "No budget: work until it is met, as long as it takes (a long session: keep notes in files and commit as you go).".to_string()
         } else {
-            format!(
-                "Budget left: {} steps, {} minutes, {}k tokens.",
-                g.budget.steps.saturating_sub(g.steps),
-                g.budget.minutes.saturating_sub(g.ms / 60_000),
-                g.budget.tokens.saturating_sub(g.tokens) / 1000
-            )
+            format!("Budget left: {}.", g.budget.left((g.steps, g.ms, g.tokens)).join(", "))
         };
         let after = match self.next.len() {
             0 => String::new(),
@@ -259,10 +299,10 @@ impl Goals {
         lines.push(format!(
             "  spent: {}{}",
             g.usage(),
-            if g.budget.until_met {
+            if g.budget.unlimited() {
                 " (no budget: until met)".to_string()
             } else {
-                format!(" of {} steps, {} min, {}k tokens", g.budget.steps, g.budget.minutes, g.budget.tokens / 1000)
+                format!(" of {}", g.budget.limits().join(", "))
             }
         ));
         if let Some(o) = &g.outcome {
@@ -479,6 +519,29 @@ mod tests {
         TurnSpent { steps: 3, tokens: 1000, ms: 1000, tool_calls: tools, stopped: false }
     }
 
+    #[test]
+    fn a_goal_is_until_met_unless_the_person_sets_a_limit_and_only_that_limit_counts() {
+        let g = Goal::new("x", None, Budget::default());
+        assert!(g.budget.unlimited() && g.steps_left().is_none());
+        let steps_only = Budget { steps: Some(4), until_met: false, ..Budget::default() };
+        let mut g = Goal::new("y", None, steps_only);
+        g.ms = 1_000 * 60_000;
+        g.tokens = 1_000_000_000;
+        assert_eq!((g.spent(), g.steps_left()), (None, Some(4)), "no limit of minutes or tokens was set");
+        assert!(
+            Goals { current: Some(g.clone()), next: vec![] }
+                .prompt()
+                .expect("prompt")
+                .contains("Budget left: 4 steps.")
+        );
+        g.steps = 4;
+        assert_eq!(g.spent().as_deref(), Some("its 4 steps are used"));
+        assert_eq!(g.steps_left(), Some(0));
+        let mut kept = Goal::new("z", None, Budget { steps: Some(4), until_met: true, ..Budget::default() });
+        kept.steps = 10;
+        assert!(kept.spent().is_none(), "until it is met wins over a limit");
+    }
+
     #[tokio::test]
     async fn worked_on_until_its_check_passes_then_the_next_starts() {
         let book = GoalBook::default();
@@ -521,7 +584,7 @@ mod tests {
         assert!(after_turn(&book, spent(1), &checker).await.contains("did not write down"));
 
         let book = GoalBook::default();
-        let small = Budget { steps: 4, ..Budget::default() };
+        let small = Budget { steps: Some(4), until_met: false, ..Budget::default() };
         book.change(|g| g.set(Goal::new("y", Some(cmd.clone()), small))).expect("set");
         assert!(after_turn(&book, spent(1), &checker).await.contains("not met yet"));
         assert!(after_turn(&book, spent(1), &checker).await.contains("its 4 steps are used"));

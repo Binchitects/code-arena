@@ -32,8 +32,8 @@ pub struct Goal {
     pub steps: u64,
     pub tokens: u64,
     pub ms: u64,
-    /// Its budget: steps, minutes, tokens, and whether it has none (until it is met).
-    pub budget: (u64, u64, u64, bool),
+    /// Its budget: steps, minutes, tokens (each none: no limit of it), and whether it has none (until it is met).
+    pub budget: (Option<u64>, Option<u64>, Option<u64>, bool),
     /// How it is checked: kind ("command", "condition"), the words, and by whom ("person", "agent").
     pub check: Option<(String, String, String)>,
     pub passed: Option<bool>,
@@ -54,9 +54,9 @@ impl Goal {
             tokens: n("tokens"),
             ms: n("ms"),
             budget: (
-                b["steps"].as_u64().unwrap_or(0),
-                b["minutes"].as_u64().unwrap_or(0),
-                b["tokens"].as_u64().unwrap_or(0),
+                b["steps"].as_u64(),
+                b["minutes"].as_u64(),
+                b["tokens"].as_u64(),
                 b["until_met"].as_bool().unwrap_or(false),
             ),
             check: v["check"]["text"].as_str().map(|t| {
@@ -79,8 +79,11 @@ impl Goal {
         if until {
             return 0.0;
         }
-        let part = |p: u64, w: u64| if w == 0 { 0.0 } else { (100.0 * p as f64 / w as f64).min(100.0) };
-        part(self.steps, steps).max(part(self.ms, minutes * 60_000)).max(part(self.tokens, tokens))
+        let part = |p: u64, w: Option<u64>| match w {
+            Some(w) if w > 0 => (100.0 * p as f64 / w as f64).min(100.0),
+            _ => 0.0,
+        };
+        part(self.steps, steps).max(part(self.ms, minutes.map(|m| m * 60_000))).max(part(self.tokens, tokens))
     }
 
     /// "turn 2 · 40 of 200 steps · 3 min 5 s of 60 min · 120k of 5M tokens".
@@ -97,11 +100,21 @@ impl Goal {
             ]
             .join(" · ");
         }
+        // A limit not set is said as what was spent alone.
         [
             turn,
-            format!("{} of {} steps", grouped(self.steps), grouped(steps)),
-            format!("{} of {minutes} min", time(self.ms)),
-            format!("{} of {} tokens", short(self.tokens), short(tokens)),
+            match steps {
+                Some(s) => format!("{} of {} steps", grouped(self.steps), grouped(s)),
+                None => format!("{} steps", grouped(self.steps)),
+            },
+            match minutes {
+                Some(m) => format!("{} of {m} min", time(self.ms)),
+                None => time(self.ms),
+            },
+            match tokens {
+                Some(t) => format!("{} of {} tokens", short(self.tokens), short(t)),
+                None => format!("{} tokens", short(self.tokens)),
+            },
         ]
         .join(" · ")
     }
@@ -418,6 +431,10 @@ mod tests {
         u.budget.3 = true;
         assert_eq!(u.usage(), "turn 2 · 40 steps · 3 min 5 s · 120k tokens · until it is met");
         assert_eq!(u.most(), 0.0);
+        let mut steps_only = g.clone();
+        steps_only.budget = (Some(200), None, None, false);
+        assert_eq!(steps_only.usage(), "turn 2 · 40 of 200 steps · 3 min 5 s · 120k tokens");
+        assert_eq!(steps_only.most(), 20.0, "only the limit set counts");
         let mut spent = g.clone();
         spent.steps = 190;
         assert!(spent.most() >= 90.0, "the bar turns to the warning colour");

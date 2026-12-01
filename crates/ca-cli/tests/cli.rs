@@ -20,9 +20,19 @@ fn code_arena(home: &std::path::Path) -> Command {
 struct Script(Vec<String>, AtomicUsize);
 
 impl Respond for Script {
+    /// Past its last answer it refuses every request, saying so: a run never goes on by itself.
     fn respond(&self, _r: &Request) -> ResponseTemplate {
-        let i = self.1.fetch_add(1, Ordering::SeqCst).min(self.0.len() - 1);
-        ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(self.0[i].clone())
+        let i = self.1.fetch_add(1, Ordering::SeqCst);
+        match self.0.get(i) {
+            Some(body) => ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(body.clone()),
+            None => ResponseTemplate::new(400).set_body_json(json!({"error": {"message": format!(
+                "The test's script has no answer for request {} (it has {}).",
+                i + 1,
+                self.0.len()
+            )}})),
+        }
     }
 }
 
@@ -252,10 +262,11 @@ async fn the_persons_own_mcp_server_answers_a_call() {
         fn respond(&self, r: &Request) -> ResponseTemplate {
             let mut s = self.0.lock().expect("lock");
             s.push(serde_json::from_slice(&r.body).expect("json"));
-            let i = (s.len() - 1).min(self.1.len() - 1);
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(self.1[i].clone())
+            let Some(body) = self.1.get(s.len() - 1) else {
+                return ResponseTemplate::new(400)
+                    .set_body_json(json!({"error": {"message": "The test's script has no more answers."}}));
+            };
+            ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(body.clone())
         }
     }
     Mock::given(path("/v1/chat/completions"))
@@ -354,10 +365,11 @@ async fn the_agents_commands_run_in_the_sandbox() {
         fn respond(&self, r: &Request) -> ResponseTemplate {
             let mut s = self.0.lock().expect("lock");
             s.push(serde_json::from_slice(&r.body).expect("json"));
-            let i = (s.len() - 1).min(1);
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(self.1[i].clone())
+            let Some(body) = self.1.get(s.len() - 1) else {
+                return ResponseTemplate::new(400)
+                    .set_body_json(json!({"error": {"message": "The test's script has no more answers."}}));
+            };
+            ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(body.clone())
         }
     }
     Mock::given(path("/v1/chat/completions")).respond_with(Two(seen.clone(), vec![call, answer])).mount(&gateway).await;
@@ -1927,9 +1939,11 @@ impl Respond for HeldFirst {
             // Let go after a while whatever happens, so a test that fails does not hang.
             drop(told.wait_timeout_while(waiting, std::time::Duration::from_secs(15), |go| !*go));
         }
-        ResponseTemplate::new(200)
-            .insert_header("content-type", "text/event-stream")
-            .set_body_string(self.0[n.min(self.0.len() - 1)].clone())
+        let Some(body) = self.0.get(n) else {
+            return ResponseTemplate::new(400)
+                .set_body_json(json!({"error": {"message": "The test's script has no more answers."}}));
+        };
+        ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(body.clone())
     }
 }
 
@@ -2199,7 +2213,11 @@ async fn a_plan_proposed_in_the_ide_is_reviewed_and_the_review_runs_as_the_next_
     let plan = json!({"title": "Greet", "steps": [{"title": "Write the greeting"}, {"title": "Print it"}]});
     let gateway = MockServer::start().await;
     Mock::given(path("/v1/chat/completions"))
-        .respond_with(Script(vec![call("c1", "plan", plan), said("The plan is ready.")], AtomicUsize::new(0)))
+        .respond_with(Script(
+            // The plan, the answer, the second reading of the plan, then the turn that carries it out.
+            vec![call("c1", "plan", plan), said("The plan is ready."), said("The plan holds."), said("Greeted.")],
+            AtomicUsize::new(0),
+        ))
         .mount(&gateway)
         .await;
     let home = tempfile::tempdir().expect("home");
@@ -2287,6 +2305,7 @@ async fn a_plan_proposed_in_the_ide_is_reviewed_and_the_review_runs_as_the_next_
     assert!(status < user, "{next:?}");
     assert_eq!(next[user]["carried"], true, "{next:?}");
     assert!(next[user]["text"].as_str().is_some_and(|t| t.starts_with("I approve the plan.")), "{next:?}");
+    assert_eq!(next.last().expect("turn_end")["ok"], true, "{next:?}");
     let approved = at(&|v| v["type"] == "tasks" && v["plan"]["review"] == "approved").expect("the plan approved");
     assert!(approved < user, "{next:?}");
     // Cleared: no plan, and the plan this session left is not offered back to it.
@@ -2306,7 +2325,8 @@ async fn a_goal_set_in_the_ide_is_worked_on_until_its_check_passes_and_loops_are
     let said = |text: &str| sse(json!({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}));
     let gateway = MockServer::start().await;
     Mock::given(path("/v1/chat/completions"))
-        .respond_with(Script(vec![said("Done.")], AtomicUsize::new(0)))
+        // The goal's turn, then the loop's run.
+        .respond_with(Script(vec![said("Done."), said("The notes are fine.")], AtomicUsize::new(0)))
         .mount(&gateway)
         .await;
     let home = tempfile::tempdir().expect("home");
@@ -2421,7 +2441,12 @@ async fn what_the_ide_is_sent_is_kept_for_the_folder_and_listed_newest_first_wit
     let hold = Hold::default();
     Mock::given(path("/v1/chat/completions"))
         .respond_with(HeldFirst(
-            vec![said("The first answer."), said("The second answer.")],
+            vec![
+                said("The first answer."),
+                said("The second answer."),
+                said("The third answer."),
+                said("The fourth answer."),
+            ],
             AtomicUsize::new(0),
             hold.clone(),
         ))
@@ -2844,7 +2869,8 @@ async fn the_chats_own_commands_answer_in_the_ides_thread_and_the_status_line_fo
     let said = |text: &str| sse(json!({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}));
     let gateway = MockServer::start().await;
     Mock::given(path("/v1/chat/completions"))
-        .respond_with(Script(vec![said("Done.")], AtomicUsize::new(0)))
+        // The turn, then the summary /compact asks for.
+        .respond_with(Script(vec![said("Done."), said("## Goal\nsay hello")], AtomicUsize::new(0)))
         .mount(&gateway)
         .await;
     let home = tempfile::tempdir().expect("home");
