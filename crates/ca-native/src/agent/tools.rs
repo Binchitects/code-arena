@@ -62,18 +62,18 @@ pub(super) fn list(ui: Ui, send: Send, tools: RwSignal<Vec<Tool>>) -> impl IntoV
     .style(|s| s.flex_col().gap(6.0).width_full().min_width(0.0))
 }
 
-/// A count that moves while one of the calls runs, and stands still otherwise. Its signals are the window's, as
-/// are the calls', so a timer still pending after the answer is gone finds them.
+/// A count that moves while one of the calls runs, and stands still otherwise. Its signals are the view's, gone with
+/// it (a step is built again each time it is let go and drawn again): a timer still pending then finds them gone and
+/// stops.
 fn clock(ui: Ui, tools: RwSignal<Vec<Tool>>) -> RwSignal<u64> {
-    let tick = ui.scope.create_rw_signal(0u64);
-    let generation = ui.scope.create_rw_signal(0u64);
+    let tick = create_rw_signal_here(0u64);
+    let generation = create_rw_signal_here(0u64);
     let busy = move || {
         ui.running.get_untracked() && tools.with_untracked(|ts| ts.iter().any(|t| t.began.is_some() && !t.done))
     };
     fn go(ui: Ui, tick: RwSignal<u64>, generation: RwSignal<u64>, g: u64, busy: impl Fn() -> bool + Copy + 'static) {
         crate::anim::after(ui, 1, move || {
-            if generation.get_untracked() == g && busy() {
-                tick.update(|n| *n += 1);
+            if generation.try_get_untracked() == Some(g) && busy() && tick.try_update(|n| *n += 1).is_some() {
                 go(ui, tick, generation, g, busy);
             }
         });

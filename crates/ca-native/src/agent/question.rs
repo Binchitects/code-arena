@@ -133,7 +133,8 @@ pub fn register(_ui: Ui, _send: &Send) {
 /// answer it is from.
 fn quote(ui: Ui, at: u64, text: String) -> impl IntoView {
     let t = ui.colors;
-    let all = ui.scope.create_rw_signal(false);
+    // The view's own, gone with it (a request is built again each time it is let go and drawn again).
+    let all = floem::reactive::create_rw_signal(false);
     let short = two_lines(&text);
     let long = short != text;
     let words = text.clone();
