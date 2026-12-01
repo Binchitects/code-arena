@@ -124,8 +124,8 @@ impl crate::ext::State for Made {
     }
 }
 
-/// What an item is made from, in short: the messages it was read from (an answer, from all its turn's steps that
-/// were read into it), and whether the turn runs when that changes them (a call that has not ended is shown so).
+/// What an item is made from, in short: the message it was read from (a step, from its answer and the calls kept
+/// with it), and whether the turn runs when that changes it (a call that has not ended is shown so).
 fn made_of(msg: &Value, running: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -193,15 +193,8 @@ fn items_of(ui: Ui, m: &Value) -> (Vec<Item>, Vec<u64>) {
         let (before, print) = (items.len(), made_of(msg, running));
         match msg["role"].as_str() {
             Some("user") => items.extend(super::question::kept(ui, msg)),
-            Some("assistant") => {
-                super::answer::kept(ui, msg, &mut items, running);
-                // A step read into the answer before it.
-                if items.len() == before
-                    && let Some(last) = prints.last_mut()
-                {
-                    *last = and(*last, print);
-                }
-            }
+            // Each step of an answer an item of its own, as it was when it streamed.
+            Some("assistant") => items.push(super::answer::kept(ui, msg, running)),
             Some("mark") if msg["type"] == "compaction" => items.push(super::compaction::kept(ui, msg)),
             _ => {}
         }
@@ -319,6 +312,77 @@ mod tests {
         // The first message alone: its answer's ending is not taken for the question's.
         let alone = thread_of(ui, &serde_json::json!({"messages": [turn(1, "One.")[1].clone()]}));
         assert!(matches!(alone[0].kind, Kind::Assistant(_)) && matches!(alone[1].kind, Kind::Notice(_)));
+    }
+
+    /// A thread in short: each request, each step with its words and its calls, each compaction's mark.
+    fn steps_of(items: &[Item]) -> Vec<String> {
+        items
+            .iter()
+            .map(|i| match &i.kind {
+                Kind::User(q) => format!("? {}", q.text),
+                Kind::Assistant(a) => {
+                    let calls: Vec<String> = a.tools.with_untracked(|t| t.iter().map(|t| t.id.clone()).collect());
+                    format!("{} {calls:?}", a.text.get_untracked())
+                }
+                Kind::Compaction { after_q, .. } => format!("compacted after {after_q}"),
+                _ => "other".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_long_turn_read_back_has_the_steps_it_streamed_and_its_compaction_between_the_same_two() {
+        use serde_json::json;
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        let step = |s: usize, call: bool| {
+            take(json!({"type": "text", "delta": format!("Step {s}.")}));
+            take(json!({"type": "step_end"}));
+            if call {
+                let id = format!("lt-{s}");
+                take(json!({"type": "tool_start", "id": id, "name": "run_shell", "subject": "ls"}));
+                take(json!({"type": "tool_end", "id": id, "name": "run_shell", "ok": true, "text": "ok"}));
+            }
+        };
+        // As it streams: three steps, then the turn's first two summarized and kept with the session (the last
+        // step kept as it was), then two more, the last the answer.
+        take(json!({"type": "user", "text": "longturn", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        (1..=3).for_each(|s| step(s, true));
+        take(json!({"type": "steps_compacted", "summary": "So far: steps 1 and 2.", "steps": 1}));
+        step(4, true);
+        step(5, false);
+        take(json!({"type": "turn_end", "ok": true}));
+        let live = ui.items.with_untracked(|l| steps_of(l));
+        let calls = |s: usize| format!("Step {s}. [\"lt-{s}\"]");
+        let want = [
+            "? longturn".to_string(),
+            calls(1),
+            calls(2),
+            "compacted after 1".into(),
+            calls(3),
+            calls(4),
+            "Step 5. []".into(),
+        ];
+        assert_eq!(live, want);
+        assert!(super::super::compaction::covers_now(ui, 1), "its question covered, as an earlier one is");
+        // Read back as the session keeps it: each answer with its calls, their results, and the mark before the
+        // first message after what the compaction covers.
+        let answer = |s: usize| {
+            json!({"role": "assistant", "text": format!("Step {s}."), "turn": 1, "tools": ["run_shell"],
+                   "tool_calls": [{"id": format!("lt-{s}"), "name": "run_shell", "done": true, "ok": true, "text": "ok"}]})
+        };
+        let result = json!({"role": "tool", "text": "ok", "turn": 1});
+        let page = json!({"messages": [
+            {"role": "user", "text": "longturn", "q": 1, "covered": true},
+            answer(1), result, answer(2), result,
+            {"role": "mark", "type": "compaction", "after_q": 1, "summary": "So far: steps 1 and 2."},
+            answer(3), result, answer(4), result,
+            {"role": "assistant", "text": "Step 5.", "turn": 1, "ended": "ok"},
+        ]});
+        assert_eq!(steps_of(&thread_of(ui, &page)), want);
+        assert_eq!(super::super::compaction::covered_in(&page), 1);
     }
 
     #[test]

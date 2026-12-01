@@ -412,7 +412,8 @@ mod tests {
         let take = |m: Value| ui.take(&m, &send);
         take(json!({"type": "user", "text": "first", "q": 1}));
         take(json!({"type": "text", "delta": "An answer"}));
-        // Read by the turn at its next step: its bubble stays where it was sent.
+        // Read by the turn at its next step: its bubble stays where it was sent, the step being written goes on over
+        // it.
         take(json!({"type": "queued", "text": "and the tests"}));
         take(json!({"type": "text", "delta": " goes on."}));
         // A command waits whole for the answer's end; two more come too late for the turn.
@@ -425,7 +426,6 @@ mod tests {
                 "user first",
                 "answer",
                 "queued and the tests",
-                "answer",
                 "queued /explain it (later)",
                 "queued then commit",
                 "queued and push"
@@ -444,7 +444,6 @@ mod tests {
                 "user first",
                 "answer",
                 "queued and the tests",
-                "answer",
                 "user /explain it",
                 "answer",
                 "user then commit\nand push"

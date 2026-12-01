@@ -99,6 +99,15 @@ pub fn question_of(items: &[Item], id: u64) -> u64 {
         .unwrap_or(0)
 }
 
+/// Whether the answer at `id` is its turn's last step (the one rated): no answer after it before the next question.
+pub fn last_of_turn(items: &[Item], id: u64) -> bool {
+    let Some(at) = items.iter().position(|i| i.id == id) else { return false };
+    !items[at + 1..]
+        .iter()
+        .take_while(|i| !matches!(&i.kind, Kind::User(q) if !q.taken_in && !q.note))
+        .any(|i| matches!(i.kind, Kind::Assistant(_)))
+}
+
 /// The answer of question `q` the driver keeps its rating on: the last of the answers after it.
 fn answer_of(items: &[Item], q: u64) -> Option<Answer> {
     let mut now = 0;
@@ -148,10 +157,12 @@ fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
     let t = ui.colors;
     let can = ui.state::<Rating>().can;
     let Answer { text, usage, rating, .. } = answer;
+    // Under its turn's last step only (the thread is read last, and only when the rest holds).
     let shown = create_memo(move |_| {
         can.get()
             && text.with(|x| !x.is_empty())
             && (usage.with(Option::is_some) || rating.with(Option::is_some) || !ui.running.get())
+            && ui.items.with(|l| last_of_turn(l, id))
     });
     let told = Told {
         side: ui.scope.create_rw_signal(None),

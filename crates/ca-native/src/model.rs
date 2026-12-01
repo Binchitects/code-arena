@@ -250,8 +250,10 @@ impl Usage {
     }
 }
 
-/// An answer: each of its parts a signal, so a part that changes (a word streamed, a call ended) draws that part
-/// again and nothing else.
+/// A step of an answer: the model's words for it, then the calls it made. A turn's answer is its steps, each an item
+/// of the thread, so the thread draws, weighs and lets go of a long turn a step at a time; what is the turn's own
+/// (its footer, its rating, the files it changed) goes under its last step. Each of its parts a signal, so a part
+/// that changes (a word streamed, a call ended) draws that part again and nothing else.
 #[derive(Clone, Copy)]
 pub struct Answer {
     /// Its words (streamed), its calls, and whether its calls are shown.
@@ -272,6 +274,9 @@ pub struct Answer {
     pub rating: RwSignal<Option<bool>>,
     /// What Code Arena said while it was written (a step skipped, the context compacted), shown with it.
     pub notices: RwSignal<Vec<String>>,
+    /// Its words are all said (the session said `step_end`, or it was read back): words that come after it are the
+    /// next step's, its calls still come to it.
+    pub ended: RwSignal<bool>,
 }
 
 #[derive(Clone)]
@@ -324,6 +329,7 @@ impl Kind {
             model: scope.create_rw_signal(String::new()),
             rating: scope.create_rw_signal(None),
             notices: scope.create_rw_signal(Vec::new()),
+            ended: scope.create_rw_signal(false),
         })
     }
 

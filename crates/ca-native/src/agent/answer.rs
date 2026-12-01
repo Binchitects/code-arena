@@ -1,8 +1,12 @@
-//! An answer in the thread: its calls, each a card (`tools.rs`), then its words. Over them its thinking, as VS
-//! Code's chat draws it: "Thinking… 12 s" open while the model thinks (its newest words in view, with a "Skip
+//! A step of an answer in the thread: its words, then its calls, each a card (`tools.rs`). Over them its thinking,
+//! as VS Code's chat draws it: "Thinking… 12 s" open while the model thinks (its newest words in view, with a "Skip
 //! thinking" pill), folded to "Thought for 12 s" when the answer begins, "Thought process" in a thread read again.
-//! Under a finished answer its footer: copy it, the model, how long the turn took, the tokens it read and wrote
-//! (exact in its tooltip), and its cost when known.
+//! Under a finished answer's last step its footer: copy the answer, the model, how long the turn took, the tokens it
+//! read and wrote (exact in its tooltip), and its cost when known.
+//!
+//! A turn's steps come as the session says them: words (and thinking) until `step_end`, then that step's calls; words
+//! after them begin the next step (`Ui::step`), and a `step_end` with no words before it is a step of calls only. A
+//! thread read back has a step for each answer the session kept, so it shows the same steps.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -23,11 +27,14 @@ use crate::widgets::tip::tooltip;
 
 pub(super) fn view(ui: Ui, answer: Answer, send: Send) -> impl IntoView {
     let Answer { text, tools, .. } = answer;
+    // Told only when it changes, not at each word streamed.
+    let silent = create_memo(move |_| text.with(String::is_empty));
     // Words selected in it may be quoted in a reply (`quotes.rs`).
     super::quotes::around(ui, send.clone(), answer, move |quoting| {
         v_stack((
+            container(crate::prose::answer_quoting(ui, text, Some(quoting)))
+                .style(move |s| s.width_full().min_width(0.0).apply_if(silent.get(), |s| s.hide())),
             super::tools::list(ui, send, tools).style(move |s| s.apply_if(tools.with(|t| t.is_empty()), |s| s.hide())),
-            crate::prose::answer_quoting(ui, text, Some(quoting)),
         ))
         .style(|s| s.gap(8.0).width_full())
         .into_any()
@@ -41,7 +48,7 @@ pub fn register(_ui: Ui, _send: &Send) {
         _ => empty().into_any(),
     });
     slots::add_item(ItemSlot::AnswerFoot, "footer", 20, |ui, _send, item| match &item.kind {
-        Kind::Assistant(answer) => footer(ui, *answer).into_any(),
+        Kind::Assistant(answer) => footer(ui, item.id, *answer).into_any(),
         _ => empty().into_any(),
     });
 }
@@ -51,12 +58,13 @@ pub fn register(_ui: Ui, _send: &Send) {
 pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     match m["type"].as_str().unwrap_or("") {
         "text" => {
-            if let Kind::Assistant(answer) = ui.current().kind {
+            if let Kind::Assistant(answer) = ui.step().kind {
                 answer.text.update(|t| t.push_str(m["delta"].as_str().unwrap_or("")));
             }
         }
+        "step_end" => ui.end_step(),
         "reasoning" => {
-            if let Kind::Assistant(answer) = ui.current().kind {
+            if let Kind::Assistant(answer) = ui.step().kind {
                 let delta = m["delta"].as_str().unwrap_or("");
                 // Thinking again after a call: its words go on after those before, and the block ticks again.
                 let again = answer.thought.with_untracked(Option::is_some);
@@ -85,6 +93,10 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         }
         "turn_end" => {
             ui.running.set(false);
+            // Words after the turn (a command's) are not its last step's.
+            if let Some(Item { kind: Kind::Assistant(answer), .. }) = ui.last_step() {
+                answer.ended.set(true);
+            }
             send(json!({"type": "changes"}));
             // A thinking the session did not say the end of (a face from before) ends with the turn.
             for answer in still_thinking(ui) {
@@ -139,8 +151,8 @@ fn last_answer(ui: Ui) -> Option<Answer> {
     })
 }
 
-/// The answers of the last question that have thought and were not told the end of it: the last answer, and one
-/// before a message sent while it worked (the answer went on under that message's bubble).
+/// The steps of the last question that have thought and were not told the end of it: the last step, and one before
+/// a message read while it worked (the next step went on under that message's bubble).
 fn still_thinking(ui: Ui) -> Vec<Answer> {
     ui.items.with_untracked(|l| {
         l.iter()
@@ -169,41 +181,26 @@ fn finished(answer: Answer, usage: &Value, model: Option<&str>) {
     answer.usage.set(Some(u));
 }
 
-/// An answer's step the session kept, put after the items before it: into the answer it carries on, or a new one.
-pub(super) fn kept(ui: Ui, msg: &Value, items: &mut Vec<Item>, running: bool) {
-    let text = msg["text"].as_str().unwrap_or("").to_string();
-    let reasoning = msg["reasoning"].as_str().unwrap_or("");
-    let tools = super::tools::kept(msg, running);
-    if !matches!(items.last(), Some(Item { kind: Kind::Assistant(_), .. })) {
-        items.push(Item { id: ui.id(), kind: Kind::assistant(ui.scope) });
-    }
-    if let Some(Item { kind: Kind::Assistant(answer), .. }) = items.last() {
-        let Answer { text: t, tools: ts, .. } = *answer;
-        if !text.is_empty() {
-            t.update(|x| {
-                if !x.is_empty() {
-                    x.push_str("\n\n");
-                }
-                x.push_str(&text)
-            });
-        }
-        ts.update(|x| x.extend(tools));
+/// A step the session kept (an answer of the model's, with its calls), as an item of its own: its words all said.
+pub(super) fn kept(ui: Ui, msg: &Value, running: bool) -> Item {
+    let item = Item { id: ui.id(), kind: Kind::assistant(ui.scope) };
+    if let Kind::Assistant(answer) = item.kind {
+        answer.text.set(msg["text"].as_str().unwrap_or("").to_string());
+        answer.tools.set(super::tools::kept(msg, running));
+        answer.ended.set(true);
         // Its thinking, ended: "Thought process" (how long it took is not kept).
-        if !reasoning.is_empty() {
-            answer.reasoning.update(|r| {
-                if !r.is_empty() {
-                    r.push_str("\n\n");
-                }
-                r.push_str(reasoning)
-            });
+        if let Some(reasoning) = msg["reasoning"].as_str().filter(|r| !r.is_empty()) {
+            answer.reasoning.set(reasoning.to_string());
             answer.thought.set(Some(Thought::default()));
         }
-        finished(*answer, &msg["usage"], None);
+        // What its turn used, kept on the turn's last step.
+        finished(answer, &msg["usage"], None);
         // The person's rating of it (`rating.rs`), kept on its last message.
         if let Some(up) = msg["rating"].as_bool() {
             answer.rating.set(Some(up));
         }
     }
+    item
 }
 
 /// How long, as the chat says it: "12 s", "2 min 5 s".
@@ -514,15 +511,17 @@ fn tick(
     });
 }
 
-/// Under a finished answer: copy it, then the model, the time, the tokens (exact in the tooltip) and the cost.
-/// Hidden until its turn has ended.
-fn footer(ui: Ui, answer: Answer) -> impl IntoView {
+/// Under a finished answer: copy it (all its steps' words), then the model, the time, the tokens (exact in the
+/// tooltip) and the cost. Hidden until its turn has ended, and on all but its last step (the one its turn's usage is
+/// set on).
+fn footer(ui: Ui, id: u64, answer: Answer) -> impl IntoView {
     let t = ui.colors;
     let Answer { text, usage, model, .. } = answer;
     let copied = ui.scope.create_rw_signal(false);
     let copy = container(dyn_container(move || copied.get(), |c| icon(if c { "check" } else { "copy" }, 14.0)))
         .on_click_stop(move |_| {
-            let _ = floem::Clipboard::set_contents(text.get_untracked());
+            let words = ui.items.with_untracked(|l| super::thread::answer_words(l, id));
+            let _ = floem::Clipboard::set_contents(words.unwrap_or_else(|| text.get_untracked()));
             if !copied.get_untracked() {
                 copied.set(true);
                 exec_after(Duration::from_millis(1500), move |_| copied.set(false));
@@ -658,7 +657,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_cut_by_a_message_sent_while_it_thinks_ends_its_thinking_too() {
+    fn a_message_sent_while_it_thinks_waits_under_the_step_whose_thinking_goes_on_and_ends() {
         let ui = Ui::new();
         let send: Send = Rc::new(|_| {});
         let take = |m: Value| ui.take(&m, &send);
@@ -677,7 +676,7 @@ mod tests {
                 .collect()
         });
         let done = Some(Thought { ms: 1_000, cut_short: false });
-        assert_eq!(thoughts, [done, done], "both parts of the answer, above and under the bubble");
+        assert_eq!(thoughts, [done], "one step, its thinking ended, the bubble under it");
     }
 
     #[test]
