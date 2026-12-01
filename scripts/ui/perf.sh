@@ -72,7 +72,7 @@
 #                              editor (3 to 11 s) and the chat box (15 to 21 s), how long it took (or, not over in
 #                              time, how much `head` had written: bytes_printed, mib_per_s), whether the container's
 #                              memory limit killed the window (oom_kills, window_alive_at_end), and keys at rest after
-#   longturn.*                 one turn of PERF_STEPS steps (300; agent.maxSteps 100000, yolo), the fake model's
+#   longturn.*                 one turn of PERF_STEPS steps (300, yolo), the fake model's
 #                              "longturn": a paragraph and a call each (run_shell of echo or ls, read_file, a small
 #                              write_file), the last step the answer. The model is held before steps 51, 151 and the
 #                              last: there the memory, keys in the editor and the chat box and a wheel notch (the thread
@@ -1943,13 +1943,13 @@ json.dump({"state": state, "messages_first_seconds": sizes}, open(out, "w"), ind
 print(json.dumps(state))
 PY
 
-# One turn of PERF_STEPS steps (300) in a new container (yolo mode, agent.maxSteps 100000), then the window started
+# One turn of PERF_STEPS steps (300) in a new container (yolo mode), then the window started
 # again on its session (it resumes the last one) three times, the session's `state` measured through a page, and the
 # resumed window looked at.
 longturn() {
   calm
   $u start >/dev/null
-  settings='{"arena.syncChats": false, "mcp.arenaTools": false, "mcp.codeIntelTools": false, "agent.mode": "yolo", "agent.maxSteps": 100000}'
+  settings='{"arena.syncChats": false, "mcp.arenaTools": false, "mcp.coreIntelTools": false, "agent.mode": "yolo"}'
   $u sh "echo '$settings' >/tmp/home/config/settings.json"
   $u restart
   run longturn "$steps"
