@@ -81,6 +81,8 @@ struct Follow {
     /// The thread was made again and is followed: once laid out, steps before those drawn by their weight are drawn
     /// too until those drawn cover the viewport and a screen above it ([`fill`]).
     fill: RwSignal<bool>,
+    /// An item was gone to (a quote's answer): the viewport's next move up is that, not the person reading back.
+    jumped: RwSignal<bool>,
     phase: RwSignal<Phase>,
     /// The block's blink and the dots' count, and whether their timer runs.
     tick: RwSignal<u32>,
@@ -108,6 +110,7 @@ impl crate::ext::State for Follow {
             trimming: s.create_rw_signal(false),
             made: s.create_rw_signal(false),
             fill: s.create_rw_signal(false),
+            jumped: s.create_rw_signal(false),
             phase: s.create_rw_signal(Phase::Idle),
             tick: s.create_rw_signal(0),
             ticking: s.create_rw_signal(false),
@@ -338,9 +341,11 @@ fn trim(ui: Ui, slack: usize) {
     change(f.from, from);
 }
 
-/// An item of the thread is drawn (a step of an answer gone to for a quote): from its step on, the place read kept.
+/// An item of the thread is gone to (a step of an answer, for a quote): drawn from its step on, the place read kept,
+/// and the viewport's move up to it draws nothing more.
 pub(super) fn draw_item(ui: Ui, id: u64) {
     let f = ui.state::<Follow>();
+    change(f.jumped, true);
     let from = ui.items.with_untracked(|l| {
         let n = l.iter().position(|i| i.id == id)?;
         (n < drawn_at(l, f.from.get_untracked())).then(|| from_at(l, step_at(l, n)))
@@ -492,7 +497,13 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
             let view = scroll(list)
                 // A press in the thread (a block's Wrap Lines, a selection) is the person's: the place is no longer
                 // kept from what was put above.
-                .on_event_cont(floem::event::EventListener::PointerDown, move |_| change(f.above, None))
+                .on_event_cont(floem::event::EventListener::PointerDown, move |_| {
+                    change(f.above, None);
+                    change(f.jumped, false);
+                })
+                // The person's wheel, told before the scroll view moves: a move up from it is theirs, even after an
+                // item was gone to that needed no move.
+                .on_event_cont(floem::event::EventListener::PointerWheel, move |_| change(f.jumped, false))
                 .on_scroll(move |r: Rect| scrolled_to(ui, r, list_id.get_size()))
                 .scroll_to(move || {
                     let (n, y) = f.to.get();
@@ -572,6 +583,11 @@ fn scrolled_to(ui: Ui, r: Rect, size: Option<floem::kurbo::Size>) {
     // not the person reading back, and draws nothing more.
     let clamped = laid < told - 0.5 && (r.y1 - laid).abs() < 1.0;
     let up = !clamped && r.y0 < f.top.get_untracked() - 0.5;
+    // Gone up to an item (a quote's answer): not the person reading back either.
+    let jumped = up && f.jumped.get_untracked();
+    if jumped {
+        f.jumped.set(false);
+    }
     let first = f.seen.get_untracked() <= 0.0;
     if let Some(y) = f.moved(r, laid) {
         f.scroll_to(y);
@@ -580,7 +596,7 @@ fn scrolled_to(ui: Ui, r: Rect, size: Option<floem::kurbo::Size>) {
     if first || !f.stick.get_untracked() {
         fill(ui);
     }
-    if up && r.y0 < r.height() && !f.stick.get_untracked() && !f.pending.get_untracked() {
+    if up && !jumped && r.y0 < r.height() && !f.stick.get_untracked() && !f.pending.get_untracked() {
         reveal(ui);
     }
 }
@@ -1290,6 +1306,39 @@ mod tests {
         assert_eq!(trim_to(&l, 0, 0, 620.0, |i| if i.id == 12 { 5000.0 } else { 40.0 }), 8);
         // Short steps: those covering 1240 px are kept, though they weigh more than the most.
         assert_eq!(trim_to(&l, 0, 0, 620.0, |_| 200.0), 6);
+    }
+
+    #[test]
+    fn going_to_a_quotes_answer_near_the_top_draws_nothing_more_until_the_person_scrolls_up() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        let drawn = || ui.items.with_untracked(|l| l.len() - drawn_at(l, f.from.get_untracked()));
+        // Six turns read at their end, the last two drawn.
+        ui.items.set(turns(ui, 6, 20 * 1024));
+        crate::ext::taken(ui, &json!({"type": "turn_end", "ok": true}), &send);
+        f.trimming.set(false);
+        f.resized(3000.0);
+        scrolled_to(ui, viewport(2400.0, 600.0), laid_out(3000.0));
+        assert_eq!(drawn(), 4);
+        // A quote's answer drawn already, near the top: the move up to it draws nothing more.
+        draw_item(ui, 10);
+        scrolled_to(ui, viewport(100.0, 600.0), laid_out(3000.0));
+        assert_eq!((drawn(), f.stick.get_untracked()), (4, false));
+        // The person's next move up there does.
+        scrolled_to(ui, viewport(60.0, 600.0), laid_out(3000.0));
+        assert_eq!(drawn(), 8);
+        // One not drawn: drawn from its step on, the place kept as it is laid out; the move up to it draws no more.
+        f.resized(5000.0);
+        draw_item(ui, 2);
+        assert_eq!(drawn(), 11);
+        let kept = f.resized(9000.0).expect("the place kept");
+        scrolled_to(ui, viewport(kept, 600.0), laid_out(9000.0));
+        scrolled_to(ui, viewport(50.0, 600.0), laid_out(9000.0));
+        assert_eq!(drawn(), 11);
+        scrolled_to(ui, viewport(20.0, 600.0), laid_out(9000.0));
+        assert_eq!(drawn(), 12);
     }
 
     /// A step the session kept: its words, and five calls that gave 4 KB each (what a call's card is drawn with at
