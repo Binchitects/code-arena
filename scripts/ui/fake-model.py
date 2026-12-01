@@ -11,6 +11,8 @@
 # "python" runs a run_code program that lists the folder through `import arena` and sums,
 # "kebab test" adds a test to the heck crate's src/kebab.rs and "misspell" breaks its build (scripts/ui/journey.sh),
 # "build" runs a command with no time limit (some seconds of output; its end is answered with a line),
+# "fail" runs a command that fails (exit code 3), "mixed" is a turn of six steps, some of calls only (a read, a
+# search, two commands, the second failing, an edit and a check),
 # "persian" answers in right-to-left and mixed text,
 # "think" thinks for some seconds before it answers (with its usage), "long code" answers a block of 300 lines,
 # "longturn N" (scripts/ui/perf.sh longturn) is one turn of N steps: each a paragraph and one call (run_shell of
@@ -35,6 +37,19 @@ LT_LOG, LT_HOLD, LT_HELD = "/tmp/longturn.jsonl", "/tmp/longturn.hold", "/tmp/lo
 LT_WORDS = ("Next I check what the last call showed against what the task asks, so that the change stays small and "
             "each file keeps its own shape. The output looked as expected, nothing failed, and the folder still holds "
             "the same files as before. I will look once more before I change anything else in it.")
+
+
+# "mixed": a turn of steps with words and steps of calls only (whose calls join the line before them), a failing
+# command among them: each step's words (empty: none), its tool and its arguments.
+MIXED = [
+    ("I'll read the cart first.", "read_file", {"path": "src/main.rs"}),
+    ("", "grep", {"pattern": "fn", "path": "src"}),
+    ("", "run_shell", {"command": "ls src"}),
+    ("", "run_shell", {"command": "echo 'test cart::total ... FAILED' >&2; exit 101"}),
+    ("The test fails; I'll change the greeting and check again.", "edit_file",
+     {"path": "src/main.rs", "old_string": "\"hello\"", "new_string": "\"hello, cart\""}),
+    ("", "run_shell", {"command": "echo checked"}),
+]
 
 
 def lt_hold(step):
@@ -236,12 +251,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 ev({"content": word + " "})
                 time.sleep(0.2)
             ev({}, "stop")
+        elif last["role"] == "tool" and (last.get("tool_call_id") or "").startswith("mx-"):
+            # "mixed": the next of its steps, each call's id its step's number.
+            step = int(last["tool_call_id"].split("-")[1]) + 1
+            if step < len(MIXED):
+                words, name, args = MIXED[step]
+                if words:
+                    ev({"content": words})
+                ev({"tool_calls": [{"index": 0, "id": f"mx-{step}", "function": {"name": name, "arguments": json.dumps(args)}}]}, "tool_calls")
+            else:
+                ev({"content": "The cart's total is fixed; one check failed, and it is said above."})
+                ev({}, "stop")
         elif last["role"] == "tool":
             ev({"content": "Done."})
             ev({}, "stop")
         elif "(Code Arena: job" in text:
             ev({"content": "The build passed."})
             ev({}, "stop")
+        elif "mixed" in text:
+            words, name, args = MIXED[0]
+            ev({"content": words})
+            ev({"tool_calls": [{"index": 0, "id": "mx-0", "function": {"name": name, "arguments": json.dumps(args)}}]}, "tool_calls")
+        elif "fail" in text:
+            ev({"content": "Running the check."})
+            call("run_shell", {"command": "echo checking; echo 'error: the total is off by one' >&2; exit 3"})
         elif "slowly" in text:
             # Lines that come over a while, as a long run's: its output grows while it is watched.
             for i in range(1, 41):
