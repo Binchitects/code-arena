@@ -88,9 +88,9 @@ pub struct Total {
 }
 
 /// The files an answer's edits changed, each once in the order first edited.
-pub fn totals(tools: &[Tool]) -> Vec<Total> {
+pub fn totals<'a>(tools: impl IntoIterator<Item = &'a Tool>) -> Vec<Total> {
     let mut out: Vec<Total> = Vec::new();
-    for d in tools.iter().filter(|t| t.ok).filter_map(|t| t.diff.as_deref()) {
+    for d in tools.into_iter().filter(|t| t.ok).filter_map(|t| t.diff.as_deref()) {
         match out.iter_mut().find(|f| f.path == d.path) {
             Some(f) => {
                 f.added += d.added;
@@ -422,7 +422,7 @@ fn file_row(ui: Ui, send: Send, f: Total) -> impl IntoView {
 
 /// The agent's compare of a file (what it was before the agent's first change in this run, and is now), else the
 /// file at its first change.
-fn open_compare(ui: Ui, send: &Send, path: &str, first: usize) {
+pub(super) fn open_compare(ui: Ui, send: &Send, path: &str, first: usize) {
     match ui.changes.with_untracked(|cs| cs.iter().find(|c| c.path == path).cloned()) {
         Some(c) => ui.open_changes(&c),
         None => ui.open_at(path, first, send),
@@ -508,11 +508,13 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_with_its_diff_is_not_folded_with_the_calls_around_it() {
-        use crate::agent::calls::{Group, groups};
+    fn an_edit_with_its_diff_is_in_its_steps_line_with_a_chip_of_its_file() {
+        use crate::agent::calls::{Group, chip_words, chips, groups};
         let read = || Tool { name: "read_file".into(), done: true, ok: true, ..Tool::default() };
-        let tools = vec![read(), read(), edit(diff("a", vec![l('+', 0, 1)]), true), read()];
-        assert_eq!(groups(&tools, false), vec![Group::Fold { start: 0, len: 2 }, Group::One(2), Group::One(3)]);
+        let tools = vec![read(), read(), edit(diff("src/a.rs", vec![l('+', 0, 1)]), true), read()];
+        assert_eq!(groups(&tools, false, false), vec![Group::Line]);
+        let line: Vec<&Tool> = tools.iter().collect();
+        assert_eq!(chips(&line).iter().map(chip_words).collect::<Vec<_>>(), ["a.rs +1 \u{2212}0"]);
     }
 
     #[test]

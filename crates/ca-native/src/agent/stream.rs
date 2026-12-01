@@ -152,15 +152,18 @@ pub fn thread_of(ui: Ui, m: &Value) -> Vec<Item> {
         made.session.set(session.to_string());
     }
     let all = made_into(ui, m, |print| had.get_mut(&print).and_then(std::collections::VecDeque::pop_front));
-    let items = all.iter().flat_map(|(_, items)| items.iter().cloned()).collect();
+    let items: Vec<Item> = all.iter().flat_map(|(_, items)| items.iter().cloned()).collect();
     made.items.set(all);
+    // Which steps' calls join the line before them, worked out again: an item found again may have joined another.
+    super::tools::join_all(&items);
     items
 }
 
 /// An earlier page of the thread (`older`), as items: put before those it was last made of, to be found again too.
 pub fn older_of(ui: Ui, m: &Value) -> Vec<Item> {
     let mut all = made_into(ui, m, |_| None);
-    let items = all.iter().flat_map(|(_, items)| items.iter().cloned()).collect();
+    let items: Vec<Item> = all.iter().flat_map(|(_, items)| items.iter().cloned()).collect();
+    super::tools::join_all(&items);
     ui.state::<Made>().items.update(|l| {
         all.append(l);
         *l = all;
@@ -276,7 +279,7 @@ mod tests {
         let first = thread_of(ui, &thread(vec![turn(1, "One."), turn(2, "Two.")], false));
         assert_eq!(first.len(), 6, "a question, its answer and how it ended, twice");
         let Kind::Assistant(one) = first[1].kind else { panic!("an answer") };
-        one.open.set(true);
+        one.open.set(Some(true));
         // The second answer is longer now, and a third turn came.
         let again = thread_of(ui, &thread(vec![turn(1, "One."), turn(2, "Two, and more."), turn(3, "Three.")], false));
         let ids = |items: &[Item]| items.iter().map(|i| i.id).collect::<Vec<_>>();
@@ -284,7 +287,10 @@ mod tests {
         assert_eq!(now[..4], was[..4], "the first turn, and the second's question");
         assert!(now[4..].iter().all(|id| !was.contains(id)), "the answer that changed (and its end), and the new turn");
         let Kind::Assistant(kept) = again[1].kind else { panic!("an answer") };
-        assert!(kept.open.get_untracked() && kept.text.get_untracked() == "One.", "the same answer, as it was left");
+        assert!(
+            kept.open.get_untracked() == Some(true) && kept.text.get_untracked() == "One.",
+            "the same answer, as it was left"
+        );
         // Made from the same messages again: all of it kept, and nothing made for it (no id taken, so no signal
         // made); a call not ended reads otherwise while the turn runs.
         let next = ui.id();

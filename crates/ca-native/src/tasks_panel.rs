@@ -524,11 +524,12 @@ fn status_icon(ui: Ui, status: Memo<String>) -> impl IntoView {
     )
 }
 
-/// The list: those at work, then those that ended.
+/// The list: the commands the agent ran (`agent::activity`), then the tasks at work, then those that ended.
 fn list(ui: Ui, send: Send) -> impl IntoView {
     let (t, st) = (ui.colors, state(ui));
     let any = create_memo(move |_| st.tasks.with(|ts| !ts.is_empty()));
-    dyn_container(
+    let commands = crate::agent::activity::section(ui, send.clone());
+    let tasks = dyn_container(
         move || any.get(),
         move |any| {
             if !any {
@@ -540,15 +541,21 @@ fn list(ui: Ui, send: Send) -> impl IntoView {
             let ended = create_memo(move |_| {
                 st.tasks.with(|ts| ts.iter().filter(|t| !t.working()).map(|t| t.id.clone()).collect::<Vec<_>>())
             });
-            scroll(
-                v_stack((section(ui, send.clone(), "At work", at_work), section(ui, send.clone(), "Ended", ended)))
-                    .style(|s| s.width_full().padding_bottom(10.0)),
-            )
-            .style(|s| s.size_full().min_height(0.0))
-            .into_any()
+            v_stack((section(ui, send.clone(), "At work", at_work), section(ui, send.clone(), "Ended", ended)))
+                .style(|s| s.width_full())
+                .into_any()
         },
     )
-    .style(|s| s.size_full().min_height(0.0))
+    .style(|s| s.width_full());
+    scroll(v_stack((commands, tasks)).style(|s| s.width_full().padding_bottom(10.0)))
+        .style(|s| s.size_full().min_height(0.0))
+}
+
+/// The Tasks view at its list (a task opened is closed): for the Commands list, gone to.
+pub fn back_to_list(ui: Ui) {
+    if state(ui).open.with_untracked(Option::is_some) {
+        back(ui);
+    }
 }
 
 fn section(ui: Ui, send: Send, title: &'static str, ids: Memo<Vec<String>>) -> impl IntoView {

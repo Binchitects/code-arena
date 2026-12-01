@@ -178,7 +178,14 @@ pub fn rings_of(c: &crate::colors::Colors, strong: bool, s: Style) -> Style {
         .class(LabeledRadioButtonClass, ring)
         .class(ToggleButtonClass, ring)
         .class(ListItemClass, ring)
+        .class(FocusRow, ring)
 }
+
+floem::style_class!(
+    /// A row of the window's own that the keys reach and act on (a line of the chat's calls, a card's head, a command
+    /// of the Commands list): it has the focus ring Floem's controls have.
+    pub FocusRow
+);
 
 fn opaque(c: Color, ground: Color) -> Color {
     let a = f64::from(c.a) / 255.0;

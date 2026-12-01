@@ -201,21 +201,27 @@ fn starts(items: &[Item], end: usize) -> Vec<usize> {
     items[..end].iter().enumerate().filter(|(n, i)| *n == 0 || i.begins_turn()).map(|(n, _)| n).collect()
 }
 
+/// Whether an item begins a step of the thread: a request, or an answer's step, but one whose calls are in the line of
+/// the step before it (`Answer::follows`), which goes with that step, so a line is never cut from the step it is in.
+fn begins_step(i: &Item) -> bool {
+    match &i.kind {
+        Kind::User(_) => true,
+        Kind::Assistant(a) => !a.follows.get_untracked(),
+        _ => false,
+    }
+}
+
 /// Where the thread's steps begin before `end`: at its first item, at each request and at each answer (a step of
 /// its turn: its words, then its calls). What comes between them (a notice, the agent's question, a compaction's
-/// mark) goes with the step before it. The thread is drawn, weighed and let go of by these.
+/// mark, a step of calls only whose calls join the line before it) goes with the step before it. The thread is
+/// drawn, weighed and let go of by these.
 fn steps(items: &[Item], end: usize) -> Vec<usize> {
-    items[..end]
-        .iter()
-        .enumerate()
-        .filter(|(n, i)| *n == 0 || matches!(i.kind, Kind::User(_) | Kind::Assistant(_)))
-        .map(|(n, _)| n)
-        .collect()
+    items[..end].iter().enumerate().filter(|(n, i)| *n == 0 || begins_step(i)).map(|(n, _)| n).collect()
 }
 
 /// Where the step that item `n` is part of begins.
 fn step_at(items: &[Item], n: usize) -> usize {
-    items[..=n].iter().rposition(|i| matches!(i.kind, Kind::User(_) | Kind::Assistant(_))).unwrap_or(0)
+    items[..=n].iter().rposition(begins_step).unwrap_or(0)
 }
 
 /// The first of the last whole steps before `end` that weigh at most `most` together (one step at least).
@@ -276,7 +282,7 @@ pub fn kept_steps(items: &[Item], at: usize) -> i64 {
         return 0;
     }
     let turn = turn_of(items, at);
-    items[turn.start..at].iter().filter(|i| matches!(i.kind, Kind::Assistant(_))).count() as i64
+    items[turn.start..at].iter().filter(|i| matches!(i.kind, Kind::Assistant(_)) && begins_step(i)).count() as i64
 }
 
 /// What names the `at`-th item as the first drawn.
@@ -904,7 +910,13 @@ fn item(ui: Ui, i: Item, send: Send) -> impl IntoView {
         }
         Kind::Assistant(answer) => {
             let own = super::question::flashable(ui, i.id, super::answer::view(ui, answer, send.clone()).into_any());
-            around_item(ui, &send, ItemSlot::AnswerTop, with_menu(ui, i.id, own), ItemSlot::AnswerFoot, &i)
+            let all = around_item(ui, &send, ItemSlot::AnswerTop, with_menu(ui, i.id, own), ItemSlot::AnswerFoot, &i);
+            // A step whose calls are all in the line of the step before it, and that says nothing, takes no room.
+            let me = i.clone();
+            let drawn = floem::reactive::create_memo(move |_| super::tools::drawn(&me, ui.running.get()));
+            floem::views::container(all)
+                .style(move |s| s.width_full().min_width(0.0).apply_if(!drawn.get(), |s| s.hide()))
+                .into_any()
         }
         Kind::Compaction { .. } => super::compaction::view(ui, send, &i),
         Kind::Notice(text) => label(move || text.clone())
@@ -1224,6 +1236,37 @@ mod tests {
         assert_eq!(drawn_at(&one, Some(5)), 4);
         assert_eq!(drawn_at(&one, Some(99)), 0, "an item gone: all are drawn");
         assert_eq!(trimmed(&[], 0, DRAWN_MOST), 0);
+    }
+
+    #[test]
+    fn a_line_of_calls_is_never_cut_from_the_step_it_is_drawn_in_when_steps_are_let_go_or_drawn_again() {
+        let ui = Ui::new();
+        let step = |words: &str, output: usize| {
+            let item = Item { id: ui.id(), kind: Kind::assistant(ui.scope) };
+            if let Kind::Assistant(a) = &item.kind {
+                a.text.set(words.into());
+                a.tools.set(vec![crate::model::Tool {
+                    name: "run_shell".into(),
+                    done: true,
+                    ok: true,
+                    text: "x".repeat(output),
+                    ..Default::default()
+                }]);
+            }
+            item
+        };
+        // A step with words, then six of calls only (each 4 KB of output): one line, drawn in the first.
+        let mut l =
+            vec![Item { id: ui.id(), kind: Kind::User(crate::model::Question::of("go")) }, step("Looking.", 4096)];
+        l.extend((0..6).map(|_| step("", 4096)));
+        l.push(step("Done.", 10));
+        super::super::tools::join_all(&l);
+        assert_eq!(steps(&l, l.len()), [0, 1, 8], "the steps that join a line go with the step it is in");
+        assert_eq!((step_at(&l, 5), kept_steps(&l, 8)), (1, 1));
+        // Let go down to 10 KB: the line's step is let go whole, never from within the line.
+        let at = trimmed(&l, 0, 10 * 1024);
+        assert!(at == 1 || at == 8, "drawn from {at}");
+        assert_eq!(revealed(&l, 8, 10 * 1024), 1, "drawn again whole");
     }
 
     #[test]

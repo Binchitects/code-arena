@@ -1202,6 +1202,14 @@ pub static ALL: &[&Setting] = &[
         "Code Arena's code completion as you type (the status bar's Complete): what you type is sent to the model. Your own setting: a project's settings.json cannot turn it on.",
     ),
     &row(
+        "codeArena.chat.toolCalls",
+        Kind::Enum(&["collapsed", "expanded", "hidden"]),
+        "\"collapsed\"",
+        Scope::User,
+        "Code Arena",
+        "How the chat shows the agent's tool calls and commands. collapsed: each step's calls as one line (\"Ran 3 commands, read 4 files\"), its failures pinned under it, opened with a click; expanded: each call's card; hidden: none but those that wait for you or failed, and a line under the turn that opens the Commands list of the Tasks view.",
+    ),
+    &row(
         "codeArena.desktopNotifications",
         Kind::Bool,
         "false",
@@ -1383,7 +1391,7 @@ mod tests {
         for key in OLD {
             assert!(find(key).is_some(), "{key} is not in the schema");
         }
-        assert_eq!(ALL.len(), 155, "a row added here is added to the count; tests/settings_read.rs wants it read");
+        assert_eq!(ALL.len(), 156, "a row added here is added to the count; tests/settings_read.rs wants it read");
         for s in ALL {
             assert!(SECTIONS.contains(&s.section), "{} is under {:?}, which is no section", s.key, s.section);
             assert!(s.env.is_none(), "{} is not read from the environment", s.key);
@@ -1422,6 +1430,14 @@ mod tests {
         assert!(of("editor.rulers").accepts(&json!([80, 120])) && !of("editor.rulers").accepts(&json!(["80"])));
         // An open list of names (a theme of an extension's) is any string.
         assert!(of("workbench.preferredDarkColorTheme").accepts(&json!("Solarized Dark")));
+        // How the chat shows its calls: one of three words, the person's own, collapsed unless said.
+        let calls = of("codeArena.chat.toolCalls");
+        assert_eq!(
+            (calls.scope, calls.section, calls.default_value()),
+            (Scope::User, "Code Arena", json!("collapsed"))
+        );
+        assert!(["collapsed", "expanded", "hidden"].iter().all(|w| calls.accepts(&json!(w))));
+        assert!(!calls.accepts(&json!("folded")) && !calls.accepts(&json!(true)));
     }
 
     #[test]

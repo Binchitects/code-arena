@@ -125,8 +125,19 @@ pub fn fresh(seen: u64, jobs: &[Job]) -> Option<u64> {
     jobs.iter().filter(|j| j.running() && j.id > seen).map(|j| j.id).max()
 }
 
+/// The session's jobs, as its tasks said last (followed): the Commands list of the Tasks view joins its commands'
+/// calls with them (`activity.rs`).
+pub(crate) fn jobs(ui: Ui) -> RwSignal<Vec<Job>> {
+    ui.state::<Bar>().jobs
+}
+
+/// The output asked for of each job, by its id: its last 200 lines.
+pub(crate) fn output(ui: Ui) -> RwSignal<HashMap<u64, String>> {
+    ui.state::<Bar>().output
+}
+
 /// Asks for a job's output.
-fn ask(send: &Send, id: u64) {
+pub(crate) fn ask(send: &Send, id: u64) {
     send(json!({"type": "job_output", "id": id}));
 }
 

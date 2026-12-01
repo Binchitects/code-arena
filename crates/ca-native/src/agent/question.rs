@@ -280,6 +280,12 @@ fn flash(ui: Ui) -> RwSignal<Option<u64>> {
 /// Brings the answer a request's quote is from into view, and flashes it for a moment.
 fn go_to_quote(ui: Ui, at: u64, quote: &str) {
     let Some(answer) = ui.items.with_untracked(|l| quoted_answer(l, at, quote)) else { return };
+    go_to(ui, answer);
+}
+
+/// Brings a step of the thread into view and flashes it for a moment (a quote's answer, a command shown in chat
+/// from the Commands list).
+pub(super) fn go_to(ui: Ui, answer: u64) {
     // An answer of a turn kept but no longer drawn is drawn again first.
     super::thread::draw_item(ui, answer);
     let f = flash(ui);

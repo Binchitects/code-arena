@@ -1,6 +1,7 @@
-//! A step of an answer in the thread: its words, then its calls, each a card (`tools.rs`). Over them its thinking,
-//! as VS Code's chat draws it: "Thinking… 12 s" open while the model thinks (its newest words in view, with a "Skip
-//! thinking" pill), folded to "Thought for 12 s" when the answer begins, "Thought process" in a thread read again.
+//! A step of an answer in the thread: its words, then its calls (`tools.rs`: their line, or their cards). Over them
+//! its thinking, as VS Code's chat draws it: "Thinking… 12 s" open while the model thinks (its newest words in view,
+//! with a "Skip thinking" pill), folded to "Thought for 12 s" when the answer begins, "Thought process" in a thread
+//! read again.
 //! Under a finished answer's last step its footer: copy the answer, the model, how long the turn took, the tokens it
 //! read and wrote (exact in its tooltip), and its cost when known.
 //!
@@ -26,15 +27,17 @@ use crate::state::{Send, Ui};
 use crate::widgets::tip::tooltip;
 
 pub(super) fn view(ui: Ui, answer: Answer, send: Send) -> impl IntoView {
-    let Answer { text, tools, .. } = answer;
+    let text = answer.text;
     // Told only when it changes, not at each word streamed.
     let silent = create_memo(move |_| text.with(String::is_empty));
+    // Its calls hidden when they draw nothing (all in the line of the step before, or hidden), so no gap is left.
+    let calls = create_memo(move |_| super::tools::draws(ui, answer));
     // Words selected in it may be quoted in a reply (`quotes.rs`).
     super::quotes::around(ui, send.clone(), answer, move |quoting| {
         v_stack((
             container(crate::prose::answer_quoting(ui, text, Some(quoting)))
                 .style(move |s| s.width_full().min_width(0.0).apply_if(silent.get(), |s| s.hide())),
-            super::tools::list(ui, send, tools).style(move |s| s.apply_if(tools.with(|t| t.is_empty()), |s| s.hide())),
+            super::tools::list(ui, send, answer).style(move |s| s.apply_if(!calls.get(), |s| s.hide())),
         ))
         .style(|s| s.gap(8.0).width_full())
         .into_any()
