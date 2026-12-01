@@ -287,6 +287,8 @@ fn go_to_quote(ui: Ui, at: u64, quote: &str) {
     exec_after(Duration::from_millis(1200), move |_| {
         if f.get_untracked() == Some(answer) {
             f.set(None);
+            // Brought into view by now, moved up to or not: the next move up is the person's.
+            super::thread::gone_to(ui);
         }
     });
 }

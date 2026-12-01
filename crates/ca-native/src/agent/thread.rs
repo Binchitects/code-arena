@@ -81,7 +81,8 @@ struct Follow {
     /// The thread was made again and is followed: once laid out, steps before those drawn by their weight are drawn
     /// too until those drawn cover the viewport and a screen above it ([`fill`]).
     fill: RwSignal<bool>,
-    /// An item was gone to (a quote's answer): the viewport's next move up is that, not the person reading back.
+    /// An item was gone to (a quote's answer): the viewport's next move up is that, not the person reading back
+    /// (until it is flashed, [`gone_to`]).
     jumped: RwSignal<bool>,
     phase: RwSignal<Phase>,
     /// The block's blink and the dots' count, and whether their timer runs.
@@ -380,6 +381,12 @@ pub(super) fn draw_item(ui: Ui, id: u64) {
         put_above(ui);
         change(f.from, from);
     }
+}
+
+/// The item gone to was brought into view and flashed: whether or not the viewport moved up to it (it moved down,
+/// or was there already), its next move up is the person reading back again, however they scroll.
+pub(super) fn gone_to(ui: Ui) {
+    change(ui.state::<Follow>().jumped, false);
 }
 
 /// The phase a message of the session leads to (none: it does not change it).
@@ -1454,6 +1461,29 @@ mod tests {
         f.above.set(None);
         show_earlier(ui, &send);
         assert_eq!(f.above.get_untracked(), Some(Place { at: None, y: 0.0, content: 9000.0 }));
+    }
+
+    #[test]
+    fn once_a_quotes_answer_is_flashed_the_next_move_up_of_any_kind_is_the_person_reading_back() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        let drawn = || ui.items.with_untracked(|l| l.len() - drawn_at(l, f.from.get_untracked()));
+        // Six turns read at their end, the last two drawn, scrolled up near the top.
+        ui.items.set(turns(ui, 6, 20 * 1024));
+        crate::ext::taken(ui, &json!({"type": "turn_end", "ok": true}), &send);
+        f.trimming.set(false);
+        f.resized(3000.0);
+        scrolled_to(ui, viewport(2400.0, 600.0), laid_out(3000.0));
+        scrolled_to(ui, viewport(1500.0, 600.0), laid_out(3000.0));
+        assert_eq!((drawn(), f.stick.get_untracked()), (4, false));
+        // A quote's answer drawn and in view already: no move up to it. Once it is flashed, one drag of the scrollbar
+        // (no wheel, no press told to the thread) up to within a screen of the top draws the steps kept above.
+        draw_item(ui, 10);
+        gone_to(ui);
+        scrolled_to(ui, viewport(300.0, 600.0), laid_out(3000.0));
+        assert_eq!(drawn(), 8);
     }
 
     /// A step the session kept: its words, and five calls that gave 4 KB each (what a call's card is drawn with at
