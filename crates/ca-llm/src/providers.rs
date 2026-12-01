@@ -19,8 +19,8 @@ pub enum Kind {
 pub enum Cache {
     /// No hint: the provider caches as it does by itself.
     None,
-    /// DashScope's: `cache_control` on the last text part of the system message and of the last message (the
-    /// tools go before the system message and are covered by its mark), with its cache header.
+    /// DashScope's: `cache_control` on the last part of the system message and, in a streamed request, of the last
+    /// message (the tools go before the system message and are covered by its mark), with its cache header.
     DashScope,
     /// OpenAI's: `prompt_cache_key`, the same for every request of a session, so they go to the same cache.
     OpenAiKey,
@@ -292,14 +292,16 @@ fn calls_tools(o: &Map<String, Value>) -> bool {
             .any(|m| m["role"] == "tool" || m["tool_calls"].as_array().is_some_and(|c| !c.is_empty()))
 }
 
-/// DashScope's cache marks: the last text part of the first system message, and of the last message, carries
-/// `cache_control` (a text content becomes one text part). DashScope takes a few marks only: no other is set.
+/// DashScope's cache marks, as qwen-code sets them: the last part of the first system message carries
+/// `cache_control`, and in a streamed request the last part of the last message too (a text content becomes one text
+/// part; an empty one is left as it is). DashScope takes a few marks only: no other is set.
 fn mark_for_dashscope(o: &mut Map<String, Value>) {
+    let streamed = o.get("stream").and_then(Value::as_bool) == Some(true);
     let Some(Value::Array(messages)) = o.get_mut("messages") else { return };
-    let last = messages.len().saturating_sub(1);
+    let last = messages.len().checked_sub(1).filter(|_| streamed);
     let system = messages.iter().position(|m| m.get("role").and_then(Value::as_str) == Some("system"));
     for (i, m) in messages.iter_mut().enumerate() {
-        if !(Some(i) == system || i == last) {
+        if !(Some(i) == system || Some(i) == last) {
             continue;
         }
         let content = match m.get_mut("content") {
@@ -312,7 +314,7 @@ fn mark_for_dashscope(o: &mut Map<String, Value>) {
             _ => None,
         };
         if let Some(Value::Array(parts)) = content
-            && let Some(part) = parts.iter_mut().rev().find(|p| p.get("type").and_then(Value::as_str) == Some("text"))
+            && let Some(part) = parts.last_mut()
         {
             part["cache_control"] = json!({"type": "ephemeral"});
         }
@@ -616,12 +618,17 @@ mod tests {
         assert_eq!(ms[2]["content"], "");
         assert!(b["tools"][0].get("cache_control").is_none(), "DashScope takes no mark on tools");
         assert!(b.get("metadata").is_none() && b.get("prompt_cache_key").is_none());
-        // A picture's message: the mark on its last text part.
+        // A picture's message: the mark on its last part, whatever it is (so the picture is in the cached start).
         let mut pic = conversation();
         pic["messages"][3] = json!({"role": "user", "content": [{"type": "text", "text": "this?"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]});
         let b = openai_body(pic, "qwen-vl", &Thinking::Default, &p, None);
-        assert_eq!(b["messages"][3]["content"][0]["cache_control"], mark);
-        assert!(b["messages"][3]["content"][1].get("cache_control").is_none());
+        assert!(b["messages"][3]["content"][0].get("cache_control").is_none());
+        assert_eq!(b["messages"][3]["content"][1]["cache_control"], mark);
+        // An empty last message is sent as it was: no empty part is made to carry a mark.
+        let mut empty = conversation();
+        empty["messages"][3]["content"] = json!("");
+        let b = openai_body(empty, "qwen-max", &Thinking::Default, &p, None);
+        assert_eq!(b["messages"][3]["content"], "");
     }
 
     #[test]
@@ -648,6 +655,69 @@ mod tests {
             openai_body(conversation(), "glm-4.5", &Thinking::Default, &p, None)["messages"][0]["content"].is_array()
         );
         assert!(openai_body(side, "qwen-max", &Thinking::Default, &p, None)["messages"][0]["content"].is_array());
+    }
+
+    #[test]
+    fn a_request_not_streamed_has_its_system_message_marked_only() {
+        let p = Provider::parse("qwen", &json!({"url": "https://dashscope.aliyuncs.com/compatible-mode"})).expect("p");
+        let mut once = conversation();
+        once["stream"] = json!(false);
+        let b = openai_body(once, "qwen-max", &Thinking::Default, &p, None);
+        assert_eq!(b["messages"][0]["content"][0]["cache_control"], json!({"type": "ephemeral"}));
+        assert_eq!(b["messages"][3]["content"], "fn a() {}", "the last message is not marked");
+        assert_eq!(serde_json::to_string(&b).expect("json").matches("cache_control").count(), 1);
+    }
+
+    /// A body with its DashScope marks taken off: no `cache_control`, and a content of one text part as its text.
+    fn unmarked(mut b: Value) -> Value {
+        for m in b["messages"].as_array_mut().expect("messages") {
+            let Some(Value::Array(parts)) = m.get_mut("content") else { continue };
+            for part in parts.iter_mut() {
+                part.as_object_mut().expect("part").remove("cache_control");
+            }
+            let text = match &parts[..] {
+                [one] if one.as_object().is_some_and(|o| o.len() == 2) && one["type"] == "text" => one["text"].clone(),
+                _ => continue,
+            };
+            m["content"] = text;
+        }
+        b
+    }
+
+    #[test]
+    fn two_requests_on_dashscope_differ_only_at_the_mark_that_moved_and_the_new_tail() {
+        let url = "https://dashscope.aliyuncs.com/compatible-mode";
+        let p = Provider::parse("qwen", &json!({"url": url})).expect("p");
+        let none = Provider::parse("qwen", &json!({"url": url, "cache": "none"})).expect("p");
+        let before = conversation();
+        let mut after = conversation();
+        let ms = after["messages"].as_array_mut().expect("messages");
+        ms.push(json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]}));
+        ms.push(json!({"role": "tool", "tool_call_id": "c2", "content": "fn b() {}"}));
+        let [a, b] = [before.clone(), after.clone()].map(|r| openai_body(r, "qwen-max", &Thinking::Default, &p, None));
+        let bytes = |v: &Value| serde_json::to_string(v).expect("json");
+        // Every field beside the messages is the same, keys in the same order.
+        let beside = |v: &Value| {
+            let mut o = v.as_object().expect("o").clone();
+            o.insert("messages".into(), Value::Null);
+            bytes(&Value::Object(o))
+        };
+        assert_eq!(beside(&a), beside(&b));
+        let (am, bm) = (a["messages"].as_array().expect("a"), b["messages"].as_array().expect("b"));
+        // The messages before the first request's last are the same bytes, its system mark among them.
+        for i in 0..3 {
+            assert_eq!(bytes(&am[i]), bytes(&bm[i]), "message {i}");
+        }
+        // The first request's last was sent marked, as parts; the next sends it as it is, and marks its own last.
+        let mark = json!({"type": "ephemeral"});
+        assert_eq!(am[3]["content"], json!([{"type": "text", "text": "fn a() {}", "cache_control": mark}]));
+        assert_eq!(bm[3]["content"], "fn a() {}");
+        assert_eq!(bm[5]["content"], json!([{"type": "text", "text": "fn b() {}", "cache_control": mark}]));
+        // Their marks taken off, each is the request sent with no hint, byte for byte.
+        for (marked, plain) in [(a, before), (b, after)] {
+            let plain = openai_body(plain, "qwen-max", &Thinking::Default, &none, None);
+            assert_eq!(bytes(&unmarked(marked)), bytes(&plain));
+        }
     }
 
     #[test]
