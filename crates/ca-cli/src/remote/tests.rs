@@ -1,0 +1,282 @@
+//! The SSH launcher against a fake ssh (`scripts/ui/fake-ssh`): the "host" is this machine, in a home folder of the
+//! test's own, so probe, install, start, forward and fetch run as they would over a link.
+
+use std::path::{Path, PathBuf};
+
+use super::*;
+
+/// A host of the test's: its home, and the ssh that reaches it.
+pub struct Host {
+    pub dir: tempfile::TempDir,
+    pub ssh: Ssh,
+}
+
+impl Host {
+    pub fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
+    /// The file that, while it is there, makes the host unreachable.
+    pub fn down(&self) -> PathBuf {
+        self.dir.path().join("down")
+    }
+
+    /// Each ssh run's arguments, one a line.
+    pub fn runs(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("ssh.log")).unwrap_or_default()
+    }
+}
+
+/// The fake ssh, set to reach a home of its own (a script naming it, so no test sets the environment of all).
+pub fn host() -> Host {
+    let dir = tempfile::tempdir().expect("dir");
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).expect("home");
+    let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/ui/fake-ssh");
+    let program = dir.path().join("ssh");
+    let script = format!(
+        "#!/bin/sh\nFAKE_SSH_HOME={} FAKE_SSH_LOG={} FAKE_SSH_DOWN={} FAKE_SSH_DENY={} exec {} \"$@\"\n",
+        quote(&home.display().to_string()),
+        quote(&dir.path().join("ssh.log").display().to_string()),
+        quote(&dir.path().join("down").display().to_string()),
+        quote(&dir.path().join("deny").display().to_string()),
+        quote(&shim.display().to_string()),
+    );
+    write_program(&program, &script);
+    Host { dir, ssh: Ssh { program } }
+}
+
+/// An executable file, written by a program of its own: a file this process held open for writing would be had
+/// by any program another test starts at that moment (until it runs), and running the file would fail then
+/// ("text file busy").
+pub fn write_program(path: &Path, text: &str) {
+    use std::io::Write;
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).expect("dir");
+    }
+    let mut c = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("sh");
+    c.stdin.take().expect("stdin").write_all(text.as_bytes()).expect("write");
+    assert!(c.wait().expect("wait").success(), "{} was not written", path.display());
+}
+
+/// A program that says it is Code Arena `version` (and does nothing else).
+pub fn says_version(version: &str) -> String {
+    format!("#!/bin/sh\n[ \"$1\" = --version ] && echo 'code-arena {version}'\n")
+}
+
+fn target() -> Target {
+    Target::parse("dev@box").expect("target")
+}
+
+#[test]
+fn a_typed_host_is_read_as_ssh_would_and_nothing_is_taken_for_an_option() {
+    assert_eq!(
+        Target::parse(" sara@build.example:2222 "),
+        Ok(Target { user: Some("sara".into()), host: "build.example".into(), port: Some(2222) })
+    );
+    assert_eq!(Target::parse("box").map(|t| t.label()), Ok("box".into()));
+    assert_eq!(Target::parse("[::1]:22").map(|t| t.label()), Ok("[::1]:22".into()));
+    assert_eq!(Target::parse("fe80::1").map(|t| t.host), Ok("fe80::1".into()));
+    for bad in ["", "-oProxyCommand=x", "a b", "box;rm", "@box", "box:0", "box:x", "u@-x"] {
+        assert!(Target::parse(bad).is_err(), "{bad:?}");
+    }
+    assert_eq!(Target::parse("u@h:7").expect("t").args(), ["-p", "7", "--", "u@h"]);
+}
+
+#[test]
+fn the_config_s_hosts_are_listed_without_patterns_and_with_those_it_includes() {
+    let dir = tempfile::tempdir().expect("dir");
+    let ssh = dir.path().join(".ssh");
+    std::fs::create_dir_all(ssh.join("conf.d")).expect("dirs");
+    std::fs::write(
+        ssh.join("config"),
+        "Host *\n  ServerAliveInterval 10\nHost build gpu-box\n  HostName 10.0.0.2\nhost=\"lab\"\nHost !bad *.corp\n\
+         Include conf.d/*\nMatch host x\nHost build\n",
+    )
+    .expect("config");
+    std::fs::write(ssh.join("conf.d").join("work"), "Host work-vm\nHost lab\n").expect("included");
+    assert_eq!(config_hosts(dir.path()), ["build", "gpu-box", "lab", "work-vm"]);
+    assert!(config_hosts(&dir.path().join("none")).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_finds_the_code_arena_of_this_version_and_names_the_others() {
+    let h = host();
+    let p = h.ssh.probe(&target()).await.expect("probe");
+    assert_eq!(p.os, "Linux");
+    assert!(!p.arch.is_empty());
+    assert_eq!(p.home, h.home().display().to_string());
+    assert_eq!(p.program, None);
+    // An older one in ~/.code-arena/bin is named, not used; this version's is.
+    let bin = h.home().join(".code-arena/bin");
+    write_program(&bin.join("code-arena"), &says_version("0.0.1"));
+    let p = h.ssh.probe(&target()).await.expect("probe");
+    assert_eq!(p.program, None);
+    assert_eq!(p.others, [format!("{}: code-arena 0.0.1", bin.join("code-arena").display())]);
+    let ours = bin.join(format!("code-arena-{}", ca_core::VERSION));
+    write_program(&ours, &says_version(ca_core::VERSION));
+    let p = h.ssh.probe(&target()).await.expect("probe");
+    assert_eq!(p.program.as_deref(), Some(ours.display().to_string().as_str()));
+    // Every run asks nothing of the person (BatchMode) and names the host after `--`.
+    for run in h.runs().lines() {
+        assert!(run.contains("BatchMode=yes") && run.contains("-- dev@box"), "{run}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_cannot_be_reached_or_takes_no_key_says_what_to_do() {
+    let h = host();
+    std::fs::write(h.down(), "").expect("down");
+    let e = h.ssh.probe(&target()).await.expect_err("down");
+    assert!(e.starts_with("dev@box could not be reached: "), "{e}");
+    std::fs::remove_file(h.down()).expect("up");
+    std::fs::write(h.dir.path().join("deny"), "").expect("deny");
+    let e = h.ssh.probe(&target()).await.expect_err("denied");
+    assert!(e.contains("Code Arena never types a password") && e.contains("ssh-copy-id dev@box"), "{e}");
+    let e = Ssh { program: h.dir.path().join("no-ssh") }.probe(&target()).await.expect_err("no ssh");
+    assert!(e.contains("is not installed here"), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_is_uploaded_with_its_sum_checked_and_a_package_is_unpacked_there() {
+    let h = host();
+    let v = ca_core::VERSION;
+    let builds = h.dir.path().join("builds");
+    // The program alone.
+    let program = builds.join(format!("code-arena-{v}-linux-x64-static"));
+    write_program(&program, &says_version(v));
+    assert_eq!(local_build("linux-x64-static", &[builds.clone()]), Some(program.clone()));
+    let put = h.ssh.install(&target(), &program).await.expect("installed");
+    let there = h.home().join(format!(".code-arena/bin/code-arena-{v}"));
+    assert_eq!(put, there.display().to_string());
+    assert_eq!(std::fs::read(&there).expect("there"), std::fs::read(&program).expect("here"));
+    assert!(h.ssh.probe(&target()).await.expect("probe").program.is_some());
+    std::fs::remove_file(&there).expect("gone");
+
+    // The release's package, as downloaded beside its SHA256SUMS: found first, unpacked on the host.
+    let name = format!("code-arena-{v}-linux-x64-static");
+    let stage = h.dir.path().join("stage").join(&name);
+    write_program(&stage.join("code-arena"), &says_version(v));
+    std::fs::write(stage.join("README.txt"), "read me").expect("readme");
+    let package = builds.join(format!("{name}.tar.gz"));
+    let made = std::process::Command::new("tar")
+        .arg("-czf")
+        .arg(&package)
+        .arg("-C")
+        .arg(stage.parent().expect("stage"))
+        .arg(&name)
+        .status()
+        .expect("tar");
+    assert!(made.success());
+    let sum = sha256_of(&package).expect("sum");
+    std::fs::write(builds.join("SHA256SUMS"), format!("{sum}  {name}.tar.gz\n")).expect("sums");
+    assert_eq!(local_build("linux-x64-static", &[builds.clone()]), Some(package.clone()));
+    h.ssh.install(&target(), &package).await.expect("installed");
+    assert_eq!(std::fs::read(&there).expect("there"), std::fs::read(stage.join("code-arena")).expect("here"));
+    let left: Vec<_> = std::fs::read_dir(h.home().join(".code-arena/bin")).expect("bin").flatten().collect();
+    assert_eq!(left.len(), 1, "nothing but the program is left: {left:?}");
+
+    // A package that is not the one its list names is not sent.
+    std::fs::write(builds.join("SHA256SUMS"), format!("{}  {name}.tar.gz\n", "0".repeat(64))).expect("sums");
+    let runs = h.runs().lines().count();
+    let e = h.ssh.install(&target(), &package).await.expect_err("refused");
+    assert!(e.contains("is not the file its SHA256SUMS names"), "{e}");
+    assert_eq!(h.runs().lines().count(), runs, "no ssh was run");
+}
+
+#[test]
+fn a_host_with_nothing_to_upload_is_told_what_to_install() {
+    let t = target();
+    let linux = Probe { os: "Linux".into(), arch: "x86_64".into(), ..Probe::default() };
+    let e = what_to_install(&t, &linux, &[PathBuf::from("/data/remote")]);
+    assert!(e.contains("code-arena-") && e.contains("-linux-x64-static.tar.gz") && e.contains("/data/remote"), "{e}");
+    let mac = Probe { os: "Darwin".into(), arch: "arm64".into(), ..Probe::default() };
+    let e = what_to_install(&t, &mac, &[]);
+    assert!(e.starts_with("dev@box runs macOS (arm64): install Code Arena"), "{e}");
+    assert_eq!(static_rid("Linux", "aarch64"), Some("linux-arm64-static"));
+    assert_eq!(static_rid("Darwin", "arm64"), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_session_is_started_with_its_folder_and_session_quoted_for_the_host() {
+    let h = host();
+    let program = h.home().join("bin/code-arena");
+    write_program(&program, "#!/bin/sh\nfor a in \"$@\"; do echo \"[$a]\"; done\n");
+    let out = h
+        .ssh
+        .session(&target(), &program.display().to_string(), Some("/srv/my app's"), Some("s-1"), false)
+        .output()
+        .await
+        .expect("ran");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "[ide]\n[--stdio]\n[-C]\n[/srv/my app's]\n[--resume]\n[s-1]\n");
+    let out = h.ssh.session(&target(), &program.display().to_string(), None, None, true).output().await.expect("ran");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "[ide]\n[--stdio]\n[--folders]\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_port_of_the_host_s_is_forwarded_here_and_its_link_rewritten() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let h = host();
+    // The host's dev server: it counts who connects, and answers each.
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = server.local_addr().expect("addr").port();
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = server.accept().await {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut b = [0u8; 5];
+                if c.read_exact(&mut b).await.is_ok() {
+                    let _ = c.write_all(b"pong").await;
+                }
+            });
+        }
+    });
+    let (local, child) = h.ssh.forward(&target(), port).await.expect("forwarded");
+    // The host's port is taken here (the host is this machine): another is given.
+    assert_ne!(local, port);
+    let mut c = tokio::net::TcpStream::connect(("127.0.0.1", local)).await.expect("connects");
+    c.write_all(b"ping\n").await.expect("write");
+    let mut got = String::new();
+    c.read_to_string(&mut got).await.expect("read");
+    assert_eq!(got, "pong");
+    // Seeing the forward open reached nobody on the host: the one connection is the test's.
+    assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+    drop(child);
+    let url = format!("http://localhost:{port}/app?x=1#top");
+    assert_eq!(local_port(&url), Some(port));
+    assert_eq!(forwarded_url(&url, local), format!("http://127.0.0.1:{local}/app?x=1#top"));
+    assert!(h.runs().contains(&format!("-L 127.0.0.1:{local}:localhost:{port}")), "{}", h.runs());
+}
+
+#[test]
+fn only_links_to_the_host_s_own_machine_are_forwarded() {
+    assert_eq!(local_port("http://127.0.0.1:5173"), Some(5173));
+    assert_eq!(local_port("https://[::1]:8443/x"), Some(8443));
+    assert_eq!(local_port("http://app.localhost:3000/"), Some(3000));
+    assert_eq!(local_port("http://0.0.0.0:8000"), Some(8000));
+    assert_eq!(local_port("http://localhost/"), None);
+    assert_eq!(local_port("https://example.com:3000/"), None);
+    assert_eq!(local_port("file:///tmp/x"), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_of_the_host_s_is_fetched_and_a_folder_or_a_large_file_is_not() {
+    let h = host();
+    std::fs::write(h.home().join("chart.png"), b"\x89PNG data").expect("file");
+    std::fs::create_dir(h.home().join("out")).expect("folder");
+    let to = h.dir.path().join("copy.png");
+    let whole = |n: &str| h.home().join(n).display().to_string();
+    h.ssh.fetch(&target(), &whole("chart.png"), &to, 1024).await.expect("fetched");
+    assert_eq!(std::fs::read(&to).expect("copy"), b"\x89PNG data");
+    let e = h.ssh.fetch(&target(), &whole("out"), &to, 1024).await.expect_err("folder");
+    assert!(e.contains("is a folder on dev@box"), "{e}");
+    let e = h.ssh.fetch(&target(), &whole("chart.png"), &to, 4).await.expect_err("large");
+    assert!(e.contains("is larger than"), "{e}");
+}

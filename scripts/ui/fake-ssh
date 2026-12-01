@@ -1,0 +1,58 @@
+#!/bin/sh
+# A stand-in for ssh, for tests and the UI harness: the "host" is this machine. It takes ssh's options as Code Arena
+# gives them, runs the remote command here in sh with HOME set to FAKE_SSH_HOME (never the real home), and for
+# `-N -L [bind:]LOCAL:HOST:PORT` relays LOCAL here to HOST:PORT (perl, which the build and UI images have).
+#
+#   FAKE_SSH_HOME   the host's home (required)
+#   FAKE_SSH_LOG    each run's arguments are appended to it, one run a line
+#   FAKE_SSH_DOWN   when this file exists the host cannot be reached (exit 255, as ssh)
+#   FAKE_SSH_DENY   when this file exists the host takes no key (exit 255, as ssh)
+set -u
+[ -n "${FAKE_SSH_HOME:-}" ] || { echo "fake-ssh: FAKE_SSH_HOME is not set" >&2; exit 255; }
+[ -n "${FAKE_SSH_LOG:-}" ] && printf '%s\n' "$*" >>"$FAKE_SSH_LOG"
+nocmd=0 forward="" dest=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    -N) nocmd=1; shift ;;
+    -L) forward=$2; shift 2 ;;
+    -o | -p | -S | -i | -F | -J | -l | -O | -E) shift 2 ;;
+    --) dest=${2:-}; shift 2; break ;;
+    -*) shift ;;
+    *) dest=$1; shift; break ;;
+  esac
+done
+[ -n "$dest" ] || { echo "usage: ssh destination [command]" >&2; exit 255; }
+if [ -n "${FAKE_SSH_DOWN:-}" ] && [ -e "$FAKE_SSH_DOWN" ]; then
+  echo "ssh: connect to host $dest port 22: Connection refused" >&2
+  exit 255
+fi
+if [ -n "${FAKE_SSH_DENY:-}" ] && [ -e "$FAKE_SSH_DENY" ]; then
+  echo "$dest: Permission denied (publickey)." >&2
+  exit 255
+fi
+if [ "$nocmd" = 1 ]; then
+  [ -n "$forward" ] || exit 0
+  # [bind:]LOCAL:HOST:PORT
+  set -- $(echo "$forward" | tr ':' ' ')
+  [ $# -eq 4 ] && shift
+  lport=$1 rhost=$2 rport=$3
+  [ "$rhost" = localhost ] && rhost=127.0.0.1
+  exec perl -MIO::Socket::INET -e '
+    my ($lp, $rh, $rp) = @ARGV;
+    my $l = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $lp, Listen => 16, ReuseAddr => 1)
+      or do { print STDERR "bind [127.0.0.1]:$lp: $!\n"; exit 255 };
+    $SIG{CHLD} = "IGNORE";
+    while (my $c = $l->accept) {
+      if (fork == 0) {
+        my $r = IO::Socket::INET->new(PeerAddr => $rh, PeerPort => $rp) or exit 1;
+        if (fork == 0) { while (sysread($c, my $b, 65536)) { syswrite($r, $b) } shutdown($r, 1); exit 0 }
+        while (sysread($r, my $b, 65536)) { syswrite($c, $b) }
+        shutdown($c, 1);
+        exit 0;
+      }
+      close $c;
+    }' "$lport" "$rhost" "$rport"
+fi
+# ssh gives the host's shell the command's words joined by spaces; the session starts in the home folder.
+cd "$FAKE_SSH_HOME" || exit 255
+HOME=$FAKE_SSH_HOME exec sh -c "$*"

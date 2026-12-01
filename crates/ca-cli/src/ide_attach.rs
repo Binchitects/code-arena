@@ -343,7 +343,7 @@ async fn upload(sh: Shared, m: Value) {
 }
 
 /// The system's own dialog for choosing files: the paths chosen (none when it was cancelled).
-fn pick() -> Result<Vec<String>, String> {
+pub(crate) fn pick() -> Result<Vec<String>, String> {
     use std::process::Command;
     let lines = |o: std::process::Output| -> Vec<String> {
         if !o.status.success() {

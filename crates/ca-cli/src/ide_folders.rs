@@ -486,7 +486,7 @@ fn folder_of(path: &str, home: Option<&Path>) -> Result<PathBuf, String> {
 }
 
 /// The folders kept, the latest first; none when the file is not there or not read.
-fn read(data: &Path) -> Vec<String> {
+pub(crate) fn read(data: &Path) -> Vec<String> {
     std::fs::read_to_string(data.join(FILE))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())

@@ -452,6 +452,16 @@ pub static PLUGINS: Setting = Setting {
     section: "Plugins",
 };
 
+pub static REMOTE_SEND_KEY: Setting = Setting {
+    key: "remote.sendKey",
+    kind: Kind::StringList,
+    default: "[]",
+    description: "The SSH hosts (as you connect to them: a Host of ~/.ssh/config, or user@host[:port]) this computer's Arena key is sent to when a window connects, over the SSH link only and kept in the host's memory for that run; any other host uses its own code-arena login. Only list hosts you alone use.",
+    scope: Scope::User,
+    env: None,
+    section: "Remote",
+};
+
 pub static SERVER_WAIT: Setting = Setting {
     key: "mcp.startWait",
     kind: Kind::Integer { min: 0, max: 120 },
@@ -543,6 +553,7 @@ pub static ALL: &[&Setting] = &[
     &PLAN_SECOND_READING,
     &HOOKS,
     &PLUGINS,
+    &REMOTE_SEND_KEY,
     &OUTPUT_STYLE,
     &COMPAT_AGENTS,
     &COLOR_THEME,
