@@ -78,6 +78,9 @@ struct Follow {
     /// The thread was just made again (`state`): until it is trimmed, only its last turns are drawn, so the turns
     /// before them are never built.
     made: RwSignal<bool>,
+    /// The thread was made again and is followed: once laid out, steps before those drawn by their weight are drawn
+    /// too until those drawn cover the viewport and a screen above it ([`fill`]).
+    fill: RwSignal<bool>,
     phase: RwSignal<Phase>,
     /// The block's blink and the dots' count, and whether their timer runs.
     tick: RwSignal<u32>,
@@ -104,6 +107,7 @@ impl crate::ext::State for Follow {
             from: s.create_rw_signal(None),
             trimming: s.create_rw_signal(false),
             made: s.create_rw_signal(false),
+            fill: s.create_rw_signal(false),
             phase: s.create_rw_signal(Phase::Idle),
             tick: s.create_rw_signal(0),
             ticking: s.create_rw_signal(false),
@@ -482,11 +486,7 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
                 .style(|s| s.flex_col().width_full().gap(16.0)),
                 tail(ui),
             ))
-            .on_resize(move |r: Rect| {
-                if let Some(y) = f.resized(r.height()) {
-                    f.scroll_to(y);
-                }
-            })
+            .on_resize(move |r: Rect| list_laid(ui, r.height()))
             .style(|s| s.flex_col().width_full().padding_horiz(16.0).padding_vert(12.0).gap(GAP));
             let list_id = list.id();
             let view = scroll(list)
@@ -505,6 +505,58 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
     .style(move |s| s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0).width_full())
 }
 
+/// The thread's list laid out `height` high: where the viewport goes, and in a thread made again, whether more of it is
+/// drawn ([`fill`]).
+fn list_laid(ui: Ui, height: f64) {
+    let f = ui.state::<Follow>();
+    if let Some(y) = f.resized(height) {
+        f.scroll_to(y);
+    }
+    fill(ui);
+}
+
+/// A thread made again (`state`: a session opened again, a face that came late) is drawn from its last steps by their
+/// weight before any of it is laid out, and a few heavy steps can be a short part of a screen (a call's output weighs
+/// up to 4 KB, and its card is a line). Once it is laid out, the steps before them are drawn too, as many as the
+/// steps drawn are high on average, until those drawn cover the viewport and a screen above it, as a trim keeps them
+/// ([`on_screen`]), or none is kept. Only while it is followed: the person scrolling ends it.
+fn fill(ui: Ui) {
+    let f = ui.state::<Follow>();
+    if !f.fill.get_untracked() {
+        return;
+    }
+    let (seen, content) = (f.seen.get_untracked(), f.content.get_untracked());
+    // Not in a viewport yet: once it is.
+    if seen <= 0.0 || content <= 0.0 {
+        return;
+    }
+    let more = (f.stick.get_untracked() && f.asked.get_untracked().is_none() && content < 2.0 * seen)
+        .then(|| {
+            ui.items.with_untracked(|l| {
+                let at = drawn_at(l, f.from.get_untracked());
+                let kept = steps(l, at);
+                let drawn = steps(l, l.len()).len() - kept.len();
+                let each = content / drawn.max(1) as f64;
+                let more = ((2.0 * seen - content) / each).ceil().max(1.0) as usize;
+                (at > 0).then(|| from_at(l, kept[kept.len().saturating_sub(more)]))
+            })
+        })
+        .flatten();
+    match more {
+        Some(from) => change(f.from, from),
+        None => f.fill.set(false),
+    }
+}
+
+/// The views kept for the thread made again: those of the items it draws. An item made from the same messages as
+/// before is that item, and its view is kept as it was (not built again, so not told again); the others' are gone.
+fn keep_views(ui: Ui) {
+    let f = ui.state::<Follow>();
+    let drawn: std::collections::HashSet<u64> =
+        ui.items.with_untracked(|l| l[first_drawn(f, l)..].iter().map(|i| i.id).collect());
+    f.views.update(|v| v.retain(|id, _| drawn.contains(id)));
+}
+
 /// The thread's viewport moved or changed size (`r`), within the list as laid out now (`size`; none: not laid out,
 /// its height as last told): whether it still follows and where it goes; read back up to within a screen of its top,
 /// the steps kept above are drawn (the session's earlier turns are asked for by 'Show earlier' only).
@@ -520,8 +572,13 @@ fn scrolled_to(ui: Ui, r: Rect, size: Option<floem::kurbo::Size>) {
     // not the person reading back, and draws nothing more.
     let clamped = laid < told - 0.5 && (r.y1 - laid).abs() < 1.0;
     let up = !clamped && r.y0 < f.top.get_untracked() - 0.5;
+    let first = f.seen.get_untracked() <= 0.0;
     if let Some(y) = f.moved(r, laid) {
         f.scroll_to(y);
+    }
+    // Its first viewport: a thread made again draws more if it covers too little of it; scrolled up, it does not.
+    if first || !f.stick.get_untracked() {
+        fill(ui);
     }
     if up && r.y0 < r.height() && !f.stick.get_untracked() && !f.pending.get_untracked() {
         reveal(ui);
@@ -796,6 +853,9 @@ pub fn register(_ui: Ui, _send: &Send) {
     // Once the thread holds what a message made of it.
     crate::ext::after("thread", |ui, m, _| match m["type"].as_str() {
         Some("state" | "user" | "turn_end") => {
+            if m["type"] == "state" {
+                keep_views(ui);
+            }
             trim(ui, 0);
             ui.state::<Follow>().made.set(false);
         }
@@ -860,8 +920,8 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             // Made first: what draws the thread, told `from` is gone, still holds the old items, and must draw only
             // their last turns, never every turn kept.
             f.made.set(true);
+            f.fill.set(true);
             change(f.from, None);
-            f.views.update(HashMap::clear);
             change(f.phase, if m["running"] == true { Phase::Working } else { Phase::Idle });
             f.follow_on();
         }
@@ -1230,6 +1290,124 @@ mod tests {
         assert_eq!(trim_to(&l, 0, 0, 620.0, |i| if i.id == 12 { 5000.0 } else { 40.0 }), 8);
         // Short steps: those covering 1240 px are kept, though they weigh more than the most.
         assert_eq!(trim_to(&l, 0, 0, 620.0, |_| 200.0), 6);
+    }
+
+    /// A step the session kept: its words, and five calls that gave 4 KB each (what a call's card is drawn with at
+    /// most), as a `state` says it.
+    fn heavy_step(turn: u64, step: usize) -> Value {
+        let calls: Vec<Value> = (0..5)
+            .map(|c| {
+                let id = format!("c{turn}-{step}-{c}");
+                json!({"id": id, "name": "run_shell", "subject": "ls", "done": true, "ok": true, "text": "o".repeat(4000)})
+            })
+            .collect();
+        json!({"role": "assistant", "text": "w".repeat(250), "turn": turn, "tool_calls": calls})
+    }
+
+    /// The list laid out as the window would, each item drawn `each` high, until it draws no more: how high it is.
+    fn lay_out(ui: Ui, each: f64) -> f64 {
+        let f = ui.state::<Follow>();
+        for _ in 0..50 {
+            let (at, _) = drawn_of(ui);
+            let before = f.from.get_untracked();
+            let h = ui.items.with_untracked(|l| (l.len() - at) as f64 * (each + GAP));
+            list_laid(ui, h);
+            if f.from.get_untracked() == before {
+                return h;
+            }
+        }
+        panic!("it never stops drawing more");
+    }
+
+    #[test]
+    fn a_thread_made_again_of_heavy_short_steps_draws_as_many_as_cover_two_screens_once_laid_out() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        // A viewport 620 high, each step laid out 60 high (a paragraph and its five calls folded into a line): one
+        // step weighs some 26 KB, so by weight alone one step (and not its request) is drawn, 76 px of 620.
+        let seen = 620.0;
+        f.seen.set(seen);
+        HEIGHT.set(Some(60.0));
+        let mut messages = vec![json!({"role": "user", "text": "longturn", "q": 1})];
+        messages.extend((0..40).map(|s| heavy_step(1, s)));
+        let state = |running: bool, messages: &[Value]| {
+            json!({"type": "state", "session": "s1", "running": running, "earlier": 0, "first_turn": 1,
+                "messages": messages})
+        };
+        // Opened again, the turn over: drawn by weight, then once laid out as many as cover two screens, no more.
+        ui.take(&state(false, &messages), &send);
+        assert_eq!(drawn_of(ui).0, 40, "before it is laid out: by weight");
+        let px = lay_out(ui, 60.0);
+        assert!(px >= 2.0 * seen && px < 2.0 * seen + 2.0 * (60.0 + GAP), "{px} px drawn");
+        assert!(!f.fill.get_untracked());
+        // Made again of the same messages (its items found again): the same.
+        ui.take(&state(false, &messages), &send);
+        let again = lay_out(ui, 60.0);
+        assert!(again >= 2.0 * seen && again < 2.0 * seen + 2.0 * (60.0 + GAP), "{again} px drawn");
+        // A face that comes while the next turn runs: the thread before it, then the turn's steps said again.
+        ui.take(&state(true, &messages), &send);
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "more", "q": 2, "replay": true}));
+        take(json!({"type": "turn_start", "replay": true}));
+        for s in 0..3 {
+            take(json!({"type": "text", "delta": "w".repeat(250), "replay": true}));
+            take(json!({"type": "step_end", "replay": true}));
+            for c in 0..5 {
+                let id = format!("r{s}-{c}");
+                take(json!({"type": "tool_start", "id": id, "name": "run_shell", "subject": "ls", "replay": true}));
+                take(json!({"type": "tool_end", "id": id, "name": "run_shell", "ok": true, "text": "o".repeat(4000),
+                    "replay": true}));
+            }
+        }
+        let running = lay_out(ui, 60.0);
+        assert!(running >= 2.0 * seen, "{running} px drawn while it runs");
+        // Its next steps let go of what is above two screens again.
+        for s in 3..40 {
+            take(json!({"type": "text", "delta": "w".repeat(250)}));
+            take(json!({"type": "step_end"}));
+            take(json!({"type": "tool_start", "id": format!("n{s}"), "name": "run_shell", "subject": "ls"}));
+            take(json!({"type": "tool_end", "id": format!("n{s}"), "name": "run_shell", "ok": true,
+                "text": "o".repeat(4000)}));
+            let px = lay_out(ui, 60.0);
+            assert!(px >= 2.0 * seen, "{px} px drawn at step {s}");
+        }
+        assert!(drawn_of(ui).0 > 41, "earlier steps went again");
+        // Scrolled up before it was laid out (no views let go meanwhile): nothing more is drawn for it.
+        ui.take(&state(false, &messages), &send);
+        let (at, _) = drawn_of(ui);
+        f.trimming.set(false);
+        change(f.stick, false);
+        list_laid(ui, 76.0);
+        assert_eq!((drawn_of(ui).0, f.fill.get_untracked()), (at, false));
+        HEIGHT.set(None);
+    }
+
+    #[test]
+    fn a_thread_made_again_keeps_the_views_of_the_items_it_found_again_and_draws() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        let mut messages = vec![json!({"role": "user", "text": "longturn", "q": 1})];
+        messages.extend((0..3).map(|s| heavy_step(1, s)));
+        let state = |messages: &[Value]| json!({"type": "state", "session": "s1", "messages": messages});
+        ui.take(&state(&messages), &send);
+        let ids: Vec<u64> = ui.items.with_untracked(|l| l.iter().map(|i| i.id).collect());
+        // Each drawn, its view kept as the thread's list builds it.
+        let views: HashMap<u64, ViewId> = ids.iter().map(|&id| (id, ViewId::new())).collect();
+        f.views.set(views.clone());
+        // Made again of the same messages: its items are found again, and the list keeps the view of each it still
+        // draws (by weight, the last step) without building it again, so it is still known how high it is laid out.
+        ui.take(&state(&messages), &send);
+        assert_eq!(ui.items.with_untracked(|l| l.iter().map(|i| i.id).collect::<Vec<_>>()), ids);
+        let last = ids[3];
+        assert_eq!(f.views.get_untracked(), HashMap::from([(last, views[&last])]));
+        // Made of its request and first step only: that step is found again, but its view went when it was no longer
+        // drawn, so none is kept (the list builds it again, and so tells it).
+        ui.take(&state(&messages[..2]), &send);
+        assert!(f.views.get_untracked().is_empty());
     }
 
     /// Where the drawn items begin, and the weight of those drawn.
