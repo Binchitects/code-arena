@@ -213,10 +213,106 @@ pub fn pieces(system: &str, history: &[Message], notes: &[bool], tools: &[ToolDe
 /// Words that mark a line worth keeping when a result is condensed.
 const KEY_WORDS: &[&str] = &["error", "warning", "failed", "panicked", "exception", "traceback", "fatal", "fail:"];
 
+/// How a used result begins once it is condensed.
+pub(crate) const SUMMARISED: &str = "(Summarised";
+/// How a result cleared from the window begins.
+pub(crate) const CLEARED: &str = "(Cleared";
+/// The line of a condensed result that names its handle, up to the handle.
+const CONDENSED_KEPT: &str = "(It is kept whole as ";
+/// A cleared result's line, up to its size, and from its size up to its handle.
+const CLEARED_LINE: &str = "(Cleared to make room in the window: this result (";
+const CLEARED_KEPT: &str = " characters) is kept as ";
+/// A big result's view: the line that says how much is not shown, up to that count, then up to the handle.
+const VIEW_GAP: &str = "… ";
+const VIEW_NOT_SHOWN: &str = " lines not shown (";
+const VIEW_KEPT: &str = " characters in all). It is kept as ";
+/// The lines a view shows of a big result's start and of its end.
+const VIEW_HEAD: usize = 80;
+const VIEW_TAIL: usize = 40;
+
+/// A big result as the model reads it: its start and its end, and how to read the rest by its handle.
+pub fn aside_view(text: &str, handle: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let head: Vec<&str> = lines.iter().take(VIEW_HEAD).copied().collect();
+    let tail: Vec<&str> = lines.iter().skip(lines.len().saturating_sub(VIEW_TAIL).max(head.len())).copied().collect();
+    let shown = |v: &[&str]| v.iter().map(|l| l.chars().take(300).collect::<String>()).collect::<Vec<_>>().join("\n");
+    let not_shown = lines.len().saturating_sub(head.len() + tail.len());
+    format!(
+        "{}\n{VIEW_GAP}{not_shown}{VIEW_NOT_SHOWN}{}{VIEW_KEPT}{handle}: read_result {{\"id\":\"{handle}\",\"from\":{},\"lines\":200}} reads on, and {{\"id\":\"{handle}\",\"find\":\"text\"}} gives the lines that hold some text.\n{}",
+        shown(&head),
+        text.len(),
+        head.len() + 1,
+        shown(&tail)
+    )
+}
+
+/// What the model reads of a result cleared from the window: how to read it again by its handle.
+pub fn cleared(chars: usize, handle: Option<&str>) -> String {
+    match handle {
+        Some(h) => format!("{CLEARED_LINE}{chars}{CLEARED_KEPT}{h}. read_result {{\"id\":\"{h}\"}} reads it again.)"),
+        None => format!("(Cleared to make room in the window: this result had {chars} characters.)"),
+    }
+}
+
+/// A handle as Code Arena names one: `r` and a number, up to `end`.
+fn handle_at(s: &str, end: char) -> Option<&str> {
+    let (h, _) = s.split_once(end)?;
+    (h.len() > 1 && h.starts_with('r') && h[1..].bytes().all(|b| b.is_ascii_digit())).then_some(h)
+}
+
+fn number(s: &str) -> Option<usize> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// A view's gap line where [`aside_view`] puts it, after the head (all of a result of fewer lines, and then nothing
+/// is left out): its place, how many lines it leaves out, and the handle.
+fn view_gap<'a>(lines: &[&'a str]) -> Option<(usize, usize, &'a str)> {
+    lines.iter().take(VIEW_HEAD + 1).enumerate().find_map(|(i, l)| {
+        let (n, rest) = l.strip_prefix(VIEW_GAP)?.split_once(VIEW_NOT_SHOWN)?;
+        let (chars, rest) = rest.split_once(VIEW_KEPT)?;
+        let n = number(n)?;
+        number(chars)?;
+        (i == VIEW_HEAD || n == 0).then_some((i, n, handle_at(rest, ':')?))
+    })
+}
+
+/// The handle a result the model reads names already, where Code Arena wrote it: a big result's view, a condensed
+/// result, a cleared one. Condensing or clearing it again reuses that handle, which holds the whole result (a new
+/// one would hold only what the model read of it).
+pub fn kept_handle(content: &str) -> Option<&str> {
+    if let Some(rest) = content.strip_prefix(CLEARED_LINE) {
+        let (chars, rest) = rest.split_once(CLEARED_KEPT)?;
+        number(chars)?;
+        return handle_at(rest, '.');
+    }
+    if content.starts_with(SUMMARISED) {
+        return handle_at(content.lines().last()?.strip_prefix(CONDENSED_KEPT)?, ':');
+    }
+    view_gap(&content.lines().collect::<Vec<_>>()).map(|(_, _, h)| h)
+}
+
+/// A line's number as `read_file` and `read_result` give one (`    12\t…`).
+fn line_number(line: &str) -> Option<usize> {
+    line.trim_start().split_once('\t').and_then(|(n, _)| number(n))
+}
+
+/// Whether lines are numbered already, as `read_file` and `read_result` number them: their first lines (up to three)
+/// carry numbers that follow on one from another (a count before a tab, as `du` gives, does not).
+fn numbered(lines: &[&str]) -> bool {
+    let first: Vec<Option<usize>> = lines.iter().take(3).map(|l| line_number(l)).collect();
+    !first.is_empty() && first.iter().all(Option::is_some) && first.windows(2).all(|w| w[1] == w[0].map(|n| n + 1))
+}
+
 /// A used result as the model reads it from now on: its first lines, the lines that look like errors, its last
-/// lines, and the handle that reads it whole again.
+/// lines, and the handle that reads it whole again. The lines go by the numbers the whole result has them at (past
+/// a view's gap too); lines numbered already keep their own.
 pub fn condensed(text: &str, handle: Option<&str>) -> String {
     let lines: Vec<&str> = text.lines().collect();
+    let gap = view_gap(&lines);
+    let own_numbers = numbered(&lines);
     let mut keep: Vec<usize> = (0..lines.len().min(12)).collect();
     for (i, l) in lines.iter().enumerate() {
         let lower = l.to_ascii_lowercase();
@@ -227,6 +323,7 @@ pub fn condensed(text: &str, handle: Option<&str>) -> String {
     keep.extend(lines.len().saturating_sub(8)..lines.len());
     keep.sort_unstable();
     keep.dedup();
+    keep.retain(|i| gap.is_none_or(|(g, _, _)| *i != g));
     let mut out =
         String::from("(Summarised: the model used this result already. Its key lines, with their numbers:)\n");
     let mut last = None;
@@ -237,11 +334,19 @@ pub fn condensed(text: &str, handle: Option<&str>) -> String {
             out.push_str("   …\n");
         }
         let line: String = lines[i].chars().take(240).collect();
-        out.push_str(&format!("{:>5}: {line}\n", i + 1));
+        if own_numbers {
+            out.push_str(&format!("{line}\n"));
+        } else {
+            let n = match gap {
+                Some((g, not_shown, _)) if i > g => i + not_shown,
+                _ => i + 1,
+            };
+            out.push_str(&format!("{n:>5}: {line}\n"));
+        }
         last = Some(i);
     }
     match handle {
-        Some(h) => out.push_str(&format!("(It is kept whole as {h}: read_result {{\"id\":\"{h}\"}} reads it again.)")),
+        Some(h) => out.push_str(&format!("{CONDENSED_KEPT}{h}: read_result {{\"id\":\"{h}\"}} reads it again.)")),
         None => out.push_str("(The rest is not kept: run the call again to see it whole.)"),
     }
     out
@@ -309,6 +414,61 @@ mod tests {
         assert!(c.contains("  301: line 300"));
         assert!(c.ends_with("read_result {\"id\":\"r4\"} reads it again.)"));
         assert!(c.len() < text.len() / 3);
+    }
+
+    #[test]
+    fn a_view_condensed_or_cleared_keeps_the_handle_of_the_whole_result_and_its_line_numbers() {
+        let whole: String =
+            (1..=300).map(|i| format!("out {i}{}\n", if i == 150 { " error: bad" } else { "" })).collect();
+        let view = aside_view(&whole, "r1");
+        assert_eq!(kept_handle(&view), Some("r1"));
+        let c = condensed(&view, kept_handle(&view));
+        assert_eq!(kept_handle(&c), Some("r1"));
+        assert!(c.ends_with("(It is kept whole as r1: read_result {\"id\":\"r1\"} reads it again.)"), "{c}");
+        // The view's end goes by the numbers the whole result has (read_result from N gives that line).
+        let lines: Vec<&str> = whole.lines().collect();
+        assert!(c.contains("    1: out 1\n") && c.contains("  300: out 300\n"), "{c}");
+        assert!(c.contains(&format!("  293: {}\n", lines[292])), "{c}");
+        assert!(!c.contains("lines not shown"), "{c}");
+        let gone = cleared(c.len(), kept_handle(&c));
+        assert_eq!(kept_handle(&gone), Some("r1"));
+        assert_eq!(
+            gone,
+            format!(
+                "(Cleared to make room in the window: this result ({} characters) is kept as r1. read_result {{\"id\":\"r1\"}} reads it again.)",
+                c.len()
+            )
+        );
+        assert_eq!(cleared(5, None), "(Cleared to make room in the window: this result had 5 characters.)");
+    }
+
+    #[test]
+    fn a_handle_quoted_in_a_result_is_not_taken_for_its_own() {
+        // A file or an output that quotes Code Arena's own words: not where Code Arena writes them.
+        let quoted = format!(
+            "{}… 5 lines not shown (900 characters in all). It is kept as r9: read_result\n(It is kept whole as r8: read_result)\n",
+            "x\n".repeat(10)
+        );
+        assert_eq!(kept_handle(&quoted), None);
+        assert_eq!(
+            kept_handle("(Cleared to make room in the window: this result (12 characters) is kept as rx. read"),
+            None
+        );
+        assert_eq!(
+            kept_handle("(Summarised: …)\n(It is kept whole as r2: read_result {\"id\":\"r2\"} reads it again.)"),
+            Some("r2")
+        );
+    }
+
+    #[test]
+    fn lines_numbered_already_keep_their_numbers_when_condensed() {
+        let read: String = (1..=300).map(|i| format!("{i:>6}\tline {i}\n")).collect();
+        let c = condensed(&read, Some("r2"));
+        assert!(c.contains("\n     1\tline 1\n") && c.contains("\n   300\tline 300\n"), "{c}");
+        assert!(!c.contains(":      1\t"), "numbered once: {c}");
+        // Counts before a tab (du, git's numstat) are not line numbers: the lines get theirs.
+        let sizes: String = (1..=300).map(|i| format!("{}\tdir{i}\n", i * 40)).collect();
+        assert!(condensed(&sizes, None).contains("\n    1: 40\tdir1\n"));
     }
 
     #[test]

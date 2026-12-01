@@ -98,6 +98,11 @@ Sections used:
 - The native window's thread no longer stops following a turn by itself when what it shows gets shorter at its
   end (a call begins, two ended calls fold into one line). It was taken for the person scrolling up, so new steps
   went unseen and the thread was not trimmed at the turn's end.
+- A big result the model has used is condensed, or cleared later to make room, under the handle it was kept
+  whole by when it came (`r1`), so `read_result` still reads all of it; before, each pass kept what the model
+  read of it under a new handle, and the rest could be read only by running the call again. A condensed
+  result's lines go by the numbers the whole result has them at (past a view's gap too), lines numbered already
+  (`read_file`) are not numbered twice, and the same text kept again keeps its handle.
 
 ## v0.8.0 (2026-12-01)
 

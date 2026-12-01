@@ -2070,6 +2070,109 @@ mod tests {
     struct Quiet;
     impl ca_agent::Events for Quiet {}
 
+    /// A tool whose result is too big for the window: lines that each look like an error.
+    struct BigOutput;
+    const BIG_OUTPUT: usize = 400;
+    fn big_output() -> String {
+        (1..=BIG_OUTPUT).map(|i| format!("line {i}: error {}\n", "x".repeat(90))).collect()
+    }
+    #[async_trait::async_trait]
+    impl ca_tools::Tool for BigOutput {
+        fn def(&self) -> ca_llm::ToolDef {
+            ca_llm::ToolDef {
+                name: "big_output".into(),
+                description: "A big output.".into(),
+                parameters: json!({"type": "object"}),
+            }
+        }
+        fn kind(&self) -> ca_tools::Kind {
+            ca_tools::Kind::Read
+        }
+        fn subject(&self, _args: &serde_json::Value) -> String {
+            String::new()
+        }
+        async fn run(&self, _args: serde_json::Value, _ctx: &Context) -> ca_tools::Output {
+            ca_tools::Output::ok(big_output())
+        }
+    }
+
+    /// A model that answers each request with the next of its steps (a call, or words), keeping what it was asked.
+    struct Steps(Vec<serde_json::Value>, std::sync::atomic::AtomicUsize, Arc<Mutex<Vec<serde_json::Value>>>);
+    impl wiremock::Respond for Steps {
+        fn respond(&self, r: &wiremock::Request) -> wiremock::ResponseTemplate {
+            let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
+            self.2.lock().expect("lock").push(body);
+            let n = self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let ev = match &self.0[n.min(self.0.len() - 1)] {
+                serde_json::Value::String(words) => {
+                    json!({"choices": [{"delta": {"content": words}, "finish_reason": "stop"}]})
+                }
+                call => {
+                    json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": format!("c{n}"), "function": {"name": call["name"], "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]})
+                }
+            };
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("data: {ev}\n\ndata: [DONE]\n\n"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_big_result_condensed_then_cleared_keeps_the_one_handle_that_holds_it_whole() {
+        let server = wiremock::MockServer::start().await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let steps = vec![
+            json!({"name": "big_output"}),
+            json!({"name": "list_dir"}),
+            json!({"name": "list_dir"}),
+            json!("Done."),
+            json!("Two."),
+            json!("Three."),
+        ];
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(Steps(steps, Default::default(), seen.clone()))
+            .mount(&server)
+            .await;
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        let dir = tempfile::tempdir().expect("temp");
+        let mut agent = kept_agent(
+            &server.uri(),
+            &store,
+            &id,
+            dir.path(),
+            ca_agent::Window::new(Some(131_072), Some(256), Some(80), 25),
+        );
+        agent.aside = Some(Box::new(StoreRecorder { store: store.clone(), session: id.clone(), sync: None }));
+        agent.tools.push(Arc::new(BigOutput));
+        agent.turn("one", &mut Quiet).await.expect("turn 1");
+        agent.turn("two", &mut Quiet).await.expect("turn 2");
+        // The next request just past where it compacts: clearing the first turn's results makes room enough.
+        let used = agent.context_used();
+        agent.window = ca_agent::Window::new(Some((used - 500) * 100 / 80), Some(256), Some(80), 25);
+        agent.turn("three", &mut Quiet).await.expect("turn 3");
+
+        let seen = seen.lock().expect("lock");
+        assert_eq!(seen.len(), 6, "no summary was asked");
+        let big = |req: &serde_json::Value| req["messages"][3]["content"].as_str().expect("result").to_string();
+        assert!(big(&seen[1]).contains("It is kept as r1: read_result"), "kept whole as it came");
+        let used = big(&seen[3]);
+        assert!(
+            used.starts_with("(Summarised")
+                && used.ends_with("kept whole as r1: read_result {\"id\":\"r1\"} reads it again.)"),
+            "{used}"
+        );
+        assert!(
+            used.contains(&format!("  {BIG_OUTPUT}: line {BIG_OUTPUT}: error")),
+            "the whole result's numbers: {used}"
+        );
+        let gone = big(&seen[5]);
+        assert!(gone.starts_with("(Cleared") && gone.contains(" is kept as r1. "), "{gone}");
+        let s = store.lock().expect("lock");
+        assert_eq!(s.result(&id, "r1").expect("r1").as_deref(), Some(big_output().as_str()), "r1 holds it whole");
+        assert_eq!(s.result(&id, "r2").expect("r2"), None, "nothing kept twice");
+    }
+
     #[test]
     fn a_turn_taken_in_from_elsewhere_was_never_open_and_is_left_as_it_is() {
         let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));

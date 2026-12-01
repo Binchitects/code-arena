@@ -814,7 +814,7 @@ impl Agent {
             match m.role {
                 ca_llm::Role::Assistant => answers_after += 1,
                 ca_llm::Role::Tool
-                    if answers_after >= 2 && m.content.len() > 3_000 && !m.content.starts_with("(Summarised") =>
+                    if answers_after >= 2 && m.content.len() > 3_000 && !m.content.starts_with(context::SUMMARISED) =>
                 {
                     candidates.push(i)
                 }
@@ -827,8 +827,18 @@ impl Agent {
         }
         for i in candidates {
             let full = std::mem::take(&mut self.history[i].content);
-            let handle = self.aside.as_mut().and_then(|a| a.keep(&full));
+            let handle = self.handle_for(&full);
             self.history[i].content = context::condensed(&full, handle.as_deref());
+        }
+    }
+
+    /// The handle that reads a result whole: the one it names already (a big result's view, kept whole when it
+    /// came), else a new one keeping what it holds. `None` with nowhere to keep it (a sub-agent).
+    fn handle_for(&mut self, content: &str) -> Option<String> {
+        let aside = self.aside.as_mut()?;
+        match context::kept_handle(content) {
+            Some(h) => Some(h.to_string()),
+            None => aside.keep(content),
         }
     }
 
@@ -872,16 +882,10 @@ impl Agent {
         let mut freed = 0;
         for i in 0..cut {
             let m = &self.history[i];
-            if m.role == ca_llm::Role::Tool && m.content.len() > 1_000 && !m.content.starts_with("(Cleared") {
+            if m.role == ca_llm::Role::Tool && m.content.len() > 1_000 && !m.content.starts_with(context::CLEARED) {
                 let full = std::mem::take(&mut self.history[i].content);
-                let handle = self.aside.as_mut().and_then(|a| a.keep(&full));
-                let line = match handle {
-                    Some(h) => format!(
-                        "(Cleared to make room in the window: this result ({} characters) is kept as {h}. read_result {{\"id\":\"{h}\"}} reads it again.)",
-                        full.len()
-                    ),
-                    None => format!("(Cleared to make room in the window: this result had {} characters.)", full.len()),
-                };
+                let handle = self.handle_for(&full);
+                let line = context::cleared(full.len(), handle.as_deref());
                 freed += full.len().saturating_sub(line.len());
                 self.history[i].content = line;
             }
@@ -1511,7 +1515,7 @@ impl Agent {
         let mut text = if o.text.chars().count() > RESULT_CHARS
             && let Some(h) = self.aside.as_mut().and_then(|a| a.keep(&o.text))
         {
-            aside_view(&o.text, &h)
+            context::aside_view(&o.text, &h)
         } else {
             ca_tools::text::cut_middle(&o.text, RESULT_CHARS)
         };
@@ -1521,22 +1525,6 @@ impl Agent {
         }
         self.add(Message::tool(call.id.clone(), text), false);
     }
-}
-
-/// A big result as the model reads it: its start and its end, and how to read the rest.
-fn aside_view(text: &str, handle: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let head: Vec<&str> = lines.iter().take(80).copied().collect();
-    let tail: Vec<&str> = lines.iter().skip(lines.len().saturating_sub(40).max(head.len())).copied().collect();
-    let shown = |v: &[&str]| v.iter().map(|l| l.chars().take(300).collect::<String>()).collect::<Vec<_>>().join("\n");
-    let not_shown = lines.len().saturating_sub(head.len() + tail.len());
-    format!(
-        "{}\n… {not_shown} lines not shown ({} characters in all). It is kept as {handle}: read_result {{\"id\":\"{handle}\",\"from\":{},\"lines\":200}} reads on, and {{\"id\":\"{handle}\",\"find\":\"text\"}} gives the lines that hold some text.\n{}",
-        shown(&head),
-        text.len(),
-        head.len() + 1,
-        shown(&tail)
-    )
 }
 
 /// What a summary of the earlier part of the conversation says, as the session keeps it: without its heading, and

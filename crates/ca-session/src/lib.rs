@@ -553,8 +553,20 @@ impl Store {
         Ok(())
     }
 
-    /// A tool result kept aside (`r1`, `r2`…), for `read_result`.
+    /// A tool result kept aside (`r1`, `r2`…), for `read_result`. The same text kept again keeps its name, so a pass
+    /// over the session again stores nothing twice.
     pub fn keep_result(&self, id: &str, text: &str) -> Result<String> {
+        let kept: Option<String> = self
+            .db
+            .query_row(
+                "SELECT id FROM results WHERE session = ?1 AND length(text) = length(?2) AND text = ?2 LIMIT 1",
+                params![id, text],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(rid) = kept {
+            return Ok(rid);
+        }
         let n: i64 = self.db.query_row("SELECT COUNT(*) FROM results WHERE session = ?1", [id], |r| r.get(0))?;
         let rid = format!("r{}", n + 1);
         self.db.execute("INSERT INTO results (session, id, text) VALUES (?1, ?2, ?3)", params![id, rid, text])?;
@@ -988,6 +1000,10 @@ mod tests {
 
         let r = s.keep_result(&id, "a long output").expect("keep");
         assert_eq!(r, "r1");
+        // The same text kept again keeps its name; another text gets the next.
+        assert_eq!(s.keep_result(&id, "a long output").expect("again"), "r1");
+        assert_eq!(s.keep_result(&id, "a long outpuT").expect("other"), "r2");
+        assert_eq!(s.keep_result(&id, "a long output").expect("still"), "r1");
         assert_eq!(s.result(&id, "r1").expect("read").as_deref(), Some("a long output"));
 
         s.draft(&id, "half an ans", "").expect("draft");
