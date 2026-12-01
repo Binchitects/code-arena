@@ -297,9 +297,10 @@ fn calls_tools(o: &Map<String, Value>) -> bool {
             .any(|m| m["role"] == "tool" || m["tool_calls"].as_array().is_some_and(|c| !c.is_empty()))
 }
 
-/// DashScope's cache marks, as qwen-code sets them: the last part of the first system message carries
-/// `cache_control`, and in a streamed request the last part of the last message too (a text content becomes one text
-/// part; an empty one is left as it is). DashScope takes a few marks only: no other is set.
+/// DashScope's cache marks: the last part of the first system message carries `cache_control`, and in a streamed
+/// request the last part of the last message too (a text content becomes one text part). As qwen-code sets them but
+/// for an empty text, which qwen-code sends as a marked empty part and this leaves as it is. DashScope takes a few
+/// marks only: no other is set.
 fn mark_for_dashscope(o: &mut Map<String, Value>) {
     let streamed = o.get("stream").and_then(Value::as_bool) == Some(true);
     let Some(Value::Array(messages)) = o.get_mut("messages") else { return };

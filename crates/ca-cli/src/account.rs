@@ -47,9 +47,7 @@ pub async fn login_provider(app: &App, name: &str, args: &LoginArgs) -> anyhow::
     if args.kind.is_some() {
         entry.kind = args.kind.clone();
     }
-    if let Some(w) = crate::ide_account::providers::drop_bad_cache(&mut entry) {
-        ui.say(&ui.yellow(&crate::ide_account::providers::dropped_cache(name, &w)));
-    }
+    let dropped = crate::ide_account::providers::drop_bad_cache(&mut entry);
     // Its settings must hold before a key is asked for.
     let provider = ca_llm::providers::Provider::parse(name, &entry.settings())
         .map_err(|e| anyhow::anyhow!("{e} (known: anthropic, openai, deepseek, openrouter, mistral, ollama)"))?;
@@ -80,6 +78,9 @@ pub async fn login_provider(app: &App, name: &str, args: &LoginArgs) -> anyhow::
     entry.from_env = false;
     conn.providers.insert(name.to_string(), entry);
     conn.save(&app.paths.credentials_file())?;
+    if let Some(w) = dropped {
+        ui.say(&ui.yellow(&crate::ide_account::providers::dropped_cache(name, &w)));
+    }
     let shown: Vec<&str> = models.iter().take(8).map(|m| m.id.as_str()).collect();
     ui.say(&format!(
         "{} {name}: {} models ({}{}).",
