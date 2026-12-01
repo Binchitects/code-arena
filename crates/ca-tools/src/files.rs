@@ -10,7 +10,7 @@ use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 
 /// Lines read at once at most (when no range is given, and the most a range gives).
 const PAGE: usize = 2000;
-/// Room a read cut at the result budget leaves for what goes with it (its footer, a hook's word).
+/// Room a read cut at the result budget leaves below it, beside its line on where to read on.
 const READ_ROOM: usize = 200;
 /// Past this a file is not read whole into memory.
 const HUGE_BYTES: u64 = 16 * 1024 * 1024;
@@ -106,7 +106,9 @@ fn numbered(lines: &[&str], first: usize) -> String {
     lines.iter().enumerate().map(|(i, line)| numbered_line(line, first + i)).collect()
 }
 
-fn numbered_line(line: &str, n: usize) -> String {
+/// A line as `read_file` and `read_result` give it: its number, then the line (one past [`LONG_LINE`] characters
+/// cut there, and said so).
+pub fn numbered_line(line: &str, n: usize) -> String {
     let line = line.strip_suffix('\r').unwrap_or(line);
     if line.chars().count() > LONG_LINE {
         let cut: String = line.chars().take(LONG_LINE).collect();

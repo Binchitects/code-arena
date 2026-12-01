@@ -72,10 +72,13 @@ Sections used:
   summarizes its own earlier steps shows the **Chat compacted** mark between the two steps it falls between, live
   as when the session is read back.
 - `read_file` gives as many whole lines as fit in one result (16,000 characters), from its offset or from line 1,
-  then `… lines A-B of T shown; read on with offset B+1.`; `read_result` does the same with `from`. Before, a
-  range past that size reached the model as its first 80 and last 40 lines with a gap between, and a big file
-  read without a range as its first 30 lines. A range that fits is given as before, and a program that `run_code`
-  runs still reads all of a range it asks for.
+  then `… lines A-B of T shown; read on with offset B+1.`; `read_result` does the same with `from`, cuts a line
+  past 2,000 characters as `read_file` does, and gives what `find` finds within the same size, then how many more
+  lines hold it and the `from` to look on with. Before, a range past that size reached the model as its first 80
+  and last 40 lines with a gap between, and a big file read without a range as its first 30 lines. A range that
+  fits is given as before, and a program that `run_code` runs still reads all of a range it asks for. A
+  `PostToolUse` hook's words follow a result (4,000 characters of them at most) and no longer count toward its
+  size, so they never turn a read that fits into its start and its end.
 - The system prompt goes from what changes least to what changes most: who Code Arena is and how it works, the
   instructions files, the skills' list, what it remembers, then `<environment>` (system, folder, branch, date,
   mode) last. A new day or another branch now leaves all before it as the model's engine cached it; before, the

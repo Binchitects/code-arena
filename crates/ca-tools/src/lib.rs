@@ -22,7 +22,7 @@ use ca_llm::ToolDef;
 use ca_workspace::Workspace;
 use serde_json::Value;
 
-pub use files::{EditFile, ListDir, ReadFile, WriteFile, lines_within};
+pub use files::{EditFile, ListDir, ReadFile, WriteFile, lines_within, numbered_line};
 pub use git::Git;
 pub use search::{Glob, Grep};
 pub use shell::{CommandOutput, EXIT_CODE, HIDDEN_VARS, JOB, RunShell, StopCommand, shell_for};

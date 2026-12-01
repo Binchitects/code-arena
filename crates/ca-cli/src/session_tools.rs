@@ -30,7 +30,7 @@ impl Tool for ReadResult {
             description: "Reads a tool result kept aside (r1, r2…: a result too long for the window, or cleared from it): from a line, so many lines, or the lines that hold some text.".into(),
             parameters: json!({"type": "object", "properties": {
                 "id": {"type": "string", "description": "The result's name: r1, r2…"},
-                "from": {"type": "integer", "description": "The first line to give, from 1."},
+                "from": {"type": "integer", "description": "The first line to give (or to look from), from 1."},
                 "lines": {"type": "integer", "description": "How many lines (200 when not given)."},
                 "find": {"type": "string", "description": "Gives only the lines that hold this text, with their numbers."}
             }, "required": ["id"]}),
@@ -50,31 +50,44 @@ impl Tool for ReadResult {
             _ => return Output::error("The session's store could not be read."),
         };
         let lines: Vec<&str> = text.lines().collect();
-        if let Some(find) = args.get("find").and_then(Value::as_str) {
-            let hits: Vec<String> = lines
-                .iter()
-                .enumerate()
-                .filter(|(_, l)| l.contains(find))
-                .take(200)
-                .map(|(i, l)| format!("{:>6}\t{l}", i + 1))
-                .collect();
-            return Output::ok(if hits.is_empty() {
-                format!("No line of {id} holds {find:?}.")
-            } else {
-                hits.join("\n")
-            });
-        }
         let from = args.get("from").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
+        if let Some(find) = args.get("find").and_then(Value::as_str) {
+            return Output::ok(found(id, &lines, find, from, ctx.result_chars));
+        }
         let n = args.get("lines").and_then(Value::as_u64).unwrap_or(200).clamp(1, 2000) as usize;
         let end = (from - 1 + n).min(lines.len());
         if from > lines.len() {
             return Output::error(format!("{id} has {} lines.", lines.len()));
         }
         let more = (end < lines.len()).then(|| format!("… {} more lines: from {}.", lines.len() - end, end + 1));
-        Output::ok(ca_tools::lines_within(&lines, (from, end), ctx.result_chars, more, "from", |l, n| {
-            format!("{n:>6}\t{l}\n")
-        }))
+        Output::ok(ca_tools::lines_within(&lines, (from, end), ctx.result_chars, more, "from", ca_tools::numbered_line))
     }
+}
+
+/// The lines of a kept result from line `from` that hold `find`, numbered as a read gives them (200 at most), within
+/// `most` characters with the line that says how many more hold it and where to look on from.
+fn found(id: &str, lines: &[&str], find: &str, from: usize, most: usize) -> String {
+    let hits: Vec<usize> = (from - 1..lines.len()).filter(|&i| lines[i].contains(find)).collect();
+    if hits.is_empty() {
+        return format!("No line of {id} holds {find:?}.");
+    }
+    let more = |shown: usize| match hits.get(shown) {
+        Some(&next) => format!("… {} more lines hold it: find with from {} looks on.", hits.len() - shown, next + 1),
+        None => String::new(),
+    };
+    let mut out = String::new();
+    let mut used = 0;
+    for (k, &i) in hits.iter().take(200).enumerate() {
+        let l = ca_tools::numbered_line(lines[i], i + 1);
+        let n = l.chars().count();
+        if k > 0 && used + n + more(k + 1).chars().count() > most {
+            return out + &more(k);
+        }
+        used += n;
+        out.push_str(&l);
+    }
+    let shown = hits.len().min(200);
+    if shown < hits.len() { out + &more(shown) } else { out.trim_end_matches('\n').to_string() }
 }
 
 /// `session_search` (this session's messages, whatever a compaction summarized) or `search_sessions` (the
@@ -213,5 +226,44 @@ mod tests {
         ctx.result_chars = 300;
         let o = read.run(json!({"id": "r1", "from": 5, "lines": 10}), &ctx).await;
         assert_eq!(o.text, format!("     5\t{:<40}\n… lines 5-5 of 2000 shown; read on with from 6.", "out 5"));
+    }
+
+    #[tokio::test]
+    async fn a_kept_results_long_line_and_its_finds_stay_within_the_budget() {
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        // One line of JSON, as a command may print it.
+        let json_line = format!("{{\"items\": [{}]}}", "\"item\", ".repeat(20_000));
+        let r = store.lock().expect("lock").keep_result(&id, &json_line).expect("keep");
+        let dir = tempfile::tempdir().expect("temp");
+        let ws = ca_workspace::Workspace::open(dir.path(), &[]).expect("ws");
+        let ctx = Context::new(Arc::new(ws), None, std::time::Duration::from_secs(30));
+        let read = ReadResult { store: store.clone(), session: id.clone() };
+        let o = read.run(json!({"id": r}), &ctx).await;
+        assert!(o.text.chars().count() < 2_100, "{}", o.text.chars().count());
+        assert!(o.text.starts_with("     1\t{\"items\"") && o.text.ends_with("… (line cut at 2000 characters)\n"));
+        let o = read.run(json!({"id": r, "find": "items"}), &ctx).await;
+        assert!(o.text.chars().count() < 2_100 && o.text.ends_with("… (line cut at 2000 characters)"), "{}", o.text);
+        // Many lines that hold it: as many as fit, then how many more and where to look on from.
+        let text: String = (1..=1000).map(|i| format!("hit {i} {}\n", "h".repeat(100))).collect();
+        let r = store.lock().expect("lock").keep_result(&id, &text).expect("keep");
+        let o = read.run(json!({"id": r, "find": "hit"}), &ctx).await;
+        assert!(o.text.chars().count() <= ctx.result_chars, "{}", o.text.chars().count());
+        let shown = o.text.lines().filter(|l| l.contains("\thit ")).count();
+        assert!(shown > 100, "{shown}");
+        assert!(
+            o.text.ends_with(&format!(
+                "\n… {} more lines hold it: find with from {} looks on.",
+                1000 - shown,
+                shown + 1
+            )),
+            "{}",
+            &o.text[o.text.len() - 100..]
+        );
+        let on = read.run(json!({"id": r, "find": "hit", "from": shown + 1}), &ctx).await;
+        assert!(on.text.starts_with(&format!("{:>6}\thit {} ", shown + 1, shown + 1)), "{}", &on.text[..40]);
+        // Few: all of them, as before.
+        let o = read.run(json!({"id": r, "find": "hit 999 "}), &ctx).await;
+        assert_eq!(o.text, format!("   999\thit 999 {}", "h".repeat(100)));
     }
 }
