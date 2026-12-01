@@ -556,8 +556,10 @@ fn list_laid(ui: Ui, height: f64) {
 /// A thread made again (`state`: a session opened again, a face that came late) is drawn from its last steps by their
 /// weight before any of it is laid out, and a few heavy steps can be a short part of a screen (a call's output weighs
 /// up to 4 KB, and its card is a line). Once it is laid out, the steps before them are drawn too, as many as the
-/// steps drawn are high on average, until those drawn cover the viewport and a screen above it, as a trim keeps them
-/// ([`on_screen`]), or none is kept. Only while it is followed: the person scrolling ends it.
+/// steps drawn are high on average but never more than weigh [`DRAWN_MOST`] at a pass (the steps above can be of
+/// another kind: a long answer is thousands of px), and again at each pass laid out, until those drawn cover the
+/// viewport and a screen above it, as a trim keeps them ([`on_screen`]), or none is kept. Only while it is followed:
+/// the person scrolling ends it.
 fn fill(ui: Ui) {
     let f = ui.state::<Follow>();
     if !f.fill.get_untracked() {
@@ -576,7 +578,8 @@ fn fill(ui: Ui) {
                 let drawn = steps(l, l.len()).len() - kept.len();
                 let each = content / drawn.max(1) as f64;
                 let more = ((2.0 * seen - content) / each).ceil().max(1.0) as usize;
-                (at > 0).then(|| from_at(l, kept[kept.len().saturating_sub(more)]))
+                // By count, at most the most by weight: the next pass laid out measures again.
+                (at > 0).then(|| from_at(l, kept[kept.len().saturating_sub(more)].max(revealed(l, at, DRAWN_MOST))))
             })
         })
         .flatten();
@@ -1421,14 +1424,19 @@ mod tests {
 
     /// The list laid out as the window would, each item drawn `each` high, until it draws no more: how high it is.
     fn lay_out(ui: Ui, each: f64) -> f64 {
+        lay_out_by(ui, |_| each).0
+    }
+
+    /// The same, each item drawn as high as `height` says: how high it is, and in how many passes.
+    fn lay_out_by(ui: Ui, height: impl Fn(&Item) -> f64) -> (f64, usize) {
         let f = ui.state::<Follow>();
-        for _ in 0..50 {
+        for pass in 1..=50 {
             let (at, _) = drawn_of(ui);
             let before = f.from.get_untracked();
-            let h = ui.items.with_untracked(|l| (l.len() - at) as f64 * (each + GAP));
+            let h = ui.items.with_untracked(|l| l[at..].iter().map(|i| height(i) + GAP).sum());
             list_laid(ui, h);
             if f.from.get_untracked() == before {
-                return h;
+                return (h, pass);
             }
         }
         panic!("it never stops drawing more");
@@ -1497,6 +1505,41 @@ mod tests {
         list_laid(ui, 76.0);
         assert_eq!((drawn_of(ui).0, f.fill.get_untracked()), (at, false));
         HEIGHT.set(None);
+    }
+
+    #[test]
+    fn a_thread_made_again_draws_above_a_short_heavy_step_no_more_than_the_most_weighs_at_a_pass() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        // Ten turns of long answers (30 KB, 5000 px each), then a turn of one heavy step laid out 60 px high: by weight
+        // only that step and its request are drawn, 152 px of the 1240 to cover.
+        f.seen.set(620.0);
+        HEIGHT.set(None);
+        let mut messages: Vec<Value> = (1..=10)
+            .flat_map(|n| {
+                [
+                    json!({"role": "user", "text": format!("turn {n}"), "q": n}),
+                    json!({"role": "assistant", "text": "w".repeat(30 * 1024), "turn": n}),
+                ]
+            })
+            .collect();
+        messages.push(json!({"role": "user", "text": "longturn", "q": 11}));
+        messages.push(heavy_step(11, 0));
+        ui.take(&json!({"type": "state", "session": "s1", "earlier": 0, "first_turn": 1, "messages": messages}), &send);
+        assert_eq!(drawn_of(ui).0, 20, "before it is laid out: by weight");
+        let long = |i: &Item| match &i.kind {
+            Kind::Assistant(a) if a.text.with_untracked(String::len) > 10_000 => 5000.0,
+            _ => 60.0,
+        };
+        // Drawn as many as the steps drawn are high on average, that would be fifteen steps and seven long answers;
+        // by weight, one long answer and its request, which cover two screens alone.
+        let (px, passes) = lay_out_by(ui, long);
+        let (at, heavy) = drawn_of(ui);
+        assert_eq!((at, passes), (18, 2), "{px} px drawn, {heavy} bytes");
+        assert!(px >= 2.0 * 620.0 && heavy <= 2 * DRAWN_MOST, "{px} px drawn, {heavy} bytes");
+        assert!(!f.fill.get_untracked());
     }
 
     #[test]
