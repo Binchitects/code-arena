@@ -75,8 +75,9 @@ struct Follow {
     /// Turns above were let go while the thread was read at its end: until it is laid out without them, the
     /// viewport held at the old end is not the person scrolling, and it goes to the new end.
     trimming: RwSignal<bool>,
-    /// The thread was just made again (`state`): until it is trimmed, only its last turns are drawn, so the turns
-    /// before them are never built, or those from the item drawn first before (`again`) if it is found again.
+    /// The thread was just made again (`state`): until `from` names where it is drawn from, only its last steps are
+    /// drawn, so the steps before them are never built, and above them only those still built from the item drawn
+    /// first before (`again`) if it is found again ([`first_drawn`]).
     made: RwSignal<bool>,
     /// The first item drawn before the thread was made again (none: none was).
     again: RwSignal<Option<u64>>,
@@ -620,13 +621,19 @@ fn fill(ui: Ui) {
     }
 }
 
-/// The views kept for the thread made again: those of the items it draws. An item made from the same messages as
-/// before is that item, and its view is kept as it was (not built again, so not told again); the others' are gone.
-fn keep_views(ui: Ui) {
+/// The thread made again is drawn from where it is: the views kept are those of the items it draws (an item made
+/// from the same messages as before is that item, and its view is kept as it was: not built again, so not told
+/// again; the others' are gone), and `from` names its first, as the list reads it, before anything trims it.
+fn made_again(ui: Ui) {
     let f = ui.state::<Follow>();
-    let drawn: std::collections::HashSet<u64> =
-        ui.items.with_untracked(|l| l[first_drawn(f, l)..].iter().map(|i| i.id).collect());
+    let (at, drawn): (usize, std::collections::HashSet<u64>) = ui.items.with_untracked(|l| {
+        let at = first_drawn(f, l);
+        (at, l[at..].iter().map(|i| i.id).collect())
+    });
     f.views.update(|v| v.retain(|id, _| drawn.contains(id)));
+    // No longer made: what the list draws is what `from` says, so a trim that cuts it lets those views go.
+    f.made.set(false);
+    change(f.from, ui.items.with_untracked(|l| from_at(l, at)));
 }
 
 /// The thread's viewport moved or changed size (`r`), within the list as laid out now (`size`; none: not laid out,
@@ -946,10 +953,9 @@ pub fn register(_ui: Ui, _send: &Send) {
     crate::ext::after("thread", |ui, m, _| match m["type"].as_str() {
         Some("state" | "user" | "turn_end") => {
             if m["type"] == "state" {
-                keep_views(ui);
+                made_again(ui);
             }
             trim(ui, 0);
-            ui.state::<Follow>().made.set(false);
         }
         // A step of the running turn ended: its oldest steps go, a quarter of the most at a time.
         Some("step_end") => trim(ui, DRAWN_MOST / 4),
@@ -1004,7 +1010,7 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             change(f.pending, false);
             // Made first: what draws the thread, told `from` is gone, still holds the old items, and must draw only
             // their last steps, never every step kept, and above them those still built from the item drawn first
-            // now if it is found again ([`first_drawn`]).
+            // now if it is found again ([`first_drawn`]). Once the thread holds the new items, `from` says it again.
             let first = ui.items.with_untracked(|l| l.get(drawn_at(l, f.from.get_untracked())).map(|i| i.id));
             f.again.set(first);
             f.made.set(true);
@@ -1701,8 +1707,8 @@ mod tests {
     }
 
     /// What the thread's list reads, as it reads it (each time `from` or the items are told), its views built as it
-    /// builds them: where each read draws from, and what that weighs.
-    fn list_reads(ui: Ui) -> std::rc::Rc<std::cell::RefCell<Vec<(usize, usize)>>> {
+    /// builds them: where each read draws from, what that weighs, and whether it was read as the thread made again.
+    fn list_reads(ui: Ui) -> std::rc::Rc<std::cell::RefCell<Vec<(usize, usize, bool)>>> {
         let f = ui.state::<Follow>();
         let reads = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let to = reads.clone();
@@ -1717,7 +1723,7 @@ mod tests {
                     v.entry(id).or_insert_with(ViewId::new);
                 }
             });
-            to.borrow_mut().push((at, heavy));
+            to.borrow_mut().push((at, heavy, f.made.get_untracked()));
         });
         reads
     }
@@ -1745,7 +1751,7 @@ mod tests {
         ui.take(&state(&messages), &send);
         let last = ui.items.with_untracked(|l| weight(&l[l.len() - 1]));
         let read = reads.borrow()[before..].to_vec();
-        assert!(read.iter().all(|&(_, heavy)| heavy <= DRAWN_MOST + last), "{read:?}");
+        assert!(read.iter().all(|&(_, heavy, _)| heavy <= DRAWN_MOST + last), "{read:?}");
         let (at, heavy) = drawn_of(ui);
         assert!(heavy <= DRAWN_MOST + last, "{heavy} bytes drawn");
         assert_eq!(read.last().map(|r| r.0), Some(at), "the list draws what `from` says");
@@ -1754,6 +1760,46 @@ mod tests {
         let px = lay_out(ui, 60.0);
         assert!((2.0 * 620.0..2.0 * 620.0 + 2.0 * (60.0 + GAP)).contains(&px), "{px} px drawn");
         assert!(!f.fill.get_untracked());
+        HEIGHT.set(None);
+    }
+
+    #[test]
+    fn a_thread_read_back_to_its_top_and_said_again_draws_what_from_says_and_lets_go_of_the_rest() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        f.seen.set(620.0);
+        HEIGHT.set(Some(60.0));
+        let reads = list_reads(ui);
+        let mut messages = vec![json!({"role": "user", "text": "longturn", "q": 1})];
+        messages.extend((0..40).map(|s| heavy_step(1, s)));
+        let state = json!({"type": "state", "session": "s1", "messages": messages});
+        ui.take(&state, &send);
+        lay_out(ui, 60.0);
+        // Read back up to its top: all 41 items drawn, each built and laid out.
+        change(f.stick, false);
+        change(f.from, None);
+        list_laid(ui, 41.0 * (60.0 + GAP));
+        assert_eq!(f.views.with_untracked(HashMap::len), 41);
+        // Another face's sync says it again: followed, it is trimmed to two screens, and the list draws what `from`
+        // says, the views it no longer draws let go.
+        f.trimming.set(false);
+        ui.take(&state, &send);
+        let (at, _) = drawn_of(ui);
+        assert!(at > 0 && at < 40, "trimmed to two screens: from {at}");
+        assert_eq!(reads.borrow().last().map(|r| (r.0, r.2)), Some((at, false)), "the list draws what `from` says");
+        assert_eq!(f.views.with_untracked(HashMap::len), 41 - at);
+        assert!(f.trimming.get_untracked() && f.stick.get_untracked(), "views went: held at the old end");
+        // Laid out without them: followed still.
+        let h = ui.items.with_untracked(|l| l[at..].iter().map(|_| 60.0 + GAP).sum());
+        assert_eq!(f.resized(h), Some(h));
+        assert!(!f.trimming.get_untracked() && f.stick.get_untracked());
+        // Said again as it is drawn: nothing goes, so the viewport is not held.
+        ui.take(&state, &send);
+        assert_eq!((drawn_of(ui).0, reads.borrow().last().map(|r| (r.0, r.2))), (at, Some((at, false))));
+        assert_eq!(f.views.with_untracked(HashMap::len), 41 - at);
+        assert!(!f.trimming.get_untracked());
         HEIGHT.set(None);
     }
 
