@@ -43,12 +43,14 @@ Sections used:
   way or say what blocks it. The turn goes on: this is a note, not a limit.
 - A goal's check after a turn can be stopped. In the terminal Ctrl+C stops it as it stops a turn: the turn is
   counted and the goal paused, and the commands with no time limit it started stop. In the IDE the check is
-  the turn's last part, after the turn's changes are committed (`git.autoCommit`) as in the terminal: the faces
-  show the turn running until it ends (`turn_end` comes after it), and Stop stops it the same way. The goal bar's **Pause** or
-  **Cancel** ends it, the turn counted and the goal left as the person left it; quitting ends it; the check's
-  sub-agent can be stopped in **Tasks** and its questions answered; a face that connects meanwhile is shown the
-  thread and what the check said since it began, a question its sub-agent waits on among it. Before, nothing
-  the faces said reached the IDE until the check ended.
+  the turn's last part, after the turn's changes are committed, or proposed with `git.autoCommit.review`
+  (`git.autoCommit`), as in the terminal: the faces show the turn running until it ends (`turn_end` comes after
+  it), and Stop stops it the same way. The goal bar's **Pause** or **Cancel** ends it, the turn counted and the
+  goal left as the person left it; quitting ends it; the check's sub-agent can be stopped in **Tasks** and its
+  questions answered; a face that connects meanwhile is shown the thread and what the check said since it
+  began, a question its sub-agent waits on among it. What the faces say while the turn's changes are committed
+  is read once the commit is made (a Stop then stops the check), so that no commit is cut half made. Before,
+  nothing the faces said reached the IDE until the check ended.
 
 ### :bug: Bugs fixed
 

@@ -1718,6 +1718,11 @@ fn show_running(
 /// reaches the question its sub-agent asks, and the sub-agent's own Stop reaches it. A face that comes meanwhile is
 /// shown the thread, then what the check said since it began (a question its sub-agent waits on among it);
 /// `cut_shown` is set when some of that was dropped. What it said (`None`: no goal was worked on).
+///
+/// The turn's changes are committed before it (`git.autoCommit`, or only proposed with `git.autoCommit.review`), as in
+/// the terminal, and the faces are not read while that runs (its grouping is a model call): what they say then waits,
+/// and is read here. A Stop pressed meanwhile stops the check once the commit is made; the commit itself is not cut
+/// short, as `git apply --cached` and `git commit` cut apart would leave the index half staged.
 #[allow(clippy::too_many_arguments)]
 async fn check_goal(
     w: &mut Wires,

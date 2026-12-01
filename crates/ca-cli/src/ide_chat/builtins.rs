@@ -376,8 +376,9 @@ pub async fn after_turn(ctx: &mut Ctx<'_>, end: &TurnEnd) {
     status_line(ctx, spent.of(&ctx.p.session));
 }
 
-/// The turn's changes committed, when `git.autoCommit` says so; once a turn. The driver calls it before a goal's
-/// check, so the check sees the tree as in the terminal, where the commit comes first.
+/// The turn's changes committed, when `git.autoCommit` says so (only proposed with `git.autoCommit.review`: the check
+/// then sees them uncommitted); once a turn. The driver calls it before a goal's check, so the check sees the tree as
+/// in the terminal, where the commit comes first.
 pub async fn commit_turn(ctx: &mut Ctx<'_>, outcome: Option<&ca_agent::TurnOutcome>) {
     let dirty = ctx.sh.kept.of::<Dirty>().0.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let (Some(dirty), Some(o)) = (dirty, outcome)
