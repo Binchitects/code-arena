@@ -485,7 +485,9 @@ mod tests {
         r.ctx.checkpoints.rewind(0);
         assert_eq!(std::fs::read_to_string(&mine).expect("r"), "one");
         assert!(r.made(), "a rewind of the session leaves the loop's edit");
-        assert!(r.ctx.checkpoints.original(&r.dir.path().join("made.txt")).is_some(), "still one of the changes");
+        // The tool keeps a path as the workspace resolves it (/private/var on macOS, \\?\C: on Windows).
+        let made = std::fs::canonicalize(r.dir.path()).expect("dir").join("made.txt");
+        assert!(r.ctx.checkpoints.original(&made).is_some(), "still one of the changes");
     }
 
     #[tokio::test]
@@ -503,7 +505,7 @@ mod tests {
         r.reached().await;
         r.let_go().await;
         assert!(!within(run).await.expect("ran").is_error);
-        let made = r.dir.path().join("made.txt");
+        let made = std::fs::canonicalize(r.dir.path()).expect("dir").join("made.txt");
         assert_eq!(jobs.current_turn(), Some(5), "the sub-agent took no turn of its own");
         assert_eq!(r.ctx.checkpoints.preview(5), vec![(made.clone(), true)], "its edit is the turn's");
         r.ctx.checkpoints.rewind(5);
