@@ -44,6 +44,10 @@ Sections used:
   completion and thinking tokens as the provider counted them (`null` where it said none), and how it finished.
   It never holds what was said or a key. The cached tokens are read as DeepSeek says them too
   (`prompt_cache_hit_tokens`), so a session's cached share is right there.
+- A provider of one's own on DashScope (`*.dashscope*.aliyuncs.com`) is asked with DashScope's cache marks, so
+  more of each request is read from its cache. `api.openai.com` is asked with a `prompt_cache_key` for a session
+  kept in step with a chat in Arena (one that is not carries no key yet). A provider's
+  `"cache": "dashscope" | "openai-key" | "none"` says which for any address.
 - A model that makes the same calls with the same results four steps in a row is told once to try another
   way or say what blocks it. The turn goes on: this is a note, not a limit.
 - A goal's check after a turn can be stopped. In the terminal Ctrl+C stops it as it stops a turn: the turn is

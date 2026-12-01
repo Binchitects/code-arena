@@ -250,7 +250,7 @@ impl Gateway {
             Some((p, key, model)) => match p.kind {
                 Kind::OpenAi => (
                     format!("{}/v1/chat/completions", p.url),
-                    Auth::Bearer(key.clone()),
+                    Auth::Bearer(key.clone(), p.headers()),
                     providers::openai_body(request.to_wire(), model, &request.thinking, p),
                 ),
                 Kind::Anthropic => (
@@ -271,7 +271,9 @@ impl Gateway {
                     }
                 )));
             }
-            None => (format!("{}/v1/chat/completions", self.base), Auth::Bearer(self.key.clone()), request.to_wire()),
+            None => {
+                (format!("{}/v1/chat/completions", self.base), Auth::Bearer(self.key.clone(), &[]), request.to_wire())
+            }
         };
         let provider = self.route(&request.model).map(|(p, _, _)| p);
         let mut tries = 0;
@@ -382,7 +384,7 @@ impl Gateway {
         let url = url.to_string();
         let r = self.http.post(&url).json(body);
         let r = match auth {
-            Auth::Bearer(k) => r.bearer_auth(k.expose()),
+            Auth::Bearer(k, headers) => headers.iter().fold(r.bearer_auth(k.expose()), |r, (n, v)| r.header(*n, *v)),
             Auth::Anthropic(k) => r.header("x-api-key", k.expose()).header("anthropic-version", ANTHROPIC_VERSION),
         };
         let anthropic = matches!(auth, Auth::Anthropic(_));
@@ -464,7 +466,8 @@ impl Gateway {
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 enum Auth {
-    Bearer(Secret),
+    /// The key, and the provider's own headers beside it.
+    Bearer(Secret, &'static [(&'static str, &'static str)]),
     Anthropic(Secret),
 }
 
@@ -1171,6 +1174,32 @@ mod tests {
         let e =
             g.complete(&Request { model: "qwen".into(), ..Default::default() }, &mut Quiet).await.expect_err("none");
         assert!(e.to_string().contains("mistral:MODEL"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn dashscope_is_asked_with_its_cache_header_and_marks() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(header("x-dashscope-cachecontrol", "enable"))
+            .and(body_partial_json(serde_json::json!({"model": "qwen-max", "messages": [
+                {"role": "system", "content": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}]}
+            ]})))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&[
+                r#"{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#,
+                "[DONE]",
+            ])))
+            .mount(&server)
+            .await;
+        let p = Provider::parse("qwen", &serde_json::json!({"url": server.uri(), "cache": "dashscope"})).expect("p");
+        let g = Gateway::standalone(vec![(p, Secret::new("sk-qwen"))], None).expect("g");
+        let req = Request {
+            model: "qwen:qwen-max".into(),
+            messages: vec![Message::system("sys"), Message::user("hi")],
+            ..Default::default()
+        };
+        let c = g.complete(&req, &mut Quiet).await.expect("answered with the header and the marks");
+        assert_eq!(c.message.content, "ok");
     }
 
     #[tokio::test]

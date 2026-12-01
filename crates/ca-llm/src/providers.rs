@@ -14,6 +14,46 @@ pub enum Kind {
     Anthropic,
 }
 
+/// How a provider of OpenAI's kind is told which start of a request to keep cached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cache {
+    /// No hint: the provider caches as it does by itself.
+    None,
+    /// DashScope's: `cache_control` on the last text part of the system message and of the last message (the
+    /// tools go before the system message and are covered by its mark), with its cache header.
+    DashScope,
+    /// OpenAI's: `prompt_cache_key`, the same for every request of a chat, so they go to the same cache.
+    OpenAiKey,
+}
+
+impl Cache {
+    /// As the settings say it (`"cache": "dashscope" | "openai-key" | "none"`).
+    pub fn parse(word: &str) -> Option<Cache> {
+        match word {
+            "dashscope" => Some(Cache::DashScope),
+            "openai-key" => Some(Cache::OpenAiKey),
+            "none" => Some(Cache::None),
+            _ => None,
+        }
+    }
+
+    /// The hint a provider of OpenAI's kind at `url` takes, by its host.
+    pub fn of_url(url: &str) -> Cache {
+        let host = url.split_once("://").map_or(url, |(_, r)| r);
+        let host = host.split(['/', ':', '?']).next().unwrap_or("").to_ascii_lowercase();
+        if host.ends_with(".aliyuncs.com") && host.split('.').any(|l| l.starts_with("dashscope")) {
+            Cache::DashScope
+        } else if host == "api.openai.com" {
+            Cache::OpenAiKey
+        } else {
+            Cache::None
+        }
+    }
+}
+
+/// DashScope's header that turns its explicit cache on.
+pub const DASHSCOPE_CACHE_HEADER: (&str, &str) = ("X-DashScope-CacheControl", "enable");
+
 /// A provider known by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Known {
@@ -111,9 +151,19 @@ pub struct Provider {
     pub context: Option<u64>,
     pub usage_option: bool,
     pub effort: bool,
+    /// The cache hint its requests carry (only a provider of OpenAI's kind takes one).
+    pub cache: Cache,
 }
 
 impl Provider {
+    /// The headers its requests carry beside the key.
+    pub fn headers(&self) -> &'static [(&'static str, &'static str)] {
+        match self.cache {
+            Cache::DashScope => &[DASHSCOPE_CACHE_HEADER],
+            _ => &[],
+        }
+    }
+
     /// A provider by its settings (`{"kind": "openai", "url": "http://gpu:8000", "models": [...], "context": 32768}`),
     /// a known one's from its name.
     pub fn parse(name: &str, o: &Value) -> Result<Provider, String> {
@@ -144,6 +194,13 @@ impl Provider {
             .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
             .unwrap_or_default();
         let custom = k.is_none() || o.get("url").is_some();
+        let cache = match (kind, o.get("cache").and_then(Value::as_str)) {
+            (Kind::Anthropic, _) => Cache::None,
+            (_, Some(w)) => {
+                Cache::parse(w).ok_or(format!("{name}'s cache is dashscope, openai-key or none, not {w}"))?
+            }
+            (_, None) => Cache::of_url(&url),
+        };
         Ok(Provider {
             name: name.into(),
             kind,
@@ -156,16 +213,35 @@ impl Provider {
                 _ => true,
             }),
             effort: k.map(|k| k.effort).unwrap_or(false),
+            cache,
         })
     }
 }
 
 /// The body a provider of OpenAI's kind takes: Arena's own fields left out (its template switches, its usage tags), the
-/// thinking level as `reasoning_effort` where the provider takes it.
+/// thinking level as `reasoning_effort` where the provider takes it, and its cache hint.
 pub fn openai_body(mut body: Value, model: &str, thinking: &crate::Thinking, p: &Provider) -> Value {
     if let Some(o) = body.as_object_mut() {
         o.remove("chat_template_kwargs");
-        o.remove("metadata");
+        let chat = o.remove("metadata").and_then(|m| {
+            m["tags"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .find_map(|t| t.strip_prefix("chat:").map(str::to_string))
+        });
+        match p.cache {
+            // A glm model on DashScope reads parts only in a request with tools: one without keeps its text whole.
+            Cache::DashScope if model.to_ascii_lowercase().starts_with("glm-") && !calls_tools(o) => {}
+            Cache::DashScope => mark_for_dashscope(o),
+            // Keyed by the chat (hashed: its id is not the provider's to know); a request of no chat has no key.
+            Cache::OpenAiKey => {
+                if let Some(chat) = chat {
+                    o.insert("prompt_cache_key".into(), json!(cache_key(&chat)));
+                }
+            }
+            Cache::None => {}
+        }
         if !p.usage_option {
             o.remove("stream_options");
         }
@@ -177,6 +253,49 @@ pub fn openai_body(mut body: Value, model: &str, thinking: &crate::Thinking, p: 
         }
     }
     body
+}
+
+/// `prompt_cache_key` for a chat: the SHA-256 of its id, in hex.
+pub fn cache_key(chat: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(chat.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A request that offers tools, or holds a call or a result of one.
+fn calls_tools(o: &Map<String, Value>) -> bool {
+    o.get("tools").and_then(Value::as_array).is_some_and(|t| !t.is_empty())
+        || o.get("messages")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|m| m["role"] == "tool" || m["tool_calls"].as_array().is_some_and(|c| !c.is_empty()))
+}
+
+/// DashScope's cache marks: the last text part of the system message, and of the last message, carries
+/// `cache_control` (a text content becomes one text part).
+fn mark_for_dashscope(o: &mut Map<String, Value>) {
+    let Some(Value::Array(messages)) = o.get_mut("messages") else { return };
+    let last = messages.len().saturating_sub(1);
+    for (i, m) in messages.iter_mut().enumerate() {
+        let system = m.get("role").and_then(Value::as_str) == Some("system");
+        if !(system || i == last) {
+            continue;
+        }
+        let content = match m.get_mut("content") {
+            Some(Value::String(t)) if !t.is_empty() => {
+                let text = std::mem::take(t);
+                m["content"] = json!([{"type": "text", "text": text}]);
+                m.get_mut("content")
+            }
+            Some(c @ Value::Array(_)) => Some(c),
+            _ => None,
+        };
+        if let Some(Value::Array(parts)) = content
+            && let Some(part) = parts.iter_mut().rev().find(|p| p.get("type").and_then(Value::as_str) == Some("text"))
+        {
+            part["cache_control"] = json!({"type": "ephemeral"});
+        }
+    }
 }
 
 fn text_of(content: &Value) -> String {
@@ -421,6 +540,87 @@ mod tests {
         let b = openai_body(body, "gpt-x", &Thinking::Level("high".into()), &openai);
         assert_eq!(b["reasoning_effort"], "high");
         assert_eq!(b["stream_options"]["include_usage"], true);
+    }
+
+    fn conversation() -> Value {
+        json!({"model": "x", "stream": true, "metadata": {"tags": ["chat:42"]}, "messages": [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "read a.rs"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "fn a() {}"}
+        ], "tools": [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}]})
+    }
+
+    #[test]
+    fn the_cache_hint_is_known_by_the_host_and_may_be_said() {
+        let at = |url: &str| Provider::parse("p", &json!({"url": url})).expect("p").cache;
+        assert_eq!(at("https://dashscope.aliyuncs.com/compatible-mode"), Cache::DashScope);
+        assert_eq!(at("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"), Cache::DashScope);
+        assert_eq!(at("https://oss.aliyuncs.com"), Cache::None);
+        assert_eq!(Provider::parse("openai", &json!({})).expect("p").cache, Cache::OpenAiKey);
+        assert_eq!(Provider::parse("deepseek", &json!({})).expect("p").cache, Cache::None);
+        assert_eq!(at("http://gpu:8000"), Cache::None);
+        let said = Provider::parse("gw", &json!({"url": "http://gpu:8000", "cache": "dashscope"})).expect("p");
+        assert_eq!((said.cache, said.headers()), (Cache::DashScope, &[DASHSCOPE_CACHE_HEADER][..]));
+        let off = Provider::parse("openai", &json!({"cache": "none"})).expect("p");
+        assert_eq!(off.cache, Cache::None);
+        assert!(Provider::parse("p", &json!({"url": "http://x", "cache": "always"})).is_err());
+        // Anthropic's own route marks its system block itself.
+        assert_eq!(Provider::parse("anthropic", &json!({"cache": "dashscope"})).expect("p").cache, Cache::None);
+    }
+
+    #[test]
+    fn dashscope_marks_the_system_message_and_the_last() {
+        let p = Provider::parse("qwen", &json!({"url": "https://dashscope.aliyuncs.com/compatible-mode"})).expect("p");
+        let b = openai_body(conversation(), "qwen-max", &Thinking::Default, &p);
+        let ms = b["messages"].as_array().expect("messages");
+        let mark = json!({"type": "ephemeral"});
+        assert_eq!(ms[0]["content"], json!([{"type": "text", "text": "Be brief.", "cache_control": mark}]));
+        assert_eq!(ms[3]["content"], json!([{"type": "text", "text": "fn a() {}", "cache_control": mark}]));
+        assert_eq!(ms[1]["content"], "read a.rs", "a message between is as it was");
+        assert_eq!(ms[2]["content"], "");
+        assert!(b["tools"][0].get("cache_control").is_none(), "DashScope takes no mark on tools");
+        assert!(b.get("metadata").is_none() && b.get("prompt_cache_key").is_none());
+        // A picture's message: the mark on its last text part.
+        let mut pic = conversation();
+        pic["messages"][3] = json!({"role": "user", "content": [{"type": "text", "text": "this?"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]});
+        let b = openai_body(pic, "qwen-vl", &Thinking::Default, &p);
+        assert_eq!(b["messages"][3]["content"][0]["cache_control"], mark);
+        assert!(b["messages"][3]["content"][1].get("cache_control").is_none());
+    }
+
+    #[test]
+    fn a_glm_request_with_no_tools_keeps_its_text_whole_on_dashscope() {
+        let p = Provider::parse("qwen", &json!({"url": "https://dashscope.aliyuncs.com/compatible-mode"})).expect("p");
+        let side = json!({"model": "x", "messages": [{"role": "system", "content": "Title it."}, {"role": "user", "content": "hi"}]});
+        let b = openai_body(side.clone(), "glm-4.5", &Thinking::Default, &p);
+        assert_eq!(b["messages"], side["messages"], "glm drops a prompt of parts when no tools are there");
+        // With tools, or another model, the marks are there.
+        assert!(openai_body(conversation(), "glm-4.5", &Thinking::Default, &p)["messages"][0]["content"].is_array());
+        assert!(openai_body(side, "qwen-max", &Thinking::Default, &p)["messages"][0]["content"].is_array());
+    }
+
+    #[test]
+    fn openai_gets_a_cache_key_for_the_chat() {
+        let p = Provider::parse("openai", &json!({})).expect("p");
+        let b = openai_body(conversation(), "gpt-x", &Thinking::Default, &p);
+        assert_eq!(b["prompt_cache_key"], cache_key("42"));
+        assert_eq!(cache_key("42"), "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049");
+        assert_eq!(b["messages"][0]["content"], "Be brief.", "no marks in the messages");
+        let mut none = conversation();
+        none.as_object_mut().expect("o").remove("metadata");
+        assert!(openai_body(none, "gpt-x", &Thinking::Default, &p).get("prompt_cache_key").is_none());
+    }
+
+    #[test]
+    fn no_hint_leaves_the_body_as_it_was() {
+        let p = Provider::parse("deepseek", &json!({})).expect("p");
+        let b = openai_body(conversation(), "deepseek-chat", &Thinking::Default, &p);
+        let mut want = conversation();
+        let o = want.as_object_mut().expect("o");
+        o.remove("metadata");
+        o.insert("model".into(), json!("deepseek-chat"));
+        assert_eq!(b, want);
     }
 
     #[test]
