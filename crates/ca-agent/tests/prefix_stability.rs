@@ -1,7 +1,8 @@
-//! A long turn's requests, each as an engine's prefix cache sees it (the system prompt, the tools, then each message
-//! in order): request n+1 starts with request n whole, except at the steps where Code Arena rewrites what it sent
-//! before (a used result condensed, an old one cleared, the older part summarized). Each such step is counted and
-//! named; a break that is none of them fails. A change that lowers the count lowers it here, on purpose.
+//! A long turn's requests, each as an engine's prefix cache sees it: the bytes sent, read as the system prompt, the
+//! tools, then each message in order (and every other field beside them). Request n+1 starts with request n whole,
+//! byte for byte, except where Code Arena rewrites what it sent before (a used result condensed, an old one cleared,
+//! the older part summarized). Each message so rewritten is counted and named; one that is none of them fails, as
+//! does any change to the tools or the other fields. A change that lowers the count lowers it here, on purpose.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,18 +16,19 @@ use ca_tools::{Context, Tool};
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, Request as WireRequest, Respond, ResponseTemplate};
 
-/// The model's answers, one per request; every request is kept as it was sent.
+/// The model's answers, one per request; every request is kept as it was sent, its bytes and their reading.
 struct Script {
     answers: Vec<String>,
     at: AtomicUsize,
-    seen: Arc<Mutex<Vec<Value>>>,
+    seen: Arc<Mutex<Vec<(String, Value)>>>,
 }
 
 impl Respond for Script {
     fn respond(&self, req: &WireRequest) -> ResponseTemplate {
-        let body: Value = serde_json::from_slice(&req.body).expect("json");
+        let raw = String::from_utf8(req.body.clone()).expect("utf-8");
+        let body: Value = serde_json::from_str(&raw).expect("json");
         let summary = body["tool_choice"] == "none";
-        self.seen.lock().expect("lock").push(body);
+        self.seen.lock().expect("lock").push((raw, body));
         if summary {
             return ResponseTemplate::new(200).set_body_string(say("The work so far: files read, two edits made."));
         }
@@ -67,14 +69,73 @@ fn lines(name: &str, lines: usize) -> String {
     (1..=lines).map(|i| format!("{name} line {i:04}: let value_{i} = compute({i}) + offset;\n")).collect()
 }
 
-/// Where request `b` stops being request `a` with more after it: none when it extends it; else the first message
-/// that differs (0: the system prompt or the tools).
-fn first_change(a: &Value, b: &Value) -> Option<usize> {
-    if a["tools"] != b["tools"] {
-        return Some(0);
+/// A request as an engine's prefix cache reads it, each part as the bytes it was sent as: the system prompt, the
+/// tools, then each message; and apart, every other field.
+struct Rendered {
+    system: String,
+    tools: String,
+    messages: Vec<String>,
+    rest: String,
+}
+
+impl Rendered {
+    fn of(raw: &str, body: &Value) -> Rendered {
+        // The parts are taken from the bytes sent: read and written again, the body must be those bytes exactly (in
+        // the order its keys were sent), so a change in a key's order is a change here.
+        assert_eq!(serde_json::to_string(body).expect("json"), raw, "a request read back is not the bytes sent");
+        let part = |v: &Value| serde_json::to_string(v).expect("json");
+        let ms = body["messages"].as_array().expect("messages");
+        assert_eq!(ms[0]["role"], "system", "the system prompt first");
+        // The other fields in the order they were sent.
+        let rest: serde_json::Map<String, Value> = body
+            .as_object()
+            .expect("object")
+            .iter()
+            .filter(|(k, _)| *k != "messages" && *k != "tools")
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        Rendered {
+            system: part(&ms[0]),
+            tools: part(&body["tools"]),
+            messages: ms[1..].iter().map(part).collect(),
+            rest: part(&Value::Object(rest)),
+        }
     }
-    let (ma, mb) = (a["messages"].as_array().expect("messages"), b["messages"].as_array().expect("messages"));
-    (0..ma.len()).find(|&i| mb.get(i) != Some(&ma[i]))
+
+    /// The system prompt, the tools and the messages, one after the other.
+    fn prefix(&self) -> String {
+        let mut s = format!("{}\n{}", self.system, self.tools);
+        for m in &self.messages {
+            s.push('\n');
+            s.push_str(m);
+        }
+        s
+    }
+}
+
+/// Each message of `a` (by its index after the system prompt) that `b` does not send as the same bytes, with why;
+/// none when `b` extends `a` byte for byte. The system prompt, the tools and the other fields must not change.
+fn changes(a: &Rendered, b: &Rendered, b_body: &Value) -> Vec<(usize, &'static str)> {
+    assert_eq!(a.system, b.system, "the system prompt changed");
+    assert_eq!(a.tools, b.tools, "the tools changed");
+    assert_eq!(a.rest, b.rest, "a field beside the messages changed");
+    if b.prefix().starts_with(&a.prefix()) {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    for (i, m) in a.messages.iter().enumerate() {
+        if b.messages.get(i) == Some(m) {
+            continue;
+        }
+        let reason = b.messages.get(i).map_or("dropped", |_| why(&b_body["messages"][i + 1]));
+        out.push((i, reason));
+        // What follows a summary is shifted: no message after it is read by its index.
+        if reason == "compacted" {
+            break;
+        }
+    }
+    assert!(!out.is_empty(), "the bytes differ but no message does");
+    out
 }
 
 /// Why a message was rewritten, by the words Code Arena rewrites it with.
@@ -167,11 +228,11 @@ async fn a_long_turns_requests_extend_each_other_but_where_counted() {
     assert_eq!(std::fs::read_to_string(root.join("small.rs")).expect("read"), "fn small() -> u32 {\n    3\n}\n");
 
     let seen = seen.lock().expect("lock").clone();
-    let main: Vec<&Value> = seen.iter().filter(|b| b["tool_choice"] != "none").collect();
+    let main: Vec<&(String, Value)> = seen.iter().filter(|(_, b)| b["tool_choice"] != "none").collect();
     assert_eq!(main.len(), 12);
     // The three big reads are 5-16 KB each when first sent, whole (not cut to their head and tail).
     let result_of = |step: usize| {
-        let ms = main[step]["messages"].as_array().expect("messages");
+        let ms = main[step].1["messages"].as_array().expect("messages");
         ms.last().filter(|m| m["role"] == "tool").map(|m| m["content"].as_str().unwrap_or("").to_string())
     };
     for step in [1, 2, 6] {
@@ -179,22 +240,51 @@ async fn a_long_turns_requests_extend_each_other_but_where_counted() {
         assert!((5_000..16_000).contains(&r.len()) && !r.starts_with("(Summarised"), "step {step}: {} B", r.len());
     }
 
+    let rendered: Vec<Rendered> = main.iter().map(|(raw, body)| Rendered::of(raw, body)).collect();
+    // Each step whose request does not extend the one before, with every message it rewrote: (step, message, why).
     let mut breaks = Vec::new();
     for n in 1..main.len() {
-        if let Some(at) = first_change(main[n - 1], main[n]) {
-            let reason = if at == 0 { "prefix" } else { why(&main[n]["messages"][at]) };
-            breaks.push((n + 1, reason));
+        for (at, reason) in changes(&rendered[n - 1], &rendered[n], &main[n].1) {
+            breaks.push((n + 1, at, reason));
         }
     }
     assert!(
-        !breaks.iter().any(|(_, r)| *r == "unexplained" || *r == "prefix"),
+        !breaks.iter().any(|(_, _, r)| *r == "unexplained" || *r == "dropped"),
         "a request rewrote what it sent before for no counted reason: {breaks:?}"
     );
     // The count at the baseline: each used result condensed in place, one step at a time, rewrites the request at
     // that step. A change that keeps more of the start of each request lowers it here.
     assert_eq!(
         breaks,
-        vec![(4, "condensed"), (5, "condensed"), (6, "condensed"), (9, "condensed")],
-        "the steps whose request does not extend the one before"
+        vec![(4, 2, "condensed"), (5, 4, "condensed"), (6, 6, "condensed"), (9, 12, "condensed")],
+        "the messages each step's request rewrote"
     );
+}
+
+/// The reading above sees what a byte prefix cache sees: the same message with its keys in another order is a
+/// change, as is a change in a field beside the messages, and every changed message is named, not the first only.
+#[test]
+fn a_change_of_bytes_is_seen_where_values_are_equal() {
+    let read = |raw: &str| Rendered::of(raw, &serde_json::from_str(raw).expect("json"));
+    let a =
+        read(r#"{"model":"m","messages":[{"role":"system","content":"s"},{"role":"user","content":"u"}],"tools":[]}"#);
+    let swapped =
+        r#"{"model":"m","messages":[{"role":"system","content":"s"},{"content":"u","role":"user"}],"tools":[]}"#;
+    let b = read(swapped);
+    let b_body: Value = serde_json::from_str(swapped).expect("json");
+    assert_eq!(a.messages[0].len(), b.messages[0].len());
+    assert_eq!(changes(&a, &b, &b_body), vec![(0, "unexplained")]);
+    let more = read(
+        r#"{"model":"m","messages":[{"role":"system","content":"s"},{"role":"user","content":"u"},{"role":"assistant","content":"a"}],"tools":[]}"#,
+    );
+    assert_eq!(changes(&a, &more, &Value::Null), vec![], "one that only adds extends");
+    let other = read(
+        r#"{"model":"m","max_tokens":9,"messages":[{"role":"system","content":"s"},{"role":"user","content":"u"}],"tools":[]}"#,
+    );
+    assert!(std::panic::catch_unwind(|| changes(&a, &other, &Value::Null)).is_err(), "a field beside them changed");
+    // Two rewrites in one request are both named.
+    let two = r#"{"model":"m","messages":[{"role":"system","content":"s"},{"role":"tool","content":"x"},{"role":"tool","content":"y"}],"tools":[]}"#;
+    let condensed = r#"{"model":"m","messages":[{"role":"system","content":"s"},{"role":"tool","content":"(Summarised x)"},{"role":"tool","content":"z"}],"tools":[]}"#;
+    let c_body: Value = serde_json::from_str(condensed).expect("json");
+    assert_eq!(changes(&read(two), &read(condensed), &c_body), vec![(0, "condensed"), (1, "unexplained")]);
 }

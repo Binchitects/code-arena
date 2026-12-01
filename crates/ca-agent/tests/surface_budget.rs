@@ -1,20 +1,24 @@
 //! What the agent's own resident tools cost every request: each definition as sent (compact JSON), within a byte
 //! budget of its own and a total. The budgets are the sizes when they were set, plus 5%; raise one on purpose.
+//! Not here: the memory tools (`ca-memory`), the session's own (`ca-cli`: session_search, read_result, checklists,
+//! projects, automations), Arena's MCP tools and the note they join with; a budget over the whole set is to come.
 
 use std::sync::{Arc, Mutex};
 
 use ca_tools::Tool;
 
-const BUDGETS: &[(&str, usize)] = &[("skill", 412), ("task", 818), ("goal_check", 623), ("run_code", 1566)];
+const BUDGETS: &[(&str, usize)] =
+    &[("skill", 412), ("task", 818), ("goal_check", 623), ("run_steps", 989), ("run_code", 1566)];
 
-const TOTAL: usize = 3_418;
+const TOTAL: usize = 4_407;
 
 fn resident() -> Vec<Arc<dyn Tool>> {
     vec![
-        Arc::new(ca_agent::library::SkillTool { sources: vec![] }),
+        ca_agent::library::skill_tool(vec![]),
         // With no sub-agents of the person's: the list of them adds its own words.
         Arc::new(ca_agent::task::TaskTool::new(Arc::new(Mutex::new(None)))),
         Arc::new(ca_agent::goal::GoalCheckTool { book: Arc::default() }),
+        Arc::new(ca_agent::steps::RunSteps::new(Arc::new(Mutex::new(None)))),
         Arc::new(ca_agent::code_mode::RunCode),
     ]
 }

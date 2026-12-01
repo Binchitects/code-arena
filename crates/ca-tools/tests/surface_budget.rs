@@ -34,32 +34,16 @@ const BUDGETS: &[(&str, usize)] = &[
 /// All of them together (the VM tools are sent only where a hypervisor is installed).
 const TOTAL: usize = 14_763;
 
-/// Every tool of this crate's a session may send, the VM tools whether or not a hypervisor is here.
+/// Every tool of this crate's a session may send: the built-in ones as a session takes them, and the VM tools
+/// whether or not a hypervisor is here. A tool added to them has no budget until it is given one, and fails here.
 fn resident() -> Vec<Arc<dyn Tool>> {
-    use ca_tools::vm::{VmCopy, VmList, VmPower, VmRun, VmScreenshot, VmSnapshot, VmTest};
-    vec![
-        Arc::new(ca_tools::ReadFile),
-        Arc::new(ca_tools::WriteFile),
-        Arc::new(ca_tools::EditFile),
-        Arc::new(ca_tools::ListDir),
-        Arc::new(ca_tools::Glob),
-        Arc::new(ca_tools::Grep),
-        Arc::new(ca_tools::RunShell),
-        Arc::new(ca_tools::CommandOutput),
-        Arc::new(ca_tools::StopCommand),
-        Arc::new(ca_tools::Git),
-        Arc::new(ca_tools::plan::PlanTool),
-        Arc::new(ca_tools::code_index::tools::CodeSearch),
-        Arc::new(ca_tools::code_index::tools::CodeSymbol),
-        Arc::new(ca_tools::code_index::tools::CodeOutline),
-        Arc::new(VmList),
-        Arc::new(VmPower),
-        Arc::new(VmSnapshot),
-        Arc::new(VmScreenshot),
-        Arc::new(VmRun),
-        Arc::new(VmCopy),
-        Arc::new(VmTest),
-    ]
+    let mut all = ca_tools::builtin();
+    for t in ca_tools::vm::all() {
+        if !all.iter().any(|a| a.def().name == t.def().name) {
+            all.push(t);
+        }
+    }
+    all
 }
 
 #[test]
