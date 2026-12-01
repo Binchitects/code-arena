@@ -1268,6 +1268,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // When it compacts: as the person set it here, else as their Arena account says (Your account → Chat).
     let (window, window_said) = window_for(app, &gateway, &model, &listed, account.compact_at);
     let session = if session.is_empty() { store.create(&folder, &model, mode.name())? } else { session };
+    // A provider's prompt cache is keyed by the session (the sub-agents' requests, through its gateway, too).
+    gateway.session = Some(session.clone());
     store.set_model(&session, &model, mode.name())?;
     let store = Arc::new(Mutex::new(store));
     let notices: Notices = Arc::new(Mutex::new(Vec::new()));

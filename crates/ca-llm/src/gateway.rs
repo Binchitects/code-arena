@@ -69,6 +69,9 @@ pub struct Gateway {
     /// Where each completed request's counts are appended, a JSON line each (`CODE_ARENA_USAGE_LOG`): never its
     /// words, never a key.
     pub usage_log: Option<PathBuf>,
+    /// The session its requests are for: what a provider's prompt cache is keyed by (OpenAI's `prompt_cache_key`,
+    /// hashed). Never sent to Arena.
+    pub session: Option<String>,
 }
 
 impl std::fmt::Debug for Gateway {
@@ -90,6 +93,7 @@ impl Gateway {
             retry_delay: Duration::from_secs(3),
             stall: Duration::from_secs(15 * 60),
             usage_log: None,
+            session: None,
         })
     }
 
@@ -251,7 +255,7 @@ impl Gateway {
                 Kind::OpenAi => (
                     format!("{}/v1/chat/completions", p.url),
                     Auth::Bearer(key.clone(), p.headers()),
-                    providers::openai_body(request.to_wire(), model, &request.thinking, p),
+                    providers::openai_body(request.to_wire(), model, &request.thinking, p, self.session.as_deref()),
                 ),
                 Kind::Anthropic => (
                     format!("{}/v1/messages", p.url),
@@ -1197,6 +1201,36 @@ mod tests {
         };
         let c = g.complete(&req, &mut Quiet).await.expect("answered with the header and the marks");
         assert_eq!(c.message.content, "ok");
+    }
+
+    #[tokio::test]
+    async fn a_session_with_no_chat_is_keyed_for_openais_cache_and_arena_is_sent_none() {
+        let ok = || {
+            ResponseTemplate::new(200)
+                .set_body_string(sse(&[r#"{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#, "[DONE]"]))
+        };
+        let arena = MockServer::start().await;
+        let theirs = MockServer::start().await;
+        for s in [&arena, &theirs] {
+            Mock::given(method("POST")).and(path("/v1/chat/completions")).respond_with(ok()).mount(s).await;
+        }
+        let mut g = gateway(&arena);
+        let p = Provider::parse("oa", &serde_json::json!({"url": theirs.uri(), "cache": "openai-key"})).expect("p");
+        g.set_providers(vec![(p, Secret::new("sk-oa"))]);
+        g.session = Some("20261201-1".into());
+        // No tags: a session kept in no chat, as in the standalone edition, and a sub-agent's.
+        let ask = |model: &str| Request {
+            model: model.into(),
+            messages: vec![Message::system("sys"), Message::user("hi")],
+            ..Default::default()
+        };
+        g.complete(&ask("oa:gpt-x"), &mut Quiet).await.expect("theirs");
+        g.complete(&ask("qwen"), &mut Quiet).await.expect("Arena's");
+        let first = |r: Vec<wiremock::Request>| serde_json::from_slice::<Value>(&r[0].body).expect("json");
+        let sent = first(theirs.received_requests().await.expect("kept"));
+        assert_eq!(sent["prompt_cache_key"], providers::cache_key("session:20261201-1"));
+        let sent = first(arena.received_requests().await.expect("kept"));
+        assert_eq!(sent, ask("qwen").to_wire(), "Arena's request is as it was: no key, no session");
     }
 
     #[tokio::test]

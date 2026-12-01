@@ -319,6 +319,33 @@ mod tests {
     }
 
     #[test]
+    fn a_cache_said_in_the_credentials_reaches_the_provider() {
+        let dir = tempfile::tempdir().expect("temp");
+        let file = dir.path().join("credentials.json");
+        let said = json!({"providers": {
+            "gw": {"kind": "openai", "url": "http://gpu:8000", "cache": "dashscope"},
+            "openai": {"cache": "none"},
+            "qwen": {"url": "https://dashscope.aliyuncs.com/compatible-mode"},
+        }});
+        std::fs::write(&file, said.to_string()).expect("write");
+        let conn = Connection::load(&file, &ca_settings::Env::from_pairs([])).expect("load");
+        // As the app reads its providers (`App::providers`).
+        let cache = |name: &str| providers::Provider::parse(name, &conn.providers[name].settings()).expect("p").cache;
+        assert_eq!(cache("gw"), providers::Cache::DashScope, "said for an address it is not known by");
+        assert_eq!(cache("openai"), providers::Cache::None, "said off");
+        assert_eq!(cache("qwen"), providers::Cache::DashScope, "known by the host");
+        // Kept when the file is written again, and when the provider is asked for again.
+        conn.save(&file).expect("save");
+        let again = Connection::load(&file, &ca_settings::Env::from_pairs([])).expect("load");
+        assert_eq!(again.providers["gw"].cache.as_deref(), Some("dashscope"));
+        let (entry, p) = entry_for(&Asked::of(&json!({"name": "gw"})), again.providers.get("gw")).expect("entry");
+        assert_eq!((entry.cache.as_deref(), p.cache), (Some("dashscope"), providers::Cache::DashScope));
+        // A word that is none of them is said.
+        let bad = ProviderEntry { url: Some("http://x".into()), cache: Some("always".into()), ..Default::default() };
+        assert!(providers::Provider::parse("x", &bad.settings()).is_err());
+    }
+
+    #[test]
     fn the_list_has_every_provider_and_the_known_ones_without_a_key() {
         let mut conn = Connection::default();
         conn.providers.insert("deepseek".into(), entry(Some("fake-secret"), false));

@@ -42,12 +42,13 @@ Sections used:
 - `CODE_ARENA_USAGE_LOG=<path>` appends one JSON line per request the model answered: its time, model and purpose
   (`main`, `summary` or `side`), its bytes (and those of the system prompt and the tools), the prompt, cached,
   completion and thinking tokens as the provider counted them (`null` where it said none), and how it finished.
-  It never holds what was said or a key. The cached tokens are read as DeepSeek says them too
-  (`prompt_cache_hit_tokens`), so a session's cached share is right there.
-- A provider of one's own on DashScope (`*.dashscope*.aliyuncs.com`) is asked with DashScope's cache marks, so
-  more of each request is read from its cache. `api.openai.com` is asked with a `prompt_cache_key` for a session
-  kept in step with a chat in Arena (one that is not carries no key yet). A provider's
-  `"cache": "dashscope" | "openai-key" | "none"` says which for any address.
+  It never holds what was said or a key. A usage that gives its cached tokens as `prompt_cache_hit_tokens` (as
+  DeepSeek's is said to) is read too.
+- A provider of one's own on DashScope (its regional hosts, Model Studio's `*.maas.aliyuncs.com` and QwenCloud's
+  MaaS hosts) is asked with DashScope's cache header and its `cache_control` marks on the system message and the
+  last one. `api.openai.com` is asked with a `prompt_cache_key` made from the session (sub-agents' requests carry
+  their session's). A provider's `"cache": "dashscope" | "openai-key" | "none"` in `credentials.json` says which
+  for any address. Neither has been tried against the real provider yet.
 - A model that makes the same calls with the same results four steps in a row is told once to try another
   way or say what blocks it. The turn goes on: this is a note, not a limit.
 - A goal's check after a turn can be stopped. In the terminal Ctrl+C stops it as it stops a turn: the turn is
