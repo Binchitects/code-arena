@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use floem::IntoView;
 use floem::action::exec_after;
-use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_memo};
+use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_memo, create_rw_signal};
 use floem::style::{CursorStyle, TextOverflow};
 use floem::views::{Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, scroll, v_stack};
 use serde_json::{Value, json};
@@ -374,11 +374,12 @@ fn thinking(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
     let Answer { reasoning, thought, .. } = answer;
     let has = create_memo(move |_| reasoning.with(|r| !r.is_empty()));
     let now = create_memo(move |_| has.get() && thought.with(Option::is_none) && ui.running.get());
-    // The window's signals: a timer still pending after the answer is gone finds them.
-    let secs = ui.scope.create_rw_signal(0u64);
-    let generation = ui.scope.create_rw_signal(0u64);
-    let skipped = ui.scope.create_rw_signal(false);
-    let open = ui.scope.create_rw_signal(false);
+    // The view's own signals, gone with it (a step is built again when it is let go and drawn again): its timer,
+    // still pending then, finds them gone and stops.
+    let secs = create_rw_signal(0u64);
+    let generation = create_rw_signal(0u64);
+    let skipped = create_rw_signal(false);
+    let open = create_rw_signal(false);
     // How long it thought before in this turn, and since when it thinks now.
     let before = Rc::new(Cell::new(0u64));
     let since = Rc::new(Cell::new(Instant::now()));
@@ -500,7 +501,8 @@ fn thinking(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
         .style(move |s| s.gap(4.0).width_full().min_width(0.0).margin_bottom(8.0).apply_if(!has.get(), |s| s.hide()))
 }
 
-/// The thinking's seconds, moved on while it thinks and this round of it is the newest.
+/// The thinking's seconds, moved on while it thinks and this round of it is the newest, and while its view is (its
+/// signals not gone with it).
 fn tick(
     secs: RwSignal<u64>,
     generation: RwSignal<u64>,
@@ -510,7 +512,7 @@ fn tick(
     since: Instant,
 ) {
     exec_after(TICK, move |_| {
-        if generation.get_untracked() != g || !now.get_untracked() {
+        if generation.try_get_untracked() != Some(g) || now.try_get_untracked() != Some(true) {
             return;
         }
         let s = (before + since.elapsed().as_millis() as u64) / 1000;
@@ -527,7 +529,8 @@ fn tick(
 fn footer(ui: Ui, id: u64, answer: Answer) -> impl IntoView {
     let t = ui.colors;
     let Answer { text, usage, model, .. } = answer;
-    let copied = ui.scope.create_rw_signal(false);
+    // The view's own: set once it is gone (its timer), it is set no more.
+    let copied = create_rw_signal(false);
     let copy = container(dyn_container(move || copied.get(), |c| icon(if c { "check" } else { "copy" }, 14.0)))
         .on_click_stop(move |_| {
             let words = ui.items.with_untracked(|l| super::thread::answer_words(l, id));

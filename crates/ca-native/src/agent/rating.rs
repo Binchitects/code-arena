@@ -174,11 +174,13 @@ fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
             && (usage.with(Option::is_some) || rating.with(Option::is_some) || !ui.running.get())
             && ui.items.with(|l| last_of_turn(l, id))
     });
+    // The view's own, gone with it (a turn's last step is built again when it is let go and drawn again): only
+    // the view and the box in it read them.
     let told = Told {
-        side: ui.scope.create_rw_signal(None),
-        reason: ui.scope.create_rw_signal(None),
-        comment: ui.scope.create_rw_signal(String::new()),
-        share: ui.scope.create_rw_signal(false),
+        side: floem::reactive::create_rw_signal(None),
+        reason: floem::reactive::create_rw_signal(None),
+        comment: floem::reactive::create_rw_signal(String::new()),
+        share: floem::reactive::create_rw_signal(false),
     };
     let q_of = move || ui.items.with_untracked(|l| question_of(l, id));
     let thumb = |up: bool| {
