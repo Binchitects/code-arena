@@ -367,7 +367,14 @@ fn title_bar(ui: Ui, send: Send) -> impl IntoView {
     .style(|s| s.flex_row().items_center()),));
     let command_center = h_stack((
         icon("search", 16.0),
-        label(move || ui.folder.get().rsplit('/').next().unwrap_or("").to_string()).style(|s| s.font_size(12.0)),
+        label(move || {
+            let name = ui.folder.get().rsplit('/').next().unwrap_or("").to_string();
+            match crate::remote::host(ui) {
+                Some(h) => format!("{name} [SSH: {h}]"),
+                None => name,
+            }
+        })
+        .style(|s| s.font_size(12.0)),
     ))
     // VS Code's command center: a click is Quick Open.
     .on_click_stop(move |_| crate::palette::open(ui, &send, crate::palette::Mode::Files))

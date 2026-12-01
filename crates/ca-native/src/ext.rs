@@ -226,6 +226,8 @@ pub const MODULES: &[Module] = &[
     module!(skills_view),
     module!(snippets),
     module!(status_items),
+    // After `status_items`: its remote item ("Local") is taken the place of by this one's.
+    module!(remote),
     module!(tasks_panel),
     module!(tasks_run),
     module!(theme_menu),

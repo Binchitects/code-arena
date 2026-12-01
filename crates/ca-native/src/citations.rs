@@ -205,7 +205,8 @@ pub fn save(path: &str, text: &str) {
 
 /// An address given to the system to open (off the window's thread: the program it starts is waited for there).
 pub fn browse(address: &str) {
-    if cfg!(test) {
+    // In a window on an SSH host, the host's own localhost is reached through a forward (`remote.rs`).
+    if cfg!(test) || crate::remote::forwarded(address) {
         return;
     }
     let address = address.to_string();

@@ -64,9 +64,15 @@ fn welcome(ui: Ui) -> impl IntoView {
             crate::commands::run(ui, &send, crate::open_folder::OPEN_FOLDER);
         }
     });
+    // Remote - SSH's way in: a folder of an SSH host's, in a window of its own.
+    let ssh = crate::widgets::button(t, "Connect to SSH Host...", false, move || {
+        if let Some(send) = ui.out.get_untracked() {
+            crate::commands::run(ui, &send, crate::remote::CONNECT);
+        }
+    });
     v_stack((
         label(|| "No file is open").style(|s| s.font_size(15.0).margin_bottom(2.0)),
-        open.style(|s| s.margin_bottom(14.0)),
+        h_stack((open, ssh)).style(|s| s.gap(8.0).margin_bottom(14.0)),
         row("Show All Commands", "Ctrl+Shift+P"),
         row("Go to File", "Ctrl+P"),
         row("Open Folder", "Ctrl+K Ctrl+O"),

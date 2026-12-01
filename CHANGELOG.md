@@ -51,6 +51,27 @@ Sections used:
   their session's). A provider's `"cache": "dashscope" | "openai-key" | "none"` in `credentials.json` says which
   for any address; another word leaves the provider out until it is logged in to again, which drops the word.
   Neither has been tried against the real provider yet.
+- **SSH hosts in the native window.** Connect to Host… (the palette, the File menu, the status bar's remote
+  item and the empty editor's welcome) lists the hosts of `~/.ssh/config` and those connected to before, or
+  takes `user@host[:port]`; a host's folder is picked over the link and opens in a window of its own, with the
+  session running on the host (`code-arena ide --ssh HOST -C FOLDER` does the same from a terminal). It is the
+  system's own ssh with your agent and keys, never asked for a password (`BatchMode`); a host that needs one
+  says how to set up a key. The window shows the host in its title, the command center and the status bar.
+  - The window and the host's driver (`code-arena ide --stdio`, its standard output the protocol's alone) say
+    a hello with their version and protocol, and refuse each other with words that name both when they differ.
+  - A Linux host without this version is offered, on your yes, this computer's static build (the release's
+    `code-arena-VERSION-linux-x64-static.tar.gz` or `-arm64-static`, put in the data folder's `remote/` with
+    its `SHA256SUMS`), uploaded over the link to `~/.code-arena/bin` and checked there by its SHA-256. Nothing
+    is downloaded on the host. A macOS or other host is told what to install.
+  - The host uses its own Code Arena login; Sign In to Arena on the host signs in there. `remote.sendKey` lists
+    the hosts this computer's Arena key may be sent to, inside the hello over the link only (never in a command
+    line, the environment or a log), kept in the host's memory for that run.
+  - A link that drops is said in a banner and connected again by itself, the stored session resumed; the chat's
+    box keeps its message until the link is up.
+  - What would have acted on the host's desktop is done here: an attached file is sent as its bytes, a picture
+    or a sound opens from a copy fetched here (a folder says why it cannot), a link to the host's localhost (a
+    dev server's) opens through an `ssh -L` forward, the Ports view says the folder is on the host, and a
+    second launch is sent to the window of the same host and folder.
 - A model that makes the same calls with the same results four steps in a row is told once to try another
   way or say what blocks it. The turn goes on: this is a note, not a limit.
 - A goal's check after a turn can be stopped. In the terminal Ctrl+C stops it as it stops a turn: the turn is
