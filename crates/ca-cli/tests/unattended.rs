@@ -251,6 +251,24 @@ async fn a_goal_run_whose_steps_are_used_mid_turn_ends_the_goal_on_its_budget_an
 }
 
 #[tokio::test]
+async fn a_leftover_agent_max_steps_is_no_setting_and_the_turn_runs_past_it() {
+    let g = gateway(vec![calls("l1", "list_dir", json!({})), says("Listed.")]).await;
+    let home = tempfile::tempdir().expect("home");
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).expect("config");
+    std::fs::write(config.join("settings.json"), json!({"agent.maxSteps": 1}).to_string()).expect("settings");
+    let folder = tempfile::tempdir().expect("folder");
+    let mut c = code_arena(home.path());
+    c.args(["-p", "list it", "--mode", "ask", "--output", "json", "-C"]).arg(folder.path());
+    signed_in(&mut c, &g.uri());
+    let out = c.output().expect("runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!((&v["is_error"], &v["result"]), (&json!(false), &json!("Listed.")), "two steps: {v}");
+}
+
+#[tokio::test]
 async fn an_error_before_the_answer_is_a_json_result_too() {
     let home = tempfile::tempdir().expect("home");
     let folder = tempfile::tempdir().expect("folder");
