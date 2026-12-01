@@ -2290,7 +2290,13 @@ mod tests {
         assert_eq!(folded.0.len(), done.len());
         let (said, steps) = folded.0.last().expect("said");
         assert_eq!(said, kept);
-        assert!(*steps >= 1 && *steps <= *messages, "{steps} steps of {messages} messages kept");
+        // The steps after the mark are the answers among the messages kept after it, as the history has them. One
+        // read of notes.txt (2,550 bytes) takes nearly all of the 2,625 characters the target leaves (25% of 3,000
+        // tokens), so the last step alone is kept: its answer and its call's result.
+        let mark = a.history.iter().rposition(|m| m.content.starts_with(STEPS_PART)).expect("the mark");
+        let after = &a.history[mark + 1..mark + 1 + *messages];
+        assert_eq!(after.iter().filter(|m| m.role == ca_llm::Role::Assistant).count(), *steps);
+        assert_eq!((*steps, *messages), (1, 2));
     }
 
     #[tokio::test]
