@@ -13,14 +13,58 @@
 # "build" runs a command with no time limit (some seconds of output; its end is answered with a line),
 # "persian" answers in right-to-left and mixed text,
 # "think" thinks for some seconds before it answers (with its usage), "long code" answers a block of 300 lines,
+# "longturn N" (scripts/ui/perf.sh longturn) is one turn of N steps: each a paragraph and one call (run_shell of
+# echo or ls, read_file, a small write_file in turn), the last step its answer,
 # anything else streams a Markdown answer with a code block. A tool's
 # result is answered with a short line, so each turn ends.
+#
+# A long turn's steps are counted in the calls' ids (lt-STEP-N), so a compaction of the turn's earlier steps does not
+# lose the count. Each request of it is logged as a JSON line in /tmp/longturn.jsonl (when it came, when the answer
+# began and ended, the request's bytes and messages); while /tmp/longturn.hold holds a step's number, the request for
+# that step waits (its number written to /tmp/longturn.held) until the file says another or is gone.
 import http.server
 import json
 import sys
 import time
 
 n = [0]
+
+LT_LOG, LT_HOLD, LT_HELD = "/tmp/longturn.jsonl", "/tmp/longturn.hold", "/tmp/longturn.held"
+
+# A step's paragraph, as a model writes one before a call: some 200 to 400 bytes, with no newline at its end.
+LT_WORDS = ("Next I check what the last call showed against what the task asks, so that the change stays small and "
+            "each file keeps its own shape. The output looked as expected, nothing failed, and the folder still holds "
+            "the same files as before. I will look once more before I change anything else in it.")
+
+
+def lt_hold(step):
+    """Waits while the hold file names this step; True if it waited."""
+    def named():
+        try:
+            return open(LT_HOLD).read().strip() == str(step)
+        except OSError:
+            return False
+    if not named():
+        return False
+    open(LT_HELD, "w").write(str(step))
+    while named():
+        time.sleep(0.01)
+    return True
+
+
+def lt_step(step, total):
+    """A long turn's step: its paragraph, then its call (or, the last step, its answer)."""
+    if step >= total:
+        return f"All {total} steps are done: the folder was listed, src/main.rs read and steps.md written.", None
+    words = LT_WORDS[: 200 + (step * 37) % 200]
+    words = f"Step {step}. " + words[: words.rfind(" ")] + "."
+    kind = step % 3
+    if kind == 1:
+        cmd = "ls -la" if step % 2 == 0 else f"echo step {step}"
+        return words, ("run_shell", {"command": cmd})
+    if kind == 2:
+        return words, ("read_file", {"path": "src/main.rs"})
+    return words, ("write_file", {"path": "steps.md", "content": f"# Steps\n\nThe last step written: {step}.\n"})
 
 # A command that draws a 160 x 120 picture (a blue to orange fade) as a PNG in the project's media folder.
 PICTURE = """mkdir -p .code-arena/media && python3 - <<'PY'
@@ -140,7 +184,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ev({"tool_calls": [{"index": 0, "id": f"c{n[0]}", "function": {"name": name, "arguments": json.dumps(args)}}]}, "tool_calls")
 
         system = json.dumps(body["messages"][:1])
-        if last["role"] == "user" and ("# You review code changes" in system or "# You check a code review" in system):
+        lt = None
+        if last["role"] == "user" and text.startswith("longturn"):
+            lt = (1, int((text.split() + ["300"])[1]))
+        elif last["role"] == "tool" and (last.get("tool_call_id") or "").startswith("lt-"):
+            _, k, total = last["tool_call_id"].split("-")
+            lt = (int(k) + 1, int(total))
+        if lt:
+            step, total = lt
+            came = time.time()
+            lt_hold(step)
+            began = time.time()
+            words, tool = lt_step(step, total)
+            for word in words.split(" "):
+                ev({"content": word + " "})
+                time.sleep(0.004)
+            if tool:
+                ev({"tool_calls": [{"index": 0, "id": f"lt-{step}-{total}", "function": {
+                    "name": tool[0], "arguments": json.dumps(tool[1])}}]}, "tool_calls")
+            else:
+                ev({}, "stop")
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            with open(LT_LOG, "a") as f:
+                f.write(json.dumps({"step": step, "came": came, "began": began, "done": time.time(),
+                                    "request_bytes": int(self.headers["Content-Length"]),
+                                    "messages": len(body["messages"])}) + "\n")
+            return
+        if last["role"] == "user" and text.startswith("(Code Arena: summarize"):
+            # A compaction's summary (a long turn's earlier steps).
+            ev({"content": "The folder was listed, src/main.rs read and steps.md written, step after step; nothing failed."})
+            ev({}, "stop")
+        elif last["role"] == "user" and ("# You review code changes" in system or "# You check a code review" in system):
             # The code reviewer (and its checker): a verdict and two findings, as JSON.
             review = {"verdict": "changes", "summary": "The greeting is fine, but the cart's total can overflow.",
                       "findings": [

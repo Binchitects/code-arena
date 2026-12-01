@@ -5,7 +5,7 @@
 # JSON line per metric (kept in target/ui/perf-RENDERER.jsonl, with each sample, and pictures of what was measured in
 # target/ui/perf-RENDERER/).
 #
-#   scripts/ui/perf.sh [all|startup|blackhole|stop|typing|scroll|bigfile|thread|yes|memory]
+#   scripts/ui/perf.sh [all|startup|blackhole|stop|typing|scroll|bigfile|thread|yes|memory|longturn]
 #
 # Run it from the checkout's root after building the window. The numbers are meant for a release build: build one
 # (scripts/in-builder.sh cargo build --release -p ca-cli --target x86_64-unknown-linux-gnu) and put it where
@@ -72,6 +72,18 @@
 #                              editor (3 to 11 s) and the chat box (15 to 21 s), how long it took (or, not over in
 #                              time, how much `head` had written: bytes_printed, mib_per_s), whether the container's
 #                              memory limit killed the window (oom_kills, window_alive_at_end), and keys at rest after
+#   longturn.*                 one turn of PERF_STEPS steps (300; agent.maxSteps 100000, yolo), the fake model's
+#                              "longturn": a paragraph and a call each (run_shell of echo or ls, read_file, a small
+#                              write_file), the last step the answer. The model is held before steps 51, 151 and the
+#                              last: there the memory, keys in the editor and the chat box and a wheel notch (the thread
+#                              taken to its end first), pictures of the thread's end and top (wheel notches to get
+#                              there), then one step let go alone and timed to the thread's last change (draw_*);
+#                              between holds keys and wheel notches while it streams. The memory and CPU every 25 steps,
+#                              each time the thread was seen no longer following, the driver's time between steps (a
+#                              step's answer sent to the next request come, from the fake model's log) and the request's
+#                              bytes. Then the window started again on the session (ide --continue) three times
+#                              (longturn.resume.*), looked at resumed (longturn.resumed.*), and the session's state as a
+#                              page connected to `ide --browser` is sent it (bytes, messages: longturn-state.json)
 set -eu
 u=scripts/ui-test.sh
 part=${1:-all}
@@ -79,6 +91,7 @@ reps=${PERF_REPS:-5}
 idle=${PERF_IDLE:-600}
 hole_wait=${PERF_HOLE_WAIT:-150}
 turns=${PERF_TURNS:-200}
+steps=${PERF_STEPS:-300}
 yes_ctrlc=${PERF_YES_CTRLC:-20}
 yes_max=${PERF_YES_MAX:-900}
 renderer=tiny-skia
@@ -587,6 +600,8 @@ if mode == "startup":
     after = float(sys.argv[2])
     tag = sys.argv[3]
     wait = float(sys.argv[4]) if len(sys.argv) > 4 else 30     # how long the chat box and the session are waited for
+    # The chat box: in an empty thread's middle, or (`bottom`: a session resumed with its thread) at the thread's foot.
+    at, at_r = (BOX, BOX_R) if len(sys.argv) > 5 and sys.argv[5] == "bottom" else (BOX_MID, BOX_MID_R)
     end = time.time() + 60
     while True:
         try:
@@ -641,18 +656,18 @@ if mode == "startup":
     usable = None
     while first is not None and time.time() - t0 < wait:
         session_shown()
-        x, y = BOX_MID
+        x, y = at
         if main_window():
             focus()
         click(x, y)
         time.sleep(0.03)
-        a = grab(BOX_MID_R)
+        a = grab(at_r)
         time.sleep(0.06)
-        b = grab(BOX_MID_R)
+        b = grab(at_r)
         if a and bits(a, b) < 1500:
             key("x")
             tk = time.time()
-            hit = wait_until(BOX_MID_R, lambda raw: bits(raw, b) > 6000, 0.15)
+            hit = wait_until(at_r, lambda raw: bits(raw, b) > 6000, 0.15)
             if hit is not None:
                 usable = tk + hit / 1000 - t0
                 break
@@ -681,6 +696,16 @@ if mode == "startup-emit":
     wl = "the window started again (killed and run anew) on the same project, its kept layout, no chats"
     emit("startup.first_frame_ms", [w["first"] for w in warm], wl)
     emit("startup.chat_usable_ms", [w["usable"] for w in warm], wl)
+    sys.exit(0)
+
+if mode == "startup-emit-resume":
+    import glob
+    res = [json.load(open(p)) for p in sorted(glob.glob(f"{OUT}/perf-{RENDERER}/startup-resume-*.json"))]
+    wl = "the window started again on the session of the long turn (scripts/ui/perf.sh longturn): it resumes it"
+    emit("longturn.resume.first_frame_ms", [w["first"] for w in res], wl)
+    emit("longturn.resume.session_shown_ms", [w["shown"] for w in res], wl + "; until the skeleton's \"Starting the "
+         "session...\" is replaced")
+    emit("longturn.resume.chat_usable_ms", [w["usable"] for w in res], wl + "; the chat box at the thread's foot")
     sys.exit(0)
 
 if mode == "startup-emit-blackhole":
@@ -1412,6 +1437,355 @@ if mode == "scroll":
              "still)", extra={"pictures_in_0_6_s": ctl_moves})
     sys.exit(0)
 
+# ---------------------------------------------------------------------------------------------------------------
+LT_LOG, LT_HOLD, LT_HELD = "/tmp/longturn.jsonl", "/tmp/longturn.hold", "/tmp/longturn.held"
+
+
+def lt_steps():
+    """The long turn's requests as the fake model logged them, by step."""
+    try:
+        return {s["step"]: s for s in map(json.loads, open(LT_LOG))}
+    except (OSError, ValueError):
+        return {}
+
+
+def lt_hold(step):
+    open(LT_HOLD, "w").write(str(step))
+
+
+def lt_held(step):
+    """Whether the fake model holds the request for this step."""
+    try:
+        return open(LT_HELD).read().strip() == str(step) and open(LT_HOLD).read().strip() == str(step)
+    except OSError:
+        return False
+
+
+LOST = []                              # (step, s) each time the thread was seen no longer followed while waiting
+
+
+def lt_wait_held(step, timeout=1800):
+    """Waits for the hold at this step; meanwhile, the thread seen no longer followed is noted (and followed again)."""
+    end = time.time() + timeout
+    while not lt_held(step):
+        if time.time() > end:
+            sys.exit(f"the long turn never came to step {step} (steps answered: {max(lt_steps(), default=0)})")
+        if jump_y() is not None:
+            k = max(lt_steps(), default=0)
+            if not LOST:
+                png((0, 0, 1280, 800), f"longturn-first-lost-step-{k}")
+            LOST.append((k, round(time.time(), 2)))
+            back_to_end()
+        time.sleep(0.1)
+
+
+def cpu_s(p):
+    """The process's CPU time so far (user and system), in seconds."""
+    try:
+        f = open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()
+        return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
+    except OSError:
+        return None
+
+
+def to_top():
+    """Wheel notches up over the thread (ten at a time) until its picture holds still for a second: how many, and
+    the ms until the last move."""
+    move(*WHEEL_AT)
+    time.sleep(0.1)
+    t0 = time.perf_counter()
+    notches, last, prev = 0, t0, state(THREAD_R)
+    while time.perf_counter() - t0 < 300:
+        for _ in range(10):
+            press(4)
+        notches += 10
+        time.sleep(0.03)
+        s, now = state(THREAD_R), time.perf_counter()
+        if s != prev:
+            prev, last = s, now
+        elif now - last > 1.0:
+            break
+    return notches, round((last - t0) * 1000)
+
+
+PILL = bytes((36, 31, 28))              # 'Jump to the latest's background (BGR)
+SB_R = (1266, 68, 14, 610)             # the thread's scroll bar: its thumb moves and shrinks as the thread grows
+
+
+def jump_y():
+    """Where 'Jump to the latest' is drawn (its middle row), none when it is not: the thread is not followed. Found by
+    its rows, whose middle is its background but beside it is not (a card under it spans the thread's width)."""
+    raw = grab((1020, 560, 160, 150))
+    rows = []
+    for j in range(150):
+        r = raw[j * 640:(j + 1) * 640]
+        pill = sum(r[i * 4:i * 4 + 3] == PILL for i in range(12, 130))
+        if pill > 70 and r[156 * 4:156 * 4 + 3] != PILL:
+            rows.append(560 + j)
+    return (rows[0] + rows[-1]) // 2 if len(rows) >= 8 else None
+
+
+def back_to_end():
+    """'Jump to the latest' pressed where it is shown: the thread followed again. Whether it was shown."""
+    time.sleep(0.3)
+    y = jump_y()
+    if y is not None:
+        click(1090, y)
+        time.sleep(0.8)
+    move(*REST)
+    time.sleep(0.2)
+    return y is not None
+
+
+def quiet_keys(n=3):
+    out = {}
+    for where in ("editor", "chat"):
+        click(*TARGET[where][0])
+        time.sleep(0.4)
+        vals = []
+        for _ in range(n):
+            got, _ = keys(where, 0, 0.001)
+            vals.append(got[0][1])
+            time.sleep(0.3)
+        clean(n)
+        out[where] = vals
+    return out
+
+
+def thread_shots(label, top):
+    """Pictures of the window at the thread's end (and, with top, at its top: how far up that is in wheel notches)."""
+    move(*REST)
+    time.sleep(0.5)
+    out = {"followed": jump_y() is None}
+    if not out["followed"]:
+        png((0, 0, 1280, 800), f"{label}-as-left")
+    back_to_end()
+    png((0, 0, 1280, 800), f"{label}-bottom")
+    if not top:
+        return out
+    notches, ms = to_top()
+    png((0, 0, 1280, 800), f"{label}-top")
+    back_to_end()
+    time.sleep(0.5)
+    out.update({"notches_to_top": notches, "ms_to_top": ms, "back_at_end": jump_y() is None})
+    return out
+
+
+def wheel_stream(span=0.6, tries=3):
+    """While the turn streams: a control (no wheel) and a wheel try (a notch up every 16 ms for span s), each the
+    thread's picture looked at every ms; the first change, the longest still between changes, the pictures."""
+    out = {"control_first_ms": [], "control_pictures": [], "first_move_ms": [], "longest_still_ms": [], "pictures": []}
+    for _ in range(tries):
+        for wheel in (False, True):
+            move(*WHEEL_AT)
+            time.sleep(0.1)
+            changes, before = [], state(THREAD_R)
+            tw = nxt = time.perf_counter()
+            while time.perf_counter() - tw < span:
+                now = time.perf_counter()
+                if wheel and now >= nxt:
+                    press(4)
+                    nxt = now + 0.016
+                st = state(THREAD_R)
+                if st != before:
+                    changes.append(now - tw)
+                    before = st
+                time.sleep(0.001)
+            if wheel:
+                gaps = [b - a for a, b in zip([0.0] + changes, changes)]
+                out["first_move_ms"].append(changes[0] * 1000 if changes else None)
+                out["longest_still_ms"].append(max(gaps) * 1000 if gaps else None)
+                out["pictures"].append(len(changes))
+                back_to_end()
+            else:
+                out["control_first_ms"].append(changes[0] * 1000 if changes else None)
+                out["control_pictures"].append(len(changes))
+    return out
+
+
+def lt_draw(step, until):
+    """One step drawn by itself: the hold moved on to the next step (or taken away for the last), the thread's picture
+    looked at until `until()` and a second with no change. From the step's answer begun (the fake model's clock: the
+    same machine's) to the picture's first and last change."""
+    t_rel = time.time()
+    look = lambda: (state(THREAD_R), state(SB_R))
+    changes, prev = [], look()
+    while time.time() - t_rel < 120:
+        st, now = look(), time.time()
+        if st != prev:
+            changes.append(now)
+            prev = st
+        if until() and now - (changes[-1] if changes else t_rel) > 1.0:
+            break
+        time.sleep(0.002)
+    rec = lt_steps().get(step, {})
+    began, done = rec.get("began"), rec.get("done")
+    ms = lambda a, b: None if a is None or b is None else round((a - b) * 1000, 1)
+    return {"began_to_first_change_ms": ms(changes[0] if changes else None, began),
+            "began_to_last_change_ms": ms(changes[-1] if changes else None, began),
+            "answer_sent_ms": ms(done, began), "done_to_last_change_ms": ms(changes[-1] if changes else None, done),
+            "pictures": len(changes), "followed_after": jump_y() is None}
+
+
+if mode == "longturn":
+    # One turn of N steps ("longturn N": a paragraph and a call each, the last step its answer), the window following
+    # it. The fake model is held before steps 51, 151 and N (scripts/ui/fake-model.py: /tmp/longturn.hold), so the
+    # window is looked at with the turn running and the model quiet: the memory, keys in the editor and the chat box,
+    # a wheel notch, pictures of the thread's end and top; then one step let go alone, timed to its last drawn change.
+    # Between holds the turn streams: keys and wheel notches then too. The window's memory every 25 steps (a sampler).
+    import threading
+    total = int(sys.argv[2])
+    pid = app_pid()
+    for p in (LT_LOG, LT_HOLD, LT_HELD):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    first_message(["longturn.rss_kb"], "the part's workloads")
+    click(*FILE_AT)
+    time.sleep(1.0)
+    move(*REST)
+    time.sleep(0.5)
+    idle_buttons = watch(BUTTONS_R, 0.6)
+    WL = (f"one turn of {total} steps (\"longturn {total}\": each a paragraph of 230 to 300 bytes and a call: run_shell "
+          "of echo or ls, read_file, a small write_file, in turn; the last step the answer), the thread followed")
+    rss_at, cpu_at, done = {}, {}, threading.Event()
+
+    def sampler():
+        nxt = 25
+        while not done.is_set():
+            k = max(lt_steps(), default=0)
+            while k >= nxt:
+                rss_at[nxt], cpu_at[nxt] = status(pid), cpu_s(pid)
+                nxt += 25
+            time.sleep(0.25)
+
+    res = {"total": total, "rss_start": status(pid), "cpu_start": cpu_s(pid)}
+    lt_hold(51)
+    t_sent = time.time()
+    send(f"longturn {total}")
+    move(*REST)
+    threading.Thread(target=sampler, daemon=True).start()
+
+    def quiet(label, top):
+        time.sleep(1.5)
+        out = {"step_held": label, "rss": status(pid), "cpu_s": cpu_s(pid)}
+        out.update(thread_shots(f"longturn-{label}", top))
+        out["keys"] = quiet_keys()
+        time.sleep(0.3)
+        out["wheel"] = [wheel_once(4), wheel_once(5)]
+        back_to_end()
+        log(f"{label}: VmRSS {out['rss'].get('VmRSS')} kB, keys {out['keys']}, wheel {out['wheel']}, "
+            f"to top {out.get('notches_to_top')} notches {out.get('ms_to_top')} ms")
+        return out
+
+    def streaming(label):
+        back_to_end()
+        k0 = max(lt_steps(), default=0)
+        out = {"keys": quiet_keys(), "followed_after_keys": jump_y() is None}
+        back_to_end()
+        out["wheel"] = wheel_stream()
+        out["steps"] = [k0, max(lt_steps(), default=0)]
+        log(f"streaming {label} (steps {out['steps']}): keys {out['keys']}, wheel {out['wheel']['first_move_ms']} "
+            f"control {out['wheel']['control_first_ms']}")
+        return out
+
+    lt_wait_held(51)
+    res["held_50"] = quiet("step-50", True)
+    back_to_end()
+    lt_hold(52)
+    res["draw_51"] = lt_draw(51, lambda: lt_held(52))
+    log(f"step 51 drawn: {res['draw_51']}")
+    lt_hold(151)
+    time.sleep(1.0)
+    res["streaming_51"] = streaming("after 50")
+    lt_wait_held(151)
+    res["held_150"] = quiet("step-150", True)
+    back_to_end()
+    lt_hold(152)
+    res["draw_151"] = lt_draw(151, lambda: lt_held(152))
+    log(f"step 151 drawn: {res['draw_151']}")
+    lt_hold(total)
+    time.sleep(1.0)
+    res["streaming_151"] = streaming("after 150")
+    while max(lt_steps(), default=0) < 220:
+        time.sleep(0.1)
+    res["streaming_220"] = streaming("at 220")
+    lt_wait_held(total)
+    res["held_last"] = quiet(f"step-{total - 1}", False)
+    back_to_end()
+    os.remove(LT_HOLD)
+    res["draw_last"] = lt_draw(total, lambda: zlib.crc32(grab(BUTTONS_R)) in idle_buttons)
+    log(f"step {total} drawn: {res['draw_last']}")
+    res["turn_ended_at"] = time.time()
+    done.set()
+    time.sleep(2.0)
+    res["ended"] = quiet(f"step-{total}-ended", True)
+    time.sleep(30)
+    res["rss_30s_after"] = status(pid)
+    res["cpu_30s_after"] = cpu_s(pid)
+    res["rss_at_step"], res["cpu_at_step"], res["lost"] = rss_at, cpu_at, LOST
+    steps = lt_steps()
+    res["steps"] = steps
+    res["t_sent"] = t_sent
+    json.dump(res, open(f"{OUT}/perf-{RENDERER}/longturn.json", "w"), indent=1)
+    # The driver's time between steps: the step's answer sent to the next request come (its call run, the session
+    # kept, the next request made); the fake model's own time held apart.
+    gaps = [(k, (steps[k]["came"] - steps[k - 1]["done"]) * 1000) for k in sorted(steps) if k - 1 in steps]
+    held = sum(s["began"] - s["came"] for s in steps.values())
+    wall = steps[max(steps)]["done"] - steps[min(steps)]["came"]
+    emit_value("longturn.rss_kb", status(pid).get("VmRSS"), WL + "; at its end (VmRSS every 25 steps beside)", "kB",
+               {"vmhwm_kb": status(pid).get("VmHWM"), "rss_kb_at_step": {k: v.get("VmRSS") for k, v in rss_at.items()},
+                "rss_kb_start": res["rss_start"].get("VmRSS"), "rss_kb_30s_after": res["rss_30s_after"].get("VmRSS"),
+                "thread_seen_not_followed_at_steps": [k for k, _ in LOST]})
+    emit("longturn.driver.step_gap_ms", [g for _, g in gaps], WL + "; a step's answer sent (the fake model's clock) to "
+         "the request for the next step come: the call run, the session kept, the request made",
+         extra={"by_50_steps": {f"{a}-{a + 49}": round(statistics.median([g for k, g in gaps if a <= k < a + 50]), 1)
+                                for a in range(1, total + 1, 50) if any(a <= k < a + 50 for k, _ in gaps)},
+                "turn_wall_s_without_holds": round(wall - held, 1),
+                "request_bytes": {k: steps[k]["request_bytes"] for k in sorted(steps) if k % 25 == 0 or k == 1}})
+    for k in ("held_50", "held_150", "held_last", "ended"):
+        for where in ("editor", "chat"):
+            emit(f"longturn.{where}.{k}_ms", res[k]["keys"][where], f"a key, the model held quiet ({k}), in " + WL)
+        emit(f"longturn.wheel.{k}_ms", res[k]["wheel"], f"a wheel notch up then down, the model held quiet ({k}), in "
+             + WL, extra={k2: res[k].get(k2) for k2 in ("notches_to_top", "ms_to_top")})
+    for k in ("streaming_51", "streaming_151", "streaming_220"):
+        for where in ("editor", "chat"):
+            emit(f"longturn.{where}.{k}_ms", res[k]["keys"][where], f"a key while the turn streams (from step "
+                 f"{res[k]['steps'][0]}), in " + WL)
+        emit(f"longturn.wheel.{k}.first_move_ms", res[k]["wheel"]["first_move_ms"], "wheel notches up every 16 ms for "
+             f"0.6 s while the turn streams (from step {res[k]['steps'][0]}): the first to the thread's picture changing",
+             extra={"control_first_change_ms": res[k]["wheel"]["control_first_ms"],
+                    "control_pictures_in_0_6_s": res[k]["wheel"]["control_pictures"],
+                    "pictures_in_0_6_s": res[k]["wheel"]["pictures"],
+                    "longest_still_ms": res[k]["wheel"]["longest_still_ms"]})
+    for k in ("draw_51", "draw_151", "draw_last"):
+        emit_value(f"longturn.{k}.began_to_last_change_ms", res[k]["began_to_last_change_ms"], "one step let go alone "
+                   "(the model held before and after it): its answer begun to the thread's last change", "ms", res[k])
+    sys.exit(0)
+
+if mode == "longturn-resumed":
+    # The window started again on the session of the long turn (it resumes the last one): its memory, pictures of the
+    # thread's end and top, keys and a wheel notch at rest.
+    pid = app_pid()
+    time.sleep(float(sys.argv[2]))
+    res = {"rss": status(pid), "cpu_s": cpu_s(pid)}
+    focus()
+    res.update(thread_shots("longturn-resumed", True))
+    res["keys"] = quiet_keys()
+    res["wheel"] = [wheel_once(4), wheel_once(5)]
+    back_to_end()
+    res["rss_after"] = status(pid)
+    json.dump(res, open(f"{OUT}/perf-{RENDERER}/longturn-resumed.json", "w"), indent=1)
+    wl = "the window started again on the session of the long turn (resumed), at rest"
+    emit_value("longturn.resumed.rss_kb", res["rss"].get("VmRSS"), wl, "kB",
+               {"vmhwm_kb": res["rss"].get("VmHWM"), "after_probes_kb": res["rss_after"].get("VmRSS"),
+                "notches_to_top": res.get("notches_to_top"), "ms_to_top": res.get("ms_to_top")})
+    for where in ("editor", "chat"):
+        emit(f"longturn.resumed.{where}_ms", res["keys"][where], "a key, " + wl)
+    emit("longturn.resumed.wheel_ms", res["wheel"], "a wheel notch up then down, " + wl)
+    sys.exit(0)
+
 sys.exit(f"no mode {mode}")
 PY
 
@@ -1469,6 +1843,138 @@ while size < 4 * 1024 * 1024:
 open("/tmp/work/zbig.rs", "w").write("\n".join(lines) + "\n")
 print(len(lines), "lines", size, "bytes")
 PY
+
+cat >target/ui/wsstate.py <<'PY'
+# What the session sends a face that connects: the IDE served to a browser (`ide --browser --no-open`, the same
+# driver and the same `state` the native window is sent in-process) on the project of the container, a page connected
+# to its websocket; the `state` message's bytes and how long it took, and every message's bytes in the first seconds.
+import base64
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+
+program, out = sys.argv[1], sys.argv[2]
+t0 = time.time()
+ide = subprocess.Popen([program, "ide", "--browser", "--no-open", "--continue", "-C", "/tmp/work"], stderr=subprocess.PIPE,
+                       stdout=subprocess.DEVNULL, text=True)
+url = None
+for line in ide.stderr:
+    if "The IDE: " in line:
+        url = line.split("The IDE: ", 1)[1].strip()
+        break
+base, key = url.split("/?k=")
+host, port = base.removeprefix("http://").split(":")
+s = socket.create_connection((host, int(port)))
+t_connect = time.time()
+nonce = base64.b64encode(os.urandom(16)).decode()
+s.sendall((f"GET /ws HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+           f"Sec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Version: 13\r\nCookie: code_arena={key}\r\n"
+           f"Origin: {base}\r\n\r\n").encode())
+buf = b""
+while b"\r\n\r\n" not in buf:
+    buf += s.recv(65536)
+head, buf = buf.split(b"\r\n\r\n", 1)
+if b" 101 " not in head.split(b"\r\n")[0]:
+    sys.exit(f"no websocket: {head[:200]!r}")
+
+
+def need(n):
+    global buf
+    while len(buf) < n:
+        got = s.recv(1 << 20)
+        if not got:
+            raise EOFError
+        buf += got
+
+
+def message():
+    """One whole message (its frames joined): its text."""
+    global buf
+    parts = []
+    while True:
+        need(2)
+        fin, op, n = buf[0] & 0x80, buf[0] & 0x0F, buf[1] & 0x7F
+        at = 2
+        if n == 126:
+            need(4)
+            n, at = int.from_bytes(buf[2:4], "big"), 4
+        elif n == 127:
+            need(10)
+            n, at = int.from_bytes(buf[2:10], "big"), 10
+        need(at + n)
+        payload, buf = buf[at:at + n], buf[at + n:]
+        if op in (8, 9, 10):
+            continue
+        parts.append(payload)
+        if fin:
+            return b"".join(parts)
+
+
+sizes, state = [], None
+s.settimeout(5)
+end = time.time() + 60
+try:
+    while time.time() < end:
+        m = message()
+        t = json.loads(m).get("type")
+        sizes.append((round((time.time() - t_connect) * 1000), t, len(m)))
+        if t == "state" and state is None:
+            v = json.loads(m)
+            msgs = v.get("messages") or []
+            per_role = {}
+            for x in msgs:
+                per_role[x.get("role")] = per_role.get(x.get("role"), 0) + len(json.dumps(x))
+            state = {"bytes": len(m), "ms_from_connect": round((time.time() - t_connect) * 1000),
+                     "ms_from_start": round((time.time() - t0) * 1000), "messages": len(msgs),
+                     "turns": len({x.get("turn") for x in msgs}), "earlier": v.get("earlier"),
+                     "first_turn": v.get("first_turn"), "messages_bytes": len(json.dumps(msgs)),
+                     "bytes_by_role": per_role,
+                     "tool_calls": sum(len(x.get("tool_calls") or []) for x in msgs),
+                     "biggest_message_bytes": max((len(json.dumps(x)) for x in msgs), default=0)}
+            end = time.time() + 3
+except (socket.timeout, EOFError):
+    pass
+ide.terminate()
+ide.wait()
+json.dump({"state": state, "messages_first_seconds": sizes}, open(out, "w"), indent=1)
+print(json.dumps(state))
+PY
+
+# One turn of PERF_STEPS steps (300) in a new container (yolo mode, agent.maxSteps 100000), then the window started
+# again on its session (it resumes the last one) three times, the session's `state` measured through a page, and the
+# resumed window looked at.
+longturn() {
+  calm
+  $u start >/dev/null
+  settings='{"arena.syncChats": false, "mcp.arenaTools": false, "mcp.codeIntelTools": false, "agent.mode": "yolo", "agent.maxSteps": 100000}'
+  $u sh "echo '$settings' >/tmp/home/config/settings.json"
+  $u restart
+  run longturn "$steps"
+  # The window started again on that session: `ide --continue` (a plain `ide` starts a new session).
+  printf '#!/bin/sh\nexec /src/%s "$@" --continue\n' "$bin" >target/ui/code-arena-continue
+  chmod +x target/ui/code-arena-continue
+  rm -f target/ui/perf-$renderer/startup-resume-*.json
+  i=1
+  while [ "$i" -le 3 ]; do
+    calm
+    sleep 3
+    after=$($u sh 'python3 -c "import os; print(os.stat(\"/tmp/app.pid\").st_mtime)"')
+    run startup "$after" "resume-$i" 120 bottom &
+    sleep 0.5
+    UI_BIN=target/ui/code-arena-continue $u restart >/dev/null
+    wait
+    i=$((i + 1))
+  done
+  run startup-emit-resume
+  run longturn-resumed 5
+  $u sh 'p=$(cat /tmp/app.pid) && kill $p; while kill -0 $p 2>/dev/null; do sleep 0.1; done'
+  $u sh "cd /tmp/work && env -u CARGO_TARGET_DIR SHELL=/bin/bash CODE_ARENA_HOME=/tmp/home ARENA_URL=https://arena.example \
+    ARENA_API_KEY=sk-test-only ARENA_GATEWAY_URL=http://127.0.0.1:18733 ARENA_MODEL=qwen NO_PROXY=127.0.0.1 NO_COLOR=1 \
+    python3 /src/target/ui/wsstate.py /src/$bin /src/target/ui/perf-$renderer/longturn-state.json"
+}
 
 startup() {
   rm -f target/ui/perf-$renderer/startup-*.json
@@ -1552,6 +2058,9 @@ case $part in
 esac
 case $part in
   all | memory) fresh; calm; run memory "$idle" ;;
+esac
+case $part in
+  all | longturn) longturn ;;
 esac
 $u log | grep -i panicked >&2 && echo "the window panicked" >&2
 $u stop
