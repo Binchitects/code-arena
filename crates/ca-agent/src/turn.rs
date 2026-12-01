@@ -1415,11 +1415,15 @@ impl Agent {
         for n in &said.notes {
             events.notice(n);
         }
-        if let Some(why) = said.block {
-            o.text.push_str(&format!("\n(A hook of the person's says: {why})"));
-        }
-        for c in said.context {
-            o.text.push_str(&format!("\n(A hook of the person's adds: {c})"));
+        let mut words: Vec<String> =
+            said.block.iter().map(|why| format!("\n(A hook of the person's says: {why})")).collect();
+        words.extend(said.context.iter().map(|c| format!("\n(A hook of the person's adds: {c})")));
+        for w in words {
+            o.text.push_str(&w);
+            // What is kept whole has the hook's word too, so the model reads it with the result's view.
+            if let Some(whole) = o.whole.as_mut() {
+                whole.push_str(&w);
+            }
         }
         o
     }
@@ -1509,13 +1513,15 @@ impl Agent {
     }
 
     /// A result as the model reads it: whole within the result budget (the one a read fills with whole lines), else
-    /// kept aside and read by its start and its end.
+    /// kept aside and read by its start and its end. One the tool gave whole apart (a command's long output) is kept
+    /// whole, and the view is of the whole, with the lines it leaves out that look like errors.
     fn push_result(&mut self, call: &ToolCall, o: Output, note: Option<String>) {
         let most = self.ctx.result_chars;
-        let mut text = if o.text.chars().count() > most
-            && let Some(h) = self.aside.as_mut().and_then(|a| a.keep(&o.text))
+        let full = o.whole.as_deref().unwrap_or(&o.text);
+        let mut text = if full.chars().count() > most
+            && let Some(h) = self.aside.as_mut().and_then(|a| a.keep(full))
         {
-            context::aside_view(&o.text, &h)
+            context::aside_view(full, &h, o.whole.is_some().then_some(most))
         } else {
             ca_tools::text::cut_middle(&o.text, most)
         };
@@ -1929,6 +1935,24 @@ mod tests {
         let done = done.lock().expect("lock");
         assert_eq!(done.len(), 1);
         assert_eq!(done[0].1, 1, "the store keeps every message: the model reads the summary for all but the last one");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_commands_long_output_is_kept_aside_whole_and_viewed_from_the_whole() {
+        let (_s, mut a, _d, seen) =
+            agent(vec![call("run_shell", r#"{"command": "seq 1 20000"}"#), say("ok", "stop")], Mode::Yolo).await;
+        let kept = Arc::new(std::sync::Mutex::new(vec![]));
+        a.aside = Some(Box::new(Kept(kept.clone())));
+        a.turn("run it", &mut Quiet).await.expect("turn");
+        let whole = format!("Exit code 0\n{}", (1..=20000).map(|i| i.to_string()).collect::<Vec<_>>().join("\n"));
+        assert_eq!(*kept.lock().expect("lock"), vec![whole.clone()], "all of it, not the part cut in the middle");
+        let view = seen.lock().expect("lock")[1]["messages"][3]["content"].as_str().expect("t").to_string();
+        assert!(
+            view.contains(&format!("\n… 19881 lines not shown ({} characters in all). It is kept as r1:", whole.len())),
+            "{view}"
+        );
+        assert!(view.ends_with("\n19999\n20000"), "its last lines, as the whole has them");
     }
 
     #[tokio::test]

@@ -230,20 +230,32 @@ const VIEW_KEPT: &str = " characters in all). It is kept as ";
 const VIEW_HEAD: usize = 80;
 const VIEW_TAIL: usize = 40;
 
-/// A big result as the model reads it: its start and its end, and how to read the rest by its handle.
-pub fn aside_view(text: &str, handle: &str) -> String {
+/// What follows a view's end when it lists the lines left out that look like errors.
+const VIEW_ERRORS: &str = "Lines not shown that look like errors, by their numbers:";
+
+/// A big result as the model reads it: its start and its end, and how to read the rest by its handle. With
+/// `errors` (a command's long output), the lines left out that look like errors follow, within a fifth of `most`.
+pub fn aside_view(text: &str, handle: &str, errors: Option<usize>) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let head: Vec<&str> = lines.iter().take(VIEW_HEAD).copied().collect();
-    let tail: Vec<&str> = lines.iter().skip(lines.len().saturating_sub(VIEW_TAIL).max(head.len())).copied().collect();
+    let tail_at = lines.len().saturating_sub(VIEW_TAIL).max(head.len());
+    let tail: Vec<&str> = lines.iter().skip(tail_at).copied().collect();
     let shown = |v: &[&str]| v.iter().map(|l| l.chars().take(300).collect::<String>()).collect::<Vec<_>>().join("\n");
     let not_shown = lines.len().saturating_sub(head.len() + tail.len());
-    format!(
+    let mut view = format!(
         "{}\n{VIEW_GAP}{not_shown}{VIEW_NOT_SHOWN}{}{VIEW_KEPT}{handle}: read_result {{\"id\":\"{handle}\",\"from\":{},\"lines\":200}} reads on, and {{\"id\":\"{handle}\",\"find\":\"text\"}} gives the lines that hold some text.\n{}",
         shown(&head),
         text.len(),
         head.len() + 1,
         shown(&tail)
-    )
+    );
+    if let Some(most) = errors {
+        let flagged = ca_tools::text::error_lines(lines[head.len()..tail_at].iter().copied(), head.len() + 1, most / 5);
+        if !flagged.is_empty() {
+            view.push_str(&format!("\n{VIEW_ERRORS}\n{}", flagged.join("\n")));
+        }
+    }
+    view
 }
 
 /// What the model reads of a result cleared from the window: how to read it again by its handle.
@@ -312,6 +324,8 @@ fn numbered(lines: &[&str]) -> bool {
 pub fn condensed(text: &str, handle: Option<&str>) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let gap = view_gap(&lines);
+    // A view's list of the error lines it left out: they carry their numbers already.
+    let listed = gap.and_then(|(g, _, _)| lines[g..].iter().position(|l| *l == VIEW_ERRORS).map(|p| g + p));
     let own_numbers = numbered(&lines);
     let mut keep: Vec<usize> = (0..lines.len().min(12)).collect();
     for (i, l) in lines.iter().enumerate() {
@@ -334,7 +348,7 @@ pub fn condensed(text: &str, handle: Option<&str>) -> String {
             out.push_str("   …\n");
         }
         let line: String = lines[i].chars().take(240).collect();
-        if own_numbers {
+        if own_numbers || listed.is_some_and(|at| i >= at) {
             out.push_str(&format!("{line}\n"));
         } else {
             let n = match gap {
@@ -420,7 +434,7 @@ mod tests {
     fn a_view_condensed_or_cleared_keeps_the_handle_of_the_whole_result_and_its_line_numbers() {
         let whole: String =
             (1..=300).map(|i| format!("out {i}{}\n", if i == 150 { " error: bad" } else { "" })).collect();
-        let view = aside_view(&whole, "r1");
+        let view = aside_view(&whole, "r1", None);
         assert_eq!(kept_handle(&view), Some("r1"));
         let c = condensed(&view, kept_handle(&view));
         assert_eq!(kept_handle(&c), Some("r1"));
@@ -440,6 +454,22 @@ mod tests {
             )
         );
         assert_eq!(cleared(5, None), "(Cleared to make room in the window: this result had 5 characters.)");
+    }
+
+    #[test]
+    fn a_commands_view_lists_the_error_lines_it_leaves_out_by_their_numbers() {
+        let whole: String =
+            (1..=500).map(|i| format!("{}\n", if i == 250 { "error: it broke" } else { "ok" })).collect();
+        let view = aside_view(&whole, "r3", Some(16_000));
+        assert!(
+            view.ends_with("\nLines not shown that look like errors, by their numbers:\n   250: error: it broke"),
+            "{view}"
+        );
+        assert!(!aside_view(&whole, "r3", None).contains("error"), "only a command's view lists them");
+        // Condensed, the listed lines keep their own numbers, and the handle stays.
+        let c = condensed(&view, kept_handle(&view));
+        assert!(c.contains("\n   250: error: it broke\n") && !c.contains(": Lines not shown"), "{c}");
+        assert!(c.ends_with("(It is kept whole as r3: read_result {\"id\":\"r3\"} reads it again.)"));
     }
 
     #[test]

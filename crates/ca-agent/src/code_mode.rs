@@ -749,7 +749,7 @@ impl Agent {
             self.kernel = Some(kernel);
         }
         let text = result_text(&anew, &ran, &shown, &calls, secs, exit_code);
-        Output { text, is_error: !ran.ok, wrote }
+        Output { text, is_error: !ran.ok, wrote, whole: None }
     }
 
     /// A tool a program called: checked as a direct call is (the hooks, the mode, the rules, the question), and run

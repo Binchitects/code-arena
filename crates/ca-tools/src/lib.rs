@@ -25,7 +25,7 @@ use serde_json::Value;
 pub use files::{EditFile, ListDir, ReadFile, WriteFile, lines_within};
 pub use git::Git;
 pub use search::{Glob, Grep};
-pub use shell::{CommandOutput, HIDDEN_VARS, RunShell, StopCommand, shell_for};
+pub use shell::{CommandOutput, EXIT_CODE, HIDDEN_VARS, JOB, RunShell, StopCommand, shell_for};
 
 /// How a tool's calls ask the person, as the mode says for its kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,14 +45,17 @@ pub struct Output {
     pub is_error: bool,
     /// The files it wrote, for the turn's list and its checkpoint.
     pub wrote: Vec<PathBuf>,
+    /// All it gave, when `text` is only part of it (a command's long output cut in the middle): kept aside whole by
+    /// the turn, which the model reads part of. Only the turn's store takes it; what is shown and the hooks get `text`.
+    pub whole: Option<String>,
 }
 
 impl Output {
     pub fn ok(text: impl Into<String>) -> Self {
-        Self { text: text.into(), is_error: false, wrote: vec![] }
+        Self { text: text.into(), is_error: false, wrote: vec![], whole: None }
     }
     pub fn error(text: impl Into<String>) -> Self {
-        Self { text: text.into(), is_error: true, wrote: vec![] }
+        Self { text: text.into(), is_error: true, wrote: vec![], whole: None }
     }
 }
 

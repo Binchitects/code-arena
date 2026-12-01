@@ -98,6 +98,25 @@ pub fn to_crlf(text: &str) -> String {
 /// Words that mark a line worth showing when the middle of an output is cut.
 const ERROR_WORDS: &[&str] = &["error", "failed", "failure", "exception", "traceback", "panicked", "fatal"];
 
+/// The lines that look like errors, with their numbers (the first line's is `first`), within about `budget`
+/// characters: what an output cut or shown in part still tells of the part left out.
+pub fn error_lines<'a>(lines: impl Iterator<Item = &'a str>, first: usize, budget: usize) -> Vec<String> {
+    let mut flagged = Vec::new();
+    let mut used = 0;
+    for (i, line) in lines.enumerate() {
+        let lower = line.to_ascii_lowercase();
+        if ERROR_WORDS.iter().any(|w| lower.contains(w)) {
+            let shown: String = line.chars().take(300).collect();
+            used += shown.len() + 10;
+            if used > budget {
+                break;
+            }
+            flagged.push(format!("{:>6}: {shown}", first + i));
+        }
+    }
+    flagged
+}
+
 /// An output past `max` characters, cut in the middle: its start and its end, and the lines of the cut part that
 /// look like errors, with their numbers.
 pub fn cut_middle(text: &str, max: usize) -> String {
@@ -111,20 +130,7 @@ pub fn cut_middle(text: &str, max: usize) -> String {
     let tail: String = text.chars().skip(count - tail_n).collect();
     let head_lines = head.matches('\n').count();
     let middle: String = text.chars().skip(head_n).take(count - head_n - tail_n).collect();
-    let mut flagged = Vec::new();
-    let budget = max / 5;
-    let mut used = 0;
-    for (i, line) in middle.lines().enumerate() {
-        let lower = line.to_ascii_lowercase();
-        if ERROR_WORDS.iter().any(|w| lower.contains(w)) {
-            let shown: String = line.chars().take(300).collect();
-            used += shown.len() + 10;
-            if used > budget {
-                break;
-            }
-            flagged.push(format!("{:>6}: {shown}", head_lines + i + 1));
-        }
-    }
+    let flagged = error_lines(middle.lines(), head_lines + 1, max / 5);
     let mut out = head;
     out.push_str(&format!("\n… {} characters cut from the middle …\n", count - head_n - tail_n));
     if !flagged.is_empty() {
