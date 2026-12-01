@@ -279,10 +279,17 @@ fn from_at(items: &[Item], at: usize) -> Option<u64> {
     items.get(at).filter(|_| at > 0).map(|i| i.id)
 }
 
-/// Where the items drawn begin; in a thread just made again, at its last turns already.
+/// Where the items drawn begin; in a thread just made again, at its last turns already, or at the item drawn first
+/// before it was made again if that is found again before them: what was drawn above the last turns (a thread made
+/// again drawn until it covers two screens, steps read back) keeps its views, laid out, opened, folded.
 fn first_drawn(f: Follow, items: &[Item]) -> usize {
-    let at = drawn_at(items, f.from.get_untracked());
-    if f.made.get_untracked() { trimmed(items, at, DRAWN_MOST) } else { at }
+    let from = f.from.get_untracked();
+    if !f.made.get_untracked() {
+        return drawn_at(items, from);
+    }
+    let last = trimmed(items, 0, DRAWN_MOST);
+    // Not found (another session's, a step said again otherwise): by weight alone, never from the first.
+    from.and_then(|id| items.iter().position(|i| i.id == id)).map_or(last, |n| n.min(last))
 }
 
 /// Where the items drawn (from `now` on) may begin at the latest so that those from there cover `px` of the thread's
@@ -321,8 +328,8 @@ fn laid(f: Follow, id: u64) -> f64 {
 
 /// Where the items drawn begin once trimmed from `now` (where they begin now): the last steps that weigh the most,
 /// but never past what covers the viewport and a screen above it (`seen` high, read at the end).
-fn trim_to(items: &[Item], now: usize, from: usize, seen: f64, height: impl Fn(&Item) -> f64) -> usize {
-    trimmed(items, from, DRAWN_MOST).min(on_screen(items, now, 2.0 * seen, height))
+fn trim_to(items: &[Item], now: usize, seen: f64, height: impl Fn(&Item) -> f64) -> usize {
+    trimmed(items, now, DRAWN_MOST).min(on_screen(items, now, 2.0 * seen, height))
 }
 
 /// While the thread is read at its end, only its last steps are drawn (a turn begun, a step of it ended, the turn
@@ -336,7 +343,7 @@ fn trim(ui: Ui, slack: usize) {
     let seen = f.seen.get_untracked();
     let (now, at, drawn) = ui.items.with_untracked(|l| {
         let now = first_drawn(f, l);
-        let at = trim_to(l, now, drawn_at(l, f.from.get_untracked()), seen, |i| laid(f, i.id));
+        let at = trim_to(l, now, seen, |i| laid(f, i.id));
         let drawn = if slack > 0 && at > now { l[now..].iter().map(weight).sum() } else { 0 };
         (now, at, drawn)
     });
@@ -966,11 +973,10 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             change(f.asked, None);
             change(f.above, None);
             change(f.pending, false);
-            // Made first: what draws the thread, told `from` is gone, still holds the old items, and must draw only
-            // their last turns, never every turn kept.
+            // Made first: once the items are set, what draws the thread draws only their last turns, never every turn
+            // kept, or from the item `from` names if it is found again among them ([`first_drawn`]).
             f.made.set(true);
             f.fill.set(true);
-            change(f.from, None);
             change(f.phase, if m["running"] == true { Phase::Working } else { Phase::Idle });
             f.follow_on();
         }
@@ -1259,7 +1265,8 @@ mod tests {
         take(ui, &json!({"type": "state", "earlier": 0, "first_turn": 1}), &send);
         ui.items.set(turns(ui, 6, 20 * 1024));
         crate::ext::taken(ui, &json!({"type": "state"}), &send);
-        assert!(drawn.borrow().len() > 2, "told of each change");
+        // Told when its items are set; `from` names the same item again, so it is not told again.
+        assert!(drawn.borrow().len() >= 2, "told of each change");
         assert!(drawn.borrow().iter().all(|&n| n <= 4), "never more than the last two turns: {:?}", drawn.borrow());
         assert_eq!(f.from.get_untracked(), Some(9));
         // No view went: the viewport is the person's at once, not held for a layout that need not come.
@@ -1372,9 +1379,9 @@ mod tests {
         assert_eq!(on_screen(&l, 2, 0.0, |_| 0.0), l.len(), "no viewport yet: weight alone");
         // One tall step covers it alone: drawn from its own start (its request not).
         assert_eq!(on_screen(&l, 0, 1240.0, |i| if i.id == 12 { 5000.0 } else { 40.0 }), 11);
-        assert_eq!(trim_to(&l, 0, 0, 620.0, |i| if i.id == 12 { 5000.0 } else { 40.0 }), 8);
+        assert_eq!(trim_to(&l, 0, 620.0, |i| if i.id == 12 { 5000.0 } else { 40.0 }), 8);
         // Short steps: those covering 1240 px are kept, though they weigh more than the most.
-        assert_eq!(trim_to(&l, 0, 0, 620.0, |_| 200.0), 6);
+        assert_eq!(trim_to(&l, 0, 620.0, |_| 200.0), 6);
     }
 
     #[test]
@@ -1540,6 +1547,39 @@ mod tests {
         assert_eq!((at, passes), (18, 2), "{px} px drawn, {heavy} bytes");
         assert!(px >= 2.0 * 620.0 && heavy <= 2 * DRAWN_MOST, "{px} px drawn, {heavy} bytes");
         assert!(!f.fill.get_untracked());
+    }
+
+    #[test]
+    fn a_thread_made_again_of_the_same_messages_still_draws_what_was_drawn_above_its_last_steps() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        f.seen.set(620.0);
+        HEIGHT.set(Some(60.0));
+        let mut messages = vec![json!({"role": "user", "text": "longturn", "q": 1})];
+        messages.extend((0..40).map(|s| heavy_step(1, s)));
+        let state = |session: &str| json!({"type": "state", "session": session, "messages": messages});
+        // Opened, laid out: drawn above its last step by weight until it covers two screens.
+        ui.take(&state("s1"), &send);
+        lay_out(ui, 60.0);
+        let (filled, _) = drawn_of(ui);
+        assert!(filled < 40, "more drawn once laid out");
+        // Each drawn has its view, as the thread's list builds it.
+        let views: HashMap<u64, ViewId> =
+            ui.items.with_untracked(|l| l[filled..].iter().map(|i| (i.id, ViewId::new())).collect());
+        f.views.set(views.clone());
+        // Another face's sync says the same thread again: its items are found again and still drawn from where they
+        // were, their views kept (not built again, nor drawn again a pass later), before any of it is laid out.
+        ui.take(&state("s1"), &send);
+        assert_eq!(drawn_of(ui).0, filled);
+        assert_eq!(f.views.get_untracked(), views);
+        assert_eq!(lay_out_by(ui, |_| 60.0).1, 1, "nothing more to draw");
+        // Another session's thread: none of its items is found again, so by weight alone, never all of it.
+        ui.take(&state("s2"), &send);
+        assert_eq!(drawn_of(ui).0, 40);
+        assert!(f.views.get_untracked().is_empty());
+        HEIGHT.set(None);
     }
 
     #[test]
