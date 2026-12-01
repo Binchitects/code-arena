@@ -1710,7 +1710,8 @@ if mode == "longturn":
     lt_hold(total)
     time.sleep(1.0)
     res["streaming_151"] = streaming("after 150")
-    while max(lt_steps(), default=0) < 220:
+    # Some steps on (220, or the last before the hold at the end in a shorter turn).
+    while max(lt_steps(), default=0) < min(220, total - 1):
         time.sleep(0.1)
     res["streaming_220"] = streaming("at 220")
     lt_wait_held(total)
