@@ -14,6 +14,39 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :boom: Breaking changes & Deprecations
+
+- **`agent.maxSteps` is gone.** A turn no longer stops after a number of requests to the model: it runs until
+  the model gives its answer or the person stops it (Stop, Ctrl+C). An `agent.maxSteps` left in a settings file
+  is no setting any more: it stays in the file, is listed apart with the other keys Code Arena does not know,
+  and changes nothing.
+- **Goals are worked on until they are met unless a limit is set.** A goal set with `/goal`, `--goal`, the
+  IDE or the native window's form has no budget by default. A limit applies only when the person gives it
+  (`--steps`, `--minutes`, `--tokens`, or the form's fields with "Until it is met" unticked), and only the
+  limits given count.
+- **Unattended work is unbounded.** A `-p` run, a loop's run and a sub-agent (the goal's condition check
+  among them) now run until the model ends or the run is stopped, so an unattended run can spend without
+  limit. Bound one with a goal's limits (`-p --goal "… --steps N --minutes M"`), or stop it with a signal.
+
+### :sparkles: New features & Enhancements
+
+- A model that makes the same calls with the same results four steps in a row is told once to try another
+  way or say what blocks it. The turn goes on: this is a note, not a limit.
+- Ctrl+C in the terminal now stops a goal's check after a turn as it stops a turn, and pauses the goal.
+
+### :bug: Bugs fixed
+
+- A goal's step limit now holds from its first turn, and for the person's own messages while it is worked
+  on. A turn that reaches it ends well, with its steps counted, and the goal ends on its budget; before, the
+  turn failed and the goal was paused as if stopped, its steps not counted, and `-p` exited 1.
+- A long turn no longer ends on its second refusal by the window, its ninth answer cut at the output limit
+  in all, or a call cut off in the same place as one cut several steps before: each of these now holds only in
+  a row.
+- Compacting a long turn's own steps keeps the working plan with the summary, and keeps the summary with the
+  session, so a session taken up again reads it instead of the whole turn.
+
 ## v0.8.0 (2026-12-01)
 
 Farzan Arena 8.4's Core Intel: its new names, and a project's sessions locked to one of its scopes.
