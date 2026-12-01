@@ -297,6 +297,30 @@ impl Follow {
         to
     }
 
+    /// The viewport moved or changed size (`r`, as the scroll view says it), within content `laid` high as it is laid
+    /// out now: whether it still follows, and where it goes (none: it stays).
+    fn moved(self, r: Rect, laid: f64) -> Option<f64> {
+        let old = self.top.get_untracked();
+        change(self.top, r.y0);
+        change(self.seen, r.height());
+        // The viewport held at an end that is no longer there (turns let go) is not the person scrolling.
+        if self.trimming.get_untracked() {
+            return None;
+        }
+        // Content put above moves the place itself, and is not the person scrolling; the person scrolling takes the
+        // place back.
+        if self.above.get_untracked().is_some() {
+            if (r.y0 - self.to.get_untracked().1).abs() < 1.0 {
+                return None;
+            }
+            change(self.above, None);
+        }
+        let stick = stays(self.stick.get_untracked(), old, r.y0, r.height(), laid);
+        change(self.stick, stick);
+        // Followed, but the viewport changed size (a bar over the box, the window): to the end again.
+        (stick && !near_end(r.y0, r.height(), laid)).then_some(laid)
+    }
+
     /// To the end, and following again.
     fn follow_on(self) {
         change(self.stick, true);
@@ -343,31 +367,18 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
                 }
             })
             .style(|s| s.flex_col().width_full().padding_horiz(16.0).padding_vert(12.0).gap(GAP));
+            let list_id = list.id();
             let view = scroll(list)
                 // A press in the thread (a block's Wrap Lines, a selection) is the person's: the place is no longer
                 // kept from what was put above.
                 .on_event_cont(floem::event::EventListener::PointerDown, move |_| change(f.above, None))
                 .on_scroll(move |r: Rect| {
-                    let (old, content) = (f.top.get_untracked(), f.content.get_untracked());
-                    change(f.top, r.y0);
-                    change(f.seen, r.height());
-                    // The viewport held at an end that is no longer there (turns let go) is not the person scrolling.
-                    if f.trimming.get_untracked() {
-                        return;
-                    }
-                    // Content put above moves the place itself, and is not the person scrolling; the person scrolling
-                    // takes the place back.
-                    if f.above.get_untracked().is_some() {
-                        if (r.y0 - f.to.get_untracked().1).abs() < 1.0 {
-                            return;
-                        }
-                        change(f.above, None);
-                    }
-                    let stick = stays(f.stick.get_untracked(), old, r.y0, r.height(), content);
-                    change(f.stick, stick);
-                    // Followed, but the viewport changed size (a bar over the box, the window): to the end again.
-                    if stick && !near_end(r.y0, r.height(), content) {
-                        f.scroll_to(content);
+                    // The height the viewport was just held within: the list as laid out now. The scroll view says
+                    // where it is before the list says its new height (`on_resize`, after it), so the height last told
+                    // is a pass old when the list shrank under it.
+                    let laid = list_id.get_size().map_or_else(|| f.content.get_untracked(), |s| s.height);
+                    if let Some(y) = f.moved(r, laid) {
+                        f.scroll_to(y);
                     }
                 })
                 .scroll_to(move || {
@@ -712,6 +723,42 @@ mod tests {
         assert!(stays(true, 1000.0, 900.0, 500.0, 1400.0));
         // Scrolled up, more streamed below: not followed until the reader comes back down.
         assert!(!stays(false, 960.0, 960.0, 500.0, 1800.0));
+    }
+
+    /// A rect of the viewport at `top`, `seen` high.
+    fn viewport(top: f64, seen: f64) -> Rect {
+        Rect::new(0.0, top, 800.0, top + seen)
+    }
+
+    #[test]
+    fn a_followed_thread_stays_followed_over_many_steps_though_it_shrinks_before_its_new_height_is_told() {
+        let f = Ui::new().state::<Follow>();
+        let seen = 624.0;
+        // A thread taller than its viewport, read at its end.
+        let mut content = 2000.0;
+        assert_eq!(f.resized(content), Some(content));
+        assert_eq!(f.moved(viewport(content - seen, seen), content), None);
+        for step in 0..300 {
+            // A paragraph streams: the list grows, says so, and is taken to its end; the scroll view says where.
+            for _ in 0..5 {
+                content += 19.5;
+                let y = f.resized(content).expect("followed: to the new end");
+                assert_eq!(f.moved(viewport(y - seen, seen), content), None);
+            }
+            // Its call begins and the line under the thread goes (48 px less): the scroll view holds the viewport
+            // within the shorter content and says so first, the list's new height comes after it.
+            content -= 48.0;
+            assert_eq!(f.moved(viewport(content - seen, seen), content), None);
+            assert_eq!(f.resized(content), Some(content));
+            // Two ended calls fold into one line (30 px less), told the same way.
+            content -= 30.0;
+            f.moved(viewport(content - seen, seen), content);
+            f.resized(content);
+            assert!(f.stick.get_untracked(), "followed after step {step}");
+        }
+        // One wheel step up is still the person reading back.
+        assert_eq!(f.moved(viewport(content - seen - 40.0, seen), content), None);
+        assert!(!f.stick.get_untracked());
     }
 
     #[test]
