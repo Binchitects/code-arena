@@ -1643,11 +1643,16 @@ async fn turn(
     let ms = took.as_millis() as u64;
     let mut end =
         TurnEnd { message, outcome: None, stopped: false, error: None, took, carried: how == How::Carried, goal: None };
-    // The goal's check is the turn's last part: the faces see it running, and Stop reaches it.
+    // The goal's check is the turn's last part: the faces see it running, and Stop reaches it. The turn's changes are
+    // committed before it (`git.autoCommit`), as in the terminal.
     let done = match &result {
         Some(Ok(o)) => Some(o),
         _ => None,
     };
+    if done.is_some() && p.goals.get().working() {
+        let mut ctx = Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh };
+        crate::ide_chat::builtins::commit_turn(&mut ctx, done).await;
+    }
     end.goal = check_goal(w, p, app, drv, sh, done, took, &mut end.stopped).await;
     match result {
         Some(Ok(o)) => {
@@ -1753,9 +1758,15 @@ async fn check_goal(
         Some(Some(said)) => said,
         // The turn's spend is counted all the same; the goal stays as the person left it.
         Some(None) => check.stopped(),
-        // The person's Stop, like a turn's, ends the chain.
+        // The person's Stop, like a turn's, ends the chain and stops the commands with no time limit the turn (its
+        // check among it) started.
         None => {
             *stopped = true;
+            if let Some(j) = &p.agent.ctx.jobs
+                && let Some(t) = j.current_turn()
+            {
+                j.stop_turn(t);
+            }
             check.stopped()
         }
     })

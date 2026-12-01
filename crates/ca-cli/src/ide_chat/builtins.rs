@@ -364,15 +364,23 @@ pub async fn before_turn(ctx: &mut Ctx<'_>) {
     *ctx.sh.kept.of::<Dirty>().0.lock().unwrap_or_else(|e| e.into_inner()) = dirty;
 }
 
-/// After a turn: its tokens counted, the reminder after a long one, its changes committed, the status line.
+/// After a turn: its tokens counted, the reminder after a long one, its changes committed (unless they were before
+/// its goal's check), the status line.
 pub async fn after_turn(ctx: &mut Ctx<'_>, end: &TurnEnd) {
     let spent = ctx.sh.kept.of::<Spent>();
     if let Some(o) = &end.outcome {
         spent.add(&ctx.p.session, o.usage);
         ctx.p.nudge = o.steps >= 8;
     }
+    commit_turn(ctx, end.outcome.as_ref()).await;
+    status_line(ctx, spent.of(&ctx.p.session));
+}
+
+/// The turn's changes committed, when `git.autoCommit` says so; once a turn. The driver calls it before a goal's
+/// check, so the check sees the tree as in the terminal, where the commit comes first.
+pub async fn commit_turn(ctx: &mut Ctx<'_>, outcome: Option<&ca_agent::TurnOutcome>) {
     let dirty = ctx.sh.kept.of::<Dirty>().0.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let (Some(dirty), Some(o)) = (dirty, &end.outcome)
+    if let (Some(dirty), Some(o)) = (dirty, outcome)
         && !o.wrote.is_empty()
     {
         let review = ctx.app.settings.bool(&ca_settings::schema::AUTO_COMMIT_REVIEW);
@@ -384,7 +392,6 @@ pub async fn after_turn(ctx: &mut Ctx<'_>, end: &TurnEnd) {
             say(&ctx.sh.out, &lines.join("\n"));
         }
     }
-    status_line(ctx, spent.of(&ctx.p.session));
 }
 
 /// The `statusLine` command run off the driver's loop, its first line sent as `status_line{text}`.

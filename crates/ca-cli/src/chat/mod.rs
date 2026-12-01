@@ -512,9 +512,17 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 }
             };
             let said = checked.unwrap_or_else(|| {
-                // A question its sub-agent asked is let go with it.
+                // A question its sub-agent asked is let go with it, and the commands it started with no time limit
+                // stop, as a turn's do.
                 if let Ok(mut g) = pending.lock() {
                     g.take();
+                }
+                if let Some(j) = &jobs
+                    && let Some(t) = j.current_turn()
+                {
+                    for id in j.stop_turn(t) {
+                        ui.say(&ui.dim(&format!("Stopped job {id}.")));
+                    }
                 }
                 check.stopped()
             });
