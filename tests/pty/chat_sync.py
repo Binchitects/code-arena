@@ -6,6 +6,7 @@ One local HTTP server is both the fake gateway and the fake Arena. Run: python3 
 Exit code 0 when it holds; an assertion says what did not.
 """
 import http.server, json, os, pty, re, select, sys, tempfile, threading, time
+import ptyrun
 binary = sys.argv[1]
 lock = threading.Lock()
 asked = []      # what the model was asked
@@ -90,6 +91,7 @@ pid, fd = pty.fork()
 if pid == 0:
     os.chdir(work); os.execve(binary, [binary, "chat"], env)
 buf = b""
+ptyrun.watch(pid, fd, lambda: buf)
 def read_until(pat, t=10):
     global buf
     end = time.time() + t
@@ -97,8 +99,11 @@ def read_until(pat, t=10):
     while time.time() < end:
         r, _, _ = select.select([fd], [], [], 0.1)
         if r:
-            try: buf += os.read(fd, 4096)
+            try: chunk = os.read(fd, 4096)
             except OSError: break
+            # Its terminal closed (macOS reads nothing then, where Linux raises EIO).
+            if not chunk: break
+            buf += chunk
             if re.search(pat, buf): return True
     return False
 def wait_for(cond, t=10):
@@ -126,12 +131,13 @@ os.write(fd, b"/sync\r")
 assert read_until(rb"Kept with the chat"), buf
 assert read_until(rb"come as they are written"), buf
 os.write(fd, b"second question\r")
-assert read_until(rb"Answer 2\."), buf
+assert read_until(rb"Answer 2\.[\s\S]*" + ptyrun.TURN_ENDED), buf
 last = json.dumps(asked[-1])
 assert "asked on the web" in last and last.index("asked on the web") < last.index("second question"), last
 assert wait_for(lambda: any(m.get("content") == "second question" for m in kept)), kept
 os.write(fd, b"\x04")
-_, status = os.waitpid(pid, 0)
+status, more = ptyrun.finish(pid, fd, buf)
+buf += more
 # The fake Arena stops before Python does: no thread writes while it goes.
 done.set()
 srv.shutdown()

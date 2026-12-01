@@ -5,6 +5,7 @@ stays as it was, and /resume goes back to it.
 Run: python3 tests/pty/chat_fork.py target/debug/code-arena. Exit code 0 when it holds.
 """
 import http.server, json, os, pty, re, select, sys, tempfile, threading, time
+import ptyrun
 binary = sys.argv[1]
 seen = []
 class H(http.server.BaseHTTPRequestHandler):
@@ -29,6 +30,7 @@ pid, fd = pty.fork()
 if pid == 0:
     os.chdir(work); os.execve(binary, [binary, "chat"], env)
 buf = b""
+ptyrun.watch(pid, fd, lambda: buf)
 def read_until(pat, t=15):
     global buf
     end = time.time() + t
@@ -36,8 +38,11 @@ def read_until(pat, t=15):
     while time.time() < end:
         r, _, _ = select.select([fd], [], [], 0.1)
         if r:
-            try: buf += os.read(fd, 4096)
+            try: chunk = os.read(fd, 4096)
             except OSError: break
+            # Its terminal closed (macOS reads nothing then, where Linux raises EIO).
+            if not chunk: break
+            buf += chunk
             if re.search(pat, buf): return True
     return False
 def last(): return json.dumps(seen[-1]["messages"])
@@ -51,9 +56,10 @@ fork, origin = m.group(1).decode(), m.group(2).decode()
 os.write(fd, b"gamma path\r"); assert read_until(rb"Answer 3\."), buf
 assert "alpha path" in last() and "beta path" not in last() and "gamma path" in last(), last()
 os.write(fd, f"/resume {origin}\r".encode()); assert read_until(rb"Resumed " + origin.encode()), buf
-os.write(fd, b"and now\r"); assert read_until(rb"Answer 4\."), buf
+os.write(fd, b"and now\r"); assert read_until(rb"Answer 4\.[\s\S]*" + ptyrun.TURN_ENDED), buf
 assert "beta path" in last() and "gamma path" not in last(), last()
 os.write(fd, b"\x04")
-_, status = os.waitpid(pid, 0)
+status, more = ptyrun.finish(pid, fd, buf)
+buf += more
 assert status == 0, status
 print("exit status:", status, "| fork:", fork, "| origin:", origin)

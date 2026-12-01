@@ -5,6 +5,7 @@ A fake gateway (a local HTTP server) answers as a model would. Run: python3 test
 Exit code 0 when it holds; an assertion says what did not.
 """
 import http.server, json, os, pty, select, sys, threading, time, tempfile, re
+import ptyrun
 binary = sys.argv[1]
 answers = [
   {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"j1","function":{"name":"run_shell","arguments":json.dumps({"command":"sleep 1; echo build ok","no_time_limit":True})}}]},"finish_reason":"tool_calls"}]},
@@ -32,6 +33,7 @@ pid, fd = pty.fork()
 if pid == 0:
     os.chdir(work); os.execve(binary, [binary, "chat", "--mode", "yolo"], env)
 buf = b""
+ptyrun.watch(pid, fd, lambda: buf)
 def read_until(pat, t=10):
     global buf
     end = time.time()+t
@@ -40,8 +42,11 @@ def read_until(pat, t=10):
     while time.time() < end:
         r,_,_ = select.select([fd],[],[],0.1)
         if r:
-            try: buf += os.read(fd, 4096)
+            try: chunk = os.read(fd, 4096)
             except OSError: break
+            # Its terminal closed (macOS reads nothing then, where Linux raises EIO).
+            if not chunk: break
+            buf += chunk
             if re.search(pat, buf): return True
     return False
 assert read_until(rb"Ctrl\+D leaves"), buf
@@ -56,7 +61,8 @@ assert read_until(rb"ended \(0\)"), buf
 os.write(fd, b"/rewind\r")
 assert read_until(rb"1\. run the build"), buf
 os.write(fd, b"\x04")
-_, status = os.waitpid(pid, 0)
+status, more = ptyrun.finish(pid, fd, buf)
+buf += more
 text = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", buf).decode(errors="replace")
 print(text[-1500:])
 print("exit status:", status, "| requests:", len(seen))

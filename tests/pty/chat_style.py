@@ -6,6 +6,7 @@ request's system prompt, kept in the settings.
 Run: python3 tests/pty/chat_style.py target/debug/code-arena. Exit code 0 when it holds.
 """
 import http.server, json, os, pty, re, select, sys, tempfile, threading, time
+import ptyrun
 binary = sys.argv[1]
 seen = []
 class H(http.server.BaseHTTPRequestHandler):
@@ -35,6 +36,7 @@ pid, fd = pty.fork()
 if pid == 0:
     os.chdir(work); os.execve(binary, [binary, "chat"], env)
 buf = b""
+ptyrun.watch(pid, fd, lambda: buf)
 def read_until(pat, t=15):
     global buf
     end = time.time() + t
@@ -42,8 +44,11 @@ def read_until(pat, t=15):
     while time.time() < end:
         r, _, _ = select.select([fd], [], [], 0.1)
         if r:
-            try: buf += os.read(fd, 4096)
+            try: chunk = os.read(fd, 4096)
             except OSError: break
+            # Its terminal closed (macOS reads nothing then, where Linux raises EIO).
+            if not chunk: break
+            buf += chunk
             if re.search(pat, buf): return True
     return False
 assert read_until(rb"\[qwen \| ask \| default \| in 0\]"), buf
@@ -54,13 +59,14 @@ assert read_until(rb"\xe2\x97\x8f default"), buf
 assert read_until(rb"learning"), buf
 os.write(fd, b"/output-style explanatory\r")
 assert read_until(rb"The output style is explanatory from the next message"), buf
-os.write(fd, b"and now\r"); assert read_until(rb"Answer 2\."), buf
+os.write(fd, b"and now\r"); assert read_until(rb"Answer 2\.[\s\S]*" + ptyrun.TURN_ENDED), buf
 system = seen[-1]["messages"][0]["content"]
 assert "# Output style: explanatory" in system and "Read before you change" in system, system[:400]
 assert "hello" in json.dumps(seen[-1]["messages"]), "the conversation is kept"
 assert read_until(rb"\| explanatory \|"), buf
 assert json.load(open(settings))["outputStyle"] == "explanatory"
 os.write(fd, b"\x04")
-_, status = os.waitpid(pid, 0)
+status, more = ptyrun.finish(pid, fd, buf)
+buf += more
 assert status == 0, status
 print("exit status:", status, "| requests:", len(seen))
