@@ -546,7 +546,7 @@ mod tests {
     #[test]
     fn what_is_spent_is_the_sessions_own() {
         let s = Spent::default();
-        s.add("a", ca_llm::Usage { prompt: 10, cached: 2, completion: 3 });
+        s.add("a", ca_llm::Usage { prompt: 10, cached: 2, completion: 3, reasoning: 0 });
         s.add("a", ca_llm::Usage { prompt: 5, ..Default::default() });
         assert_eq!(s.of("a").prompt, 15);
         assert_eq!(s.of("b").prompt, 0);

@@ -169,6 +169,9 @@ pub struct Usage {
     pub prompt: u64,
     pub cached: u64,
     pub completion: u64,
+    /// Of the completion, the tokens the model thought in (where the usage says them).
+    #[serde(default)]
+    pub reasoning: u64,
 }
 
 impl Usage {
@@ -176,6 +179,7 @@ impl Usage {
         self.prompt += other.prompt;
         self.cached += other.cached;
         self.completion += other.completion;
+        self.reasoning += other.reasoning;
     }
 }
 
@@ -188,6 +192,19 @@ pub enum Finish {
     /// The stream ended without saying why (a dropped connection): what came is kept.
     Dropped,
     Other,
+}
+
+impl Finish {
+    /// The finish as the usage log writes it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Finish::Stop => "stop",
+            Finish::ToolCalls => "tool_calls",
+            Finish::Length => "length",
+            Finish::Dropped => "dropped",
+            Finish::Other => "other",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -39,6 +39,11 @@ Sections used:
 
 ### :sparkles: New features & Enhancements
 
+- `CODE_ARENA_USAGE_LOG=<path>` appends one JSON line per request the model answered: its time, model and purpose
+  (`main`, `summary` or `side`), its bytes (and those of the system prompt and the tools), the prompt, cached,
+  completion and thinking tokens as the provider counted them (`null` where it said none), and how it finished.
+  It never holds what was said or a key. The cached tokens are read as DeepSeek says them too
+  (`prompt_cache_hit_tokens`), so a session's cached share is right there.
 - A model that makes the same calls with the same results four steps in a row is told once to try another
   way or say what blocks it. The turn goes on: this is a note, not a limit.
 - A goal's check after a turn can be stopped. In the terminal Ctrl+C stops it as it stops a turn: the turn is

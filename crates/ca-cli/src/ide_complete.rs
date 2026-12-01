@@ -73,7 +73,8 @@ mod tests {
     #[test]
     fn a_request_is_answered_at_once_with_its_id() {
         assert_eq!(rule("complete"), Some(Rule::Turn));
-        let ok = answer(json!(7), Ok(("x + 1".into(), ca_llm::Usage { prompt: 9, cached: 0, completion: 3 })));
+        let ok =
+            answer(json!(7), Ok(("x + 1".into(), ca_llm::Usage { prompt: 9, cached: 0, completion: 3, reasoning: 0 })));
         assert_eq!((ok["id"].as_u64(), ok["text"].as_str()), (Some(7), Some("x + 1")));
         assert_eq!(ok["usage"]["completion"], 3);
         let limit = ca_llm::LlmError::TooMany { message: "slow down".into(), again: Duration::from_secs(30) };

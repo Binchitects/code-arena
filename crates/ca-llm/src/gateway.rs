@@ -1,6 +1,6 @@
 //! Arena's gateway: its models, and answers streamed with their tool calls.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ca_core::Secret;
@@ -66,6 +66,9 @@ pub struct Gateway {
     pub retry_delay: Duration,
     /// How long an answer may stay quiet (no first byte, or none between bytes) before it counts as stalled.
     pub stall: Duration,
+    /// Where each completed request's counts are appended, a JSON line each (`CODE_ARENA_USAGE_LOG`): never its
+    /// words, never a key.
+    pub usage_log: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Gateway {
@@ -86,6 +89,7 @@ impl Gateway {
             retries: 5,
             retry_delay: Duration::from_secs(3),
             stall: Duration::from_secs(15 * 60),
+            usage_log: std::env::var_os(USAGE_LOG).filter(|p| !p.is_empty()).map(PathBuf::from),
         })
     }
 
@@ -303,7 +307,12 @@ impl Gateway {
                         None => e,
                     });
                 }
-                Ok(c) => return Ok(c),
+                Ok((c, said)) => {
+                    if let Some(log) = &self.usage_log {
+                        log_usage(log, request, &body, &c, said);
+                    }
+                    return Ok(c);
+                }
             }
         }
     }
@@ -369,7 +378,7 @@ impl Gateway {
         auth: &Auth,
         body: &Value,
         sink: &mut dyn Sink,
-    ) -> Result<Completion, Attempt> {
+    ) -> Result<(Completion, Said), Attempt> {
         let url = url.to_string();
         let r = self.http.post(&url).json(body);
         let r = match auth {
@@ -443,9 +452,11 @@ impl Gateway {
             answer.calls = a.calls();
             answer.finish = a.finish;
             answer.done = a.ended;
-            answer.usage = Usage { prompt: a.input, cached: a.cached, completion: a.output };
+            answer.usage = Usage { prompt: a.input, cached: a.cached, completion: a.output, reasoning: 0 };
+            answer.said = Said { cached: true, reasoning: false };
         }
-        Ok(answer.done())
+        let said = answer.said;
+        Ok((answer.done(), said))
     }
 }
 
@@ -512,6 +523,7 @@ struct Assembly {
     calls: Vec<ToolCall>,
     finish: Option<Finish>,
     usage: Usage,
+    said: Said,
     done: bool,
 }
 
@@ -547,6 +559,7 @@ impl Assembly {
         }
         if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
             self.usage = read_usage(u);
+            self.said = Said::of(u);
         }
         let mut shown = false;
         for choice in v.get("choices").and_then(Value::as_array).into_iter().flatten() {
@@ -627,12 +640,88 @@ impl Assembly {
     }
 }
 
+/// The environment variable that names the usage log.
+pub const USAGE_LOG: &str = "CODE_ARENA_USAGE_LOG";
+
+/// A usage's counts: the cached part of the prompt as OpenAI says it (`prompt_tokens_details.cached_tokens`), else
+/// as DeepSeek does (`prompt_cache_hit_tokens`); the thinking part of the completion where it is said.
 fn read_usage(u: &Value) -> Usage {
     let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
     Usage {
         prompt: n("prompt_tokens"),
         completion: n("completion_tokens"),
-        cached: u.pointer("/prompt_tokens_details/cached_tokens").and_then(Value::as_u64).unwrap_or(0),
+        cached: cached_tokens(u).unwrap_or(0),
+        reasoning: reasoning_tokens(u).unwrap_or(0),
+    }
+}
+
+fn cached_tokens(u: &Value) -> Option<u64> {
+    u.pointer("/prompt_tokens_details/cached_tokens")
+        .and_then(Value::as_u64)
+        .or_else(|| u.get("prompt_cache_hit_tokens").and_then(Value::as_u64))
+}
+
+fn reasoning_tokens(u: &Value) -> Option<u64> {
+    u.pointer("/completion_tokens_details/reasoning_tokens")
+        .and_then(Value::as_u64)
+        .or_else(|| u.get("reasoning_tokens").and_then(Value::as_u64))
+}
+
+/// Which counts a usage said at all: a cached count of 0 is not one never said.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Said {
+    cached: bool,
+    reasoning: bool,
+}
+
+impl Said {
+    fn of(u: &Value) -> Said {
+        Said { cached: cached_tokens(u).is_some(), reasoning: reasoning_tokens(u).is_some() }
+    }
+}
+
+/// What a request was for: a summary (the tools offered, none to be called), a step of the agent's (its tools), or
+/// something on the side (a title, a second reading).
+fn purpose(request: &Request) -> &'static str {
+    if request.tool_choice.as_deref() == Some("none") {
+        "summary"
+    } else if !request.tools.is_empty() {
+        "main"
+    } else {
+        "side"
+    }
+}
+
+/// One line of the usage log: the request's counts, as one write (requests that run at once each append whole).
+fn usage_line(request: &Request, body: &Value, c: &Completion, said: Said, time_ms: u128) -> String {
+    let u = c.usage;
+    let system: usize = request.messages.iter().filter(|m| m.role == Role::System).map(|m| m.content.len()).sum();
+    let tools: Vec<Value> = request.tools.iter().map(crate::ToolDef::to_wire).collect();
+    let line = serde_json::json!({
+        "time": time_ms as u64,
+        "model": request.model,
+        "purpose": purpose(request),
+        "bytes": serde_json::to_vec(body).map(|b| b.len()).unwrap_or(0),
+        // What of it is the start every request shares: the system prompt's words, and the tools as sent.
+        "system_bytes": system,
+        "tools": tools.len(),
+        "tools_bytes": serde_json::to_vec(&tools).map(|b| b.len()).unwrap_or(0),
+        "messages": request.messages.len(),
+        "prompt": u.prompt,
+        "cached": said.cached.then_some(u.cached),
+        "completion": u.completion,
+        "reasoning": said.reasoning.then_some(u.reasoning),
+        "finish": c.finish.word(),
+    });
+    format!("{line}\n")
+}
+
+fn log_usage(log: &Path, request: &Request, body: &Value, c: &Completion, said: Said) {
+    use std::io::Write;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let line = usage_line(request, body, c, said, now);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+        let _ = f.write_all(line.as_bytes());
     }
 }
 
@@ -822,7 +911,87 @@ mod tests {
             c.message.tool_calls,
             vec![ToolCall { id: "c1".into(), name: "read_file".into(), arguments: r#"{"path":"a.rs"}"#.into() }]
         );
-        assert_eq!(c.usage, Usage { prompt: 100, cached: 80, completion: 20 });
+        assert_eq!(c.usage, Usage { prompt: 100, cached: 80, completion: 20, reasoning: 0 });
+    }
+
+    #[test]
+    fn usage_read_in_openais_shape() {
+        let u = serde_json::json!({"prompt_tokens": 1200, "completion_tokens": 300,
+            "prompt_tokens_details": {"cached_tokens": 1024}, "completion_tokens_details": {"reasoning_tokens": 120}});
+        assert_eq!(read_usage(&u), Usage { prompt: 1200, cached: 1024, completion: 300, reasoning: 120 });
+        assert_eq!(Said::of(&u), Said { cached: true, reasoning: true });
+    }
+
+    #[test]
+    fn usage_read_in_deepseeks_shape() {
+        let u = serde_json::json!({"prompt_tokens": 1200, "completion_tokens": 300, "prompt_cache_hit_tokens": 1024,
+            "prompt_cache_miss_tokens": 176, "completion_tokens_details": {"reasoning_tokens": 120}});
+        assert_eq!(read_usage(&u), Usage { prompt: 1200, cached: 1024, completion: 300, reasoning: 120 });
+        // OpenAI's field, when both are there, is the one read.
+        let both = serde_json::json!({"prompt_tokens": 10, "prompt_cache_hit_tokens": 4, "prompt_tokens_details": {"cached_tokens": 6}});
+        assert_eq!(read_usage(&both).cached, 6);
+    }
+
+    #[test]
+    fn usage_that_says_no_cache_is_not_a_cache_of_none() {
+        let u = serde_json::json!({"prompt_tokens": 50, "completion_tokens": 5});
+        assert_eq!(read_usage(&u), Usage { prompt: 50, cached: 0, completion: 5, reasoning: 0 });
+        assert_eq!(Said::of(&u), Said::default());
+        let zero = serde_json::json!({"prompt_tokens": 50, "prompt_cache_hit_tokens": 0});
+        assert_eq!(Said::of(&zero), Said { cached: true, reasoning: false });
+    }
+
+    #[tokio::test]
+    async fn the_usage_log_has_a_line_per_request_and_no_words() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&[
+                r#"{"choices":[{"delta":{"content":"the secret answer"},"finish_reason":"stop"}]}"#,
+                r#"{"choices":[],"usage":{"prompt_tokens":900,"completion_tokens":7,"prompt_cache_hit_tokens":768}}"#,
+                "[DONE]",
+            ])))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("temp");
+        let log = dir.path().join("usage.jsonl");
+        let mut g = gateway(&server);
+        g.usage_log = Some(log.clone());
+        let tool = crate::ToolDef {
+            name: "read_file".into(),
+            description: "Reads".into(),
+            parameters: serde_json::json!({"type": "object"}),
+        };
+        let main = Request {
+            model: "m".into(),
+            messages: vec![Message::user("the person's words")],
+            tools: vec![tool],
+            ..Default::default()
+        };
+        let summary = Request { tool_choice: Some("none".into()), ..main.clone() };
+        let side = Request { model: "m".into(), messages: vec![Message::user("a title")], ..Default::default() };
+        for r in [&main, &summary, &side] {
+            g.complete(r, &mut Quiet).await.expect("completes");
+        }
+        let text = std::fs::read_to_string(&log).expect("log");
+        assert!(!text.contains("words") && !text.contains("secret") && !text.contains("sk-test"), "{text}");
+        let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).expect("a JSON line")).collect();
+        let purposes: Vec<&str> = lines.iter().map(|l| l["purpose"].as_str().unwrap_or("")).collect();
+        assert_eq!(purposes, ["main", "summary", "side"]);
+        let l = &lines[0];
+        assert_eq!(
+            (l["model"].as_str(), l["prompt"].as_u64(), l["cached"].as_u64()),
+            (Some("m"), Some(900), Some(768))
+        );
+        assert_eq!((l["completion"].as_u64(), l["finish"].as_str()), (Some(7), Some("stop")));
+        assert!(l["reasoning"].is_null(), "not said, so not 0: {l}");
+        assert_eq!(l["bytes"].as_u64(), Some(serde_json::to_vec(&main.to_wire()).expect("bytes").len() as u64));
+        assert!(l["time"].as_u64().is_some_and(|t| t > 1_700_000_000_000));
+        assert_eq!(
+            (l["system_bytes"].as_u64(), l["tools"].as_u64(), l["messages"].as_u64()),
+            (Some(0), Some(1), Some(1))
+        );
+        let tools = serde_json::to_vec(&main.to_wire()["tools"]).expect("bytes").len() as u64;
+        assert_eq!(l["tools_bytes"].as_u64(), Some(tools));
     }
 
     #[tokio::test]
