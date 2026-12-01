@@ -756,6 +756,9 @@ impl Kernel {
     /// settings (`-I`), in its scratch folder with only [`safe_env`]'s variables, held to its limits and the leader
     /// of its own process group. `Err` says why it cannot be.
     fn safe_command(ctx: &Context, py: &str, mark: &str, s: &SafeStart) -> Result<tokio::process::Command, String> {
+        // The sandbox first: where there is none, the refusal says so, whatever else is missing.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let kind = ca_tools::sandbox::find().map_err(|why| no_sandbox(&why))?;
         let exe = on_path(py)
             .ok_or_else(|| format!("Could not find {py}: install Python 3, or make the project's .venv."))?;
         let venv =
@@ -764,9 +767,10 @@ impl Kernel {
         let exe_s = exe.display().to_string();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let (program, args) = {
-            let kind = ca_tools::sandbox::find().map_err(|why| no_sandbox(&why))?;
             let mut readable = ctx.workspace.allowed();
-            readable.extend(interpreter_folders(&exe));
+            // Never the home folder itself (an interpreter right in it, ~/bin/python3): only its secrets' holders
+            // are hidden, and the rest of it is not the interpreter's.
+            readable.extend(interpreter_folders(&exe).into_iter().filter(|f| s.home.is_none_or(|h| !h.starts_with(f))));
             ca_tools::sandbox::Safe::new(kind, s.scratch, &readable, s.home, s.own, s.runtime_dir).wrap(&exe_s, &args)
         };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -1280,6 +1284,13 @@ fn for_code(ctx: &Context, call_id: &str) -> Context {
     ctx
 }
 
+/// A line on the tests' own stderr, past libtest's capture (which keeps a passing test's `eprintln!` from showing).
+#[cfg(test)]
+pub(crate) fn said(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
 /// The safe-run tests need Python and a sandbox. Without them they say why they did not run, or fail where
 /// `SAFE_TESTS_REQUIRED` is set (the builder with bubblewrap: scripts/in-builder.sh with BUILDER_SANDBOX=1).
 #[cfg(test)]
@@ -1294,12 +1305,12 @@ pub(crate) fn can_run_safe(test: &str) -> bool {
     };
     match why {
         None => {
-            eprintln!("RAN {test} in a safe sandbox");
+            said(&format!("RAN {test} in a safe sandbox"));
             true
         }
         Some(why) if std::env::var_os("SAFE_TESTS_REQUIRED").is_some() => panic!("{test} cannot run: {why}"),
         Some(why) => {
-            eprintln!("SKIPPED {test}: {why}");
+            said(&format!("SKIPPED {test}: {why}"));
             false
         }
     }
@@ -1678,6 +1689,23 @@ mod tests {
         assert_eq!(r.output.trim(), "no arena");
     }
 
+    /// Where there is no sandbox, a safe run is refused and says how to have one: nothing runs instead.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_a_sandbox_a_safe_run_is_refused() {
+        let Err(why) = ca_tools::sandbox::find() else {
+            said("SKIPPED without_a_sandbox_a_safe_run_is_refused: this machine has a sandbox");
+            return;
+        };
+        said(&format!("RAN without_a_sandbox_a_safe_run_is_refused ({why})"));
+        let mut h = home();
+        let scratch = h.safe.scratch().expect("scratch");
+        let s = SafeStart { scratch: &scratch, limits: &h.safe.limits, home: None, own: &[], runtime_dir: None };
+        let Err(e) = Kernel::start_safe(&h.ctx, &s) else { panic!("a safe run started without a sandbox") };
+        assert!(e.contains("Nothing was run") && e.contains("apt install bubblewrap") && e.contains(&why), "{e}");
+        assert!(std::fs::read_dir(scratch.join("tmp")).expect("tmp").next().is_none(), "nothing ran in it");
+    }
+
     /// A safe run reaches no network, where a full one (no sandbox) reaches the same port.
     #[tokio::test]
     async fn a_safe_run_reaches_no_network() {
@@ -1722,7 +1750,8 @@ mod tests {
         let bomb = "import os, signal\nkids = []\ntry:\n    for _ in range(10000):\n        pid = os.fork()\n        if pid == 0:\n            signal.pause()\n            os._exit(0)\n        kids.append(pid)\n    print('unbounded', len(kids))\nexcept OSError:\n    print('stopped at', len(kids))\nfor p in kids:\n    os.kill(p, 9)\n    os.waitpid(p, 0)";
         let r = run(&mut k, bomb, 60).await;
         let n = r.output.trim().strip_prefix("stopped at ").and_then(|n| n.parse::<u64>().ok());
-        assert!(n.is_some_and(|n| n < h.safe.limits.processes), "{}", r.output);
+        // Linux counts the run's own processes; macOS counts all the person's, so there it only stops.
+        assert!(n.is_some_and(|n| cfg!(not(target_os = "linux")) || n < h.safe.limits.processes), "{}", r.output);
     }
 
     /// What a safe run started outlives neither its time limit nor its interpreter, even a grandchild that left
@@ -1745,7 +1774,7 @@ mod tests {
     #[tokio::test]
     async fn a_timed_out_full_run_is_stopped_whole() {
         if !have_python() {
-            eprintln!("SKIPPED a_timed_out_full_run_is_stopped_whole: python3 is not installed");
+            said("SKIPPED a_timed_out_full_run_is_stopped_whole: python3 is not installed");
             return;
         }
         let h = home();
