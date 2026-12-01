@@ -14,7 +14,7 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## v0.7.0 (2026-11-30)
+## v0.7.0 (2026-12-01)
 
 Two modes and a PET. The IDE now has **Workflow mode**, the chat first with the work that runs on its own beside
 it, and **Coding mode**, the workbench, swapped in place without losing what is open. The **PET** is a small
