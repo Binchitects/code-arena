@@ -51,6 +51,14 @@ Sections used:
   began, a question its sub-agent waits on among it. What the faces say while the turn's changes are committed
   is read once the commit is made (a Stop then stops the check), so that no commit is cut half made. Before,
   nothing the faces said reached the IDE until the check ended.
+- The native window draws a turn a step at a time: each step is the model's words, then the calls it made under
+  them, where before all of a turn's calls came above all of its words. A turn of hundreds of steps keeps views
+  for its newest steps only while it is followed, as it runs and once read back, and never lets go of the step
+  being written or of a question or call that waits for the person; **Show earlier (N more steps)**, or reading
+  back up to the top, draws the earlier ones again. The turn's own parts (its footer and Copy, its rating, the
+  files it changed) stay under its last step, and Copy All gives its steps as one answer. A long turn that
+  summarizes its own earlier steps shows the **Chat compacted** mark between the two steps it falls between, live
+  as when the session is read back.
 
 ### :bug: Bugs fixed
 
@@ -75,6 +83,9 @@ Sections used:
   (the steps' summary at its end) was lost the next time the session was taken up.
 - A goal set in the IDE with a limit that is not a whole number (`"200"`, `1.5`, `-1`) is refused ("The budget
   is out of bounds."); before, the default limit was taken in its place.
+- The native window's thread no longer stops following a turn by itself when what it shows gets shorter at its
+  end (a call begins, two ended calls fold into one line). It was taken for the person scrolling up, so new steps
+  went unseen and the thread was not trimmed at the turn's end.
 
 ## v0.8.0 (2026-12-01)
 
