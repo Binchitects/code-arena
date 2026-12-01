@@ -283,16 +283,31 @@ fn from_at(items: &[Item], at: usize) -> Option<u64> {
     items.get(at).filter(|_| at > 0).map(|i| i.id)
 }
 
-/// Where the items drawn begin; in a thread just made again, at its last turns already, or at the item drawn first
-/// before it was made again if that is found again before them: what was drawn above the last turns (a thread made
-/// again drawn until it covers two screens or all of it, steps read back) keeps its views, laid out, opened, folded.
+/// Where the items drawn begin; in a thread just made again, at its last steps by their weight already, and above
+/// them the whole steps whose items all have their views, back to the item drawn first before it was made again (if
+/// that is found again): what was drawn above the last steps (a thread made again drawn until it covers two screens
+/// or all of it, steps read back) keeps its views, laid out, opened, folded. An item with no view (made new by the
+/// thread made again) ends that, so nothing new is built above the weight's cut: [`fill`] draws more once laid out.
 fn first_drawn(f: Follow, items: &[Item]) -> usize {
     if !f.made.get_untracked() {
         return drawn_at(items, f.from.get_untracked());
     }
     let last = trimmed(items, 0, DRAWN_MOST);
     // Not found (another session's, a step said again otherwise): by weight alone, never from the first.
-    f.again.get_untracked().and_then(|id| items.iter().position(|i| i.id == id)).map_or(last, |n| n.min(last))
+    let Some(again) = f.again.get_untracked().and_then(|id| items.iter().position(|i| i.id == id)) else {
+        return last;
+    };
+    let starts = steps(items, last);
+    f.views.with_untracked(|v| {
+        let mut first = last;
+        for &s in starts.iter().rev() {
+            if s < again || !items[s..first].iter().all(|i| v.contains_key(&i.id)) {
+                break;
+            }
+            first = s;
+        }
+        first
+    })
 }
 
 /// Where the items drawn (from `now` on) may begin at the latest so that those from there cover `px` of the thread's
@@ -988,8 +1003,8 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             change(f.above, None);
             change(f.pending, false);
             // Made first: what draws the thread, told `from` is gone, still holds the old items, and must draw only
-            // their last turns, never every turn kept, or from the item drawn first now if it is found again among
-            // them ([`first_drawn`]), all of them drawn too.
+            // their last steps, never every step kept, and above them those still built from the item drawn first
+            // now if it is found again ([`first_drawn`]).
             let first = ui.items.with_untracked(|l| l.get(drawn_at(l, f.from.get_untracked())).map(|i| i.id));
             f.again.set(first);
             f.made.set(true);
@@ -1246,12 +1261,15 @@ mod tests {
         // The thread made again draws from its last turns (the place kept was laid out).
         f.asked.set(None);
         f.above.set(None);
+        // All its turns are drawn, each built (its view known).
+        f.views.set(ui.items.with_untracked(|l| l.iter().map(|i| (i.id, ViewId::new())).collect()));
         take(ui, &json!({"type": "state", "earlier": 0, "first_turn": 1}), &send);
-        // All its turns were drawn and are found again: drawn still (not built again) until it is trimmed, which with
-        // no viewport yet keeps its last turns by weight.
+        // Found again: drawn still (not built again) until it is trimmed, which with no viewport yet keeps its last
+        // turns by weight, and lets the others' views go.
         assert_eq!((f.from.get_untracked(), ui.items.with_untracked(|l| first_drawn(f, l))), (None, 0));
         crate::ext::taken(ui, &json!({"type": "state"}), &send);
-        assert_eq!(drawn(), 4);
+        assert_eq!((drawn(), f.views.with_untracked(HashMap::len)), (4, 4));
+        assert!(f.trimming.get_untracked(), "views went");
         // An answer quoted from a turn no longer drawn is gone to: its step and those after it are drawn again.
         draw_item(ui, 4);
         assert_eq!((drawn(), f.from.get_untracked()), (9, Some(4)));
@@ -1679,6 +1697,63 @@ mod tests {
         // Said again: all of it still drawn, its views kept.
         ui.take(&state, &send);
         assert_eq!((drawn_of(ui).0, f.views.get_untracked()), (0, views));
+        HEIGHT.set(None);
+    }
+
+    /// What the thread's list reads, as it reads it (each time `from` or the items are told), its views built as it
+    /// builds them: where each read draws from, and what that weighs.
+    fn list_reads(ui: Ui) -> std::rc::Rc<std::cell::RefCell<Vec<(usize, usize)>>> {
+        let f = ui.state::<Follow>();
+        let reads = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let to = reads.clone();
+        floem::reactive::create_effect(move |_| {
+            f.from.track();
+            let (at, heavy, ids) = ui.items.with(|l| {
+                let at = first_drawn(f, l);
+                (at, l[at..].iter().map(weight).sum::<usize>(), l[at..].iter().map(|i| i.id).collect::<Vec<_>>())
+            });
+            f.views.update(|v| {
+                for id in ids {
+                    v.entry(id).or_insert_with(ViewId::new);
+                }
+            });
+            to.borrow_mut().push((at, heavy));
+        });
+        reads
+    }
+
+    #[test]
+    fn a_short_thread_drawn_whole_and_said_again_with_hundreds_of_steps_more_draws_only_its_last_by_weight() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        f.seen.set(620.0);
+        HEIGHT.set(Some(60.0));
+        let reads = list_reads(ui);
+        let mut messages = vec![json!({"role": "user", "text": "longturn", "q": 1})];
+        messages.extend((0..2).map(|s| heavy_step(1, s)));
+        let state = |messages: &[Value]| json!({"type": "state", "session": "s1", "messages": messages});
+        // A request and two heavy steps: once laid out, all of it is drawn, each built.
+        ui.take(&state(&messages), &send);
+        lay_out(ui, 60.0);
+        assert_eq!(drawn_of(ui).0, 0);
+        // The same session said again with 300 steps more: what is found again is drawn first no longer, as nothing
+        // new is built above the last steps by weight, neither as the list reads it nor once `from` says it.
+        messages.extend((2..300).map(|s| heavy_step(1, s)));
+        let before = reads.borrow().len();
+        ui.take(&state(&messages), &send);
+        let last = ui.items.with_untracked(|l| weight(&l[l.len() - 1]));
+        let read = reads.borrow()[before..].to_vec();
+        assert!(read.iter().all(|&(_, heavy)| heavy <= DRAWN_MOST + last), "{read:?}");
+        let (at, heavy) = drawn_of(ui);
+        assert!(heavy <= DRAWN_MOST + last, "{heavy} bytes drawn");
+        assert_eq!(read.last().map(|r| r.0), Some(at), "the list draws what `from` says");
+        assert!(f.views.with_untracked(HashMap::len) <= 301 - at, "no view kept for what is not drawn");
+        // Laid out, more is drawn until it covers two screens, no more.
+        let px = lay_out(ui, 60.0);
+        assert!((2.0 * 620.0..2.0 * 620.0 + 2.0 * (60.0 + GAP)).contains(&px), "{px} px drawn");
+        assert!(!f.fill.get_untracked());
         HEIGHT.set(None);
     }
 
