@@ -1,7 +1,8 @@
 // Workflow mode: the conversation in one column, the box, one status line. A turn's tool calls fold into a line, and
 // the questions the agent asks are cards in the thread. Coding mode (`coder.tsx`) has the same chat in its workbench.
-import { For, Match, Show, Suspense, Switch, createEffect, createSignal, lazy, onCleanup, onMount } from "solid-js";
+import { For, Match, Show, Suspense, Switch, createEffect, createRoot, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import { produce } from "solid-js/store";
+import { type Command, commandWords, commands, groups, lineOf, liveLine, pinned, stateOf, summary } from "./calls";
 import { editorStatus } from "./editor-status";
 import { allThemes, choice, custom, pickerOpen, setChoice, setPickerOpen, setPreview } from "./theme-store";
 import { BUILT_IN } from "./themes";
@@ -9,13 +10,16 @@ import {
   type Item,
   type Tool,
   chooseMode,
+  commandsOpen,
   detail,
   items,
   send,
   session,
+  setCommandsOpen,
   setDetail,
   setItems,
   tasks,
+  toolCalls,
   workbenchMode,
 } from "./stream";
 
@@ -32,24 +36,42 @@ export function short(n: number): string {
   return k >= 100 || Math.abs(k - Math.round(k)) < 0.05 ? `${Math.round(k)}k` : `${k.toFixed(1)}k`;
 }
 
-/** A turn's calls in a line: "Read 4 files, ran 2 commands, edited cart.rs". */
-export function summary(tools: Tool[]): string {
-  const count = (names: string[]) => tools.filter((t) => names.includes(t.name)).length;
-  const parts: string[] = [];
-  const read = count(["read_file"]);
-  if (read) parts.push(`read ${read} file${read > 1 ? "s" : ""}`);
-  const searched = count(["grep", "glob", "list_dir", "search_sessions", "session_search"]);
-  if (searched) parts.push(`searched ${searched} time${searched > 1 ? "s" : ""}`);
-  const ran = count(["run_shell"]);
-  if (ran) parts.push(`ran ${ran} command${ran > 1 ? "s" : ""}`);
-  const edited = [...new Set(tools.filter((t) => ["edit_file", "write_file"].includes(t.name)).map((t) => t.subject))];
-  if (edited.length) parts.push(`edited ${edited.length > 2 ? `${edited.length} files` : edited.map((p) => p.split("/").pop()).join(", ")}`);
-  const known = ["read_file", "grep", "glob", "list_dir", "search_sessions", "session_search", "run_shell", "edit_file", "write_file"];
-  const other = tools.filter((t) => !known.includes(t.name)).length;
-  if (other) parts.push(`${other} other call${other > 1 ? "s" : ""}`);
-  const failed = tools.filter((t) => t.done && t.ok === false).length;
-  const line = parts.join(", ");
-  return (line.charAt(0).toUpperCase() + line.slice(1)) + (failed ? ` (${failed} failed)` : "");
+/** The clock of the calls that run: their seconds, said live. It moves while a turn runs. */
+const [now, setNow] = createSignal(performance.now());
+let ticking: ReturnType<typeof setInterval> | undefined;
+createRoot(() =>
+  createEffect(() => {
+    if (session.running && !ticking) ticking = setInterval(() => setNow(performance.now()), 1000);
+    if (!session.running && ticking) {
+      clearInterval(ticking);
+      ticking = undefined;
+    }
+  }),
+);
+
+/** Whether the answer at `index` is its turn's last: no answer after it before the next request. */
+function lastOfTurn(index: number): boolean {
+  for (const x of items.slice(index + 1)) {
+    if (x.kind === "user") return true;
+    if (x.kind === "assistant") return false;
+  }
+  return true;
+}
+
+/** One call as its line under the answer: its name, its subject, and where it stands in words. */
+function CallHead(props: { tool: Tool; running: boolean }) {
+  const state = () => stateOf(props.tool, props.running);
+  const mark = () => ({ done: "✓", failed: "✗", denied: "⊘", interrupted: "⊘", waiting: "?", running: "" })[state()];
+  return (
+    <div class="tool-head" classList={{ failed: state() === "failed" || state() === "denied" }}>
+      <Show when={state() === "running"} fallback={<span class="mark" aria-hidden="true">{mark()}</span>}>
+        <span class="spinner" aria-hidden="true" />
+      </Show>
+      <span class="tool-name">{props.tool.name}</span>
+      <code class="subject">{props.tool.subject}</code>
+      <span class="muted">{lineOf(props.tool, props.running).split(" · ").slice(1).join(" · ")}</span>
+    </div>
+  );
 }
 
 /** A paragraph with its `inline code` shown as code. */
@@ -99,37 +121,46 @@ function Ask(props: { item: Extract<Item, { kind: "ask" }> }) {
 }
 
 function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: number }) {
-  const running = () => props.item.tools.some((t) => !t.done);
+  const turn = () => session.running;
+  const parts = () => groups(props.item.tools, turn());
+  const line = () => parts().line.map((i) => props.item.tools[i]);
+  // Opened by the person, else as the setting says: hidden draws no line until opened from the Commands list.
+  const open = () => props.item.open ?? toolCalls() === "expanded";
+  const drawn = () => toolCalls() !== "hidden" || props.item.open === true;
+  const pins = () => (open() && drawn() ? [] : pinned(line(), turn()).map((i) => line()[i]));
+  const listId = `calls-${props.index}`;
   return (
     <div class="assistant">
-      <Show when={props.item.tools.length}>
+      <Show when={line().length && drawn()}>
         <button
           class="tools-line"
-          aria-expanded={props.item.open}
+          aria-expanded={open()}
+          aria-controls={listId}
           onClick={() =>
             setItems(
               props.index,
               produce((x) => {
-                if (x.kind === "assistant") x.open = !x.open;
+                if (x.kind === "assistant") x.open = !open();
               }),
             )
           }
         >
-          <span class="chevron">{props.item.open ? "▾" : "▸"}</span>
-          {summary(props.item.tools)}
-          <Show when={running()}>
-            <span class="spinner" aria-label="running" />
+          <span class="chevron">{open() ? "▾" : "▸"}</span>
+          {summary(line(), turn())}
+          <Show when={liveLine(line(), turn(), now())}>
+            {(l) => (
+              <span class="live" role="status">
+                <span class="spinner" aria-hidden="true" /> {l()}
+              </span>
+            )}
           </Show>
         </button>
-        <Show when={props.item.open}>
-          <ul class="tools">
-            <For each={props.item.tools}>
+        <Show when={open()}>
+          <ul class="tools" id={listId}>
+            <For each={line()}>
               {(t) => (
-                <li classList={{ failed: t.ok === false }}>
-                  <div class="tool-head">
-                    <span class="tool-name">{t.name}</span>
-                    <code class="subject">{t.subject}</code>
-                  </div>
+                <li>
+                  <CallHead tool={t} running={turn()} />
                   <Show when={t.text}>
                     <pre class="result">{t.text}{t.cut ? "\n…" : ""}</pre>
                   </Show>
@@ -138,6 +169,24 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
             </For>
           </ul>
         </Show>
+      </Show>
+      <Show when={pins().length}>
+        <ul class="tools pinned" aria-label="Failed calls">
+          <For each={pins()}>{(t) => <li><CallHead tool={t} running={turn()} /></li>}</For>
+        </ul>
+      </Show>
+      <Show when={parts().alone.length}>
+        <ul class="tools">
+          <For each={parts().alone.map((i) => props.item.tools[i])}>{(t) => <li><CallHead tool={t} running={turn()} /></li>}</For>
+        </ul>
+      </Show>
+      <Show when={toolCalls() === "hidden" && props.item.open !== true && line().length && lastOfTurn(props.index)}>
+        <div class="muted hidden-calls">
+          {line().length === 1 ? "1 tool call" : `${line().length} tool calls`} ·{" "}
+          <button class="link" onClick={() => setCommandsOpen(true)}>
+            Show
+          </button>
+        </div>
       </Show>
       <Show when={props.item.text}>
         <Prose text={props.item.text} />
@@ -528,9 +577,60 @@ function Bars() {
           </div>
         )}
       </For>
+      <Commands />
     </div>
   );
 }
+
+/** "Commands · 3, 1 running" over the box: the commands the agent ran, each opening to its output. Only commands:
+ * the other calls are in the thread. */
+function Commands() {
+  const all = () =>
+    commands(
+      items.flatMap((x) => (x.kind === "assistant" ? [x.tools] : [])),
+      tasks.jobs,
+      session.running,
+    );
+  const runningCount = () => all().filter((c) => c.state === "running").length;
+  const [openRow, setOpenRow] = createSignal<string | undefined>(undefined);
+  const mark = (c: Command) => ({ done: "✓", failed: "✗", denied: "⊘", interrupted: "⊘", waiting: "?", running: "" })[c.state];
+  return (
+    <Show when={all().length}>
+      <div class="bar">
+        <button class="bar-line" aria-expanded={commandsOpen()} onClick={() => setCommandsOpen(!commandsOpen())}>
+          <span class="chevron">{commandsOpen() ? "▾" : "▸"}</span>
+          <strong>Commands</strong>
+          <span class="muted">
+            {" "}
+            · {all().length}
+            {runningCount() ? `, ${runningCount()} running` : ""}
+          </span>
+        </button>
+        <Show when={commandsOpen()}>
+          <ul class="commands">
+            <For each={all()}>
+              {(c) => (
+                <li classList={{ failed: c.state === "failed" }}>
+                  <button class="command" aria-expanded={openRow() === c.key} onClick={() => setOpenRow(openRow() === c.key ? undefined : c.key)}>
+                    <Show when={c.state === "running"} fallback={<span class="mark" aria-hidden="true">{mark(c)}</span>}>
+                      <span class="spinner" aria-hidden="true" />
+                    </Show>
+                    <code class="subject">{c.command}</code>
+                    <span class="muted">{commandWords(c)}</span>
+                  </button>
+                  <Show when={openRow() === c.key && c.text}>
+                    <pre class="result">{c.text}</pre>
+                  </Show>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
 
 /** The agent: its thread, then the Context panel when open and the box. */
 function Agent() {

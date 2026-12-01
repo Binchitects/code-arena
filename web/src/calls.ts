@@ -1,0 +1,272 @@
+// What a turn's calls say, worked out from the calls alone, in the same words as the native window's
+// (crates/ca-native/src/agent/calls.rs and activity.rs): the line they fold into ("Ran 3 commands, read 4 files,
+// edited cart.rs · 1 failed", or one call's own "Ran cargo test · exit 1 · 12.4s"), the call that runs said live, the
+// failures pinned under the line, and the Commands list (the commands run, with the session's jobs).
+
+/** A call of a tool, as the session says it (`tool_waiting`, `tool_start`, `tool_end`, a kept step's `tool_calls`). */
+export type Tool = {
+  id?: string;
+  name: string;
+  subject: string;
+  arguments?: unknown;
+  done: boolean;
+  ok?: boolean;
+  /** "waiting", "running", "denied", "failed", "skipped"; none: read `done` and `ok`. */
+  status?: string;
+  text?: string;
+  cut?: boolean;
+  ms?: number;
+  /** When it began to run on this page (ms since the page's start), for its seconds. */
+  began?: number;
+};
+
+/** How the chat shows its calls: `codeArena.chat.toolCalls`. */
+export type Mode = "collapsed" | "expanded" | "hidden";
+
+export function modeOf(v: unknown): Mode {
+  return v === "expanded" || v === "hidden" ? v : "collapsed";
+}
+
+export type State = "waiting" | "running" | "done" | "failed" | "denied" | "interrupted";
+
+/** Where a call stands; `running`: whether its turn still runs (a call not ended in a turn that ended did not run). */
+export function stateOf(t: Tool, running: boolean): State {
+  if (!t.done) return !running ? "interrupted" : t.status === "waiting" ? "waiting" : "running";
+  if (t.status === "denied") return "denied";
+  if (t.status === "skipped") return "interrupted";
+  return t.ok === false ? "failed" : "done";
+}
+
+/** Whether a call is in its turn's line: all but one that waits for the person (drawn by itself, in every mode). */
+export function inLine(t: Tool, running: boolean): boolean {
+  return stateOf(t, running) !== "waiting";
+}
+
+/** A turn's calls drawn: the line's (by their place) and those that wait, each by itself. */
+export function groups(tools: Tool[], running: boolean): { line: number[]; alone: number[] } {
+  const line: number[] = [];
+  const alone: number[] = [];
+  tools.forEach((t, i) => (inLine(t, running) ? line : alone).push(i));
+  return { line, alone };
+}
+
+/** The calls pinned under a closed line: those that failed or were not allowed (interrupted ones are counted). */
+export function pinned(tools: Tool[], running: boolean): number[] {
+  const out: number[] = [];
+  tools.forEach((t, i) => {
+    const s = stateOf(t, running);
+    if (s === "failed" || s === "denied") out.push(i);
+  });
+  return out;
+}
+
+/** The exit code `run_shell`'s result begins with ("Exit code 1", "Exit code 137: killed by SIGKILL"). */
+export function exitOf(text: string | undefined): number | undefined {
+  const m = /^Exit code (-?\d+)/.exec(text ?? "");
+  return m ? Number(m[1]) : undefined;
+}
+
+/** The job a command became, as its result says it ("Job 4 runs with no time limit…"). */
+export function jobOf(text: string | undefined): number | undefined {
+  const m = /^Job (\d+) (runs|ended) /.exec(text ?? "");
+  return m ? Number(m[1]) : undefined;
+}
+
+/** A time as the chat says one: "320 ms", "1.4s", "2m 5s". */
+export function took(ms: number): string {
+  if (ms < 1000) return `${ms} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.floor(ms / 60_000)}m ${Math.floor(ms / 1000) % 60}s`;
+}
+
+/** A call's main argument: its subject's first line, else its first short text argument. */
+function argument(t: Tool): string {
+  const lines = (t.subject ?? "").split("\n").filter((l) => l.trim());
+  if (lines.length) return lines[0].trimEnd() + (lines.length > 1 ? " …" : "");
+  const args = t.arguments && typeof t.arguments === "object" ? Object.values(t.arguments as Record<string, unknown>) : [];
+  const s = args.find((v): v is string => typeof v === "string" && !!v && !v.includes("\n"));
+  return s ? (s.length > 80 ? s.slice(0, 80) + "…" : s) : "";
+}
+
+const VERBS: Record<string, [string, string, string]> = {
+  run_shell: ["Ran", "Running", "Run"],
+  run_steps: ["Ran", "Running", "Run"],
+  read_file: ["Read", "Reading", "Read"],
+  edit_file: ["Edited", "Editing", "Edit"],
+  write_file: ["Wrote", "Writing", "Write"],
+  grep: ["Searched", "Searching", "Search"],
+  glob: ["Searched", "Searching", "Search"],
+  code_search: ["Searched", "Searching", "Search"],
+  search_sessions: ["Searched", "Searching", "Search"],
+  session_search: ["Searched", "Searching", "Search"],
+  list_dir: ["Listed", "Listing", "List"],
+};
+
+/** A call's verb and main argument (`form`: 0 done, 1 doing, 2 to do). */
+function said(t: Tool, form: 0 | 1 | 2): string {
+  const v = VERBS[t.name];
+  const verb = v ? v[form] : form === 1 ? `Running ${t.name}` : t.name;
+  const arg = argument(t);
+  return arg ? `${verb} ${arg}` : verb;
+}
+
+/** A call that runs, live: "Running cargo test · 12s" (`secs`: how long it has run). */
+export function live(t: Tool, secs = 0): string {
+  return said(t, 1) + (secs > 0 ? ` · ${secs}s` : "");
+}
+
+/** One call's own line: "Ran cargo test · exit 1 · 12.4s", "Run make · Not allowed". */
+export function lineOf(t: Tool, running: boolean, secs = 0): string {
+  const s = stateOf(t, running);
+  const time = t.ms ? took(t.ms) : "";
+  const parts: string[] = [];
+  switch (s) {
+    case "running":
+    case "waiting":
+      return live(t, secs);
+    case "done":
+      parts.push(said(t, 0), time);
+      break;
+    case "failed": {
+      const code = t.name === "run_shell" ? exitOf(t.text) : undefined;
+      parts.push(said(t, 0), code === undefined ? "Failed" : `exit ${code}`, time);
+      break;
+    }
+    case "denied":
+      parts.push(said(t, 2), "Not allowed");
+      break;
+    case "interrupted":
+      parts.push(said(t, 2), "Interrupted");
+      break;
+  }
+  return parts.filter(Boolean).join(" · ");
+}
+
+function kind(name: string): number {
+  if (name === "read_file") return 0;
+  if (["grep", "glob", "list_dir", "code_search", "search_sessions", "session_search"].includes(name)) return 1;
+  if (name === "run_shell" || name === "run_steps") return 2;
+  if (name === "edit_file" || name === "write_file") return 3;
+  return 4;
+}
+
+/** A line's words: its calls by what they did, in the order first done, and how many failed, were not allowed or
+ * were interrupted; one call's own line. */
+export function summary(tools: Tool[], running = false): string {
+  if (tools.length === 1) return stateOf(tools[0], running) === "running" ? "" : lineOf(tools[0], running);
+  const order: number[] = [];
+  const counts = [0, 0, 0, 0, 0];
+  const edited: string[] = [];
+  for (const t of tools) {
+    const k = kind(t.name);
+    if (!order.includes(k)) order.push(k);
+    counts[k]++;
+    if (k === 3) {
+      const args = (t.arguments ?? {}) as Record<string, unknown>;
+      const path = typeof args.path === "string" ? args.path : t.subject;
+      const name = path.split("/").pop() ?? path;
+      if (!edited.includes(name)) edited.push(name);
+    }
+  }
+  const many = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : more}`;
+  const parts = order.map((k) => {
+    if (k === 0) return `read ${many(counts[0], "file", "files")}`;
+    if (k === 1) return `searched ${many(counts[1], "time", "times")}`;
+    if (k === 2) return `ran ${many(counts[2], "command", "commands")}`;
+    if (k === 3) return edited.length > 2 ? `edited ${edited.length} files` : `edited ${edited.join(", ")}`;
+    return many(counts[4], "other call", "other calls");
+  });
+  const line = parts.join(", ");
+  const states = tools.map((t) => stateOf(t, running));
+  const n = (s: State) => states.filter((x) => x === s).length;
+  const tail = (
+    [
+      [n("failed"), "failed"],
+      [n("denied"), "not allowed"],
+      [n("interrupted"), "interrupted"],
+    ] as const
+  )
+    .filter(([c]) => c > 0)
+    .map(([c, w]) => ` · ${c} ${w}`)
+    .join("");
+  return line.charAt(0).toUpperCase() + line.slice(1) + tail;
+}
+
+/** The line's call that runs now, live (none: none runs). */
+export function liveLine(tools: Tool[], running: boolean, now = 0): string | undefined {
+  const runs = tools.filter((t) => stateOf(t, running) === "running");
+  if (!runs.length) return undefined;
+  const secs = runs[0].began !== undefined && now ? Math.floor((now - runs[0].began) / 1000) : 0;
+  return live(runs[0], secs) + (runs.length > 1 ? ` · ${runs.length} running` : "");
+}
+
+/** A kept step's calls: each as the session kept it (`tool_calls`), else by their names alone (`tools`). In a turn
+ * that ended, one not ended was interrupted. */
+export function storedCalls(m: { tools?: string[]; tool_calls?: Record<string, unknown>[] }, running = false): Tool[] {
+  if (Array.isArray(m.tool_calls)) {
+    return m.tool_calls.map((c) => {
+      const t: Tool = {
+        id: typeof c.id === "string" ? c.id : undefined,
+        name: String(c.name ?? ""),
+        subject: String(c.subject ?? ""),
+        arguments: c.arguments,
+        done: c.done === true,
+        ok: c.ok !== false,
+        status: typeof c.status === "string" ? c.status : undefined,
+        text: typeof c.text === "string" ? c.text : undefined,
+        cut: c.cut === true,
+        ms: typeof c.ms === "number" ? c.ms : undefined,
+      };
+      return running || t.done ? t : { ...t, done: true, ok: false, status: "skipped" };
+    });
+  }
+  return (m.tools ?? []).map((name) => ({ name, subject: "", done: true, ok: true }));
+}
+
+/** A job as the session's tasks say it. */
+export type Job = { id: number; command: string; running: boolean; exit?: number | null; background: boolean };
+
+/** A row of the Commands list. */
+export type Command = { key: string; command: string; state: State; exit?: number; ms?: number; job?: Job; text?: string };
+
+/** The commands of the thread (its `run_shell` and `run_steps` calls), with the jobs they became and the jobs whose
+ * call is not in it: those that run first, then the newest. */
+export function commands(turns: Tool[][], jobs: Job[], running: boolean): Command[] {
+  const out: Command[] = [];
+  const seen = new Set<number>();
+  turns.forEach((tools, i) =>
+    tools.forEach((t, n) => {
+      if (t.name !== "run_shell" && t.name !== "run_steps") return;
+      const id = t.name === "run_shell" ? jobOf(t.text) : undefined;
+      const job = id === undefined ? undefined : jobs.find((j) => j.id === id);
+      if (job) seen.add(job.id);
+      const args = (t.arguments ?? {}) as Record<string, unknown>;
+      const command = (typeof args.command === "string" ? args.command : t.subject).split("\n")[0];
+      const state: State = job ? jobState(job) : stateOf(t, running);
+      const exit = job ? (job.exit ?? undefined) : t.name === "run_shell" ? exitOf(t.text) : undefined;
+      out.push({ key: `${i}.${n}`, command, state, exit, ms: t.ms, job, text: t.text });
+    }),
+  );
+  out.reverse();
+  for (const j of [...jobs].reverse()) {
+    if (!seen.has(j.id)) out.push({ key: `job ${j.id}`, command: j.command, state: jobState(j), exit: j.exit ?? undefined, job: j });
+  }
+  // A stable sort: the newest first among those that run, and among the rest.
+  return out.sort((a, b) => Number(a.state !== "running") - Number(b.state !== "running"));
+}
+
+function jobState(j: Job): State {
+  if (j.running) return "running";
+  return j.exit === 0 ? "done" : "failed";
+}
+
+/** Where a command stands, in words: "exit code 1 · 12.4s", "running", "not allowed". */
+export function commandWords(c: Command): string {
+  const time = c.ms ? ` · ${took(c.ms)}` : "";
+  if (c.state === "running") return c.job ? (c.job.background ? "running in the background" : "running, no time limit") : "running";
+  if (c.state === "waiting") return "waiting for you";
+  if (c.state === "denied") return "not allowed";
+  if (c.state === "interrupted") return "interrupted";
+  if (c.exit !== undefined) return `exit code ${c.exit}${time}`;
+  return (c.state === "failed" ? "failed" : "done") + time;
+}
