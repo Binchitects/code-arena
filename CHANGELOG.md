@@ -27,16 +27,25 @@ Sections used:
   (`--steps`, `--minutes`, `--tokens`, or the form's fields with "Until it is met" unticked), and only the
   limits given count.
 - **Unattended work is unbounded.** A `-p` run, a loop's run and a sub-agent (the goal's condition check
-  among them) now run until the model ends or the run is stopped, so an unattended run can spend without
-  limit. Bound one with a goal's steps (`-p --goal "… --steps N"`), which also end a turn that runs on, or stop
-  it with a signal. A goal's `--minutes` and `--tokens` are checked between turns only: they end the goal after
-  a turn, not a turn that never ends.
+  among them) now run until the model ends or they are stopped, so unattended work can spend without limit.
+  A goal's `--steps` bound the session's own turns only (`-p --goal "… --steps N"` ends a turn that runs on
+  at its steps left): the sub-agents those turns start and the goal's condition check are not counted in them
+  and have no bound. A loop's run takes no goal: `/loop stop N` ends it. Each of these ends when the model ends
+  it, or by a signal to the run, `/loop stop`, or the sub-agent's Stop in Tasks. A goal's `--minutes` and
+  `--tokens` are checked between turns only: they end the goal after a turn, not a turn that never ends. A
+  `-p` run without `--goal` that takes up a session whose goal is still worked on does not work on that goal
+  and is not held to its steps.
 
 ### :sparkles: New features & Enhancements
 
 - A model that makes the same calls with the same results four steps in a row is told once to try another
   way or say what blocks it. The turn goes on: this is a note, not a limit.
-- Ctrl+C in the terminal now stops a goal's check after a turn as it stops a turn, and pauses the goal.
+- A goal's check after a turn can be stopped. In the terminal Ctrl+C stops it as it stops a turn: the turn is
+  counted and the goal paused. In the IDE the check is the turn's last part: the faces show the turn running
+  until it ends (`turn_end` comes after it), and Stop stops it the same way. The goal bar's **Pause** or
+  **Cancel** ends it, the turn counted and the goal left as the person left it; quitting ends it; the check's
+  sub-agent can be stopped in **Tasks** and its questions answered; a face that connects meanwhile is shown the
+  thread. Before, nothing the faces said reached the IDE until the check ended.
 
 ### :bug: Bugs fixed
 
@@ -47,7 +56,15 @@ Sections used:
   in all, or a call cut off in the same place as one cut several steps before: each of these now holds only in
   a row.
 - Compacting a long turn's own steps keeps the working plan with the summary, and keeps the summary with the
-  session, so a session taken up again reads it instead of the whole turn.
+  session, so a session taken up again reads it instead of the whole turn. When the window refuses a request
+  in a later turn, the earlier turns are summarized first, so what is kept reads on from a summary of all
+  before the turn; the session's kept summary carries the person's message (its first 8,000 characters, not
+  its images) and the summary before it, not the plan of that time.
+- A goal set in the IDE with a limit that is not a whole number (`"200"`, `1.5`, `-1`) is refused ("The budget
+  is out of bounds.") rather than read as no limit.
+- A goal is sent to Arena with its budget only when it has all three limits; one until met, or with fewer
+  limits, is sent with none, which Arena keeps (Arena refuses a limit sent as null, so such a goal did not reach
+  it).
 
 ## v0.8.0 (2026-12-01)
 
