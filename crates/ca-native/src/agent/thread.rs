@@ -533,29 +533,34 @@ fn show_earlier(ui: Ui, send: &Send) {
 fn jump(ui: Ui) -> impl IntoView {
     let (f, t) = (ui.state::<Follow>(), ui.colors);
     let away = floem::reactive::create_memo(move |_| !f.stick.get() && f.content.get() > f.seen.get() + NEAR_END);
-    h_stack((icon("arrow-down", 14.0), label(|| "Jump to the latest"))).on_click_stop(move |_| f.follow_on()).style(
-        move |s| {
-            let t = t.get();
-            s.apply_if(!away.get(), |s| s.hide())
-                .position(Position::Absolute)
-                .inset_bottom(10.0)
-                .inset_left_pct(50.0)
-                .margin_left(-70.0)
-                .width(140.0)
-                .height(24.0)
-                .justify_center()
-                .items_center()
-                .gap(4.0)
-                .font_size(12.0)
-                .border_radius(12.0)
-                .border(1.0)
-                .border_color(t.widget_border)
-                .background(t.button2_bg)
-                .color(t.button2_fg)
-                .cursor(CursorStyle::Pointer)
-                .hover(|s| s.background(t.button2_hover))
-        },
-    )
+    // Back at the end, the steps read back up to are let go again, as when the turn's next step ends.
+    let back = move |_: &floem::event::Event| {
+        change(f.above, None);
+        change(f.pending, false);
+        f.follow_on();
+        trim(ui, 0);
+    };
+    h_stack((icon("arrow-down", 14.0), label(|| "Jump to the latest"))).on_click_stop(back).style(move |s| {
+        let t = t.get();
+        s.apply_if(!away.get(), |s| s.hide())
+            .position(Position::Absolute)
+            .inset_bottom(10.0)
+            .inset_left_pct(50.0)
+            .margin_left(-70.0)
+            .width(140.0)
+            .height(24.0)
+            .justify_center()
+            .items_center()
+            .gap(4.0)
+            .font_size(12.0)
+            .border_radius(12.0)
+            .border(1.0)
+            .border_color(t.widget_border)
+            .background(t.button2_bg)
+            .color(t.button2_fg)
+            .cursor(CursorStyle::Pointer)
+            .hover(|s| s.background(t.button2_hover))
+    })
 }
 
 /// Under the last item while a turn runs: 'Working…', the block of words being written, 'Waiting for the model…'.
@@ -776,13 +781,21 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             if (t.starts_with("› ") && t.ends_with("(sent while it worked)")) || t.starts_with("Thinking skipped") {
                 return false;
             }
-            // During a turn, over the answer being written; else a line of its own.
-            if f.phase.get_untracked() != Phase::Idle
-                && let Kind::Assistant(answer) = ui.current().kind
-            {
-                answer.notices.update(|l| l.push(t));
-            } else {
-                ui.push(Kind::Notice(t));
+            // During a turn, over the step being written; else (between two steps too) a line of its own.
+            let writing = ui.last_step().and_then(|i| match i.kind {
+                Kind::Assistant(a) if !a.ended.get_untracked() => Some(a),
+                _ => None,
+            });
+            let starting = ui.items.with_untracked(|l| matches!(l.last(), Some(Item { kind: Kind::User(_), .. })));
+            match writing {
+                Some(answer) if f.phase.get_untracked() != Phase::Idle => answer.notices.update(|l| l.push(t)),
+                // Before the turn's first step: over it.
+                None if f.phase.get_untracked() != Phase::Idle && starting => {
+                    if let Kind::Assistant(answer) = ui.step().kind {
+                        answer.notices.update(|l| l.push(t));
+                    }
+                }
+                _ => ui.push(Kind::Notice(t)),
             }
         }
         // The thread made again: from its end, with what comes before it.
@@ -1042,6 +1055,42 @@ mod tests {
         assert_eq!(earlier_words(42, 0), "Show earlier (42 more turns)");
         assert_eq!(earlier_words(2, 1), "Show earlier (1 more step)");
         assert_eq!(earlier_words(2, 280), "Show earlier (280 more steps)");
+    }
+
+    #[test]
+    fn what_code_arena_says_during_a_turn_goes_over_the_step_it_is_said_in_or_between_two_steps() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "go", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "notice", "text": "Retrying in 2 s."}));
+        take(json!({"type": "text", "delta": "First."}));
+        take(json!({"type": "notice", "text": "Cut at the output limit."}));
+        take(json!({"type": "step_end"}));
+        take(json!({"type": "tool_start", "id": "c1", "name": "run_shell", "subject": "ls"}));
+        take(json!({"type": "tool_end", "id": "c1", "name": "run_shell", "ok": true, "text": "a"}));
+        take(json!({"type": "notice", "text": "Compacting this turn's earlier steps."}));
+        take(json!({"type": "text", "delta": "Second."}));
+        let shown: Vec<String> = ui.items.with_untracked(|l| {
+            l.iter()
+                .map(|i| match &i.kind {
+                    Kind::User(_) => "?".to_string(),
+                    Kind::Assistant(a) => format!("{} {:?}", a.text.get_untracked(), a.notices.get_untracked()),
+                    Kind::Notice(t) => format!("notice: {t}"),
+                    _ => "other".into(),
+                })
+                .collect()
+        });
+        assert_eq!(
+            shown,
+            [
+                "?",
+                r#"First. ["Retrying in 2 s.", "Cut at the output limit."]"#,
+                "notice: Compacting this turn's earlier steps.",
+                "Second. []"
+            ]
+        );
     }
 
     /// One turn of `n` steps as it streams, each its words, its end and its call: what the session says.

@@ -301,6 +301,17 @@ pub fn turn_span(marks: &[Mark], at: usize) -> Option<std::ops::Range<usize>> {
     (last == at).then_some(start..end)
 }
 
+/// Whether the answer at `id` is the last of its turn as [`turn_span`] reads it (no answer after it before a request),
+/// of a turn that is over: not the last one while a turn runs (`busy`).
+fn last_answer(items: &[Item], id: u64, busy: bool) -> bool {
+    let Some(at) = items.iter().position(|i| i.id == id) else { return false };
+    let rest = &items[at + 1..];
+    let next = rest.iter().position(|i| matches!(i.kind, Kind::User(_)));
+    matches!(items[at].kind, Kind::Assistant(_))
+        && !rest[..next.unwrap_or(rest.len())].iter().any(|i| matches!(i.kind, Kind::Assistant(_)))
+        && (!busy || next.is_some())
+}
+
 /// Under a turn's last answer, once the turn is over: the files its edits changed.
 fn changed(ui: Ui, send: Send, item: &Item) -> AnyView {
     if !matches!(item.kind, Kind::Assistant(_)) {
@@ -421,7 +432,15 @@ fn open_compare(ui: Ui, send: &Send, path: &str, first: usize) {
 
 /// What it adds to the window's registries, once at start: "N files changed" under an answer.
 pub fn register(_ui: Ui, _send: &Send) {
-    slots::add_item(ItemSlot::AnswerFoot, "files-changed", 10, |ui, send, item| changed(ui, send, item));
+    // Built under a turn's last answer only, once that turn is over (the running turn's steps build none).
+    slots::add_item(ItemSlot::AnswerFoot, "files-changed", 10, |ui, send, item| {
+        let (id, item) = (item.id, item.clone());
+        let running = ui.running;
+        slots::when(
+            move || ui.items.with(|l| last_answer(l, id, running.get())),
+            move || changed(ui, send.clone(), &item),
+        )
+    });
 }
 
 /// The session's messages are read by the calls' cards (`tools.rs`), whose calls carry their diffs: none is

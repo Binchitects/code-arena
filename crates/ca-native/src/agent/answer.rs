@@ -43,12 +43,22 @@ pub(super) fn view(ui: Ui, answer: Answer, send: Send) -> impl IntoView {
 
 /// What it adds to the window's registries, once at start: the thinking over an answer, the footer under it.
 pub fn register(_ui: Ui, _send: &Send) {
+    // Built once the step thinks, and on its turn's last step once the turn has ended.
     slots::add_item(ItemSlot::AnswerTop, "thinking", 10, |ui, send, item| match &item.kind {
-        Kind::Assistant(answer) => thinking(ui, send, *answer).into_any(),
+        Kind::Assistant(answer) => {
+            let answer = *answer;
+            slots::when(
+                move || answer.reasoning.with(|r| !r.is_empty()),
+                move || thinking(ui, send.clone(), answer).into_any(),
+            )
+        }
         _ => empty().into_any(),
     });
     slots::add_item(ItemSlot::AnswerFoot, "footer", 20, |ui, _send, item| match &item.kind {
-        Kind::Assistant(answer) => footer(ui, item.id, *answer).into_any(),
+        Kind::Assistant(answer) => {
+            let (id, answer) = (item.id, *answer);
+            slots::when(move || answer.usage.with(Option::is_some), move || footer(ui, id, answer).into_any())
+        }
         _ => empty().into_any(),
     });
 }

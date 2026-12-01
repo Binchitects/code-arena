@@ -56,8 +56,21 @@ struct Told {
 
 /// What it adds to the window's registries, once at start: the thumbs under an answer.
 pub fn register(_ui: Ui, _send: &Send) {
+    // Built only where answers can be rated, under a turn's last step.
     slots::add_item(ItemSlot::AnswerFoot, "rating", 30, |ui, send, item| match &item.kind {
-        Kind::Assistant(answer) => thumbs(ui, send, item.id, *answer).into_any(),
+        Kind::Assistant(answer) => {
+            let (id, answer, can) = (item.id, *answer, ui.state::<Rating>().can);
+            slots::when(
+                move || {
+                    can.get()
+                        && (answer.usage.with(Option::is_some)
+                            || answer.rating.with(Option::is_some)
+                            || !ui.running.get())
+                        && ui.items.with(|l| last_of_turn(l, id))
+                },
+                move || thumbs(ui, send.clone(), id, answer).into_any(),
+            )
+        }
         _ => empty().into_any(),
     });
 }

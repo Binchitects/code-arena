@@ -22,9 +22,10 @@
 //! - `QuestionTop`: over a request's bubble, at the right: its quote 10, "Sent while it worked" 20.
 //! - `QuestionFoot`: under the bubble, at the right: the chips of what was sent with it 10, its attachments 20, its
 //!   actions (copy, edit, rewind) 30.
-//! - `AnswerTop`: over an answer's calls and words: its thinking 10.
-//! - `AnswerFoot`: under an answer's words: "N files changed" 10, its footer (copy, model, time, tokens) 20, its
-//!   rating 30, its actions 40.
+//! - `AnswerTop`: over a step's words and calls: its thinking 10.
+//! - `AnswerFoot`: under a step: "N files changed" 10, its footer (copy, model, time, tokens) 20, its rating 30, its
+//!   actions 40. A long turn has hundreds of steps and most need none of these: what only some steps show is built
+//!   [`when`] it is needed.
 //!
 //! The conventions:
 //!
@@ -41,7 +42,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use floem::views::{Decorators, h_stack_from_iter, v_stack_from_iter};
+use floem::reactive::{SignalGet, create_memo};
+use floem::views::{Decorators, dyn_container, empty, h_stack_from_iter, v_stack_from_iter};
 use floem::{AnyView, IntoView};
 
 use crate::model::Item;
@@ -151,6 +153,14 @@ pub fn item_column(ui: Ui, send: &Send, slot: ItemSlot, item: &Item) -> Option<A
             .style(move |s| s.width_full().min_width(0.0).apply_if(right, |s| s.items_end()))
             .into_any()
     })
+}
+
+/// A part of an item built only once `need` holds, and kept while it does (told only when that changes).
+pub fn when(need: impl Fn() -> bool + 'static, build: impl Fn() -> AnyView + 'static) -> AnyView {
+    let need = create_memo(move |_| need());
+    dyn_container(move || need.get(), move |n| if n { build() } else { empty().style(|s| s.hide()).into_any() })
+        .style(|s| s.width_full().min_width(0.0))
+        .into_any()
 }
 
 /// An item of the thread with what its places hold over and under it. With nothing added to either place, the
