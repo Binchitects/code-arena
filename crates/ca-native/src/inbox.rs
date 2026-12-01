@@ -42,8 +42,17 @@ pub const THREAD_BEHIND: &str = "thread_behind";
 
 /// The turn's own messages, which the session says again (`state` and the turn so far) once the window asks for it:
 /// what is let go when too much waits.
-const REBUILT: &[&str] =
-    &["text", "reasoning", "thought", "tool_waiting", "tool_start", "tool_progress", "tool_end", "step_end"];
+const REBUILT: &[&str] = &[
+    "text",
+    "reasoning",
+    "thought",
+    "tool_waiting",
+    "tool_start",
+    "tool_progress",
+    "tool_end",
+    "step_end",
+    "steps_compacted",
+];
 
 /// What calls the window to take what has come in (in the window, its trigger registered with Floem).
 type Wake = Box<dyn Fn() + std::marker::Send>;

@@ -389,6 +389,32 @@ mod tests {
     }
 
     #[test]
+    fn only_a_turns_last_step_is_rated_though_a_message_read_meanwhile_comes_between_its_steps() {
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "hi", "q": 1}));
+        take(json!({"type": "text", "delta": "Looking."}));
+        take(json!({"type": "queued", "id": "w1", "text": "and the tests"}));
+        take(json!({"type": "step_end"}));
+        take(json!({"type": "took_in", "id": "w1", "q": 1, "text": "and the tests"}));
+        take(json!({"type": "text", "delta": "Done."}));
+        take(json!({"type": "user", "text": "thanks", "q": 2}));
+        take(json!({"type": "text", "delta": "Welcome."}));
+        let l = items(ui);
+        let steps: Vec<(String, bool)> = l
+            .iter()
+            .filter_map(|i| match &i.kind {
+                Kind::Assistant(a) => Some((a.text.get_untracked(), last_of_turn(&l, i.id))),
+                _ => None,
+            })
+            .collect();
+        let step = |w: &str, last| (w.to_string(), last);
+        assert_eq!(steps, [step("Looking.", false), step("Done.", true), step("Welcome.", true)]);
+        assert!(!last_of_turn(&l, 999), "no such item");
+    }
+
+    #[test]
     fn a_rating_the_driver_says_and_whether_answers_can_be_rated_are_taken_in() {
         let ui = Ui::new();
         let send: Send = Rc::new(|_| {});

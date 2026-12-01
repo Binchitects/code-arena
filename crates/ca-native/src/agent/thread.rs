@@ -144,8 +144,8 @@ pub fn scrolled(top: f64, stick: bool, above: Option<f64>, new: f64) -> Option<f
     }
 }
 
-/// How much the turns drawn weigh at most (in [`weight`]'s bytes): a turn's views take a few thousand times its words'
-/// bytes, so this is some 200 MB of views at most, besides the last turn, which is always drawn.
+/// How much the steps drawn weigh at most (in [`weight`]'s bytes): a step's views take a few thousand times its words'
+/// bytes, so this is some 200 MB of views at most, besides the last step, which is always drawn.
 pub const DRAWN_MOST: usize = 48 * 1024;
 
 /// What an item weighs besides its words (its box, its bar, its footer), and each call's card besides its output.

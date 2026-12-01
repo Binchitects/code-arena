@@ -529,6 +529,24 @@ mod tests {
     }
 
     #[test]
+    fn the_files_a_turn_changed_are_built_under_its_last_answer_once_it_is_over() {
+        let ui = Ui::new();
+        let item = |id: u64, kind: Kind| Item { id, kind };
+        let l = vec![
+            item(1, Kind::User(crate::model::Question::of("go"))),
+            item(2, Kind::assistant(ui.scope)),
+            item(3, Kind::Notice("Retrying.".into())),
+            item(4, Kind::assistant(ui.scope)),
+            item(5, Kind::User(crate::model::Question::of("more"))),
+            item(6, Kind::assistant(ui.scope)),
+        ];
+        assert!(!last_answer(&l, 2, false) && last_answer(&l, 4, false) && last_answer(&l, 6, false));
+        // While a turn runs, its last answer builds none yet; an earlier turn's keeps its own.
+        assert!(last_answer(&l, 4, true) && !last_answer(&l, 6, true));
+        assert!(!last_answer(&l, 3, false) && !last_answer(&l, 1, false) && !last_answer(&l, 999, false));
+    }
+
+    #[test]
     fn only_an_answers_one_edit_that_went_well_shows_its_diff_alone() {
         let d = diff("a", vec![l('+', 0, 1)]);
         assert!(lone(&[edit(d.clone(), true)]));
