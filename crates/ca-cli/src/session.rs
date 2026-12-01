@@ -1345,13 +1345,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
                     "There is no output style {style_name:?}: the default is used (/output-style lists them)."
                 )));
             }
-            let mut s = instructions::system_prompt(&env, &read, style.as_ref());
-            if let Some(n) = library.skills_note() {
-                s.push('\n');
-                s.push_str(&n);
-            }
-            s.push_str(&remembered);
-            s
+            instructions::system_prompt(&env, &read, style.as_ref(), library.skills_note().as_deref(), &remembered)
         },
         history,
         recorder: Some(Box::new(StoreRecorder { store: store.clone(), session: session.clone(), sync: sync.clone() })),

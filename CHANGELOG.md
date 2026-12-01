@@ -76,6 +76,10 @@ Sections used:
   range past that size reached the model as its first 80 and last 40 lines with a gap between, and a big file
   read without a range as its first 30 lines. A range that fits is given as before, and a program that `run_code`
   runs still reads all of a range it asks for.
+- The system prompt goes from what changes least to what changes most: who Code Arena is and how it works, the
+  instructions files, the skills' list, what it remembers, then `<environment>` (system, folder, branch, date,
+  mode) last. A new day or another branch now leaves all before it as the model's engine cached it; before, the
+  environment came before the skills and the memory, and a change there made them new too.
 
 ### :bug: Bugs fixed
 

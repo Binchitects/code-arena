@@ -87,12 +87,16 @@ pub struct Environment {
     pub interactive: bool,
 }
 
-/// The system prompt: who it is, how it works, the instructions and where it is.
+/// The system prompt, from what changes least to what changes most, so a new day or branch keeps the engine's cache
+/// of all before it: who it is and how it works, the instructions, the skills' note, what it remembers, then where it
+/// is (`<environment>`, last).
 /// With an output style: its text added to the coding instructions, or (one that does not keep them) in their place.
 pub fn system_prompt(
     env: &Environment,
     instructions: &[Instruction],
     style: Option<&crate::output_style::Style>,
+    skills: Option<&str>,
+    remembered: &str,
 ) -> String {
     let coding = String::from(
         "You are Code Arena, Farzan Arena's coding agent. You work in the person's project on their machine: you read and change \
@@ -124,6 +128,11 @@ only for new files or a whole rewrite.\n\
         }
         s.push_str("</instructions>\n");
     }
+    if let Some(n) = skills {
+        s.push('\n');
+        s.push_str(n);
+    }
+    s.push_str(remembered);
     s.push_str(&format!(
         "\n<environment>\nSystem: {}\nShell: {}\nWorking directory: {}\n{}Date: {}\nMode: {}\n</environment>\n",
         env.os,
@@ -197,14 +206,25 @@ mod tests {
             mode: "ask".into(),
             interactive: false,
         };
-        let s = system_prompt(
-            &env,
-            &[Instruction { path: "/w/ARENA.md".into(), text: "Run make test.".into(), cut: false }],
-            None,
-        );
+        let read = [Instruction { path: "/w/ARENA.md".into(), text: "Run make test.".into(), cut: false }];
+        let skills = "Skills: ways of doing tasks.\n- release: How to release\n";
+        let remembered = "\n<memory>\nThe tests need docker.\n</memory>\n";
+        let s = system_prompt(&env, &read, None, Some(skills), remembered);
         assert!(s.contains("<instructions from=\"/w/ARENA.md\">\nRun make test.\n</instructions>"));
         assert!(s.contains("Git branch: main\n"));
         assert!(s.contains("Nobody can answer"));
+        // From what changes least to what changes most: the instructions, the skills, the memory, then where it is.
+        let at = |part: &str| s.find(part).unwrap_or_else(|| panic!("{part} in {s}"));
+        assert!(at("Nobody can answer") < at("<instructions from"));
+        assert!(at("</instructions>") < at("Skills: ways") && at("- release") < at("<memory>"));
+        assert!(at("</memory>") < at("<environment>"));
+        assert!(s.ends_with("Mode: ask\n</environment>\n"), "the environment is last: {s}");
+        // A new day, a new branch: all before the environment is the same, so the engine's cache of it holds.
+        let next = Environment { date: "2026-11-27".into(), branch: Some("other".into()), ..env.clone() };
+        let t = system_prompt(&next, &read, None, Some(skills), remembered);
+        let env_at = at("\n<environment>");
+        assert_eq!(s[..env_at], t[..env_at]);
+        assert_ne!(s, t);
     }
 
     #[test]
@@ -226,13 +246,13 @@ mod tests {
             from: "yours".into(),
             file: None,
         };
-        let kept = system_prompt(&env, &[], Some(&style(true)));
+        let kept = system_prompt(&env, &[], Some(&style(true)), None, "");
         assert!(kept.contains("Read before you change") && kept.contains("# Output style: Terse\nOne line."));
-        let instead = system_prompt(&env, &[], Some(&style(false)));
+        let instead = system_prompt(&env, &[], Some(&style(false)), None, "");
         assert!(!instead.contains("Read before you change") && instead.contains("# Output style: Terse\nOne line."));
         assert!(instead.contains("<environment>"));
         let default = crate::output_style::builtin().into_iter().next().expect("default");
-        assert_eq!(system_prompt(&env, &[], Some(&default)), system_prompt(&env, &[], None));
+        assert_eq!(system_prompt(&env, &[], Some(&default), None, ""), system_prompt(&env, &[], None, None, ""));
     }
 
     #[test]
