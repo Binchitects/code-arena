@@ -1854,6 +1854,59 @@ mod tests {
     }
 
     #[test]
+    fn a_long_turns_own_compaction_is_marked_in_its_page_between_the_two_steps_it_falls_between() {
+        use ca_agent::Recorder;
+        use ca_llm::{Message, ToolCall};
+        let dir = tempfile::tempdir().expect("temp");
+        let store = Arc::new(Mutex::new(ca_session::Store::open(&dir.path().join("s.db")).expect("store")));
+        let session = store.lock().expect("lock").create("/w", "qwen", "yolo").expect("session");
+        let mut r = crate::session::StoreRecorder { store: store.clone(), session: session.clone(), sync: None };
+        // A turn of three steps as the agent keeps it: each an answer with its call, then the call's result.
+        r.record(&Message::user("longturn"), true);
+        let step = |r: &mut crate::session::StoreRecorder, s: usize| {
+            let id = format!("lt-{s}");
+            let mut answer = Message::assistant(format!("Step {s}."));
+            answer.tool_calls = vec![ToolCall { id: id.clone(), name: "run_shell".into(), arguments: "{}".into() }];
+            r.record(&answer, false);
+            r.record(&Message::tool(id, "ok"), false);
+        };
+        (1..=3).for_each(|s| step(&mut r, s));
+        // Its first two steps summarized, the last kept as it was (its answer and its result): as the agent says it,
+        // the compaction covers through the second step's result, a call's message within the turn.
+        r.compacted("So far: steps 1 and 2.", 2);
+        step(&mut r, 4);
+        r.record(&Message::assistant("Step 5."), false);
+        let s = store.lock().expect("lock");
+        let (page, _, _) = thread_page(&s, &session, None, &[], &CallFacts::default(), &|_| None);
+        let shape: Vec<String> = page
+            .iter()
+            .map(|m| match m["role"].as_str() {
+                Some("mark") => format!("mark after {}", m["after_q"]),
+                Some(role) => format!("{role} {}", m["text"].as_str().unwrap_or("")),
+                None => "?".into(),
+            })
+            .collect();
+        let want = [
+            "user longturn",
+            "assistant Step 1.",
+            "tool ok",
+            "assistant Step 2.",
+            "tool ok",
+            "mark after 1",
+            "assistant Step 3.",
+            "tool ok",
+            "assistant Step 4.",
+            "tool ok",
+            "assistant Step 5.",
+        ];
+        assert_eq!(shape, want);
+        // What it covers is marked so, the turn's question with it; nothing after the mark is.
+        let mark = shape.iter().position(|m| m.starts_with("mark")).expect("a mark");
+        assert!(page[..mark].iter().all(|m| m["covered"] == true));
+        assert!(page[mark + 1..].iter().all(|m| m["covered"].is_null()));
+    }
+
+    #[test]
     fn each_step_is_told_how_long_it_thought_itself_not_the_turn_so_far() {
         use std::time::{Duration, Instant};
         let (out, mut rx) = broadcast::channel(16);
