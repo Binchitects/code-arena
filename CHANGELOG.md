@@ -28,7 +28,9 @@ Sections used:
   limits given count.
 - **Unattended work is unbounded.** A `-p` run, a loop's run and a sub-agent (the goal's condition check
   among them) now run until the model ends or the run is stopped, so an unattended run can spend without
-  limit. Bound one with a goal's limits (`-p --goal "… --steps N --minutes M"`), or stop it with a signal.
+  limit. Bound one with a goal's steps (`-p --goal "… --steps N"`), which also end a turn that runs on, or stop
+  it with a signal. A goal's `--minutes` and `--tokens` are checked between turns only: they end the goal after
+  a turn, not a turn that never ends.
 
 ### :sparkles: New features & Enhancements
 
