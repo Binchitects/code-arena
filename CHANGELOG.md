@@ -18,6 +18,12 @@ Sections used:
 
 ### :boom: Breaking changes & Deprecations
 
+- **`run_code` runs safe unless a call says `safe: false`.** A program that wrote the project, reached the
+  network or called tools through `import arena` now needs a full run, which asks first; `tools.codeSafe: false`
+  makes full runs the default again. Its subject, which the question shows and kept rules match, begins with
+  `[safe] ` or `[full] `; a rule's pattern is matched against the program alone too, so `run_code(import os*)`
+  still holds. Safe and full runs each have their own interpreter. Every run's interpreter is now the leader of
+  its own process group, stopped whole on its time limit, Stop and the session's end.
 - **`agent.maxSteps` is gone.** A turn no longer stops after a number of requests to the model: it runs until
   the model gives its answer or the person stops it (Stop, Ctrl+C). An `agent.maxSteps` left in a settings file
   is no setting any more: it stays in the file, is listed apart with the other keys Code Arena does not know,
@@ -51,6 +57,18 @@ Sections used:
   their session's). A provider's `"cache": "dashscope" | "openai-key" | "none"` in `credentials.json` says which
   for any address; another word leaves the provider out until it is logged in to again, which drops the word.
   Neither has been tried against the real provider yet.
+- **`run_code` has a safe mode, and it is the default** (`tools.codeSafe`). A safe run reaches no network,
+  writes only in the session's scratch folder (its plots are kept there), reads the project read-only and the
+  interpreter's own files but none of the person's secrets (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`,
+  `~/.qwen`, keyrings, browsers' profiles, Code Arena's own folders and more), gets no variable that looks like a
+  key, has no `import arena`, and is held to 1 GiB of memory, 120 s of CPU, files of 100 MiB, 64 processes and
+  256 open files (`tools.codeMemoryMb` and the others only lower them, and a project's settings never raise
+  them). On its time limit, Stop and the session's end it is stopped with all it started. On Linux it runs in
+  bubblewrap and is refused, with how to install it, where there is none; on macOS in `sandbox-exec`. There it
+  is contained, so **Always** is offered for it, auto-edit mode runs it without asking and plan mode runs it. On
+  Windows it is only held to a Job Object's limits, not isolated: it says so and asks as a full run does. The
+  model asks for a full run with `safe: false`, which asks as before. docs/run-code-safe-mode.md says what it
+  guards on each system and what it does not.
 - A model that makes the same calls with the same results four steps in a row is told once to try another
   way or say what blocks it. The turn goes on: this is a note, not a limit.
 - A goal's check after a turn can be stopped. In the terminal Ctrl+C stops it as it stops a turn: the turn is

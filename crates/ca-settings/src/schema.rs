@@ -512,6 +512,70 @@ pub static SANDBOX_WRITABLE: Setting = Setting {
     section: "Sandbox",
 };
 
+pub static CODE_SAFE: Setting = Setting {
+    key: "tools.codeSafe",
+    kind: Kind::Bool,
+    default: "true",
+    description: "run_code runs Python in safe mode unless a call asks for a full run: no network, writes only in the session's scratch folder, reads the project but none of your secrets, no tools from the program, and the limits below. On Linux it needs bubblewrap; on Windows a safe run is only limited (memory, CPU time, processes), not isolated, so it asks as a full run does. A full run asks first, as a command does.",
+    scope: Scope::User,
+    env: None,
+    section: "Sandbox",
+};
+
+pub static CODE_MEMORY_MB: Setting = Setting {
+    key: "tools.codeMemoryMb",
+    kind: Kind::Integer { min: 64, max: 1024 },
+    default: "1024",
+    description: "A safe run's memory (address space on Linux, the whole job's on Windows; macOS does not hold a program to it), in MiB. It can only be lowered: a project's settings may lower it further, never raise it.",
+    scope: Scope::Project,
+    env: None,
+    section: "Sandbox",
+};
+
+pub static CODE_CPU_SECONDS: Setting = Setting {
+    key: "tools.codeCpuSeconds",
+    kind: Kind::Integer { min: 1, max: 120 },
+    default: "120",
+    description: "A safe run's CPU time, in seconds: each interpreter's (on Windows its whole job's), over the calls it serves; a new one starts after. It can only be lowered: a project's settings may lower it further, never raise it.",
+    scope: Scope::Project,
+    env: None,
+    section: "Sandbox",
+};
+
+pub static CODE_FILE_MB: Setting = Setting {
+    key: "tools.codeFileMb",
+    kind: Kind::Integer { min: 1, max: 100 },
+    default: "100",
+    description: "The largest file a safe run may write, in MiB (not held on Windows). It can only be lowered: a project's settings may lower it further, never raise it.",
+    scope: Scope::Project,
+    env: None,
+    section: "Sandbox",
+};
+
+pub static CODE_PROCESSES: Setting = Setting {
+    key: "tools.codeProcesses",
+    kind: Kind::Integer { min: 4, max: 64 },
+    default: "64",
+    description: "The processes a safe run may run at once. It can only be lowered: a project's settings may lower it further, never raise it.",
+    scope: Scope::Project,
+    env: None,
+    section: "Sandbox",
+};
+
+pub static CODE_OPEN_FILES: Setting = Setting {
+    key: "tools.codeOpenFiles",
+    kind: Kind::Integer { min: 16, max: 256 },
+    default: "256",
+    description: "The files a safe run may hold open at once (not held on Windows). It can only be lowered: a project's settings may lower it further, never raise it.",
+    scope: Scope::Project,
+    env: None,
+    section: "Sandbox",
+};
+
+/// A safe run's limits: each only ever lowered, by any layer of the settings.
+pub static CODE_LIMITS: &[&Setting] =
+    &[&CODE_MEMORY_MB, &CODE_CPU_SECONDS, &CODE_FILE_MB, &CODE_PROCESSES, &CODE_OPEN_FILES];
+
 /// Every setting, in the Settings editor's order.
 pub static ALL: &[&Setting] = &[
     &MODEL,
@@ -550,6 +614,12 @@ pub static ALL: &[&Setting] = &[
     &SANDBOX,
     &SANDBOX_NETWORK,
     &SANDBOX_WRITABLE,
+    &CODE_SAFE,
+    &CODE_MEMORY_MB,
+    &CODE_CPU_SECONDS,
+    &CODE_FILE_MB,
+    &CODE_PROCESSES,
+    &CODE_OPEN_FILES,
 ];
 
 /// A setting by its key: one of [`ALL`], or one of the IDE's own ([`crate::ide_schema::ALL`]).

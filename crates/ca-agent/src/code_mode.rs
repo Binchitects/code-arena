@@ -7,6 +7,12 @@
 //! mode, the kept rules, the question), at most [`MOST_CALLS`] in one run, and only what the program prints comes
 //! back to the model, with the value of its last line, its error and the plots it saved.
 //!
+//! A run is safe unless it asks to be full (`safe: false`; `tools.codeSafe` sets the default): its own interpreter
+//! then reaches no network, writes only in the session's scratch folder, reads the project but none of the person's
+//! secrets, calls no tools, and is held to limits ([`SafeCode`], [`ca_tools::sandbox::Safe`]). On Linux and macOS
+//! that is a sandbox, so a safe run may be said "always" to and runs unasked in auto-edit and plan mode; on Windows
+//! it is a Job Object's limits only, and asks as a full run does.
+//!
 //! How the model is given its tools is the [`ToolMode`]: one by one (direct), the servers' tools only as code
 //! (code), or both. It is the person's `tools.mode` setting, else Arena's word for the model, else both.
 //!
@@ -15,20 +21,42 @@
 //! the run.
 
 use std::hash::{BuildHasher, Hasher};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ca_llm::ToolDef;
+use ca_pty::contain::Limits;
 use ca_tools::{Context, Kind, Output, Tool};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::time::Instant;
 
 use crate::turn::{Agent, Call, Events};
 
 /// The tool's name.
 pub const RUN_CODE: &str = "run_code";
+
+/// How a safe run's subject begins, as the question shows it and the policy reads it.
+pub const SAFE_MARK: &str = "[safe] ";
+
+/// How a full run's subject begins: always, so that no program, whatever it begins with, reads as a safe one.
+pub const FULL_MARK: &str = "[full] ";
+
+/// A `run_code` subject's program, past its mark and `(fresh) `: what a kept rule's pattern is matched against too,
+/// so that `run_code(import os*)` holds for safe and full runs alike.
+pub fn code_of(subject: &str) -> &str {
+    let s = subject.strip_prefix(SAFE_MARK).or_else(|| subject.strip_prefix(FULL_MARK)).unwrap_or(subject);
+    s.strip_prefix("(fresh) ").unwrap_or(s)
+}
+
+/// Whether a call's run is safe: unless it says `safe: false` (the person's default is put in first, by
+/// [`Tool::given`]).
+pub fn is_safe(args: &Value) -> bool {
+    args["safe"] != Value::Bool(false)
+}
 
 /// The most calls of the session's tools one program makes.
 pub const MOST_CALLS: usize = 100;
@@ -147,7 +175,7 @@ fn in_code_note(tools: &[&Arc<dyn Tool>]) -> String {
         })
         .collect();
     format!(
-        "The servers' tools are functions to call from a run_code program, not one by one: write the program, call them with keyword arguments, and print what you need (help(...) in it tells one's parameters in full). The files, search, git and shell tools stay as they are. They are:\n{}",
+        "The servers' tools are functions to call from a full run_code program (safe: false), not one by one: write the program, call them with keyword arguments, and print what you need (help(...) in it tells one's parameters in full). The files, search, git and shell tools stay as they are. They are:\n{}",
         lines.join("\n")
     )
 }
@@ -222,20 +250,44 @@ fn listing(tools: &[Arc<dyn Tool>]) -> Value {
 
 /// The tool itself, as the model is given it. It runs only within a turn, which answers the calls its programs
 /// make ([`Agent::run_code`]).
-pub struct RunCode;
+pub struct RunCode {
+    /// Whether a call is safe unless it says otherwise (`tools.codeSafe`): shared with the session's [`SafeCode`],
+    /// so a change of the setting holds from the next call.
+    pub safe: Arc<AtomicBool>,
+}
+
+impl Default for RunCode {
+    fn default() -> Self {
+        RunCode { safe: Arc::new(AtomicBool::new(true)) }
+    }
+}
+
+/// What the tool's description says of safe mode on this system.
+fn safe_note() -> &'static str {
+    if cfg!(windows) {
+        "On Windows a safe run is only limited (memory, CPU time, processes): it is not isolated, it can read and write the person's files and reach the network, and it asks first as a full run does."
+    } else if cfg!(target_os = "macos") {
+        "On macOS it is sandbox-exec (memory is not limited there: the CPU time and the time limit bound it)."
+    } else {
+        "On Linux it is bubblewrap: where bubblewrap is not installed a safe run is refused, and says how to install it."
+    }
+}
 
 #[async_trait::async_trait]
 impl Tool for RunCode {
     fn def(&self) -> ToolDef {
+        let default = if self.safe.load(Ordering::Relaxed) { "safe" } else { "full" };
         ToolDef {
             name: RUN_CODE.into(),
             description: format!(
-                "Run Python in this chat's own interpreter, as a notebook does: variables, imports and data stay from one call to the next (fresh: true starts anew). It is the project's virtual environment when it has one (.venv, venv), in the working directory and the session's sandbox. What it prints comes back, and the value of a last line that is an expression, an error with its line, and the plots it makes (matplotlib: kept in .code-arena/plots). In it, `import arena` calls this session's tools as functions: arena.tools.search(\"words\") lists them (arena.local.read_file, arena.<server>.<tool>), help(...) tells one's parameters, and each call (keyword arguments) returns the tool's result, a dict or a list when it is JSON; a refused call raises arena.ToolError. Each call is checked as a direct one is (the mode, the rules); at most {MOST_CALLS} in one run. Use it to compute, to explore data, and for many tool calls whose results you only filter or join; print only what you need."
+                "Run Python in this chat's own interpreter, as a notebook does: variables, imports and data stay from one call to the next (fresh: true starts anew; safe and full runs each have their own). It is the project's virtual environment when it has one (.venv, venv). What it prints comes back, and the value of a last line that is an expression, an error with its line, and the plots it makes (matplotlib).\n\nA safe run (safe: true; here a call is {default} unless it says) works in this session's scratch folder: it reaches no network, writes only there (its working folder, home and temporary folder; plots are kept there), reads the project read-only and the interpreter's own files but nothing else of the person's (no home folder, keys or settings), calls no tools, and is held to at most 1 GiB of memory, 120 s of CPU, files of 100 MiB, 64 processes and 256 open files. {} Use it to compute and to explore data.\n\nA full run (safe: false) asks the person first. It runs in the working directory and the session's sandbox, its plots kept in .code-arena/plots, and in it `import arena` calls this session's tools as functions: arena.tools.search(\"words\") lists them (arena.local.read_file, arena.<server>.<tool>), help(...) tells one's parameters, and each call (keyword arguments) returns the tool's result, a dict or a list when it is JSON; a refused call raises arena.ToolError. Each call is checked as a direct one is (the mode, the rules); at most {MOST_CALLS} in one run. Ask for a full run only to write the project, reach the network, or make many tool calls whose results you only filter or join. Print only what you need.",
+                safe_note()
             ),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "code": {"type": "string", "description": "The code to run; print() what you need, or end with the expression to show."},
+                    "safe": {"type": "boolean", "description": format!("true: a safe run (no network, writes only in the scratch folder, no tools); false: a full run, which asks first. Default here: {}.", default == "safe")},
                     "fresh": {"type": "boolean", "description": "Start a new interpreter first: what the earlier calls made is gone."},
                     "timeout_seconds": {"type": "integer", "description": "Stop it after this long (default 120, at most 600): the interpreter is stopped, and its variables with it."}
                 },
@@ -248,10 +300,21 @@ impl Tool for RunCode {
         Kind::Shell
     }
 
+    /// The person's default put in: the question, the hooks and the policy see whether it runs safe.
+    fn given(&self, mut args: Value) -> Value {
+        if let Some(o) = args.as_object_mut()
+            && !o.get("safe").is_some_and(Value::is_boolean)
+        {
+            o.insert("safe".into(), Value::Bool(self.safe.load(Ordering::Relaxed)));
+        }
+        args
+    }
+
     fn subject(&self, args: &Value) -> String {
         let code = args["code"].as_str().unwrap_or("");
+        let mark = if is_safe(args) { SAFE_MARK } else { FULL_MARK };
         let fresh = if args["fresh"] == true { "(fresh) " } else { "" };
-        format!("{fresh}{code}")
+        format!("{mark}{fresh}{code}")
     }
 
     async fn run(&self, _args: Value, _ctx: &Context) -> Output {
@@ -272,9 +335,20 @@ os.dup2(1, 2)
 sys.stderr = sys.stdout
 MARK = os.environ.pop("ARENA_MARK")
 PLOTS = os.environ.get("ARENA_PLOTS")
+# A safe run's process limit, set here inside its sandbox's own user namespace, where it counts only its processes
+# (set before, it would count all the person's); hard as well as soft, so the program cannot raise it.
+PROCESSES = os.environ.pop("ARENA_PROCESSES", None)
+# A safe run has no `arena` to import: it calls no tools (and one it forges is refused).
+SAFE = os.environ.pop("ARENA_SAFE", None)
+if PROCESSES:
+    import resource
+    resource.setrlimit(resource.RLIMIT_NPROC, (int(PROCESSES), int(PROCESSES)))
 warnings.filterwarnings("ignore", message=".*non-interactive.*")
 scope = {"__name__": "__main__", "__builtins__": __builtins__}
 sys.path.insert(0, os.getcwd())
+# A safe run works in its scratch folder: the project's own modules are still imported, read-only.
+if os.environ.get("ARENA_PROJECT"):
+    sys.path.insert(1, os.environ["ARENA_PROJECT"])
 cell = 0
 
 
@@ -375,7 +449,8 @@ for request in requests:
     asked = json.loads(request)
     if "code" not in asked:
         continue
-    build(asked.get("tools") or [])
+    if not SAFE:
+        build(asked.get("tools") or [])
     code = asked["code"]
     cell += 1
     name = f"<call {cell}>"
@@ -481,17 +556,181 @@ impl Bounded {
     }
 }
 
+/// The variables a safe run is given of this process's: what names the system, the language and the terminal.
+/// Every other is left out, keys and tokens with them; on Windows what Python needs to start besides.
+const SAFE_VARS: &[&str] = &[
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "TERM",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
+];
+
+/// Words in a variable's name that say it holds a secret: such a variable is never given to a safe run.
+const SECRET_WORDS: &[&str] =
+    &["KEY", "TOKEN", "SECRET", "PASSW", "CREDENTIAL", "AUTH", "COOKIE", "SESSION", "PRIVATE"];
+
+/// Whether a variable's name says it holds a secret.
+fn secret_like(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    SECRET_WORDS.iter().any(|w| n.contains(w))
+}
+
+/// A safe run's variables, from this process's (`parent`): only [`SAFE_VARS`] and the locale's `LC_*` (and
+/// Windows' `PATH`), none that looks like a key; its home, temporary folder and matplotlib's in the scratch folder;
+/// the system's programs on its `PATH` (with the virtual environment's first, `venv`); BLAS kept to a few threads
+/// within its memory.
+fn safe_env(
+    parent: impl IntoIterator<Item = (String, String)>,
+    scratch: &Path,
+    venv: Option<&Path>,
+) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = parent
+        .into_iter()
+        .filter(|(k, _)| {
+            let up = k.to_ascii_uppercase();
+            (SAFE_VARS.contains(&up.as_str()) || up.starts_with("LC_") || (cfg!(windows) && up == "PATH"))
+                && !secret_like(k)
+        })
+        .collect();
+    let s = |p: &Path| p.display().to_string();
+    let mut path: Vec<String> =
+        venv.iter().map(|v| s(&v.join(if cfg!(windows) { "Scripts" } else { "bin" }))).collect();
+    if cfg!(windows) {
+        if let Some(i) = env.iter().position(|(k, _)| k.eq_ignore_ascii_case("PATH")) {
+            path.push(env.remove(i).1);
+        }
+    } else {
+        path.extend(["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"].map(String::from));
+        if cfg!(target_os = "macos") {
+            path.push("/opt/homebrew/bin".into());
+        }
+    }
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let tmp = s(&scratch.join("tmp"));
+    env.extend([
+        ("PATH".to_string(), path.join(sep)),
+        ("HOME".into(), s(scratch)),
+        ("USERPROFILE".into(), s(scratch)),
+        ("TMPDIR".into(), tmp.clone()),
+        ("TEMP".into(), tmp.clone()),
+        ("TMP".into(), tmp),
+        ("MPLCONFIGDIR".into(), s(&scratch.join(".matplotlib"))),
+        ("MPLBACKEND".into(), "Agg".into()),
+        ("PYTHONIOENCODING".into(), "utf-8".into()),
+        ("OMP_NUM_THREADS".into(), "4".into()),
+        ("OPENBLAS_NUM_THREADS".into(), "4".into()),
+        ("MKL_NUM_THREADS".into(), "4".into()),
+    ]);
+    if let Some(v) = venv {
+        env.push(("VIRTUAL_ENV".into(), s(v)));
+    }
+    env
+}
+
+/// Where a program named without a folder (`python3`) is, on this process's `PATH`.
+fn on_path(name: &str) -> Option<PathBuf> {
+    let p = Path::new(name);
+    if p.is_absolute() {
+        return Some(p.to_path_buf());
+    }
+    let ends: &[&str] = if cfg!(windows) { &["", ".exe"] } else { &[""] };
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|d| d.is_absolute())
+        .flat_map(|d| ends.iter().map(move |e| d.join(format!("{name}{e}"))))
+        .find(|c| c.is_file())
+}
+
+/// What an interpreter reads besides the system's folders: its own installation (where its program really is, a
+/// folder up), and for a virtual environment the environment itself and the Python it was made from. A folder the
+/// system's already are is left out.
+fn interpreter_folders(py: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut add = |p: PathBuf| {
+        let system = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc"].iter().any(|s| p.starts_with(s));
+        if p.parent().is_some() && !system && !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    if let Some(prefix) = std::fs::canonicalize(py).ok().and_then(|r| r.parent()?.parent().map(Path::to_path_buf)) {
+        add(prefix);
+    }
+    if let Some(venv) = py.parent().and_then(Path::parent).filter(|v| v.join("pyvenv.cfg").is_file()) {
+        add(std::fs::canonicalize(venv).unwrap_or_else(|_| venv.to_path_buf()));
+        let cfg = std::fs::read_to_string(venv.join("pyvenv.cfg")).unwrap_or_default();
+        for line in cfg.lines() {
+            if let Some((k, v)) = line.split_once('=')
+                && k.trim() == "home"
+                && let Some(base) = std::fs::canonicalize(v.trim()).ok().and_then(|h| h.parent().map(Path::to_path_buf))
+            {
+                add(base);
+            }
+        }
+    }
+    out
+}
+
+/// What a safe run is refused with where it cannot be contained.
+fn no_sandbox(why: &str) -> String {
+    let install = if cfg!(target_os = "macos") {
+        "sandbox-exec ships with macOS: check /usr/bin/sandbox-exec"
+    } else {
+        "install bubblewrap (Debian, Ubuntu: sudo apt install bubblewrap; Fedora: sudo dnf install bubblewrap; Arch: sudo pacman -S bubblewrap; openSUSE: sudo zypper install bubblewrap), and where it is installed but cannot make a sandbox, allow unprivileged user namespaces"
+    };
+    format!(
+        "A safe run needs a sandbox, and there is none here: {why}. Nothing was run. To run safely, {install}. Or run it in full (safe: false), which asks the person first."
+    )
+}
+
+/// A safe interpreter's own: its scratch folder and limits, kept by the session's [`SafeCode`].
+pub struct SafeStart<'a> {
+    pub scratch: &'a Path,
+    pub limits: &'a Limits,
+    pub home: Option<&'a Path>,
+    pub own: &'a [PathBuf],
+    pub runtime_dir: Option<&'a Path>,
+}
+
 /// The chat's interpreter.
 pub struct Kernel {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    /// A safe interpreter's: what its sandbox or Python said before the runner took it over (why it did not start).
+    stderr: Option<ChildStderr>,
     mark: String,
     python: String,
+    /// Its process group, while it can still be stopped whole (Unix: the interpreter leads it).
+    group: Option<u32>,
+    /// A safe interpreter's Job Object on Windows: its limits, and every process in it ended when it is dropped.
+    #[cfg(windows)]
+    job: Option<ca_pty::contain::Job>,
+}
+
+impl Drop for Kernel {
+    /// Stopped with all it started: on a time limit, the turn stopped (its future dropped), or the session ended.
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// A new mark for the runner's messages.
+fn new_mark() -> String {
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher
+        .write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+    format!("\u{1}arena-{:016x}", hasher.finish())
 }
 
 impl Kernel {
-    /// The interpreter as it is started: without the keys commands never get (`HIDDEN_VARS`), as any command.
+    /// The interpreter as it is started: without the keys commands never get (`HIDDEN_VARS`), as any command, as the
+    /// leader of its own process group.
     fn command(ctx: &Context, py: &str, mark: &str) -> tokio::process::Command {
         let (program, args) = ctx.command(py, &["-u".into(), "-c".into(), RUNNER.into()]);
         let mut cmd = tokio::process::Command::new(&program);
@@ -508,24 +747,111 @@ impl Kernel {
         for v in ca_tools::HIDDEN_VARS {
             cmd.env_remove(v);
         }
+        #[cfg(unix)]
+        cmd.process_group(0);
         cmd
+    }
+
+    /// A safe interpreter as it is started: in the safe sandbox (Linux, macOS), isolated from the person's Python
+    /// settings (`-I`), in its scratch folder with only [`safe_env`]'s variables, held to its limits and the leader
+    /// of its own process group. `Err` says why it cannot be.
+    fn safe_command(ctx: &Context, py: &str, mark: &str, s: &SafeStart) -> Result<tokio::process::Command, String> {
+        let exe = on_path(py)
+            .ok_or_else(|| format!("Could not find {py}: install Python 3, or make the project's .venv."))?;
+        let venv =
+            exe.parent().and_then(Path::parent).filter(|v| v.join("pyvenv.cfg").is_file()).map(Path::to_path_buf);
+        let args: Vec<String> = ["-I", "-B", "-X", "utf8", "-u", "-c", RUNNER].map(String::from).to_vec();
+        let exe_s = exe.display().to_string();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let (program, args) = {
+            let kind = ca_tools::sandbox::find().map_err(|why| no_sandbox(&why))?;
+            let mut readable = ctx.workspace.allowed();
+            readable.extend(interpreter_folders(&exe));
+            ca_tools::sandbox::Safe::new(kind, s.scratch, &readable, s.home, s.own, s.runtime_dir).wrap(&exe_s, &args)
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let (program, args) = (exe_s, args);
+        let mut cmd = tokio::process::Command::new(&program);
+        cmd.args(&args)
+            .current_dir(s.scratch)
+            .env_clear()
+            .envs(safe_env(std::env::vars(), s.scratch, venv.as_deref()))
+            .env("ARENA_MARK", mark)
+            .env("ARENA_PLOTS", s.scratch.join("plots"))
+            .env("ARENA_PROJECT", ctx.workspace.cwd())
+            .env("ARENA_SAFE", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(target_os = "linux")]
+        {
+            // Inside bubblewrap's own user namespace, where it counts only the run's own processes.
+            cmd.env("ARENA_PROCESSES", s.limits.processes.to_string());
+            ca_pty::contain::limit(cmd.as_std_mut(), s.limits, None);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // macOS counts every process of the person's: theirs now, and the run's own allowance.
+            let now = ca_pty::contain::processes_now().unwrap_or(0);
+            ca_pty::contain::limit(cmd.as_std_mut(), s.limits, Some(now + s.limits.processes));
+        }
+        #[cfg(unix)]
+        cmd.process_group(0);
+        Ok(cmd)
+    }
+
+    fn spawned(mut child: Child, mark: String, python: String) -> Result<Kernel, String> {
+        let stdin = child.stdin.take().ok_or("the interpreter has no stdin")?;
+        let stdout = BufReader::new(child.stdout.take().ok_or("the interpreter has no stdout")?);
+        let stderr = child.stderr.take();
+        let group = child.id();
+        Ok(Kernel {
+            child,
+            stdin,
+            stdout,
+            stderr,
+            mark,
+            python,
+            group,
+            #[cfg(windows)]
+            job: None,
+        })
     }
 
     /// Starts the interpreter in the working directory, in the session's sandbox.
     pub fn start(ctx: &Context) -> Result<Kernel, String> {
-        let root = ctx.workspace.root().to_path_buf();
-        let py = python(&root);
-        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-        hasher.write_u128(
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(),
-        );
-        let mark = format!("\u{1}arena-{:016x} ", hasher.finish());
-        let mut child = Self::command(ctx, &py, mark.trim_end())
+        let py = python(ctx.workspace.root());
+        let mark = new_mark();
+        let child = Self::command(ctx, &py, &mark)
             .spawn()
             .map_err(|e| format!("Could not start {py} ({e}): install Python 3, or make the project's .venv."))?;
-        let stdin = child.stdin.take().ok_or("the interpreter has no stdin")?;
-        let stdout = BufReader::new(child.stdout.take().ok_or("the interpreter has no stdout")?);
-        Ok(Kernel { child, stdin, stdout, mark: mark.trim_end().to_string(), python: py })
+        Self::spawned(child, mark, py)
+    }
+
+    /// Starts a safe interpreter in its scratch folder (see [`Kernel::safe_command`]).
+    pub fn start_safe(ctx: &Context, s: &SafeStart) -> Result<Kernel, String> {
+        let py = python(ctx.workspace.root());
+        let mark = new_mark();
+        for dir in [s.scratch.join("tmp"), s.scratch.join(".shm"), s.scratch.join("plots")] {
+            std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make {} ({e}).", dir.display()))?;
+        }
+        #[cfg(windows)]
+        let job = ca_pty::contain::Job::new(s.limits).map_err(|e| format!("Could not make a Job Object ({e})."))?;
+        let child = Self::safe_command(ctx, &py, &mark, s)?
+            .spawn()
+            .map_err(|e| format!("Could not start {py} ({e}): install Python 3, or make the project's .venv."))?;
+        #[allow(unused_mut)]
+        let mut k = Self::spawned(child, mark, py)?;
+        // In its job before it is given a program: until then the runner only reads, and starts nothing.
+        #[cfg(windows)]
+        {
+            if let Some(pid) = k.child.id() {
+                job.assign(pid).map_err(|e| format!("Could not hold the interpreter to its limits ({e})."))?;
+            }
+            k.job = Some(job);
+        }
+        Ok(k)
     }
 
     /// The Python it runs.
@@ -533,13 +859,38 @@ impl Kernel {
         &self.python
     }
 
-    /// Whether it still runs; its exit code when it has ended.
+    /// Stops it and everything it started: its process group (while it is still known: an interpreter not yet
+    /// waited for keeps its id from being anyone else's), its job on Windows, the interpreter itself.
+    fn stop(&mut self) {
+        #[cfg(unix)]
+        if let Some(g) = self.group.take() {
+            ca_pty::contain::kill_group(g);
+        }
+        #[cfg(windows)]
+        if let Some(j) = &self.job {
+            j.kill();
+        }
+        let _ = self.child.start_kill();
+    }
+
+    /// Whether it still runs; its exit code when it has ended (and what it left running is stopped with it).
     pub fn ended(&mut self) -> Option<Option<i32>> {
         match self.child.try_wait() {
-            Ok(Some(s)) => Some(s.code()),
+            Ok(Some(s)) => {
+                self.stop();
+                Some(s.code())
+            }
             Ok(None) => None,
             Err(_) => Some(None),
         }
+    }
+
+    /// What a safe interpreter's sandbox or Python said before it ended (why it did not start), cut short.
+    async fn said(&mut self) -> String {
+        let Some(e) = self.stderr.as_mut() else { return String::new() };
+        let mut bytes = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_millis(500), e.take(4096).read_to_end(&mut bytes)).await;
+        String::from_utf8_lossy(&bytes).trim().to_string()
     }
 
     /// Gives it a program to run, with the tools it may call.
@@ -572,14 +923,19 @@ impl Kernel {
             let line = String::from_utf8_lossy(&bytes).into_owned();
             match read {
                 Err(_) => {
-                    let _ = self.child.start_kill();
+                    self.stop();
                     return Step::Done(Ran { output: out.text(), ended: true, timed_out: true, ..Ran::default() });
                 }
                 Ok(Err(_)) | Ok(Ok(0)) => {
                     if blank {
                         out.push("\n");
                     }
-                    let _ = self.child.start_kill();
+                    // Its output closed: the interpreter ended, or closed it; what it started goes with it.
+                    self.stop();
+                    let said = self.said().await;
+                    if !said.is_empty() {
+                        out.push(&format!("\n{said}"));
+                    }
                     return Step::Done(Ran { output: out.text(), ended: true, ..Ran::default() });
                 }
                 Ok(Ok(_)) => {}
@@ -613,6 +969,81 @@ impl Kernel {
             }
         }
     }
+}
+
+/// The session's safe runs: their own interpreter, their scratch folder (made at the first, removed with the
+/// session), their limits, and what their sandbox hides besides the secrets it knows.
+pub struct SafeCode {
+    /// Whether a call is safe unless it says otherwise (`tools.codeSafe`): the tool reads it ([`SafeCode::tool`]).
+    pub default: Arc<AtomicBool>,
+    /// Their limits (each only ever lowered by the settings); a new interpreter starts with them.
+    pub limits: Limits,
+    /// The person's home folder, whose secrets stay hidden.
+    pub home: Option<PathBuf>,
+    /// Code Arena's own folders (its settings and data): hidden.
+    pub own: Vec<PathBuf>,
+    /// The person's runtime folder (`XDG_RUNTIME_DIR`): hidden.
+    pub runtime_dir: Option<PathBuf>,
+    kernel: Option<Kernel>,
+    scratch: Option<tempfile::TempDir>,
+}
+
+impl Default for SafeCode {
+    fn default() -> Self {
+        SafeCode {
+            default: Arc::new(AtomicBool::new(true)),
+            limits: Limits::default(),
+            home: dirs::home_dir(),
+            own: vec![],
+            runtime_dir: None,
+            kernel: None,
+            scratch: None,
+        }
+    }
+}
+
+impl SafeCode {
+    /// The `run_code` tool, its default this one's.
+    pub fn tool(&self) -> RunCode {
+        RunCode { safe: self.default.clone() }
+    }
+
+    /// The scratch folder, made at the first safe run: in the system's temporary folder, the person's alone.
+    pub fn scratch(&mut self) -> Result<PathBuf, String> {
+        if self.scratch.is_none() {
+            let d = tempfile::Builder::new()
+                .prefix("code-arena-safe-")
+                .tempdir()
+                .map_err(|e| format!("Could not make a scratch folder for safe runs ({e})."))?;
+            self.scratch = Some(d);
+        }
+        let d = self.scratch.as_ref().map(|d| d.path().to_path_buf()).unwrap_or_default();
+        Ok(std::fs::canonicalize(&d).unwrap_or(d))
+    }
+}
+
+/// A safe run's limits, as its status line names them.
+fn limits_text(l: &Limits) -> String {
+    format!(
+        "{} MiB, {} s of CPU, files of {} MiB, {} processes, {} open files",
+        l.memory / (1024 * 1024),
+        l.cpu_seconds,
+        l.file_size / (1024 * 1024),
+        l.processes,
+        l.open_files
+    )
+}
+
+/// What a safe run's result says last: where it ran, how far it is contained here, and its limits when the
+/// interpreter ended (they may have ended it).
+fn safe_line(scratch: &Path, limits: &Limits, ended: bool) -> String {
+    let how = if cfg!(windows) {
+        "safe on Windows: limited, not isolated (it can read and write as the person and reach the network); its folder"
+    } else {
+        "safe: no network, no tools; writes only in"
+    };
+    let why = if ended { format!("; its limits ({}) may have ended it", limits_text(limits)) } else { String::new() };
+    format!("\n[{how} {}{why}]", scratch.display())
 }
 
 /// A run's status line, as the model reads it after the output.
@@ -686,8 +1117,18 @@ impl Agent {
             return Output::error("code is required: the Python to run.");
         };
         let fresh = args["fresh"] == true;
-        // Taken out while it runs: a turn stopped meanwhile drops it, and the interpreter with it.
-        let mut kernel = self.kernel.take();
+        let safe = is_safe(args);
+        let scratch = if safe {
+            match self.safe_code.scratch() {
+                Ok(s) => Some(s),
+                Err(e) => return Output::error(e),
+            }
+        } else {
+            None
+        };
+        // Taken out while it runs: a turn stopped meanwhile drops it, and the interpreter with it (and all it
+        // started). Safe and full runs each have their own.
+        let mut kernel = if safe { self.safe_code.kernel.take() } else { self.kernel.take() };
         let mut anew = String::new();
         if fresh {
             kernel = None;
@@ -700,14 +1141,26 @@ impl Agent {
             );
             kernel = None;
         }
-        let mut kernel = match kernel {
-            Some(k) => k,
-            None => match Kernel::start(&self.ctx) {
-                Ok(k) => k,
-                Err(e) => return Output::error(e),
-            },
+        let started = match (kernel, &scratch) {
+            (Some(k), _) => Ok(k),
+            (None, Some(dir)) => Kernel::start_safe(
+                &self.ctx,
+                &SafeStart {
+                    scratch: dir,
+                    limits: &self.safe_code.limits,
+                    home: self.safe_code.home.as_deref(),
+                    own: &self.safe_code.own,
+                    runtime_dir: self.safe_code.runtime_dir.as_deref(),
+                },
+            ),
+            (None, None) => Kernel::start(&self.ctx),
         };
-        let tools = self.code_tools();
+        let mut kernel = match started {
+            Ok(k) => k,
+            Err(e) => return Output::error(e),
+        };
+        // A safe run calls no tools: none are listed to it, and a call it makes anyway is refused.
+        let tools = if safe { vec![] } else { self.code_tools() };
         if let Err(e) = kernel.begin(code, &listing(&tools)).await {
             return Output::error(format!("{} did not take the program ({e}).", kernel.python()));
         }
@@ -719,6 +1172,12 @@ impl Agent {
         let ran = loop {
             match kernel.next(until, &mut out).await {
                 Step::Done(r) => break r,
+                Step::Call { .. } if safe => {
+                    let no = json!({"ok": false, "error": "A safe run calls no tools: run it in full (safe: false) to call them, which asks the person first."});
+                    if kernel.answer(&no).await.is_err() {
+                        continue;
+                    }
+                }
                 Step::Call { name, args } => {
                     let began = Instant::now();
                     let answer =
@@ -737,18 +1196,28 @@ impl Agent {
         let shown: Vec<String> = ran
             .plots
             .iter()
-            .filter(|p| std::path::Path::new(p).is_file())
-            .map(|p| {
-                std::path::Path::new(p)
-                    .strip_prefix(&root)
-                    .map(|r| r.display().to_string())
-                    .unwrap_or_else(|_| p.clone())
+            // A safe run's own plots only: files in its scratch folder, not links (to what it could not read itself).
+            .filter(|p| match &scratch {
+                Some(s) => {
+                    Path::new(p).starts_with(s)
+                        && !Path::new(p).components().any(|c| c == std::path::Component::ParentDir)
+                        && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
+                }
+                None => Path::new(p).is_file(),
             })
+            .map(|p| Path::new(p).strip_prefix(&root).map(|r| r.display().to_string()).unwrap_or_else(|_| p.clone()))
             .collect();
         if !ran.ended {
-            self.kernel = Some(kernel);
+            if safe {
+                self.safe_code.kernel = Some(kernel);
+            } else {
+                self.kernel = Some(kernel);
+            }
         }
-        let text = result_text(&anew, &ran, &shown, &calls, secs, exit_code);
+        let mut text = result_text(&anew, &ran, &shown, &calls, secs, exit_code);
+        if let Some(dir) = &scratch {
+            text.push_str(&safe_line(dir, &self.safe_code.limits, ran.ended && !ran.timed_out));
+        }
         Output { text, is_error: !ran.ok, wrote, whole: None }
     }
 
@@ -811,6 +1280,31 @@ fn for_code(ctx: &Context, call_id: &str) -> Context {
     ctx
 }
 
+/// The safe-run tests need Python and a sandbox. Without them they say why they did not run, or fail where
+/// `SAFE_TESTS_REQUIRED` is set (the builder with bubblewrap: scripts/in-builder.sh with BUILDER_SANDBOX=1).
+#[cfg(test)]
+pub(crate) fn can_run_safe(test: &str) -> bool {
+    let python = std::process::Command::new("python3").args(["-c", "pass"]).status().is_ok_and(|s| s.success());
+    let why = if !python {
+        Some("python3 is not installed".to_string())
+    } else if cfg!(windows) {
+        Some("a safe run on Windows is only limited, not isolated".to_string())
+    } else {
+        ca_tools::sandbox::find().err()
+    };
+    match why {
+        None => {
+            eprintln!("RAN {test} in a safe sandbox");
+            true
+        }
+        Some(why) if std::env::var_os("SAFE_TESTS_REQUIRED").is_some() => panic!("{test} cannot run: {why}"),
+        Some(why) => {
+            eprintln!("SKIPPED {test}: {why}");
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -863,7 +1357,7 @@ mod tests {
             Arc::new(Fake { name: "find-symbol", group: "core-intel" }),
         ];
         if with_code {
-            t.push(Arc::new(RunCode));
+            t.push(Arc::new(RunCode::default()));
         }
         t
     }
@@ -918,7 +1412,7 @@ mod tests {
 
     #[test]
     fn a_program_calls_neither_run_code_nor_what_waits_on_commands() {
-        assert!(!callable(&RunCode));
+        assert!(!callable(&RunCode::default()));
         assert!(!callable(&Fake { name: "command_output", group: OWN }));
         assert!(callable(&Fake { name: "read_file", group: OWN }));
     }
@@ -1005,5 +1499,282 @@ mod tests {
         let mut out = Bounded::new(1000);
         let Step::Done(r) = k.next(until, &mut out).await else { panic!("a call") };
         assert!(!r.ok && r.output.contains("ZeroDivisionError") && !r.output.contains("RUNNER"), "{}", r.output);
+    }
+
+    /// A safe run is the default; the person's setting changes it, a call's own word wins, and the subject says
+    /// which it is, through Configure Tools' wrapping too.
+    #[test]
+    fn a_run_is_safe_unless_it_or_the_person_says_otherwise() {
+        let t = RunCode::default();
+        let given = t.given(json!({"code": "print(1)"}));
+        assert_eq!(given["safe"], true);
+        assert!(t.subject(&given).starts_with(SAFE_MARK));
+        assert_eq!(t.given(json!({"code": "x", "safe": false}))["safe"], false);
+        assert!(t.subject(&json!({"code": "x", "safe": false})).starts_with(FULL_MARK));
+        let off = RunCode { safe: Arc::new(AtomicBool::new(false)) };
+        assert_eq!(off.given(json!({"code": "x"}))["safe"], false);
+        assert_eq!(off.given(json!({"code": "x", "safe": "yes"}))["safe"], false, "not a boolean: the default");
+        // Through Configure Tools, with the person's own default for another argument.
+        let wrapped = crate::tool_settings::configure(
+            &(Arc::new(RunCode { safe: Arc::new(AtomicBool::new(false)) }) as Arc<dyn Tool>),
+            &crate::tool_settings::Choice::from_value(&json!({"defaults": {"timeout_seconds": 30}})),
+        );
+        let g = wrapped.given(json!({"code": "x"}));
+        assert_eq!((g["safe"].clone(), g["timeout_seconds"].clone()), (json!(false), json!(30)));
+        assert_eq!(code_of("[safe] (fresh) import os"), "import os");
+        assert_eq!(code_of("[full] import os"), "import os");
+    }
+
+    /// A safe run's variables: the locale's and the terminal's, none that looks like a key, its home and temporary
+    /// folder in the scratch folder.
+    #[test]
+    fn a_safe_runs_variables_are_scrubbed() {
+        let parent = [
+            ("LANG", "C.UTF-8"),
+            ("LC_ALL", "C.UTF-8"),
+            ("LC_SECRET_KEY", "x"),
+            ("OPENAI_API_KEY", "x"),
+            ("GITHUB_TOKEN", "x"),
+            ("AWS_SECRET_ACCESS_KEY", "x"),
+            ("MY_SERVICE_PASSWORD", "x"),
+            ("PYTHONPATH", "/somewhere"),
+            ("HOME", "/home/someone"),
+            ("SSH_AUTH_SOCK", "/run/agent"),
+            ("TERM", "xterm"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        let env = safe_env(parent, Path::new("/scratch"), None);
+        let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        for gone in ["LC_SECRET_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "MY_SERVICE_PASSWORD"]
+        {
+            assert!(!names.contains(&gone), "{gone}: {names:?}");
+        }
+        assert!(!names.contains(&"PYTHONPATH") && !names.contains(&"SSH_AUTH_SOCK"), "{names:?}");
+        assert!(names.contains(&"LANG") && names.contains(&"LC_ALL") && names.contains(&"TERM"), "{names:?}");
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("HOME"), Some("/scratch"));
+        assert!(get("TMPDIR").is_some_and(|t| t.starts_with("/scratch")));
+    }
+
+    /// A fake home that is the project too (the closest a run's reads come to the person's secrets), with a secret
+    /// in each place safe mode hides, and a file that is not one.
+    struct Home {
+        dir: tempfile::TempDir,
+        own: PathBuf,
+        safe: SafeCode,
+        ctx: Context,
+    }
+
+    /// Where each secret is kept in the fake home: `arena-config` stands for Code Arena's own folder.
+    const SECRET_FILES: &[&str] = &[
+        ".ssh/id_ed25519",
+        ".gnupg/private-keys-v1.d/key.key",
+        ".aws/credentials",
+        ".config/gh/hosts.yml",
+        ".config/anything/token",
+        ".qwen/settings.json",
+        ".local/share/keyrings/login.keyring",
+        ".mozilla/firefox/p/cookies.sqlite",
+        ".config/google-chrome/Default/Cookies",
+        ".netrc",
+        ".git-credentials",
+        ".docker/config.json",
+        ".tool.json",
+        "arena-config/settings.json",
+    ];
+
+    fn home() -> Home {
+        let dir = tempfile::tempdir().expect("home");
+        let root = std::fs::canonicalize(dir.path()).expect("home");
+        for f in SECRET_FILES {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().expect("a folder")).expect("home");
+            std::fs::write(&p, "SECRET-VALUE").expect("home");
+        }
+        std::fs::write(root.join("readme.txt"), "project words").expect("home");
+        let own = root.join("arena-config");
+        let ws = ca_workspace::Workspace::open(&root, &[]).expect("workspace");
+        let ctx = Context::new(Arc::new(ws), None, Duration::from_secs(30));
+        let safe =
+            SafeCode { home: Some(root.clone()), own: vec![own.clone()], runtime_dir: None, ..SafeCode::default() };
+        Home { dir, own, safe, ctx }
+    }
+
+    impl Home {
+        fn root(&self) -> PathBuf {
+            std::fs::canonicalize(self.dir.path()).expect("home")
+        }
+
+        fn start(&mut self) -> Kernel {
+            let scratch = self.safe.scratch().expect("scratch");
+            Kernel::start_safe(
+                &self.ctx,
+                &SafeStart {
+                    scratch: &scratch,
+                    limits: &self.safe.limits,
+                    home: self.safe.home.as_deref(),
+                    own: std::slice::from_ref(&self.own),
+                    runtime_dir: None,
+                },
+            )
+            .expect("a safe interpreter")
+        }
+    }
+
+    /// Runs `code` in the kernel to its end (within `secs`), as the model would read it.
+    async fn run(k: &mut Kernel, code: &str, secs: u64) -> Ran {
+        k.begin(code, &json!([])).await.expect("the kernel");
+        let mut out = Bounded::new(20_000);
+        match k.next(Instant::now() + Duration::from_secs(secs), &mut out).await {
+            Step::Done(r) => r,
+            Step::Call { name, .. } => panic!("a call of {name}"),
+        }
+    }
+
+    /// The sandbox works (the project reads, the scratch folder writes), and in it no secret can be read nor
+    /// anything but the scratch folder written; its variables hold no key, and there is no `arena`.
+    #[tokio::test]
+    async fn a_safe_run_reads_no_secret_and_writes_only_its_scratch() {
+        if !can_run_safe("a_safe_run_reads_no_secret_and_writes_only_its_scratch") {
+            return;
+        }
+        let mut h = home();
+        let root = h.root();
+        let mut k = h.start();
+        let readme = root.join("readme.txt").display().to_string();
+        let r = run(&mut k, &format!("print(open({readme:?}).read())"), 30).await;
+        assert_eq!((r.output.trim(), r.ok), ("project words", true), "the project reads");
+        let r = run(&mut k, "open('out.txt', 'w').write('mine')\nprint(open('out.txt').read())", 30).await;
+        assert_eq!((r.output.trim(), r.ok), ("mine", true), "the scratch folder writes");
+        for f in SECRET_FILES {
+            let p = root.join(f).display().to_string();
+            let code = format!(
+                "try:\n    print('READ', open({p:?}).read())\nexcept OSError as e:\n    print('refused', type(e).__name__)"
+            );
+            let r = run(&mut k, &code, 30).await;
+            assert!(r.output.starts_with("refused") && !r.output.contains("SECRET-VALUE"), "{f}: {}", r.output);
+        }
+        let outside =
+            [root.join("new.txt"), root.join(".ssh/new"), "/tmp/arena-safe-test".into(), "/etc/arena-safe".into()];
+        for p in outside {
+            let p = p.display().to_string();
+            let code = format!(
+                "try:\n    open({p:?}, 'w').write('x')\n    print('WROTE')\nexcept OSError as e:\n    print('refused', type(e).__name__)"
+            );
+            let r = run(&mut k, &code, 30).await;
+            assert!(r.output.starts_with("refused"), "{p}: {}", r.output);
+        }
+        assert!(!root.join("new.txt").exists());
+        let r = run(&mut k, "import os\nprint(sorted(os.environ))", 30).await;
+        for word in ["KEY", "TOKEN", "SECRET", "PASSW", "SSH_AUTH", "CARGO", "RUSTUP"] {
+            assert!(!r.output.to_ascii_uppercase().contains(word), "{word}: {}", r.output);
+        }
+        let r = run(
+            &mut k,
+            "try:\n    import arena\n    print('imported')\nexcept ImportError:\n    print('no arena')",
+            30,
+        )
+        .await;
+        assert_eq!(r.output.trim(), "no arena");
+    }
+
+    /// A safe run reaches no network, where a full one (no sandbox) reaches the same port.
+    #[tokio::test]
+    async fn a_safe_run_reaches_no_network() {
+        if !can_run_safe("a_safe_run_reaches_no_network") {
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("a port").port();
+        let code = format!(
+            "import socket\ns = socket.socket()\ns.settimeout(5)\ntry:\n    s.connect(('127.0.0.1', {port}))\n    print('connected')\nexcept OSError as e:\n    print('refused', type(e).__name__)"
+        );
+        let mut h = home();
+        let mut full = Kernel::start(&h.ctx).expect("a full interpreter");
+        let r = run(&mut full, &code, 30).await;
+        assert_eq!(r.output.trim(), "connected", "the positive control");
+        let mut k = h.start();
+        let r = run(&mut k, &code, 30).await;
+        assert!(r.output.starts_with("refused"), "{}", r.output);
+        let dns = "import socket\ntry:\n    socket.getaddrinfo('example.com', 443)\n    print('resolved')\nexcept OSError:\n    print('refused')";
+        let r = run(&mut k, dns, 30).await;
+        assert_eq!(r.output.trim(), "refused");
+    }
+
+    /// Memory past the limit is refused, and so are processes past theirs, while one subprocess still starts: the
+    /// count is the run's own, not every process of the person's.
+    #[tokio::test]
+    async fn a_safe_run_is_held_to_its_memory_and_processes() {
+        if !can_run_safe("a_safe_run_is_held_to_its_memory_and_processes") {
+            return;
+        }
+        let mut h = home();
+        let mut k = h.start();
+        let r = run(&mut k, "b = bytearray(200 * 1024 * 1024)\nprint(len(b) // 2**20)\ndel b", 30).await;
+        assert_eq!(r.output.trim(), "200", "the positive control: {}", r.output);
+        if cfg!(target_os = "linux") {
+            let big = "try:\n    b = bytearray(4 * 1024**3)\n    print('allocated')\nexcept MemoryError:\n    print('refused')";
+            let r = run(&mut k, big, 30).await;
+            assert_eq!(r.output.trim(), "refused");
+        }
+        let r = run(&mut k, "import subprocess\nprint(subprocess.run(['true']).returncode)", 30).await;
+        assert_eq!(r.output.trim(), "0", "one subprocess starts: {}", r.output);
+        let bomb = "import os, signal\nkids = []\ntry:\n    for _ in range(10000):\n        pid = os.fork()\n        if pid == 0:\n            signal.pause()\n            os._exit(0)\n        kids.append(pid)\n    print('unbounded', len(kids))\nexcept OSError:\n    print('stopped at', len(kids))\nfor p in kids:\n    os.kill(p, 9)\n    os.waitpid(p, 0)";
+        let r = run(&mut k, bomb, 60).await;
+        let n = r.output.trim().strip_prefix("stopped at ").and_then(|n| n.parse::<u64>().ok());
+        assert!(n.is_some_and(|n| n < h.safe.limits.processes), "{}", r.output);
+    }
+
+    /// What a safe run started outlives neither its time limit nor its interpreter, even a grandchild that left
+    /// the run's process group.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timed_out_safe_run_is_stopped_whole() {
+        if !can_run_safe("a_timed_out_safe_run_is_stopped_whole") {
+            return;
+        }
+        let mut h = home();
+        let scratch = h.safe.scratch().expect("scratch");
+        let mut k = h.start();
+        stopped_whole(&mut k, &scratch, if cfg!(target_os = "linux") { "setsid " } else { "" }).await;
+        assert!(k.ended().is_some(), "the interpreter is stopped with it");
+    }
+
+    /// The same of a full run outside a sandbox: its process group is stopped on the time limit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timed_out_full_run_is_stopped_whole() {
+        if !have_python() {
+            eprintln!("SKIPPED a_timed_out_full_run_is_stopped_whole: python3 is not installed");
+            return;
+        }
+        let h = home();
+        let mut k = Kernel::start(&h.ctx).expect("a full interpreter");
+        stopped_whole(&mut k, &h.root(), "").await;
+    }
+
+    /// A grandchild (started `how`: `setsid ` leaves the process group) holds a pipe in `dir` open; the run times
+    /// out; the pipe's reader sees its end once every holder is stopped (not before: a holder keeps it open).
+    #[cfg(unix)]
+    async fn stopped_whole(k: &mut Kernel, dir: &Path, how: &str) {
+        let fifo = dir.join("hold");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo");
+        assert!(made.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = fifo.clone();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut f = std::fs::File::open(&reader).expect("the pipe");
+            let mut got = Vec::new();
+            let _ = f.read_to_end(&mut got);
+            let _ = tx.send(());
+        });
+        let code = format!(
+            "import subprocess, time\nsubprocess.Popen(['sh', '-c', '{how}sleep 600 > {}'])\ntime.sleep(600)",
+            fifo.display()
+        );
+        let r = run(k, &code, 3).await;
+        assert!(r.timed_out, "{}", r.output);
+        rx.recv_timeout(Duration::from_secs(30)).expect("the grandchild was stopped with the run");
     }
 }

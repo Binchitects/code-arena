@@ -256,8 +256,9 @@ impl Tool for Configured {
         Some(self.inner.clone())
     }
 
+    /// The person's arguments put in, then the tool's own defaults (run_code's `safe`).
     fn given(&self, args: Value) -> Value {
-        self.args(args)
+        self.inner.given(self.args(args))
     }
 }
 
