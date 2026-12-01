@@ -115,7 +115,10 @@ pub fn question_of(items: &[Item], id: u64) -> u64 {
 /// Whether the answer at `id` is its turn's last step (the one rated): no answer after it before the next question.
 pub fn last_of_turn(items: &[Item], id: u64) -> bool {
     let Some(at) = items.iter().position(|i| i.id == id) else { return false };
-    !items[at + 1..].iter().take_while(|i| !i.begins_turn()).any(|i| matches!(i.kind, Kind::Assistant(_)))
+    !items[at + 1..]
+        .iter()
+        .take_while(|i| !matches!(&i.kind, Kind::User(q) if !q.taken_in && !q.note))
+        .any(|i| matches!(i.kind, Kind::Assistant(_)))
 }
 
 /// The answer of question `q` the driver keeps its rating on: the last of the answers after it.

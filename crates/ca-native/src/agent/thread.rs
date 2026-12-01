@@ -1390,6 +1390,16 @@ mod tests {
         let words = ui.items.with_untracked(|l| answer_words(l, 3));
         assert_eq!(words.as_deref(), Some("Use a map.\n\nThen sort it."));
         assert_eq!(ui.items.with_untracked(|l| (kept_steps(l, 2), kept_steps(l, 3), kept_steps(l, 4))), (1, 1, 0));
+        // A note of Code Arena's that is a turn's request (a loop's report) begins a turn of its own: Copy under its
+        // answer has that answer's words only.
+        let mut report = crate::model::Question::of("(Code Arena: loop 2's run 1 (tests) reports:\nall pass)");
+        report.note = true;
+        ui.items.update(|l| {
+            l.push(Item { id: 6, kind: Kind::User(report) });
+            l.push(Item { id: 7, kind: step("The tests pass.", "") });
+        });
+        assert_eq!(ui.items.with_untracked(|l| answer_words(l, 7)).as_deref(), Some("The tests pass."));
+        assert_eq!(ui.items.with_untracked(|l| (kept_steps(l, 6), kept_turns(l, 6))), (0, 3));
         popup::choose(&menu_of(ui, 1), "Copy");
         assert_eq!(popup::copied().as_deref(), Some("How?"));
         assert_eq!(popup::said(&menu_of(ui, 9)), ["Copy (dimmed)", "Copy All"]);

@@ -554,6 +554,17 @@ mod tests {
         ];
         assert!(!last_answer(&l, 2, false) && last_answer(&l, 4, false));
         assert!(!last_answer(&l, 2, true), "the turn runs on after the message it read");
+        // A note of Code Arena's that is a turn's request (a loop's report) begins a turn: the turn before keeps its
+        // own files.
+        let mut report = crate::model::Question::of("(Code Arena: loop 2's run 1 (tests) reports:\nall pass)");
+        report.note = true;
+        let l = vec![
+            item(1, Kind::User(crate::model::Question::of("go"))),
+            item(2, Kind::assistant(ui.scope)),
+            item(3, Kind::User(report)),
+            item(4, Kind::assistant(ui.scope)),
+        ];
+        assert!(last_answer(&l, 2, false) && last_answer(&l, 4, false));
     }
 
     #[test]

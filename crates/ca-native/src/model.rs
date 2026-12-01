@@ -286,11 +286,12 @@ pub struct Item {
 }
 
 impl Item {
-    /// Whether it begins a turn: a request of the person's own, not one read at a step of the running turn (taken
-    /// in) nor a note of Code Arena's. A turn's steps, its footer's Copy, its rating and the files it changed are
-    /// counted between two of these.
+    /// Whether it begins a turn: a request that is not one read at a step of the running turn (taken in). A note of
+    /// Code Arena's that is a turn's request (a goal's next turn, a loop's report) begins one too. A turn's steps, its
+    /// footer's Copy and the files it changed are counted between two of these. (The rating is kept by the person's
+    /// question, so it counts from the person's own requests: `rating.rs`.)
     pub fn begins_turn(&self) -> bool {
-        matches!(&self.kind, Kind::User(q) if !q.taken_in && !q.note)
+        matches!(&self.kind, Kind::User(q) if !q.taken_in)
     }
 }
 
