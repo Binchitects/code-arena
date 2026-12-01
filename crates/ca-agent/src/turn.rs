@@ -317,6 +317,9 @@ pub struct Attached {
 /// Keeps a result aside and names it (`r1`), for `read_result`.
 pub trait Aside: Send {
     fn keep(&mut self, text: &str) -> Option<String>;
+    /// The length in bytes of what is kept as `handle`, when anything is: a handle a result's text names is reused
+    /// only when it is kept here (and, where the text says, at that length).
+    fn kept_len(&self, handle: &str) -> Option<usize>;
 }
 
 /// Tools that joined: a server connected.
@@ -830,12 +833,15 @@ impl Agent {
     }
 
     /// The handle that reads a result whole: the one it names already (a big result's view, kept whole when it
-    /// came), else a new one keeping what it holds. `None` with nowhere to keep it (a sub-agent).
+    /// came) when it is kept in this session, at the length the view says; else a new one keeping what it holds.
+    /// `None` with nowhere to keep it (a sub-agent).
     fn handle_for(&mut self, content: &str) -> Option<String> {
         let aside = self.aside.as_mut()?;
         match context::kept_handle(content) {
-            Some(h) => Some(h.to_string()),
-            None => aside.keep(content),
+            Some((h, len)) if aside.kept_len(h).is_some_and(|kept| len.is_none_or(|l| l == kept)) => {
+                Some(h.to_string())
+            }
+            _ => aside.keep(content),
         }
     }
 
@@ -1896,6 +1902,10 @@ mod tests {
             k.push(text.to_string());
             Some(format!("r{}", k.len()))
         }
+        fn kept_len(&self, handle: &str) -> Option<usize> {
+            let n: usize = handle.strip_prefix('r')?.parse().ok()?;
+            self.0.lock().expect("lock").get(n.checked_sub(1)?).map(String::len)
+        }
     }
     struct Compactions(Arc<std::sync::Mutex<Vec<(String, usize)>>>);
     impl crate::turn::Recorder for Compactions {
@@ -1949,7 +1959,10 @@ mod tests {
         assert_eq!(*kept.lock().expect("lock"), vec![whole.clone()], "all of it, not the part cut in the middle");
         let view = seen.lock().expect("lock")[1]["messages"][3]["content"].as_str().expect("t").to_string();
         assert!(
-            view.contains(&format!("\n… 19881 lines not shown ({} characters in all). It is kept as r1:", whole.len())),
+            view.contains(&format!(
+                "\n… 19881 of 20001 lines not shown ({} characters in all). It is kept as r1:",
+                whole.len()
+            )),
             "{view}"
         );
         assert!(view.ends_with("\n19999\n20000"), "its last lines, as the whole has them");
@@ -1985,6 +1998,30 @@ mod tests {
         let last = read.lines().rev().nth(1).and_then(|l| l.trim_start().split_once('\t')).expect("a line").0;
         let next: usize = last.parse::<usize>().expect("n") + 1;
         assert!(read.ends_with(&format!("… lines 1-{last} of 2000 shown; read on with offset {next}.")), "{read}");
+    }
+
+    #[tokio::test]
+    async fn a_handle_a_result_names_is_reused_only_when_it_is_kept_here_at_that_size() {
+        let (_s, mut a, _d, _seen) = agent(vec![], Mode::Ask).await;
+        let kept = Arc::new(std::sync::Mutex::new(vec![]));
+        a.aside = Some(Box::new(Kept(kept.clone())));
+        let whole: String = (1..=300).map(|i| format!("out {i}\n")).collect();
+        assert_eq!(a.handle_for(&whole).as_deref(), Some("r1"));
+        let view = context::aside_view(&whole, "r1", None);
+        assert_eq!(a.handle_for(&view).as_deref(), Some("r1"), "the view's own handle");
+        assert_eq!(a.handle_for(&context::condensed(&view, Some("r1"))).as_deref(), Some("r1"));
+        assert_eq!(kept.lock().expect("lock").len(), 1, "nothing kept twice");
+        // A view naming a handle this session does not keep (history written in from elsewhere): kept anew, under a
+        // name of its own, so no later result is given that name for other text.
+        let stranger = context::aside_view(&whole, "r7", None);
+        assert_eq!(a.handle_for(&stranger).as_deref(), Some("r2"));
+        // One naming a handle kept here, but of another size: another result's, kept anew too.
+        let other: String = (1..=300).map(|i| format!("other {i}\n")).collect();
+        let wrong = context::aside_view(&other, "r1", None);
+        assert_eq!(a.handle_for(&wrong).as_deref(), Some("r3"));
+        let c = context::condensed(&view, Some("r9"));
+        assert_eq!(a.handle_for(&c).as_deref(), Some("r4"));
+        assert_eq!(*kept.lock().expect("lock"), vec![whole, stranger, wrong, c]);
     }
 
     #[tokio::test]

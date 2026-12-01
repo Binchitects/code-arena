@@ -1117,6 +1117,9 @@ impl ca_agent::Aside for StoreRecorder {
     fn keep(&mut self, text: &str) -> Option<String> {
         self.store.lock().ok()?.keep_result(&self.session, text).ok()
     }
+    fn kept_len(&self, handle: &str) -> Option<usize> {
+        self.store.lock().ok()?.result_len(&self.session, handle).ok()?
+    }
 }
 
 pub fn open_store(app: &App) -> anyhow::Result<Store> {
@@ -2155,7 +2158,9 @@ mod tests {
         let used = big(&seen[3]);
         assert!(
             used.starts_with("(Summarised")
-                && used.ends_with("kept whole as r1: read_result {\"id\":\"r1\"} reads it again.)"),
+                && used
+                    .contains("\n(It is kept whole as r1: read_result {\"id\":\"r1\"} reads it again; its lines 81-")
+                && used.ends_with("{\"id\":\"r1\",\"find\":\"text\"} gives the lines that hold some text.)"),
             "{used}"
         );
         assert!(

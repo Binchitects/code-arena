@@ -59,6 +59,10 @@ impl Aside for Kept {
         self.0.push(text.to_string());
         Some(format!("r{}", self.0.len()))
     }
+    fn kept_len(&self, handle: &str) -> Option<usize> {
+        let n: usize = handle.strip_prefix('r')?.parse().ok()?;
+        self.0.get(n.checked_sub(1)?).map(String::len)
+    }
 }
 
 struct Quiet;
