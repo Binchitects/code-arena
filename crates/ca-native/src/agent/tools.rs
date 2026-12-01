@@ -315,9 +315,16 @@ fn line(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
         })
     });
     let shown = create_memo(move |_| calls::shows(mode.get(), answer.open.get()));
+    // A line of one call that failed says so itself ("Ran make · exit 2"): its card is pinned only while the line is
+    // not drawn (hidden).
     let pins = create_memo(move |_| {
-        let r = running.get();
-        calls.with(|cs| calls::pinned(&refs(cs), r).into_iter().map(|k| (cs[k].0, cs[k].1)).collect::<Vec<_>>())
+        let (r, drawn) = (running.get(), shown.get().0);
+        calls.with(|cs| {
+            if drawn && cs.len() == 1 {
+                return Vec::new();
+            }
+            calls::pinned(&refs(cs), r).into_iter().map(|k| (cs[k].0, cs[k].1)).collect::<Vec<_>>()
+        })
     });
     let chips = create_memo(move |_| calls.with(|cs| calls::chips(&refs(cs))));
     // The icon: the tool's for one call, else a line's; and the first command, for the terminal icon.

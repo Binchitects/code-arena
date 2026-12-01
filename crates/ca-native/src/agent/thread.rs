@@ -1270,6 +1270,48 @@ mod tests {
     }
 
     #[test]
+    fn a_steps_lines_open_state_is_as_it_was_left_once_the_step_is_let_go_and_drawn_again() {
+        use std::rc::Rc;
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        let drawn = || ui.items.with_untracked(|l| l[drawn_at(l, f.from.get_untracked())..].len());
+        let l = turns(ui, 6, 20 * 1024);
+        // The first turn's answer: its line opened by the person, its second card too.
+        let Kind::Assistant(first) = l[1].kind else { panic!("an answer") };
+        first.tools.set(vec![
+            crate::model::Tool {
+                name: "run_shell".into(),
+                done: true,
+                ok: true,
+                ..Default::default()
+            };
+            2
+        ]);
+        first.open.set(Some(true));
+        first.cards.update(|c| {
+            c.insert(1);
+        });
+        ui.items.set(l);
+        // Read at its end: the turn ends and its oldest steps are let go (their views gone), then drawn again.
+        change(f.stick, true);
+        f.content.set(90000.0);
+        crate::ext::taken(ui, &json!({"type": "turn_end", "ok": true}), &send);
+        assert_eq!(drawn(), 4, "the first turn let go");
+        change(f.stick, false);
+        f.above.set(None);
+        show_earlier(ui, &send);
+        f.above.set(None);
+        show_earlier(ui, &send);
+        assert_eq!(drawn(), 12, "drawn again");
+        assert_eq!(
+            (first.open.get_untracked(), first.cards.get_untracked().into_iter().collect::<Vec<_>>()),
+            (Some(true), vec![1])
+        );
+    }
+
+    #[test]
     fn the_thread_is_trimmed_only_while_read_at_its_end_and_show_earlier_draws_what_it_kept_first() {
         use std::cell::RefCell;
         use std::rc::Rc;
