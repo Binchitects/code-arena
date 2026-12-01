@@ -31,6 +31,7 @@ const THE_TURNS: &[&str] = &[
     "tool_end",
     "tool_progress",
     "step_end",
+    "steps_compacted",
     "ask",
     "answered",
     "queued",

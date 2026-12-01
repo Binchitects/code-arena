@@ -133,6 +133,7 @@ pub const TAKEN: &[&str] = &[
     "tool_waiting",
     "tool_progress",
     "step_end",
+    "steps_compacted",
     "ask",
     "answered",
     "queued",

@@ -66,6 +66,10 @@ pub trait Events: Send {
     /// with its answer (Code Arena's estimate when the model said nothing), the window's size, and where it
     /// compacts (a share of the window; none: only when a request would not fit).
     fn step_window(&mut self, _used: u64, _size: u64, _compact_at: Option<u64>) {}
+    /// The turn's earlier steps were summarized and the summary kept with the session, as a compaction: its last
+    /// `steps` steps are kept as they were, so the compaction's mark goes before them (a session read back has it
+    /// there).
+    fn steps_compacted(&mut self, _summary: &str, _steps: usize) {}
 }
 
 /// How often the answer being written is kept as a draft (the session's store; the web chat).
@@ -1077,6 +1081,12 @@ impl Agent {
                 )
             };
             r.compacted(&text, kept_recorded);
+            let steps = (keep_from..self.history.len())
+                .filter(|&i| {
+                    !self.notes.get(i).copied().unwrap_or(false) && self.history[i].role == ca_llm::Role::Assistant
+                })
+                .count();
+            events.steps_compacted(&text, steps);
         }
         let kept: Vec<Message> = self.history.drain(keep_from..).collect();
         let kept_notes: Vec<bool> = if self.notes.len() > keep_from {
@@ -2263,11 +2273,24 @@ mod tests {
         ));
         let done = Arc::new(std::sync::Mutex::new(vec![]));
         a.recorder = Some(Box::new(Compactions(done.clone())));
-        a.turn("what do the notes say?", &mut Quiet).await.expect("turn");
+        struct Folded(Vec<(String, usize)>);
+        impl Events for Folded {
+            fn steps_compacted(&mut self, summary: &str, steps: usize) {
+                self.0.push((summary.to_string(), steps));
+            }
+        }
+        let mut folded = Folded(vec![]);
+        a.turn("what do the notes say?", &mut folded).await.expect("turn");
         let done = done.lock().expect("lock");
-        let (kept, _) = done.last().expect("kept");
+        let (kept, messages) = done.last().expect("kept");
         assert!(kept.starts_with("They said hi.\n\n## The person's message"), "{kept}");
         assert!(!kept.contains("An old plan"), "{kept}");
+        // The faces are told it as it is kept, with how many of the turn's steps (each an answer and its calls'
+        // results) come after its mark.
+        assert_eq!(folded.0.len(), done.len());
+        let (said, steps) = folded.0.last().expect("said");
+        assert_eq!(said, kept);
+        assert!(*steps >= 1 && *steps <= *messages, "{steps} steps of {messages} messages kept");
     }
 
     #[tokio::test]

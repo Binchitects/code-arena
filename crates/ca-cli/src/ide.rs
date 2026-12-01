@@ -419,6 +419,9 @@ impl Events for PageEvents {
     fn step_window(&mut self, used: u64, size: u64, compact_at: Option<u64>) {
         self.window = Some(json!({"used": used, "size": size, "compact_at": compact_at}));
     }
+    fn steps_compacted(&mut self, summary: &str, steps: usize) {
+        send(&self.out, json!({"type": "steps_compacted", "summary": summary, "steps": steps}));
+    }
     fn step_end(&mut self) {
         self.thought_ends(false);
         let mut v = json!({"type": "step_end"});
