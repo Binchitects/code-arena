@@ -34,6 +34,10 @@ bincode.workspace = true
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
 
+[features]
+# A fake browser (a DevTools WebSocket that answers as Chrome does), for the tests of the crates that use this one.
+fake = []
+
 [dev-dependencies]
 tempfile.workspace = true
 

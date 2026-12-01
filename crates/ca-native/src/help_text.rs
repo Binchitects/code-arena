@@ -317,7 +317,7 @@ pub fn part_of(id: &str) -> Option<&'static Part> {
 }
 
 /// The part a view is, for the '?' in its title: none for the views the help does not tell of yet (Plan, Memory,
-/// Harness); the Outline is the Explorer's, the Context the chat's.
+/// Harness, Browser); the Outline is the Explorer's, the Context the chat's.
 pub fn part_of_view(v: View) -> Option<&'static Part> {
     use View::*;
     let id = match v {
@@ -339,7 +339,7 @@ pub fn part_of_view(v: View) -> Option<&'static Part> {
         DebugConsole => "console",
         Output => "output",
         Ports => "ports",
-        Plan | Memory | Harness => return None,
+        Plan | Memory | Harness | Browser => return None,
     };
     part_of(id)
 }
@@ -643,9 +643,9 @@ mod tests {
     }
 
     #[test]
-    fn each_view_but_three_is_a_part_of_the_help() {
+    fn each_view_but_four_is_a_part_of_the_help() {
         let told: Vec<View> = crate::layout::VIEWS.into_iter().filter(|v| part_of_view(*v).is_none()).collect();
-        assert_eq!(told, [View::Plan, View::Memory, View::Harness]);
+        assert_eq!(told, [View::Plan, View::Memory, View::Harness, View::Browser]);
         assert_eq!(part_of_view(View::Scm).map(|p| p.name), Some("Source control"));
         assert_eq!(part_of_view(View::Outline).map(|p| p.id), Some("explorer"));
     }

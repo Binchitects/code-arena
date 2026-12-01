@@ -16,6 +16,7 @@ mod ide_arena;
 mod ide_attach;
 mod ide_automation;
 mod ide_banners;
+mod ide_browser;
 mod ide_chat;
 mod ide_complete;
 mod ide_dap;
@@ -266,6 +267,8 @@ fn main() {
             }
         }
     });
+    // A browser the agent opened is in a process group of its own: ended here, as exit drops nothing.
+    ca_tools::browser::kill_all();
     std::process::exit(code);
 }
 

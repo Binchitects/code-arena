@@ -786,8 +786,10 @@ pub(crate) fn status(p: &Prepared, sh: &Shared) -> Value {
     v
 }
 
-/// A browser in app mode (a window of its own, its own profile), else the system's way to open an address.
-fn open(url: &str, data: &Path) -> String {
+/// A browser in app mode (a window of its own, its own profile): `browser.executable`, else the first Chrome,
+/// Chromium, Edge or Brave found (`ca_tools::browser::candidates`, the list the agent's browser and the diagrams
+/// take theirs from); else the system's way to open an address.
+fn open(url: &str, data: &Path, executable: Option<&str>) -> String {
     let profile = data.join("ide-profile");
     let app_args = |b: &str| {
         (
@@ -795,20 +797,15 @@ fn open(url: &str, data: &Path) -> String {
             vec![format!("--app={url}"), format!("--user-data-dir={}", profile.display()), "--no-first-run".into()],
         )
     };
-    let mut tries: Vec<(String, Vec<String>)> = Vec::new();
+    let found = match executable.map(str::trim).filter(|e| !e.is_empty()) {
+        Some(e) => ca_tools::browser::find(Some(e)).into_iter().collect(),
+        None => ca_tools::browser::candidates(std::env::var_os("PATH").as_deref()),
+    };
+    let mut tries: Vec<(String, Vec<String>)> = found.iter().map(|b| app_args(&b.to_string_lossy())).collect();
     if cfg!(target_os = "macos") {
-        for b in [
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        ] {
-            if Path::new(b).exists() {
-                tries.push(app_args(b));
-            }
-        }
         tries.push(("open".into(), vec![url.into()]));
     } else if cfg!(windows) {
+        // Through the system's App Paths, which know a browser installed where it was not looked for.
         for b in ["msedge", "chrome", "brave"] {
             tries.push((
                 "cmd".into(),
@@ -817,14 +814,6 @@ fn open(url: &str, data: &Path) -> String {
         }
         tries.push(("cmd".into(), vec!["/C".into(), "start".into(), String::new(), url.into()]));
     } else {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        for b in
-            ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"]
-        {
-            if std::env::split_paths(&path).any(|d| d.join(b).is_file()) {
-                tries.push(app_args(b));
-            }
-        }
         tries.push(("xdg-open".into(), vec![url.into()]));
     }
     for (program, args) in tries {
@@ -1218,7 +1207,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
             ui.say(&ui.dim(&format!("(the address is kept in {}; Ctrl+C stops the IDE)", f.display())));
         }
         if *open_it {
-            match open(url, &app.paths.data) {
+            match open(url, &app.paths.data, app.settings.string(&ca_settings::schema::BROWSER_EXECUTABLE).as_deref()) {
                 b if b.is_empty() => ui.say(&ui.yellow("No browser could be opened here: open the address above.")),
                 b => ui.say(&ui.dim(&format!("Opened with {b}."))),
             }
@@ -1258,10 +1247,14 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                 send(&out, json!({"type": "stop_asked"}));
                 std::thread::spawn(move || {
                     std::thread::sleep(STOP_ASKED_END);
+                    ca_tools::browser::kill_all();
                     std::process::exit(128 + first);
                 });
                 tokio::select! {
-                    again = asked.recv() => if let Some(sig) = again { std::process::exit(128 + sig) },
+                    again = asked.recv() => if let Some(sig) = again {
+                        ca_tools::browser::kill_all();
+                        std::process::exit(128 + sig)
+                    },
                     _ = tokio::time::sleep(STOP_ASKED_QUIT) => {
                         let _ = post.send(json!({"type": "quit"}));
                     }
@@ -1270,6 +1263,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                 let _ = post.send(json!({"type": "quit"}));
             }
             if let Some(sig) = asked.recv().await {
+                ca_tools::browser::kill_all();
                 std::process::exit(128 + sig);
             }
         });
@@ -1426,6 +1420,7 @@ async fn shutdown(p: &Prepared, sh: &Shared) {
     if let Some(j) = &p.agent.ctx.jobs {
         j.stop_all();
     }
+    p.agent.ctx.browser.shut().await;
     let areas = sh.clone();
     let _ = tokio::task::spawn_blocking(move || crate::ide_trust::stop_all(&areas, crate::ide_trust::Why::Quit)).await;
     // The look kept last is on disk before `bye` (one being written is waited for).

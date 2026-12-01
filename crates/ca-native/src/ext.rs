@@ -134,6 +134,7 @@ pub const MODULES: &[Module] = &[
     module!(assistants),
     module!(automation),
     module!(banners),
+    module!(browser_view),
     module!(bidi),
     module!(checklists),
     module!(citations),

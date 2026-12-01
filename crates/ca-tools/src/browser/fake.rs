@@ -340,7 +340,7 @@ fn answer(st: &Mutex<State>, v: &Value) -> Vec<Value> {
             "IO.read" => {
                 let n = s.calls.iter().filter(|c| c.method == "IO.read").count();
                 Ok(if n == 1 {
-                    json!({"data": crate::browser::trace::tests::TRACE, "eof": false})
+                    json!({"data": crate::browser::trace::TRACE, "eof": false})
                 } else {
                     json!({"data": "", "eof": true})
                 })

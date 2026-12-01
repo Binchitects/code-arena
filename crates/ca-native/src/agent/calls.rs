@@ -116,7 +116,7 @@ pub fn icon_of(name: &str) -> &'static str {
         "plan" | "goal_check" => "checklist",
         "task" => "hubot",
         "skill" => "book",
-        n if n.starts_with("web") => "globe",
+        n if n.starts_with("web") || n.starts_with("browser_") => "globe",
         _ => "tools",
     }
 }

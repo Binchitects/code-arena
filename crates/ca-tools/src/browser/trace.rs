@@ -155,13 +155,10 @@ pub fn summary(trace: &Value) -> String {
     lines.join("\n")
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-
-    /// A small trace: a navigation, two paint candidates, two shifts (one after an input), a long task and two
-    /// requests.
-    pub const TRACE: &str = r#"{"traceEvents":[
+/// A small trace: a navigation, two paint candidates, two shifts (one after an input), a long task and two
+/// requests (what the fake browser gives).
+#[cfg(any(test, feature = "fake"))]
+pub const TRACE: &str = r#"{"traceEvents":[
         {"name":"thread_name","ph":"M","pid":1,"tid":7,"args":{"name":"CrRendererMain"}},
         {"name":"navigationStart","ph":"R","pid":1,"tid":7,"ts":1000000,"args":{}},
         {"name":"firstContentfulPaint","ph":"I","pid":1,"tid":7,"ts":1350000,"args":{}},
@@ -177,6 +174,10 @@ pub(crate) mod tests {
         {"name":"ResourceSendRequest","ph":"I","pid":1,"tid":7,"ts":1060000,"args":{"data":{"requestId":"b","url":"http://localhost:3000/big.js"}}},
         {"name":"ResourceFinish","ph":"I","pid":1,"tid":7,"ts":1090000,"args":{"data":{"requestId":"b","encodedDataLength":524288}}}
     ]}"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     #[test]
     fn a_trace_is_said_short() {

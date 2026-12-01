@@ -10,8 +10,8 @@
 //! person, outside the commands' sandbox, as the MCP servers do; dropped, it is killed with its helpers.
 
 pub mod cdp;
-#[cfg(test)]
-pub(crate) mod fake;
+#[cfg(any(test, feature = "fake"))]
+pub mod fake;
 pub mod launch;
 #[cfg(test)]
 mod live;

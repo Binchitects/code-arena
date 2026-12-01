@@ -359,6 +359,8 @@ pub struct Shared {
     pub plan: Arc<ca_tools::plan::PlanBook>,
     pub goals: Arc<ca_agent::goal::GoalBook>,
     pub jobs: Option<Arc<ca_tools::jobs::Jobs>>,
+    /// The folder's browser, the one the agent's browser tools drive.
+    pub browser: Arc<ca_tools::browser::Browsers>,
     pub memory: Arc<ca_memory::Memory>,
     pub servers: crate::servers::Servers,
     /// The session's chat in Arena, when it is kept there.
@@ -425,6 +427,7 @@ impl Shared {
             plan: p.agent.ctx.plan.clone(),
             goals: p.goals.clone(),
             jobs: p.agent.ctx.jobs.clone(),
+            browser: p.agent.ctx.browser.clone(),
             memory: p.memory.clone(),
             servers: p.servers.clone(),
             sync: p.sync.clone(),
@@ -719,6 +722,7 @@ macro_rules! listed {
             ide_attach,
             ide_automation,
             ide_banners,
+            ide_browser,
             ide_chat,
             ide_complete,
             ide_dap,
