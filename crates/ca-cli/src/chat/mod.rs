@@ -224,7 +224,8 @@ fn help() -> &'static str {
 /arena-agents [run N] your agents in Arena (Agent Studio); run one, told when it ends\n\
 /arena-tasks [run N|runs N] your scheduled tasks in Arena; run one now, or its last runs\n\
 /goal [TEXT | pause | resume | cancel | drop N]  goal mode: the agent works until TEXT is met; --check CMD or --when
-                      CONDITION says how it is checked; --steps N --minutes N --tokens N its limits (none: until met)\n\
+                      CONDITION says how it is checked; until met unless --steps N --minutes N --tokens N give limits
+                      (only those given count; --until-met drops them)\n\
 /commit [yes|no]      commits of the working tree's changes, grouped and written by the model; yes makes them\n\
 /loop [EVERY [--edits] PROMPT | stop N]  run PROMPT every 30m (2h, 1d) as a background sub-agent while the session is open\n\
 /hooks [trust]        the hooks that run; trust runs the project's own\n\

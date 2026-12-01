@@ -295,8 +295,8 @@ fn host(ui: Ui, send: Send) -> AnyView {
                  every one is met."
                     .into()
             } else {
-                "The agent keeps working, turn after turn, until the check passes or the budget is spent, then says \
-                 how it checked."
+                "The agent keeps working, turn after turn, until the check passes (or a limit you gave is spent), \
+                 then says how it checked."
                     .into()
             }
         },
