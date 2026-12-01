@@ -20,8 +20,9 @@ use floem::kurbo::{Point, Rect};
 use floem::reactive::{RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith};
 use floem::style::{CursorStyle, Position, TextOverflow};
 use floem::views::{Decorators, dyn_container, dyn_stack, h_stack, label, scroll, stack, v_stack};
-use floem::{IntoView, View as _};
+use floem::{IntoView, View as _, ViewId};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 use crate::icons::icon;
 use crate::model::{Item, Kind, turn_of};
@@ -81,6 +82,9 @@ struct Follow {
     /// The block's blink and the dots' count, and whether their timer runs.
     tick: RwSignal<u32>,
     ticking: RwSignal<bool>,
+    /// The view of each item drawn, by the item's id: how high it is laid out is read from it when steps are let go
+    /// (read untracked only: nothing is told when it changes).
+    views: RwSignal<HashMap<u64, ViewId>>,
 }
 
 impl crate::ext::State for Follow {
@@ -103,6 +107,7 @@ impl crate::ext::State for Follow {
             phase: s.create_rw_signal(Phase::Idle),
             tick: s.create_rw_signal(0),
             ticking: s.create_rw_signal(false),
+            views: s.create_rw_signal(HashMap::new()),
         }
     }
 }
@@ -261,17 +266,51 @@ fn first_drawn(f: Follow, items: &[Item]) -> usize {
     if f.made.get_untracked() { trimmed(items, at, DRAWN_MOST) } else { at }
 }
 
+/// Where the items drawn (from `now` on) may begin at the latest so that those from there cover `px` of the thread's
+/// end as laid out (`height`: how high an item drawn is): at the step of the item that reaches `px` above the end.
+/// What is read at the end and a screen above it is never let go, however much it weighs. An item not laid out yet
+/// counts nothing, so more is kept, never less.
+pub fn on_screen(items: &[Item], now: usize, px: f64, height: impl Fn(&Item) -> f64) -> usize {
+    if px <= 0.0 {
+        return items.len();
+    }
+    let mut sum = 0.0;
+    for n in (now..items.len()).rev() {
+        sum += height(&items[n]) + GAP;
+        if sum >= px {
+            return step_at(items, n).max(now);
+        }
+    }
+    now
+}
+
+/// How high the item `id` is laid out (0: not drawn, or not laid out yet).
+fn laid(f: Follow, id: u64) -> f64 {
+    #[cfg(test)]
+    if let Some(h) = tests::HEIGHT.get() {
+        return h;
+    }
+    f.views.with_untracked(|v| v.get(&id).and_then(ViewId::get_size).map_or(0.0, |s| s.height))
+}
+
+/// Where the items drawn begin once trimmed from `now` (where they begin now): the last steps that weigh the most,
+/// but never past what covers the viewport and a screen above it (`seen` high, read at the end).
+fn trim_to(items: &[Item], now: usize, from: usize, seen: f64, height: impl Fn(&Item) -> f64) -> usize {
+    trimmed(items, from, DRAWN_MOST).min(on_screen(items, now, 2.0 * seen, height))
+}
+
 /// While the thread is read at its end, only its last steps are drawn (a turn begun, a step of it ended, the turn
 /// ended, the thread made again). Steps go only once those drawn weigh `slack` more than the most: while a turn runs,
-/// some at a time, not one at each step.
+/// some at a time, not one at each step. Never those on screen or a screen above it ([`on_screen`]).
 fn trim(ui: Ui, slack: usize) {
     let f = ui.state::<Follow>();
     if !f.stick.get_untracked() || f.above.get_untracked().is_some() || f.asked.get_untracked().is_some() {
         return;
     }
+    let seen = f.seen.get_untracked();
     let (now, at, drawn) = ui.items.with_untracked(|l| {
         let now = first_drawn(f, l);
-        let at = trimmed(l, drawn_at(l, f.from.get_untracked()), DRAWN_MOST);
+        let at = trim_to(l, now, drawn_at(l, f.from.get_untracked()), seen, |i| laid(f, i.id));
         let drawn = if slack > 0 && at > now { l[now..].iter().map(weight).sum() } else { 0 };
         (now, at, drawn)
     });
@@ -283,6 +322,14 @@ fn trim(ui: Ui, slack: usize) {
     // out at no other height for being named so.
     if at > now {
         f.trimming.set(true);
+        // The views let go are no longer read.
+        ui.items.with_untracked(|l| {
+            f.views.update(|v| {
+                for i in &l[now..at] {
+                    v.remove(&i.id);
+                }
+            })
+        });
     }
     change(f.from, from);
 }
@@ -422,7 +469,15 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
                         ui.items.with(|l| l[first_drawn(f, l)..].to_vec())
                     },
                     |i: &Item| i.id,
-                    move |i: Item| item(ui, i, send.clone()),
+                    move |i: Item| {
+                        let id = i.id;
+                        let view = item(ui, i, send.clone()).into_any();
+                        let at = view.id();
+                        f.views.update(|v| {
+                            v.insert(id, at);
+                        });
+                        view
+                    },
                 )
                 .style(|s| s.flex_col().width_full().gap(16.0)),
                 tail(ui),
@@ -438,13 +493,7 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
                 // A press in the thread (a block's Wrap Lines, a selection) is the person's: the place is no longer
                 // kept from what was put above.
                 .on_event_cont(floem::event::EventListener::PointerDown, move |_| change(f.above, None))
-                .on_scroll(move |r: Rect| {
-                    // The height the viewport was just held within: the list as laid out now. The scroll view says
-                    // where it is before the list says its new height (`on_resize`, after it), so the height last told
-                    // is a pass old when the list shrank under it.
-                    let laid = list_id.get_size().map_or_else(|| f.content.get_untracked(), |s| s.height);
-                    scrolled_to(ui, r, laid);
-                })
+                .on_scroll(move |r: Rect| scrolled_to(ui, r, list_id.get_size()))
                 .scroll_to(move || {
                     let (n, y) = f.to.get();
                     (n > 0).then_some(Point::new(0.0, y))
@@ -456,12 +505,21 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
     .style(move |s| s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0).width_full())
 }
 
-/// The thread's viewport moved or changed size (`r`), within content `laid` high as laid out now: whether it still
-/// follows and where it goes; read back up to within a screen of its top, the steps kept above are drawn (the
-/// session's earlier turns are asked for by 'Show earlier' only).
-fn scrolled_to(ui: Ui, r: Rect, laid: f64) {
+/// The thread's viewport moved or changed size (`r`), within the list as laid out now (`size`; none: not laid out,
+/// its height as last told): whether it still follows and where it goes; read back up to within a screen of its top,
+/// the steps kept above are drawn (the session's earlier turns are asked for by 'Show earlier' only).
+///
+/// The height is the list's as laid out when the scroll view holds the viewport within it: the scroll view says where
+/// it is before the list says its new height (`on_resize`, after it), so the height last told is a pass old when the
+/// list shrank under it.
+fn scrolled_to(ui: Ui, r: Rect, size: Option<floem::kurbo::Size>) {
     let f = ui.state::<Follow>();
-    let up = r.y0 < f.top.get_untracked() - 0.5;
+    let told = f.content.get_untracked();
+    let laid = size.map_or(told, |s| s.height);
+    // Held within content that shrank under it, its bottom at the new end, the viewport moved up by itself: that is
+    // not the person reading back, and draws nothing more.
+    let clamped = laid < told - 0.5 && (r.y1 - laid).abs() < 1.0;
+    let up = !clamped && r.y0 < f.top.get_untracked() - 0.5;
     if let Some(y) = f.moved(r, laid) {
         f.scroll_to(y);
     }
@@ -803,6 +861,7 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             // their last turns, never every turn kept.
             f.made.set(true);
             change(f.from, None);
+            f.views.update(HashMap::clear);
             change(f.phase, if m["running"] == true { Phase::Working } else { Phase::Idle });
             f.follow_on();
         }
@@ -834,6 +893,16 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// How high each item is laid out in a test (none: as its view says, which a test has not laid out).
+        pub static HEIGHT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// The list as laid out `h` high.
+    fn laid_out(h: f64) -> Option<floem::kurbo::Size> {
+        Some(floem::kurbo::Size::new(800.0, h))
+    }
 
     #[test]
     fn earlier_turns_keep_the_place_read_through_each_pass_of_their_layout() {
@@ -882,32 +951,41 @@ mod tests {
 
     #[test]
     fn a_followed_thread_stays_followed_over_many_steps_though_it_shrinks_before_its_new_height_is_told() {
-        let f = Ui::new().state::<Follow>();
+        let ui = Ui::new();
+        let f = ui.state::<Follow>();
         let seen = 624.0;
+        // The scroll view says where the viewport is, with the list as laid out then (as `on_scroll` does): whether
+        // the thread was then sent somewhere.
+        let scrolled = |top: f64, laid: f64| {
+            let (asked, _) = f.to.get_untracked();
+            scrolled_to(ui, viewport(top, seen), laid_out(laid));
+            f.to.get_untracked().0 != asked
+        };
         // A thread taller than its viewport, read at its end.
         let mut content = 2000.0;
         assert_eq!(f.resized(content), Some(content));
-        assert_eq!(f.moved(viewport(content - seen, seen), content), None);
+        assert!(!scrolled(content - seen, content));
         for step in 0..300 {
             // A paragraph streams: the list grows, says so, and is taken to its end; the scroll view says where.
             for _ in 0..5 {
                 content += 19.5;
                 let y = f.resized(content).expect("followed: to the new end");
-                assert_eq!(f.moved(viewport(y - seen, seen), content), None);
+                assert!(!scrolled(y - seen, content));
             }
             // Its call begins and the line under the thread goes (48 px less): the scroll view holds the viewport
-            // within the shorter content and says so first, the list's new height comes after it.
+            // within the shorter content and says so first, with the list as laid out; the list's new height is told
+            // after it.
             content -= 48.0;
-            assert_eq!(f.moved(viewport(content - seen, seen), content), None);
+            assert!(!scrolled(content - seen, content));
             assert_eq!(f.resized(content), Some(content));
             // Two ended calls fold into one line (30 px less), told the same way.
             content -= 30.0;
-            f.moved(viewport(content - seen, seen), content);
+            scrolled(content - seen, content);
             f.resized(content);
             assert!(f.stick.get_untracked(), "followed after step {step}");
         }
         // One wheel step up is still the person reading back.
-        assert_eq!(f.moved(viewport(content - seen - 40.0, seen), content), None);
+        assert!(!scrolled(content - seen - 40.0, content));
         assert!(!f.stick.get_untracked());
     }
 
@@ -1088,7 +1166,12 @@ mod tests {
     }
 
     /// One turn of `n` steps as it streams, each its words, its end and its call: what the session says.
-    fn long_turn(ui: Ui, send: &Send, n: usize, mut each: impl FnMut(usize)) {
+    fn long_turn(ui: Ui, send: &Send, n: usize, each: impl FnMut(usize)) {
+        long_turn_of(ui, send, n, 1, 300, each);
+    }
+
+    /// The same, each step's `calls` calls giving `output` bytes each.
+    fn long_turn_of(ui: Ui, send: &Send, n: usize, calls: usize, output: usize, mut each: impl FnMut(usize)) {
         let take = |m: Value| ui.take(&m, send);
         take(json!({"type": "user", "text": format!("longturn {n}"), "q": 1}));
         take(json!({"type": "turn_start"}));
@@ -1098,10 +1181,55 @@ mod tests {
             }
             each(s);
             take(json!({"type": "step_end"}));
-            let id = format!("lt-{s}");
-            take(json!({"type": "tool_start", "id": id, "name": "run_shell", "subject": "ls"}));
-            take(json!({"type": "tool_end", "id": id, "name": "run_shell", "ok": true, "text": "o".repeat(300)}));
+            for c in 0..calls {
+                let id = format!("lt-{s}-{c}");
+                take(json!({"type": "tool_start", "id": id, "name": "run_shell", "subject": "ls"}));
+                take(
+                    json!({"type": "tool_end", "id": id, "name": "run_shell", "ok": true, "text": "o".repeat(output)}),
+                );
+            }
         }
+    }
+
+    #[test]
+    fn steps_that_weigh_much_but_draw_little_are_kept_while_on_screen_or_a_screen_above_it() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        // A viewport 620 high, each item laid out 60 high (a paragraph and a line of folded calls): a step of five
+        // calls of 4 KB each weighs some 26 KB, so by weight alone two steps would be drawn, 150 px of 620.
+        let seen = 620.0;
+        f.seen.set(seen);
+        HEIGHT.set(Some(60.0));
+        let covered = || {
+            let (at, _) = drawn_of(ui);
+            let drawn = ui.items.with_untracked(|l| l.len() - at);
+            (drawn as f64 * (60.0 + GAP), at)
+        };
+        let mut trimmed_once = false;
+        long_turn_of(ui, &send, 120, 5, 4096, |_| {
+            let (px, at) = covered();
+            trimmed_once |= at > 0;
+            assert!(px >= 2.0 * seen || at == 0, "{px} px drawn from {at}: the screen and one above it");
+        });
+        ui.take(&json!({"type": "turn_end", "ok": true}), &send);
+        let (px, at) = covered();
+        assert!(trimmed_once && at > 0, "steps went all the same");
+        assert!(px >= 2.0 * seen, "{px} px drawn at the end");
+        // Not many more than that: what is above it still goes.
+        assert!(px < 2.0 * seen + 4.0 * (60.0 + GAP), "{px} px drawn");
+        // Jump to the latest lets go the same way.
+        HEIGHT.set(None);
+        // Laid out nowhere (not drawn yet): nothing is known to be off screen, so nothing more goes.
+        let l = turns(ui, 6, 20 * 1024);
+        assert_eq!(on_screen(&l, 2, 1240.0, |_| 0.0), 2);
+        assert_eq!(on_screen(&l, 2, 0.0, |_| 0.0), l.len(), "no viewport yet: weight alone");
+        // One tall step covers it alone: drawn from its own start (its request not).
+        assert_eq!(on_screen(&l, 0, 1240.0, |i| if i.id == 12 { 5000.0 } else { 40.0 }), 11);
+        assert_eq!(trim_to(&l, 0, 0, 620.0, |i| if i.id == 12 { 5000.0 } else { 40.0 }), 8);
+        // Short steps: those covering 1240 px are kept, though they weigh more than the most.
+        assert_eq!(trim_to(&l, 0, 0, 620.0, |_| 200.0), 6);
     }
 
     /// Where the drawn items begin, and the weight of those drawn.
@@ -1120,10 +1248,16 @@ mod tests {
         register(ui, &send);
         let mut most = 0;
         long_turn(ui, &send, 300, |_| {
-            // The step being written, its words streamed: drawn, whatever is let go.
+            // The step being written, its words just streamed: the turn's last step, and drawn, whatever is let go.
             let (at, _) = drawn_of(ui);
-            let last = ui.items.with_untracked(|l| l.len() - 1);
-            assert!(at <= last, "the step being written is drawn");
+            let (writing, last) = ui.items.with_untracked(|l| {
+                let writing = l.iter().rposition(|i| matches!(i.kind, Kind::Assistant(_))).expect("a step");
+                let Kind::Assistant(a) = &l[writing].kind else { unreachable!() };
+                assert_eq!(a.text.with_untracked(String::len), 250, "the step streamed into is the last answer");
+                assert!(!a.ended.get_untracked(), "it is being written");
+                (writing, l.len() - 1)
+            });
+            assert!(at <= writing, "the step being written is drawn: drawn from {at}, it is {writing}");
             most = most.max(last - at);
         });
         let (at, heavy) = drawn_of(ui);
@@ -1175,7 +1309,8 @@ mod tests {
             answer.set(Some("yes".into()));
         }
         assert_eq!(trimmed(&l, 0, DRAWN_MOST), all + 1);
-        // The step being written heavier than the most: drawn alone, whole.
+        // The step being written heavier than the most: by weight, drawn alone, whole (what is on screen above it
+        // is kept all the same, by the trim's other bound: [`on_screen`]).
         l.push(Item { id: 999, kind: answer(100 * 1024) });
         assert_eq!(trimmed(&l, 0, DRAWN_MOST), l.len() - 1);
     }
@@ -1193,22 +1328,31 @@ mod tests {
         // Laid out 5000 high, read at its end.
         f.trimming.set(false);
         f.resized(5000.0);
-        scrolled_to(ui, viewport(4400.0, 600.0), 5000.0);
+        scrolled_to(ui, viewport(4400.0, 600.0), laid_out(5000.0));
+        // Scrolled up a little, then the content shrinks under it to within a screen of the top (a card folds): the
+        // viewport held within it moved up by itself, and nothing more is drawn for it.
+        scrolled_to(ui, viewport(4300.0, 600.0), laid_out(5000.0));
+        assert!(!f.stick.get_untracked());
+        scrolled_to(ui, viewport(300.0, 600.0), laid_out(900.0));
+        assert_eq!(drawn_of(ui).0, at, "a clamp is not the person reading back");
+        f.resized(900.0);
+        f.resized(5000.0);
+        scrolled_to(ui, viewport(4400.0, 600.0), laid_out(5000.0));
         // A wheel step up far from the top: nothing more drawn.
-        scrolled_to(ui, viewport(3000.0, 600.0), 5000.0);
+        scrolled_to(ui, viewport(3000.0, 600.0), laid_out(5000.0));
         assert_eq!((drawn_of(ui).0, f.stick.get_untracked()), (at, false));
         // Within a screen of the top: the steps kept above are drawn, the place to be kept.
-        scrolled_to(ui, viewport(400.0, 600.0), 5000.0);
+        scrolled_to(ui, viewport(400.0, 600.0), laid_out(5000.0));
         let (more, _) = drawn_of(ui);
         assert!(more < at, "earlier steps drawn");
         // Wheeled again before they are laid out: the place is kept from where it was wheeled to, and no more is
         // drawn until they are.
-        scrolled_to(ui, viewport(360.0, 600.0), 5000.0);
+        scrolled_to(ui, viewport(360.0, 600.0), laid_out(5000.0));
         assert_eq!(drawn_of(ui).0, more);
         assert_eq!(f.resized(9000.0), Some(4360.0));
         // Laid out: wheeled up to the top again, more of them.
-        scrolled_to(ui, viewport(4300.0, 600.0), 9000.0);
-        scrolled_to(ui, viewport(200.0, 600.0), 9000.0);
+        scrolled_to(ui, viewport(4300.0, 600.0), laid_out(9000.0));
+        scrolled_to(ui, viewport(200.0, 600.0), laid_out(9000.0));
         assert!(drawn_of(ui).0 < more);
     }
 
