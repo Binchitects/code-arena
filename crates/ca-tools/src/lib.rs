@@ -1,5 +1,6 @@
 //! The agent's own tools: files, search, commands and git, inside the folders it may use.
 
+pub mod browser;
 pub mod checkpoints;
 pub mod code_index;
 pub mod commits;
@@ -121,6 +122,9 @@ pub struct Context {
     pub index: Option<Arc<code_index::CodeIndex>>,
     /// Whose work its calls are: the commands they start and the files they write are kept as that owner's.
     pub owner: Owner,
+    /// The session's browser (none running until a page is opened): its sub-agents share it, and the browser tools
+    /// are made with it.
+    pub browser: Arc<browser::Browsers>,
 }
 
 impl Context {
@@ -146,6 +150,7 @@ impl Context {
             vm_login: None,
             index: None,
             owner: Owner::default(),
+            browser: Arc::default(),
         }
     }
 }

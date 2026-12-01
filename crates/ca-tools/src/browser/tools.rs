@@ -1,0 +1,1612 @@
+//! The browser tools the model calls. Those that look (a snapshot, a screenshot, the console, the requests, the
+//! pages, a trace) are `Read`: they run in plan mode and never ask, and they never start the browser. Those that act
+//! (open, navigate, click, fill, type, press, hover, eval, emulate, a dialog's answer, close) are `Shell`: they ask
+//! as a command does. Every call's subject is the page's address (the one it opens, else the current page's, as it
+//! was when the question was asked), so a kept rule such as `browser_*(http://localhost:*)` allows them on the
+//! person's own machine; an acting call whose page went to another origin since it was asked about is refused.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine;
+use ca_llm::ToolDef;
+use serde_json::{Value, json};
+
+use super::{Browsers, Live, Page, is_local, origin, snapshot, subject_url, trace};
+use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
+
+/// The most characters a call gives back.
+const MOST: usize = 40_000;
+/// How long a navigation may take to load.
+const LOAD_LIMIT: Duration = Duration::from_secs(30);
+/// How long a page that a command is starting may take to listen.
+const LISTEN_LIMIT: Duration = Duration::from_secs(30);
+/// Where the current page's address is kept in a call's arguments, as it was when the call was asked about.
+const ON_PAGE: &str = "on_page";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Which {
+    Open,
+    Navigate,
+    Snapshot,
+    Screenshot,
+    Click,
+    Fill,
+    FillForm,
+    Type,
+    Press,
+    Hover,
+    WaitFor,
+    Eval,
+    Console,
+    Network,
+    Request,
+    Emulate,
+    Trace,
+    Dialog,
+    Pages,
+    SelectPage,
+    Close,
+}
+
+const ALL: [Which; 21] = [
+    Which::Open,
+    Which::Navigate,
+    Which::Snapshot,
+    Which::Screenshot,
+    Which::Click,
+    Which::Fill,
+    Which::FillForm,
+    Which::Type,
+    Which::Press,
+    Which::Hover,
+    Which::WaitFor,
+    Which::Eval,
+    Which::Console,
+    Which::Network,
+    Which::Request,
+    Which::Emulate,
+    Which::Trace,
+    Which::Dialog,
+    Which::Pages,
+    Which::SelectPage,
+    Which::Close,
+];
+
+/// The browser tools, made with this browser and the session's commands (whose printed addresses `browser_open`
+/// opens): none when no browser is here to start (the model is not offered them).
+pub fn tools(b: &Arc<Browsers>, jobs: Option<Arc<crate::jobs::Jobs>>) -> Vec<Arc<dyn Tool>> {
+    if b.found().is_none() {
+        return vec![];
+    }
+    ALL.into_iter()
+        .map(|which| Arc::new(BrowserTool { b: b.clone(), jobs: jobs.clone(), which }) as Arc<dyn Tool>)
+        .collect()
+}
+
+struct BrowserTool {
+    b: Arc<Browsers>,
+    jobs: Option<Arc<crate::jobs::Jobs>>,
+    which: Which,
+}
+
+fn schema(props: Value, required: &[&str]) -> Value {
+    json!({"type": "object", "properties": props, "required": required})
+}
+
+const UID: &str = "A uid from the page's last browser_snapshot.";
+
+impl BrowserTool {
+    /// Whether it acts on the current page as it was when asked about (its subject is that page's address).
+    fn on_current(&self) -> bool {
+        !matches!(self.which, Which::Open | Which::Pages | Which::SelectPage)
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for BrowserTool {
+    fn def(&self) -> ToolDef {
+        let (name, description, parameters) = match self.which {
+            Which::Open => (
+                "browser_open",
+                "Opens an address in Code Arena's own browser (a Chrome with a profile of its own, signed out, headless; the person watches it in the IDE's Browser view) and says where the page is. Without a url, the newest local address a command you started printed (a dev server run with run_shell in the background) is opened; a local address is waited for while a command still starts it. Starts the browser when none runs.",
+                schema(
+                    json!({"url": {"type": "string", "description": "The address (http://localhost:5173, a file:// path, any web address)."},
+                           "new_page": {"type": "boolean", "description": "Open it in a new page instead of the current one."}}),
+                    &[],
+                ),
+            ),
+            Which::Navigate => (
+                "browser_navigate",
+                "Takes the current page to an address, or back, forward, or reloads it, and waits for it to load.",
+                schema(
+                    json!({"url": {"type": "string", "description": "The address to go to."},
+                           "action": {"type": "string", "enum": ["back", "forward", "reload"], "description": "Instead of a url."},
+                           "ignore_cache": {"type": "boolean", "description": "With reload: load everything again."}}),
+                    &[],
+                ),
+            ),
+            Which::Snapshot => (
+                "browser_snapshot",
+                "The current page as its accessibility tree says it, a line a node with a uid each (uid=e3 button \"Sign up\"): what browser_click, browser_fill, browser_hover and browser_screenshot take. Take a new one after the page changes; uids end when it goes to another page.",
+                schema(json!({}), &[]),
+            ),
+            Which::Screenshot => (
+                "browser_screenshot",
+                "Saves a picture of the current page (what the viewport shows, the whole page, or one element) in .code-arena/media, where the person sees it, and says where.",
+                schema(
+                    json!({"full_page": {"type": "boolean", "description": "The whole page, not only what is in view."},
+                           "uid": {"type": "string", "description": "Only this element (a uid from browser_snapshot)."}}),
+                    &[],
+                ),
+            ),
+            Which::Click => (
+                "browser_click",
+                "Clicks an element (by its uid) or a point of the page, as the mouse does, and says where the page went if it went elsewhere.",
+                schema(
+                    json!({"uid": {"type": "string", "description": UID},
+                           "x": {"type": "number", "description": "Instead of a uid: the point, in CSS pixels of the viewport."},
+                           "y": {"type": "number"},
+                           "double": {"type": "boolean", "description": "A double click."},
+                           "button": {"type": "string", "enum": ["left", "right", "middle"]}}),
+                    &[],
+                ),
+            ),
+            Which::Fill => (
+                "browser_fill",
+                "Sets a field's value as a person typing it would (an input, a text area, a select by its option's value or text, a checkbox with \"true\" or \"false\", an editable element), with its input and change events.",
+                schema(
+                    json!({"uid": {"type": "string", "description": UID}, "value": {"type": "string"}}),
+                    &["uid", "value"],
+                ),
+            ),
+            Which::FillForm => (
+                "browser_fill_form",
+                "Fills several fields at once, as browser_fill does each, in order; stops at the first that fails.",
+                schema(
+                    json!({"elements": {"type": "array", "items": {"type": "object", "properties": {
+                        "uid": {"type": "string"}, "value": {"type": "string"}}, "required": ["uid", "value"]}}}),
+                    &["elements"],
+                ),
+            ),
+            Which::Type => (
+                "browser_type",
+                "Types text into the focused element (or the element of a uid, focused first), and presses Enter after it when submit.",
+                schema(
+                    json!({"text": {"type": "string"}, "uid": {"type": "string", "description": UID},
+                           "submit": {"type": "boolean", "description": "Press Enter after."}}),
+                    &["text"],
+                ),
+            ),
+            Which::Press => (
+                "browser_press",
+                "Presses a key or a combination: Enter, Tab, Escape, ArrowDown, Backspace, PageDown, F5, a letter, Control+A, Shift+Tab, Meta+K.",
+                schema(json!({"key": {"type": "string"}}), &["key"]),
+            ),
+            Which::Hover => (
+                "browser_hover",
+                "Moves the mouse over an element (by its uid), as for a menu or a tooltip.",
+                schema(json!({"uid": {"type": "string", "description": UID}}), &["uid"]),
+            ),
+            Which::WaitFor => (
+                "browser_wait_for",
+                "Waits until a text is on the current page (at most the timeout), and says whether it came.",
+                schema(
+                    json!({"text": {"type": "string"},
+                           "timeout_ms": {"type": "integer", "description": "How long to wait at most (10000 when not said, 60000 at most)."}}),
+                    &["text"],
+                ),
+            ),
+            Which::Eval => (
+                "browser_eval",
+                "Runs JavaScript in the current page and gives its result as JSON: a function (() => document.title, async () => …), called and awaited, or an expression.",
+                schema(json!({"function": {"type": "string"}}), &["function"]),
+            ),
+            Which::Console => (
+                "browser_console",
+                "The current page's console: what it logged, the errors it threw, and what the browser said of it (a failed request, a blocked script), since it last loaded unless all.",
+                schema(
+                    json!({"level": {"type": "string", "enum": ["error", "warning", "info", "log", "debug"], "description": "Only this level and worse."},
+                           "all": {"type": "boolean", "description": "Also before the page last loaded."},
+                           "last": {"type": "integer", "description": "How many lines at most, the newest (100 when not said)."}}),
+                    &[],
+                ),
+            ),
+            Which::Network => (
+                "browser_network",
+                "The current page's requests since it last loaded (all: since it opened): number, method, status, kind, size and address. browser_request gives one whole.",
+                schema(
+                    json!({"filter": {"type": "string", "description": "Only addresses that contain this."},
+                           "kind": {"type": "string", "description": "Only this kind: Document, Script, Stylesheet, Image, XHR, Fetch, Font, WebSocket..."},
+                           "failed": {"type": "boolean", "description": "Only those that failed or answered 400 or more."},
+                           "all": {"type": "boolean"}}),
+                    &[],
+                ),
+            ),
+            Which::Request => (
+                "browser_request",
+                "One request of the current page whole: its headers both ways, what was sent, and its response's body.",
+                schema(json!({"n": {"type": "integer", "description": "Its number in browser_network."}}), &["n"]),
+            ),
+            Which::Emulate => (
+                "browser_emulate",
+                "Makes the current page see another device or conditions: a viewport (or \"reset\"), a light or dark colour scheme, a user agent, a slow network or none, a slower CPU, a place (geolocation).",
+                schema(
+                    json!({"viewport": {"description": "{width, height, scale?, mobile?} in CSS pixels, or \"reset\"."},
+                           "color_scheme": {"type": "string", "enum": ["light", "dark", "auto"]},
+                           "user_agent": {"type": "string", "description": "Empty: the browser's own."},
+                           "network": {"type": "string", "enum": ["none", "offline", "slow-3g", "fast-3g", "slow-4g", "fast-4g"], "description": "none: no throttling."},
+                           "cpu": {"type": "number", "description": "How many times slower (1: as it is)."},
+                           "geolocation": {"description": "{latitude, longitude, accuracy?}, or null for none."}}),
+                    &[],
+                ),
+            ),
+            Which::Trace => (
+                "browser_trace",
+                "Starts or stops a performance trace of the current page. Stopped, the trace is saved in .code-arena/media (DevTools' Performance panel opens it) and said short: the largest contentful paint, the layout shift, the long tasks and the largest requests. Reload the page while it records to measure its loading.",
+                schema(json!({"action": {"type": "string", "enum": ["start", "stop"]}}), &["action"]),
+            ),
+            Which::Dialog => (
+                "browser_dialog",
+                "Answers the dialog the page waits on (alert, confirm, prompt, leaving the page): accept or dismiss it, with the text a prompt asks for.",
+                schema(json!({"accept": {"type": "boolean"}, "text": {"type": "string"}}), &["accept"]),
+            ),
+            Which::Pages => ("browser_pages", "The browser's pages, by number, and which is the current one.", schema(json!({}), &[])),
+            Which::SelectPage => (
+                "browser_select_page",
+                "Makes a page the current one, by its number in browser_pages: the other tools act on the current page.",
+                schema(json!({"page": {"type": "integer"}}), &["page"]),
+            ),
+            Which::Close => (
+                "browser_close",
+                "Closes a page (the current one when none is said); the last one closed closes the browser.",
+                schema(json!({"page": {"type": "integer"}}), &[]),
+            ),
+        };
+        ToolDef { name: name.into(), description: description.into(), parameters }
+    }
+
+    fn kind(&self) -> Kind {
+        match self.which {
+            Which::Snapshot
+            | Which::Screenshot
+            | Which::WaitFor
+            | Which::Console
+            | Which::Network
+            | Which::Request
+            | Which::Trace
+            | Which::Pages
+            | Which::SelectPage => Kind::Read,
+            _ => Kind::Shell,
+        }
+    }
+
+    fn given(&self, mut args: Value) -> Value {
+        // The address a command printed, put in: the question names it, and a kept rule reads it.
+        if self.which == Which::Open
+            && args.is_object()
+            && args["url"].as_str().is_none_or(|u| u.trim().is_empty())
+            && let Some(u) = self.jobs.as_deref().and_then(printed_address)
+        {
+            args["url"] = json!(u);
+        }
+        if self.on_current() && args.get(ON_PAGE).is_none() && args.is_object() {
+            let page = args["page"].as_u64();
+            let now = self.b.now();
+            let url = match page {
+                Some(n) => now.pages.iter().find(|p| p.n == n).map(|p| p.url.clone()),
+                None => now.url().map(str::to_string),
+            };
+            if let Some(u) = url {
+                args[ON_PAGE] = json!(u);
+            }
+        }
+        args
+    }
+
+    fn subject(&self, args: &Value) -> String {
+        match self.which {
+            Which::Open | Which::Navigate if args["url"].as_str().is_some_and(|u| !u.trim().is_empty()) => {
+                subject_url(&with_scheme(args["url"].as_str().unwrap_or("")))
+            }
+            Which::Open => "the newest local address a command printed".into(),
+            Which::Pages => String::new(),
+            Which::SelectPage => {
+                let n = args["page"].as_u64().unwrap_or(0);
+                self.b.now().pages.iter().find(|p| p.n == n).map(|p| subject_url(&p.url)).unwrap_or_default()
+            }
+            _ => args[ON_PAGE]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| self.b.now().url().map(str::to_string))
+                .map(|u| subject_url(&u))
+                .unwrap_or_default(),
+        }
+    }
+
+    async fn run(&self, args: Value, ctx: &Context) -> Output {
+        let b = &self.b;
+        let r = match self.which {
+            Which::Open => open(b, &args, ctx).await.map(Said::Text),
+            Which::Pages => Ok(Said::Text(pages(b))),
+            Which::SelectPage => select(b, &args).map(Said::Text),
+            Which::Close => b.close(args["page"].as_u64()).await.map(Said::Text),
+            w => on_page(b, w, &args, ctx).await,
+        };
+        match r {
+            Ok(s) => Output::from(s),
+            Err(e) => Output::error(e),
+        }
+    }
+}
+
+/// What a call said, as text or as a whole output (one that wrote a file).
+enum Said {
+    Text(String),
+    Made(Output),
+}
+
+impl From<String> for Said {
+    fn from(s: String) -> Said {
+        Said::Text(s)
+    }
+}
+
+impl From<Said> for Output {
+    fn from(s: Said) -> Output {
+        match s {
+            Said::Text(t) => Output::ok(bounded(&t)),
+            Said::Made(o) => o,
+        }
+    }
+}
+
+fn bounded(text: &str) -> String {
+    if text.chars().count() <= MOST {
+        return text.to_string();
+    }
+    crate::text::cut_middle(text, MOST)
+}
+
+/// An address the model wrote without its scheme (`localhost:3000`), with one.
+pub(super) fn with_scheme(url: &str) -> String {
+    let u = url.trim();
+    if u.contains("://") || u.starts_with("about:") || u.starts_with("data:") || u.starts_with("file:") {
+        return u.to_string();
+    }
+    if u.starts_with('/') {
+        return format!("file://{u}");
+    }
+    let local = u.starts_with("localhost") || u.starts_with("127.") || u.starts_with("[::1]") || u.starts_with("0.0.0.0");
+    format!("{}://{u}", if local { "http" } else { "https" })
+}
+
+/// Where the tools keep what they make: `.code-arena/media`, where the IDE shows it.
+fn media_dir(ctx: &Context) -> PathBuf {
+    let ws = &ctx.workspace;
+    let base = if ws.in_repository() { ws.root() } else { ws.cwd() };
+    base.join(".code-arena").join("media")
+}
+
+fn shown_path(path: &std::path::Path, ctx: &Context) -> String {
+    let ws = &ctx.workspace;
+    let base = if ws.in_repository() { ws.root() } else { ws.cwd() };
+    path.strip_prefix(base).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+/// A file name of its own in the media folder.
+fn media_file(ctx: &Context, stem: &str, ext: &str) -> Result<PathBuf, String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let dir = media_dir(ctx);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{} could not be made: {e}", dir.display()))?;
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(dir.join(format!("{stem}-{ms}-{n}.{ext}")))
+}
+
+/// The newest local address the commands printed (a dev server's), newest command first.
+fn printed_address(jobs: &crate::jobs::Jobs) -> Option<String> {
+    let mut list = jobs.list();
+    list.sort_by_key(|j| std::cmp::Reverse(j.id));
+    list.into_iter().find_map(|j| local_address(&jobs.output(j.id, 64 * 1024)?))
+}
+
+/// The newest local address the commands printed, waited for while one still runs and none did (a dev server
+/// started a moment ago says its address once it is ready).
+async fn printed_soon(ctx: &Context) -> Option<String> {
+    let jobs = ctx.jobs.as_ref()?;
+    let began = std::time::Instant::now();
+    loop {
+        if let Some(u) = printed_address(jobs) {
+            return Some(u);
+        }
+        if !jobs.list().iter().any(|j| j.running) || began.elapsed() > LISTEN_LIMIT {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// The last local address a command's output says (its colours taken out; 0.0.0.0 is localhost).
+pub(crate) fn local_address(output: &str) -> Option<String> {
+    static ANSI: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static ADDRESS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let ansi = ANSI.get_or_init(|| regex::Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").expect("regex"));
+    let address = ADDRESS.get_or_init(|| {
+        regex::Regex::new(
+            r#"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|[a-zA-Z0-9-]+\.localhost)(?::\d+)?(?:/[^\s'"<>)\]]*)?"#,
+        )
+        .expect("regex")
+    });
+    let plain = ansi.replace_all(output, "");
+    let found = address.find_iter(&plain).last()?.as_str().trim_end_matches(['.', ',', ';']).to_string();
+    Some(found.replacen("0.0.0.0", "localhost", 1).replacen("[::]", "localhost", 1))
+}
+
+/// Waits for a local address to listen, while a command (a dev server starting) runs; says why not when it does not.
+async fn listening(url: &str, ctx: &Context) -> Result<(), String> {
+    let Ok(u) = url::Url::parse(url) else { return Ok(()) };
+    let (Some(host), Some(port)) = (u.host_str().map(|h| h.trim_matches(['[', ']']).to_string()), u.port_or_known_default())
+    else {
+        return Ok(());
+    };
+    let host = if host == "0.0.0.0" || host == "::" { "localhost".to_string() } else { host };
+    let began = std::time::Instant::now();
+    loop {
+        let tried = tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect((host.as_str(), port))).await;
+        if matches!(tried, Ok(Ok(_))) {
+            return Ok(());
+        }
+        let starting = ctx.jobs.as_ref().is_some_and(|j| j.list().iter().any(|i| i.running));
+        if !starting || began.elapsed() > LISTEN_LIMIT {
+            let mut why = format!("Nothing listens at {host}:{port}");
+            if starting {
+                why.push_str(&format!(" after {}s", LISTEN_LIMIT.as_secs()));
+            }
+            why.push_str(": start the server first (run_shell in the background), and read its output for its address.");
+            if ctx.sandbox.as_ref().is_some_and(|s| !s.network) {
+                why.push_str(" The commands' sandbox has no network here (tools.sandboxNetwork is off): a server a command starts cannot be reached from the browser.");
+            }
+            return Err(why);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Waits for one of these events of the page (none came within `limit`: false).
+async fn wait_event(
+    events: &mut tokio::sync::broadcast::Receiver<Arc<super::Event>>,
+    page: &Page,
+    methods: &[&str],
+    limit: Duration,
+) -> bool {
+    let until = tokio::time::Instant::now() + limit;
+    loop {
+        match tokio::time::timeout_at(until, events.recv()).await {
+            Err(_) => return false,
+            Ok(Ok(e)) if e.session.as_deref() == Some(&page.session) && methods.contains(&e.method.as_str()) => {
+                return true;
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+            Ok(Err(_)) => return false,
+        }
+    }
+}
+
+/// Takes the page to an address and waits for it to load: what to add to what is said (it had not loaded).
+async fn go(live: &Live, page: &Page, url: &str) -> Result<String, String> {
+    let mut events = live.events();
+    let r = live.call_for(page, "Page.navigate", json!({"url": url}), LOAD_LIMIT).await?;
+    if let Some(e) = r["errorText"].as_str().filter(|e| !e.is_empty()) {
+        return Err(format!("{url} did not load: {e}."));
+    }
+    // An anchor in the same document: no load.
+    if r["loaderId"].is_null() {
+        return Ok(String::new());
+    }
+    if wait_event(&mut events, page, &["Page.loadEventFired"], LOAD_LIMIT).await {
+        Ok(String::new())
+    } else {
+        Ok(format!(" It had not finished loading after {}s.", LOAD_LIMIT.as_secs()))
+    }
+}
+
+/// The page's address and title as the browser has them now (its own word of a change can come after the load).
+async fn settle(b: &Browsers, live: &Live, page: &Page) {
+    if let Ok(r) = live.cdp.call(None, "Target.getTargetInfo", json!({"targetId": page.target}), super::LIMIT).await {
+        let info = &r["targetInfo"];
+        {
+            let mut s = page.state();
+            if let Some(t) = info["title"].as_str() {
+                s.title = t.to_string();
+            }
+            if let Some(u) = info["url"].as_str().filter(|u| !u.is_empty()) {
+                s.url = u.to_string();
+            }
+        }
+        b.common.refresh(true);
+    }
+}
+
+/// Where the page is, as the tools say it, with its errors since it loaded.
+fn where_now(b: &Browsers, page: &Page) -> String {
+    let now = b.now();
+    let n = now.pages.iter().find(|p| p.url == page.url()).map(|p| p.n).or(now.current).unwrap_or(0);
+    let s = page.state();
+    let title = if s.title.is_empty() { String::new() } else { format!(" ({:?})", s.title) };
+    let errors = s.console.iter().filter(|l| l.nav == s.nav && l.level == "error").count();
+    let mut out = format!("Page {n} is at {}{title}.", s.url);
+    if errors > 0 {
+        out.push_str(&format!(" Its console has {errors} error(s) since it loaded: browser_console shows them."));
+    }
+    if let Some(d) = &s.dialog {
+        out.push_str(&format!(" A {} dialog waits: {:?} (browser_dialog answers it).", d.kind, d.message));
+    }
+    out
+}
+
+async fn open(b: &Browsers, args: &Value, ctx: &Context) -> Result<String, String> {
+    let url = match args["url"].as_str().filter(|u| !u.trim().is_empty()) {
+        Some(u) => with_scheme(u),
+        None => printed_soon(ctx).await.ok_or(
+            "No url was given, and no command printed a local address: give the url (or start the dev server with run_shell in the background first).",
+        )?,
+    };
+    if is_local(&url) {
+        listening(&url, ctx).await?;
+    }
+    let started = !b.now().running;
+    let (live, page) = if arg_bool(args, "new_page") { b.new_page("about:blank").await? } else { b.page(true).await? };
+    let _held = page.lock.lock().await;
+    let late = go(&live, &page, &url).await?;
+    settle(b, &live, &page).await;
+    let mut out = where_now(b, &page);
+    out.push_str(&late);
+    if started {
+        let how = if b.config().headless { "headless: the IDE's Browser view shows it" } else { "in a window of its own" };
+        let program = live.program().map(|p| p.display().to_string()).unwrap_or_else(|| "the browser".into());
+        out.push_str(&format!("\n(Started {program}, {how}, with Code Arena's own profile.)"));
+    }
+    Ok(out)
+}
+
+fn pages(b: &Browsers) -> String {
+    let now = b.now();
+    if now.pages.is_empty() {
+        return "No page is open.".into();
+    }
+    now.pages
+        .iter()
+        .map(|p| {
+            let mark = if Some(p.n) == now.current { " (current)" } else { "" };
+            let title = if p.title.is_empty() { String::new() } else { format!(" {:?}", p.title) };
+            format!("{}. {}{title}{mark}", p.n, p.url)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn select(b: &Browsers, args: &Value) -> Result<String, String> {
+    let n = arg_u64(args, "page").ok_or("page is missing: give its number from browser_pages")?;
+    let p = b.select(n)?;
+    Ok(where_now(b, &p))
+}
+
+/// The calls on the current page: it is taken (never started for a call that only reads), its lock held.
+async fn on_page(b: &Browsers, which: Which, args: &Value, ctx: &Context) -> Result<Said, String> {
+    let acts = !matches!(which, Which::Snapshot | Which::Screenshot | Which::WaitFor | Which::Console | Which::Network | Which::Request | Which::Trace);
+    let (live, page) = b.page(which == Which::Navigate).await?;
+    let _held = page.lock.lock().await;
+    if acts && let Some(was) = args[ON_PAGE].as_str() {
+        let now = page.url();
+        if origin(was) != origin(&now) {
+            return Err(format!(
+                "The page is at {now} now, not at {was} where this call was asked about: look at it again before acting on it."
+            ));
+        }
+    }
+    let waits = page.state().dialog.clone();
+    if let Some(d) = waits.filter(|_| !matches!(which, Which::Dialog | Which::Console | Which::Network | Which::Request | Which::Navigate)) {
+        return Err(format!("A {} dialog waits on the page: {:?}. Answer it with browser_dialog first.", d.kind, d.message));
+    }
+    let l = &*live;
+    let p = &*page;
+    Ok(match which {
+        Which::Navigate => navigate(b, l, p, args, ctx).await?.into(),
+        Which::Snapshot => snapshot_of(b, l, p).await?.into(),
+        Which::Screenshot => Said::Made(screenshot(l, p, args, ctx).await?),
+        Which::Click => click(l, p, args).await?.into(),
+        Which::Fill => fill(l, p, arg_str(args, "uid").map_err(|o| o.text)?, arg_str(args, "value").map_err(|o| o.text)?).await?.into(),
+        Which::FillForm => fill_form(l, p, args).await?.into(),
+        Which::Type => type_text(l, p, args).await?.into(),
+        Which::Press => press(l, p, arg_str(args, "key").map_err(|o| o.text)?).await?.into(),
+        Which::Hover => hover(l, p, args).await?.into(),
+        Which::WaitFor => wait_for(l, p, args).await?.into(),
+        Which::Eval => eval(l, p, arg_str(args, "function").map_err(|o| o.text)?).await?.into(),
+        Which::Console => console(p, args).into(),
+        Which::Network => network(p, args).into(),
+        Which::Request => request(l, p, args).await?.into(),
+        Which::Emulate => emulate(l, p, args).await?.into(),
+        Which::Trace => Said::Made(trace_call(l, p, args, ctx).await?),
+        Which::Dialog => dialog(l, p, args).await?.into(),
+        Which::Open | Which::Pages | Which::SelectPage | Which::Close => return Err("not a call on the page".into()),
+    })
+}
+
+async fn navigate(b: &Browsers, live: &Live, page: &Page, args: &Value, ctx: &Context) -> Result<String, String> {
+    if let Some(url) = args["url"].as_str().filter(|u| !u.trim().is_empty()) {
+        let url = with_scheme(url);
+        if is_local(&url) {
+            listening(&url, ctx).await?;
+        }
+        let late = go(live, page, &url).await?;
+        settle(b, live, page).await;
+        return Ok(format!("{}{late}", where_now(b, page)));
+    }
+    let action = args["action"].as_str().ok_or("Give a url, or an action: back, forward or reload.")?;
+    let mut events = live.events();
+    let moved = ["Page.loadEventFired", "Page.navigatedWithinDocument", "Page.frameNavigated"];
+    match action {
+        "reload" => {
+            live.call(page, "Page.reload", json!({"ignoreCache": arg_bool(args, "ignore_cache")})).await?;
+            if !wait_event(&mut events, page, &["Page.loadEventFired"], LOAD_LIMIT).await {
+                return Ok(format!("{} It had not finished loading after {}s.", where_now(b, page), LOAD_LIMIT.as_secs()));
+            }
+        }
+        "back" | "forward" => {
+            let h = live.call(page, "Page.getNavigationHistory", json!({})).await?;
+            let at = h["currentIndex"].as_i64().unwrap_or(0) + if action == "back" { -1 } else { 1 };
+            let entry = usize::try_from(at).ok().and_then(|i| h["entries"].get(i)).filter(|e| !e.is_null());
+            let Some(entry) = entry else {
+                return Err(format!("There is no page to go {action} to."));
+            };
+            live.call(page, "Page.navigateToHistoryEntry", json!({"entryId": entry["id"]})).await?;
+            wait_event(&mut events, page, &moved, Duration::from_secs(10)).await;
+        }
+        other => return Err(format!("{other} is not an action: back, forward or reload.")),
+    }
+    settle(b, live, page).await;
+    Ok(where_now(b, page))
+}
+
+async fn snapshot_of(b: &Browsers, live: &Live, page: &Page) -> Result<String, String> {
+    let tree = live.call(page, "Accessibility.getFullAXTree", json!({})).await?;
+    let nodes = tree["nodes"].as_array().cloned().unwrap_or_default();
+    let s = snapshot::of(&nodes);
+    {
+        let mut st = page.state();
+        st.uids = s.uids;
+        st.uids_nav = st.nav;
+    }
+    let mut out = format!("{}\n", where_now(b, page));
+    if s.text.chars().count() > MOST {
+        let mut kept = String::new();
+        let mut lines = 0;
+        for line in s.text.lines() {
+            if kept.len() + line.len() + 1 > MOST {
+                break;
+            }
+            kept.push_str(line);
+            kept.push('\n');
+            lines += 1;
+        }
+        out.push_str(&kept);
+        out.push_str(&format!(
+            "(cut: {} more lines. Their uids work too; browser_eval can read the rest of the page.)\n",
+            s.lines - lines
+        ));
+    } else if s.text.is_empty() {
+        out.push_str("(The page has nothing in its accessibility tree: it may still be loading.)\n");
+    } else {
+        out.push_str(&s.text);
+    }
+    Ok(out)
+}
+
+/// A node of the last snapshot.
+fn uid_of(page: &Page, uid: &str) -> Result<super::page::Uid, String> {
+    let s = page.state();
+    s.uids.get(uid.trim().trim_start_matches("uid=")).cloned().ok_or_else(|| {
+        if s.uids.is_empty() {
+            format!("There is no uid {uid}: take a browser_snapshot first (uids end when the page goes elsewhere).")
+        } else {
+            format!("There is no uid {uid} in the page's last snapshot: take a new browser_snapshot.")
+        }
+    })
+}
+
+/// An element's middle, in the viewport's CSS pixels, scrolled into view first.
+async fn middle(live: &Live, page: &Page, node: i64) -> Result<(f64, f64), String> {
+    let _ = live.call(page, "DOM.scrollIntoViewIfNeeded", json!({"backendNodeId": node})).await;
+    let quads = live.call(page, "DOM.getContentQuads", json!({"backendNodeId": node})).await;
+    let quad = match quads {
+        Ok(q) => q["quads"][0].as_array().cloned(),
+        Err(_) => live.call(page, "DOM.getBoxModel", json!({"backendNodeId": node})).await?["model"]["content"].as_array().cloned(),
+    };
+    let q: Vec<f64> = quad.unwrap_or_default().iter().filter_map(Value::as_f64).collect();
+    if q.len() < 8 {
+        return Err("The element has no box on the page (it is hidden, or not laid out).".into());
+    }
+    Ok(((q[0] + q[2] + q[4] + q[6]) / 4.0, (q[1] + q[3] + q[5] + q[7]) / 4.0))
+}
+
+/// A mouse button's press or release as the protocol says it.
+pub(super) fn mouse(kind: &str, x: f64, y: f64, button: &str, clicks: u64) -> Value {
+    let buttons = match (kind, button) {
+        ("mousePressed", "right") => 2,
+        ("mousePressed", "middle") => 4,
+        ("mousePressed", _) => 1,
+        _ => 0,
+    };
+    json!({"type": kind, "x": x, "y": y, "button": button, "clickCount": clicks, "buttons": buttons})
+}
+
+/// Whether an action sent the page elsewhere: it is waited for when it began within a moment.
+async fn after_action(page: &Page, mut events: tokio::sync::broadcast::Receiver<Arc<super::Event>>) -> String {
+    let began = ["Page.frameStartedLoading", "Page.frameNavigated", "Page.navigatedWithinDocument"];
+    if !wait_event(&mut events, page, &began, Duration::from_millis(400)).await {
+        return String::new();
+    }
+    wait_event(&mut events, page, &["Page.loadEventFired", "Page.navigatedWithinDocument"], Duration::from_secs(10)).await;
+    format!(" The page is at {} now.", page.url())
+}
+
+async fn click(live: &Live, page: &Page, args: &Value) -> Result<String, String> {
+    let (x, y, what) = match args["uid"].as_str() {
+        Some(uid) => {
+            let u = uid_of(page, uid)?;
+            let (x, y) = middle(live, page, u.node).await?;
+            (x, y, format!("uid={} ({})", uid.trim_start_matches("uid="), u.label))
+        }
+        None => match (args["x"].as_f64(), args["y"].as_f64()) {
+            (Some(x), Some(y)) => (x, y, format!("the point {x}, {y}")),
+            _ => return Err("Give a uid (from browser_snapshot), or x and y.".into()),
+        },
+    };
+    let button = args["button"].as_str().unwrap_or("left");
+    let clicks = if arg_bool(args, "double") { 2 } else { 1 };
+    let events = live.events();
+    live.call(page, "Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y})).await?;
+    for c in 1..=clicks {
+        live.call(page, "Input.dispatchMouseEvent", mouse("mousePressed", x, y, button, c)).await?;
+        live.call(page, "Input.dispatchMouseEvent", mouse("mouseReleased", x, y, button, c)).await?;
+    }
+    let went = after_action(page, events).await;
+    Ok(format!("{} {what}.{went}", if clicks == 2 { "Double-clicked" } else { "Clicked" }))
+}
+
+/// What sets a field's value as typing would, in the page (`this` is the element).
+const FILL_JS: &str = r#"function (v) {
+  const el = this;
+  el.scrollIntoView({block: 'center', inline: 'center'});
+  if (el.focus) el.focus();
+  if (el instanceof HTMLSelectElement) {
+    const o = [...el.options].find(o => o.value === v || o.textContent.trim() === v);
+    if (!o) return 'it has no option ' + JSON.stringify(v) + ': ' + [...el.options].map(o => JSON.stringify(o.textContent.trim())).join(', ');
+    el.value = o.value;
+  } else if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
+    const want = ['true', 'on', 'checked', 'yes', '1'].includes(String(v).toLowerCase());
+    if (el.checked !== want) el.click();
+    return 'ok';
+  } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    const proto = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);
+  } else if (el.isContentEditable) {
+    el.textContent = v;
+  } else {
+    return 'it is not a field but a ' + el.tagName.toLowerCase();
+  }
+  el.dispatchEvent(new Event('input', {bubbles: true}));
+  el.dispatchEvent(new Event('change', {bubbles: true}));
+  return 'ok';
+}"#;
+
+async fn object_of(live: &Live, page: &Page, node: i64) -> Result<String, String> {
+    let r = live.call(page, "DOM.resolveNode", json!({"backendNodeId": node})).await?;
+    r["object"]["objectId"].as_str().map(str::to_string).ok_or_else(|| "The element is gone from the page: take a new browser_snapshot.".into())
+}
+
+async fn fill(live: &Live, page: &Page, uid: &str, value: &str) -> Result<String, String> {
+    let u = uid_of(page, uid)?;
+    let object = object_of(live, page, u.node).await?;
+    let r = live
+        .call(
+            page,
+            "Runtime.callFunctionOn",
+            json!({"objectId": object, "functionDeclaration": FILL_JS, "arguments": [{"value": value}],
+                   "awaitPromise": true, "returnByValue": true, "userGesture": true}),
+        )
+        .await?;
+    if let Some(e) = r["exceptionDetails"].as_object() {
+        return Err(format!("uid={uid} could not be filled: {}", thrown(&Value::Object(e.clone()))));
+    }
+    match r["result"]["value"].as_str() {
+        Some("ok") => Ok(format!("Filled uid={uid} ({}) with {value:?}.", u.label)),
+        Some(why) => Err(format!("uid={uid} ({}) could not be filled: {why}.", u.label)),
+        None => Ok(format!("Filled uid={uid} ({}).", u.label)),
+    }
+}
+
+async fn fill_form(live: &Live, page: &Page, args: &Value) -> Result<String, String> {
+    let elements = args["elements"].as_array().filter(|a| !a.is_empty()).ok_or("elements is missing: give [{uid, value}, …]")?;
+    let mut done = vec![];
+    for e in elements {
+        let (Some(uid), Some(value)) = (e["uid"].as_str(), e["value"].as_str()) else {
+            return Err("Each element takes a uid and a value (as strings).".into());
+        };
+        match fill(live, page, uid, value).await {
+            Ok(s) => done.push(s),
+            Err(why) => {
+                done.push(why);
+                return Err(done.join("\n"));
+            }
+        }
+    }
+    Ok(done.join("\n"))
+}
+
+/// A key as the protocol dispatches it: its key, code, key code and the text it types.
+fn key_of(name: &str) -> Option<(String, String, u64, Option<String>)> {
+    let named: &[(&str, &str, u64, Option<&str>)] = &[
+        ("Enter", "Enter", 13, Some("\r")),
+        ("Tab", "Tab", 9, None),
+        ("Escape", "Escape", 27, None),
+        ("Backspace", "Backspace", 8, None),
+        ("Delete", "Delete", 46, None),
+        ("ArrowUp", "ArrowUp", 38, None),
+        ("ArrowDown", "ArrowDown", 40, None),
+        ("ArrowLeft", "ArrowLeft", 37, None),
+        ("ArrowRight", "ArrowRight", 39, None),
+        ("Home", "Home", 36, None),
+        ("End", "End", 35, None),
+        ("PageUp", "PageUp", 33, None),
+        ("PageDown", "PageDown", 34, None),
+        ("Insert", "Insert", 45, None),
+        (" ", "Space", 32, Some(" ")),
+    ];
+    let wanted = match name.to_ascii_lowercase().as_str() {
+        "space" => " ",
+        "esc" => "Escape",
+        "return" => "Enter",
+        "up" => "ArrowUp",
+        "down" => "ArrowDown",
+        "left" => "ArrowLeft",
+        "right" => "ArrowRight",
+        _ => name,
+    };
+    if let Some((k, c, n, t)) = named.iter().find(|(k, ..)| k.eq_ignore_ascii_case(wanted)) {
+        return Some((k.to_string(), c.to_string(), *n, t.map(str::to_string)));
+    }
+    if let Some(n) = wanted.strip_prefix(['F', 'f']).and_then(|n| n.parse::<u64>().ok()).filter(|n| (1..=12).contains(n)) {
+        return Some((format!("F{n}"), format!("F{n}"), 111 + n, None));
+    }
+    let mut chars = wanted.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+    let code = if c.is_ascii_alphabetic() {
+        format!("Key{}", c.to_ascii_uppercase())
+    } else if c.is_ascii_digit() {
+        format!("Digit{c}")
+    } else {
+        String::new()
+    };
+    let n = if c.is_ascii_alphanumeric() { u64::from(c.to_ascii_uppercase() as u8) } else { 0 };
+    Some((c.to_string(), code, n, Some(c.to_string())))
+}
+
+/// A key's press (`down`) or release as the protocol dispatches it, with these modifiers' bits (Alt 1, Control 2,
+/// Meta 4, Shift 8); none for a key it does not know.
+pub(super) fn key_event(name: &str, bits: u64, down: bool) -> Option<Value> {
+    let (key, code, n, text) = key_of(name)?;
+    if !down {
+        return Some(json!({"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": n,
+            "nativeVirtualKeyCode": n, "modifiers": bits}));
+    }
+    // A letter with Control or Meta types nothing; with Shift it is the capital.
+    let text = text.filter(|_| bits & 6 == 0).map(|t| if bits & 8 != 0 { t.to_uppercase() } else { t });
+    let mut e = json!({"type": if text.is_some() { "keyDown" } else { "rawKeyDown" }, "key": key, "code": code,
+                       "windowsVirtualKeyCode": n, "nativeVirtualKeyCode": n, "modifiers": bits});
+    if let Some(t) = &text {
+        e["text"] = json!(t);
+        e["unmodifiedText"] = json!(t);
+    }
+    Some(e)
+}
+
+async fn press(live: &Live, page: &Page, combo: &str) -> Result<String, String> {
+    let parts: Vec<&str> = if combo.trim() == "+" { vec!["+"] } else { combo.split('+').map(str::trim).collect() };
+    let (last, mods) = parts.split_last().ok_or("key is empty")?;
+    let mut bits = 0u64;
+    for m in mods {
+        bits |= match m.to_ascii_lowercase().as_str() {
+            "alt" | "option" => 1,
+            "control" | "ctrl" => 2,
+            "meta" | "cmd" | "command" | "super" => 4,
+            "shift" => 8,
+            other => return Err(format!("{other} is not a modifier: Control, Shift, Alt or Meta.")),
+        };
+    }
+    let unknown = || format!("{last} is not a key the tool knows: Enter, Tab, Escape, an arrow, a letter...");
+    let down = key_event(last, bits, true).ok_or_else(unknown)?;
+    let up = key_event(last, bits, false).ok_or_else(unknown)?;
+    let events = live.events();
+    live.call(page, "Input.dispatchKeyEvent", down).await?;
+    live.call(page, "Input.dispatchKeyEvent", up).await?;
+    let went = after_action(page, events).await;
+    Ok(format!("Pressed {combo}.{went}"))
+}
+
+async fn type_text(live: &Live, page: &Page, args: &Value) -> Result<String, String> {
+    let text = arg_str(args, "text").map_err(|o| o.text)?;
+    if let Some(uid) = args["uid"].as_str() {
+        let u = uid_of(page, uid)?;
+        live.call(page, "DOM.focus", json!({"backendNodeId": u.node})).await?;
+    }
+    live.call(page, "Input.insertText", json!({"text": text})).await?;
+    let mut out = format!("Typed {} characters.", text.chars().count());
+    if arg_bool(args, "submit") {
+        out.push(' ');
+        out.push_str(&press(live, page, "Enter").await?);
+    }
+    Ok(out)
+}
+
+async fn hover(live: &Live, page: &Page, args: &Value) -> Result<String, String> {
+    let uid = arg_str(args, "uid").map_err(|o| o.text)?;
+    let u = uid_of(page, uid)?;
+    let (x, y) = middle(live, page, u.node).await?;
+    live.call(page, "Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y})).await?;
+    Ok(format!("The mouse is over uid={uid} ({}).", u.label))
+}
+
+/// What a script threw, as its exception says it.
+fn thrown(details: &Value) -> String {
+    details["exception"]["description"]
+        .as_str()
+        .or(details["text"].as_str())
+        .unwrap_or("it threw")
+        .lines()
+        .take(6)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+async fn wait_for(live: &Live, page: &Page, args: &Value) -> Result<String, String> {
+    let text = arg_str(args, "text").map_err(|o| o.text)?;
+    let ms = arg_u64(args, "timeout_ms").unwrap_or(10_000).clamp(100, 60_000);
+    let began = std::time::Instant::now();
+    let quoted = serde_json::to_string(text).unwrap_or_default();
+    loop {
+        let left = ms.saturating_sub(began.elapsed().as_millis() as u64).max(100);
+        // Waits in the page for the text, as the page changes (a navigation ends it: then it is asked again).
+        let expression = format!(
+            "new Promise(r => {{ const t = {quoted}; const has = () => !!document.body && document.body.innerText.includes(t); \
+             if (has()) return r(true); const o = new MutationObserver(() => {{ if (has()) {{ o.disconnect(); r(true); }} }}); \
+             o.observe(document, {{subtree: true, childList: true, characterData: true}}); \
+             setTimeout(() => {{ o.disconnect(); r(false); }}, {left}); }})"
+        );
+        let r = live
+            .call_for(page, "Runtime.evaluate", json!({"expression": expression, "awaitPromise": true, "returnByValue": true}), Duration::from_millis(left + 5_000))
+            .await;
+        match r {
+            Ok(v) if v["result"]["value"] == true => {
+                return Ok(format!("{quoted} is on the page (after {} ms).", began.elapsed().as_millis()));
+            }
+            Ok(v) if v["exceptionDetails"].is_null() => {
+                return Ok(format!("{quoted} did not come within {ms} ms."));
+            }
+            _ if began.elapsed().as_millis() as u64 >= ms => return Ok(format!("{quoted} did not come within {ms} ms.")),
+            // The page went to another document meanwhile: asked again there.
+            _ => {
+                let mut events = live.events();
+                wait_event(&mut events, page, &["Runtime.executionContextCreated"], Duration::from_millis(500)).await;
+            }
+        }
+    }
+}
+
+/// What `browser_eval` runs: a function called (and its promise awaited), else the expression as it is.
+fn called(function: &str) -> String {
+    let f = function.trim();
+    let head = f.split("=>").next().unwrap_or("").trim();
+    let arrow = f.contains("=>")
+        && (head.starts_with('(')
+            || head.starts_with("async ")
+            || !head.is_empty() && head.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$'));
+    let function = f.starts_with("function") || f.starts_with("async function");
+    if arrow || function { format!("({f})()") } else { f.to_string() }
+}
+
+async fn eval(live: &Live, page: &Page, function: &str) -> Result<String, String> {
+    let expression = called(function);
+    let r = live
+        .call_for(
+            page,
+            "Runtime.evaluate",
+            json!({"expression": expression, "awaitPromise": true, "returnByValue": true, "userGesture": true, "replMode": true}),
+            Duration::from_secs(30),
+        )
+        .await?;
+    if !r["exceptionDetails"].is_null() {
+        return Err(format!("It threw: {}", thrown(&r["exceptionDetails"])));
+    }
+    let res = &r["result"];
+    Ok(match res.get("value") {
+        Some(v) => serde_json::to_string_pretty(v).unwrap_or_default(),
+        None if res["type"] == "undefined" => "undefined".into(),
+        None => res["description"].as_str().or(res["unserializableValue"].as_str()).unwrap_or("(no value)").to_string(),
+    })
+}
+
+fn level_rank(l: &str) -> u8 {
+    match l {
+        "error" => 4,
+        "warning" => 3,
+        "info" => 2,
+        "log" => 1,
+        _ => 0,
+    }
+}
+
+fn console(page: &Page, args: &Value) -> String {
+    let s = page.state();
+    let all = arg_bool(args, "all");
+    let least = args["level"].as_str().map(level_rank).unwrap_or(0);
+    let last = arg_u64(args, "last").unwrap_or(100).clamp(1, 1000) as usize;
+    let lines: Vec<&super::page::Line> =
+        s.console.iter().filter(|l| (all || l.nav == s.nav) && level_rank(&l.level) >= least).collect();
+    let errors = lines.iter().filter(|l| l.level == "error").count();
+    let warnings = lines.iter().filter(|l| l.level == "warning").count();
+    let since = if all { "since the page opened" } else { "since it last loaded" };
+    let mut out = format!("{} line(s) {since} ({errors} error(s), {warnings} warning(s)).\n", lines.len());
+    if lines.len() > last {
+        out.push_str(&format!("(the newest {last} of them)\n"));
+    }
+    for l in lines.iter().skip(lines.len().saturating_sub(last)) {
+        let at = if l.at.is_empty() { String::new() } else { format!(" ({})", l.at) };
+        let text: String = l.text.chars().take(2000).collect();
+        out.push_str(&format!("[{}] {}: {text}{at}\n", l.n, l.level));
+    }
+    if s.missed > 0 {
+        out.push_str(&format!("({} events came faster than they were read and are missing.)\n", s.missed));
+    }
+    out
+}
+
+fn size_of(n: Option<u64>) -> String {
+    match n {
+        Some(n) if n >= 1024 * 1024 => format!("{:.1} MB", n as f64 / 1024.0 / 1024.0),
+        Some(n) if n >= 1024 => format!("{:.1} KB", n as f64 / 1024.0),
+        Some(n) => format!("{n} B"),
+        None => "-".into(),
+    }
+}
+
+fn network(page: &Page, args: &Value) -> String {
+    let s = page.state();
+    let all = arg_bool(args, "all");
+    let filter = args["filter"].as_str().unwrap_or("");
+    let kind = args["kind"].as_str().unwrap_or("");
+    let failed = arg_bool(args, "failed");
+    let list: Vec<&super::page::Request> = s
+        .requests
+        .iter()
+        .filter(|r| all || r.nav == s.nav)
+        .filter(|r| filter.is_empty() || r.url.contains(filter))
+        .filter(|r| kind.is_empty() || r.kind.eq_ignore_ascii_case(kind))
+        .filter(|r| !failed || r.failed.is_some() || r.status.is_some_and(|c| c >= 400))
+        .collect();
+    let mut out = format!("{} request(s).\n", list.len());
+    for r in list.iter().skip(list.len().saturating_sub(200)) {
+        let status = match (&r.failed, r.status) {
+            (Some(f), _) => format!("failed ({f})"),
+            (None, Some(c)) => c.to_string(),
+            (None, None) => "pending".into(),
+        };
+        let url: String = r.url.chars().take(300).collect();
+        out.push_str(&format!("#{} {} {status} {} {} {url}\n", r.n, r.method, r.kind, size_of(r.size)));
+    }
+    out
+}
+
+fn headers(h: &Value) -> String {
+    h.as_object()
+        .map(|o| o.iter().map(|(k, v)| format!("  {k}: {}", v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))).collect::<Vec<_>>().join("\n"))
+        .unwrap_or_default()
+}
+
+async fn request(live: &Live, page: &Page, args: &Value) -> Result<String, String> {
+    let n = arg_u64(args, "n").ok_or("n is missing: give the request's number from browser_network")?;
+    let r = page.state().requests.iter().find(|r| r.n == n).cloned().ok_or_else(|| format!("There is no request #{n} (any more): browser_network lists them."))?;
+    let status = r.status.map(|c| format!("{c} {}", r.status_text)).unwrap_or_else(|| "no answer yet".into());
+    let mut out = format!("#{} {} {}\nStatus: {status}\nKind: {}  Size: {}\n", r.n, r.method, r.url, r.kind, size_of(r.size));
+    if let Some(f) = &r.failed {
+        out.push_str(&format!("Failed: {f}\n"));
+    }
+    out.push_str(&format!("Request headers:\n{}\n", headers(&r.request_headers)));
+    if let Some(p) = &r.post {
+        out.push_str(&format!("Sent:\n{}\n", crate::text::cut_middle(p, 8_000)));
+    }
+    out.push_str(&format!("Response headers:\n{}\n", headers(&r.response_headers)));
+    if r.done && r.failed.is_none() {
+        match live.call(page, "Network.getResponseBody", json!({"requestId": r.id})).await {
+            Ok(b) => {
+                let body = b["body"].as_str().unwrap_or("");
+                let text = if b["base64Encoded"] == true {
+                    let bytes = base64::engine::general_purpose::STANDARD.decode(body).unwrap_or_default();
+                    match String::from_utf8(bytes) {
+                        Ok(t) if !t.contains('\0') => t,
+                        Ok(t) => format!("(binary, {} bytes)", t.len()),
+                        Err(e) => format!("(binary, {} bytes)", e.as_bytes().len()),
+                    }
+                } else {
+                    body.to_string()
+                };
+                out.push_str(&format!("Body ({} {}):\n{}\n", r.mime, size_of(Some(text.len() as u64)), crate::text::cut_middle(&text, 20_000)));
+            }
+            Err(e) => out.push_str(&format!("Body: not kept by the browser ({e}).\n")),
+        }
+    }
+    Ok(out)
+}
+
+/// The network presets, as DevTools has them: latency in ms, download and upload in bytes a second.
+fn network_preset(name: &str) -> Option<(bool, f64, f64, f64)> {
+    Some(match name {
+        "none" => (false, 0.0, -1.0, -1.0),
+        "offline" => (true, 0.0, 0.0, 0.0),
+        "slow-3g" => (false, 2000.0, 50_000.0, 50_000.0),
+        "fast-3g" => (false, 562.5, 180_000.0, 84_375.0),
+        "slow-4g" => (false, 150.0, 400_000.0, 150_000.0),
+        "fast-4g" => (false, 60.0, 1_012_500.0, 168_750.0),
+        _ => return None,
+    })
+}
+
+async fn emulate(live: &Live, page: &Page, args: &Value) -> Result<String, String> {
+    let mut done = vec![];
+    match &args["viewport"] {
+        Value::Null => {}
+        Value::String(s) if s == "reset" => {
+            live.call(page, "Emulation.clearDeviceMetricsOverride", json!({})).await?;
+            done.push("the viewport is the window's again".to_string());
+        }
+        v => {
+            let (Some(w), Some(h)) = (v["width"].as_u64(), v["height"].as_u64()) else {
+                return Err("viewport takes {width, height, scale?, mobile?} or \"reset\".".into());
+            };
+            let scale = v["scale"].as_f64().unwrap_or(1.0);
+            let mobile = v["mobile"].as_bool().unwrap_or(false);
+            live.call(page, "Emulation.setDeviceMetricsOverride", json!({"width": w, "height": h, "deviceScaleFactor": scale, "mobile": mobile})).await?;
+            if mobile {
+                let _ = live.call(page, "Emulation.setTouchEmulationEnabled", json!({"enabled": true, "maxTouchPoints": 5})).await;
+            }
+            done.push(format!("a viewport of {w}×{h} at {scale}x{}", if mobile { ", as a phone" } else { "" }));
+        }
+    }
+    if let Some(c) = args["color_scheme"].as_str() {
+        let value = if c == "auto" { "" } else { c };
+        live.call(page, "Emulation.setEmulatedMedia", json!({"features": [{"name": "prefers-color-scheme", "value": value}]})).await?;
+        done.push(format!("the {c} colour scheme"));
+    }
+    if let Some(ua) = args["user_agent"].as_str() {
+        live.call(page, "Network.setUserAgentOverride", json!({"userAgent": ua})).await?;
+        done.push(if ua.is_empty() { "the browser's own user agent".into() } else { format!("the user agent {ua:?}") });
+    }
+    if let Some(n) = args["network"].as_str() {
+        let (offline, latency, down, up) = network_preset(n).ok_or_else(|| format!("{n} is not a network: none, offline, slow-3g, fast-3g, slow-4g, fast-4g."))?;
+        live.call(page, "Network.emulateNetworkConditions", json!({"offline": offline, "latency": latency, "downloadThroughput": down, "uploadThroughput": up})).await?;
+        done.push(format!("the network as {n}"));
+    }
+    if let Some(rate) = args["cpu"].as_f64() {
+        let rate = rate.clamp(1.0, 20.0);
+        live.call(page, "Emulation.setCPUThrottlingRate", json!({"rate": rate})).await?;
+        done.push(format!("a CPU {rate}x slower"));
+    }
+    match &args["geolocation"] {
+        Value::Null if args.get("geolocation").is_some() => {
+            live.call(page, "Emulation.clearGeolocationOverride", json!({})).await?;
+            done.push("no place".into());
+        }
+        Value::Null => {}
+        g => {
+            let (Some(lat), Some(lon)) = (g["latitude"].as_f64(), g["longitude"].as_f64()) else {
+                return Err("geolocation takes {latitude, longitude, accuracy?}, or null.".into());
+            };
+            let origin = origin(&page.url());
+            let mut grant = json!({"permissions": ["geolocation"]});
+            if origin.contains("://") {
+                grant["origin"] = json!(origin);
+            }
+            let _ = live.cdp.call(None, "Browser.grantPermissions", grant, super::LIMIT).await;
+            live.call(page, "Emulation.setGeolocationOverride", json!({"latitude": lat, "longitude": lon, "accuracy": g["accuracy"].as_f64().unwrap_or(10.0)})).await?;
+            done.push(format!("the place {lat}, {lon}"));
+        }
+    }
+    if done.is_empty() {
+        return Err("Nothing to emulate: give a viewport, color_scheme, user_agent, network, cpu or geolocation.".into());
+    }
+    Ok(format!("The page has {} now.", done.join(", ")))
+}
+
+async fn trace_call(live: &Live, page: &Page, args: &Value, ctx: &Context) -> Result<Output, String> {
+    match args["action"].as_str() {
+        Some("start") => {
+            if page.state().tracing {
+                return Err("A trace records already: stop it first.".into());
+            }
+            let included: Vec<&str> = trace::CATEGORIES.iter().copied().filter(|c| !c.starts_with('-')).collect();
+            live.call(page, "Tracing.start", json!({"transferMode": "ReturnAsStream", "streamFormat": "json",
+                "traceConfig": {"recordMode": "recordAsMuchAsPossible", "includedCategories": included, "excludedCategories": ["*"]}})).await?;
+            page.state().tracing = true;
+            Ok(Output::ok("A trace records. Act on the page (browser_navigate reload measures its loading), then stop it."))
+        }
+        Some("stop") => {
+            if !page.state().tracing {
+                return Err("No trace records: start one first.".into());
+            }
+            let mut events = live.events();
+            live.call(page, "Tracing.end", json!({})).await?;
+            page.state().tracing = false;
+            let until = tokio::time::Instant::now() + Duration::from_secs(60);
+            let stream = loop {
+                match tokio::time::timeout_at(until, events.recv()).await {
+                    Ok(Ok(e)) if e.method == "Tracing.tracingComplete" => break e.params["stream"].as_str().map(str::to_string),
+                    Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+                    _ => break None,
+                }
+            };
+            let handle = stream.ok_or("The browser did not give the trace.")?;
+            let mut data = String::new();
+            loop {
+                let r = live.cdp.call(Some(&page.session), "IO.read", json!({"handle": handle, "size": 1 << 20}), super::LIMIT).await?;
+                let chunk = r["data"].as_str().unwrap_or("");
+                if r["base64Encoded"] == true {
+                    let bytes = base64::engine::general_purpose::STANDARD.decode(chunk).unwrap_or_default();
+                    data.push_str(&String::from_utf8_lossy(&bytes));
+                } else {
+                    data.push_str(chunk);
+                }
+                if r["eof"] == true || data.len() > 512 << 20 {
+                    break;
+                }
+            }
+            let _ = live.cdp.call(Some(&page.session), "IO.close", json!({"handle": handle}), super::LIMIT).await;
+            let file = media_file(ctx, "trace", "json")?;
+            std::fs::write(&file, &data).map_err(|e| format!("{} could not be written: {e}", file.display()))?;
+            let parsed: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+            let mut o = Output::ok(format!(
+                "The trace is in {} ({}; DevTools' Performance panel opens it).\n{}",
+                shown_path(&file, ctx),
+                size_of(Some(data.len() as u64)),
+                trace::summary(&parsed)
+            ));
+            o.wrote.push(file);
+            Ok(o)
+        }
+        _ => Err("action is start or stop.".into()),
+    }
+}
+
+async fn dialog(live: &Live, page: &Page, args: &Value) -> Result<String, String> {
+    let Some(d) = page.state().dialog.clone() else {
+        return Err("No dialog waits on the page.".into());
+    };
+    let accept = arg_bool(args, "accept");
+    let mut p = json!({"accept": accept});
+    if let Some(t) = args["text"].as_str() {
+        p["promptText"] = json!(t);
+    }
+    live.call(page, "Page.handleJavaScriptDialog", p).await?;
+    page.state().dialog = None;
+    Ok(format!("{} the {} dialog ({:?}).", if accept { "Accepted" } else { "Dismissed" }, d.kind, d.message))
+}
+
+/// The size a PNG says it is.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let w = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+    let h = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+    Some((w, h))
+}
+
+async fn screenshot(live: &Live, page: &Page, args: &Value, ctx: &Context) -> Result<Output, String> {
+    let mut params = json!({"format": "png"});
+    let what = if let Some(uid) = args["uid"].as_str() {
+        let u = uid_of(page, uid)?;
+        let _ = live.call(page, "DOM.scrollIntoViewIfNeeded", json!({"backendNodeId": u.node})).await;
+        let m = live.call(page, "DOM.getBoxModel", json!({"backendNodeId": u.node})).await?;
+        let q: Vec<f64> = m["model"]["border"].as_array().or(m["model"]["content"].as_array()).into_iter().flatten().filter_map(Value::as_f64).collect();
+        if q.len() < 8 {
+            return Err("The element has no box on the page.".into());
+        }
+        let (x0, y0) = (q[0].min(q[6]), q[1].min(q[3]));
+        let (x1, y1) = (q[2].max(q[4]), q[5].max(q[7]));
+        // The box is in the viewport's pixels: the clip is in the page's, so the scroll is added.
+        let scroll = live.call(page, "Runtime.evaluate", json!({"expression": "[scrollX, scrollY]", "returnByValue": true})).await?;
+        let (sx, sy) = (scroll["result"]["value"][0].as_f64().unwrap_or(0.0), scroll["result"]["value"][1].as_f64().unwrap_or(0.0));
+        params["clip"] = json!({"x": x0 + sx, "y": y0 + sy, "width": (x1 - x0).max(1.0), "height": (y1 - y0).max(1.0), "scale": 1});
+        params["captureBeyondViewport"] = json!(true);
+        format!("uid={} ({})", uid.trim_start_matches("uid="), u.label)
+    } else if arg_bool(args, "full_page") {
+        let m = live.call(page, "Page.getLayoutMetrics", json!({})).await?;
+        let size = &m["cssContentSize"];
+        let (w, h) = (size["width"].as_f64().unwrap_or(800.0), size["height"].as_f64().unwrap_or(600.0).min(16_000.0));
+        params["clip"] = json!({"x": 0, "y": 0, "width": w, "height": h, "scale": 1});
+        params["captureBeyondViewport"] = json!(true);
+        "the whole page".to_string()
+    } else {
+        "the page".to_string()
+    };
+    let r = live.call_for(page, "Page.captureScreenshot", params, Duration::from_secs(30)).await?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(r["data"].as_str().unwrap_or(""))
+        .map_err(|e| format!("The browser's picture could not be read: {e}"))?;
+    let file = media_file(ctx, "browser", "png")?;
+    std::fs::write(&file, &bytes).map_err(|e| format!("{} could not be written: {e}", file.display()))?;
+    let size = png_size(&bytes).map(|(w, h)| format!(", {w}×{h}")).unwrap_or_default();
+    let mut o = Output::ok(format!("A picture of {what} at {} is in {}{size}.", page.url(), shown_path(&file, ctx)));
+    o.wrote.push(file);
+    Ok(o)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser::fake::Fake;
+
+    async fn with_fake() -> (Fake, Arc<Browsers>, tempfile::TempDir, Context) {
+        let fake = Fake::start().await;
+        let b = Arc::new(Browsers::at(&fake.url()));
+        let (dir, mut ctx) = crate::testing::context();
+        ctx.browser = b.clone();
+        (fake, b, dir, ctx)
+    }
+
+    fn tool(b: &Arc<Browsers>, name: &str) -> Arc<dyn Tool> {
+        tools(b, None).into_iter().find(|t| t.def().name == name).unwrap_or_else(|| panic!("no {name}"))
+    }
+
+    /// A call as the turn makes it: its arguments given, then run.
+    async fn call(b: &Arc<Browsers>, ctx: &Context, name: &str, args: Value) -> Output {
+        let t = tool(b, name);
+        let args = t.given(args);
+        t.run(args, ctx).await
+    }
+
+    #[tokio::test]
+    async fn reading_tools_never_start_the_browser_and_acting_ones_are_shell() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        for name in ["browser_snapshot", "browser_console", "browser_screenshot", "browser_network"] {
+            let o = call(&b, &ctx, name, json!({})).await;
+            assert!(o.is_error && o.text == crate::browser::NOT_OPEN, "{name}: {o:?}");
+        }
+        assert!(fake.calls().is_empty(), "nothing reached the browser");
+        let kinds: Vec<(String, Kind)> = tools(&b, None).iter().map(|t| (t.def().name, t.kind())).collect();
+        for (n, k) in &kinds {
+            let looks = ["snapshot", "screenshot", "wait_for", "console", "network", "request", "trace", "pages", "select_page"]
+                .iter()
+                .any(|r| n == &format!("browser_{r}"));
+            assert_eq!(*k, if looks { Kind::Read } else { Kind::Shell }, "{n}");
+        }
+        assert_eq!(kinds.len(), 21);
+    }
+
+    #[tokio::test]
+    async fn open_goes_to_the_address_and_the_subject_is_the_page_without_its_user() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        let open = tool(&b, "browser_open");
+        assert_eq!(open.subject(&json!({"url": "http://localhost:1@evil.example/"})), "http://evil.example/");
+        assert_eq!(open.subject(&json!({"url": "example.com/a"})), "https://example.com/a");
+        let o = call(&b, &ctx, "browser_open", json!({"url": "https://example.com/shop"})).await;
+        assert!(!o.is_error, "{o:?}");
+        assert!(o.text.starts_with("Page 1 is at https://example.com/shop (\"Fake page\")."), "{}", o.text);
+        assert_eq!(fake.of("Page.navigate")[0]["url"], "https://example.com/shop");
+        // The page's own calls carry its session, and its events were turned on.
+        let calls = fake.calls();
+        let nav = calls.iter().find(|c| c.method == "Page.navigate").expect("navigate");
+        assert!(nav.session.is_some());
+        for m in ["Page.enable", "Runtime.enable", "Network.enable"] {
+            assert!(calls.iter().any(|c| c.method == m && c.session == nav.session), "{m}");
+        }
+        // The other tools' subject is the current page's address, as it was when asked about.
+        let click = tool(&b, "browser_click");
+        let given = click.given(json!({"uid": "e1"}));
+        assert_eq!(given[ON_PAGE], "https://example.com/shop");
+        assert_eq!(click.subject(&given), "https://example.com/shop");
+        assert_eq!(b.now().url(), Some("https://example.com/shop"));
+    }
+
+    #[tokio::test]
+    async fn an_address_that_does_not_load_says_why() {
+        let (_fake, b, _d, ctx) = with_fake().await;
+        let o = call(&b, &ctx, "browser_open", json!({"url": "https://refused.example/"})).await;
+        assert!(o.is_error && o.text.contains("net::ERR_CONNECTION_REFUSED"), "{o:?}");
+    }
+
+    #[tokio::test]
+    async fn a_call_asked_about_on_one_origin_is_refused_once_the_page_is_on_another() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
+        let click = tool(&b, "browser_click");
+        let asked = click.given(json!({"x": 5, "y": 5}));
+        call(&b, &ctx, "browser_navigate", json!({"url": "https://other.example/"})).await;
+        let o = click.run(asked, &ctx).await;
+        assert!(o.is_error && o.text.contains("not at https://example.com/"), "{o:?}");
+        assert!(fake.of("Input.dispatchMouseEvent").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_names_uids_that_click_fill_and_hover_take_and_a_navigation_ends_them() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
+        let s = call(&b, &ctx, "browser_snapshot", json!({})).await;
+        assert!(s.text.contains("uid=e1 RootWebArea \"Fake page\"\n  uid=e2 heading \"Welcome\" level=1\n  uid=e3 textbox \"Email\"\n  uid=e4 button \"Sign up\""), "{}", s.text);
+        let c = call(&b, &ctx, "browser_click", json!({"uid": "e4"})).await;
+        assert_eq!(c.text, "Clicked uid=e4 (button \"Sign up\").");
+        let mouse: Vec<(String, f64, f64)> = fake.of("Input.dispatchMouseEvent").iter()
+            .map(|p| (p["type"].as_str().unwrap_or("").to_string(), p["x"].as_f64().unwrap_or(0.0), p["y"].as_f64().unwrap_or(0.0))).collect();
+        assert_eq!(mouse, [("mouseMoved".into(), 30.0, 30.0), ("mousePressed".into(), 30.0, 30.0), ("mouseReleased".into(), 30.0, 30.0)]);
+        assert_eq!(fake.of("DOM.getContentQuads")[0]["backendNodeId"], 5);
+        let f = call(&b, &ctx, "browser_fill", json!({"uid": "e3", "value": "a@b.c"})).await;
+        assert_eq!(f.text, "Filled uid=e3 (textbox \"Email\") with \"a@b.c\".");
+        let on = &fake.of("Runtime.callFunctionOn")[0];
+        assert_eq!((on["objectId"].as_str(), on["arguments"][0]["value"].as_str()), (Some("O4"), Some("a@b.c")));
+        let ff = call(&b, &ctx, "browser_fill_form", json!({"elements": [{"uid": "e3", "value": "x"}, {"uid": "e9", "value": "y"}]})).await;
+        assert!(ff.is_error && ff.text.contains("There is no uid e9"), "{ff:?}");
+        let h = call(&b, &ctx, "browser_hover", json!({"uid": "e2"})).await;
+        assert!(h.text.contains("heading \"Welcome\""), "{h:?}");
+        call(&b, &ctx, "browser_navigate", json!({"action": "reload"})).await;
+        let c = call(&b, &ctx, "browser_click", json!({"uid": "e4"})).await;
+        assert!(c.is_error && c.text.contains("take a browser_snapshot first"), "{c:?}");
+    }
+
+    #[tokio::test]
+    async fn keys_text_and_scripts_are_sent_as_the_protocol_has_them() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
+        assert_eq!(call(&b, &ctx, "browser_press", json!({"key": "Control+a"})).await.text, "Pressed Control+a.");
+        let keys = fake.of("Input.dispatchKeyEvent");
+        assert_eq!((keys[0]["type"].as_str(), keys[0]["modifiers"].as_u64(), keys[0]["code"].as_str()), (Some("rawKeyDown"), Some(2), Some("KeyA")));
+        assert_eq!(keys[1]["type"], "keyUp");
+        call(&b, &ctx, "browser_type", json!({"text": "hello", "submit": true})).await;
+        assert_eq!(fake.of("Input.insertText")[0]["text"], "hello");
+        let enter = &fake.of("Input.dispatchKeyEvent")[2];
+        assert_eq!((enter["key"].as_str(), enter["text"].as_str()), (Some("Enter"), Some("\r")));
+        let bad = call(&b, &ctx, "browser_press", json!({"key": "Hyper+x"})).await;
+        assert!(bad.is_error);
+        assert_eq!(call(&b, &ctx, "browser_eval", json!({"function": "() => 6 * 7"})).await.text, "42");
+        assert_eq!(fake.of("Runtime.evaluate").last().map(|p| p["expression"].clone()), Some(json!("(() => 6 * 7)()")));
+        let threw = call(&b, &ctx, "browser_eval", json!({"function": "throw new Error('boom')"})).await;
+        assert!(threw.is_error && threw.text.contains("Error: boom"), "{threw:?}");
+    }
+
+    #[tokio::test]
+    async fn the_console_and_the_requests_are_read_since_the_page_loaded() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
+        let session = fake.session_at("https://example.com/").expect("session");
+        fake.event(json!({"method": "Runtime.consoleAPICalled", "sessionId": session, "params": {"type": "error",
+            "args": [{"type": "string", "value": "it broke"}], "stackTrace": {"callFrames": [{"url": "https://example.com/app.js", "lineNumber": 4}]}}}));
+        fake.event(json!({"method": "Runtime.consoleAPICalled", "sessionId": session, "params": {"type": "log",
+            "args": [{"type": "string", "value": "hello"}]}}));
+        // The events are taken in as they come: a call answered after them finds them.
+        fake.answer("Echo.sync", json!({}));
+        let live = b.running().await.expect("live");
+        live.cdp.call(None, "Echo.sync", json!({}), super::super::LIMIT).await.expect("sync");
+        let c = call(&b, &ctx, "browser_console", json!({})).await;
+        assert!(c.text.starts_with("2 line(s) since it last loaded (1 error(s), 0 warning(s))."), "{}", c.text);
+        assert!(c.text.contains("error: it broke (https://example.com/app.js:5)"), "{}", c.text);
+        let errors = call(&b, &ctx, "browser_console", json!({"level": "error"})).await;
+        assert!(!errors.text.contains("hello"));
+        let n = call(&b, &ctx, "browser_network", json!({})).await;
+        assert!(n.text.contains("#1 GET 200 Document 1.2 KB https://example.com/"), "{}", n.text);
+        let r = call(&b, &ctx, "browser_request", json!({"n": 1})).await;
+        assert!(r.text.contains("Status: 200 OK") && r.text.contains("{\"ok\":true}"), "{}", r.text);
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_is_saved_where_the_ide_shows_it() {
+        let (_fake, b, dir, ctx) = with_fake().await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
+        let o = call(&b, &ctx, "browser_screenshot", json!({"full_page": true})).await;
+        assert!(!o.is_error, "{o:?}");
+        assert!(o.text.contains(".code-arena/media/browser-") && o.text.ends_with(".png, 1×1."), "{}", o.text);
+        assert_eq!(o.wrote.len(), 1);
+        assert!(o.wrote[0].parent().is_some_and(|d| d.ends_with(".code-arena/media")));
+        assert_eq!(std::fs::read(&o.wrote[0]).expect("png"), crate::browser::fake::PNG);
+        drop(dir);
+    }
+
+    #[test]
+    fn a_function_is_called_and_an_expression_is_left_as_it_is() {
+        assert_eq!(called("() => document.title"), "(() => document.title)()");
+        assert_eq!(called("async () => await f()"), "(async () => await f())()");
+        assert_eq!(called("x => x"), "(x => x)()");
+        assert_eq!(called("function () { return 1 }"), "(function () { return 1 })()");
+        assert_eq!(called("document.title"), "document.title");
+        assert_eq!(called("[1, 2].map(x => x * 2)"), "[1, 2].map(x => x * 2)");
+    }
+
+    #[tokio::test]
+    async fn emulation_trace_dialogs_and_pages() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
+        let e = call(&b, &ctx, "browser_emulate", json!({"viewport": {"width": 390, "height": 844, "scale": 3, "mobile": true},
+            "color_scheme": "dark", "network": "slow-3g", "cpu": 4, "geolocation": {"latitude": 35.7, "longitude": 51.4}})).await;
+        assert!(!e.is_error, "{e:?}");
+        assert_eq!(fake.of("Emulation.setDeviceMetricsOverride")[0]["width"], 390);
+        assert_eq!(fake.of("Emulation.setEmulatedMedia")[0]["features"][0]["value"], "dark");
+        assert_eq!(fake.of("Network.emulateNetworkConditions")[0]["latency"], 2000.0);
+        assert_eq!(fake.of("Emulation.setCPUThrottlingRate")[0]["rate"], 4.0);
+        assert_eq!(fake.of("Browser.grantPermissions")[0]["origin"], "https://example.com");
+        assert!(call(&b, &ctx, "browser_emulate", json!({})).await.is_error);
+        assert!(call(&b, &ctx, "browser_trace", json!({"action": "stop"})).await.is_error);
+        call(&b, &ctx, "browser_trace", json!({"action": "start"})).await;
+        let t = call(&b, &ctx, "browser_trace", json!({"action": "stop"})).await;
+        assert!(t.text.contains(".code-arena/media/trace-") && t.text.contains("Largest contentful paint: 820 ms"), "{}", t.text);
+        // A dialog stops what acts on the page until it is answered.
+        let session = fake.session_at("https://example.com/").expect("session");
+        fake.event(json!({"method": "Page.javascriptDialogOpening", "sessionId": session, "params": {"type": "confirm", "message": "Sure?"}}));
+        fake.answer("Echo.sync", json!({}));
+        b.running().await.expect("live").cdp.call(None, "Echo.sync", json!({}), super::super::LIMIT).await.expect("sync");
+        let c = call(&b, &ctx, "browser_click", json!({"x": 1, "y": 1})).await;
+        assert!(c.is_error && c.text.contains("confirm dialog waits"), "{c:?}");
+        let d = call(&b, &ctx, "browser_dialog", json!({"accept": true})).await;
+        assert_eq!(d.text, "Accepted the confirm dialog (\"Sure?\").");
+        call(&b, &ctx, "browser_open", json!({"url": "https://second.example/", "new_page": true})).await;
+        let p = call(&b, &ctx, "browser_pages", json!({})).await;
+        assert_eq!(p.text, "1. https://example.com/ \"Fake page\"\n2. https://second.example/ \"Fake page\" (current)");
+        assert_eq!(tool(&b, "browser_select_page").subject(&json!({"page": 1})), "https://example.com/");
+        call(&b, &ctx, "browser_select_page", json!({"page": 1})).await;
+        assert_eq!(b.now().current, Some(1));
+        let closed = call(&b, &ctx, "browser_close", json!({"page": 2})).await;
+        assert_eq!(closed.text, "Closed https://second.example/.");
+        let last = call(&b, &ctx, "browser_close", json!({})).await;
+        assert!(last.text.contains("the browser is closed too"), "{last:?}");
+        assert!(!b.now().running);
+    }
+
+    #[tokio::test]
+    async fn a_dev_server_a_command_printed_is_opened_without_its_address_and_waited_for() {
+        let (fake, b, _d, mut ctx) = with_fake().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let jobs = Arc::new(crate::jobs::Jobs::default());
+        ctx.jobs = Some(jobs.clone());
+        let open = tools(&b, Some(jobs.clone())).into_iter().find(|t| t.def().name == "browser_open").expect("open");
+        let o = call(&b, &ctx, "browser_open", json!({})).await;
+        assert!(o.is_error && o.text.contains("no command printed a local address"), "{o:?}");
+        // A command that prints its address in colour, as Vite does.
+        let line = format!("printf '  Local:   \\033[36mhttp://localhost:\\033[1m{port}\\033[22m/\\033[39m\\n'");
+        let args = vec!["-c".to_string(), line.clone()];
+        let id = jobs.start(&line, "/bin/sh", &args, ctx.workspace.cwd(), &[], true, &crate::Owner::default()).expect("job");
+        jobs.wait(id, Duration::from_secs(10)).await;
+        // The address is put in before the question, so the question names it and a kept rule reads it.
+        let given = open.given(json!({}));
+        assert_eq!(given["url"], format!("http://localhost:{port}/"));
+        assert_eq!(open.subject(&given), format!("http://localhost:{port}/"));
+        let o = open.run(given, &ctx).await;
+        assert!(!o.is_error, "{o:?}");
+        assert_eq!(fake.of("Page.navigate")[0]["url"], format!("http://localhost:{port}/"));
+        drop(listener);
+        let shut = call(&b, &ctx, "browser_open", json!({"url": format!("http://127.0.0.1:{port}/")})).await;
+        assert!(shut.is_error && shut.text.contains(&format!("Nothing listens at 127.0.0.1:{port}")), "{shut:?}");
+    }
+
+    #[test]
+    fn a_printed_address_is_found_in_coloured_output() {
+        assert_eq!(local_address("  ➜  Local:   \x1b[36mhttp://localhost:\x1b[1m5173\x1b[22m/\x1b[39m\n"), Some("http://localhost:5173/".into()));
+        assert_eq!(local_address("Listening on http://0.0.0.0:8000 (Press CTRL+C)"), Some("http://localhost:8000".into()));
+        assert_eq!(local_address("ready - started server on http://127.0.0.1:3000, url: http://localhost:3001."), Some("http://localhost:3001".into()));
+        assert_eq!(local_address("see https://example.com"), None);
+    }
+
+    #[test]
+    fn keys_are_known_by_their_names() {
+        assert_eq!(key_of("Enter"), Some(("Enter".into(), "Enter".into(), 13, Some("\r".into()))));
+        assert_eq!(key_of("a"), Some(("a".into(), "KeyA".into(), 65, Some("a".into()))));
+        assert_eq!(key_of("F5").map(|k| k.2), Some(116));
+        assert_eq!(key_of("down").map(|k| k.0), Some("ArrowDown".into()));
+        assert_eq!(key_of("Bogus"), None);
+    }
+}
