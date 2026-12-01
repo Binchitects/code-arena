@@ -184,12 +184,20 @@ impl Goal {
         self.budget.steps.map(|s| s.saturating_sub(self.steps))
     }
 
-    /// Arena's shape for it (`PUT /api/code-arena/chats/{id}/goal`).
+    /// Arena's shape for it (`PUT /api/code-arena/chats/{id}/goal`). Arena keeps a budget of all three limits, each
+    /// one or more, or none: a goal with fewer limits set is sent with none (Arena would refuse a null limit).
     pub fn to_arena(&self) -> Value {
+        let b = &self.budget;
+        let budget = match (b.until_met, b.steps, b.minutes, b.tokens) {
+            (false, Some(steps), Some(minutes), Some(tokens)) => {
+                json!({"steps": steps, "minutes": minutes, "tokens": tokens})
+            }
+            _ => Value::Null,
+        };
         json!({
             "text": self.text,
             "check": self.check.as_ref().map(|c| json!({"kind": c.kind, "text": c.text, "by": c.by})),
-            "budget": {"steps": self.budget.steps, "minutes": self.budget.minutes, "tokens": self.budget.tokens},
+            "budget": budget,
             "status": self.status, "turns": self.turns, "steps": self.steps, "tokens": self.tokens, "ms": self.ms,
             "passed": self.passed, "said": self.said, "outcome": self.outcome,
         })
@@ -569,6 +577,19 @@ mod tests {
         let mut kept = Goal::new("z", None, Budget { steps: Some(4), until_met: true, ..Budget::default() });
         kept.steps = 10;
         assert!(kept.spent().is_none(), "until it is met wins over a limit");
+    }
+
+    #[test]
+    fn arena_is_sent_a_budget_only_when_every_limit_is_set() {
+        let all = Budget { steps: Some(5), minutes: Some(10), tokens: Some(20_000), until_met: false };
+        assert_eq!(
+            Goal::new("x", None, all.clone()).to_arena()["budget"],
+            json!({"steps": 5, "minutes": 10, "tokens": 20_000})
+        );
+        let some = Budget { steps: Some(5), until_met: false, ..Budget::default() };
+        for b in [Budget::default(), some, Budget { until_met: true, ..all }] {
+            assert_eq!(Goal::new("x", None, b).to_arena()["budget"], Value::Null, "no null limit reaches Arena");
+        }
     }
 
     /// Stops the goal's check: the person pauses or cancels the goal while it runs.
