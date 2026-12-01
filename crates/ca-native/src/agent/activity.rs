@@ -428,7 +428,6 @@ fn row(ui: Ui, send: Send, all: floem::reactive::Memo<Vec<Command>>, key: Key) -
     .keyboard_navigable()
     .class(crate::accessibility::FocusRow)
     .on_click_stop(move |_| toggle())
-
     .style(move |s| {
         let c = t.get();
         s.gap(6.0)

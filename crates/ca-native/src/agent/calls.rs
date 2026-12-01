@@ -262,17 +262,10 @@ pub fn live(t: &Tool, secs: u64) -> String {
     said(t, 1) + &how
 }
 
-/// One call as its line says it: its verb, its main argument and where it stands ("Ran cargo test · exit 1 · 12.4s",
-/// "Read src/a.rs · 42 lines · 1.4s", "Run make · Not allowed"). `secs`: how long a running call has run.
-pub fn line_of(t: &Tool, state: State, secs: u64) -> String {
-    match line_parts(t, state, secs) {
-        (said, how) if how.is_empty() => said,
-        (said, how) => format!("{said} \u{b7} {how}"),
-    }
-}
-
-/// One call's line in its two parts: what it did ("Ran cargo test"), and where it stands ("exit 1 · 12.4s"; empty:
-/// nothing to say), which a line draws whole however narrow it is (what it did is cut first).
+/// One call as its line says it, in two parts: what it did, its verb and main argument ("Ran cargo test", "Read
+/// src/a.rs", "Run make"), and where it stands ("exit 1 · 12.4s", "42 lines · 1.4s", "Not allowed"; empty: nothing
+/// to say), which a line draws whole however narrow it is (what it did is cut first). `secs`: how long a running call
+/// has run.
 pub fn line_parts(t: &Tool, state: State, secs: u64) -> (String, String) {
     let took = (t.ms > 0).then(|| took(t.ms));
     let (said, how): (String, Vec<String>) = match state {
@@ -362,7 +355,8 @@ pub fn summary(calls: &[&Tool], running: bool, secs: u64) -> Summary {
     let n = |s: State| states.iter().filter(|x| **x == s).count();
     let counted =
         [(n(State::Failed), "failed"), (n(State::Denied), "not allowed"), (n(State::Interrupted), "interrupted")];
-    let tail = counted.iter().filter(|(c, _)| *c > 0).map(|(c, w)| format!("{c} {w}")).collect::<Vec<_>>().join(" \u{b7} ");
+    let tail =
+        counted.iter().filter(|(c, _)| *c > 0).map(|(c, w)| format!("{c} {w}")).collect::<Vec<_>>().join(" \u{b7} ");
 
     Summary { text, tail, live }
 }
@@ -772,8 +766,8 @@ mod tests {
         // What it did, then where it stands (drawn whole, what it did cut first), as one in the web's words.
         let one = |t: Tool, running: bool| {
             let s = summary(&[&t], running, 12);
+            assert_eq!(line_parts(&t, state(&t, running), 12), (s.text.clone(), s.tail.clone()));
             let whole = if s.tail.is_empty() { s.text.clone() } else { format!("{} · {}", s.text, s.tail) };
-            assert_eq!(line_of(&t, state(&t, running), 12), whole);
             Summary { text: whole, ..s }
         };
         let mut test = Tool { ms: 12_400, ..ended("run_shell", "cargo test") };

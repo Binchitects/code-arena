@@ -390,9 +390,7 @@ fn line(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
         // alone.
         h_stack((
             icon("error", 14.0).style(move |s| s.color(t.get().error).apply_if(!failed.get(), |s| s.hide())),
-            label(move || {
-                words.with(|w| if failed.get() { w.tail.clone() } else { format!("\u{b7} {}", w.tail) })
-            }),
+            label(move || words.with(|w| if failed.get() { w.tail.clone() } else { format!("\u{b7} {}", w.tail) })),
         ))
         .style(move |s| {
             s.gap(4.0).items_center().flex_shrink(0.0_f32).apply_if(words.with(|w| w.tail.is_empty()), |s| s.hide())
@@ -909,7 +907,6 @@ fn hidden_line(ui: Ui, send: Send, id: u64) -> impl IntoView {
         .on_click_stop(move |_| {
             crate::commands::run(ui, &send, super::activity::SHOW);
         })
-
         .style(move |s| {
             let c = t.get();
             s.color(c.link).cursor(CursorStyle::Pointer).hover(|s| s.color(c.link_active))
