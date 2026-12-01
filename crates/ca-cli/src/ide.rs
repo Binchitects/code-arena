@@ -189,7 +189,7 @@ struct PageEvents {
     out: broadcast::Sender<String>,
     /// The session's handles, for the bars (none while the conversation is compacted: nothing of theirs changes).
     tasks: Option<Shared>,
-    /// Since when the model thinks (none: it does not now), and how long it thought before in this turn.
+    /// Since when the model thinks (none: it does not now), and how long it thought before in this step.
     thinking: Option<std::time::Instant>,
     thought_ms: u64,
     /// How full the window is after the step that ends next: said with its `step_end`.
@@ -202,7 +202,8 @@ impl PageEvents {
     }
 
     /// The model's thinking gave way (to its words, a call, the step's or the turn's end): the faces are told how
-    /// long it thought in this turn in all, and whether it was cut short (Skip thinking, or the turn stopped).
+    /// long it thought in this step in all (each step has its own thinking block), and whether it was cut short (Skip
+    /// thinking, or the turn stopped).
     fn thought_ends(&mut self, stopped: bool) {
         if let Some(since) = self.thinking.take() {
             self.thought_ms += since.elapsed().as_millis() as u64;
@@ -424,6 +425,8 @@ impl Events for PageEvents {
     }
     fn step_end(&mut self) {
         self.thought_ends(false);
+        // The next step thinks from nothing: its block says its own time, not the turn's.
+        self.thought_ms = 0;
         let mut v = json!({"type": "step_end"});
         if let Some(w) = self.window.take() {
             v["context"] = w;
@@ -1848,6 +1851,31 @@ mod tests {
             Some("Run it? sub-agent:s1/yours-1")
         );
         assert_eq!(task_rx.try_recv(), Ok(Answer::Yes));
+    }
+
+    #[test]
+    fn each_step_is_told_how_long_it_thought_itself_not_the_turn_so_far() {
+        use std::time::{Duration, Instant};
+        let (out, mut rx) = broadcast::channel(16);
+        let mut ev = PageEvents::new(out, None);
+        let mut thought = |ev: &mut PageEvents, ago: u64, then: &dyn Fn(&mut PageEvents)| {
+            ev.thinking = Some(Instant::now() - Duration::from_millis(ago));
+            then(ev);
+            loop {
+                let v: Value = serde_json::from_str(&rx.try_recv().expect("a message")).expect("json");
+                if v["type"] == "thought" {
+                    return v["ms"].as_u64().expect("ms");
+                }
+            }
+        };
+        // The first step thinks 3 s, then writes; thinking again in the same step goes on from there.
+        let first = thought(&mut ev, 3_000, &|ev| ev.text("Looking."));
+        assert!((3_000..4_000).contains(&first), "{first}");
+        let again = thought(&mut ev, 1_000, &|ev| ev.step_end());
+        assert!((4_000..5_000).contains(&again), "{again}: the step's thinking in all");
+        // The next step thinks 1 s: told 1 s, not the turn's 5 s.
+        let second = thought(&mut ev, 1_000, &|ev| ev.text("Done."));
+        assert!((1_000..2_000).contains(&second), "{second}");
     }
 
     #[test]
