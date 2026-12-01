@@ -96,7 +96,7 @@ async fn in_plan_mode_nothing_that_may_edit_starts_and_the_mode_switched_to_reac
     let home = tempfile::tempdir().expect("home");
     let config = home.path().join("config");
     std::fs::create_dir_all(&config).expect("config");
-    let settings = json!({"agent.mode": "plan", "mcp.arenaTools": false, "mcp.codeIntelTools": false,
+    let settings = json!({"agent.mode": "plan", "mcp.arenaTools": false, "mcp.coreIntelTools": false,
                           "arena.syncChats": false});
     std::fs::write(config.join("settings.json"), settings.to_string()).expect("settings");
     std::fs::write(config.join("credentials.json"), "{}").expect("credentials");

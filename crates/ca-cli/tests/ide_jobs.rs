@@ -175,7 +175,7 @@ async fn every_kind_of_job_is_listed_once_stopped_by_its_own_store_and_told_apar
     let home = tempfile::tempdir().expect("home");
     let config = home.path().join("config");
     std::fs::create_dir_all(&config).expect("config");
-    let settings = json!({"agent.mode": "yolo", "mcp.arenaTools": false, "mcp.codeIntelTools": false,
+    let settings = json!({"agent.mode": "yolo", "mcp.arenaTools": false, "mcp.coreIntelTools": false,
                           "arena.syncChats": false, "tools.sandbox": "off"});
     std::fs::write(config.join("settings.json"), settings.to_string()).expect("settings");
     std::fs::write(config.join("credentials.json"), "{}").expect("credentials");

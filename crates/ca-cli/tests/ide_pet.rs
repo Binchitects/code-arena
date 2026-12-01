@@ -96,7 +96,7 @@ fn setting_up() -> (tempfile::TempDir, tempfile::TempDir) {
     let home = tempfile::tempdir().expect("home");
     let config = home.path().join("config");
     std::fs::create_dir_all(&config).expect("config");
-    let settings = json!({"agent.mode": "ask", "mcp.arenaTools": false, "mcp.codeIntelTools": false,
+    let settings = json!({"agent.mode": "ask", "mcp.arenaTools": false, "mcp.coreIntelTools": false,
                           "arena.syncChats": false, "tools.sandbox": "off"});
     std::fs::write(config.join("settings.json"), settings.to_string()).expect("settings");
     std::fs::write(config.join("credentials.json"), "{}").expect("credentials");
