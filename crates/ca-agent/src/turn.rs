@@ -20,6 +20,12 @@ const REPEATS: usize = 3;
 
 /// How the note of a compaction's summary begins (the session's own, read back, says which messages it covers).
 pub const EARLIER_PART: &str = "(Code Arena: the earlier part of this conversation";
+/// How the note of a summary of the running turn's own steps begins.
+const STEPS_PART: &str = "(Code Arena: the earlier steps of this turn are summarized here";
+/// How the working plan begins when it goes with a summary.
+const PLAN_HEADING: &str = "\n\nYour working plan as it stands:\n";
+/// The characters of the person's message a long turn's kept summary carries (its images are not kept with it).
+const ASKED_CHARS: usize = 8_000;
 
 /// What the model is told of a call the person said no to (a session read back knows such a call by it).
 pub const SAID_NO: &str = "The person said no to this call";
@@ -913,11 +919,25 @@ impl Agent {
         let turn_chars: usize = self.history[last_persons..].iter().map(context::message_chars).sum();
         let only_notes_before = (0..last_persons).all(|i| self.notes.get(i).copied().unwrap_or(false));
         if kept_from == last_persons && turn_chars > budget_chars && (only_notes_before || force) {
-            return self.compact_steps(events, last_persons, budget_chars).await;
+            // Earlier turns not summarized yet (the window refused a request): they are first, so that what the
+            // session keeps of this turn's steps reads on from a summary of all before it.
+            let earlier = if only_notes_before { None } else { self.summarize(events, last_persons, force).await? };
+            let from = (0..self.history.len()).rev().find(|&i| self.is_persons(i)).unwrap_or(0);
+            return Ok(self.compact_steps(events, from, budget_chars).await?.or(earlier));
         }
         if kept_from == 0 {
             return Ok(None);
         }
+        self.summarize(events, kept_from, force).await
+    }
+
+    /// The conversation before `kept_from` (a message of the person's) summarized, and kept so with the session.
+    async fn summarize(
+        &mut self,
+        events: &mut dyn Events,
+        kept_from: usize,
+        force: bool,
+    ) -> Result<Option<String>, LlmError> {
         let _ = self
             .hooks
             .run(
@@ -945,7 +965,11 @@ impl Agent {
         };
         let kept_recorded =
             (kept_from..self.history.len()).filter(|&i| !self.notes.get(i).copied().unwrap_or(false)).count();
-        if let Some(r) = self.recorder.as_mut() {
+        // What the session keeps is counted from its end: once this turn's steps were summarized, fewer of them are
+        // here than there, and the summary the session keeps already (that one) stands.
+        let steps_summarized = (kept_from..self.history.len())
+            .any(|i| self.notes.get(i).copied().unwrap_or(false) && self.history[i].content.starts_with(STEPS_PART));
+        if !steps_summarized && let Some(r) = self.recorder.as_mut() {
             r.compacted(&summary, kept_recorded);
         }
         let kept: Vec<Message> = self.history.drain(kept_from..).collect();
@@ -967,7 +991,7 @@ impl Agent {
     /// The plan as it stands, to go with a summary: a compaction never loses it.
     fn plan_text(&self) -> String {
         let plan = self.ctx.plan.get();
-        if plan.is_empty() { String::new() } else { format!("\n\nYour working plan as it stands:\n{}", plan.text()) }
+        if plan.is_empty() { String::new() } else { format!("{PLAN_HEADING}{}", plan.text()) }
     }
 
     /// The steps of the turn running, after the person's message at `from`, summarized but the last ones (within
@@ -1022,9 +1046,9 @@ impl Agent {
             Ok(_) | Err(_) => fallback_summary(&older, &vec![false; older.len()]),
         };
         // Kept with the session too, so that a session taken up again reads the summary, not the whole turn. What the
-        // session keeps reads from its last summary on, so this one carries the summary before it and the person's
-        // message. Messages of earlier turns not summarized yet (the engine refused a request, `force`) are not in it:
-        // the next compaction keeps them.
+        // session keeps reads from its last summary on, so this one carries the summary before it (not the plan that
+        // went with it then: the plan is the session's own) and the person's message (its words, cut when they are
+        // long; not its images). `compact` summarizes earlier turns first, so only summaries come before the message.
         if (0..from).all(|i| self.notes.get(i).copied().unwrap_or(false))
             && let Some(r) = self.recorder.as_mut()
         {
@@ -1033,13 +1057,13 @@ impl Agent {
                 .rev()
                 .find_map(|m| m.content.strip_prefix(EARLIER_PART))
                 .and_then(|t| t.split_once("\n\n"))
-                .map(|(_, t)| format!("{t}\n\n"))
+                .map(|(_, t)| format!("{}\n\n", t.rsplit_once(PLAN_HEADING).map_or(t, |(s, _)| s)))
                 .unwrap_or_default();
             let kept_recorded =
                 (keep_from..self.history.len()).filter(|&i| !self.notes.get(i).copied().unwrap_or(false)).count();
             let text = format!(
                 "{earlier}## The person's message of a long turn\n{}\n\n## That turn's steps, as far as they are summarized\n{summary}",
-                self.history[from].content
+                asked_words(&self.history[from].content)
             );
             r.compacted(&text, kept_recorded);
         }
@@ -1052,9 +1076,7 @@ impl Agent {
         self.history.truncate(from + 1);
         self.notes.truncate(from + 1);
         let plan_text = self.plan_text();
-        self.note(format!(
-            "(Code Arena: the earlier steps of this turn are summarized here; every step is kept.)\n\n{summary}{plan_text}"
-        ));
+        self.note(format!("{STEPS_PART}; every step is kept.)\n\n{summary}{plan_text}"));
         self.history.extend(kept);
         self.notes.extend(kept_notes);
         events.notice(&format!("Compacted: the model now reads about {} tokens.", self.context_used()));
@@ -1494,6 +1516,16 @@ fn aside_view(text: &str, handle: &str) -> String {
         head.len() + 1,
         shown(&tail)
     )
+}
+
+/// The person's message as a long turn's kept summary carries it: whole, or its first [`ASKED_CHARS`] characters.
+fn asked_words(text: &str) -> String {
+    let n = text.chars().count();
+    if n <= ASKED_CHARS {
+        return text.to_string();
+    }
+    let start: String = text.chars().take(ASKED_CHARS).collect();
+    format!("{start}\n(Cut here: the message has {n} characters.)")
 }
 
 /// A summary that could not be made: what the older messages held, from the person's messages and the files and
@@ -2195,6 +2227,57 @@ mod tests {
         assert!(!done.is_empty(), "the summary is kept");
         let (kept, _) = done.last().expect("kept");
         assert!(kept.contains("what do the notes say?") && kept.contains("it says 42"), "{kept}");
+    }
+
+    #[tokio::test]
+    async fn a_long_turns_kept_summary_carries_the_summary_before_it_without_its_old_plan() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(Steps(AtomicUsize::new(0), Arc::default()))
+            .mount(&server)
+            .await;
+        let (_s, mut a, d, _) = agent(vec![], Mode::Ask).await;
+        a.gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
+        std::fs::write(d.path().join("notes.txt"), "the answer is 42\n".repeat(150)).expect("big");
+        a.window = Window::new(Some(3_000), Some(200), Some(80), 25);
+        a.note(format!(
+            "{EARLIER_PART}, messages 1 to 4, is summarized here; every message is kept.)\n\nThey said hi.{PLAN_HEADING}Plan: An old plan"
+        ));
+        let done = Arc::new(std::sync::Mutex::new(vec![]));
+        a.recorder = Some(Box::new(Compactions(done.clone())));
+        a.turn("what do the notes say?", &mut Quiet).await.expect("turn");
+        let done = done.lock().expect("lock");
+        let (kept, _) = done.last().expect("kept");
+        assert!(kept.starts_with("They said hi.\n\n## The person's message"), "{kept}");
+        assert!(!kept.contains("An old plan"), "{kept}");
+    }
+
+    #[tokio::test]
+    async fn a_compaction_after_the_turns_steps_were_summarized_keeps_the_sessions_summary_as_it_is() {
+        let (_s, mut a, _d, _) = agent(vec![say("## Goal\nread the notes", "stop")], Mode::Ask).await;
+        let done = Arc::new(std::sync::Mutex::new(vec![]));
+        a.recorder = Some(Box::new(Compactions(done.clone())));
+        a.note(format!("{EARLIER_PART} is summarized here; every message is kept.)\n\nThey said hi."));
+        a.history.push(Message::user("what do the notes say?"));
+        a.note(format!("{STEPS_PART}; every step is kept.)\n\nRead notes.txt twice."));
+        a.history.push(calls_of(&["c3"]));
+        a.history.push(Message::tool("c3", "the answer is 42"));
+        a.sync_notes();
+        // The window refused a request: what is older is summarized for the model, not kept, since the session's
+        // messages of this turn are more than the model reads (its earlier steps).
+        let summary = a.compact(&mut Quiet, true).await.expect("compacted");
+        assert_eq!(summary.as_deref(), Some("## Goal\nread the notes"));
+        assert!(done.lock().expect("lock").is_empty(), "the session keeps the summary it has");
+        assert_eq!(a.history[1].content, "what do the notes say?");
+    }
+
+    #[test]
+    fn a_long_message_is_cut_in_a_kept_summary() {
+        assert_eq!(asked_words("short"), "short");
+        let long = "é".repeat(ASKED_CHARS + 5);
+        let cut = asked_words(&long);
+        assert!(cut.starts_with(&"é".repeat(ASKED_CHARS)) && !cut.starts_with(&"é".repeat(ASKED_CHARS + 1)));
+        assert!(cut.ends_with(&format!("(Cut here: the message has {} characters.)", ASKED_CHARS + 5)), "{cut}");
     }
 
     /// Core Intel's `change_impact`, as a fake: two lines use the symbol, one a test.
