@@ -66,7 +66,8 @@ impl Ctx {
         };
         Arc::new(Ctx {
             data: app.paths.data.clone(),
-            home: app.home.clone().or_else(dirs::home_dir),
+            // ssh reads the system's own home, whatever CODE_ARENA_HOME says.
+            home: dirs::home_dir(),
             ssh: Ssh::system(),
             program: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("code-arena")),
             arena,
@@ -751,6 +752,16 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
             let code =
                 tokio::time::timeout(Duration::from_secs(2), child.wait()).await.ok().and_then(|s| s.ok()?.code());
             let said = said_by_ssh(code);
+            // The host's Code Arena is not there any more (127: the host's shell found no such program): it is
+            // probed again next time, and offered again when it is not found.
+            if code == Some(127) {
+                if let Ok(mut p) = link.program.lock() {
+                    *p = None;
+                }
+                if let Ok(mut r) = ctx.ready.lock() {
+                    r.remove(&t.label());
+                }
+            }
             return Err(Down::Retry(if said.contains(&t.label()) { said } else { format!("{}: {e}", t.label()) }));
         }
     };
@@ -804,6 +815,9 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
     }
     loop {
         match lines.next_line().await {
+            // The host's process asked to stop (a TERM or a HUP there: sshd going, the host shutting down) would
+            // close an in-process window; this one keeps its place, and is connected again once the session ends.
+            Ok(Some(l)) if begins_as(&l, "stop_asked") => {}
             Ok(Some(l)) => {
                 follow(link, &l);
                 if to_ui.send(l).is_err() {
@@ -935,8 +949,8 @@ mod tests {
     use crate::remote::tests::{Host, host, says_version, write_program};
 
     /// A host's Code Arena of the test's: it says `hello_version` in its hello, keeps each run's arguments and the
-    /// window's hello; its first run drops the link once it has said its state, the next ones keep the window's
-    /// lines until `quit`.
+    /// window's hello; its first run drops the link once it has said its state (asked to stop there, as a TERM
+    /// asks it), the next ones keep the window's lines until `quit`.
     fn driver(hello_version: &str) -> String {
         let v = ca_core::VERSION;
         format!(
@@ -945,7 +959,7 @@ mod tests {
              echo '{{\"type\":\"remote_hello\",\"protocol\":{PROTOCOL},\"version\":\"{hello_version}\",\"home\":\"/h\"}}'\n\
              read -r hello || exit 0\necho \"$hello\" >> \"$HOME/hellos\"\n\
              echo '{{\"type\":\"state\",\"session\":\"s1\",\"folder\":\"/work/app\"}}'\n\
-             [ \"$(wc -l < \"$HOME/runs\")\" -gt 1 ] || exit 0\n\
+             [ \"$(wc -l < \"$HOME/runs\")\" -gt 1 ] || {{ echo '{{\"type\":\"stop_asked\"}}'; exit 0; }}\n\
              while read -r line; do echo \"$line\" >> \"$HOME/got\"; \
              case $line in *'\"type\":\"quit\"'*) echo '{{\"type\":\"bye\"}}'; exit 0 ;; esac; done\n"
         )
@@ -1029,7 +1043,12 @@ mod tests {
         let state = until(&mut rx, |v| v["type"] == "state").await;
         assert_eq!(state["session"], "s1");
         // The first run ends at once: the window is told, and told when it is tried again.
-        let lost = until(&mut rx, link_is("lost")).await;
+        // The host's process was asked to stop: the window is not (it would close), it is told the link dropped.
+        let lost = until(&mut rx, |v| {
+            assert_ne!(v["type"], "stop_asked", "the host's stop reached the window");
+            link_is("lost")(v)
+        })
+        .await;
         assert_eq!(lost["host"], "dev@box");
         assert_eq!(lost["retry_in"], 1);
         assert_eq!(link.session.lock().expect("lock").as_deref(), Some("s1"));
@@ -1047,6 +1066,30 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(30), task).await.expect("the link ends").expect("task");
         // No key was sent: this host is not one the person named for it.
         assert!(!read(&h, "hellos").contains("arena"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_whose_code_arena_went_away_is_probed_again_and_offered_the_build() {
+        let h = host();
+        installed(&h, &driver(ca_core::VERSION));
+        let builds = h.dir.path().join("builds");
+        write_program(&builds.join(format!("code-arena-{}-{}", ca_core::VERSION, rid())), &says_version("x"));
+        let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![builds]));
+        let (to_ui, mut rx) = broadcast::channel::<String>(256);
+        let (send, _link, task) = remote(ctx, Target::parse("dev@box").expect("t"), None, None, to_ui, None);
+        until(&mut rx, link_is("up")).await;
+        until(&mut rx, link_is("lost")).await;
+        std::fs::remove_file(h.home().join(format!(".code-arena/bin/code-arena-{}", ca_core::VERSION))).expect("gone");
+        send.send((0, json!({"type": "remote_reconnect"}))).expect("send");
+        let lost = until(&mut rx, link_is("lost")).await;
+        assert!(lost["error"].as_str().is_some_and(|e| e.contains("not found")), "{lost}");
+        send.send((0, json!({"type": "remote_reconnect"}))).expect("send");
+        let asked = until(&mut rx, |v| v["type"] == "remote_connect" && v["status"] == "install").await;
+        assert_eq!(asked["host"], "dev@box");
+        // The window waits for the person's answer.
+        until(&mut rx, link_is("failed")).await;
+        send.send((0, json!({"type": "quit"}))).expect("quit");
+        task.abort();
     }
 
     #[tokio::test(flavor = "multi_thread")]
