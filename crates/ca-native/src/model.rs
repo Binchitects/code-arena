@@ -285,6 +285,26 @@ pub struct Item {
     pub kind: Kind,
 }
 
+impl Item {
+    /// Whether it begins a turn: a request of the person's own, not one read at a step of the running turn (taken
+    /// in) nor a note of Code Arena's. A turn's steps, its footer's Copy, its rating and the files it changed are
+    /// counted between two of these.
+    pub fn begins_turn(&self) -> bool {
+        matches!(&self.kind, Kind::User(q) if !q.taken_in && !q.note)
+    }
+}
+
+/// The items of the turn that item `n` is in: from after the request that began it (or from the first item) up to
+/// the next request that begins one (or the end). A request that begins a turn is in none: its range is empty.
+pub fn turn_of(items: &[Item], n: usize) -> std::ops::Range<usize> {
+    if items.get(n).is_none_or(Item::begins_turn) {
+        return n..n;
+    }
+    let start = items[..n].iter().rposition(Item::begins_turn).map_or(0, |s| s + 1);
+    let end = items[n..].iter().position(Item::begins_turn).map_or(items.len(), |e| n + e);
+    start..end
+}
+
 #[derive(Clone)]
 pub enum Kind {
     User(Question),

@@ -24,7 +24,7 @@ use floem::{IntoView, View as _};
 use serde_json::{Value, json};
 
 use crate::icons::icon;
-use crate::model::{Item, Kind};
+use crate::model::{Item, Kind, turn_of};
 use crate::state::{Send, Ui};
 use crate::widgets::popup;
 
@@ -167,14 +167,9 @@ pub fn weight(i: &Item) -> usize {
         }
 }
 
-/// Where the thread's turns begin before `end`: at its first item, and at each request.
+/// Where the thread's turns begin before `end`: at its first item, and at each request that begins one.
 fn starts(items: &[Item], end: usize) -> Vec<usize> {
-    items[..end]
-        .iter()
-        .enumerate()
-        .filter(|(n, i)| *n == 0 || matches!(i.kind, Kind::User(_)))
-        .map(|(n, _)| n)
-        .collect()
+    items[..end].iter().enumerate().filter(|(n, i)| *n == 0 || i.begins_turn()).map(|(n, _)| n).collect()
 }
 
 /// Where the thread's steps begin before `end`: at its first item, at each request and at each answer (a step of
@@ -216,7 +211,7 @@ pub fn drawn_at(items: &[Item], from: Option<u64>) -> usize {
 /// Where the items drawn begin at the latest: at the step of the first item still waited on (the agent's question
 /// not answered, a call of the last turn not ended), which is drawn as long as it waits; at the end when none is.
 fn waited(items: &[Item]) -> usize {
-    let turn = items.iter().rposition(|i| matches!(&i.kind, Kind::User(q) if !q.taken_in)).unwrap_or(0);
+    let turn = items.iter().rposition(Item::begins_turn).unwrap_or(0);
     items
         .iter()
         .enumerate()
@@ -245,13 +240,14 @@ pub fn kept_turns(items: &[Item], at: usize) -> i64 {
     starts(items, at).len() as i64
 }
 
-/// The steps kept before `at` of the turn it is drawn from within (none: it is drawn from a turn's start).
+/// The steps kept before `at` of the turn it is drawn from within (none: it is drawn from a turn's start). A message
+/// read meanwhile is within the turn ([`turn_of`]).
 pub fn kept_steps(items: &[Item], at: usize) -> i64 {
-    if at == 0 || at >= items.len() || matches!(items[at].kind, Kind::User(_)) {
+    if at == 0 || at >= items.len() {
         return 0;
     }
-    let start = items[..at].iter().rposition(|i| matches!(i.kind, Kind::User(_))).map_or(0, |s| s + 1);
-    items[start..at].iter().filter(|i| matches!(i.kind, Kind::Assistant(_))).count() as i64
+    let turn = turn_of(items, at);
+    items[turn.start..at].iter().filter(|i| matches!(i.kind, Kind::Assistant(_))).count() as i64
 }
 
 /// What names the `at`-th item as the first drawn.
@@ -645,14 +641,12 @@ fn add_words(all: &mut String, words: &str) {
     }
 }
 
-/// The words of the answer that the step `id` is part of: its turn's steps, from its request to the next (none: no
-/// such item).
+/// The words of the answer that the step `id` is part of: its turn's steps, from its request to the next, a message
+/// read meanwhile within it ([`turn_of`]; none: no such item).
 pub fn answer_words(items: &[Item], id: u64) -> Option<String> {
     let at = items.iter().position(|i| i.id == id)?;
-    let start = items[..at].iter().rposition(|i| matches!(i.kind, Kind::User(_))).map_or(0, |s| s + 1);
-    let end = items[at..].iter().position(|i| matches!(i.kind, Kind::User(_))).map_or(items.len(), |e| at + e);
     let mut all = String::new();
-    for i in &items[start..end] {
+    for i in &items[turn_of(items, at)] {
         if let Kind::Assistant(a) = &i.kind {
             a.text.with_untracked(|t| add_words(&mut all, t));
         }
@@ -1242,6 +1236,16 @@ mod tests {
         assert_eq!(popup::copied().as_deref(), Some("You: How?\n\ngpt-x: Use a map.\n\nThen sort it."));
         let words = ui.items.with_untracked(|l| answer_words(l, 3));
         assert_eq!(words.as_deref(), Some("Use a map.\n\nThen sort it."));
+        // A message read while it worked is within the turn: Copy under its last step has the steps before it too.
+        let mut read = crate::model::Question::of("And the tests?");
+        read.taken_in = true;
+        ui.items.update(|l| {
+            l.insert(2, Item { id: 4, kind: Kind::User(read) });
+            l.push(Item { id: 5, kind: Kind::User(crate::model::Question::of("Next?")) });
+        });
+        let words = ui.items.with_untracked(|l| answer_words(l, 3));
+        assert_eq!(words.as_deref(), Some("Use a map.\n\nThen sort it."));
+        assert_eq!(ui.items.with_untracked(|l| (kept_steps(l, 2), kept_steps(l, 3), kept_steps(l, 4))), (1, 1, 0));
         popup::choose(&menu_of(ui, 1), "Copy");
         assert_eq!(popup::copied().as_deref(), Some("How?"));
         assert_eq!(popup::said(&menu_of(ui, 9)), ["Copy (dimmed)", "Copy All"]);

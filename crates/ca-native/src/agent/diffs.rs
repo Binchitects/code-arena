@@ -301,15 +301,14 @@ pub fn turn_span(marks: &[Mark], at: usize) -> Option<std::ops::Range<usize>> {
     (last == at).then_some(start..end)
 }
 
-/// Whether the answer at `id` is the last of its turn as [`turn_span`] reads it (no answer after it before a request),
-/// of a turn that is over: not the last one while a turn runs (`busy`).
+/// Whether the answer at `id` is the last of its turn ([`crate::model::turn_of`]: a message read meanwhile is within
+/// it), of a turn that is over: not the last one while a turn runs (`busy`).
 fn last_answer(items: &[Item], id: u64, busy: bool) -> bool {
     let Some(at) = items.iter().position(|i| i.id == id) else { return false };
-    let rest = &items[at + 1..];
-    let next = rest.iter().position(|i| matches!(i.kind, Kind::User(_)));
+    let turn = crate::model::turn_of(items, at);
     matches!(items[at].kind, Kind::Assistant(_))
-        && !rest[..next.unwrap_or(rest.len())].iter().any(|i| matches!(i.kind, Kind::Assistant(_)))
-        && (!busy || next.is_some())
+        && !items[at + 1..turn.end].iter().any(|i| matches!(i.kind, Kind::Assistant(_)))
+        && (!busy || turn.end < items.len())
 }
 
 /// Under a turn's last answer, once the turn is over: the files its edits changed.
@@ -325,7 +324,7 @@ fn changed(ui: Ui, send: Send, item: &Item) -> AnyView {
         let busy = running.get();
         items.with(|l| {
             let mark = |i: &Item| match i.kind {
-                Kind::User(_) => Mark::Request,
+                _ if i.begins_turn() => Mark::Request,
                 Kind::Assistant(_) => Mark::Answer,
                 _ => Mark::Other,
             };
@@ -544,6 +543,17 @@ mod tests {
         // While a turn runs, its last answer builds none yet; an earlier turn's keeps its own.
         assert!(last_answer(&l, 4, true) && !last_answer(&l, 6, true));
         assert!(!last_answer(&l, 3, false) && !last_answer(&l, 1, false) && !last_answer(&l, 999, false));
+        // A message read while it worked is within the turn: its files are under the step after it, not before.
+        let mut read = crate::model::Question::of("and the tests");
+        read.taken_in = true;
+        let l = vec![
+            item(1, Kind::User(crate::model::Question::of("go"))),
+            item(2, Kind::assistant(ui.scope)),
+            item(3, Kind::User(read)),
+            item(4, Kind::assistant(ui.scope)),
+        ];
+        assert!(!last_answer(&l, 2, false) && last_answer(&l, 4, false));
+        assert!(!last_answer(&l, 2, true), "the turn runs on after the message it read");
     }
 
     #[test]

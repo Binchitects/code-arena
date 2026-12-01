@@ -105,12 +105,13 @@ pub fn place(items: &[Item], through_q: u64) -> usize {
 }
 
 /// Where the mark of a compaction of the running turn's steps goes: before the `steps`-th of its steps from the end
-/// (none: the turn has fewer steps than that). A message read meanwhile is within the turn.
+/// (none: the turn has fewer steps than that). A message read meanwhile is within the turn
+/// ([`crate::model::turn_of`]).
 pub fn before_steps(items: &[Item], steps: usize) -> Option<usize> {
     let mut seen = 0;
     for (n, i) in items.iter().enumerate().rev() {
         match &i.kind {
-            Kind::User(q) if !q.taken_in => return None,
+            _ if i.begins_turn() => return None,
             Kind::Assistant(_) => {
                 seen += 1;
                 if seen == steps {
