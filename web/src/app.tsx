@@ -127,7 +127,9 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
   // Opened by the person, else as the setting says: hidden draws no line until opened from the Commands list.
   const open = () => props.item.open ?? toolCalls() === "expanded";
   const drawn = () => toolCalls() !== "hidden" || props.item.open === true;
-  const pins = () => (open() && drawn() ? [] : pinned(line(), turn()).map((i) => line()[i]));
+  // A line of one call that failed says so itself ("Ran make · exit 2"), as the native window's: pinned only hidden.
+  const pins = () =>
+    drawn() && (open() || line().length === 1) ? [] : pinned(line(), turn()).map((i) => line()[i]);
   const listId = `calls-${props.index}`;
   return (
     <div class="assistant">
