@@ -70,7 +70,7 @@ fn lines(name: &str, lines: usize) -> String {
 }
 
 /// A request as an engine's prefix cache reads it, each part as the bytes it was sent as: the system prompt, the
-/// tools, then each message; and apart, every other field.
+/// tools, then each message; and apart, every other field with the order of all the top-level keys.
 struct Rendered {
     system: String,
     tools: String,
@@ -86,13 +86,13 @@ impl Rendered {
         let part = |v: &Value| serde_json::to_string(v).expect("json");
         let ms = body["messages"].as_array().expect("messages");
         assert_eq!(ms[0]["role"], "system", "the system prompt first");
-        // The other fields in the order they were sent.
+        // The other fields in the order they were sent, and where the messages and the tools were among them (by
+        // their names only: they are read apart).
         let rest: serde_json::Map<String, Value> = body
             .as_object()
             .expect("object")
             .iter()
-            .filter(|(k, _)| *k != "messages" && *k != "tools")
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|(k, v)| (k.clone(), if k == "messages" || k == "tools" { Value::Null } else { v.clone() }))
             .collect();
         Rendered {
             system: part(&ms[0]),
@@ -282,6 +282,10 @@ fn a_change_of_bytes_is_seen_where_values_are_equal() {
         r#"{"model":"m","max_tokens":9,"messages":[{"role":"system","content":"s"},{"role":"user","content":"u"}],"tools":[]}"#,
     );
     assert!(std::panic::catch_unwind(|| changes(&a, &other, &Value::Null)).is_err(), "a field beside them changed");
+    let moved =
+        read(r#"{"model":"m","tools":[],"messages":[{"role":"system","content":"s"},{"role":"user","content":"u"}]}"#);
+    assert_eq!(a.prefix(), moved.prefix(), "the same parts");
+    assert!(std::panic::catch_unwind(|| changes(&a, &moved, &Value::Null)).is_err(), "the tools sent first");
     // Two rewrites in one request are both named.
     let two = r#"{"model":"m","messages":[{"role":"system","content":"s"},{"role":"tool","content":"x"},{"role":"tool","content":"y"}],"tools":[]}"#;
     let condensed = r#"{"model":"m","messages":[{"role":"system","content":"s"},{"role":"tool","content":"(Summarised x)"},{"role":"tool","content":"z"}],"tools":[]}"#;
