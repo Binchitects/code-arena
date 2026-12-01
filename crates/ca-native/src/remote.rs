@@ -383,7 +383,7 @@ fn remote_item(ui: Ui, send: Send) -> AnyView {
     let me = me(ui);
     let words = label(move || item_text(me.host.get().as_deref(), &me.link.get()))
         .style(move |s| s.font_size(12.0).apply_if(me.host.with(Option::is_none), |s| s.hide()));
-    crate::widgets::tip::tooltip(
+    let tip = crate::widgets::tip::tooltip(
         h_stack((icon("remote", statusbar::ICON), words))
             .on_click_stop(move |_| item_pick(ui, &send))
             .style(|s| s.height_full().items_center().gap(4.0)),
@@ -394,17 +394,21 @@ fn remote_item(ui: Ui, send: Send) -> AnyView {
             })
         },
     )
+    // The hover's shade over the item's green, not in its place.
     .style(move |s| {
         let c = t.get();
         s.height_full()
             .padding_horiz(10.0)
             .items_center()
-            .background(c.remote_bg)
-            .color(c.remote_fg)
             .cursor(CursorStyle::Pointer)
             .hover(|s| s.background(c.status_prominent_hover))
-    })
-    .into_any()
+    });
+    container(tip)
+        .style(move |s| {
+            let c = t.get();
+            s.height_full().items_center().background(c.remote_bg).color(c.remote_fg)
+        })
+        .into_any()
 }
 
 /// The banner of a window whose link is down: why, when it is tried again, and Reconnect.
@@ -504,11 +508,21 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 ),
             };
         }
-        "remote_forward" => {
+        // What this computer could not show of the host's (a folder in the file manager, a file it has no program
+        // for) is said where it is seen, not only in the status bar.
+        "media_open" if me.host.with_untracked(Option::is_some) => {
             if let Some(e) = m["error"].as_str() {
-                toast::error(ui, &format!("{} could not be opened here: {e}", m["url"].as_str().unwrap_or("")));
+                toast::error(ui, e);
+            }
+        }
+        "remote_forward" => {
+            let url = m["url"].as_str().unwrap_or("");
+            if let Some(e) = m["error"].as_str() {
+                // Forwarded, and no program here opened it: where it is said, to be opened by hand.
+                let at = m["local"].as_str().map(|at| format!(" It is forwarded to {at}.")).unwrap_or_default();
+                toast::error(ui, &format!("{url} could not be opened here: {e}.{at}"));
             } else if let Some(at) = m["local"].as_str() {
-                ui.message.set(format!("{} is open here at {at}", m["url"].as_str().unwrap_or("")));
+                ui.message.set(format!("{url} is open here at {at}"));
             }
         }
         _ => {}
