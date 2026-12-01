@@ -251,6 +251,48 @@ async fn a_goal_run_whose_steps_are_used_mid_turn_ends_the_goal_on_its_budget_an
 }
 
 #[tokio::test]
+async fn a_run_without_goal_taking_up_a_session_whose_goal_is_worked_on_is_not_held_to_its_steps() {
+    // The session's goal, worked on with one step left (a goal run killed, say), is not this run's: its turn runs on.
+    let first = gateway(vec![says("Hello.")]).await;
+    let home = tempfile::tempdir().expect("home");
+    let folder = tempfile::tempdir().expect("folder");
+    let mut c = code_arena(home.path());
+    c.args(["-p", "hi", "--mode", "ask", "--output", "json", "-C"]).arg(folder.path());
+    signed_in(&mut c, &first.uri());
+    let out = c.output().expect("runs");
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).expect("json");
+    let session = v["session"].as_str().expect("session").to_string();
+    let budget = ca_agent::goal::Budget { steps: Some(1), until_met: false, ..Default::default() };
+    let check = ca_agent::goal::Check { kind: "command".into(), text: "test -f done.txt".into(), by: "person".into() };
+    let goals = ca_agent::goal::Goals {
+        current: Some(ca_agent::goal::Goal::new("make done.txt", Some(check), budget)),
+        next: vec![],
+    };
+    let store = ca_session::Store::open(&home.path().join("data").join("sessions.db")).expect("store");
+    store.set_goals(&session, Some(&serde_json::to_string(&goals).expect("json"))).expect("kept");
+    drop(store);
+
+    let list = || calls("l1", "list_dir", json!({}));
+    let again = gateway(vec![list(), list(), says("Listed twice.")]).await;
+    let mut c = code_arena(home.path());
+    c.args(["-p", "list it twice", "--resume", &session, "--mode", "ask", "--output", "json", "-C"]).arg(folder.path());
+    signed_in(&mut c, &again.uri());
+    let out = c.output().expect("runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+    let v: Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!((&v["is_error"], &v["result"]), (&json!(false), &json!("Listed twice.")), "three steps: {v}");
+    assert!(!stderr.contains("The goal's steps are used"), "{stderr}");
+    // Nor is the goal worked on by it: it is as it was.
+    let store = ca_session::Store::open(&home.path().join("data").join("sessions.db")).expect("store");
+    let kept: ca_agent::goal::Goals =
+        serde_json::from_str(&store.goals(&session).expect("read").expect("goals")).expect("json");
+    assert_eq!(kept, goals);
+}
+
+#[tokio::test]
 async fn a_leftover_agent_max_steps_is_no_setting_and_the_turn_runs_past_it() {
     let g = gateway(vec![calls("l1", "list_dir", json!({})), says("Listed.")]).await;
     let home = tempfile::tempdir().expect("home");
