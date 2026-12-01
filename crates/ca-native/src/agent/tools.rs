@@ -320,10 +320,7 @@ fn line(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
     let pins = create_memo(move |_| {
         let (r, drawn) = (running.get(), shown.get().0);
         calls.with(|cs| {
-            if drawn && cs.len() == 1 {
-                return Vec::new();
-            }
-            calls::pinned(&refs(cs), r).into_iter().map(|k| (cs[k].0, cs[k].1)).collect::<Vec<_>>()
+            calls::pinned_under(&refs(cs), r, drawn).into_iter().map(|k| (cs[k].0, cs[k].1)).collect::<Vec<_>>()
         })
     });
     let chips = create_memo(move |_| calls.with(|cs| calls::chips(&refs(cs))));

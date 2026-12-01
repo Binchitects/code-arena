@@ -227,6 +227,12 @@ pub fn pinned(calls: &[&Tool], running: bool) -> Vec<usize> {
     calls.iter().enumerate().filter(|(_, t)| pins(t)).map(|(n, _)| n).collect()
 }
 
+/// The calls pinned under a line as it is shown (`drawn`: the line itself is drawn): those `pinned` says, but none
+/// under a drawn line of one call, which says itself where that call stands ("Ran make · exit 2").
+pub fn pinned_under(calls: &[&Tool], running: bool, drawn: bool) -> Vec<usize> {
+    if drawn && calls.len() == 1 { Vec::new() } else { pinned(calls, running) }
+}
+
 /// What a tool's call is said to have done, to be doing and to do: "Ran", "Running", "Run" (none: its name is said).
 fn verbs(name: &str) -> Option<[&'static str; 3]> {
     Some(match name {
@@ -805,6 +811,10 @@ mod tests {
         assert_eq!(pinned(&all, true), [1, 2]);
         // The call still running when the turn stopped was interrupted: counted, not pinned.
         assert_eq!(pinned(&all, false), [1, 2]);
+        assert_eq!(pinned_under(&all, false, true), [1, 2], "a line of many, drawn");
+        // A line of one failed call says so itself while drawn; hidden, its card is pinned.
+        let one = [&calls[1]];
+        assert_eq!((pinned_under(&one, false, true), pinned_under(&one, false, false)), (vec![], vec![0]));
     }
 
     #[test]
