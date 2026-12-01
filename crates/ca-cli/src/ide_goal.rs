@@ -242,10 +242,15 @@ pub fn goal_of(m: &Value) -> Result<Goal, String> {
         }
     };
     let b = &m["budget"];
+    // A limit left out or null is none; one sent as anything but a whole number is refused, not read as none.
+    let limit = |k: &str| match &b[k] {
+        Value::Null => Ok(None),
+        v => v.as_u64().map(Some).ok_or_else(|| "The budget is out of bounds.".to_string()),
+    };
     let mut budget = Budget {
-        steps: b["steps"].as_u64(),
-        minutes: b["minutes"].as_u64(),
-        tokens: b["tokens"].as_u64(),
+        steps: limit("steps")?,
+        minutes: limit("minutes")?,
+        tokens: limit("tokens")?,
         until_met: b["until_met"].as_bool().unwrap_or(false),
     };
     // No limit sent: until it is met.
@@ -399,6 +404,10 @@ mod tests {
         assert!(Budget::default().until_met, "a goal is until it is met unless a limit is set");
         let out = |b: Value| goal_of(&json!({"text": "x", "budget": b})).expect_err("refused");
         assert_eq!(out(json!({"steps": 0})), "The budget is out of bounds.");
+        for wrong in [json!("200"), json!(1.5), json!(-1), json!(true)] {
+            assert_eq!(out(json!({"steps": wrong})), "The budget is out of bounds.", "not a whole number: {wrong}");
+            assert_eq!(out(json!({"tokens": wrong, "until_met": true})), "The budget is out of bounds.");
+        }
         assert_eq!(out(json!({"steps": 100_001})), "The budget is out of bounds.");
         assert_eq!(out(json!({"minutes": 43_201})), "The budget is out of bounds.");
         assert_eq!(out(json!({"tokens": 9_999})), "The budget is out of bounds.");
