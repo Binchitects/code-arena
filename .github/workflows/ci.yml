@@ -70,6 +70,8 @@ jobs:
           - { name: win-x64, os: windows-2025 }
           - { name: win-arm64, os: windows-11-arm }
     runs-on: ${{ matrix.os }}
+    # The slowest job (Windows) takes about half an hour; nothing stalled holds a runner for GitHub's 6 hours.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain (rust-toolchain.toml)
@@ -85,20 +87,32 @@ jobs:
       - name: The program runs
         shell: bash
         run: cargo run --locked -q -p ca-cli -- version
+      # Each script has its own limits (tests/pty/ptyrun.py: 30 s for the chat to end once told to, 120 s in all) and
+      # prints the chat's last output when one is reached; the step's limit is for anything else that stalls. Every
+      # script runs even when one fails, so one run shows them all.
       - name: The chat in a real terminal
         if: "!startsWith(matrix.name, 'win-')"
+        timeout-minutes: 25
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
         run: |
+          set -euo pipefail
           cargo build --locked -q -p ca-cli
-          python3 tests/pty/chat_approval.py "$PWD/target/debug/code-arena"
-          python3 tests/pty/chat_jobs.py "$PWD/target/debug/code-arena"
-          python3 tests/pty/chat_sync.py "$PWD/target/debug/code-arena"
-          python3 tests/pty/chat_typed.py "$PWD/target/debug/code-arena"
-          python3 tests/pty/chat_commit.py "$PWD/target/debug/code-arena"
-          python3 tests/pty/chat_loop.py "$PWD/target/debug/code-arena"
-          python3 tests/pty/chat_fork.py "$PWD/target/debug/code-arena"
-          python3 tests/pty/chat_style.py "$PWD/target/debug/code-arena"
+          failed=""
+          echo "== tests/pty/ptyrun_check.py"
+          python3 tests/pty/ptyrun_check.py || failed="$failed ptyrun_check.py"
+          for name in approval jobs sync typed commit loop fork style; do
+            echo "== tests/pty/chat_$name.py"
+            python3 "tests/pty/chat_$name.py" "$PWD/target/debug/code-arena" || failed="$failed chat_$name.py"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::Failed:$failed"
+            exit 1
+          fi
       - name: The sandbox, where the runner can make one
         if: "!startsWith(matrix.name, 'win-')"
+        timeout-minutes: 5
         shell: bash
         run: |
           if [ "$(uname)" = Darwin ] || bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid --unshare-ipc --unshare-uts -- true 2>/dev/null; then
