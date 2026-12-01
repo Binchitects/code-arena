@@ -334,6 +334,8 @@ pub fn refresh_crew(p: &mut Prepared, ui: crate::ui::Ui) {
         system: a.system.clone(),
         tools: a.tools.clone(),
         sources: p.sources.clone(),
+        // Read once as the crew is made (each turn), not each time the tools are listed.
+        library: Arc::new(ca_agent::library::load(&p.sources)),
         hooks: a.hooks.clone(),
         window: a.window.clone(),
         say: Arc::new(move |line| ui.say(&ui.dim(&line))),

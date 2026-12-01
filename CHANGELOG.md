@@ -80,6 +80,8 @@ Sections used:
   instructions files, the skills' list, what it remembers, then `<environment>` (system, folder, branch, date,
   mode) last. A new day or another branch now leaves all before it as the model's engine cached it; before, the
   environment came before the skills and the memory, and a change there made them new too.
+- The `task` tool's list of sub-agents is read once when the session's crew is made (each turn), not from disk
+  each time the tools are listed, several times a step.
 
 ### :bug: Bugs fixed
 

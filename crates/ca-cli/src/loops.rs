@@ -379,6 +379,7 @@ mod tests {
             system: "sys".into(),
             tools,
             sources: vec![],
+            library: Arc::default(),
             hooks: Arc::default(),
             window: ca_agent::Window::default(),
             say: Arc::new(|_| {}),

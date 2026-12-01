@@ -34,6 +34,9 @@ pub struct Crew {
     /// The tools a sub-agent may have (the session's, but `task` and `plan`).
     pub tools: Vec<Arc<dyn Tool>>,
     pub sources: Vec<Source>,
+    /// What `sources` held when the crew was made: the sub-agents `task` lists (no disk read per definition, which
+    /// is built several times a step).
+    pub library: Arc<crate::library::Library>,
     pub hooks: Arc<crate::hooks::Hooks>,
     pub window: Window,
     /// What a sub-agent's steps show the person (a line each).
@@ -297,7 +300,7 @@ const SUB_TOOLS_LEFT_OUT: &[&str] = &["task", "plan", "run_steps", "goal_check",
 #[async_trait::async_trait]
 impl Tool for TaskTool {
     fn def(&self) -> ToolDef {
-        let lib = self.crew.lock().ok().and_then(|c| c.as_ref().map(|c| crate::library::load(&c.sources)));
+        let lib = self.crew.lock().ok().and_then(|c| c.as_ref().map(|c| c.library.clone()));
         let agents: Vec<String> = lib
             .map(|l| l.agents.iter().map(|a| format!("{}: {}", a.name, a.description)).collect())
             .unwrap_or_default();
@@ -339,6 +342,8 @@ impl Tool for TaskTool {
         if prompt.is_empty() {
             return Output::error("Give the sub-agent its task in prompt: it does not see this conversation.");
         }
+        // Read as the call starts (once per call, not per definition): an agent written since the crew was made
+        // can be started.
         let lib = crate::library::load(&crew.sources);
         let def = match args.get("agent").and_then(Value::as_str).filter(|n| !n.is_empty()) {
             Some(n) => match lib.agents.iter().find(|a| a.name == n) {
@@ -579,6 +584,44 @@ mod tests {
             })
             .collect();
         assert_eq!(ends, [("c1", "done"), ("c2", "stopped")]);
+    }
+
+    #[test]
+    fn the_task_tool_lists_the_sub_agents_the_crew_read_without_reading_them_again() {
+        let d = tempfile::tempdir().expect("temp");
+        let src = d.path().join("src");
+        std::fs::create_dir_all(src.join("agents")).expect("mkdir");
+        std::fs::write(src.join("agents/reviewer.md"), "---\ndescription: Reviews a change\n---\nReview it.")
+            .expect("write");
+        let sources = vec![Source { label: "yours".into(), dir: src.clone() }];
+        let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("ws");
+        let crew = Crew {
+            gateway: Gateway::new("http://127.0.0.1:9", ca_core::Secret::new("sk-test"), None).expect("gateway"),
+            model: "m".into(),
+            thinking: Thinking::Default,
+            ctx: Context::new(Arc::new(ws), None, Duration::from_secs(30)),
+            policy: Policy::new(crate::Mode::Ask, crate::Rules::default()),
+            approver: Arc::new(crate::NoAsking),
+            system: "sys".into(),
+            tools: vec![],
+            library: Arc::new(crate::library::load(&sources)),
+            sources,
+            hooks: Arc::default(),
+            window: Window::default(),
+            say: Arc::new(|_| {}),
+            watch: None,
+            refused: Arc::default(),
+        };
+        // The files go: the list is the crew's, as it was read when the crew was made.
+        std::fs::remove_dir_all(&src).expect("remove");
+        let task = TaskTool::new(Arc::new(Mutex::new(Some(crew))));
+        let d = task.def();
+        assert!(
+            d.description
+                .ends_with(" The sub-agents there are (by agent; none: a general one): reviewer: Reviews a change."),
+            "{}",
+            d.description
+        );
     }
 
     #[tokio::test]
