@@ -638,9 +638,14 @@ fn scrolled_to(ui: Ui, r: Rect, size: Option<floem::kurbo::Size>) {
     }
 }
 
-/// Views are put above those drawn: the place read is kept by the first drawn now, once they are laid out.
+/// Views are put above those drawn: the place read is kept by the first drawn now, once they are laid out. Some put
+/// above before and not laid out yet (a wheel's reveal, then 'Show earlier' or a quote gone to in the same frame): it
+/// is still kept by the item it was, which is laid out where it was read; the first drawn now is not laid out yet.
 fn put_above(ui: Ui) {
     let f = ui.state::<Follow>();
+    if f.pending.get_untracked() && f.above.get_untracked().is_some() {
+        return;
+    }
     let first = ui.items.with_untracked(|l| l.get(drawn_at(l, f.from.get_untracked())).map(|i| i.id));
     let laid = first.and_then(|id| Some((id, offset(f, id)?)));
     let content = f.content.get_untracked();
@@ -1415,6 +1420,40 @@ mod tests {
         assert_eq!(drawn(), 11);
         scrolled_to(ui, viewport(20.0, 600.0), laid_out(9000.0));
         assert_eq!(drawn(), 12);
+    }
+
+    #[test]
+    fn steps_put_above_twice_before_they_are_laid_out_keep_the_place_by_the_item_read_first() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        let drawn = || ui.items.with_untracked(|l| l.len() - drawn_at(l, f.from.get_untracked()));
+        // Six turns read at their end, the last two drawn (from item 9), laid out 3000 high.
+        ui.items.set(turns(ui, 6, 20 * 1024));
+        crate::ext::taken(ui, &json!({"type": "turn_end", "ok": true}), &send);
+        f.trimming.set(false);
+        f.resized(3000.0);
+        // Wheeled up to the top: two turns put above item 9, read 40 px down the list.
+        change(f.stick, false);
+        f.top.set(100.0);
+        let read = Place { at: Some(9), y: 40.0, content: 3000.0 };
+        f.above.set(Some(read));
+        f.pending.set(true);
+        f.from.set(Some(5));
+        // In the same frame, 'Show earlier' pressed, then a quote gone to: more put above, the place still kept by
+        // item 9 (the first drawn now, 5 or 1, is not laid out yet).
+        show_earlier(ui, &send);
+        assert_eq!((drawn(), f.above.get_untracked()), (12, Some(read)));
+        f.from.set(Some(5));
+        draw_item(ui, 2);
+        assert_eq!((drawn(), f.above.get_untracked()), (11, Some(read)));
+        // Laid out: item 9 is 6040 px down, the place kept by the 6000 px put above it.
+        assert_eq!(f.resized_by(9000.0, |id| (id == 9).then_some(6040.0)), Some(6100.0));
+        // Once laid out, what is put above next is kept by the first drawn then.
+        f.above.set(None);
+        show_earlier(ui, &send);
+        assert_eq!(f.above.get_untracked(), Some(Place { at: None, y: 0.0, content: 9000.0 }));
     }
 
     /// A step the session kept: its words, and five calls that gave 4 KB each (what a call's card is drawn with at
