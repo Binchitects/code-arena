@@ -61,8 +61,8 @@ struct Follow {
     content: RwSignal<f64>,
     /// Where to scroll, told by a new count each time.
     to: RwSignal<(u64, f64)>,
-    /// The content's height before earlier turns were put above: the place is kept by what they add.
-    above: RwSignal<Option<f64>>,
+    /// Where what was read was before steps or turns were put above it: the place is kept by how far that moves.
+    above: RwSignal<Option<Place>>,
     /// What was put above is not laid out yet: the person scrolling meanwhile does not take the place back, it is
     /// kept from where they scrolled to.
     pending: RwSignal<bool>,
@@ -90,6 +90,17 @@ struct Follow {
     /// The view of each item drawn, by the item's id: how high it is laid out is read from it when steps are let go
     /// (read untracked only: nothing is told when it changes).
     views: RwSignal<HashMap<u64, ViewId>>,
+    /// The list the items are drawn in, where an item's place in the thread is read from.
+    stack: RwSignal<Option<ViewId>>,
+}
+
+/// Where the place read is kept from while steps or turns are put above it: the first item drawn before them (none:
+/// its view is not known) and how far down the thread's list it was laid out, and the content's height then.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Place {
+    at: Option<u64>,
+    y: f64,
+    content: f64,
 }
 
 impl crate::ext::State for Follow {
@@ -115,6 +126,7 @@ impl crate::ext::State for Follow {
             tick: s.create_rw_signal(0),
             ticking: s.create_rw_signal(false),
             views: s.create_rw_signal(HashMap::new()),
+            stack: s.create_rw_signal(None),
         }
     }
 }
@@ -146,12 +158,12 @@ pub fn stays(stick: bool, old_top: f64, top: f64, seen: f64, content: f64) -> bo
     }
 }
 
-/// Where the viewport goes when the content's height changes from `old` to `new`: kept by what was put above
-/// (`above`: the height before), to the end when it is read there, else nowhere.
-pub fn scrolled(top: f64, stick: bool, above: Option<f64>, new: f64) -> Option<f64> {
-    match above {
-        Some(before) => Some(top + (new - before)),
-        None if stick => Some(new),
+/// Where the viewport goes when the content is laid out `new` high: to the end when it is read there, else kept by
+/// how far what was read moved down (`moved`: what was put above it), else nowhere.
+pub fn scrolled(top: f64, stick: bool, moved: Option<f64>, new: f64) -> Option<f64> {
+    match moved {
+        _ if stick => Some(new),
+        Some(by) => Some(top + by),
         None => None,
     }
 }
@@ -291,6 +303,13 @@ pub fn on_screen(items: &[Item], now: usize, px: f64, height: impl Fn(&Item) -> 
     now
 }
 
+/// How far down the thread's list the item `id` is laid out (none: not drawn, or not laid out yet).
+fn offset(f: Follow, id: u64) -> Option<f64> {
+    let item = f.views.with_untracked(|v| v.get(&id).copied())?;
+    let stack = f.stack.get_untracked()?;
+    Some(f64::from(stack.get_layout()?.location.y) + f64::from(item.get_layout()?.location.y))
+}
+
 /// How high the item `id` is laid out (0: not drawn, or not laid out yet).
 fn laid(f: Follow, id: u64) -> f64 {
     #[cfg(test)]
@@ -351,7 +370,7 @@ pub(super) fn draw_item(ui: Ui, id: u64) {
         (n < drawn_at(l, f.from.get_untracked())).then(|| from_at(l, step_at(l, n)))
     });
     if let Some(from) = from {
-        f.put_above();
+        put_above(ui);
         change(f.from, from);
     }
 }
@@ -385,10 +404,16 @@ impl Follow {
         self.to.set((n + 1, y));
     }
 
-    /// The content laid out `new` high: where the viewport goes (none: it stays). What was put above is laid out in
-    /// more than one pass (its words wrap once their width is known): the place is kept from each, until the person
-    /// scrolls or more is said.
+    /// The content laid out `new` high: where the viewport goes (none: it stays).
     fn resized(self, new: f64) -> Option<f64> {
+        self.resized_by(new, |id| offset(self, id))
+    }
+
+    /// The same, an item's place in the list read by `at`. What was put above is laid out in more than one pass (its
+    /// words wrap once their width is known), and what grows under it meanwhile (words streamed, a call's card) is no
+    /// part of it: the place is kept by how far the item read before it moved down in each pass, until the person
+    /// scrolls. With that item not known, by all the content added. Followed, none is kept: to the end.
+    fn resized_by(self, new: f64, at: impl Fn(u64) -> Option<f64>) -> Option<f64> {
         change(self.pending, false);
         if (new - self.content.get_untracked()).abs() < 0.5 {
             return None;
@@ -399,14 +424,24 @@ impl Follow {
             change(self.stick, true);
             return Some(new);
         }
-        let above = self.above.get_untracked();
-        let to = scrolled(self.top.get_untracked(), self.stick.get_untracked(), above, new);
+        let stick = self.stick.get_untracked();
+        let moved = self.above.get_untracked().map(|p| {
+            let now = p.at.and_then(&at);
+            let by = now.map_or(new - p.content, |y| y - p.y);
+            (by, Place { y: now.unwrap_or(p.y), content: new, ..p })
+        });
         self.content.set(new);
-        if above.is_some() {
-            self.above.set(Some(new));
-            if let Some(y) = to {
-                change(self.top, y);
-            }
+        let Some((by, place)) = moved.filter(|_| !stick) else {
+            change(self.above, None);
+            return scrolled(self.top.get_untracked(), stick, None, new);
+        };
+        self.above.set(Some(place));
+        if by.abs() < 0.5 {
+            return None;
+        }
+        let to = scrolled(self.top.get_untracked(), stick, Some(by), new);
+        if let Some(y) = to {
+            change(self.top, y);
         }
         to
     }
@@ -437,12 +472,6 @@ impl Follow {
         (stick && !near_end(r.y0, r.height(), laid)).then_some(laid)
     }
 
-    /// Views are put above those drawn: the place read is kept by what they add, once laid out.
-    fn put_above(self) {
-        self.above.set(Some(self.content.get_untracked()));
-        self.pending.set(true);
-    }
-
     /// To the end, and following again.
     fn follow_on(self) {
         change(self.stick, true);
@@ -470,29 +499,27 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
             }
             let send = send.clone();
             let ask = send.clone();
-            let list = v_stack((
-                earlier_row(ui, ask),
-                dyn_stack(
-                    move || {
-                        f.from.track();
-                        ui.items.with(|l| l[first_drawn(f, l)..].to_vec())
-                    },
-                    |i: &Item| i.id,
-                    move |i: Item| {
-                        let id = i.id;
-                        let view = item(ui, i, send.clone()).into_any();
-                        let at = view.id();
-                        f.views.update(|v| {
-                            v.insert(id, at);
-                        });
-                        view
-                    },
-                )
-                .style(|s| s.flex_col().width_full().gap(16.0)),
-                tail(ui),
-            ))
-            .on_resize(move |r: Rect| list_laid(ui, r.height()))
-            .style(|s| s.flex_col().width_full().padding_horiz(16.0).padding_vert(12.0).gap(GAP));
+            let items = dyn_stack(
+                move || {
+                    f.from.track();
+                    ui.items.with(|l| l[first_drawn(f, l)..].to_vec())
+                },
+                |i: &Item| i.id,
+                move |i: Item| {
+                    let id = i.id;
+                    let view = item(ui, i, send.clone()).into_any();
+                    let at = view.id();
+                    f.views.update(|v| {
+                        v.insert(id, at);
+                    });
+                    view
+                },
+            )
+            .style(|s| s.flex_col().width_full().gap(16.0));
+            f.stack.set(Some(items.id()));
+            let list = v_stack((earlier_row(ui, ask), items, tail(ui)))
+                .on_resize(move |r: Rect| list_laid(ui, r.height()))
+                .style(|s| s.flex_col().width_full().padding_horiz(16.0).padding_vert(12.0).gap(GAP));
             let list_id = list.id();
             let view = scroll(list)
                 // A press in the thread (a block's Wrap Lines, a selection) is the person's: the place is no longer
@@ -601,6 +628,16 @@ fn scrolled_to(ui: Ui, r: Rect, size: Option<floem::kurbo::Size>) {
     }
 }
 
+/// Views are put above those drawn: the place read is kept by the first drawn now, once they are laid out.
+fn put_above(ui: Ui) {
+    let f = ui.state::<Follow>();
+    let first = ui.items.with_untracked(|l| l.get(drawn_at(l, f.from.get_untracked())).map(|i| i.id));
+    let laid = first.and_then(|id| Some((id, offset(f, id)?)));
+    let content = f.content.get_untracked();
+    f.above.set(Some(Place { at: laid.map(|(id, _)| id), y: laid.map_or(0.0, |(_, y)| y), content }));
+    f.pending.set(true);
+}
+
 /// 'Show earlier (N more turns)' over the first turn drawn, while there are turns before it.
 fn earlier_row(ui: Ui, send: Send) -> impl IntoView {
     let (f, t) = (ui.state::<Follow>(), ui.colors);
@@ -639,7 +676,7 @@ fn reveal(ui: Ui) -> bool {
         (to < at).then(|| from_at(l, to))
     });
     let Some(from) = kept else { return false };
-    f.put_above();
+    put_above(ui);
     change(f.from, from);
     true
 }
@@ -894,13 +931,6 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             tick(ui);
         }
     }
-    // More said: what was put above is laid out by now (unless it is not yet), and the place is no longer kept from
-    // it.
-    if matches!(m["type"].as_str(), Some("text" | "reasoning" | "user" | "tool_start" | "turn_end" | "notice"))
-        && !f.pending.get_untracked()
-    {
-        change(f.above, None);
-    }
     match m["type"].as_str().unwrap_or("") {
         "notice" => {
             let t = s("text");
@@ -946,13 +976,11 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
         "older" if f.asked.get_untracked().is_some() && m["before_turn"].as_i64() == f.asked.get_untracked() => {
             let mut older = super::stream::older_of(ui, m);
             let earlier = m["earlier"].as_i64().unwrap_or(0);
-            let from = f.content.get_untracked();
             change(f.earlier, earlier);
             change(f.first_turn, m["first_turn"].as_i64().unwrap_or(1));
             f.asked.set(None);
             if !older.is_empty() {
-                f.above.set(Some(from));
-                f.pending.set(true);
+                put_above(ui);
                 // Asked for only once every turn kept was drawn: all of them are, the earlier ones too.
                 change(f.from, None);
                 ui.items.update(|l| {
@@ -962,6 +990,13 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             }
         }
         _ => {}
+    }
+    // Followed (a question sent from here too), no place read is kept: the thread goes to its end, and its steps may
+    // go again. Read back, the place is kept through what more is said, which grows under it.
+    if f.stick.get_untracked()
+        && matches!(m["type"].as_str(), Some("text" | "reasoning" | "user" | "tool_start" | "turn_end" | "notice"))
+    {
+        change(f.above, None);
     }
     false
 }
@@ -987,13 +1022,44 @@ mod tests {
         // earlier' gone (34 less). Each pass moves the place by what it changed.
         change(f.stick, false);
         f.content.set(2000.0);
-        f.above.set(Some(2000.0));
+        f.above.set(Some(Place { at: None, y: 0.0, content: 2000.0 }));
         assert_eq!(f.resized(30000.0), Some(28000.0));
         assert_eq!(f.resized(31000.0), Some(29000.0));
         assert_eq!(f.resized(30966.0), Some(28966.0));
         // The person scrolled (or more was said): content that grows no longer moves the place.
         f.above.set(None);
         assert_eq!(f.resized(32000.0), None);
+    }
+
+    #[test]
+    fn the_place_read_is_kept_by_the_item_read_before_not_by_what_grows_under_it() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let f = ui.state::<Follow>();
+        // Read 500 px down a thread 2000 high, scrolled up from its end; steps are put above the first drawn (item 9,
+        // 40 px down the list).
+        change(f.stick, false);
+        f.content.set(2000.0);
+        f.top.set(500.0);
+        f.above.set(Some(Place { at: Some(9), y: 40.0, content: 2000.0 }));
+        f.pending.set(true);
+        let at = |y: f64| move |id: u64| (id == 9).then_some(y);
+        // Laid out: 3000 px of steps above it, and in the same pass a call's card 200 px high opened under it.
+        assert_eq!(f.resized_by(5200.0, at(3040.0)), Some(3500.0));
+        // More said: the place is still kept. The steps' words wrap in a second pass (300 px more above it) while more
+        // streams under it (100 px).
+        take(ui, &json!({"type": "text", "delta": "More."}), &send);
+        assert_eq!(f.resized_by(5600.0, at(3340.0)), Some(3800.0));
+        // Only more under it: what is read stays where it is.
+        assert_eq!(f.resized_by(5900.0, at(3340.0)), None);
+        assert_eq!(f.top.get_untracked(), 3800.0);
+        // That item's view not known: by all the content added.
+        f.above.set(Some(Place { at: Some(9), y: 3340.0, content: 5900.0 }));
+        assert_eq!(f.resized_by(6000.0, |_| None), Some(3900.0));
+        // Followed: no place kept, to the end.
+        change(f.stick, true);
+        assert_eq!(f.resized_by(6500.0, at(3340.0)), Some(6500.0));
+        assert_eq!(f.above.get_untracked(), None);
     }
 
     #[test]
@@ -1004,9 +1070,9 @@ mod tests {
         // It grows: to the new end while read there, nowhere when scrolled up.
         assert_eq!(scrolled(1000.0, true, None, 1800.0), Some(1800.0));
         assert_eq!(scrolled(200.0, false, None, 1800.0), None);
-        // Turns put above: the place read is kept by what they add, whether following or not.
-        assert_eq!(scrolled(0.0, true, Some(1500.0), 4000.0), Some(2500.0));
-        assert_eq!(scrolled(40.0, false, Some(1500.0), 4000.0), Some(2540.0));
+        // Turns put above what is read: the place is kept by how far that moved down; followed, to the end.
+        assert_eq!(scrolled(40.0, false, Some(2500.0), 4000.0), Some(2540.0));
+        assert_eq!(scrolled(0.0, true, Some(2500.0), 4000.0), Some(4000.0));
         // A bar over the box makes the viewport 120 px shorter: still followed. Scrolled up by the person: not.
         assert!(stays(true, 1000.0, 1000.0, 380.0, 1500.0));
         assert!(!stays(true, 1000.0, 700.0, 500.0, 1500.0));
