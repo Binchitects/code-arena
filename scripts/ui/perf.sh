@@ -20,7 +20,8 @@
 # and does not take the machine's memory. PERF_IDLE (seconds, 600 by default) is how long the window is left alone at
 # the end of the memory part; PERF_REPS (5) how many tries each time is the median of. Each measurement waits for the
 # machine's load to be under PERF_LOAD (20) first. `all` runs every part (about an hour); the parts after the first
-# four are the long-session and large-input checks, each run in a fresh container.
+# four are the long-session and large-input checks, each run in a fresh container. PERF_HELD_KEYS (3) is how many
+# keys are timed in each place each time the long turn is looked at.
 #
 # What each metric is:
 #   startup.first_frame_ms     process start (the pid file's time, written just before the exec) to the first
@@ -1537,7 +1538,8 @@ def back_to_end():
     return y is not None
 
 
-def quiet_keys(n=3):
+def quiet_keys(n=None):
+    n = n or int(os.environ.get("PERF_HELD_KEYS", "3"))
     out = {}
     for where in ("editor", "chat"):
         click(*TARGET[where][0])
@@ -1789,7 +1791,7 @@ if mode == "longturn-resumed":
 sys.exit(f"no mode {mode}")
 PY
 
-run() { $u sh "PERF_REPS=$reps PERF_RENDERER=$renderer PERF_MEMORY=$UI_MEMORY python3 /src/$py $*"; }
+run() { $u sh "PERF_REPS=$reps PERF_HELD_KEYS=${PERF_HELD_KEYS:-3} PERF_RENDERER=$renderer PERF_MEMORY=$UI_MEMORY python3 /src/$py $*"; }
 
 # Helpers run inside the container: the gateway's port taken from the fake model and never answered, and a 4 MiB
 # Rust file for the typing check.
