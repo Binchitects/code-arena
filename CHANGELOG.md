@@ -47,7 +47,8 @@ Sections used:
   show the turn running until it ends (`turn_end` comes after it), and Stop stops it the same way. The goal bar's **Pause** or
   **Cancel** ends it, the turn counted and the goal left as the person left it; quitting ends it; the check's
   sub-agent can be stopped in **Tasks** and its questions answered; a face that connects meanwhile is shown the
-  thread. Before, nothing the faces said reached the IDE until the check ended.
+  thread and what the check said since it began, a question its sub-agent waits on among it. Before, nothing
+  the faces said reached the IDE until the check ended.
 
 ### :bug: Bugs fixed
 

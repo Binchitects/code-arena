@@ -445,6 +445,30 @@ async fn writes_first(home: &Path, folder: &Path) -> (wiremock::MockServer, Kill
 }
 
 #[tokio::test]
+async fn a_face_that_comes_while_the_goals_check_asks_is_shown_the_question_and_answers_it() {
+    let home = home();
+    let folder = tempfile::tempdir().expect("folder");
+    let (_gateway, _child, mut page) = writes_first(home.path(), folder.path()).await;
+    let page = &mut page;
+    // The turn's own question, answered.
+    let ask = until(page, |v| v["type"] == "ask").await;
+    assert_eq!(ask["subject"], "worked.txt", "{ask}");
+    say(page, json!({"type": "answer", "id": ask["id"], "answer": "yes"})).await;
+    // The check's sub-agent asks in its turn.
+    let ask = until(page, |v| v["type"] == "ask" && v["subject"] == "checked.txt").await;
+    // A face that comes now (a reload) is shown the thread, the turn running, then the question that waits.
+    say(page, json!({"type": "state"})).await;
+    until(page, |v| v["type"] == "state" && v["running"] == true).await;
+    let again = until(page, |v| v["type"] == "ask" && v["replay"] == true).await;
+    assert_eq!((&again["id"], &again["subject"]), (&ask["id"], &json!("checked.txt")), "{again}");
+    say(page, json!({"type": "answer", "id": again["id"], "answer": "yes"})).await;
+    let end = until(page, |v| v["type"] == "turn_end").await;
+    assert_eq!(end["ok"], true, "{end}");
+    until(page, |v| v["type"] == "tasks" && v["goal"]["status"] == "met").await;
+    assert!(folder.path().join("checked.txt").is_file());
+}
+
+#[tokio::test]
 async fn a_goal_paused_while_its_turn_runs_is_not_checked_and_the_turn_is_counted_on_it() {
     let home = home();
     let folder = tempfile::tempdir().expect("folder");

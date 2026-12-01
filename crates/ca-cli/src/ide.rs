@@ -1589,17 +1589,9 @@ async fn turn(
             // asked (every face, at the driver's own ask) draws its thread again from them (one that saw the turn as
             // well, so none shows it twice); the others go on with the thread they have.
             if matches!(ide_ext::kind(&m), "hello" | "state") {
-                replay.drain();
                 let mut v = before.clone();
                 crate::ide_view_state::put(&sh.kept, &sh.paths.data, sh.workspace.root(), &mut v);
-                ide_ext::send_to(&out, face, v);
-                for said in replay.kept.said() {
-                    ide_ext::send_to(&out, face, said);
-                }
-                // What waits now: the turn so far says what was sent, not what was changed or taken back since.
-                crate::ide_chat::queue::said(sh, None);
-                ide_ext::send_to(&out, face, tasks(sh));
-                cut_shown |= replay.kept.cut();
+                cut_shown |= show_running(&out, face, sh, &mut replay, v);
                 continue;
             }
             // The IDE ends: the turn is stopped as Stop stops it, and no other begins.
@@ -1656,7 +1648,7 @@ async fn turn(
         let mut ctx = Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh };
         crate::ide_chat::builtins::commit_turn(&mut ctx, done).await;
     }
-    end.goal = check_goal(w, p, app, drv, sh, check, &mut end.stopped).await;
+    end.goal = check_goal(w, p, app, drv, sh, check, &mut end.stopped, &mut cut_shown).await;
     match result {
         Some(Ok(o)) => {
             let used = usage(&o.usage, ms, &model);
@@ -1697,12 +1689,35 @@ async fn turn(
     }
 }
 
+/// What a face that comes while the turn runs (`hello`, or `state` asked again) is sent, to it alone (every face, at
+/// the driver's own ask): `thread`, the thread as it stands (`state{running: true}`), then what `replay` kept since it
+/// listened, said again, then what waits and the bars. Whether some of what was kept was dropped (the whole thread is
+/// sent again once the turn ends).
+fn show_running(
+    out: &broadcast::Sender<String>,
+    face: Option<u64>,
+    sh: &Shared,
+    replay: &mut Replay,
+    thread: Value,
+) -> bool {
+    replay.drain();
+    ide_ext::send_to(out, face, thread);
+    for said in replay.kept.said() {
+        ide_ext::send_to(out, face, said);
+    }
+    // What waits now: the turn so far says what was sent, not what was changed or taken back since.
+    crate::ide_chat::queue::said(sh, None);
+    ide_ext::send_to(out, face, tasks(sh));
+    replay.kept.cut()
+}
+
 /// The goal's check after a turn, while a goal is worked on, before `turn_end` (the faces show the turn running) and
 /// with the faces read as the turn reads them: Stop and `quit` (or the faces gone) stop it, the turn's spend counted
 /// and the goal paused (`stopped` set: the chain ends, as after a turn stopped); the goal's Pause or Cancel (answered
 /// at once, as while the turn ran) ends it, the turn counted and the goal left as the person left it; an answer
-/// reaches the question its sub-agent asks, and the sub-agent's own Stop reaches it. What it said (`None`: no goal
-/// was worked on).
+/// reaches the question its sub-agent asks, and the sub-agent's own Stop reaches it. A face that comes meanwhile is
+/// shown the thread, then what the check said since it began (a question its sub-agent waits on among it);
+/// `cut_shown` is set when some of that was dropped. What it said (`None`: no goal was worked on).
 #[allow(clippy::too_many_arguments)]
 async fn check_goal(
     w: &mut Wires,
@@ -1712,9 +1727,12 @@ async fn check_goal(
     sh: &Shared,
     check: Option<crate::goals::GoalCheck>,
     stopped: &mut bool,
+    cut_shown: &mut bool,
 ) -> Option<String> {
     let check = check?;
     let out = drv.out.clone();
+    // Listened to before the check says anything.
+    let mut replay = Replay::new(&out);
     let checked = {
         let running = check.run();
         tokio::pin!(running);
@@ -1730,15 +1748,16 @@ async fn check_goal(
                     }
                 },
                 Some(m) = w.own.recv() => (None, m),
+                () = replay.next(), if !replay.closed => continue,
                 Some(_) = w.jobs.ends.recv() => {
                     send(&out, tasks(sh));
                     continue;
                 }
             };
-            // The turn is kept: a face that comes now is shown the thread as it is, the turn still running.
+            // The turn is kept: a face that comes now is shown the thread as it is, the turn still running, and what
+            // the check said since.
             if matches!(ide_ext::kind(&m), "hello" | "state") {
-                ide_ext::send_to(&out, face, state(p, app, sh, true));
-                ide_ext::send_to(&out, face, tasks(sh));
+                *cut_shown |= show_running(&out, face, sh, &mut replay, state(p, app, sh, true));
                 continue;
             }
             if ide_ext::kind(&m) == "quit" {
