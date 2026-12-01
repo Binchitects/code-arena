@@ -160,6 +160,14 @@ pub fn configured(app: &App, reserved: &[String]) -> (Vec<Server>, Vec<String>) 
     let mut out = Vec::new();
     let mut notes = Vec::new();
     let c = &app.connection;
+    // The scope the project's sessions are locked to: named to Arena and to Core Intel on every request.
+    let scope: Vec<(String, Secret)> = app
+        .settings
+        .string(&schema::CORE_INTEL_SCOPE)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| vec![("Core-Intel-Scope".to_string(), Secret::new(s))])
+        .unwrap_or_default();
     if c.signed_in()
         && app.settings.bool(&schema::ARENA_TOOLS)
         && let Some(url) = c.mcp_url()
@@ -167,7 +175,7 @@ pub fn configured(app: &App, reserved: &[String]) -> (Vec<Server>, Vec<String>) 
         out.push(Server::new(
             "arena",
             "Arena's tools",
-            Spec::Http { url, key: c.api_key.clone(), headers: vec![], ca: c.ca.clone() },
+            Spec::Http { url, key: c.api_key.clone(), headers: scope.clone(), ca: c.ca.clone() },
             false,
             false,
         ));
@@ -179,7 +187,7 @@ pub fn configured(app: &App, reserved: &[String]) -> (Vec<Server>, Vec<String>) 
         out.push(Server::new(
             "core-intel",
             "Core Intel's tools",
-            Spec::Http { url, key: c.api_key.clone(), headers: vec![], ca: c.ca.clone() },
+            Spec::Http { url, key: c.api_key.clone(), headers: scope.clone(), ca: c.ca.clone() },
             false,
             false,
         ));

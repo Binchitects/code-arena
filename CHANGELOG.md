@@ -16,6 +16,13 @@ Sections used:
 
 ## Unreleased
 
+### :sparkles: New features & Enhancements
+
+- **A project's sessions locked to a Core Intel scope**: the setting `coreIntel.scope` (a project's
+  `.code-arena/settings.json`, or `ARENA_CORE_INTEL_SCOPE`) names a scope of Farzan Arena 8.4 (such as `product-v3.5`), and
+  Arena's and Core Intel's tools answer only from it (the `Core-Intel-Scope` header on every call). Core Intel's
+  `scope_list`, `scope_current` and `scope_use` say which there are and change it when the person asks.
+
 ### :boom: Breaking changes & Deprecations
 
 - **Farzan Graph is Core Intel** (Farzan Arena 8.4): its tools are the MCP server `core-intel`, its setting

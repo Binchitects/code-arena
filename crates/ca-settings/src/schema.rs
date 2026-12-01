@@ -322,6 +322,16 @@ pub static ARENA_TOOLS: Setting = Setting {
     section: "MCP servers",
 };
 
+pub static CORE_INTEL_SCOPE: Setting = Setting {
+    key: "coreIntel.scope",
+    kind: Kind::String,
+    default: "",
+    description: "The Core Intel scope this project's sessions are locked to (its key, such as product-v3.5): Arena's and Core Intel's tools answer only from it. Empty: no scope.",
+    scope: Scope::Project,
+    env: Some("ARENA_CORE_INTEL_SCOPE"),
+    section: "MCP servers",
+};
+
 pub static CORE_INTEL_TOOLS: Setting = Setting {
     key: "mcp.coreIntelTools",
     kind: Kind::Bool,
@@ -534,6 +544,7 @@ pub static ALL: &[&Setting] = &[
     &TOOL_SETTINGS,
     &ARENA_TOOLS,
     &CORE_INTEL_TOOLS,
+    &CORE_INTEL_SCOPE,
     &TOOL_CHARS,
     &TOOL_MODE,
     &SERVER_WAIT,
