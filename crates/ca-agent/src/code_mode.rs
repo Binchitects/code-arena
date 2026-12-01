@@ -790,8 +790,9 @@ impl Agent {
         let line: String = subject.lines().next().unwrap_or("").chars().take(70).collect();
         events.tool_progress(call_id, (made + 1) as f64, None, &format!("↳ {name} {line}"));
         let ctx = for_code(&self.ctx, call_id);
-        let o = tool.run(args.clone(), &ctx).await;
-        let o = Self::post_tool(&self.hooks.clone(), name, &args, o, events).await;
+        let mut o = tool.run(args.clone(), &ctx).await;
+        let words = Self::post_tool(&self.hooks.clone(), name, &args, &o, events).await;
+        o.text.push_str(&words);
         for w in &o.wrote {
             if !wrote.contains(w) {
                 wrote.push(w.clone());

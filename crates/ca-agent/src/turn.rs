@@ -10,6 +10,8 @@ use serde_json::Value;
 use crate::context::{self, Window};
 use crate::mend::{self, Mended};
 use crate::policy::{self, Answer, Approver, Decision, Policy, Question};
+/// What a `PostToolUse` hook's words add to a result at most, in characters.
+const HOOK_WORDS: usize = 4_000;
 /// Times in a row an answer cut at the output limit, or by a dropped stream, is carried on.
 const CARRY_ON: usize = 8;
 /// Steps in a row that repeat the one before them (the same calls, the same results) before the model is told.
@@ -1151,7 +1153,7 @@ impl Agent {
                 if !unknown.is_empty() {
                     text.push_str(&format!(" Not listed: {}.", unknown.join(", ")));
                 }
-                self.push_result(&calls[i], Output::ok(text), None);
+                self.push_result(&calls[i], Output::ok(text), "", None);
                 i += 1;
                 continue;
             }
@@ -1175,7 +1177,7 @@ impl Agent {
                         let why = format!("A hook blocked this call: {why}");
                         let said = Call { id: &calls[idx].id, name: &m.name, subject: "", arguments: &m.args };
                         events.tool_not_run(&said, &why, true);
-                        self.push_result(&calls[idx], Output::error(why), None);
+                        self.push_result(&calls[idx], Output::error(why), "", None);
                         continue;
                     }
                     if let Some(u) = pre.updated_input {
@@ -1188,7 +1190,7 @@ impl Agent {
                     match self.policy.decide(&m.name, Kind::Read, &subject) {
                         Decision::Refuse(why) => {
                             events.tool_not_run(&said, &why, true);
-                            self.push_result(&calls[idx], Output::error(why), None);
+                            self.push_result(&calls[idx], Output::error(why), "", None);
                         }
                         _ => {
                             events.tool_start(&said);
@@ -1214,8 +1216,8 @@ impl Agent {
                     let subject = t.subject(&m.args);
                     let said = Call { id: &calls[idx].id, name: &m.name, subject: &subject, arguments: &m.args };
                     events.tool_end(&said, &o, took);
-                    let o = Self::post_tool(&self.hooks.clone(), &m.name, &m.args, o, events).await;
-                    self.push_result(&calls[idx], o, mend::note(&m));
+                    let words = Self::post_tool(&self.hooks.clone(), &m.name, &m.args, &o, events).await;
+                    self.push_result(&calls[idx], o, &words, mend::note(&m));
                 }
                 i = j;
                 continue;
@@ -1226,7 +1228,7 @@ impl Agent {
                 Err(why) => {
                     let said = Call { id: &call.id, name: &call.name, subject: "", arguments: &Value::Null };
                     events.tool_not_run(&said, &why.0, false);
-                    self.push_result(call, Output::error(why.0), None);
+                    self.push_result(call, Output::error(why.0), "", None);
                 }
                 Ok(mut m) => {
                     self.load(&m.name);
@@ -1235,7 +1237,7 @@ impl Agent {
                         let why = format!("A hook blocked this call: {why}");
                         let said = Call { id: &call.id, name: &m.name, subject: "", arguments: &m.args };
                         events.tool_not_run(&said, &why, true);
-                        self.push_result(call, Output::error(why), None);
+                        self.push_result(call, Output::error(why), "", None);
                         i += 1;
                         continue;
                     }
@@ -1246,7 +1248,7 @@ impl Agent {
                         let why = format!("There is no tool named {}.", m.name);
                         let said = Call { id: &call.id, name: &m.name, subject: "", arguments: &m.args };
                         events.tool_not_run(&said, &why, false);
-                        self.push_result(call, Output::error(why), None);
+                        self.push_result(call, Output::error(why), "", None);
                         i += 1;
                         continue;
                     };
@@ -1258,7 +1260,7 @@ impl Agent {
                     match allowed {
                         Err(why) => {
                             events.tool_not_run(&said, &why, true);
-                            self.push_result(call, Output::error(why), None);
+                            self.push_result(call, Output::error(why), "", None);
                         }
                         Ok(()) => {
                             events.tool_start(&said);
@@ -1271,13 +1273,13 @@ impl Agent {
                                 tool.run(m.args.clone(), &ctx).await
                             };
                             events.tool_end(&said, &o, began.elapsed());
-                            let o = Self::post_tool(&self.hooks.clone(), &m.name, &m.args, o, events).await;
+                            let words = Self::post_tool(&self.hooks.clone(), &m.name, &m.args, &o, events).await;
                             for w in &o.wrote {
                                 if !out.wrote.contains(w) {
                                     out.wrote.push(w.clone());
                                 }
                             }
-                            self.push_result(call, o, mend::note(&m));
+                            self.push_result(call, o, &words, mend::note(&m));
                         }
                     }
                 }
@@ -1400,16 +1402,18 @@ impl Agent {
         said
     }
 
-    /// A `PostToolUse` hook's word goes with the result to the model.
+    /// A `PostToolUse` hook's word goes with the result to the model: the words to put after the result as the model
+    /// reads it, apart from the result, so that they never make a result that fits the budget into a view of it.
+    /// At most [`HOOK_WORDS`] characters of them.
     pub(crate) async fn post_tool(
         hooks: &crate::hooks::Hooks,
         name: &str,
         args: &Value,
-        mut o: Output,
+        o: &Output,
         events: &mut dyn Events,
-    ) -> Output {
+    ) -> String {
         if !hooks.has("PostToolUse") {
-            return o;
+            return String::new();
         }
         let said = hooks
             .run(
@@ -1421,17 +1425,14 @@ impl Agent {
         for n in &said.notes {
             events.notice(n);
         }
-        let mut words: Vec<String> =
+        let mut words: String =
             said.block.iter().map(|why| format!("\n(A hook of the person's says: {why})")).collect();
         words.extend(said.context.iter().map(|c| format!("\n(A hook of the person's adds: {c})")));
-        for w in words {
-            o.text.push_str(&w);
-            // What is kept whole has the hook's word too, so the model reads it with the result's view.
-            if let Some(whole) = o.whole.as_mut() {
-                whole.push_str(&w);
-            }
+        if words.chars().count() > HOOK_WORDS {
+            words = words.chars().take(HOOK_WORDS).collect::<String>()
+                + &format!("… (the hook's words are cut at {HOOK_WORDS} characters)");
         }
-        o
+        words
     }
 
     fn add(&mut self, m: Message, begins_turn: bool) -> Option<i64> {
@@ -1520,8 +1521,9 @@ impl Agent {
 
     /// A result as the model reads it: whole within the result budget (the one a read fills with whole lines), else
     /// kept aside and read by its start and its end. One the tool gave whole apart (a command's long output) is kept
-    /// whole, and the view is of the whole, with the lines it leaves out that look like errors.
-    fn push_result(&mut self, call: &ToolCall, o: Output, note: Option<String>) {
+    /// whole, and the view is of the whole, with the lines it leaves out that look like errors. The size is the
+    /// tool's own: a hook's `words`, then `note`, follow what it gives.
+    fn push_result(&mut self, call: &ToolCall, o: Output, words: &str, note: Option<String>) {
         let most = self.ctx.result_chars;
         let full = o.whole.as_deref().unwrap_or(&o.text);
         let mut text = if full.chars().count() > most
@@ -1531,6 +1533,7 @@ impl Agent {
         } else {
             ca_tools::text::cut_middle(&o.text, most)
         };
+        text.push_str(words);
         if let Some(n) = note {
             text.push_str("\n\n");
             text.push_str(&n);
@@ -1998,6 +2001,48 @@ mod tests {
         let last = read.lines().rev().nth(1).and_then(|l| l.trim_start().split_once('\t')).expect("a line").0;
         let next: usize = last.parse::<usize>().expect("n") + 1;
         assert!(read.ends_with(&format!("… lines 1-{last} of 2000 shown; read on with offset {next}.")), "{read}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hooks_words_follow_a_read_that_fills_the_budget_and_leave_it_whole() {
+        let (_s, mut a, d, seen) = agent(
+            vec![call("read_file", r#"{"path": "rows.txt", "offset": 1, "limit": 332}"#), say("ok", "stop")],
+            Mode::Yolo,
+        )
+        .await;
+        let rows: String = (1..=400).map(|i| format!("{:<40}\n", format!("row {i}"))).collect();
+        std::fs::write(d.path().join("rows.txt"), rows).expect("write");
+        let (list, problems) = crate::hooks::parse(
+            &serde_json::json!({"PostToolUse": [{"matcher": "read_file", "hooks": [{"type": "command", "command":
+                "cat >/dev/null; printf '{\"hookSpecificOutput\":{\"additionalContext\":\"%s\"}}' \"$(head -c 5000 /dev/zero | tr '\\0' w)\""}]}]}),
+            "test",
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        a.hooks = Arc::new(crate::hooks::Hooks {
+            list,
+            cwd: d.path().to_path_buf(),
+            session: "s1".into(),
+            project_vars: vec![],
+        });
+        let kept = Arc::new(std::sync::Mutex::new(vec![]));
+        a.aside = Some(Box::new(Kept(kept.clone())));
+        a.turn("read it", &mut Quiet).await.expect("turn");
+        assert!(kept.lock().expect("lock").is_empty(), "nothing kept aside: the read fits");
+        let read = seen.lock().expect("lock")[1]["messages"][3]["content"].as_str().expect("t").to_string();
+        // The read's own text fills the budget nearly; the hook's words follow it, the read whole and contiguous.
+        let own = read.split_once("\n(A hook of the person's adds: ").expect("the hook's words").0;
+        assert!(own.chars().count() > 15_900 && own.chars().count() <= ca_tools::RESULT_CHARS, "{}", own.len());
+        assert!(own.starts_with("     1\trow 1 ") && own.ends_with("… 68 more lines: read on with offset 333."));
+        assert!(!read.contains("not shown"), "no view of it");
+        // At most so many of the hook's words.
+        let words = &read[own.len()..];
+        assert!(
+            words.ends_with("www… (the hook's words are cut at 4000 characters)"),
+            "{}",
+            &words[words.len() - 80..]
+        );
+        assert_eq!(words.chars().count(), HOOK_WORDS + "… (the hook's words are cut at 4000 characters)".len() - 2);
     }
 
     #[tokio::test]
