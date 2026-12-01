@@ -13,7 +13,8 @@ use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 /// What the model reads of an output; the middle of a longer one is cut (the whole goes aside with the result).
 const SHOWN: usize = 30_000;
 /// What is kept of an output's start, and of its end, while it runs: the bytes between them are only counted. All
-/// that is kept goes aside whole with the result (the session's store), so a command keeps 2 MiB there at most.
+/// that is kept goes aside whole with the result (the session's store): 2 MiB of a command's output at most, as
+/// text up to three times that when it is not UTF-8 (each byte that does not read is kept as U+FFFD).
 const HEAD_BYTES: usize = 1024 * 1024;
 const TAIL_BYTES: usize = 1024 * 1024;
 const MOST_SECONDS: u64 = 600;

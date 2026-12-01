@@ -352,10 +352,11 @@ fn numbered(lines: &[&str], kept: &[usize], end: usize) -> bool {
 /// A used result as the model reads it from now on: its first lines, the lines that look like errors, its last
 /// lines, and the handle that reads it whole again. The lines go by the numbers the whole result has them at (past
 /// a view's gap too); lines numbered already keep their own, and what came after the result's own lines (a view's
-/// list of the error lines it left out, a note) has none.
-pub fn condensed(text: &str, handle: Option<&str>) -> String {
+/// list of the error lines it left out, a note) has none. `of_view`: `handle` holds the whole result `text` is a
+/// view of, so it is read as one; else it is taken as the text it is.
+pub fn condensed(text: &str, handle: Option<&str>, of_view: bool) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let gap = view_gap(&lines);
+    let gap = if of_view { view_gap(&lines) } else { None };
     let end = gap.map_or(lines.len(), |g| g.whole_end());
     let mut keep: Vec<usize> = (0..lines.len().min(12)).collect();
     for (i, l) in lines.iter().enumerate() {
@@ -456,7 +457,7 @@ mod tests {
                 text.push_str("error[E0425]: cannot find value `totl`\n");
             }
         }
-        let c = condensed(&text, Some("r4"));
+        let c = condensed(&text, Some("r4"), false);
         assert!(c.contains("    1: line 1"));
         assert!(c.contains("  151: error[E0425]: cannot find value `totl`"));
         assert!(c.contains("  301: line 300"));
@@ -478,7 +479,7 @@ mod tests {
         assert_eq!(kept_handle(&view), Some(("r1", Some(whole.len()))));
         // A note after the view (a mended call's) is no line of the result.
         let noted = format!("{view}\n\nThis call was mended before it ran: x. Call read_file so next time.");
-        let c = condensed(&noted, named(&noted));
+        let c = condensed(&noted, named(&noted), true);
         assert_eq!(kept_handle(&c), Some(("r1", None)));
         assert!(
             c.ends_with(
@@ -505,7 +506,7 @@ mod tests {
         let long: String = (1..=100).map(|i| format!("{i} {}\n", "y".repeat(400))).collect();
         let view = aside_view(&long, "r2", None);
         assert!(view.contains("\n… 0 of 100 lines not shown (") && view.contains("\"from\":1,"), "{view}");
-        let c = condensed(&view, named(&view));
+        let c = condensed(&view, named(&view), true);
         assert!(c.contains("  100: 100 y") && c.ends_with("reads it again.)"), "{c}");
         let short: String = (1..=20).map(|i| format!("{i} {}\n", "y".repeat(1000))).collect();
         assert_eq!(kept_handle(&aside_view(&short, "r3", None)), Some(("r3", Some(short.len()))));
@@ -522,7 +523,7 @@ mod tests {
         );
         assert!(!aside_view(&whole, "r3", None).contains("error"), "only a command's view lists them");
         // Condensed, the listed lines keep their own numbers, and the handle stays.
-        let c = condensed(&view, named(&view));
+        let c = condensed(&view, named(&view), true);
         assert!(c.contains("\n   250: error: it broke\n") && c.contains("\nLines not shown that look"), "{c}");
         assert!(c.contains("(It is kept whole as r3: read_result {\"id\":\"r3\"} reads it again; its lines 81-460"));
     }
@@ -553,26 +554,26 @@ mod tests {
     #[test]
     fn lines_numbered_already_keep_their_numbers_when_condensed() {
         let read: String = (1..=300).map(|i| format!("{i:>6}\tline {i}\n")).collect();
-        let c = condensed(&read, Some("r2"));
+        let c = condensed(&read, Some("r2"), false);
         assert!(c.contains("\n     1\tline 1\n") && c.contains("\n   300\tline 300\n"), "{c}");
         assert!(!c.contains(":      1\t"), "numbered once: {c}");
         // A read's page with the line on where to read on, and a note after it.
         let page = format!(
             "{read}… lines 1-300 of 900 shown; read on with offset 301.\n\nThis call was mended before it ran: x."
         );
-        let c = condensed(&page, Some("r2"));
+        let c = condensed(&page, Some("r2"), false);
         assert!(c.contains("\n   300\tline 300\n… lines 1-300 of 900 shown;") && !c.contains(":      1\t"), "{c}");
         assert!(c.contains("\nThis call was mended") && !c.contains(": This call"), "{c}");
         // A view of a read: its head and its end keep their numbers.
         let big: String = (1..=2000).map(|i| format!("{i:>6}\tline {i}\n")).collect();
-        let c = condensed(&aside_view(&big, "r6", None), Some("r6"));
+        let c = condensed(&aside_view(&big, "r6", None), Some("r6"), true);
         assert!(c.contains("\n     1\tline 1\n") && c.contains("\n  2000\tline 2000\n") && !c.contains(":   "), "{c}");
         // Counts before a tab (du, git's numstat) are not line numbers: the lines get theirs.
         let sizes: String = (1..=300).map(|i| format!("{}\tdir{i}\n", i * 40)).collect();
-        assert!(condensed(&sizes, None).contains("\n    1: 40\tdir1\n"));
+        assert!(condensed(&sizes, None, false).contains("\n    1: 40\tdir1\n"));
         // Nor is a table by ids, though its first rows go 1, 2, 3.
         let table: String = (1..=300).map(|i| format!("{}\tname {i}\n", i + if i > 3 { 1000 } else { 0 })).collect();
-        assert!(condensed(&table, None).contains("\n    1: 1\tname 1\n"), "{}", condensed(&table, None));
+        assert!(condensed(&table, None, false).contains("\n    1: 1\tname 1\n"), "{}", condensed(&table, None, false));
     }
 
     #[test]

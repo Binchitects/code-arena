@@ -829,21 +829,27 @@ impl Agent {
         }
         for i in candidates {
             let full = std::mem::take(&mut self.history[i].content);
-            let handle = self.handle_for(&full);
-            self.history[i].content = context::condensed(&full, handle.as_deref());
+            self.history[i].content = self.condense(&full);
         }
+    }
+
+    /// A used result condensed, by the handle that reads it whole. A view is read as one (its lines by the whole
+    /// result's numbers, where to read what it left out) only when its own handle is the one kept.
+    fn condense(&mut self, full: &str) -> String {
+        let (handle, named) = self.handle_for(full);
+        context::condensed(full, handle.as_deref(), named)
     }
 
     /// The handle that reads a result whole: the one it names already (a big result's view, kept whole when it
     /// came) when it is kept in this session, at the length the view says; else a new one keeping what it holds.
-    /// `None` with nowhere to keep it (a sub-agent).
-    fn handle_for(&mut self, content: &str) -> Option<String> {
-        let aside = self.aside.as_mut()?;
+    /// `None` with nowhere to keep it (a sub-agent). With it, whether it is the one the result names.
+    fn handle_for(&mut self, content: &str) -> (Option<String>, bool) {
+        let Some(aside) = self.aside.as_mut() else { return (None, false) };
         match context::kept_handle(content) {
             Some((h, len)) if aside.kept_len(h).is_some_and(|kept| len.is_none_or(|l| l == kept)) => {
-                Some(h.to_string())
+                (Some(h.to_string()), true)
             }
-            _ => aside.keep(content),
+            _ => (aside.keep(content), false),
         }
     }
 
@@ -889,7 +895,7 @@ impl Agent {
             let m = &self.history[i];
             if m.role == ca_llm::Role::Tool && m.content.len() > 1_000 && !m.content.starts_with(context::CLEARED) {
                 let full = std::mem::take(&mut self.history[i].content);
-                let handle = self.handle_for(&full);
+                let (handle, _) = self.handle_for(&full);
                 let line = context::cleared(full.len(), handle.as_deref());
                 freed += full.len().saturating_sub(line.len());
                 self.history[i].content = line;
@@ -2050,22 +2056,28 @@ mod tests {
         let (_s, mut a, _d, _seen) = agent(vec![], Mode::Ask).await;
         let kept = Arc::new(std::sync::Mutex::new(vec![]));
         a.aside = Some(Box::new(Kept(kept.clone())));
+        let named = |a: &mut Agent, text: &str| a.handle_for(text);
         let whole: String = (1..=300).map(|i| format!("out {i}\n")).collect();
-        assert_eq!(a.handle_for(&whole).as_deref(), Some("r1"));
+        assert_eq!(named(&mut a, &whole), (Some("r1".into()), false));
         let view = context::aside_view(&whole, "r1", None);
-        assert_eq!(a.handle_for(&view).as_deref(), Some("r1"), "the view's own handle");
-        assert_eq!(a.handle_for(&context::condensed(&view, Some("r1"))).as_deref(), Some("r1"));
+        assert_eq!(named(&mut a, &view), (Some("r1".into()), true), "the view's own handle");
+        let used = a.condense(&view);
+        assert!(used.contains("\n  300: out 300\n") && used.contains("its lines 81-260 were never shown"), "{used}");
+        assert_eq!(named(&mut a, &used), (Some("r1".into()), true));
         assert_eq!(kept.lock().expect("lock").len(), 1, "nothing kept twice");
         // A view naming a handle this session does not keep (history written in from elsewhere): kept anew, under a
-        // name of its own, so no later result is given that name for other text.
+        // name of its own, so no later result is given that name for other text; condensed as the text it is.
         let stranger = context::aside_view(&whole, "r7", None);
-        assert_eq!(a.handle_for(&stranger).as_deref(), Some("r2"));
+        let used = a.condense(&stranger);
+        assert!(used.ends_with("(It is kept whole as r2: read_result {\"id\":\"r2\"} reads it again.)"), "{used}");
+        assert!(!used.contains("never shown") && !used.contains("  300: out 300"), "its own lines: {used}");
+        assert!(used.contains("\n  121: out 300\n"), "{used}");
         // One naming a handle kept here, but of another size: another result's, kept anew too.
         let other: String = (1..=300).map(|i| format!("other {i}\n")).collect();
         let wrong = context::aside_view(&other, "r1", None);
-        assert_eq!(a.handle_for(&wrong).as_deref(), Some("r3"));
-        let c = context::condensed(&view, Some("r9"));
-        assert_eq!(a.handle_for(&c).as_deref(), Some("r4"));
+        assert_eq!(named(&mut a, &wrong), (Some("r3".into()), false));
+        let c = context::condensed(&view, Some("r9"), true);
+        assert_eq!(named(&mut a, &c), (Some("r4".into()), false));
         assert_eq!(*kept.lock().expect("lock"), vec![whole, stranger, wrong, c]);
     }
 
