@@ -12,9 +12,10 @@ use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 
 /// What the model reads of an output; the middle of a longer one is cut (the whole goes aside with the result).
 const SHOWN: usize = 30_000;
-/// What is kept of an output's start, and of its end, while it runs: the bytes between them are only counted.
+/// What is kept of an output's start, and of its end, while it runs: the bytes between them are only counted. All
+/// that is kept goes aside whole with the result (the session's store), so a command keeps 2 MiB there at most.
 const HEAD_BYTES: usize = 1024 * 1024;
-const TAIL_BYTES: usize = 4 * 1024 * 1024;
+const TAIL_BYTES: usize = 1024 * 1024;
 const MOST_SECONDS: u64 = 600;
 
 /// How a command's result begins, before its exit code (`Exit code 3`): the faces read it, so it stays as it is.
