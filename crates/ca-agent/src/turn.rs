@@ -1049,22 +1049,33 @@ impl Agent {
         // session keeps reads from its last summary on, so this one carries the summary before it (not the plan that
         // went with it then: the plan is the session's own) and the person's message (its words, cut when they are
         // long; not its images). `compact` summarizes earlier turns first, so only summaries come before the message.
+        // A session taken up again after its turn's steps were summarized starts with that summary and holds no
+        // message of the person's: the steps after it go on from the summary, carried whole (the person's message is
+        // in it already, cut as it was then).
+        let persons = self.is_persons(from);
         if (0..from).all(|i| self.notes.get(i).copied().unwrap_or(false))
             && let Some(r) = self.recorder.as_mut()
         {
-            let earlier = self.history[..from]
-                .iter()
-                .rev()
-                .find_map(|m| m.content.strip_prefix(EARLIER_PART))
-                .and_then(|t| t.split_once("\n\n"))
-                .map(|(_, t)| format!("{}\n\n", t.rsplit_once(PLAN_HEADING).map_or(t, |(s, _)| s)))
-                .unwrap_or_default();
             let kept_recorded =
                 (keep_from..self.history.len()).filter(|&i| !self.notes.get(i).copied().unwrap_or(false)).count();
-            let text = format!(
-                "{earlier}## The person's message of a long turn\n{}\n\n## That turn's steps, as far as they are summarized\n{summary}",
-                asked_words(&self.history[from].content)
-            );
+            let text = if persons {
+                let earlier = self.history[..from]
+                    .iter()
+                    .rev()
+                    .find_map(|m| kept_summary(&m.content))
+                    .map(|t| format!("{t}\n\n"))
+                    .unwrap_or_default();
+                format!(
+                    "{earlier}## The person's message of a long turn\n{}\n\n## That turn's steps, as far as they are summarized\n{summary}",
+                    asked_words(&self.history[from].content)
+                )
+            } else {
+                let content = &self.history[from].content;
+                format!(
+                    "{}\n\n## The steps after it, as far as they are summarized\n{summary}",
+                    kept_summary(content).unwrap_or(content)
+                )
+            };
             r.compacted(&text, kept_recorded);
         }
         let kept: Vec<Message> = self.history.drain(keep_from..).collect();
@@ -1516,6 +1527,13 @@ fn aside_view(text: &str, handle: &str) -> String {
         head.len() + 1,
         shown(&tail)
     )
+}
+
+/// What a summary of the earlier part of the conversation says, as the session keeps it: without its heading, and
+/// without the plan that went with it (the plan is the session's own). `None`: the message is no such summary.
+fn kept_summary(text: &str) -> Option<&str> {
+    let (_, t) = text.strip_prefix(EARLIER_PART)?.split_once("\n\n")?;
+    Some(t.rsplit_once(PLAN_HEADING).map_or(t, |(s, _)| s))
 }
 
 /// The person's message as a long turn's kept summary carries it: whole, or its first [`ASKED_CHARS`] characters.

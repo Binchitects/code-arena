@@ -62,6 +62,10 @@ Sections used:
   in a later turn, the earlier turns are summarized first, so what is kept reads on from a summary of all
   before the turn; the session's kept summary carries the person's message (its first 8,000 characters, not
   its images) and the summary before it, not the plan of that time.
+- A session taken up again after a long turn's steps were summarized, and compacted again (`/compact`) before
+  the person says anything more, keeps the summary it starts with whole in the next one, with the steps after
+  it; before, that summary was cut at 8,000 characters as if it were the person's message, and what was cut
+  (the steps' summary at its end) was lost the next time the session was taken up.
 - A goal set in the IDE with a limit that is not a whole number (`"200"`, `1.5`, `-1`) is refused ("The budget
   is out of bounds."); before, the default limit was taken in its place.
 

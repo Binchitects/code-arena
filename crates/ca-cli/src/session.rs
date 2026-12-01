@@ -1921,6 +1921,63 @@ mod tests {
         assert_eq!(history.last().map(|m| m.content.as_str()), Some("It is 42."));
     }
 
+    #[tokio::test]
+    async fn a_turn_compacted_again_once_read_back_keeps_its_question_and_its_first_summary() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(ReadsFourTimes(Default::default()))
+            .mount(&server)
+            .await;
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        let dir = tempfile::tempdir().expect("temp");
+        std::fs::write(dir.path().join("notes.txt"), "the answer is 42\n".repeat(300)).expect("notes");
+        // A question just short of the most a kept summary carries of it, so that the summary is past that.
+        let mut question = String::from("what do the notes say? ");
+        while question.len() < 7_990 {
+            question.push_str("Read them closely. ");
+        }
+        question.truncate(7_990);
+        let window = ca_agent::Window::new(Some(8_000), Some(200), Some(80), 25);
+        let mut agent = kept_agent(&server.uri(), &store, &id, dir.path(), window.clone());
+        assert_eq!(agent.turn(&question, &mut Quiet).await.expect("turn").answer, "It is 42.");
+        let read_back = || {
+            let s = store.lock().expect("lock");
+            model_history(&s, &id).expect("history").0
+        };
+        let history = read_back();
+        let first = history[0].content.clone();
+        assert!(first.contains("again and again") && first.chars().count() > 8_000, "{first}");
+        assert!(history.iter().all(|m| m.role != ca_llm::Role::User || m.content.starts_with(ca_agent::EARLIER_PART)));
+
+        // Taken up again, no message of the person's in it, and compacted (`/compact`): the summary it starts with is
+        // carried whole into the next, with the steps after it.
+        let later = wiremock::MockServer::start().await;
+        let says = json!({"choices": [{"delta": {"content": "Read notes.txt once more: still 42."}, "finish_reason": "stop"}]});
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(format!("data: {says}\n\ndata: [DONE]\n\n")),
+            )
+            .mount(&later)
+            .await;
+        let mut agent = kept_agent(&later.uri(), &store, &id, dir.path(), window);
+        agent.notes =
+            history.iter().enumerate().map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART)).collect();
+        agent.history = history;
+        let summary = agent.compact(&mut Quiet, true).await.expect("compacted");
+        assert_eq!(summary.as_deref(), Some("Read notes.txt once more: still 42."));
+        let history = read_back();
+        let first = &history[0].content;
+        assert!(first.contains("what do the notes say? Read them closely."), "the question: {first}");
+        assert!(first.contains("again and again: it says 42."), "the first summary: {first}");
+        assert!(first.contains("once more: still 42."), "the second: {first}");
+        assert!(!first.contains("(Cut here"), "{first}");
+        every_result_after_its_call(&history);
+        assert_eq!(history.last().map(|m| m.content.as_str()), Some("It is 42."));
+    }
+
     /// A session's first turn says hello; in the second the model reads the notes twice, the window refuses the next
     /// request, and it reads once more and answers. A summary asked of it says what it was given.
     struct RefusedInTheSecondTurn(std::sync::atomic::AtomicUsize);
