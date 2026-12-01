@@ -89,7 +89,7 @@ impl Gateway {
             retries: 5,
             retry_delay: Duration::from_secs(3),
             stall: Duration::from_secs(15 * 60),
-            usage_log: std::env::var_os(USAGE_LOG).filter(|p| !p.is_empty()).map(PathBuf::from),
+            usage_log: None,
         })
     }
 
@@ -642,9 +642,6 @@ impl Assembly {
         }
     }
 }
-
-/// The environment variable that names the usage log.
-pub const USAGE_LOG: &str = "CODE_ARENA_USAGE_LOG";
 
 /// A usage's counts: the cached part of the prompt as OpenAI says it (`prompt_tokens_details.cached_tokens`), else
 /// as DeepSeek does (`prompt_cache_hit_tokens`); the thinking part of the completion where it is said.
