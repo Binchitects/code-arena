@@ -14,7 +14,9 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## Unreleased
+## v0.8.0 (2026-12-01)
+
+Farzan Arena 8.4's Core Intel: its new names, and a project's sessions locked to one of its scopes.
 
 ### :sparkles: New features & Enhancements
 
