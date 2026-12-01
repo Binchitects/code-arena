@@ -25,7 +25,8 @@ Sections used:
 - **Goals are worked on until they are met unless a limit is set.** A goal set with `/goal`, `--goal`, the
   IDE or the native window's form has no budget by default. A limit applies only when the person gives it
   (`--steps`, `--minutes`, `--tokens`, or the form's fields with "Until it is met" unticked), and only the
-  limits given count.
+  limits given count. Such a goal reaches Arena with no budget, as does one with fewer than all three limits:
+  Arena keeps all three or none, and would refuse a limit sent empty.
 - **Unattended work is unbounded.** A `-p` run, a loop's run and a sub-agent (the goal's condition check
   among them) now run until the model ends or they are stopped, so unattended work can spend without limit.
   A goal's `--steps` bound the session's own turns only (`-p --goal "… --steps N"` ends a turn that runs on
@@ -41,8 +42,9 @@ Sections used:
 - A model that makes the same calls with the same results four steps in a row is told once to try another
   way or say what blocks it. The turn goes on: this is a note, not a limit.
 - A goal's check after a turn can be stopped. In the terminal Ctrl+C stops it as it stops a turn: the turn is
-  counted and the goal paused. In the IDE the check is the turn's last part: the faces show the turn running
-  until it ends (`turn_end` comes after it), and Stop stops it the same way. The goal bar's **Pause** or
+  counted and the goal paused, and the commands with no time limit it started stop. In the IDE the check is
+  the turn's last part, after the turn's changes are committed (`git.autoCommit`) as in the terminal: the faces
+  show the turn running until it ends (`turn_end` comes after it), and Stop stops it the same way. The goal bar's **Pause** or
   **Cancel** ends it, the turn counted and the goal left as the person left it; quitting ends it; the check's
   sub-agent can be stopped in **Tasks** and its questions answered; a face that connects meanwhile is shown the
   thread. Before, nothing the faces said reached the IDE until the check ended.
@@ -61,10 +63,7 @@ Sections used:
   before the turn; the session's kept summary carries the person's message (its first 8,000 characters, not
   its images) and the summary before it, not the plan of that time.
 - A goal set in the IDE with a limit that is not a whole number (`"200"`, `1.5`, `-1`) is refused ("The budget
-  is out of bounds.") rather than read as no limit.
-- A goal is sent to Arena with its budget only when it has all three limits; one until met, or with fewer
-  limits, is sent with none, which Arena keeps (Arena refuses a limit sent as null, so such a goal did not reach
-  it).
+  is out of bounds."); before, the default limit was taken in its place.
 
 ## v0.8.0 (2026-12-01)
 
