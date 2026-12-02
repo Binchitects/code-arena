@@ -791,7 +791,7 @@ impl Agent {
         events.tool_progress(call_id, (made + 1) as f64, None, &format!("↳ {name} {line}"));
         let ctx = for_code(&self.ctx, call_id);
         let mut o = tool.run(args.clone(), &ctx).await;
-        let words = Self::post_tool(&self.hooks.clone(), name, &args, &o, events).await;
+        let words = self.post_tool(name, &args, &o, events).await;
         o.text.push_str(&words);
         for w in &o.wrote {
             if !wrote.contains(w) {

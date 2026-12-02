@@ -12,6 +12,9 @@ use crate::mend::{self, Mended};
 use crate::policy::{self, Answer, Approver, Decision, Policy, Question};
 /// What a `PostToolUse` hook's words add to a result at most, in characters.
 const HOOK_WORDS: usize = 4_000;
+/// What is kept aside of a hook's longer words at most, in characters: their start and their end, as a command's
+/// output is kept (a hook's output has no bound of its own).
+const HOOK_KEPT: usize = 512 * 1024;
 /// Times in a row an answer cut at the output limit, or by a dropped stream, is carried on.
 const CARRY_ON: usize = 8;
 /// Steps in a row that repeat the one before them (the same calls, the same results) before the model is told.
@@ -1222,7 +1225,7 @@ impl Agent {
                     let subject = t.subject(&m.args);
                     let said = Call { id: &calls[idx].id, name: &m.name, subject: &subject, arguments: &m.args };
                     events.tool_end(&said, &o, took);
-                    let words = Self::post_tool(&self.hooks.clone(), &m.name, &m.args, &o, events).await;
+                    let words = self.post_tool(&m.name, &m.args, &o, events).await;
                     self.push_result(&calls[idx], o, &words, mend::note(&m));
                 }
                 i = j;
@@ -1279,7 +1282,7 @@ impl Agent {
                                 tool.run(m.args.clone(), &ctx).await
                             };
                             events.tool_end(&said, &o, began.elapsed());
-                            let words = Self::post_tool(&self.hooks.clone(), &m.name, &m.args, &o, events).await;
+                            let words = self.post_tool(&m.name, &m.args, &o, events).await;
                             for w in &o.wrote {
                                 if !out.wrote.contains(w) {
                                     out.wrote.push(w.clone());
@@ -1410,14 +1413,11 @@ impl Agent {
 
     /// A `PostToolUse` hook's word goes with the result to the model: the words to put after the result as the model
     /// reads it, apart from the result, so that they never make a result that fits the budget into a view of it.
-    /// At most [`HOOK_WORDS`] characters of them.
-    pub(crate) async fn post_tool(
-        hooks: &crate::hooks::Hooks,
-        name: &str,
-        args: &Value,
-        o: &Output,
-        events: &mut dyn Events,
-    ) -> String {
+    /// Past [`HOOK_WORDS`] characters, their start and their end with the lines between that look like errors, and
+    /// all of them kept aside (past [`HOOK_KEPT`], their start and their end), by a handle named last (the line a
+    /// condensed result keeps).
+    pub(crate) async fn post_tool(&mut self, name: &str, args: &Value, o: &Output, events: &mut dyn Events) -> String {
+        let hooks = self.hooks.clone();
         if !hooks.has("PostToolUse") {
             return String::new();
         }
@@ -1434,9 +1434,20 @@ impl Agent {
         let mut words: String =
             said.block.iter().map(|why| format!("\n(A hook of the person's says: {why})")).collect();
         words.extend(said.context.iter().map(|c| format!("\n(A hook of the person's adds: {c})")));
-        if words.chars().count() > HOOK_WORDS {
-            words = words.chars().take(HOOK_WORDS).collect::<String>()
-                + &format!("… (the hook's words are cut at {HOOK_WORDS} characters)");
+        let n = words.chars().count();
+        if n > HOOK_WORDS {
+            let kept = self.aside.as_mut().and_then(|a| a.keep(&ca_tools::text::cut_middle(&words, HOOK_KEPT)));
+            let mut cut = ca_tools::text::cut_middle(&words, HOOK_WORDS);
+            cut.push_str(&match kept {
+                Some(h) if n <= HOOK_KEPT => format!(
+                    "\n(The hook's words are cut in the middle here: all {n} characters of them are kept as {h}. read_result {{\"id\":\"{h}\"}} reads them.)"
+                ),
+                Some(h) => format!(
+                    "\n(The hook's words are cut in the middle here: they have {n} characters, and their start and their end are kept as {h}. read_result {{\"id\":\"{h}\"}} reads them.)"
+                ),
+                None => format!("\n(The hook's words are cut in the middle here: they have {n} characters.)"),
+            });
+            words = cut;
         }
         words
     }
@@ -2034,21 +2045,101 @@ mod tests {
         let kept = Arc::new(std::sync::Mutex::new(vec![]));
         a.aside = Some(Box::new(Kept(kept.clone())));
         a.turn("read it", &mut Quiet).await.expect("turn");
-        assert!(kept.lock().expect("lock").is_empty(), "nothing kept aside: the read fits");
         let read = seen.lock().expect("lock")[1]["messages"][3]["content"].as_str().expect("t").to_string();
         // The read's own text fills the budget nearly; the hook's words follow it, the read whole and contiguous.
         let own = read.split_once("\n(A hook of the person's adds: ").expect("the hook's words").0;
         assert!(own.chars().count() > 15_900 && own.chars().count() <= ca_tools::RESULT_CHARS, "{}", own.len());
         assert!(own.starts_with("     1\trow 1 ") && own.ends_with("… 68 more lines: read on with offset 333."));
         assert!(!read.contains("not shown"), "no view of it");
-        // At most so many of the hook's words.
+        // Past so many, the hook's words keep their start and their end, and all of them are kept aside: the read
+        // is not (it fits), and its handle is no handle of the result's.
+        let whole = format!("\n(A hook of the person's adds: {})", "w".repeat(5_000));
+        assert_eq!(*kept.lock().expect("lock"), vec![whole], "only the hook's words, all of them");
         let words = &read[own.len()..];
+        assert!(words.starts_with("\n(A hook of the person's adds: www") && words.contains("www)\n(The hook's"));
+        assert!(words.contains("\n… 1832 characters cut from the middle …\n"), "{words}");
         assert!(
-            words.ends_with("www… (the hook's words are cut at 4000 characters)"),
+            words.ends_with(
+                "\n(The hook's words are cut in the middle here: all 5032 characters of them are kept as r1. read_result {\"id\":\"r1\"} reads them.)"
+            ),
             "{}",
-            &words[words.len() - 80..]
+            &words[words.len() - 160..]
         );
-        assert_eq!(words.chars().count(), HOOK_WORDS + "… (the hook's words are cut at 4000 characters)".len() - 2);
+        assert!(words.chars().count() < HOOK_WORDS + 200, "{}", words.chars().count());
+        assert_eq!(context::kept_handle(&read), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hooks_long_block_reaches_the_model_by_its_end_and_whole_by_a_handle() {
+        let (_s, mut a, d, seen) =
+            agent(vec![call("read_file", r#"{"path": "notes.txt"}"#), say("ok", "stop")], Mode::Yolo).await;
+        // A check after the call that fails (exit 2), its errors on stderr, its summary last.
+        let (list, problems) = crate::hooks::parse(
+            &serde_json::json!({"PostToolUse": [{"matcher": "read_file", "hooks": [{"type": "command", "command":
+                "cat >/dev/null; for i in $(seq 1 300); do echo \"src/lib.rs:$i: warning: unused $i\" >&2; done; echo 'src/lib.rs:150: error: it broke' >&2; for i in $(seq 301 400); do echo \"src/lib.rs:$i: warning: unused $i\" >&2; done; echo 'Found 1 error, 400 warnings: the last line' >&2; exit 2"}]}]}),
+            "test",
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        a.hooks = Arc::new(crate::hooks::Hooks {
+            list,
+            cwd: d.path().to_path_buf(),
+            session: "s1".into(),
+            project_vars: vec![],
+        });
+        let kept = Arc::new(std::sync::Mutex::new(vec![]));
+        a.aside = Some(Box::new(Kept(kept.clone())));
+        a.turn("read it", &mut Quiet).await.expect("turn");
+        let read = seen.lock().expect("lock")[1]["messages"][3]["content"].as_str().expect("t").to_string();
+        assert!(
+            read.starts_with("     1\tthe answer is 42\n\n(A hook of the person's says: src/lib.rs:1: warning"),
+            "{read:?}"
+        );
+        // Its end reaches the model, and the line in the middle that looks like an error.
+        assert!(read.contains("Found 1 error, 400 warnings: the last line)\n(The hook's words are cut"), "{read}");
+        assert!(read.contains(": src/lib.rs:150: error: it broke\n"), "{read}");
+        assert!(read.ends_with("kept as r1. read_result {\"id\":\"r1\"} reads them.)"), "{read}");
+        // All of it is kept, by the handle the model is given.
+        let n = {
+            let kept = kept.lock().expect("lock");
+            assert_eq!(kept.len(), 1);
+            assert!(kept[0].starts_with("\n(A hook of the person's says: src/lib.rs:1: warning: unused 1\n"));
+            assert!(kept[0].contains("\nsrc/lib.rs:200: warning: unused 200\n"));
+            assert!(kept[0].ends_with("\nFound 1 error, 400 warnings: the last line)"));
+            kept[0].chars().count()
+        };
+        // A sub-agent keeps nothing aside: the start and the end, and no handle.
+        let (_s, mut sub, _d, seen) =
+            agent(vec![call("read_file", r#"{"path": "notes.txt"}"#), say("ok", "stop")], Mode::Yolo).await;
+        sub.hooks = a.hooks.clone();
+        sub.turn("read it", &mut Quiet).await.expect("turn");
+        let read = seen.lock().expect("lock")[1]["messages"][3]["content"].as_str().expect("t").to_string();
+        assert!(read.contains("Found 1 error, 400 warnings: the last line)\n(The hook's words are cut"), "{read}");
+        assert!(read.ends_with(&format!("cut in the middle here: they have {n} characters.)")), "{read}");
+        // Words past what is kept aside: their start and their end are, and the line says so.
+        let (_s, mut big, _d, seen) =
+            agent(vec![call("read_file", r#"{"path": "notes.txt"}"#), say("ok", "stop")], Mode::Yolo).await;
+        let (list, problems) = crate::hooks::parse(
+            &serde_json::json!({"PostToolUse": [{"matcher": "read_file", "hooks": [{"type": "command", "command":
+                "cat >/dev/null; head -c 600000 /dev/zero | tr '\\0' e >&2; echo ' the end' >&2; exit 2"}]}]}),
+            "test",
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        big.hooks = Arc::new(crate::hooks::Hooks {
+            list,
+            cwd: d.path().to_path_buf(),
+            session: "s1".into(),
+            project_vars: vec![],
+        });
+        let kept = Arc::new(std::sync::Mutex::new(vec![]));
+        big.aside = Some(Box::new(Kept(kept.clone())));
+        big.turn("read it", &mut Quiet).await.expect("turn");
+        let read = seen.lock().expect("lock")[1]["messages"][3]["content"].as_str().expect("t").to_string();
+        assert!(read.contains("eeee the end)\n(The hook's words are cut"), "{}", &read[read.len() - 300..]);
+        assert!(read.ends_with("their start and their end are kept as r1. read_result {\"id\":\"r1\"} reads them.)"));
+        let kept = kept.lock().expect("lock");
+        assert!(kept[0].chars().count() < HOOK_KEPT + 100, "{}", kept[0].len());
+        assert!(kept[0].starts_with("\n(A hook of the person's says: eee") && kept[0].ends_with("eee the end)"));
     }
 
     #[tokio::test]

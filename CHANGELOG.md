@@ -77,8 +77,10 @@ Sections used:
   lines hold it and the `from` to look on with. Before, a range past that size reached the model as its first 80
   and last 40 lines with a gap between, and a big file read without a range as its first 30 lines. A range that
   fits is given as before, and a program that `run_code` runs still reads all of a range it asks for. A
-  `PostToolUse` hook's words follow a result (4,000 characters of them at most) and no longer count toward its
-  size, so they never turn a read that fits into its start and its end.
+  `PostToolUse` hook's words follow a result and no longer count toward its size, so they never turn a read that
+  fits into its start and its end. Past 4,000 characters the model reads their start, their end and the lines
+  between that look like errors, and `read_result` reads them by the handle named after them (all of them up to
+  524,288 characters, else their start and their end).
 - The system prompt goes from what changes least to what changes most: who Code Arena is and how it works, the
   instructions files, the skills' list, what it remembers, then `<environment>` (system, folder, branch, date,
   mode) last. A new day or another branch now leaves all before it as the model's engine cached it; before, the
