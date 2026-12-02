@@ -1210,4 +1210,18 @@ mod tests {
         assert_eq!(claim_key(&t, None), PathBuf::from("ssh://dev@box:2222/~"));
         assert_ne!(claim_key(&t, Some("/srv/app")), claim_key(&Target::parse("box").expect("t"), Some("/srv/app")));
     }
+
+    #[test]
+    fn a_host_s_window_that_opened_another_folder_is_found_by_it() {
+        use crate::instance::{Claim, claim, moved};
+        let data = tempfile::tempdir().expect("data");
+        let t = Target::parse("dev@box").expect("t");
+        let held = claim(data.path(), &claim_key(&t, Some("/srv/a")), true, |_| {});
+        assert!(matches!(held, Claim::Held(_)));
+        // The host's state names another folder: the key is kept as it is, never made a path of this computer's.
+        moved(data.path(), &claim_key(&t, Some("/srv/b")));
+        assert!(matches!(claim(data.path(), &claim_key(&t, Some("/srv/b")), true, |_| {}), Claim::Shown));
+        assert!(matches!(claim(data.path(), &claim_key(&t, Some("/srv/a")), true, |_| {}), Claim::Elsewhere));
+        drop(held);
+    }
 }
