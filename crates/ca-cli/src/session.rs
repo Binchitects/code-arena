@@ -425,7 +425,8 @@ pub fn settings_changed(
     if let Some(s) = sandbox_changed(p, app, before) {
         said.push(s);
     }
-    let browser = [&schema::BROWSER_ENABLED, &schema::BROWSER_EXECUTABLE, &schema::BROWSER_HEADLESS, &schema::BROWSER_ARGS];
+    let browser =
+        [&schema::BROWSER_ENABLED, &schema::BROWSER_EXECUTABLE, &schema::BROWSER_HEADLESS, &schema::BROWSER_ARGS];
     if browser.into_iter().any(changed) {
         // From the next time it starts: a running browser goes on as it was started.
         p.agent.ctx.browser.configure(browser_config(app, p.agent.ctx.workspace.root()));

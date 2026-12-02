@@ -225,7 +225,13 @@ fn answer(st: &Mutex<State>, v: &Value) -> Vec<Value> {
                 s.next += 1;
                 let target = format!("T{}", s.next);
                 let url = params["url"].as_str().unwrap_or("about:blank").to_string();
-                s.pages.push(FakePage { target: target.clone(), session: None, url: url.clone(), history: vec![url], at: 0 });
+                s.pages.push(FakePage {
+                    target: target.clone(),
+                    session: None,
+                    url: url.clone(),
+                    history: vec![url],
+                    at: 0,
+                });
                 Ok(json!({"targetId": target}))
             }
             "Target.attachToTarget" => {
@@ -326,8 +332,12 @@ fn answer(st: &Mutex<State>, v: &Value) -> Vec<Value> {
                  "childIds": [], "parentId": "5", "backendDOMNodeId": 7}
             ]})),
             "DOM.getContentQuads" => Ok(json!({"quads": [[10, 20, 50, 20, 50, 40, 10, 40]]})),
-            "DOM.getBoxModel" => Ok(json!({"model": {"content": [10, 20, 50, 20, 50, 40, 10, 40], "width": 40, "height": 20}})),
-            "DOM.resolveNode" => Ok(json!({"object": {"type": "object", "objectId": format!("O{}", params["backendNodeId"])}})),
+            "DOM.getBoxModel" => {
+                Ok(json!({"model": {"content": [10, 20, 50, 20, 50, 40, 10, 40], "width": 40, "height": 20}}))
+            }
+            "DOM.resolveNode" => {
+                Ok(json!({"object": {"type": "object", "objectId": format!("O{}", params["backendNodeId"])}}))
+            }
             "Runtime.evaluate" => {
                 let e = params["expression"].as_str().unwrap_or("");
                 if e.contains("throw") {
@@ -339,7 +349,11 @@ fn answer(st: &Mutex<State>, v: &Value) -> Vec<Value> {
             }
             "Runtime.callFunctionOn" => Ok(json!({"result": {"type": "string", "value": "ok"}})),
             "Page.startScreencast" | "Page.screencastFrameAck" => {
-                let n = s.calls.iter().filter(|c| c.method == "Page.startScreencast" || c.method == "Page.screencastFrameAck").count();
+                let n = s
+                    .calls
+                    .iter()
+                    .filter(|c| c.method == "Page.startScreencast" || c.method == "Page.screencastFrameAck")
+                    .count();
                 let url = page_of(&s, &session).map(|i| s.pages[i].url.clone()).unwrap_or_default();
                 events.push(ev(
                     "Page.screencastFrame",
@@ -352,7 +366,11 @@ fn answer(st: &Mutex<State>, v: &Value) -> Vec<Value> {
             }
             "Network.getResponseBody" => Ok(json!({"body": "{\"ok\":true}", "base64Encoded": false})),
             "Tracing.end" => {
-                events.push(ev("Tracing.tracingComplete", json!({"stream": "H1", "dataLossOccurred": false}), &session));
+                events.push(ev(
+                    "Tracing.tracingComplete",
+                    json!({"stream": "H1", "dataLossOccurred": false}),
+                    &session,
+                ));
                 Ok(json!({}))
             }
             "IO.read" => {

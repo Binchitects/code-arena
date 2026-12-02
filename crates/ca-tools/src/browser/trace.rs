@@ -30,7 +30,11 @@ fn ms(us: f64) -> String {
 }
 
 fn kb(bytes: f64) -> String {
-    if bytes >= 1024.0 * 1024.0 { format!("{:.1} MB", bytes / 1024.0 / 1024.0) } else { format!("{:.1} KB", bytes / 1024.0) }
+    if bytes >= 1024.0 * 1024.0 {
+        format!("{:.1} MB", bytes / 1024.0 / 1024.0)
+    } else {
+        format!("{:.1} KB", bytes / 1024.0)
+    }
 }
 
 /// What a trace (its JSON: `{"traceEvents": [...]}` or the bare list) says, short.
@@ -53,12 +57,15 @@ pub fn summary(trace: &Value) -> String {
         .map(|e| (e["pid"].as_i64().unwrap_or(0), e["tid"].as_i64().unwrap_or(0)))
         .collect();
     let on_main = |e: &Value| main.contains(&(e["pid"].as_i64().unwrap_or(0), e["tid"].as_i64().unwrap_or(0)));
-    let start = events.iter().filter(|e| name(e) == "navigationStart").map(ts).fold(None, |a: Option<f64>, t| {
-        Some(a.map_or(t, |a| a.max(t)))
-    });
+    let start = events
+        .iter()
+        .filter(|e| name(e) == "navigationStart")
+        .map(ts)
+        .fold(None, |a: Option<f64>, t| Some(a.map_or(t, |a| a.max(t))));
     let mut lines = vec![format!("The trace is {} long, {} events.", ms(last - first), events.len())];
     // The largest contentful paint: its last candidate.
-    let lcp = events.iter().filter(|e| name(e) == "largestContentfulPaint::Candidate").max_by(|a, b| ts(a).total_cmp(&ts(b)));
+    let lcp =
+        events.iter().filter(|e| name(e) == "largestContentfulPaint::Candidate").max_by(|a, b| ts(a).total_cmp(&ts(b)));
     match (lcp, start) {
         (Some(l), Some(s)) => lines.push(format!(
             "Largest contentful paint: {} after the navigation began ({} px²).",
@@ -73,9 +80,11 @@ pub fn summary(trace: &Value) -> String {
         ),
     }
     // The first contentful paint: the last navigation's.
-    let fcp = events.iter().filter(|e| name(e) == "firstContentfulPaint").map(ts).fold(None, |a: Option<f64>, t| {
-        Some(a.map_or(t, |a| a.max(t)))
-    });
+    let fcp = events
+        .iter()
+        .filter(|e| name(e) == "firstContentfulPaint")
+        .map(ts)
+        .fold(None, |a: Option<f64>, t| Some(a.map_or(t, |a| a.max(t))));
     if let (Some(f), Some(s)) = (fcp, start) {
         lines.push(format!("First contentful paint: {} after the navigation began.", ms(f - s)));
     }
@@ -187,6 +196,9 @@ mod tests {
         assert!(s.contains("Cumulative layout shift: 0.080 (1 shifts)."), "{s}");
         // Only the main thread's task over 50 ms, its 70 ms past 50 the blocking time.
         assert!(s.contains("Long tasks: 1 over 50 ms, 70 ms of blocking time; the longest: 120 ms at 100 ms."), "{s}");
-        assert!(s.contains("Requests: 2, 514.0 KB in all; the largest:\n  512.0 KB http://localhost:3000/big.js"), "{s}");
+        assert!(
+            s.contains("Requests: 2, 514.0 KB in all; the largest:\n  512.0 KB http://localhost:3000/big.js"),
+            "{s}"
+        );
     }
 }

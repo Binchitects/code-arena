@@ -110,7 +110,8 @@ async fn the_tools_drive_a_real_chrome() {
     call(&b, &ctx, "browser_wait_for", json!({"text": "api {\"ok\":true}", "timeout_ms": 5000})).await;
     let api = call(&b, &ctx, "browser_network", json!({"filter": "/api"})).await.text;
     assert!(api.contains(" 200 "), "{api}");
-    let n: u64 = api.lines().nth(1).and_then(|l| l.trim_start_matches('#').split(' ').next()?.parse().ok()).expect(&api);
+    let n: u64 =
+        api.lines().nth(1).and_then(|l| l.trim_start_matches('#').split(' ').next()?.parse().ok()).expect(&api);
     let r = call(&b, &ctx, "browser_request", json!({"n": n})).await.text;
     assert!(r.contains("Status: 200") && r.contains(r#"{"ok":true}"#), "{r}");
     assert_eq!(call(&b, &ctx, "browser_eval", json!({"function": "() => document.title"})).await.text, "\"Shop\"");
@@ -127,8 +128,20 @@ async fn the_tools_drive_a_real_chrome() {
     let element = call(&b, &ctx, "browser_screenshot", json!({"uid": go})).await;
     assert!(!element.text.contains(", 1280×"), "{}", element.text);
 
-    call(&b, &ctx, "browser_emulate", json!({"viewport": {"width": 390, "height": 844, "mobile": true}, "color_scheme": "dark"})).await;
-    let seen = call(&b, &ctx, "browser_eval", json!({"function": "() => [innerWidth, matchMedia('(prefers-color-scheme: dark)').matches]"})).await;
+    call(
+        &b,
+        &ctx,
+        "browser_emulate",
+        json!({"viewport": {"width": 390, "height": 844, "mobile": true}, "color_scheme": "dark"}),
+    )
+    .await;
+    let seen = call(
+        &b,
+        &ctx,
+        "browser_eval",
+        json!({"function": "() => [innerWidth, matchMedia('(prefers-color-scheme: dark)').matches]"}),
+    )
+    .await;
     assert_eq!(serde_json::from_str::<Value>(&seen.text).expect("json"), json!([390, true]));
 
     // The person's view: a frame of the page as it is, and a click there reaches it.
@@ -141,7 +154,8 @@ async fn the_tools_drive_a_real_chrome() {
     let jpeg = base64::engine::general_purpose::STANDARD.decode(&f.data).expect("base64");
     assert_eq!(&jpeg[..2], [0xff, 0xd8], "a JPEG");
     assert_eq!((f.width, f.height), (390.0, 844.0));
-    let before: u64 = call(&b, &ctx, "browser_eval", json!({"function": "() => window.clicks"})).await.text.parse().expect("n");
+    let before: u64 =
+        call(&b, &ctx, "browser_eval", json!({"function": "() => window.clicks"})).await.text.parse().expect("n");
     // The person's input is not waited for, so the page says when it came (after the counter's own listener).
     let armed = "() => { window.downed = new Promise(r => document.addEventListener('mousedown', () => r(window.clicks), {once: true})) }";
     call(&b, &ctx, "browser_eval", json!({"function": armed})).await;
@@ -159,7 +173,8 @@ async fn the_tools_drive_a_real_chrome() {
     call(&b, &ctx, "browser_navigate", json!({"url": format!("http://127.0.0.1:{port}/two")})).await;
     let mut there = None;
     for _ in 0..10 {
-        let f = tokio::time::timeout(Duration::from_secs(10), frames.recv()).await.expect("a frame there").expect("frame");
+        let f =
+            tokio::time::timeout(Duration::from_secs(10), frames.recv()).await.expect("a frame there").expect("frame");
         if f.url.contains("127.0.0.1") {
             there = Some(f);
             break;
@@ -182,7 +197,11 @@ async fn the_tools_drive_a_real_chrome() {
     let lcp = "() => new Promise(r => new PerformanceObserver(l => r(l.getEntries().length)).observe({type: 'largest-contentful-paint', buffered: true}))";
     call(&b, &ctx, "browser_eval", json!({"function": lcp})).await;
     let t = call(&b, &ctx, "browser_trace", json!({"action": "stop"})).await;
-    assert!(t.text.contains("Largest contentful paint: ") && t.text.contains(" after the navigation began ("), "{}", t.text);
+    assert!(
+        t.text.contains("Largest contentful paint: ") && t.text.contains(" after the navigation began ("),
+        "{}",
+        t.text
+    );
     assert!(t.text.contains("First contentful paint: ") && t.text.contains("Cumulative layout shift:"), "{}", t.text);
     eprintln!("{}", t.text);
 

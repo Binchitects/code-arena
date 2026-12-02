@@ -75,7 +75,8 @@ fn walk(node: &Value, by_id: &HashMap<&str, &Value>, depth: usize, parent_name: 
                 Value::Bool(false) | Value::Null => {}
                 Value::String(s) if s == "false" => {}
                 Value::String(s) if pname == "url" => line.push_str(&format!(" url={}", cut(s, 200))),
-                v => line.push_str(&format!(" {pname}={}", v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))),
+                v => line
+                    .push_str(&format!(" {pname}={}", v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))),
             }
         }
         out.text.push_str(&line);
@@ -127,6 +128,9 @@ mod tests {
             s.text,
             "uid=e1 RootWebArea \"Shop\"\n  uid=e2 heading \"Cart\" level=2\n  uid=e3 checkbox \"Gift\" checked=true\n  uid=e4 textbox \"Note\" value=\"hi\" focused\n"
         );
-        assert_eq!((s.uids["e2"].node, s.uids["e4"].node, s.uids["e4"].label.as_str(), s.lines), (3, 7, "textbox \"Note\"", 4));
+        assert_eq!(
+            (s.uids["e2"].node, s.uids["e4"].node, s.uids["e4"].label.as_str(), s.lines),
+            (3, 7, "textbox \"Note\"", 4)
+        );
     }
 }

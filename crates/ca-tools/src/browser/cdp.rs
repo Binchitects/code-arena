@@ -87,7 +87,13 @@ impl Cdp {
     }
 
     /// Calls a method and waits at most `limit` for its answer. `session`: a page's (none: the browser's own).
-    pub async fn call(&self, session: Option<&str>, method: &str, params: Value, limit: Duration) -> Result<Value, String> {
+    pub async fn call(
+        &self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> Result<Value, String> {
         if self.is_closed() {
             return Err("the browser closed".into());
         }
@@ -168,14 +174,11 @@ mod tests {
         let mut events = cdp.events();
         // Two calls at once: the fake answers the second first, each gets its own answer.
         fake.hold("Slow.first");
-        let (a, b) = tokio::join!(
-            cdp.call(None, "Slow.first", json!({"n": 1}), Duration::from_secs(5)),
-            async {
-                let r = cdp.call(None, "Echo.second", json!({"n": 2}), Duration::from_secs(5)).await;
-                fake.release("Slow.first");
-                r
-            }
-        );
+        let (a, b) = tokio::join!(cdp.call(None, "Slow.first", json!({"n": 1}), Duration::from_secs(5)), async {
+            let r = cdp.call(None, "Echo.second", json!({"n": 2}), Duration::from_secs(5)).await;
+            fake.release("Slow.first");
+            r
+        });
         assert_eq!(a.expect("a")["echo"]["n"], 1);
         assert_eq!(b.expect("b")["echo"]["n"], 2);
         fake.event(json!({"method": "Page.loadEventFired", "params": {"timestamp": 1}, "sessionId": "S1"}));

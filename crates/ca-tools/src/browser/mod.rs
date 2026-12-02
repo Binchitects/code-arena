@@ -317,11 +317,7 @@ impl Browsers {
             config: Mutex::new(config),
             endpoint: None,
             live: tokio::sync::Mutex::new(None),
-            common: Arc::new(Common {
-                held: Mutex::default(),
-                now: Mutex::default(),
-                changed: watch::channel(0).0,
-            }),
+            common: Arc::new(Common { held: Mutex::default(), now: Mutex::default(), changed: watch::channel(0).0 }),
         }
     }
 
@@ -413,12 +409,10 @@ impl Browsers {
         cdp.call(None, "Target.setDiscoverTargets", json!({"discover": true}), LIMIT).await?;
         // The page it began with (headless Chrome opens one), else a new one.
         let targets = cdp.call(None, "Target.getTargets", json!({}), LIMIT).await?;
-        let first = targets["targetInfos"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|t| t["type"] == "page")
-            .map(|t| (t["targetId"].as_str().unwrap_or("").to_string(), t["url"].as_str().unwrap_or("").to_string()));
+        let first =
+            targets["targetInfos"].as_array().into_iter().flatten().find(|t| t["type"] == "page").map(|t| {
+                (t["targetId"].as_str().unwrap_or("").to_string(), t["url"].as_str().unwrap_or("").to_string())
+            });
         let (target, url) = match first {
             Some(t) => t,
             None => (create(&cdp, "about:blank").await?, "about:blank".to_string()),
@@ -501,7 +495,7 @@ impl Browsers {
         let was = self.live.lock().await.take();
         *lock(&self.common.held) = Held::default();
         self.common.refresh(false);
-        if let Some(mut live) = was.and_then(|l| Arc::into_inner(l))
+        if let Some(mut live) = was.and_then(Arc::into_inner)
             && let Some(chrome) = live.chrome.take()
         {
             chrome.end().await;

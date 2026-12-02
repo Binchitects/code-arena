@@ -280,10 +280,16 @@ mod tests {
                 ("error", "TypeError: x is undefined", "http://localhost:3000/app.js:2")
             ]
         );
-        s.take("Network.requestWillBeSent", &json!({"requestId": "1", "type": "Fetch",
-            "request": {"method": "POST", "url": "http://localhost:3000/api", "headers": {}, "postData": "{}"}}));
-        s.take("Network.responseReceived", &json!({"requestId": "1",
-            "response": {"status": 500, "statusText": "Server Error", "mimeType": "application/json", "headers": {}}}));
+        s.take(
+            "Network.requestWillBeSent",
+            &json!({"requestId": "1", "type": "Fetch",
+            "request": {"method": "POST", "url": "http://localhost:3000/api", "headers": {}, "postData": "{}"}}),
+        );
+        s.take(
+            "Network.responseReceived",
+            &json!({"requestId": "1",
+            "response": {"status": 500, "statusText": "Server Error", "mimeType": "application/json", "headers": {}}}),
+        );
         s.take("Network.loadingFinished", &json!({"requestId": "1", "encodedDataLength": 120.0}));
         let r = &s.requests[0];
         assert_eq!((r.n, r.status, r.size, r.done, r.post.as_deref()), (1, Some(500), Some(120), true, Some("{}")));

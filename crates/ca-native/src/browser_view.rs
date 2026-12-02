@@ -107,7 +107,7 @@ pub fn view(ui: Ui, send: Send) -> AnyView {
     let on_page = send.clone();
     let body = dyn_container(
         move || st.running.get() && st.current.get().is_some(),
-        move |open| if open { Frame::new(ui, on_page.clone()).into_any() } else { empty(ui).into_any() },
+        move |open| if open { Frame::view(ui, on_page.clone()).into_any() } else { empty(ui).into_any() },
     )
     .on_resize(move |r| {
         // In steps, so a sash dragged does not start the cast again at every pixel.
@@ -256,7 +256,9 @@ pub fn on_page(at: (f64, f64), drawn: Rect, css: (f64, f64)) -> Option<(f64, f64
 /// The modifiers held, as the driver names them.
 fn mods(m: Modifiers) -> Vec<&'static str> {
     let mut all = vec![];
-    for (bit, name) in [(Modifiers::ALT, "alt"), (Modifiers::CONTROL, "ctrl"), (Modifiers::META, "meta"), (Modifiers::SHIFT, "shift")] {
+    for (bit, name) in
+        [(Modifiers::ALT, "alt"), (Modifiers::CONTROL, "ctrl"), (Modifiers::META, "meta"), (Modifiers::SHIFT, "shift")]
+    {
         if m.contains(bit) {
             all.push(name);
         }
@@ -310,7 +312,7 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(ui: Ui, send: Send) -> impl IntoView {
+    fn view(ui: Ui, send: Send) -> impl IntoView {
         let st = ui.state::<Browser>();
         let id = ViewId::new();
         let frame = Frame { id, shot: st.shot };
@@ -409,15 +411,21 @@ impl View for Frame {
         let r = placed((s.width, s.height), place.width(), place.height());
         cx.save();
         cx.offset(((place.x0 + r.x0).round(), (place.y0 + r.y0).round()));
-        cx.draw_img(floem_renderer::Img { img: s.image.clone(), hash: &s.hash }, Rect::new(0.0, 0.0, r.width(), r.height()));
+        cx.draw_img(
+            floem_renderer::Img { img: s.image.clone(), hash: &s.hash },
+            Rect::new(0.0, 0.0, r.width(), r.height()),
+        );
         cx.restore();
     }
 }
 
+/// A picture decoded: its width, height and RGBA pixels (none: it could not be read, or a newer one took its place).
+type Decoded = Option<(u32, u32, Vec<u8>)>;
+
 /// A picture to decode: the latest one only waits (one that comes takes the place of one not yet begun).
 struct Job {
     data: String,
-    done: Box<dyn FnOnce(Option<(u32, u32, Vec<u8>)>) + std::marker::Send>,
+    done: Box<dyn FnOnce(Decoded) + std::marker::Send>,
 }
 
 /// The one picture waiting to be decoded, and what wakes the thread that decodes them.
@@ -430,7 +438,7 @@ fn waiting() -> std::sync::MutexGuard<'static, Option<Job>> {
 
 /// Decodes a picture off the window's thread: `done` is given its pixels (none: it could not be read, or a newer one
 /// took its place before it was begun).
-fn decode_latest(data: String, done: impl FnOnce(Option<(u32, u32, Vec<u8>)>) + std::marker::Send + 'static) {
+fn decode_latest(data: String, done: impl FnOnce(Decoded) + std::marker::Send + 'static) {
     DECODER.call_once(|| {
         std::thread::spawn(|| {
             loop {
@@ -525,7 +533,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             let css = (m["width"].as_f64().unwrap_or(0.0), m["height"].as_f64().unwrap_or(0.0));
             let data = m["data"].as_str().unwrap_or("").to_string();
             let send = send.clone();
-            let done = floem::ext_event::create_ext_action(ui.scope, move |made: Option<(u32, u32, Vec<u8>)>| {
+            let done = floem::ext_event::create_ext_action(ui.scope, move |made: Decoded| {
                 let Some((width, height, rgba)) = made else { return };
                 let image = peniko::Image::new(Blob::new(Arc::new(rgba)), peniko::Format::Rgba8, width, height);
                 let hash = format!("browser\0{seq}").into_bytes();
@@ -592,7 +600,8 @@ mod tests {
         decode_latest(String::new(), move |d| {
             let _ = b.send(("b", d.is_some()));
         });
-        let mut told: Vec<&str> = (0..2).filter_map(|_| rx.recv_timeout(std::time::Duration::from_secs(5)).ok()).map(|t| t.0).collect();
+        let mut told: Vec<&str> =
+            (0..2).filter_map(|_| rx.recv_timeout(std::time::Duration::from_secs(5)).ok()).map(|t| t.0).collect();
         told.sort_unstable();
         assert_eq!(told, ["a", "b"]);
     }

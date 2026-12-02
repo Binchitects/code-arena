@@ -84,7 +84,12 @@ async fn current(b: &Browsers) -> Option<On> {
 
 impl Cast {
     /// Casts the current page, frames at most `width` × `height` pixels (and [`MOST_SIDE`]), each given to `send`.
-    pub fn start(b: Arc<Browsers>, width: u32, height: u32, send: impl Fn(Frame) + std::marker::Send + Sync + 'static) -> Cast {
+    pub fn start(
+        b: Arc<Browsers>,
+        width: u32,
+        height: u32,
+        send: impl Fn(Frame) + std::marker::Send + Sync + 'static,
+    ) -> Cast {
         let (drawn, rx) = mpsc::unbounded_channel();
         let size = (width.clamp(16, MOST_SIDE), height.clamp(16, MOST_SIDE));
         let casting = Casting::default();
@@ -244,7 +249,9 @@ pub async fn person_input(b: &Browsers, m: &Value) {
                    "deltaY": m["dy"].as_f64().unwrap_or(0.0), "modifiers": bits}),
         ),
         "key" => {
-            let Some(e) = super::tools::key_event(m["key"].as_str().unwrap_or(""), bits, m["event"] != "up") else { return };
+            let Some(e) = super::tools::key_event(m["key"].as_str().unwrap_or(""), bits, m["event"] != "up") else {
+                return;
+            };
             on.cdp.tell(s, "Input.dispatchKeyEvent", e);
         }
         "text" => {
@@ -276,7 +283,9 @@ pub async fn person_go(b: &Browsers, url: Option<&str>, action: Option<&str>) ->
             let at = h["currentIndex"].as_i64().unwrap_or(0) + if a == "back" { -1 } else { 1 };
             let entry = usize::try_from(at).ok().and_then(|i| h["entries"].get(i)).filter(|e| !e.is_null());
             match entry {
-                Some(e) => live.call(&page, "Page.navigateToHistoryEntry", json!({"entryId": e["id"]})).await.map(|_| ()),
+                Some(e) => {
+                    live.call(&page, "Page.navigateToHistoryEntry", json!({"entryId": e["id"]})).await.map(|_| ())
+                }
                 None => Ok(()),
             }
         }
@@ -389,11 +398,17 @@ mod tests {
         person_input(&b, &json!({"kind": "text", "text": "héllo"})).await;
         settled(&fake, &b).await;
         let mouse = fake.of("Input.dispatchMouseEvent");
-        assert_eq!((mouse[0]["type"].as_str(), mouse[0]["x"].as_f64(), mouse[0]["buttons"].as_u64()), (Some("mousePressed"), Some(12.5), Some(1)));
+        assert_eq!(
+            (mouse[0]["type"].as_str(), mouse[0]["x"].as_f64(), mouse[0]["buttons"].as_u64()),
+            (Some("mousePressed"), Some(12.5), Some(1))
+        );
         assert_eq!(mouse[1]["type"], "mouseReleased");
         assert_eq!((mouse[2]["type"].as_str(), mouse[2]["deltaY"].as_f64()), (Some("mouseWheel"), Some(120.0)));
         let keys = fake.of("Input.dispatchKeyEvent");
-        assert_eq!((keys[0]["type"].as_str(), keys[0]["text"].as_str(), keys[0]["modifiers"].as_u64()), (Some("keyDown"), Some("A"), Some(8)));
+        assert_eq!(
+            (keys[0]["type"].as_str(), keys[0]["text"].as_str(), keys[0]["modifiers"].as_u64()),
+            (Some("keyDown"), Some("A"), Some(8))
+        );
         assert_eq!(keys[1]["type"], "keyUp");
         assert_eq!(fake.of("Input.insertText")[0]["text"], "héllo");
         // The page's own session carries them.

@@ -212,7 +212,14 @@ mod tests {
     fn the_pages_are_told_as_the_browser_has_them() {
         let b = Browsers::default();
         assert_eq!(pages(&b), json!({"running": false, "pages": [], "current": null}));
-        let f = Frame { seq: 3, page: 1, url: "http://localhost:5173/".into(), data: "AAAA".into(), width: 800.0, height: 600.0 };
+        let f = Frame {
+            seq: 3,
+            page: 1,
+            url: "http://localhost:5173/".into(),
+            data: "AAAA".into(),
+            width: 800.0,
+            height: 600.0,
+        };
         assert_eq!(
             frame(&f),
             json!({"type": "browser_frame", "seq": 3, "page": 1, "url": "http://localhost:5173/", "data": "AAAA",
@@ -290,8 +297,11 @@ mod tests {
             screen.input(json!({"kind": "mouse", "event": e, "x": 10, "y": 20}));
         }
         screen.input(json!({"kind": "text", "text": "hi"}));
-        let inputs = |c: &[ca_tools::browser::fake::Called]| c.iter().filter(|c| c.method.starts_with("Input.")).count();
-        let all = tokio::time::timeout(std::time::Duration::from_secs(5), fake.until(|c| inputs(c) >= 3)).await.expect("inputs");
+        let inputs =
+            |c: &[ca_tools::browser::fake::Called]| c.iter().filter(|c| c.method.starts_with("Input.")).count();
+        let all = tokio::time::timeout(std::time::Duration::from_secs(5), fake.until(|c| inputs(c) >= 3))
+            .await
+            .expect("inputs");
         let sent: Vec<_> = all.into_iter().filter(|c| c.method.starts_with("Input.")).collect();
         let kinds: Vec<&str> = sent.iter().map(|c| c.params["type"].as_str().unwrap_or(c.method.as_str())).collect();
         assert_eq!(kinds, ["mousePressed", "mouseReleased", "Input.insertText"]);
