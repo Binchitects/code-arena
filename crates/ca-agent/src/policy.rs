@@ -977,6 +977,19 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_rule_lets_the_browser_act_on_this_machine_and_plan_mode_lets_it_look() {
+        let p = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["browser_*(http://localhost:*)"]})));
+        let subject = ca_tools::browser::subject_url;
+        assert_eq!(p.decide("browser_click", Kind::Shell, &subject("http://localhost:5173/cart")), Decision::Run);
+        assert_eq!(p.decide("browser_open", Kind::Shell, &subject("https://example.com/")), Decision::Ask);
+        // A user in the address is not the host it names.
+        assert_eq!(p.decide("browser_open", Kind::Shell, &subject("http://localhost:1@evil.example/")), Decision::Ask);
+        let plan = Policy::new(Mode::Plan, Rules::default());
+        assert_eq!(plan.decide("browser_snapshot", Kind::Read, "http://localhost:5173/"), Decision::Run);
+        assert!(matches!(plan.decide("browser_click", Kind::Shell, "http://localhost:5173/"), Decision::Refuse(_)));
+    }
+
+    #[test]
     fn an_allow_rule_passes_a_command_only_when_every_part_matches() {
         let p = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["run_shell(npm test*)"]})));
         let ask = |c: &str| assert_eq!(p.decide("run_shell", Kind::Shell, c), Decision::Ask, "{c}");
