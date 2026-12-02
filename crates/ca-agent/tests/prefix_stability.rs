@@ -224,6 +224,7 @@ async fn a_long_turns_requests_extend_each_other_but_where_counted() {
         attached: Default::default(),
         tool_mode: ca_agent::code_mode::ToolMode::Direct,
         kernel: None,
+        safe_code: Default::default(),
         refused: vec![],
     };
     let out = agent.turn("Look through the code, make small() give 3, and tell me the answer.", &mut Quiet).await;

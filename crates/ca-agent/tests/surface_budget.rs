@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 
 use ca_tools::Tool;
 
+// run_code's grew with its safe mode (what a safe run may and may not do, its limits), on purpose.
 const BUDGETS: &[(&str, usize)] =
-    &[("skill", 412), ("task", 818), ("goal_check", 623), ("run_steps", 989), ("run_code", 1566)];
+    &[("skill", 412), ("task", 818), ("goal_check", 623), ("run_steps", 989), ("run_code", 2286)];
 
-const TOTAL: usize = 4_407;
+const TOTAL: usize = 5_127;
 
 fn resident() -> Vec<Arc<dyn Tool>> {
     vec![
@@ -19,7 +20,7 @@ fn resident() -> Vec<Arc<dyn Tool>> {
         Arc::new(ca_agent::task::TaskTool::new(Arc::new(Mutex::new(None)))),
         Arc::new(ca_agent::goal::GoalCheckTool { book: Arc::default() }),
         Arc::new(ca_agent::steps::RunSteps::new(Arc::new(Mutex::new(None)))),
-        Arc::new(ca_agent::code_mode::RunCode),
+        Arc::new(ca_agent::code_mode::RunCode::default()),
     ]
 }
 
