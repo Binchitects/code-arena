@@ -485,6 +485,8 @@ impl Browsers {
         let url = page.url();
         let only = lock(&self.common.held).pages.len() <= 1;
         if only {
+            // Let go of first, so the browser is ended (and waited for) by the shut.
+            drop((live, page));
             self.shut().await;
             return Ok(format!("Closed {url}, the last page: the browser is closed too."));
         }
@@ -493,12 +495,17 @@ impl Browsers {
         Ok(format!("Closed {url}."))
     }
 
-    /// The browser closed, if one runs.
+    /// The browser closed, if one runs: ended, when nothing else holds it, before this returns (so its profile is
+    /// free for the next one, and its port shut).
     pub async fn shut(&self) {
         let was = self.live.lock().await.take();
         *lock(&self.common.held) = Held::default();
         self.common.refresh(false);
-        drop(was);
+        if let Some(mut live) = was.and_then(|l| Arc::into_inner(l))
+            && let Some(chrome) = live.chrome.take()
+        {
+            chrome.end().await;
+        }
     }
 
     /// The running browser, if one runs (it is not started).

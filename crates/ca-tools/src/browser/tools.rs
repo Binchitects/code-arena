@@ -1005,7 +1005,9 @@ async fn wait_for(live: &Live, page: &Page, args: &Value) -> Result<String, Stri
     }
 }
 
-/// What `browser_eval` runs: a function called (and its promise awaited), else the expression as it is.
+/// What `browser_eval` runs: a function called and its promise awaited, else the expression as it is. Awaited in the
+/// expression itself: it runs as the console's input does (a top-level `await` allowed), where a promise that is the
+/// input's value is given as it is, not awaited.
 fn called(function: &str) -> String {
     let f = function.trim();
     let head = f.split("=>").next().unwrap_or("").trim();
@@ -1014,7 +1016,7 @@ fn called(function: &str) -> String {
             || head.starts_with("async ")
             || !head.is_empty() && head.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$'));
     let function = f.starts_with("function") || f.starts_with("async function");
-    if arrow || function { format!("({f})()") } else { f.to_string() }
+    if arrow || function { format!("await ({f})()") } else { f.to_string() }
 }
 
 async fn eval(live: &Live, page: &Page, function: &str) -> Result<String, String> {
@@ -1475,9 +1477,27 @@ mod tests {
         let bad = call(&b, &ctx, "browser_press", json!({"key": "Hyper+x"})).await;
         assert!(bad.is_error);
         assert_eq!(call(&b, &ctx, "browser_eval", json!({"function": "() => 6 * 7"})).await.text, "42");
-        assert_eq!(fake.of("Runtime.evaluate").last().map(|p| p["expression"].clone()), Some(json!("(() => 6 * 7)()")));
+        assert_eq!(fake.of("Runtime.evaluate").last().map(|p| p["expression"].clone()), Some(json!("await (() => 6 * 7)()")));
         let threw = call(&b, &ctx, "browser_eval", json!({"function": "throw new Error('boom')"})).await;
         assert!(threw.is_error && threw.text.contains("Error: boom"), "{threw:?}");
+    }
+
+    #[tokio::test]
+    async fn a_text_is_waited_for_in_the_page_and_its_time_is_bounded() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
+        fake.answer("Runtime.evaluate", json!({"result": {"type": "boolean", "value": true}}));
+        let came = call(&b, &ctx, "browser_wait_for", json!({"text": "Saved \"draft\"", "timeout_ms": 2000})).await;
+        assert!(!came.is_error && came.text.starts_with(r#""Saved \"draft\"" is on the page"#), "{came:?}");
+        let asked = fake.of("Runtime.evaluate").pop().expect("asked");
+        let expression = asked["expression"].as_str().unwrap_or("");
+        assert!(expression.contains(r#"const t = "Saved \"draft\"""#) && expression.contains("MutationObserver"), "{expression}");
+        assert_eq!((asked["awaitPromise"].as_bool(), asked["returnByValue"].as_bool()), (Some(true), Some(true)));
+        // The page's own timer said it did not come: told so, the wait at most what was asked (and at least 100 ms).
+        fake.answer("Runtime.evaluate", json!({"result": {"type": "boolean", "value": false}}));
+        let late = call(&b, &ctx, "browser_wait_for", json!({"text": "Never", "timeout_ms": 5})).await;
+        assert_eq!(late.text, r#""Never" did not come within 100 ms."#);
+        assert!(call(&b, &ctx, "browser_wait_for", json!({})).await.is_error, "a text is needed");
     }
 
     #[tokio::test]
@@ -1519,10 +1539,10 @@ mod tests {
 
     #[test]
     fn a_function_is_called_and_an_expression_is_left_as_it_is() {
-        assert_eq!(called("() => document.title"), "(() => document.title)()");
-        assert_eq!(called("async () => await f()"), "(async () => await f())()");
-        assert_eq!(called("x => x"), "(x => x)()");
-        assert_eq!(called("function () { return 1 }"), "(function () { return 1 })()");
+        assert_eq!(called("() => document.title"), "await (() => document.title)()");
+        assert_eq!(called("async () => await f()"), "await (async () => await f())()");
+        assert_eq!(called("x => x"), "await (x => x)()");
+        assert_eq!(called("function () { return 1 }"), "await (function () { return 1 })()");
         assert_eq!(called("document.title"), "document.title");
         assert_eq!(called("[1, 2].map(x => x * 2)"), "[1, 2].map(x => x * 2)");
     }

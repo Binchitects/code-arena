@@ -157,6 +157,17 @@ impl Chrome {
     }
 }
 
+impl Chrome {
+    /// Ended, with its helpers, and waited for.
+    pub async fn end(mut self) {
+        if let Some(pid) = self.pid.take() {
+            started().retain(|p| *p != pid);
+            kill(pid);
+        }
+        let _ = self.child.kill().await;
+    }
+}
+
 fn why_not(program: &Path, profile: &Path, what: &str, said: &str) -> String {
     let tail: Vec<&str> = said.lines().rev().filter(|l| !l.trim().is_empty()).take(4).collect();
     let mut s = format!("The browser {} did not start: {what}.", program.display());
