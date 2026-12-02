@@ -83,6 +83,18 @@ jobs:
       - name: bubblewrap, for the sandbox's tests
         if: startsWith(matrix.name, 'linux-')
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      # run_code's safe-mode tests must run where bubblewrap can make their sandbox (its own user, network and process
+      # namespaces); only where it cannot are they let skip, and that is said.
+      - name: Whether run_code's safe-mode tests must run
+        if: startsWith(matrix.name, 'linux-')
+        shell: bash
+        run: |
+          if bwrap --ro-bind / / --dev /dev --proc /proc --unshare-user --unshare-net --unshare-pid --unshare-ipc --unshare-uts -- true; then
+            echo "SAFE_TESTS_REQUIRED=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::bubblewrap cannot make a sandbox on this runner: run_code's safe-mode tests skip"
+            echo "SAFE_TESTS_REQUIRED=0" >> "$GITHUB_ENV"
+          fi
       - run: cargo test --workspace --locked --no-fail-fast
       - name: The program runs
         shell: bash

@@ -7,7 +7,7 @@
 ARG RUST_IMAGE=rust:1.100.0-slim-bookworm
 FROM ${RUST_IMAGE}
 
-# bubblewrap and Python, for run_code's safe-mode tests (scripts/in-builder.sh with BUILDER_SANDBOX=1).
+# bubblewrap and Python, for run_code's safe-mode tests, which scripts/in-builder.sh requires to run.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends musl-tools git make ca-certificates bubblewrap python3 \
  && rm -rf /var/lib/apt/lists/*
