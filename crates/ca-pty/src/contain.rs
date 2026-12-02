@@ -88,6 +88,19 @@ pub fn kill_group(pid: u32) {
     }
 }
 
+/// Opens a file a contained program named, to read: only a regular file, its last part not a link, and never
+/// waiting on what is not a file (a pipe it named would hold the opener until something writes it).
+#[cfg(unix)]
+pub fn open_named(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(path)?;
+    if f.metadata()?.is_file() {
+        Ok(f)
+    } else {
+        Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"))
+    }
+}
+
 /// A Windows Job Object holding a program and what it starts to [`Limits`]: closing it (dropping this) ends them all.
 #[cfg(windows)]
 pub struct Job(isize);
@@ -186,6 +199,21 @@ mod tests {
         let text = String::from_utf8_lossy(&out.stdout);
         // ulimit -f counts blocks of 512 bytes.
         assert_eq!(text.lines().collect::<Vec<_>>(), ["8", "32", "0", "held"], "{text}");
+    }
+
+    /// A file named by a contained program is opened only where it is a regular file: a pipe is refused at once
+    /// (not waited on), and so is a link.
+    #[test]
+    fn only_a_regular_file_is_opened_and_a_pipe_is_not_waited_on() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (file, fifo, link) = (dir.path().join("f"), dir.path().join("p"), dir.path().join("l"));
+        std::fs::write(&file, "x").expect("write");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success());
+        std::os::unix::fs::symlink(&file, &link).expect("link");
+        assert!(open_named(&file).is_ok());
+        assert!(open_named(&fifo).is_err(), "a pipe");
+        assert!(open_named(&link).is_err(), "a link");
+        assert!(open_named(dir.path()).is_err(), "a folder");
     }
 
     #[cfg(target_os = "macos")]

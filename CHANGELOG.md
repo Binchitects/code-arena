@@ -72,8 +72,9 @@ Sections used:
   (`tools.codeMemoryMb` and the others only lower them, a project's settings never raise them, and the tool's
   description names those in force). What the project's virtual environment names (`pyvenv.cfg`'s `home`, its
   `python`'s link) is read only where it is a real Python installation away from the secrets. Its plots are
-  copied into `.code-arena/plots`, as a full run's are kept: only PNGs it made in its scratch folder. On its time
-  limit, Stop and the session's end it is stopped with all it started. On Linux it runs in bubblewrap, where it
+  copied into `.code-arena/plots`, as a full run's are kept: only regular files that are PNGs in its scratch
+  folder, never a pipe it names (which is not waited on) nor a file reached through a link. On its time limit,
+  Stop and the session's end it is stopped with all it started. On Linux it runs in bubblewrap, where it
   is contained, so **Always** is offered for it, auto-edit mode runs it without asking and plan mode runs it;
   where bubblewrap is missing a safe run is refused, with how to install it, before the person is asked. Where a
   kept rule denies reading files (`read_file(.env*)`), a safe run asks instead, since it reads the whole project.

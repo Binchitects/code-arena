@@ -20,7 +20,8 @@ Safe and full runs each have their own interpreter: what one defines the other d
   are looked at every half second, so a run may pass the limit by what it writes in that time.
 - **Its plots are kept in the project, as a full run's are.** Code Arena copies each one into `.code-arena/plots`
   (also in plan mode) and the result names it there: only a PNG of at most 20 MiB that really is in the scratch
-  folder, never a link out of it.
+  folder, never a link out of it, nor a pipe it names (Code Arena never waits on one). The file read is the one
+  still at that path once it is read, so a process the run left cannot swap a folder of the path for a link meanwhile.
 - **Reads the project read-only, and the interpreter's own files.** That is the system's folders (`/usr`, `/etc`,
   `/opt`, …), the project's virtual environment and the Python it was made from. Those last two are named by the
   project's own files (`.venv/pyvenv.cfg`'s `home`, the link `.venv/bin/python`), so each is read only where it is a

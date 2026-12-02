@@ -1187,24 +1187,39 @@ async fn next_within(
 /// The most a safe run's plot may weigh to be kept in the project.
 const PLOT_MOST: u64 = 20 * 1024 * 1024;
 
-/// A safe run's plot kept in the project's `plots` folder, as a full run's are: only a file that really is in the
-/// scratch folder (`scratch`, where it really is), a PNG, of at most [`PLOT_MOST`]. Its path from the project's top
-/// (`root`), or why not.
+/// A safe run's plot kept in the project's `plots` folder, as a full run's are: only a regular file that really is
+/// in the scratch folder (`scratch`, where it really is), a PNG, of at most [`PLOT_MOST`]. Its path from the
+/// project's top (`root`), or why not. What the run named is never waited on (a pipe), and what was read is the
+/// file still there once it is read: nothing is read through a link a process the run left put in its path.
 fn keep_plot(named: &str, scratch: &Path, root: &Path, n: usize) -> Result<String, String> {
     use std::io::Read;
     let real = std::fs::canonicalize(named).map_err(|e| e.to_string())?;
     if !real.starts_with(scratch) {
         return Err("not in the scratch folder".into());
     }
-    let mut f = std::fs::File::open(&real).map_err(|e| e.to_string())?;
-    if !f.metadata().is_ok_and(|m| m.is_file() && m.len() <= PLOT_MOST) {
+    #[cfg(unix)]
+    let f = ca_pty::contain::open_named(&real);
+    #[cfg(not(unix))]
+    let f = std::fs::File::open(&real);
+    let mut f = f.map_err(|e| e.to_string())?;
+    let opened = f.metadata().map_err(|e| e.to_string())?;
+    if !opened.is_file() || opened.len() > PLOT_MOST {
         return Err("not a file, or too large".into());
     }
     let mut bytes = Vec::new();
     (&mut f).take(PLOT_MOST + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     let png = bytes.len() as u64 <= PLOT_MOST && bytes.starts_with(b"\x89PNG\r\n\x1a\n");
-    // Still where it was: not put somewhere else while it was read.
-    if !png || std::fs::canonicalize(named).ok().as_ref() != Some(&real) {
+    // Still where it was, and the very file opened: not one reached through a link put in its path meanwhile.
+    let there = std::fs::canonicalize(named).ok().as_ref() == Some(&real);
+    #[cfg(unix)]
+    let there = there && {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(&real).is_ok_and(|m| (m.dev(), m.ino()) == (opened.dev(), opened.ino()))
+    };
+    if !there {
+        return Err("moved while it was read".into());
+    }
+    if !png {
         return Err("not a PNG".into());
     }
     let plots = root.join(".code-arena").join("plots");
@@ -2262,6 +2277,34 @@ mod tests {
         assert_eq!(std::fs::read(root.join(first)).expect("kept"), b"\x89PNG\r\n\x1a\nfake");
         assert!(kept[1].is_err() && kept[2].is_err(), "a link out, and not a PNG: {kept:?}");
         assert_eq!(std::fs::read_dir(root.join(".code-arena/plots")).expect("plots").count(), 1);
+    }
+
+    /// A plot a run names that is a pipe in its scratch folder (its done message can be forged) is refused at once:
+    /// Code Arena never waits on it. A link to a PNG outside is refused, and a PNG inside is kept.
+    #[cfg(unix)]
+    #[test]
+    fn a_plot_named_as_a_pipe_is_refused_without_waiting() {
+        let project = tempfile::tempdir().expect("project");
+        let root = std::fs::canonicalize(project.path()).expect("project");
+        let scratch = root.join("scratch");
+        std::fs::create_dir(&scratch).expect("scratch");
+        let fifo = scratch.join("plot.png");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success());
+        let outside = root.join("outside.png");
+        std::fs::write(&outside, b"\x89PNG\r\n\x1a\nout").expect("write");
+        std::os::unix::fs::symlink(&outside, scratch.join("link.png")).expect("link");
+        std::fs::write(scratch.join("own.png"), b"\x89PNG\r\n\x1a\nown").expect("write");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (s, r) = (scratch.clone(), root.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(keep_plot(&s.join("plot.png").display().to_string(), &s, &r, 0));
+        });
+        let piped = rx.recv_timeout(Duration::from_secs(10)).expect("refused without waiting on the pipe");
+        assert!(piped.is_err(), "{piped:?}");
+        let link = keep_plot(&scratch.join("link.png").display().to_string(), &scratch, &root, 1);
+        assert!(link.is_err(), "{link:?}");
+        let own = keep_plot(&scratch.join("own.png").display().to_string(), &scratch, &root, 2).expect("kept");
+        assert_eq!(std::fs::read(root.join(own)).expect("kept"), b"\x89PNG\r\n\x1a\nown");
     }
 
     /// A safe run that grows its scratch folder past its most is stopped, and says so.
