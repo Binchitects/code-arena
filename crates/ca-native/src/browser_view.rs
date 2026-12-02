@@ -166,7 +166,7 @@ fn bar(ui: Ui, send: Send) -> impl IntoView {
         .style(move |s| {
             let c = t.get();
             let s = s
-                .flex_grow(1.0_f32)
+                .width_full()
                 .min_width(0.0)
                 .height(24.0)
                 .padding_horiz(6.0)
@@ -178,7 +178,9 @@ fn bar(ui: Ui, send: Send) -> impl IntoView {
                 .cursor_color(floem::peniko::Brush::Solid(c.cursor));
             crate::widgets::steady_input(s, c.input_bg, Some(c.focus))
         });
-    let field = crate::keymap::tracked(field, crate::keymap::Focus::Input);
+    // In a box that takes the rest of the bar: a field's own width is a share of its box (else about 20 letters).
+    let field = container(crate::keymap::tracked(field, crate::keymap::Focus::Input))
+        .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0));
     h_stack((
         tooltip(action(t, "arrow-left", go(&send, "back")), || label(|| "Back")),
         tooltip(action(t, "arrow-right", go(&send, "forward")), || label(|| "Forward")),
