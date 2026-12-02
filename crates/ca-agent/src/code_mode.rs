@@ -1589,9 +1589,17 @@ fn keep_plot(
     }
     let plots = plots_folder(root)?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
-    let name = format!("safe-{stamp}-{n}.png");
-    let mut out =
-        std::fs::OpenOptions::new().write(true).create_new(true).open(plots.join(&name)).map_err(|e| e.to_string())?;
+    // A new file, never one there already (another run's of the same moment) nor a link put at its name.
+    let (name, mut out) = (0..100)
+        .find_map(|k| {
+            let name = if k == 0 { format!("safe-{stamp}-{n}.png") } else { format!("safe-{stamp}-{n}-{k}.png") };
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(plots.join(&name)) {
+                Ok(f) => Some(Ok((name, f))),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(e) => Some(Err(e.to_string())),
+            }
+        })
+        .unwrap_or_else(|| Err("no free name in the plots folder".into()))?;
     out.write_all(&bytes).map_err(|e| e.to_string())?;
     seen.push(id);
     Ok((format!(".code-arena/plots/{name}"), bytes.len() as u64))
@@ -2803,6 +2811,10 @@ mod tests {
             })
             .collect();
         assert_eq!(keep_plots(&many, &scratch, &root).len(), PLOTS_MOST);
+        // Two runs' plots of the same moment, the same number in each run: both kept, under names of their own.
+        let at_once: Vec<String> = (0..2).flat_map(|_| keep_plots(&many[..1], &scratch, &root)).collect();
+        assert_eq!(at_once.len(), 2, "{at_once:?}");
+        assert_ne!(at_once[0], at_once[1]);
         // What plots may weigh together: the second of two 15 MiB plots is past 20 MiB of room.
         let mut seen = Vec::new();
         std::fs::write(scratch.join("a.png"), png(15 << 20)).expect("write");
