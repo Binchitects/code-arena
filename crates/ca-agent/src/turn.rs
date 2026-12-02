@@ -2937,4 +2937,32 @@ mod tests {
         let listed = result(2);
         assert!(listed.contains("['plots', 'tmp']"), "{listed}");
     }
+
+    /// An interpreter its watch stopped between calls (a thread it left held a deleted file open) is said so at
+    /// the next call's start, not merely to have ended: its folder was emptied, and this is a new one.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_safe_interpreter_stopped_between_calls_is_said_so_at_the_next() {
+        if !crate::code_mode::can_run_safe("a_safe_interpreter_stopped_between_calls_is_said_so_at_the_next") {
+            return;
+        }
+        let (_s, mut a, d, _seen) = agent(vec![], Mode::Yolo).await;
+        a.safe_code.home = Some(d.path().to_path_buf());
+        a.safe_code.most = 8 * 1024 * 1024;
+        let later = "import os, threading, time\nheld = []\ndef hold():\n    time.sleep(1)\n    f = open('gone', 'wb')\n    f.write(b'x' * 20 * 1024 * 1024)\n    f.flush()\n    os.unlink('gone')\n    held.append(f)\nthreading.Thread(target=hold, daemon=True).start()\nprint('started')";
+        let o = a.run_code("c1", &serde_json::json!({"code": later, "safe": true}), &mut Quiet).await;
+        assert!(o.text.starts_with("started"), "{}", o.text);
+        let mut over = None;
+        for _ in 0..300 {
+            over = a.safe_code.kept_over();
+            if over.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(over.is_some(), "its watch stopped it");
+        let o = a.run_code("c2", &serde_json::json!({"code": "print(2)", "safe": true}), &mut Quiet).await;
+        assert!(o.text.starts_with("(Its scratch folder had grown past its 8 MiB (20 MiB)"), "{}", o.text);
+        assert!(o.text.contains("\n2\n"), "{}", o.text);
+    }
 }

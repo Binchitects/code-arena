@@ -1422,6 +1422,12 @@ impl SafeCode {
         Ok(std::fs::canonicalize(&d).unwrap_or(d))
     }
 
+    /// What the kept interpreter's folder held when its watch stopped it, if it did.
+    #[cfg(test)]
+    pub(crate) fn kept_over(&self) -> Option<u64> {
+        self.kernel.as_ref().and_then(Kernel::over)
+    }
+
     /// The scratch folder, made at the first safe run: the only one a safe run writes, and sees of the session's
     /// own folder.
     pub fn scratch(&mut self) -> Result<PathBuf, String> {
@@ -1733,6 +1739,8 @@ impl Agent {
         // Taken out while it runs: a turn stopped meanwhile drops it, and the interpreter with it (and all it
         // started). Safe and full runs each have their own.
         let mut kernel = if safe { self.safe_code.kernel.take() } else { self.kernel.take() };
+        // Whether its watch stopped the kept interpreter between calls: read before it is told ended.
+        let was_over = kernel.as_ref().and_then(Kernel::over);
         let mut anew = String::new();
         if fresh {
             kernel = None;
@@ -1748,10 +1756,9 @@ impl Agent {
         // A scratch folder past its most (the watch stopped the kept interpreter for it, between calls too, or it
         // holds more already) is emptied, and the run starts in a new interpreter: nothing is refused for good.
         if let Some(dir) = &scratch {
-            let was = kernel.as_ref().and_then(Kernel::over);
             let d = dir.clone();
             let held = tokio::task::spawn_blocking(move || folder_size(&d, most)).await.unwrap_or(0);
-            if let Some(size) = was.or((held > most).then_some(held)) {
+            if let Some(size) = was_over.or((held > most).then_some(held)) {
                 kernel = None;
                 let d = dir.clone();
                 let _ = tokio::task::spawn_blocking(move || empty(&d)).await;
@@ -2886,16 +2893,31 @@ mod tests {
         h.safe.most = 8 * 1024 * 1024;
         let scratch = h.safe.scratch().expect("scratch");
         let mut k = h.start();
-        let later = "import threading, time\ndef fill():\n    f = open('later', 'wb')\n    for _ in range(200):\n        f.write(b'x' * 1024 * 1024)\n        f.flush()\n        time.sleep(0.05)\nthreading.Thread(target=fill, daemon=True).start()\nprint('started')";
-        let r = run(&mut k, later, 30).await;
+        // The writing thread holds a pipe open while it lives: its reader is told when no writer is left.
+        let fifo = scratch.join("alive");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = fifo.clone();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut f = std::fs::File::open(&reader).expect("the pipe");
+            let _ = tx.send("open");
+            let _ = f.read_to_end(&mut Vec::new());
+            let _ = tx.send("closed");
+        });
+        let later = format!(
+            "import threading, time\ndef fill():\n    alive = open({:?}, 'w')\n    f = open('later', 'wb')\n    for _ in range(200):\n        f.write(b'x' * 1024 * 1024)\n        f.flush()\n        time.sleep(0.05)\nthreading.Thread(target=fill, daemon=True).start()\nprint('started')",
+            fifo.display().to_string()
+        );
+        let r = run(&mut k, &later, 30).await;
         assert_eq!((r.output.trim(), r.ended), ("started", false), "the run itself ends at once: {r:?}");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok("open"));
         let over = stopped_for_its_folder(&mut k, 30).await;
         assert!(over.is_some_and(|o| o > h.safe.most), "{over:?}");
-        // Stopped: it writes no more.
-        let then = folder_size(&scratch, u64::MAX);
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        assert_eq!(folder_size(&scratch, u64::MAX), then);
-        assert!(then < 100 * 1024 * 1024, "{then}");
+        // Stopped: no writer is left, and what it wrote is bounded by what it may write before the watch looks.
+        assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok("closed"), "the thread was stopped");
+        let written = folder_size(&scratch, u64::MAX);
+        assert!(written < 100 * 1024 * 1024, "{written}");
     }
 
     /// A file deleted while the run holds it open is counted, and so is a `memfd`: no folder names them, but they
@@ -2940,10 +2962,14 @@ mod tests {
         }
         let mut h = home();
         let mut k = h.start();
-        let r =
-            run(&mut k, "import os\nfor _ in range(3200):\n    os.write(1, b'x' * 65536)\nprint('é' * 3)", 60).await;
+        let r = run(&mut k, ENDLESS, 60).await;
         endless_line_is_cut(&k, &r);
     }
+
+    /// 200 MiB on one line, then three characters of two bytes each and its end (written as bytes: Windows' print
+    /// would end it with CR LF; assigned, so that no last value is printed).
+    const ENDLESS: &str =
+        "import os\nfor _ in range(3200):\n    os.write(1, b'x' * 65536)\nn = os.write(1, ('é' * 3 + '\\n').encode())";
 
     /// The same of a full run.
     #[tokio::test]
@@ -2953,9 +2979,21 @@ mod tests {
         }
         let h = home();
         let mut k = Kernel::start(&h.ctx).expect("a full interpreter");
-        let r =
-            run(&mut k, "import os\nfor _ in range(3200):\n    os.write(1, b'x' * 65536)\nprint('é' * 3)", 60).await;
+        let r = run(&mut k, ENDLESS, 60).await;
         endless_line_is_cut(&k, &r);
+    }
+
+    /// A done message the program forges, naming a thousand plots, names no more than a run may.
+    #[tokio::test]
+    async fn a_forged_done_message_names_no_more_plots_than_a_run_may() {
+        if !have_python() {
+            return;
+        }
+        let h = home();
+        let mut k = Kernel::start(&h.ctx).expect("a full interpreter");
+        let forged = "import sys, json, os\nm = sys.modules['__main__']\nos.write(1, ('\\n' + m.MARK + json.dumps({'done': True, 'ok': True, 'exit': None, 'plots': ['/p/one.png'] * 1000}) + '\\n').encode())";
+        let r = run(&mut k, forged, 30).await;
+        assert_eq!(r.plots.len(), PLOTS_MOST, "{:?}", &r.plots[..3]);
     }
 
     fn endless_line_is_cut(k: &Kernel, r: &Ran) {
