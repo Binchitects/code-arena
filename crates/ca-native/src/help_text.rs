@@ -276,11 +276,17 @@ starts); untick it and give a limit of steps, minutes or tokens, and only the li
 goal set meanwhile waits its turn, and each starts when the one before is met, so a long session \
 carries on until every goal is met (its bar above the box pauses, resumes or cancels it, lists the goals waiting and \
 drops one; /goal, /goal next and /goal drop N in the box too). **Loops** (/loop, or the command palette) run a prompt \
-as a background agent every so often while the session is open, each run a task in **Tasks**. Each tool the agent \
-uses is a card, with the diff under each edit (its chevron folds it; a finished turn shows its captions alone), and \
-under a finished answer the files it changed (**N files changed**), each opening as the agent's change. A file it \
-cites (`src/app.ts:12`), the path and line numbers of a diff, and the chip under the card of a tool that read or \
-edited a file open it in the editor at those lines. A command it runs with no time limit shows above the box with its \
+as a background agent every so often while the session is open, each run a task in **Tasks**. The tools a step of \
+the answer used are one line under its words (**Ran 3 commands, read 4 files, edited cart.rs · 1 failed**, the call \
+that runs said live), those that failed or were not allowed pinned under it and a chip for each file its edits \
+changed; a click, Enter or Space opens it to each call's card, an edit's with its diff. The setting \
+codeArena.chat.toolCalls shows them so (collapsed), as cards (expanded) or not at all (hidden: only those that wait \
+for you or failed, and **N tool calls · Show** under the turn); **Expand Tool Calls** and **Collapse Tool Calls** in \
+the command palette open or close them all. The commands it ran are listed at the top of **Tasks** (**Commands**, \
+also **Show Commands** and the terminal icon of a line), each opening to its output, with **Show in chat**. Under a \
+finished answer are the files it changed (**N files changed**), each opening as the agent's change. A file it cites \
+(`src/app.ts:12`), the path and line numbers of a diff, and the chip under the card of a tool that read or edited a \
+file open it in the editor at those lines. A command it runs with no time limit shows above the box with its \
 output and **Stop**; the turn waits for it. **Stop** under the box ends a turn. The mode under the box says what runs \
 without asking: **Ask**, **Auto-edit**, **Plan** or **Yolo**. The folder mark at the top is the project in Arena the \
 session counts to (what it uses goes to the project's accounting): choose one there or with **/project NAME**, and \

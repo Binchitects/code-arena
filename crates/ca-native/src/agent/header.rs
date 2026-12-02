@@ -117,8 +117,12 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
 /// window's own rows of the More menu.
 pub fn register(_ui: Ui, _send: &Send) {
     commands::add(
-        command(TASKS, "Chat", "Show Tasks and Sub-agents", |ui, _| ui.reveal(View::Tasks))
-            .when(|ui| ui.available(View::Tasks)),
+        // At its list, the commands run at its top (a task's detail open is closed).
+        command(TASKS, "Chat", "Show Tasks and Sub-agents", |ui, _| {
+            crate::tasks_panel::back_to_list(ui);
+            ui.reveal(View::Tasks)
+        })
+        .when(|ui| ui.available(View::Tasks)),
     );
     commands::add(
         command(HISTORY, "Chat", "Show This Folder's Sessions", |ui, _| ui.reveal(View::Sessions))
