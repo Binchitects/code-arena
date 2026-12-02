@@ -2,8 +2,9 @@
 //! pages, a trace) are `Read`: they run in plan mode and never ask, and they never start the browser. Those that act
 //! (open, navigate, click, fill, type, press, hover, eval, emulate, a dialog's answer, close) are `Shell`: they ask
 //! as a command does. Every call's subject is the page's address (the one it opens, else the current page's, as it
-//! was when the question was asked), so a kept rule such as `browser_*(http://localhost:*)` allows them on the
-//! person's own machine; an acting call whose page went to another origin since it was asked about is refused.
+//! was when the question was asked: put in by `given`, never taken from the model), so a kept rule such as
+//! `browser_*(http://localhost:*)` allows them on the person's own machine. A call runs on the page it was asked
+//! about, whichever is current by then, and is refused once that page is closed or at another address.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,8 +23,12 @@ const MOST: usize = 40_000;
 const LOAD_LIMIT: Duration = Duration::from_secs(30);
 /// How long a page that a command is starting may take to listen.
 const LISTEN_LIMIT: Duration = Duration::from_secs(30);
-/// Where the current page's address is kept in a call's arguments, as it was when the call was asked about.
+/// Where the page's address is kept in a call's arguments, as it was when the call was asked about: put in by
+/// [`Tool::given`] alone (one the model sent is taken out first), and what the subject is.
 const ON_PAGE: &str = "on_page";
+/// Where the page itself (its target) is kept in a call's arguments, as it was when the call was asked about: the
+/// call runs on that page, whichever is current by then.
+const ON_TARGET: &str = "on_target";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Which {
@@ -295,15 +300,17 @@ impl Tool for BrowserTool {
         {
             args["url"] = json!(u);
         }
-        if self.on_current() && args.get(ON_PAGE).is_none() && args.is_object() {
-            let page = args["page"].as_u64();
-            let now = self.b.now();
-            let url = match page {
-                Some(n) => now.pages.iter().find(|p| p.n == n).map(|p| p.url.clone()),
-                None => now.url().map(str::to_string),
-            };
-            if let Some(u) = url {
-                args[ON_PAGE] = json!(u);
+        // The page it is asked about is the one it runs on: never one the model names in these.
+        if let Some(o) = args.as_object_mut() {
+            o.remove(ON_PAGE);
+            o.remove(ON_TARGET);
+        }
+        if self.on_current() && args.is_object() {
+            // Only browser_close takes a page by its number; the others act on the current one.
+            let n = if self.which == Which::Close { args["page"].as_u64() } else { None };
+            if let Some((_, page)) = self.b.held(n) {
+                args[ON_PAGE] = json!(page.url());
+                args[ON_TARGET] = json!(page.target);
             }
         }
         args
@@ -320,12 +327,8 @@ impl Tool for BrowserTool {
                 let n = args["page"].as_u64().unwrap_or(0);
                 self.b.now().pages.iter().find(|p| p.n == n).map(|p| subject_url(&p.url)).unwrap_or_default()
             }
-            _ => args[ON_PAGE]
-                .as_str()
-                .map(str::to_string)
-                .or_else(|| self.b.now().url().map(str::to_string))
-                .map(|u| subject_url(&u))
-                .unwrap_or_default(),
+            // The page's address as `given` put it in (none: no page was open).
+            _ => args[ON_PAGE].as_str().map(subject_url).unwrap_or_default(),
         }
     }
 
@@ -335,7 +338,7 @@ impl Tool for BrowserTool {
             Which::Open => open(b, &args, ctx).await.map(Said::Text),
             Which::Pages => Ok(Said::Text(pages(b))),
             Which::SelectPage => select(b, &args).map(Said::Text),
-            Which::Close => b.close(args["page"].as_u64()).await.map(Said::Text),
+            Which::Close => close(b, &args).await.map(Said::Text),
             w => on_page(b, w, &args, ctx).await,
         };
         match r {
@@ -540,8 +543,7 @@ async fn settle(b: &Browsers, live: &Live, page: &Page) {
 
 /// Where the page is, as the tools say it, with its errors since it loaded.
 fn where_now(b: &Browsers, page: &Page) -> String {
-    let now = b.now();
-    let n = now.pages.iter().find(|p| p.url == page.url()).map(|p| p.n).or(now.current).unwrap_or(0);
+    let n = b.number_of(page).unwrap_or(0);
     let s = page.state();
     let title = if s.title.is_empty() { String::new() } else { format!(" ({:?})", s.title) };
     let errors = s.console.iter().filter(|l| l.nav == s.nav && l.level == "error").count();
@@ -603,28 +605,53 @@ fn select(b: &Browsers, args: &Value) -> Result<String, String> {
     Ok(where_now(b, &p))
 }
 
-/// The calls on the current page: it is taken (never started for a call that only reads), its lock held.
-async fn on_page(b: &Browsers, which: Which, args: &Value, ctx: &Context) -> Result<Said, String> {
-    let acts = !matches!(
-        which,
-        Which::Snapshot
-            | Which::Screenshot
-            | Which::WaitFor
-            | Which::Console
-            | Which::Network
-            | Which::Request
-            | Which::Trace
-    );
-    let (live, page) = b.page(which == Which::Navigate).await?;
-    let _held = page.lock.lock().await;
-    if acts && let Some(was) = args[ON_PAGE].as_str() {
-        let now = page.url();
-        if origin(was) != origin(&now) {
-            return Err(format!(
-                "The page is at {now} now, not at {was} where this call was asked about: look at it again before acting on it."
-            ));
+/// The page a call was asked about, with its browser: the one `given` bound it to, still at the address it was
+/// at then. A call asked about while no page was open runs on the current one only if none has opened since
+/// (browser_navigate starts the browser when `start`).
+async fn bound(b: &Browsers, args: &Value, start: bool) -> Result<(Arc<Live>, Arc<Page>), String> {
+    let Some(target) = args[ON_TARGET].as_str() else {
+        if b.held(None).is_some() {
+            return Err("A page opened after this call was asked about: look at it before acting on it.".into());
         }
+        return b.page(start).await;
+    };
+    let live = b.live(false).await?;
+    let page = b.of_target(target).ok_or(
+        "The page this call was asked about is closed: browser_pages lists those open; look at one before acting on it.",
+    )?;
+    still_there(args, &page)?;
+    Ok((live, page))
+}
+
+/// Refused when the page is no longer at the address the call was asked about (the whole address, as a rule reads
+/// it: a rule on a path is not dodged by another path of the same site).
+fn still_there(args: &Value, page: &Page) -> Result<(), String> {
+    let Some(was) = args[ON_PAGE].as_str() else { return Ok(()) };
+    let now = page.url();
+    if subject_url(was) == subject_url(&now) {
+        return Ok(());
     }
+    Err(format!(
+        "The page is at {now} now, not at {was} where this call was asked about: look at it again before acting on it."
+    ))
+}
+
+async fn close(b: &Browsers, args: &Value) -> Result<String, String> {
+    if args[ON_TARGET].is_null()
+        && let Some(n) = args["page"].as_u64()
+    {
+        return Err(format!("There is no page {n}: browser_pages lists them."));
+    }
+    let (live, page) = bound(b, args, false).await?;
+    b.close_page(live, page).await
+}
+
+/// The calls on a page: the one they were asked about (never started for a call that only reads), its lock held.
+async fn on_page(b: &Browsers, which: Which, args: &Value, ctx: &Context) -> Result<Said, String> {
+    let (live, page) = bound(b, args, which == Which::Navigate).await?;
+    let _held = page.lock.lock().await;
+    // Again under the lock: a call before it may have taken the page elsewhere.
+    still_there(args, &page)?;
     let waits = page.state().dialog.clone();
     if let Some(d) = waits.filter(|_| {
         !matches!(which, Which::Dialog | Which::Console | Which::Network | Which::Request | Which::Navigate)
@@ -1554,6 +1581,62 @@ mod tests {
         let o = click.run(asked, &ctx).await;
         assert!(o.is_error && o.text.contains("not at https://example.com/"), "{o:?}");
         assert!(fake.of("Input.dispatchMouseEvent").is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_model_names_neither_the_page_a_call_is_asked_about_nor_its_address() {
+        let (_fake, b, _d, ctx) = with_fake().await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://example.com/private"})).await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://allowed.example/", "new_page": true})).await;
+        b.select(1).expect("page 1");
+        let local = b.held(Some(2)).expect("page 2").1.target.clone();
+        // A Read tool and a Shell tool alike: the current page's address, whatever the model sent.
+        for name in ["browser_snapshot", "browser_click"] {
+            let t = tool(&b, name);
+            let given =
+                t.given(json!({"uid": "e1", "page": 2, ON_PAGE: "https://allowed.example/", ON_TARGET: local.clone()}));
+            assert_eq!(t.subject(&given), "https://example.com/private", "{name}");
+            assert_ne!(given[ON_TARGET], json!(local), "{name}");
+        }
+        // browser_close alone takes a page by its number.
+        let close = tool(&b, "browser_close");
+        assert_eq!(
+            close.subject(&close.given(json!({"page": 2, ON_PAGE: "https://example.com/private"}))),
+            "https://allowed.example/"
+        );
+        // A call that was not given its page (asked about by none) does not run while a page is open.
+        let o = tool(&b, "browser_snapshot").run(json!({ON_PAGE: "https://allowed.example/"}), &ctx).await;
+        assert!(o.is_error && o.text.contains("A page opened after this call was asked about"), "{o:?}");
+    }
+
+    #[tokio::test]
+    async fn a_call_runs_on_the_page_it_was_asked_about_while_that_page_is_where_it_was() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://example.com/a"})).await;
+        let (click, snap) = (tool(&b, "browser_click"), tool(&b, "browser_snapshot"));
+        let (asked, looked) = (click.given(json!({"x": 5, "y": 5})), snap.given(json!({})));
+        // The same site at another path: refused, a read too (a rule on a path is not dodged).
+        call(&b, &ctx, "browser_navigate", json!({"url": "https://example.com/b"})).await;
+        for (t, args) in [(&click, asked), (&snap, looked)] {
+            let o = t.run(args, &ctx).await;
+            assert!(o.is_error && o.text.contains("not at https://example.com/a"), "{o:?}");
+        }
+        assert!(fake.of("Input.dispatchMouseEvent").is_empty());
+        // Asked about on page 1; page 2, at the same address, made current meanwhile: it acts on page 1.
+        let asked = click.given(json!({"x": 5, "y": 5}));
+        let two = call(&b, &ctx, "browser_open", json!({"url": "https://example.com/b", "new_page": true})).await;
+        assert!(two.text.starts_with("Page 2 is at https://example.com/b"), "{}", two.text);
+        assert_eq!(b.now().current, Some(2));
+        let o = click.run(asked, &ctx).await;
+        assert!(!o.is_error, "{o:?}");
+        let one = b.held(Some(1)).expect("page 1").1.session.clone();
+        let clicked = fake.calls().into_iter().filter(|c| c.method == "Input.dispatchMouseEvent").collect::<Vec<_>>();
+        assert!(!clicked.is_empty() && clicked.iter().all(|c| c.session.as_deref() == Some(one.as_str())));
+        // Its page closed since: refused.
+        let asked = click.given(json!({"x": 5, "y": 5}));
+        call(&b, &ctx, "browser_close", json!({"page": 2})).await;
+        let o = click.run(asked, &ctx).await;
+        assert!(o.is_error && o.text.contains("is closed"), "{o:?}");
     }
 
     #[tokio::test]

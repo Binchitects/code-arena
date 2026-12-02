@@ -466,6 +466,24 @@ impl Browsers {
         p.ok_or_else(|| format!("There is no page {n}: browser_pages lists them."))
     }
 
+    /// The page of this number (none: the current one) as it is held now, with its number: read at once, without
+    /// the browser (what a call is asked about is bound to it).
+    pub fn held(&self, n: Option<u64>) -> Option<(u64, Arc<Page>)> {
+        let h = lock(&self.common.held);
+        let n = n.or(h.current)?;
+        h.pages.iter().find(|(k, _)| *k == n).map(|(k, p)| (*k, p.clone()))
+    }
+
+    /// The page of this target, while it is open.
+    pub fn of_target(&self, target: &str) -> Option<Arc<Page>> {
+        self.common.page_of_target(target)
+    }
+
+    /// A page's number, by its target (two pages at one address have numbers of their own).
+    pub fn number_of(&self, page: &Page) -> Option<u64> {
+        lock(&self.common.held).pages.iter().find(|(_, p)| p.target == page.target).map(|(n, _)| *n)
+    }
+
     /// Closes the page of this number (none: the current one). The last one closed, the browser goes too.
     pub async fn close(&self, n: Option<u64>) -> Result<String, String> {
         let (live, page) = match n {
@@ -476,6 +494,11 @@ impl Browsers {
             }
             None => self.page(false).await?,
         };
+        self.close_page(live, page).await
+    }
+
+    /// Closes this page. The last one closed, the browser goes too.
+    pub async fn close_page(&self, live: Arc<Live>, page: Arc<Page>) -> Result<String, String> {
         let url = page.url();
         let only = lock(&self.common.held).pages.len() <= 1;
         if only {
@@ -618,9 +641,13 @@ pub fn subject_url(url: &str) -> String {
             u.to_string()
         }
         Ok(u) => u.to_string().chars().take(200).collect(),
-        Err(_) => url.chars().take(200).collect(),
+        // Matched by no rule written on an address (`http://localhost:evil.example/` is not at localhost).
+        Err(_) => format!("{UNREADABLE}{}", url.chars().take(200).collect::<String>()),
     }
 }
+
+/// What the subject of an address that does not parse begins with.
+pub const UNREADABLE: &str = "not an address: ";
 
 /// An address's origin (scheme, host, port), to tell that a page went elsewhere.
 pub fn origin(url: &str) -> String {
@@ -697,6 +724,8 @@ mod tests {
         assert_eq!(subject_url("http://localhost:1@evil.example/x"), "http://evil.example/x");
         assert_eq!(subject_url("http://user:pw@localhost:3000/a?b=1"), "http://localhost:3000/a?b=1");
         assert_eq!(subject_url(" http://localhost:5173 "), "http://localhost:5173/");
+        // An address that does not parse is matched by no rule on an address.
+        assert_eq!(subject_url("http://localhost:evil.example/"), "not an address: http://localhost:evil.example/");
         assert_eq!(origin("http://localhost:3000/a"), "http://localhost:3000");
         assert_ne!(origin("http://localhost:3000/a"), origin("http://localhost:3001/a"));
         for local in ["http://localhost:3000", "http://127.0.0.1:8080/x", "http://[::1]:4000", "http://app.localhost"] {
