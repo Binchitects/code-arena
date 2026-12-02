@@ -2,7 +2,7 @@
 //! what else the node says (its value, focused, checked, disabled, expanded, its level). The uids name the nodes for
 //! the tools that act (`browser_click`, `browser_fill`...) until the page goes to another document. Nodes the tree
 //! ignores, and the generic containers that name nothing, are left out with their children taken up a level; a
-//! text that only says its parent's name again is left out too.
+//! text (or a line of it) that only says its parent's name again is left out too.
 
 use std::collections::HashMap;
 
@@ -46,7 +46,7 @@ fn walk(node: &Value, by_id: &HashMap<&str, &Value>, depth: usize, parent_name: 
     let name = node["name"]["value"].as_str().unwrap_or("").trim().to_string();
     let ignored = node["ignored"].as_bool().unwrap_or(false);
     let plain = PLAIN.contains(&role) && name.is_empty();
-    let echo = role == "StaticText" && (name.is_empty() || name == parent_name);
+    let echo = matches!(role, "StaticText" | "InlineTextBox") && (name.is_empty() || name == parent_name);
     let shown = !ignored && !plain && !echo;
     let mut next_depth = depth;
     let mut name_below = parent_name.to_string();
@@ -113,7 +113,8 @@ mod tests {
             {"nodeId": "2", "parentId": "1", "role": {"value": "generic"}, "childIds": ["3", "4", "5"], "backendDOMNodeId": 2},
             {"nodeId": "3", "parentId": "2", "role": {"value": "heading"}, "name": {"value": "Cart"},
              "properties": [{"name": "level", "value": {"type": "integer", "value": 2}}], "childIds": ["6"], "backendDOMNodeId": 3},
-            {"nodeId": "6", "parentId": "3", "role": {"value": "StaticText"}, "name": {"value": "Cart"}, "backendDOMNodeId": 6},
+            {"nodeId": "6", "parentId": "3", "role": {"value": "StaticText"}, "name": {"value": "Cart"}, "childIds": ["8"], "backendDOMNodeId": 6},
+            {"nodeId": "8", "parentId": "6", "role": {"value": "InlineTextBox"}, "name": {"value": "Cart"}},
             {"nodeId": "4", "parentId": "2", "role": {"value": "checkbox"}, "name": {"value": "Gift"},
              "properties": [{"name": "checked", "value": {"type": "tristate", "value": "true"}},
                             {"name": "disabled", "value": {"type": "boolean", "value": false}}], "backendDOMNodeId": 4},
