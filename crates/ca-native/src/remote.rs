@@ -502,6 +502,12 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 ),
             };
         }
+        // A save the window's process refused while the link is down is said where it is seen: the status bar has
+        // no room for the words.
+        "saved" if link_down(ui) && m["error"].as_str().is_some_and(|e| e != "changed") => {
+            let path = m["path"].as_str().unwrap_or("");
+            toast::error(ui, &format!("Could not save {path}: {}", m["error"].as_str().unwrap_or("")));
+        }
         // What this computer could not show of the host's (a folder in the file manager, a file it has no program
         // for) is said where it is seen, not only in the status bar.
         "media_open" | "diagram_open" if me.host.with_untracked(Option::is_some) => {
@@ -582,6 +588,8 @@ mod tests {
         take(ui, &json!({"type": "remote_link", "host": "dev@box", "state": "lost", "retry_in": 2}), &send);
         assert!(!link_up(ui));
         assert!(link_down(ui), "Exit says what is not saved");
+        let refused = json!({"type": "saved", "path": "a.rs", "error": "the link to dev@box is down."});
+        assert!(!take(ui, &refused, &send), "the save's own part takes it too");
         assert!(me(ui).link.get_untracked().was_up);
     }
 

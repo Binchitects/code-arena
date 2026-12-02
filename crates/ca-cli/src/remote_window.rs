@@ -713,7 +713,7 @@ fn down(link: &Link, to_ui: &broadcast::Sender<String>, kind: &str, m: &Value, l
         "save" => say(
             to_ui,
             json!({"type": "saved", "path": m["path"],
-                   "error": format!("the link to {} is down. Save it again once it is up.", link.target.label())}),
+                   "error": format!("the link to {} is down: save it again once it is up.", link.target.label())}),
         ),
         "backup" | "backup_drop" => {
             if let (Some(path), Ok(mut h)) = (m["path"].as_str(), link.held.lock()) {
