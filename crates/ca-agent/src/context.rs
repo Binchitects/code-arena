@@ -315,7 +315,8 @@ fn view_gap<'a>(lines: &[&'a str]) -> Option<Gap<'a>> {
         let (total, rest) = rest.split_once(VIEW_NOT_SHOWN)?;
         let (bytes, rest) = rest.split_once(VIEW_KEPT)?;
         let (left_out, total, bytes) = (number(left_out)?, number(total)?, number(bytes)?);
-        let tail = total.checked_sub(at + left_out)?;
+        // Numbers from a result's text: any size, so none of them may overflow what follows from them.
+        let tail = total.checked_sub(at.checked_add(left_out)?)?;
         let fits = at == total.min(VIEW_HEAD) && tail <= VIEW_TAIL && (left_out == 0 || tail == VIEW_TAIL);
         fits.then_some(Gap { at, left_out, total, bytes, handle: handle_at(rest, ':')? })
     })
@@ -549,6 +550,32 @@ mod tests {
             named("(Summarised: …)\n(It is kept whole as r2: read_result {\"id\":\"r2\"} reads it again.)"),
             Some("r2")
         );
+    }
+
+    #[test]
+    fn a_gap_line_with_numbers_past_what_a_count_holds_is_no_view() {
+        let gap = |left_out: &str, total: &str| {
+            format!("{VIEW_GAP}{left_out}{VIEW_OF}{total}{VIEW_NOT_SHOWN}1{VIEW_KEPT}r1: read_result")
+        };
+        let most = usize::MAX.to_string();
+        // At any of a command's first lines, past its exit code: no handle, and nothing overflows.
+        for at in 1..=VIEW_HEAD {
+            let head: String = std::iter::once("Exit code 0".to_string())
+                .chain((1..at).map(|i| format!("{i}")))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let text = format!("{head}\n{}\n{}", gap(&most, "2"), "x\n".repeat(50));
+            assert_eq!(kept_handle(&text), None, "at {at}");
+            let _ = condensed(&format!("{text}{}", "y".repeat(3_000)), Some("r2"), true);
+        }
+        // Numbers that fit together at their largest: read as a view, and condensed without overflowing.
+        let head: String = (1..=VIEW_HEAD).map(|i| format!("{i}\n")).collect();
+        let tail: String = (1..=VIEW_TAIL).map(|i| format!("end {i}\n")).collect();
+        let left_out = (usize::MAX - VIEW_HEAD - VIEW_TAIL).to_string();
+        let text = format!("{head}{}\n{tail}", gap(&left_out, &most));
+        assert_eq!(kept_handle(&text), Some(("r1", Some(1))));
+        let c = condensed(&text, Some("r1"), true);
+        assert!(c.contains(&format!("{:>5}: end {VIEW_TAIL}\n", usize::MAX)), "{c}");
     }
 
     #[test]
