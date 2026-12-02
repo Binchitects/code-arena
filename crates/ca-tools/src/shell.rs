@@ -237,15 +237,20 @@ impl Tool for RunShell {
         let text = captured.text();
         let text = text.trim_end();
         let shown = cut_middle(text, SHOWN);
-        // Cut: the whole goes aside with the result, which the model reads part of.
-        let cut = shown.len() != text.len();
+        // Cut here (by its count, as `cut_middle` decides, never by a length the cut text may have by chance), or
+        // past what the model reads of one result with its head: the whole goes aside with the result, and the
+        // model's view of it, of the whole, lists the lines it leaves out that look like errors.
+        let n = text.chars().count();
+        let whole = |head: &str| {
+            (n > SHOWN || head.chars().count() + 1 + n > ctx.result_chars).then(|| format!("{head}\n{text}"))
+        };
         if timed_out {
             let head = format!(
                 "Stopped after {} s (its limit). Give a longer timeout (at most 600), or run it in parts.",
                 limit.as_secs()
             );
             let mut o = Output::error(format!("{head}\n{shown}"));
-            o.whole = cut.then(|| format!("{head}\n{text}"));
+            o.whole = whole(&head);
             return o;
         }
         let code = status.and_then(|s| s.code());
@@ -255,7 +260,7 @@ impl Tool for RunShell {
         ctx.plan.ran(&command, code == Some(0), &body);
         let o = format!("{head}\n{body}");
         let mut o = if code == Some(0) { Output::ok(o) } else { Output::error(o) };
-        o.whole = cut.then(|| format!("{head}\n{text}"));
+        o.whole = whole(&head);
         o
     }
 }
@@ -451,6 +456,36 @@ mod tests {
         );
         // A short one is only its text.
         assert_eq!(RunShell.run(json!({"command": "echo hi"}), &ctx).await.whole, None);
+    }
+
+    #[tokio::test]
+    async fn an_output_past_the_result_budget_goes_aside_whole_whatever_its_cut_texts_length() {
+        let (d, ctx) = context();
+        // Between the result budget and what a command shows: shown whole, and kept whole for its view's error list.
+        let o = RunShell.run(json!({"command": "seq 1 4000"}), &ctx).await;
+        assert!(o.text.chars().count() > ctx.result_chars && o.text.chars().count() < SHOWN);
+        assert_eq!(o.whole.as_deref(), Some(o.text.as_str()));
+        // Within the budget by its own text, past it with its head: kept whole too, as the turn counts it.
+        let mut small = ctx.clone();
+        small.result_chars = 100;
+        let o = RunShell.run(json!({"command": "printf '%095d' 0"}), &small).await;
+        assert_eq!(o.text.chars().count(), "Exit code 0\n".len() + 95);
+        assert_eq!(o.whole.as_deref(), Some(o.text.as_str()));
+        let o = RunShell.run(json!({"command": "printf '%088d' 0"}), &small).await;
+        assert_eq!((o.text.chars().count(), o.whole), (100, None), "within it, with its head");
+        // Past what a command shows, an output whose cut text has its own length by chance (its middle all lines
+        // that look like errors) is still cut, and kept whole.
+        let errors = vec![format!("error: {}", "x".repeat(283)); 20].join("\n");
+        let text = (0..1_500)
+            .find_map(|filler| {
+                let t = format!("{}\n{}\n{errors}\n{}", "a".repeat(12_000), "y".repeat(filler), "b".repeat(12_000));
+                (t.len() > SHOWN && cut_middle(&t, SHOWN).len() == t.len()).then_some(t)
+            })
+            .expect("an output whose cut text is as long as it");
+        std::fs::write(d.path().join("out.txt"), &text).expect("write");
+        let o = RunShell.run(json!({"command": "cat out.txt"}), &ctx).await;
+        assert_ne!(o.text, format!("Exit code 0\n{text}"), "cut");
+        assert_eq!(o.whole, Some(format!("Exit code 0\n{text}")));
     }
 
     #[tokio::test]

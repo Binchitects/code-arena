@@ -1988,6 +1988,32 @@ mod tests {
         assert!(view.ends_with("\n19999\n20000"), "its last lines, as the whole has them");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_commands_output_past_the_result_budget_lists_the_error_lines_its_view_leaves_out() {
+        // Over 16,000 characters and under the 30,000 a command shows: its view still points to the error.
+        let (_s, mut a, _d, seen) = agent(
+            vec![
+                call("run_shell", r#"{"command": "seq 1 2000; echo 'error: in the middle'; seq 1 2000"}"#),
+                say("ok", "stop"),
+            ],
+            Mode::Yolo,
+        )
+        .await;
+        let kept = Arc::new(std::sync::Mutex::new(vec![]));
+        a.aside = Some(Box::new(Kept(kept.clone())));
+        a.turn("run it", &mut Quiet).await.expect("turn");
+        let kept = kept.lock().expect("lock");
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].chars().count() > ca_tools::RESULT_CHARS && kept[0].contains("\nerror: in the middle\n"));
+        let view = seen.lock().expect("lock")[1]["messages"][3]["content"].as_str().expect("t").to_string();
+        assert!(view.contains("\n… 3882 of 4002 lines not shown ("), "{view}");
+        assert!(
+            view.ends_with("\nLines not shown that look like errors, by their numbers:\n  2002: error: in the middle"),
+            "{view}"
+        );
+    }
+
     #[tokio::test]
     async fn a_result_too_big_for_the_window_is_kept_aside_and_a_read_gives_whole_lines_within_it() {
         let (_s, mut a, d, seen) = agent(

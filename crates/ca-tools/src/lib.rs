@@ -45,8 +45,9 @@ pub struct Output {
     pub is_error: bool,
     /// The files it wrote, for the turn's list and its checkpoint.
     pub wrote: Vec<PathBuf>,
-    /// All it gave, when `text` is only part of it (a command's long output cut in the middle): kept aside whole by
-    /// the turn, which the model reads part of. Only the turn's store takes it; what is shown and the hooks get `text`.
+    /// All it gave, when the model reads only part of it (a command's output past the result budget, `text` cut in
+    /// the middle past what a command shows): kept aside whole by the turn, whose view of it lists the lines it leaves
+    /// out that look like errors. Only the turn's store takes it; what is shown and the hooks get `text`.
     pub whole: Option<String>,
 }
 

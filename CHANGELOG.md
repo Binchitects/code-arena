@@ -122,8 +122,8 @@ Sections used:
 - A command stopped at its time limit gives what it wrote until then; before, the model was told only that it
   was stopped. A command's output is kept by its first MiB and its last MiB while it runs (before: its first
   64 MiB, so a longer output lost its end, where errors are), and one past 30,000 characters is kept aside
-  whole: `read_result` reads all of it, not only the part cut in the middle, and the model's view of it lists
-  the lines it leaves out that look like errors.
+  whole: `read_result` reads all of it, not only the part cut in the middle. The model's view of a command's
+  output past one result (16,000 characters) lists the lines it leaves out that look like errors.
 
 ## v0.8.0 (2026-12-01)
 
