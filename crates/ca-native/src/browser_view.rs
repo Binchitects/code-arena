@@ -7,8 +7,9 @@
 //!
 //! Only the latest picture is ever drawn: one that comes while another waits to be decoded takes its place (as one
 //! waiting in the inbox does, `inbox.rs`), each is decoded off the window's thread, and the driver is told it was
-//! drawn (`browser_drawn`) only once it is in place, so the browser sends the next only then. The window does no
-//! work for a picture beyond drawing the latest one.
+//! drawn (`browser_drawn`) only once it is in place (or could not be decoded), so the browser sends the next only
+//! then. The window does no work for a picture beyond drawing the latest one. Each picture has a key of its own, and
+//! none is kept while the view is hidden or another page is shown, so an old one is never drawn under a new address.
 //!
 //! Messages: `browser_view{on, width, height, face}`, `browser_drawn{seq}`, `browser_input{...}`, `browser_go{url |
 //! action}` and `browser_select{page}` out; `browser_frame`, `browser_pages`, `browser_error` and `state`'s
@@ -419,8 +420,31 @@ impl View for Frame {
     }
 }
 
-/// A picture decoded: its width, height and RGBA pixels (none: it could not be read, or a newer one took its place).
-type Decoded = Option<(u32, u32, Vec<u8>)>;
+/// What became of a picture sent to be decoded.
+#[derive(Debug, PartialEq)]
+enum Decoded {
+    /// Its width, height and RGBA pixels.
+    Pixels(u32, u32, Vec<u8>),
+    /// It could not be read (not a JPEG, or empty).
+    Unreadable,
+    /// A newer one took its place before it was begun.
+    PassedOver,
+}
+
+impl Decoded {
+    /// Whether the driver is told it was drawn, so the browser sends the next: a picture drawn, or one that could not
+    /// be (the browser sends nothing more until it is told; one passed over is told by the newer one's word).
+    fn told(&self) -> bool {
+        !matches!(self, Decoded::PassedOver)
+    }
+}
+
+/// A key of its own for each picture, in the whole program: the GPU renderer keeps pictures by their key until its
+/// atlas is cleared, so a key used again (each cast numbers its frames from 1) would draw the picture kept under it.
+fn picture_key() -> Vec<u8> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!("browser\0{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).into_bytes()
+}
 
 /// A picture to decode: the latest one only waits (one that comes takes the place of one not yet begun).
 struct Job {
@@ -436,8 +460,7 @@ fn waiting() -> std::sync::MutexGuard<'static, Option<Job>> {
     WAITING.0.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Decodes a picture off the window's thread: `done` is given its pixels (none: it could not be read, or a newer one
-/// took its place before it was begun).
+/// Decodes a picture off the window's thread: `done` is told what became of it.
 fn decode_latest(data: String, done: impl FnOnce(Decoded) + std::marker::Send + 'static) {
     DECODER.call_once(|| {
         std::thread::spawn(|| {
@@ -454,9 +477,9 @@ fn decode_latest(data: String, done: impl FnOnce(Decoded) + std::marker::Send + 
                     .decode(job.data.as_bytes())
                     .ok()
                     .and_then(|b| image::load_from_memory_with_format(&b, image::ImageFormat::Jpeg).ok())
-                    .map(|p| {
+                    .map_or(Decoded::Unreadable, |p| {
                         let p = p.into_rgba8();
-                        (p.width(), p.height(), p.into_raw())
+                        Decoded::Pixels(p.width(), p.height(), p.into_raw())
                     });
                 (job.done)(made);
             }
@@ -466,7 +489,7 @@ fn decode_latest(data: String, done: impl FnOnce(Decoded) + std::marker::Send + 
     WAITING.1.notify_one();
     // Told it was passed over, so what waits for it ends.
     if let Some(old) = before {
-        (old.done)(None);
+        (old.done)(Decoded::PassedOver);
     }
 }
 
@@ -482,6 +505,10 @@ pub fn register(ui: Ui, send: &Send) {
             send(json!({"type": "browser_view", "on": true, "width": w, "height": h, "face": FACE}));
         } else if was == Some(true) {
             send(json!({"type": "browser_view", "on": false, "face": FACE}));
+        }
+        // Hidden, the page may change unseen: its last picture is not shown again under another address.
+        if !on {
+            st.shot.set(None);
         }
         on
     });
@@ -512,6 +539,8 @@ fn pages_of(ui: Ui, v: &Value) {
     let current = v["current"].as_u64();
     if st.current.get_untracked() != current {
         st.current.set(current);
+        // Another page's picture is not shown under this one's address.
+        st.shot.set(None);
     }
     if !st.typing.get_untracked()
         && let Some(u) = st.url()
@@ -530,15 +559,23 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         "browser_error" => st.error.set(m["text"].as_str().map(str::to_string)),
         "browser_frame" => {
             let seq = m["seq"].as_u64().unwrap_or(0);
+            let page = m["page"].as_u64();
             let css = (m["width"].as_f64().unwrap_or(0.0), m["height"].as_f64().unwrap_or(0.0));
             let data = m["data"].as_str().unwrap_or("").to_string();
             let send = send.clone();
             let done = floem::ext_event::create_ext_action(ui.scope, move |made: Decoded| {
-                let Some((width, height, rgba)) = made else { return };
-                let image = peniko::Image::new(Blob::new(Arc::new(rgba)), peniko::Format::Rgba8, width, height);
-                let hash = format!("browser\0{seq}").into_bytes();
-                st.shot.set(Some(Rc::new(Shot { width, height, css, image, hash })));
-                // In place: drawn with the next frame, and the next picture may come.
+                if !made.told() {
+                    return;
+                }
+                // Shown only while the view is, and of the page it shows (one decoded after either changed is not).
+                if let Decoded::Pixels(width, height, rgba) = made
+                    && st.views.get_untracked() > 0
+                    && st.current.get_untracked() == page
+                {
+                    let image = peniko::Image::new(Blob::new(Arc::new(rgba)), peniko::Format::Rgba8, width, height);
+                    st.shot.set(Some(Rc::new(Shot { width, height, css, image, hash: picture_key() })));
+                }
+                // In place, or not to be: the next picture may come.
                 send(json!({"type": "browser_drawn", "seq": seq}));
             });
             decode_latest(data, done);
@@ -588,21 +625,34 @@ mod tests {
         // Not a picture: its decoding says so.
         let first = tx.clone();
         decode_latest("bm90IGEganBlZw==".into(), move |d| {
-            let _ = first.send(("first", d.is_some()));
+            let _ = first.send(("first", d));
         });
         let got = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("told");
-        assert_eq!(got, ("first", false));
+        // Unreadable, and still told drawn: else the browser would send no next picture.
+        assert_eq!(got, ("first", Decoded::Unreadable));
+        assert!(got.1.told());
         // Two at once: the second takes the first's place unless the first was begun already; each is told once.
         let (a, b) = (tx.clone(), tx);
         decode_latest(String::new(), move |d| {
-            let _ = a.send(("a", d.is_some()));
+            let _ = a.send(("a", d));
         });
         decode_latest(String::new(), move |d| {
-            let _ = b.send(("b", d.is_some()));
+            let _ = b.send(("b", d));
         });
-        let mut told: Vec<&str> =
-            (0..2).filter_map(|_| rx.recv_timeout(std::time::Duration::from_secs(5)).ok()).map(|t| t.0).collect();
-        told.sort_unstable();
-        assert_eq!(told, ["a", "b"]);
+        let mut told: Vec<(&str, Decoded)> =
+            (0..2).filter_map(|_| rx.recv_timeout(std::time::Duration::from_secs(5)).ok()).collect();
+        told.sort_unstable_by_key(|t| t.0);
+        assert_eq!(told.iter().map(|t| t.0).collect::<Vec<_>>(), ["a", "b"]);
+        // The second is decoded (and unreadable); the first, when it was passed over, is not told drawn.
+        assert_eq!(told[1].1, Decoded::Unreadable);
+        assert!(matches!(told[0].1, Decoded::Unreadable | Decoded::PassedOver));
+        assert_eq!(told[0].1.told(), told[0].1 == Decoded::Unreadable);
+    }
+
+    #[test]
+    fn no_two_pictures_have_one_key_whatever_their_casts() {
+        // Each cast numbers its frames from 1: the keys are the program's own, never a frame's number.
+        let keys: std::collections::HashSet<Vec<u8>> = (0..1000).map(|_| picture_key()).collect();
+        assert_eq!(keys.len(), 1000);
     }
 }
