@@ -728,7 +728,7 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
     let stderr = child.stderr.take();
     // What the host's driver says on its stderr goes to this computer's log, its last lines kept for a failure.
     let last = Arc::new(Mutex::new(Vec::<String>::new()));
-    if let Some(e) = stderr {
+    let mut heard = stderr.map(|e| {
         let last = last.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(e).lines();
@@ -742,8 +742,8 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
                     }
                 }
             }
-        });
-    }
+        })
+    });
     let said_by_ssh = |code: Option<i32>| {
         let text = last.lock().map(|k| k.join("\n")).unwrap_or_default();
         crate::remote::why_not(&t, code, &text)
@@ -755,6 +755,7 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
         Err(e) => {
             let code =
                 tokio::time::timeout(Duration::from_secs(2), child.wait()).await.ok().and_then(|s| s.ok()?.code());
+            heard_all(&mut heard).await;
             let said = said_by_ssh(code);
             // The host's Code Arena is not there any more (127: the host's shell found no such program): it is
             // probed again next time, and offered again when it is not found.
@@ -782,6 +783,7 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
     let hello_line = format!("{}\n", ctx.our_hello(&t));
     if stdin.write_all(hello_line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
         let code = tokio::time::timeout(Duration::from_secs(2), child.wait()).await.ok().and_then(|s| s.ok()?.code());
+        heard_all(&mut heard).await;
         return Err(Down::Retry(said_by_ssh(code)));
     }
     // The window's messages from now on, written in order by one task.
@@ -845,9 +847,18 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
     // A host whose session ends as soon as it begins (a folder that is not there, say) is not started again at
     // once: it waits as a host that cannot be reached does, and says why.
     if since.elapsed() < SHORT_LINK && !link.quitting.load(Ordering::SeqCst) {
+        heard_all(&mut heard).await;
         return Err(Down::Retry(said_by_ssh(code)));
     }
     Ok(())
+}
+
+/// What ssh said on its stderr read to its end (it ends with ssh, or with what the host left holding it, two
+/// seconds at most), so the words of a link that failed are its last ones and not those read so far.
+async fn heard_all(heard: &mut Option<tokio::task::JoinHandle<()>>) {
+    if let Some(h) = heard.take() {
+        let _ = tokio::time::timeout(Duration::from_secs(2), h).await;
+    }
 }
 
 /// A link up for less than this, then dropped, is connected again after a wait.
@@ -1120,6 +1131,26 @@ mod tests {
         assert!(!h.runs().contains("sk-forward") && !read(&h, "runs").contains("sk-forward"));
         send.send((0, json!({"type": "quit"}))).expect("quit");
         let _ = tokio::time::timeout(Duration::from_secs(30), task).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_to_a_host_that_went_down_says_why_in_ssh_s_own_last_words() {
+        let h = host();
+        installed(&h, &driver(ca_core::VERSION));
+        std::fs::write(h.down(), "").expect("down");
+        let ctx = Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]);
+        // The host was probed before it went down: the link starts its session at once.
+        let program = h.home().join(format!(".code-arena/bin/code-arena-{}", ca_core::VERSION));
+        ctx.ready.lock().expect("lock").insert("dev@box".into(), program.display().to_string());
+        let (to_ui, mut rx) = broadcast::channel::<String>(64);
+        let (send, _link, task) = remote(Arc::new(ctx), Target::parse("dev@box").expect("t"), None, None, to_ui, None);
+        let lost = until(&mut rx, link_is("lost")).await;
+        assert_eq!(
+            lost["error"], "dev@box could not be reached: ssh: connect to host dev@box port 22: Connection refused",
+            "{lost}"
+        );
+        send.send((0, json!({"type": "quit"}))).expect("quit");
+        task.abort();
     }
 
     #[tokio::test(flavor = "multi_thread")]
