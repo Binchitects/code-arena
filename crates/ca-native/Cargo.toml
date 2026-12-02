@@ -12,6 +12,8 @@ alacritty_terminal = "0.26.0"
 # Kept for the parts to come (pictures and attachments as data, ignore and search patterns, find and replace, the
 # compare editor): each is in the lock file already, so no part has to change this file.
 base64 = "0.22"
+# What the window and its process read alike (a link to a machine's own localhost).
+ca-core.workspace = true
 ca-settings.workspace = true
 ca-themes.workspace = true
 # A snippet's CURRENT_* variables: the date and time where the person is.

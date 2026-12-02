@@ -115,21 +115,15 @@ pub fn forwarded(address: &str) -> bool {
     })
 }
 
-/// The port of a link to a machine's own localhost (`http://localhost:3000/x`, `127.0.0.1`, `0.0.0.0`, `[::1]`).
-pub fn local_port(url: &str) -> Option<u16> {
-    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
-    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
-        let (h, after) = inner.split_once(']')?;
-        (h, after.strip_prefix(':')?)
-    } else {
-        authority.rsplit_once(':')?
-    };
-    let host = host.to_ascii_lowercase();
-    let local =
-        matches!(host.as_str(), "localhost" | "127.0.0.1" | "0.0.0.0" | "::1" | "::") || host.ends_with(".localhost");
-    local.then(|| port.parse().ok()).flatten()
+/// The port of a link to a machine's own localhost, as the window's process reads it (its scheme's when it names
+/// none).
+pub use ca_core::net::local_port;
+
+/// Whether this window is on a host whose link is down now: what is sent reaches no session (Exit says what is not
+/// saved, as for a session that stopped).
+pub fn link_down(ui: Ui) -> bool {
+    let me = me(ui);
+    me.host.with_untracked(Option::is_some) && me.link.with_untracked(|l| l.state != "up")
 }
 
 /// The words of the banner of a window whose link is down; none while it is up, or still being made at the start.
@@ -540,7 +534,8 @@ mod tests {
         assert_eq!(local_port("https://[::1]:8443"), Some(8443));
         assert_eq!(local_port("http://web.localhost:3000/x"), Some(3000));
         assert_eq!(local_port("https://example.com:3000/"), None);
-        assert_eq!(local_port("http://localhost/"), None);
+        // No port: the host's own all the same (its scheme's), never this computer's.
+        assert_eq!(local_port("http://localhost/"), Some(80));
         // In a local window nothing is forwarded.
         assert!(!forwarded("http://localhost:5173/"));
     }
@@ -583,8 +578,10 @@ mod tests {
         assert!(!link_up(ui));
         take(ui, &json!({"type": "remote_link", "host": "dev@box", "state": "up"}), &send);
         assert!(link_up(ui));
+        assert!(!link_down(ui));
         take(ui, &json!({"type": "remote_link", "host": "dev@box", "state": "lost", "retry_in": 2}), &send);
         assert!(!link_up(ui));
+        assert!(link_down(ui), "Exit says what is not saved");
         assert!(me(ui).link.get_untracked().was_up);
     }
 
