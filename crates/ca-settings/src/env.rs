@@ -29,6 +29,8 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
     ("OPENROUTER_API_KEY", "OpenRouter's key, for the provider openrouter; never printed"),
     ("MISTRAL_API_KEY", "Mistral's key, for the provider mistral; never printed"),
     ("OLLAMA_API_KEY", "a key for an Ollama that asks for one (most do not)"),
+    ("CODE_ARENA_SSH", "the ssh program SSH hosts are reached with, when it is not the system's ssh"),
+    ("CODE_ARENA_REMOTE_BUILDS", "a folder of static builds to upload to SSH hosts, looked in first"),
 ];
 
 /// The variable that names the usage log.

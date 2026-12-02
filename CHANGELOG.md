@@ -70,8 +70,11 @@ Sections used:
     box keeps its message until the link is up.
   - What would have acted on the host's desktop is done here: an attached file is sent as its bytes, a picture
     or a sound opens from a copy fetched here (a folder says why it cannot), a link to the host's localhost (a
-    dev server's) opens through an `ssh -L` forward, the Ports view says the folder is on the host, and a
-    second launch is sent to the window of the same host and folder.
+    dev server's) opens through an `ssh -L` forward, the Ports view says the folder is on the host, and the
+    desktop's single-instance guard names the host and its folder (`ssh://user@host/folder`), never a path of
+    this computer's.
+  - `CODE_ARENA_SSH` names another ssh program, and `CODE_ARENA_REMOTE_BUILDS` a folder of builds looked in
+    first.
 - A model that makes the same calls with the same results four steps in a row is told once to try another
   way or say what blocks it. The turn goes on: this is a note, not a limit.
 - A goal's check after a turn can be stopped. In the terminal Ctrl+C stops it as it stops a turn: the turn is

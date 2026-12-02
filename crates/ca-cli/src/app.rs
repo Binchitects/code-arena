@@ -25,7 +25,9 @@ impl App {
         let var = |name: &str| env.get(name).map(PathBuf::from);
         let paths = Paths::resolve(var("CODE_ARENA_HOME"), var("XDG_CONFIG_HOME"), var("XDG_DATA_HOME"));
         let settings = Settings::load(&paths.settings_file(), project_settings.as_deref(), env.clone());
-        let connection = Connection::load(&paths.credentials_file(), &env).context("the Arena connection")?;
+        let mut connection = Connection::load(&paths.credentials_file(), &env).context("the Arena connection")?;
+        // A window on another computer may have sent its Arena key for this run (`ide --stdio`).
+        crate::remote_face::forwarded_key(&mut connection);
         let ui = Ui::new(settings.bool(&ca_settings::schema::COLOR), env.get("NO_COLOR").is_some());
         for p in &settings.problems {
             ui.say(&ui.yellow(&format!("{}: {}", p.file.display(), p.message)));

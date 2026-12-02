@@ -68,17 +68,17 @@ impl Ctx {
             data: app.paths.data.clone(),
             // ssh reads the system's own home, whatever CODE_ARENA_HOME says.
             home: dirs::home_dir(),
-            ssh: Ssh::system(),
+            ssh: Ssh::system(app.settings.env()),
             program: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("code-arena")),
             arena,
             send_key: app.settings.strings(&ca_settings::schema::REMOTE_SEND_KEY),
-            builds: crate::remote::build_dirs(&app.paths.data),
+            builds: crate::remote::build_dirs(&app.paths.data, app.settings.env()),
             ready: Mutex::default(),
             pickers: Mutex::default(),
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn for_test(data: &Path, ssh: Ssh, builds: Vec<PathBuf>) -> Ctx {
         Ctx {
             data: data.to_path_buf(),
@@ -202,7 +202,11 @@ fn hosts(ctx: &Arc<Ctx>, to_ui: &broadcast::Sender<String>, m: &Value, this: Opt
                         .stderr(std::process::Stdio::null())
                         .spawn()
                     {
-                        Ok(_) => json!({"type": "remote_open", "host": t.label(), "folder": folder}),
+                        Ok(mut child) => {
+                            // Waited for once it closes, so no ended window is left behind it.
+                            std::thread::spawn(move || child.wait());
+                            json!({"type": "remote_open", "host": t.label(), "folder": folder})
+                        }
                         Err(e) => json!({"type": "remote_open", "host": t.label(), "folder": folder,
                                          "error": format!("A new window could not be opened: {e}")}),
                     }
@@ -889,12 +893,18 @@ pub async fn window(
         crate::instance::Claim::Elsewhere => (None, false),
     };
     let data = guard.as_ref().map(|_| app.paths.data.clone());
-    let (send, _link, task) = remote(Ctx::of(app), t, folder, session, to_ui, data);
+    let (send, link, task) = remote(Ctx::of(app), t, folder, session, to_ui, data);
     tokio::task::block_in_place(|| ca_native::launch(ca_native::Hub { send: send.clone(), recv, pet }));
     drop(guard);
     // The window has gone: the host's session is told the IDE ends, and given a while to end before the link goes.
     let _ = send.send((0, json!({"type": "quit"})));
     let _ = tokio::time::timeout(Duration::from_secs(15), task).await;
+    // The forwards go with the window.
+    let forwards: Vec<_> = link.forwards.lock().map(|mut f| f.drain().collect()).unwrap_or_default();
+    for (_, (_, mut child)) in forwards {
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    }
     Ok(0)
 }
 
@@ -943,7 +953,7 @@ impl Drop for Link {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::remote::tests::{Host, host, says_version, write_program};

@@ -510,7 +510,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         }
         // What this computer could not show of the host's (a folder in the file manager, a file it has no program
         // for) is said where it is seen, not only in the status bar.
-        "media_open" if me.host.with_untracked(Option::is_some) => {
+        "media_open" | "diagram_open" if me.host.with_untracked(Option::is_some) => {
             if let Some(e) = m["error"].as_str() {
                 toast::error(ui, e);
             }

@@ -2,7 +2,7 @@
 //! it: started through the fake ssh (`scripts/ui/fake-ssh`, the host being this machine), it says its hello first,
 //! refuses a window of another version with words that name both, runs the session with the window's lines as its
 //! messages, and writes nothing to its standard output that is not one of them.
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -85,13 +85,16 @@ fn start(home: &Path, folder: &Path, gateway: &str, more: &[&str]) -> Host {
     c.args(["-T", "-o", "BatchMode=yes", "--", "dev@box"]).arg(line);
     c.env("FAKE_SSH_HOME", &ssh_home).env("CODE_ARENA_HOME", home).env("NO_COLOR", "1");
     c.env("NO_PROXY", "127.0.0.1,localhost");
-    for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE"] {
+    for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE", "ARENA_URL", "ARENA_API_KEY", "ARENA_GATEWAY_URL"] {
         c.env_remove(v);
     }
-    c.env("ARENA_URL", "https://arena.example")
-        .env("ARENA_API_KEY", "sk-test-only")
-        .env("ARENA_GATEWAY_URL", gateway)
-        .env("ARENA_MODEL", "qwen");
+    c.env("ARENA_MODEL", "qwen");
+    // No gateway: a host with no Code Arena login of its own.
+    if !gateway.is_empty() {
+        c.env("ARENA_URL", "https://arena.example")
+            .env("ARENA_API_KEY", "sk-test-only")
+            .env("ARENA_GATEWAY_URL", gateway);
+    }
     let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("runs");
     let stdin = child.stdin.take().expect("stdin");
     let stdout: ChildStdout = child.stdout.take().expect("stdout");
@@ -240,4 +243,47 @@ async fn the_folder_picker_lists_the_host_s_folders_with_no_session() {
     assert_eq!(listed["entries"], json!([{"name": "src", "dir": true}]));
     host.say(json!({"type": "quit"}));
     assert!(host.next().is_none(), "it ends with the window");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_with_no_login_runs_on_the_key_the_window_forwarded_and_on_its_own_without_one() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    // No login on the host, and no key sent: the session is there all the same (it says it has no Arena).
+    let mut host = start(home.path(), folder.path(), "", &[]);
+    host.next().expect("the host's hello");
+    host.say(hello(env!("CARGO_PKG_VERSION")));
+    host.say(json!({"type": "hello"}));
+    host.until(|v| v["type"] == "state");
+    host.say(json!({"type": "quit"}));
+    host.until(|v| v["type"] == "bye");
+    assert!(gw.received_requests().await.unwrap_or_default().is_empty(), "nothing reached the gateway");
+
+    // The key forwarded in the hello is the one the gateway is asked with, and it is said nowhere.
+    let key = "sk-forwarded-test-only";
+    let mut host = start(home.path(), folder.path(), "", &[]);
+    host.next().expect("the host's hello");
+    let mut ours = hello(env!("CARGO_PKG_VERSION"));
+    ours["arena"] = json!({"url": "https://arena.example", "key": key, "gateway": gw.uri()});
+    host.say(ours);
+    host.say(json!({"type": "hello"}));
+    host.until(|v| v["type"] == "state");
+    host.say(json!({"type": "send", "text": "hello there"}));
+    host.until(|v| v["type"] == "turn_end");
+    host.say(json!({"type": "quit"}));
+    host.until(|v| v["type"] == "bye");
+    let asked = gw.received_requests().await.unwrap_or_default();
+    let with_key = asked
+        .iter()
+        .filter(|r| r.url.path() == "/v1/chat/completions")
+        .any(|r| r.headers.get("authorization").and_then(|v| v.to_str().ok()) == Some(&format!("Bearer {key}")));
+    assert!(with_key, "the turn was asked with the forwarded key");
+    assert!(!host.said().contains(key), "the key is in nothing the host said");
+    let credentials = std::fs::read_to_string(home.path().join("config/credentials.json")).unwrap_or_default();
+    assert!(!credentials.contains(key), "the key was not kept on the host");
+    let logs = home.path().join("data/logs");
+    for f in std::fs::read_dir(&logs).into_iter().flatten().flatten() {
+        let text = std::fs::read_to_string(f.path()).unwrap_or_default();
+        assert!(!text.contains(key), "the key is in the host's log {}", f.path().display());
+    }
 }

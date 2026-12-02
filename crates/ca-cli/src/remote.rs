@@ -200,9 +200,9 @@ pub struct Probe {
 }
 
 impl Ssh {
-    pub fn system() -> Ssh {
-        let program = std::env::var_os("CODE_ARENA_SSH").filter(|p| !p.is_empty()).unwrap_or_else(|| "ssh".into());
-        Ssh { program: PathBuf::from(program) }
+    /// The system's ssh, or the program `CODE_ARENA_SSH` names.
+    pub fn system(env: &ca_settings::Env) -> Ssh {
+        Ssh { program: PathBuf::from(env.get("CODE_ARENA_SSH").unwrap_or("ssh")) }
     }
 
     /// ssh with what every run here has: no terminal, no question asked, a time to connect, and a link that says
@@ -454,9 +454,9 @@ fn triple_of(rid: &str) -> &'static str {
 
 /// Where a host's build is looked for on this machine, in order: `CODE_ARENA_REMOTE_BUILDS`, the data folder's
 /// `remote/`, and this program's own folder (where the release's packages put their programs).
-pub fn build_dirs(data: &Path) -> Vec<PathBuf> {
+pub fn build_dirs(data: &Path, env: &ca_settings::Env) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(d) = std::env::var_os("CODE_ARENA_REMOTE_BUILDS").filter(|d| !d.is_empty()) {
+    if let Some(d) = env.get("CODE_ARENA_REMOTE_BUILDS") {
         dirs.push(PathBuf::from(d));
     }
     dirs.push(data.join("remote"));
@@ -577,5 +577,6 @@ pub fn forwarded_url(url: &str, local: u16) -> String {
     format!("{scheme}://127.0.0.1:{local}{}", &rest[end..])
 }
 
-#[cfg(test)]
+// Against a fake ssh that runs the host's commands here: sh, perl and tar, and a Linux "host".
+#[cfg(all(test, target_os = "linux"))]
 pub mod tests;

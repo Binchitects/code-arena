@@ -81,6 +81,17 @@ pub fn write_line(out: &mut impl Write, text: &str) -> std::io::Result<()> {
     out.write_all(b"\n")
 }
 
+/// The window's hello when it forwarded the Arena key: the connection read again (a project's settings, a session
+/// taken up) is given it again, for this run alone.
+static FORWARDED: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+
+/// The forwarded key, if any, applied to a connection just read (`App::load`).
+pub fn forwarded_key(connection: &mut ca_settings::Connection) {
+    if let Some(theirs) = FORWARDED.get() {
+        take_key(connection, theirs);
+    }
+}
+
 /// The Arena key a window forwarded: applied to this run's connection, in memory, and kept out of the log.
 pub fn take_key(connection: &mut ca_settings::Connection, theirs: &Value) {
     let a = &theirs["arena"];
@@ -222,6 +233,9 @@ pub async fn serve(
         let _ = output.flush();
         eprintln!("{e}");
         return Ok(2);
+    }
+    if theirs["arena"]["key"].as_str().is_some_and(|k| !k.is_empty()) {
+        let _ = FORWARDED.set(theirs.clone());
     }
     take_key(&mut app.connection, &theirs);
     if folders_only {
