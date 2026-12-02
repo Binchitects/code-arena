@@ -1092,6 +1092,9 @@ impl SafeCode {
             let made = |e: std::io::Error| format!("Could not make a scratch folder for safe runs ({e}).");
             let mut b = tempfile::Builder::new();
             b.prefix("code-arena-safe-");
+            // The person's alone, whatever folder it is made in.
+            #[cfg(unix)]
+            b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
             let d = match &self.place {
                 Some(place) => {
                     std::fs::create_dir_all(place).map_err(made)?;
@@ -1771,6 +1774,25 @@ mod tests {
         }
         let d = t.def().description;
         assert!(d.contains("at most 256 MiB, 120 s of CPU") && d.contains("8 processes"), "{d}");
+    }
+
+    /// The session's folder is made where it is told (Code Arena's data folder), the person's alone, with the
+    /// scratch folder and the shared memory side by side in it, and goes with the session.
+    #[cfg(unix)]
+    #[test]
+    fn the_sessions_safe_folder_is_the_persons_alone_and_goes_with_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = tempfile::tempdir().expect("data");
+        let place = std::fs::canonicalize(data.path()).expect("data").join("safe");
+        let mut safe = SafeCode { place: Some(place.clone()), ..SafeCode::default() };
+        let (scratch, shm) = (safe.scratch().expect("scratch"), safe.shm().expect("shm"));
+        let folder = scratch.parent().expect("its folder").to_path_buf();
+        assert_eq!((folder.parent(), shm.parent()), (Some(place.as_path()), Some(folder.as_path())));
+        assert!(scratch.is_dir() && shm.is_dir());
+        let mode = std::fs::metadata(&folder).expect("folder").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+        drop(safe);
+        assert!(!folder.exists() && place.is_dir());
     }
 
     /// A safe run is refused before it is asked where there is no sandbox to contain it; nothing else is.
