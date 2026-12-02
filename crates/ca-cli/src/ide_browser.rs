@@ -273,6 +273,11 @@ mod tests {
         assert_eq!(fake.of("Page.navigate").last().map(|p| p["url"].clone()), Some(json!("http://localhost:5173")));
         let p = until(&mut heard, "browser_pages").await;
         assert_eq!(p["running"], true);
+        // Its navigation's events read before the view is shown (one read after would begin the cast again).
+        fake.answer("Echo.sync", json!({}));
+        let live = b.running().await.expect("live");
+        live.cdp.call(None, "Echo.sync", json!({}), ca_tools::browser::LIMIT).await.expect("sync");
+        drop(live);
         // Shown: its frames go to its face alone, the next once it drew this one.
         screen.show(b.clone(), &out, 3, (640, 480));
         let f: Value = until(&mut heard, "browser_frame").await;

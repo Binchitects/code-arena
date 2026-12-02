@@ -18,10 +18,15 @@ const PAGE: &str = r#"<!doctype html><html><head><meta name="viewport" content="
 <p id="out"></p>
 <p id="api"></p>
 <a href="/two">Two</a>
-<script>window.clicks = 0; document.addEventListener('mousedown', () => window.clicks++); console.log('ready');</script>
+<script>window.clicks = 0; document.addEventListener('mousedown', () => window.clicks++); console.log('ready');
+addEventListener('pageshow', e => window.restored = e.persisted);</script>
 </body></html>"#;
 
-/// A page, its second page and an answer, served on this machine until dropped.
+/// A page that changes at every frame it draws.
+const BUSY: &str = r#"<!doctype html><title>Busy</title><p id="n">0</p>
+<script>let n = 0; (function f() { document.getElementById('n').textContent = ++n; requestAnimationFrame(f) })();</script>"#;
+
+/// A page, its second page, a busy one and an answer, served on this machine until dropped.
 async fn serve() -> (u16, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
@@ -41,6 +46,7 @@ async fn serve() -> (u16, tokio::task::JoinHandle<()>) {
                 let (kind, body) = match path {
                     p if p.starts_with("/api") => ("application/json", r#"{"ok":true}"#.to_string()),
                     "/two" => ("text/html", "<!doctype html><title>Two</title><h1>Second</h1>".to_string()),
+                    "/busy" => ("text/html", BUSY.to_string()),
                     "/" => ("text/html", PAGE.to_string()),
                     _ => ("text/plain", String::new()),
                 };
@@ -194,8 +200,26 @@ async fn the_tools_drive_a_real_chrome() {
     drop(dir);
 }
 
+/// The next frame whose page's address is as asked, those before it drawn (none within 10 s: none).
+async fn frame_at(
+    frames: &mut tokio::sync::mpsc::UnboundedReceiver<super::screen::Frame>,
+    cast: &Cast,
+    at: impl Fn(&str) -> bool,
+) -> Option<super::screen::Frame> {
+    let found = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let f = frames.recv().await.expect("frame");
+            if at(&f.url) {
+                return f;
+            }
+            cast.drawn(f.seq);
+        }
+    });
+    found.await.ok()
+}
+
 #[tokio::test]
-async fn a_cast_in_place_of_one_not_drawn_and_after_an_address_that_did_not_load_still_gets_frames() {
+async fn the_cast_goes_on_in_place_of_one_not_drawn_after_a_failed_load_and_back_from_another_site() {
     if find(None).is_none() {
         eprintln!("skipped: no Chrome, Chromium, Edge or Brave is installed here");
         return;
@@ -220,19 +244,31 @@ async fn a_cast_in_place_of_one_not_drawn_and_after_an_address_that_did_not_load
     assert!(again.is_ok(), "no frame from a cast in place of one whose frame was not drawn");
     let bad = super::screen::person_go(&b, Some("http://nowhere.invalid/"), None).await;
     assert!(bad.is_err_and(|e| e.contains("did not load")));
-    super::screen::person_go(&b, Some(&format!("{home}two")), None).await.expect("two");
-    // Frames of the page that did not load are drawn; one of the page after it comes.
-    let got = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let f = frames.recv().await.expect("frame");
-            if f.url.ends_with("/two") {
-                return f;
-            }
-            cast.drawn(f.seq);
-        }
-    })
-    .await;
-    assert!(got.is_ok(), "no frame after the page that did not load");
+    super::screen::person_go(&b, Some(&home), None).await.expect("home again");
+    let first = frame_at(&mut frames, &cast, |u| u == home).await.expect("no frame after the page that did not load");
+    cast.drawn(first.seq);
+    // The person signs up there, then goes to another site and back: the page comes back from the back-forward
+    // cache, in the renderer it had, and the cast goes on there (in the IDE, a cast not begun again there was seen
+    // keeping the other site's last picture).
+    let (_d, mut ctx) = crate::testing::context();
+    ctx.browser = b.clone();
+    let snap = call(&b, &ctx, "browser_snapshot", json!({})).await.text;
+    call(&b, &ctx, "browser_fill", json!({"uid": uid(&snap, "textbox \"Email\""), "value": "a@b.c"})).await;
+    call(&b, &ctx, "browser_click", json!({"uid": uid(&snap, "button \"Sign up\"")})).await;
+    super::screen::person_go(&b, Some(&format!("http://127.0.0.1:{port}/busy")), None).await.expect("other");
+    let other = frame_at(&mut frames, &cast, |u| u.contains("127.0.0.1")).await.expect("no frame of the other site");
+    // Gone back while the other site's last frame is still being drawn (as in a busy view).
+    super::screen::person_go(&b, None, Some("back")).await.expect("back");
+    cast.drawn(other.seq);
+    let restored = call(&b, &ctx, "browser_eval", json!({"function": "() => [window.restored, email.value]"})).await;
+    assert_eq!(serde_json::from_str::<Value>(&restored.text).ok(), Some(json!([true, "a@b.c"])), "from the cache");
+    // It changes at every frame it draws from now on: the cast's frames keep coming.
+    let busy = "() => { let n = 0; (function f() { out.textContent = ++n; requestAnimationFrame(f) })() }";
+    call(&b, &ctx, "browser_eval", json!({"function": busy})).await;
+    for n in 0..5 {
+        let f = frame_at(&mut frames, &cast, |u| u == home).await;
+        cast.drawn(f.unwrap_or_else(|| panic!("frame {n} of the page gone back to did not come")).seq);
+    }
     drop(cast);
     b.shut().await;
     server.abort();

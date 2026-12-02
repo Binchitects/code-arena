@@ -4,7 +4,9 @@
 //! A frame is sent on only once the one before it was drawn ([`Cast::drawn`]): the browser sends no next frame until
 //! the last is acknowledged, and it is acknowledged only once the view drew it (and never sooner than [`LEAST_GAP`]
 //! after the one before), so a busy window is sent no frames at all rather than a queue of them. The cast follows
-//! the current page: another page made current, or the browser closed and opened again, and the cast goes on there.
+//! the current page: another page made current, the page gone to another document (a page back from the
+//! back-forward cache in its own renderer was seen sending the view nothing more of a cast begun before), or the
+//! browser closed and opened again, and the cast is begun again there.
 //! It holds the connection only, never the browser itself, so the browser still closes when its last page does.
 //!
 //! What the person does goes to the page at once, without waiting for an agent's call on it (it is not the agent's
@@ -184,6 +186,11 @@ async fn casting_one(
                         height: m["deviceHeight"].as_f64().unwrap_or(0.0),
                     });
                 }
+                // Another document (the page's renderer may be another: back from the cache, a crash): the cast is
+                // begun again there.
+                Ok(e) if e.session.as_deref() == Some(&on.page.session)
+                    && (e.method == "Page.frameNavigated" && e.params["frame"]["parentId"].is_null()
+                        || e.method == "Inspector.targetCrashed") => return,
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(_) => return,
             },
@@ -286,6 +293,8 @@ mod tests {
         let fake = Fake::start().await;
         let b = Arc::new(Browsers::at(&fake.url()));
         person_go(&b, Some("http://localhost:3000/"), None).await.expect("go");
+        // Its navigation's events read before a cast begins (one read after would begin the cast again).
+        settled(&fake, &b).await;
         (fake, b)
     }
 
@@ -357,6 +366,12 @@ mod tests {
         assert_eq!(next.page, 2);
         settled(&fake, &b).await;
         assert!(fake.calls().iter().any(|c| c.method == "Page.stopScreencast"), "the first page's cast stopped");
+        // The page goes to another document: the cast is begun again there.
+        let starts = fake.of("Page.startScreencast").len();
+        person_go(&b, Some("http://localhost:4001/"), None).await.expect("go");
+        let after = tokio::time::timeout(Duration::from_secs(5), frames.recv()).await.expect("frame").expect("three");
+        assert_eq!(after.page, 2);
+        assert_eq!(fake.of("Page.startScreencast").len(), starts + 1);
         // The browser closed: the cast does not keep it.
         b.shut().await;
         assert!(!b.now().running);
