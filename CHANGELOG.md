@@ -39,6 +39,20 @@ Sections used:
 
 ### :sparkles: New features & Enhancements
 
+- **A browser of Code Arena's own for the web app being built.** When a Chrome, Chromium, Edge or Brave is
+  installed, the agent has 21 `browser_*` tools over the DevTools protocol: open (a dev server a command
+  printed, without its address), navigate, an accessibility snapshot with uids, screenshots into
+  `.code-arena/media`, click, fill, type, press, hover, wait for a text, run JavaScript, the console, the
+  requests and their bodies, emulation (viewport, colour scheme, user agent, network and CPU throttling,
+  geolocation), a performance trace said short (LCP, CLS, long tasks, the largest requests), dialogs and
+  pages. It is never the person's own Chrome: a profile of its own for each folder under the data folder,
+  signed out, headless, no sync, extensions or reports home. Looking is a reading tool (plan mode too);
+  acting asks as a command does, its subject the page's address, so `browser_*(http://localhost:*)` lets it
+  act on this machine. The IDE's **Browser** view (in the panel, dockable) shows the page as it changes and
+  sends the person's clicks, keys and addresses to it; a picture is sent only once the last was drawn, and
+  decoded off the window's thread. Settings: `browser.enabled`, `browser.executable` (also the browser the
+  IDE opens its page in), `browser.headless`, `browser.args`. One list of where browsers are installed now
+  serves the agent's browser, the IDE's app window and the diagrams. See `docs/browser.md`.
 - `CODE_ARENA_USAGE_LOG=<path>` appends one JSON line per request the model answered: its time, model and purpose
   (`main`, `summary` or `side`), its bytes (and those of the system prompt and the tools), the prompt, cached,
   completion and thinking tokens as the provider counted them (`null` where it said none), and how it finished.
