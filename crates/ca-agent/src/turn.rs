@@ -10,7 +10,9 @@ use serde_json::Value;
 use crate::context::{self, Window};
 use crate::mend::{self, Mended};
 use crate::policy::{self, Answer, Approver, Decision, Policy, Question};
-/// What a `PostToolUse` hook's words add to a result at most, in characters.
+/// What a `PostToolUse` hook's words add to a result at least before they are cut, in characters, when the result
+/// leaves less of the result budget than this (a read that fills it): past it, the model reads their start, their
+/// end and the lines between that look like errors, and the rest by a handle.
 const HOOK_WORDS: usize = 4_000;
 /// What is kept aside of a hook's longer words at most, in characters: their start and their end, as a command's
 /// output is kept (a hook's output has no bound of its own).
@@ -1413,9 +1415,11 @@ impl Agent {
 
     /// A `PostToolUse` hook's word goes with the result to the model: the words to put after the result as the model
     /// reads it, apart from the result, so that they never make a result that fits the budget into a view of it.
-    /// Past [`HOOK_WORDS`] characters, their start and their end with the lines between that look like errors, and
-    /// all of them kept aside (past [`HOOK_KEPT`], their start and their end), by a handle named last (the line a
-    /// condensed result keeps).
+    /// They are whole within what the result leaves of the result budget, or within [`HOOK_WORDS`] characters if
+    /// that is more (a type check after a small edit is read whole, as when the words counted in the result). Past
+    /// it, their start and their end with the lines between that look like errors, and all of them kept aside (past
+    /// [`HOOK_KEPT`], their start and their end), by a handle named last (the line a condensed result keeps). Where
+    /// nothing is kept aside (a sub-agent), they are cut at the result budget instead, since no handle reads the rest.
     pub(crate) async fn post_tool(&mut self, name: &str, args: &Value, o: &Output, events: &mut dyn Events) -> String {
         let hooks = self.hooks.clone();
         if !hooks.has("PostToolUse") {
@@ -1435,9 +1439,15 @@ impl Agent {
             said.block.iter().map(|why| format!("\n(A hook of the person's says: {why})")).collect();
         words.extend(said.context.iter().map(|c| format!("\n(A hook of the person's adds: {c})")));
         let n = words.chars().count();
-        if n > HOOK_WORDS {
+        let most = self.ctx.result_chars;
+        let room = match self.aside {
+            Some(_) => most.saturating_sub(o.text.chars().take(most).count()),
+            None => most,
+        };
+        let fits = room.max(HOOK_WORDS);
+        if n > fits {
             let kept = self.aside.as_mut().and_then(|a| a.keep(&ca_tools::text::cut_middle(&words, HOOK_KEPT)));
-            let mut cut = ca_tools::text::cut_middle(&words, HOOK_WORDS);
+            let mut cut = ca_tools::text::cut_middle(&words, fits);
             cut.push_str(&match kept {
                 Some(h) if n <= HOOK_KEPT => format!(
                     "\n(The hook's words are cut in the middle here: all {n} characters of them are kept as {h}. read_result {{\"id\":\"{h}\"}} reads them.)"
@@ -2103,7 +2113,7 @@ mod tests {
         // A check after the call that fails (exit 2), its errors on stderr, its summary last.
         let (list, problems) = crate::hooks::parse(
             &serde_json::json!({"PostToolUse": [{"matcher": "read_file", "hooks": [{"type": "command", "command":
-                "cat >/dev/null; for i in $(seq 1 300); do echo \"src/lib.rs:$i: warning: unused $i\" >&2; done; echo 'src/lib.rs:150: error: it broke' >&2; for i in $(seq 301 400); do echo \"src/lib.rs:$i: warning: unused $i\" >&2; done; echo 'Found 1 error, 400 warnings: the last line' >&2; exit 2"}]}]}),
+                "cat >/dev/null; for i in $(seq 1 500); do echo \"src/lib.rs:$i: warning: unused $i\" >&2; done; echo 'src/lib.rs:150: error: it broke' >&2; for i in $(seq 501 1000); do echo \"src/lib.rs:$i: warning: unused $i\" >&2; done; echo 'Found 1 error, 1000 warnings: the last line' >&2; exit 2"}]}]}),
             "test",
         );
         assert!(problems.is_empty(), "{problems:?}");
@@ -2121,8 +2131,9 @@ mod tests {
             read.starts_with("     1\tthe answer is 42\n\n(A hook of the person's says: src/lib.rs:1: warning"),
             "{read:?}"
         );
-        // Its end reaches the model, and the line in the middle that looks like an error.
-        assert!(read.contains("Found 1 error, 400 warnings: the last line)\n(The hook's words are cut"), "{read}");
+        // Past what the small result leaves of the budget, its end reaches the model, and the line in the middle that
+        // looks like an error.
+        assert!(read.contains("Found 1 error, 1000 warnings: the last line)\n(The hook's words are cut"), "{read}");
         assert!(read.contains(": src/lib.rs:150: error: it broke\n"), "{read}");
         assert!(read.ends_with("kept as r1. read_result {\"id\":\"r1\"} reads them.)"), "{read}");
         // All of it is kept, by the handle the model is given.
@@ -2131,17 +2142,36 @@ mod tests {
             assert_eq!(kept.len(), 1);
             assert!(kept[0].starts_with("\n(A hook of the person's says: src/lib.rs:1: warning: unused 1\n"));
             assert!(kept[0].contains("\nsrc/lib.rs:200: warning: unused 200\n"));
-            assert!(kept[0].ends_with("\nFound 1 error, 400 warnings: the last line)"));
+            assert!(kept[0].ends_with("\nFound 1 error, 1000 warnings: the last line)"));
             kept[0].chars().count()
         };
-        // A sub-agent keeps nothing aside: the start and the end, and no handle.
-        let (_s, mut sub, _d, seen) =
-            agent(vec![call("read_file", r#"{"path": "notes.txt"}"#), say("ok", "stop")], Mode::Yolo).await;
+        assert!(read.chars().count() <= ca_tools::RESULT_CHARS + 300, "within the budget: {}", read.len());
+        // A sub-agent keeps nothing aside: its words are cut at the result budget, start, end and no handle.
+        let (_s, mut sub, sd, seen) = agent(
+            vec![
+                call("read_file", r#"{"path": "rows.txt", "offset": 1, "limit": 332}"#),
+                call("read_file", r#"{"path": "notes.txt"}"#),
+                say("ok", "stop"),
+            ],
+            Mode::Yolo,
+        )
+        .await;
+        let rows: String = (1..=400).map(|i| format!("{:<40}\n", format!("row {i}"))).collect();
+        std::fs::write(sd.path().join("rows.txt"), rows).expect("write");
         sub.hooks = a.hooks.clone();
         sub.turn("read it", &mut Quiet).await.expect("turn");
-        let read = seen.lock().expect("lock")[1]["messages"][3]["content"].as_str().expect("t").to_string();
-        assert!(read.contains("Found 1 error, 400 warnings: the last line)\n(The hook's words are cut"), "{read}");
-        assert!(read.ends_with(&format!("cut in the middle here: they have {n} characters.)")), "{read}");
+        for (at, call_n) in [(1, 3), (2, 5)] {
+            let read = seen.lock().expect("lock")[at]["messages"][call_n]["content"].as_str().expect("t").to_string();
+            let words = read.split_once("\n(A hook of the person's says: ").expect("the hook's words").1;
+            assert!(
+                words.contains("Found 1 error, 1000 warnings: the last line)\n(The hook's words are cut"),
+                "{read}"
+            );
+            assert!(read.ends_with(&format!("cut in the middle here: they have {n} characters.)")), "{read}");
+            // The same cut after a read that fills the budget as after a small one: the budget, not what is left.
+            let shown = words.chars().count();
+            assert!(shown > ca_tools::RESULT_CHARS * 4 / 5 && shown < ca_tools::RESULT_CHARS + 300, "{shown}");
+        }
         // Words past what is kept aside: their start and their end are, and the line says so.
         let (_s, mut big, _d, seen) =
             agent(vec![call("read_file", r#"{"path": "notes.txt"}"#), say("ok", "stop")], Mode::Yolo).await;
@@ -2166,6 +2196,43 @@ mod tests {
         let kept = kept.lock().expect("lock");
         assert!(kept[0].chars().count() < HOOK_KEPT + 100, "{}", kept[0].len());
         assert!(kept[0].starts_with("\n(A hook of the person's says: eee") && kept[0].ends_with("eee the end)"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_type_checks_twenty_errors_after_a_small_result_reach_the_model_whole() {
+        let (_s, mut a, d, seen) =
+            agent(vec![call("read_file", r#"{"path": "notes.txt"}"#), say("ok", "stop")], Mode::Yolo).await;
+        // A type check as `tsc --pretty` prints it: each error with the line it is on, a mark under it and where the
+        // type it wants is declared, about 7,400 characters, past the 4,000 a read that fills the budget leaves it.
+        let (list, problems) = crate::hooks::parse(
+            &serde_json::json!({"PostToolUse": [{"matcher": "read_file", "hooks": [{"type": "command", "command":
+                "cat >/dev/null; for i in $(seq 1 20); do printf 'src/app.ts:%d:7 - error TS2322: Type \"string\" is not assignable to type \"number\" in the value given for item %d.\n\n%d     const total: number = readTotal(order.items, order.discount, order.currency, %d);\n         ~~~~~\n\n  src/types.ts:%d:3\n    %d   total: number;\n         ~~~~~\n    The expected type comes from property \"total\" which is declared here on type \"Order\"\n\n' $((i*10)) $i $((i*10)) $i $((i+4)) $((i+4)) >&2; done; echo 'Found 20 errors in the same file, starting at: src/app.ts:10' >&2; exit 2"}]}]}),
+            "test",
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        a.hooks = Arc::new(crate::hooks::Hooks {
+            list,
+            cwd: d.path().to_path_buf(),
+            session: "s1".into(),
+            project_vars: vec![],
+        });
+        let kept = Arc::new(std::sync::Mutex::new(vec![]));
+        a.aside = Some(Box::new(Kept(kept.clone())));
+        a.turn("read it", &mut Quiet).await.expect("turn");
+        let read = seen.lock().expect("lock")[1]["messages"][3]["content"].as_str().expect("t").to_string();
+        let words = read.split_once("\n(A hook of the person's says: ").expect("the hook's words").1;
+        assert!(words.chars().count() > HOOK_WORDS + 3_000, "{}", words.chars().count());
+        for i in 1..=20 {
+            let line = format!(
+                "src/app.ts:{}:7 - error TS2322: Type \"string\" is not assignable to type \"number\" in the value given for item {i}.\n",
+                i * 10
+            );
+            assert!(words.contains(&line), "error {i} is missing: {words}");
+        }
+        assert!(read.ends_with("Found 20 errors in the same file, starting at: src/app.ts:10)"), "{read}");
+        assert!(!read.contains("cut in the middle"), "{read}");
+        assert!(kept.lock().expect("lock").is_empty(), "nothing kept aside");
     }
 
     #[tokio::test]
