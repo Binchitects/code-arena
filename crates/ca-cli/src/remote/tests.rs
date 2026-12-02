@@ -150,7 +150,7 @@ async fn a_build_is_uploaded_with_its_sum_checked_and_a_package_is_unpacked_ther
     // The program alone.
     let program = builds.join(format!("code-arena-{v}-linux-x64-static"));
     write_program(&program, &says_version(v));
-    assert_eq!(local_build("linux-x64-static", &[builds.clone()]), Some(program.clone()));
+    assert_eq!(local_build("linux-x64-static", std::slice::from_ref(&builds)), Some(program.clone()));
     let put = h.ssh.install(&target(), &program).await.expect("installed");
     let there = h.home().join(format!(".code-arena/bin/code-arena-{v}"));
     assert_eq!(put, there.display().to_string());
@@ -175,7 +175,7 @@ async fn a_build_is_uploaded_with_its_sum_checked_and_a_package_is_unpacked_ther
     assert!(made.success());
     let sum = sha256_of(&package).expect("sum");
     std::fs::write(builds.join("SHA256SUMS"), format!("{sum}  {name}.tar.gz\n")).expect("sums");
-    assert_eq!(local_build("linux-x64-static", &[builds.clone()]), Some(package.clone()));
+    assert_eq!(local_build("linux-x64-static", std::slice::from_ref(&builds)), Some(package.clone()));
     h.ssh.install(&target(), &package).await.expect("installed");
     assert_eq!(std::fs::read(&there).expect("there"), std::fs::read(stage.join("code-arena")).expect("here"));
     let left: Vec<_> = std::fs::read_dir(h.home().join(".code-arena/bin")).expect("bin").flatten().collect();
