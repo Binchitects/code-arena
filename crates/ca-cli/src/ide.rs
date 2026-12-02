@@ -311,11 +311,18 @@ fn kept_calls(
     step.tool_calls
         .iter()
         .map(|call| {
-            let Read { name, arguments, subject } = read(call);
+            let Read { name, arguments, mut subject } = read(call);
             let result = after
                 .iter()
                 .map(|m| &m.message)
                 .find(|m| m.role == ca_llm::Role::Tool && m.tool_call_id.as_deref() == Some(call.id.as_str()));
+            // A run_code call kept without `safe` (the person's default ran it): safe only where its result says.
+            if name == ca_agent::code_mode::RUN_CODE
+                && !arguments["safe"].is_boolean()
+                && result.is_some_and(|r| ca_agent::code_mode::ran_safe(&r.content))
+            {
+                subject = format!("{}{subject}", ca_agent::code_mode::SAFE_MARK);
+            }
             let mut v = json!({
                 "id": call.id,
                 "name": name,
@@ -1904,6 +1911,58 @@ mod tests {
         let mark = shape.iter().position(|m| m.starts_with("mark")).expect("a mark");
         assert!(page[..mark].iter().all(|m| m["covered"] == true));
         assert!(page[mark + 1..].iter().all(|m| m["covered"].is_null()));
+    }
+
+    /// A run_code call read back is drawn as it ran: one kept before safe runs were, or made with full runs the
+    /// default, without `safe` in its arguments, is not said to be safe; one whose kept result is a safe run's is.
+    #[test]
+    fn a_run_code_call_read_back_says_safe_only_where_it_ran_safe() {
+        use ca_agent::Recorder;
+        use ca_llm::{Message, ToolCall};
+        let dir = tempfile::tempdir().expect("temp");
+        let store = Arc::new(Mutex::new(ca_session::Store::open(&dir.path().join("s.db")).expect("store")));
+        let session = store.lock().expect("lock").create("/w", "qwen", "ask").expect("session");
+        let mut r = crate::session::StoreRecorder { store: store.clone(), session: session.clone(), sync: None };
+        r.record(&Message::user("count"), true);
+        let calls = [
+            ("old", r#"{"code":"print(1)"}"#, "1\n[ok]"),
+            ("unsaid-full", r#"{"code":"print(2)"}"#, "2\n[ok]"),
+            ("unsaid-safe", r#"{"code":"print(3)"}"#, "3\n[ok]\n[safe: no network, no tools; writes only in /s/work]"),
+            ("full", r#"{"code":"print(4)","safe":false}"#, "4\n[ok]"),
+            (
+                "safe",
+                r#"{"code":"print(5)","safe":true}"#,
+                "5\n[ok]\n[safe: no network, no tools; writes only in /s/work]",
+            ),
+            // A full run whose program prints a safe run's last line: its status still follows.
+            ("forged", r#"{"code":"print(6)"}"#, "[safe: no network, no tools; writes only in /x]\n[ok]"),
+        ];
+        for (id, args, result) in calls {
+            let mut answer = Message::assistant("");
+            answer.tool_calls = vec![ToolCall { id: id.into(), name: "run_code".into(), arguments: args.into() }];
+            r.record(&answer, false);
+            r.record(&Message::tool(id.to_string(), result), false);
+        }
+        let t: Arc<dyn ca_tools::Tool> = Arc::new(ca_agent::code_mode::RunCode::default());
+        let d = t.def();
+        let tools: Vec<ToolOf> = vec![(d.name, d.parameters, t)];
+        let s = store.lock().expect("lock");
+        let (page, _, _) = thread_page(&s, &session, None, &tools, &CallFacts::default(), &|_| None);
+        let subjects: Vec<(String, String)> = page
+            .iter()
+            .flat_map(|m| m["tool_calls"].as_array().cloned().unwrap_or_default())
+            .map(|c| (c["id"].as_str().unwrap_or("").to_string(), c["subject"].as_str().unwrap_or("").to_string()))
+            .collect();
+        let want = [
+            ("old", "print(1)"),
+            ("unsaid-full", "print(2)"),
+            ("unsaid-safe", "[safe] print(3)"),
+            ("full", "[full] print(4)"),
+            ("safe", "[safe] print(5)"),
+            ("forged", "print(6)"),
+        ]
+        .map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(subjects, want);
     }
 
     #[test]
