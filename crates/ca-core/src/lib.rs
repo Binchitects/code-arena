@@ -3,6 +3,7 @@
 
 pub mod compat;
 pub mod job;
+pub mod net;
 pub mod paths;
 pub mod secret;
 
