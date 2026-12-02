@@ -72,7 +72,9 @@ impl Rule {
         }
         let Some(p) = &self.pattern else { return true };
         if tool == crate::code_mode::RUN_CODE {
-            return wildcard(p, subject) || wildcard(p, crate::code_mode::code_of(subject));
+            return [subject, crate::code_mode::without_mark(subject), crate::code_mode::code_of(subject)]
+                .iter()
+                .any(|s| wildcard(p, s));
         }
         if tool != "run_shell" {
             return wildcard(p, subject);
@@ -95,7 +97,9 @@ impl Rule {
         }
         let Some(p) = &self.pattern else { return true };
         if tool == crate::code_mode::RUN_CODE {
-            return wildcard(p, subject) || wildcard(p, crate::code_mode::code_of(subject));
+            return [subject, crate::code_mode::without_mark(subject), crate::code_mode::code_of(subject)]
+                .iter()
+                .any(|s| wildcard(p, s));
         }
         if tool != "run_shell" {
             return wildcard(p, subject);
@@ -468,6 +472,12 @@ enum Said {
 }
 
 impl Rules {
+    /// Whether a deny rule keeps files from being read (`read_file(.env*)`, `grep`): what a safe run, which reads
+    /// the whole project, would pass by.
+    pub fn denies_reads(&self) -> bool {
+        self.deny.iter().any(|r| ["read_file", "grep"].iter().any(|t| wildcard(&r.tool, t)))
+    }
+
     /// A rule that refuses, for this session.
     pub fn deny(&mut self, rule: &str) {
         self.say(rule, Said::Put(false));
@@ -750,9 +760,10 @@ pub struct Policy {
     /// The session's code runs in a sandbox with no network: only then can a full `run_code` be said "always" to,
     /// since each of its programs is new code.
     contained: bool,
-    /// A safe `run_code` is contained here (Linux and macOS: in its own sandbox, or not run at all where there is
-    /// none; not Windows, whose safe runs are only limited). Then it reaches no network and writes nothing but its
-    /// scratch folder, so it may be said "always" to, runs unasked in auto-edit mode, and runs in plan mode.
+    /// A safe `run_code` is contained here (Linux: in bubblewrap, or not run at all where there is none; not macOS,
+    /// whose `sandbox-exec` profile has not been tried against attacks, nor Windows, whose safe runs are only
+    /// limited). Then it reaches no network and writes nothing but its scratch folder, so it may be said "always"
+    /// to, runs unasked in auto-edit mode, and runs in plan mode.
     safe_contained: bool,
 }
 
@@ -765,14 +776,18 @@ impl Policy {
             laya: None,
             approvals: Default::default(),
             contained: false,
-            safe_contained: cfg!(any(target_os = "linux", target_os = "macos")),
+            safe_contained: cfg!(target_os = "linux"),
         }
     }
 
     /// Whether this call is a safe `run_code` that is contained here: its subject says it is safe (a full run's
-    /// always says it is full, so no program can pass for a safe one), on a system where safe runs are contained.
+    /// always says it is full, so no program can pass for a safe one), on a system where safe runs are contained,
+    /// and no kept rule keeps files from being read (a safe run reads the whole project: it asks then).
     fn safe(&self, tool: &str, subject: &str) -> bool {
-        self.safe_contained && tool == crate::code_mode::RUN_CODE && subject.starts_with(crate::code_mode::SAFE_MARK)
+        self.safe_contained
+            && tool == crate::code_mode::RUN_CODE
+            && subject.starts_with(crate::code_mode::SAFE_MARK)
+            && !self.rules.denies_reads()
     }
 
     /// Whether code runs contained, from the sandbox its commands run in: only one with no network is.
@@ -1305,8 +1320,32 @@ mod tests {
         let only_safe = Policy::new(Mode::Ask, Rules::from_setting(&json!({"deny": ["run_code([full]*)"]})));
         assert!(matches!(only_safe.decide("run_code", Kind::Shell, full), Decision::Refuse(_)));
         assert_eq!(only_safe.decide("run_code", Kind::Shell, safe), Decision::Ask);
+        // A rule written for what follows the mark: `(fresh) ` and the program.
+        let fresh = Policy::new(Mode::Ask, Rules::from_setting(&json!({"deny": ["run_code((fresh)*)"]})));
+        for subject in ["[safe] (fresh) print(1)", "[full] (fresh) print(1)", "(fresh) print(1)"] {
+            assert!(matches!(fresh.decide("run_code", Kind::Shell, subject), Decision::Refuse(_)), "{subject}");
+        }
+        assert_eq!(fresh.decide("run_code", Kind::Shell, safe), Decision::Ask);
 
-        // Where safe runs are not contained (Windows), they are as full ones.
+        // A kept rule that keeps files from being read makes a safe run, which reads the whole project, ask: it is
+        // not run unasked, "always" is not offered, and plan mode refuses it.
+        for deny in ["read_file(.env*)", "read_file", "grep(*secret*)", "*"] {
+            let rules = || Rules::from_setting(&json!({"deny": [deny]}));
+            let mut auto = Policy::new(Mode::AutoEdit, rules());
+            auto.safe_contained = true;
+            let expected = if deny == "*" { "refused" } else { "asked" };
+            let d = auto.decide("run_code", Kind::Shell, safe);
+            assert_eq!(if d == Decision::Ask { "asked" } else { "refused" }, expected, "{deny}: {d:?}");
+            assert_eq!(auto.always_text("run_code", Kind::Shell, safe), None, "{deny}");
+            let mut plan = Policy::new(Mode::Plan, rules());
+            plan.safe_contained = true;
+            assert!(matches!(plan.decide("run_code", Kind::Shell, safe), Decision::Refuse(_)), "{deny}");
+        }
+        let mut other = Policy::new(Mode::AutoEdit, Rules::from_setting(&json!({"deny": ["write_file(x)"]})));
+        other.safe_contained = true;
+        assert_eq!(other.decide("run_code", Kind::Shell, safe), Decision::Run, "a rule on writes only");
+
+        // Where safe runs are not contained (macOS, Windows), they are as full ones.
         for mode in [Mode::Ask, Mode::AutoEdit] {
             let mut w = Policy::new(mode, Rules::default());
             w.safe_contained = false;
@@ -1316,7 +1355,7 @@ mod tests {
         let mut w = Policy::new(Mode::Plan, Rules::default());
         w.safe_contained = false;
         assert!(matches!(w.decide("run_code", Kind::Shell, safe), Decision::Refuse(_)));
-        assert_eq!(Policy::new(Mode::Ask, Rules::default()).safe_contained, !cfg!(windows));
+        assert_eq!(Policy::new(Mode::Ask, Rules::default()).safe_contained, cfg!(target_os = "linux"));
     }
 
     #[test]
