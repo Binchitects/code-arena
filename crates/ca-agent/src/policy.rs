@@ -97,7 +97,12 @@ impl Rule {
         }
         let Some(p) = &self.pattern else { return true };
         if tool == crate::code_mode::RUN_CODE {
-            return [subject, crate::code_mode::without_mark(subject), crate::code_mode::code_of(subject)]
+            // A pattern written for the mark is matched against the subject whole: a full run whose program begins
+            // `[safe] ` (valid Python) is `[full] [safe] …`, which `run_code([safe] *)` never passes.
+            if crate::code_mode::names_a_mark(p) {
+                return wildcard(p, subject);
+            }
+            return [crate::code_mode::without_mark(subject), crate::code_mode::code_of(subject)]
                 .iter()
                 .any(|s| wildcard(p, s));
         }
@@ -471,11 +476,15 @@ enum Said {
     Took(bool),
 }
 
+/// The tools that read the project's files, list them or read their code: a deny rule on one makes a safe run ask.
+const READS: &[&str] = &["read_file", "grep", "glob", "list_dir", "code_search", "code_outline", "code_symbol"];
+
 impl Rules {
-    /// Whether a deny rule keeps files from being read (`read_file(.env*)`, `grep`): what a safe run, which reads
-    /// the whole project, would pass by.
+    /// Whether a deny rule keeps the project's files, their names or their code from being read (`read_file(.env*)`,
+    /// `grep`, `glob`, `list_dir`, the code tools): what a safe run, which reads and lists the whole project, would
+    /// pass by.
     pub fn denies_reads(&self) -> bool {
-        self.deny.iter().any(|r| ["read_file", "grep"].iter().any(|t| wildcard(&r.tool, t)))
+        self.deny.iter().any(|r| READS.iter().any(|t| wildcard(&r.tool, t)))
     }
 
     /// A rule that refuses, for this session.
@@ -1327,9 +1336,26 @@ mod tests {
         }
         assert_eq!(fresh.decide("run_code", Kind::Shell, safe), Decision::Ask);
 
+        // An allow rule written for safe runs never passes a full run whose program begins as a safe run's subject
+        // (`[safe] if 0 else 0` is valid Python), however the mark is spelled.
+        for allow in ["run_code([safe] *)", "run_code([safe]*)", "run_code([s*)", "run_code((fresh) [safe] *)"] {
+            let mut p = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": [allow]})));
+            p.safe_contained = true;
+            for subject in ["[full] [safe] if 0 else 0\nprint(1)", "[full] (fresh) [safe] if 0 else 0"] {
+                assert_eq!(p.decide("run_code", Kind::Shell, subject), Decision::Ask, "{allow}: {subject}");
+            }
+        }
+        let allowed = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["run_code([safe] *)"]})));
+        assert_eq!(allowed.decide("run_code", Kind::Shell, "[safe] print(1)"), Decision::Run);
+        // A rule for the program still holds for safe and full runs alike, and one for `[`-led code is the program's.
+        let listed = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["run_code([x for*)"]})));
+        for subject in ["[safe] [x for x in y]", "[full] [x for x in y]", "[full] (fresh) [x for x in y]"] {
+            assert_eq!(listed.decide("run_code", Kind::Shell, subject), Decision::Run, "{subject}");
+        }
+
         // A kept rule that keeps files from being read makes a safe run, which reads the whole project, ask: it is
         // not run unasked, "always" is not offered, and plan mode refuses it.
-        for deny in ["read_file(.env*)", "read_file", "grep(*secret*)", "*"] {
+        for deny in ["read_file(.env*)", "read_file", "grep(*secret*)", "glob(*.pem)", "list_dir", "code_*", "*"] {
             let rules = || Rules::from_setting(&json!({"deny": [deny]}));
             let mut auto = Policy::new(Mode::AutoEdit, rules());
             auto.safe_contained = true;

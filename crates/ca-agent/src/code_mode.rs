@@ -23,8 +23,8 @@
 
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use ca_llm::ToolDef;
@@ -59,6 +59,17 @@ pub fn code_of(subject: &str) -> &str {
     s.strip_prefix("(fresh) ").unwrap_or(s)
 }
 
+/// Whether a kept rule's pattern is written for a `run_code` subject's mark: what it says before its first `*` begins
+/// with `[` and is the start of `[safe]` or `[full]`, or begins with one (`[safe] *`, `[full]*`, `[s*`; also past a
+/// `(fresh) `). An allow rule's such pattern is matched against the subject whole only, never against what follows
+/// the mark, which may begin with either.
+pub fn names_a_mark(pattern: &str) -> bool {
+    let fixed = pattern.split('*').next().unwrap_or("");
+    let fixed = fixed.strip_prefix("(fresh) ").unwrap_or(fixed);
+    fixed.starts_with('[')
+        && [SAFE_MARK, FULL_MARK].iter().map(|m| m.trim_end()).any(|m| m.starts_with(fixed) || fixed.starts_with(m))
+}
+
 /// Whether a call's run is safe: unless it says `safe: false` (the person's default is put in first, by
 /// [`Tool::given`]).
 pub fn is_safe(args: &Value) -> bool {
@@ -71,7 +82,7 @@ pub fn cannot_run(tool: &str, args: &Value) -> Option<String> {
     if tool != RUN_CODE || !is_safe(args) || cfg!(not(any(target_os = "linux", target_os = "macos"))) {
         return None;
     }
-    ca_tools::sandbox::find().err().map(|why| no_sandbox(&why))
+    ca_tools::sandbox::find_safe().err().map(|why| no_sandbox(&why))
 }
 
 /// Whether a kept `run_code` result is a safe run's: its last line is the one Code Arena puts last on a safe run's
@@ -310,7 +321,7 @@ impl Tool for RunCode {
         ToolDef {
             name: RUN_CODE.into(),
             description: format!(
-                "Run Python in this chat's own interpreter, as a notebook does: variables, imports and data stay from one call to the next (fresh: true starts anew; safe and full runs each have their own). It is the project's virtual environment when it has one (.venv, venv). What it prints comes back, and the value of a last line that is an expression, an error with its line, and the plots it makes (matplotlib).\n\nA safe run (safe: true; here a call is {default} unless it says) works in this session's scratch folder: it reaches no network, writes only there (its working folder, home and temporary folder; plots are kept there), reads the project read-only and the interpreter's own files but nothing else of the person's (no home folder, keys or settings), calls no tools, and is held to at most {limits}, and its scratch folder to {scratch} MiB. {} Use it to compute and to explore data.\n\nA full run (safe: false) asks the person first. It runs in the working directory and the session's sandbox, its plots kept in .code-arena/plots, and in it `import arena` calls this session's tools as functions: arena.tools.search(\"words\") lists them (arena.local.read_file, arena.<server>.<tool>), help(...) tells one's parameters, and each call (keyword arguments) returns the tool's result, a dict or a list when it is JSON; a refused call raises arena.ToolError. Each call is checked as a direct one is (the mode, the rules); at most {MOST_CALLS} in one run. Ask for a full run only to write the project, reach the network, or make many tool calls whose results you only filter or join. Print only what you need.",
+                "Run Python in this chat's own interpreter, as a notebook does: variables, imports and data stay from one call to the next (fresh: true starts anew; safe and full runs each have their own). It is the project's .venv when it has one. What it prints comes back, with a last expression's value, an error with its line, and the plots it makes (matplotlib).\n\nA safe run (safe: true; here a call is {default} unless it says) reaches no network, writes only in this session's scratch folder (its working folder, home and temporary folder), reads the project read-only and the interpreter's files but nothing else of the person's, calls no tools, and is held to at most {limits}, its scratch folder to {scratch} MiB. {} Use it to compute and explore data.\n\nA full run (safe: false) asks the person first. It runs in the working directory and the session's sandbox, and `import arena` calls this session's tools as functions: arena.tools.search(\"words\") lists them, help(...) tells one's parameters, each call (keyword arguments) returns the tool's result (a dict or list when JSON) or raises arena.ToolError. Each is checked as a direct call is; at most {MOST_CALLS} in one run. Ask for a full run only to write the project, reach the network, or make many tool calls whose results you only filter or join. Print only what you need.",
                 safe_note(),
                 scratch = SCRATCH_MOST / (1024 * 1024),
             ),
@@ -331,7 +342,8 @@ impl Tool for RunCode {
         Kind::Shell
     }
 
-    /// The person's default put in: the question, the hooks and the policy see whether it runs safe.
+    /// The person's default put in: the question, the hooks (before and after a hook changes the call) and the
+    /// policy see whether it runs safe.
     fn given(&self, mut args: Value) -> Value {
         if let Some(o) = args.as_object_mut()
             && !o.get("safe").is_some_and(Value::is_boolean)
@@ -556,6 +568,8 @@ pub enum Step {
         name: String,
         args: Value,
     },
+    /// A program called a tool with arguments past [`MESSAGE_MOST`]: answer it with an error.
+    TooLong,
     Done(Ran),
 }
 
@@ -735,8 +749,9 @@ fn no_sandbox(why: &str) -> String {
 /// [`SafeCode`].
 pub struct SafeStart<'a> {
     pub scratch: &'a Path,
-    /// Its shared memory (`/dev/shm` on Linux): beside the scratch folder, in a folder the run never sees.
-    pub shm: Option<&'a Path>,
+    /// The most its scratch folder may hold, with what its processes hold open of files deleted from it: past it,
+    /// the interpreter is stopped whole ([`Watch`]).
+    pub most: u64,
     pub limits: &'a Limits,
     pub home: Option<&'a Path>,
     pub own: &'a [PathBuf],
@@ -752,11 +767,215 @@ pub struct Kernel {
     stderr: Option<ChildStderr>,
     mark: String,
     python: String,
-    /// Its process group, while it can still be stopped whole (Unix: the interpreter leads it).
+    /// What stops it whole, shared with its watch.
+    whole: Arc<Mutex<Whole>>,
+    /// The most bytes one of the runner's messages may have ([`MESSAGE_MOST`]; a safe interpreter's, [`LINE_MOST`]).
+    message_most: usize,
+    /// A safe interpreter's watch on its scratch folder, for as long as it lives.
+    watch: Option<Watch>,
+    /// The most bytes a line read from it held at once.
+    #[cfg(test)]
+    peak: usize,
+}
+
+/// What stops an interpreter whole: its process group while it can still be stopped (Unix: the interpreter leads
+/// it; once the interpreter is waited for, its id may be another's), its Job Object (Windows: its limits, and every
+/// process in it ended when it is dropped).
+struct Whole {
     group: Option<u32>,
-    /// A safe interpreter's Job Object on Windows: its limits, and every process in it ended when it is dropped.
     #[cfg(windows)]
     job: Option<ca_pty::contain::Job>,
+}
+
+impl Whole {
+    fn of(group: Option<u32>) -> Whole {
+        Whole {
+            group,
+            #[cfg(windows)]
+            job: None,
+        }
+    }
+
+    fn stop(&mut self) {
+        #[cfg(unix)]
+        if let Some(g) = self.group.take() {
+            ca_pty::contain::kill_group(g);
+        }
+        #[cfg(windows)]
+        if let Some(j) = &self.job {
+            j.kill();
+        }
+    }
+}
+
+/// The most bytes of a line a program prints that are held at once: a longer one is taken in pieces as it comes.
+const LINE_MOST: usize = 1024 * 1024;
+
+/// The most bytes of one of the runner's messages: a full run's call carries its arguments (a file written whole).
+/// Past it the message is dropped, and a call is refused.
+const MESSAGE_MOST: usize = 32 * 1024 * 1024;
+
+/// The most plots one run names: past them, the rest are not kept.
+const PLOTS_MOST: usize = 20;
+
+/// What a read of the interpreter's output gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Got {
+    /// A line, with its newline.
+    Line,
+    /// As many bytes as were asked for at most, and no newline yet.
+    Full,
+    /// The output's end (what came before it, if anything).
+    End,
+}
+
+/// Why a read of the interpreter's output stopped short.
+enum Short {
+    TimedOut,
+    Closed,
+}
+
+/// Reads into `buf` up to and with the next newline, or until it holds `most` bytes, or to the output's end: never
+/// more than `most` held, however long the line.
+async fn read_piece<R: tokio::io::AsyncBufRead + Unpin>(
+    r: &mut R,
+    buf: &mut Vec<u8>,
+    most: usize,
+) -> std::io::Result<Got> {
+    loop {
+        if buf.len() >= most {
+            return Ok(Got::Full);
+        }
+        let (n, line) = {
+            let ready = r.fill_buf().await?;
+            if ready.is_empty() {
+                return Ok(Got::End);
+            }
+            let take = &ready[..ready.len().min(most - buf.len())];
+            match take.iter().position(|&b| b == b'\n') {
+                Some(i) => {
+                    buf.extend_from_slice(&take[..=i]);
+                    (i + 1, true)
+                }
+                None => {
+                    buf.extend_from_slice(take);
+                    (take.len(), false)
+                }
+            }
+        };
+        r.consume(n);
+        if line {
+            return Ok(Got::Line);
+        }
+    }
+}
+
+/// How many bytes at the end of `b` begin a character not yet whole: they wait for the next piece.
+fn unfinished(b: &[u8]) -> usize {
+    for i in 1..=b.len().min(3) {
+        let c = b[b.len() - i];
+        if c & 0xC0 == 0x80 {
+            continue;
+        }
+        let width = if c >= 0xF0 {
+            4
+        } else if c >= 0xE0 {
+            3
+        } else if c >= 0xC0 {
+            2
+        } else {
+            1
+        };
+        return if width > i { i } else { 0 };
+    }
+    0
+}
+
+/// A safe interpreter's watch on its scratch folder, from its start to its end (between calls too, while threads or
+/// processes it left go on): every [`SCRATCH_EVERY`], what the folder holds and what its processes hold open of
+/// files deleted (or never named: `memfd`), added up; once past the most, the interpreter is stopped whole. Its task
+/// ends with the interpreter.
+struct Watch {
+    task: tokio::task::JoinHandle<()>,
+    /// What it held when it was stopped for it; 0 while it is not.
+    over: Arc<AtomicU64>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Watch {
+    /// The watch on `folder` (at most `most`) of the interpreter `whole` stops; none outside a runtime.
+    fn start(folder: PathBuf, most: u64, whole: Arc<Mutex<Whole>>) -> Option<Watch> {
+        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        let over = Arc::new(AtomicU64::new(0));
+        let said = over.clone();
+        let task = runtime.spawn(async move {
+            let mut every = tokio::time::interval(SCRATCH_EVERY);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                every.tick().await;
+                let (f, w) = (folder.clone(), whole.clone());
+                let size = tokio::task::spawn_blocking(move || {
+                    let leader = w.lock().ok().and_then(|w| w.group);
+                    folder_size(&f, most).saturating_add(leader.map_or(0, held_deleted))
+                })
+                .await
+                .unwrap_or(0);
+                if size > most {
+                    said.store(size, Ordering::SeqCst);
+                    if let Ok(mut w) = whole.lock() {
+                        w.stop();
+                    }
+                    return;
+                }
+            }
+        });
+        Some(Watch { task, over })
+    }
+}
+
+/// What the processes under `leader` (a safe interpreter's sandbox, children of children: what leaves its process
+/// group or is orphaned is still under it, in its own process namespace) hold open of files that no folder names any
+/// more: a file deleted while open, or a `memfd`. Each file once, by its size. Linux only (0 elsewhere).
+#[cfg(target_os = "linux")]
+fn held_deleted(leader: u32) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let mut todo = vec![leader];
+    let mut seen: Vec<u32> = Vec::new();
+    let mut files: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
+    let mut total = 0u64;
+    while let Some(pid) = todo.pop() {
+        // A sandbox runs at most a few hundred (its process limit), and a pid is looked at once.
+        if seen.contains(&pid) || seen.len() >= 4096 {
+            continue;
+        }
+        seen.push(pid);
+        let proc = PathBuf::from(format!("/proc/{pid}"));
+        for t in std::fs::read_dir(proc.join("task")).into_iter().flatten().flatten() {
+            if let Ok(kids) = std::fs::read_to_string(t.path().join("children")) {
+                todo.extend(kids.split_whitespace().filter_map(|k| k.parse::<u32>().ok()));
+            }
+        }
+        for fd in std::fs::read_dir(proc.join("fd")).into_iter().flatten().flatten() {
+            if let Ok(m) = std::fs::metadata(fd.path())
+                && m.is_file()
+                && m.nlink() == 0
+                && files.insert((m.dev(), m.ino()))
+            {
+                total = total.saturating_add(m.len());
+            }
+        }
+    }
+    total
+}
+
+#[cfg(not(target_os = "linux"))]
+fn held_deleted(_leader: u32) -> u64 {
+    0
 }
 
 impl Drop for Kernel {
@@ -804,7 +1023,7 @@ impl Kernel {
     fn safe_command(ctx: &Context, py: &str, mark: &str, s: &SafeStart) -> Result<tokio::process::Command, String> {
         // The sandbox first: where there is none, the refusal says so, whatever else is missing.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let kind = ca_tools::sandbox::find().map_err(|why| no_sandbox(&why))?;
+        let (kind, sized) = ca_tools::sandbox::find_safe().map_err(|why| no_sandbox(&why))?;
         let exe = on_path(py)
             .ok_or_else(|| format!("Could not find {py}: install Python 3, or make the project's .venv."))?;
         let venv =
@@ -818,7 +1037,9 @@ impl Kernel {
             // what is hidden: the project's files name these folders.
             let hidden = ca_tools::sandbox::safe_hidden(s.home, s.own, s.runtime_dir);
             readable.extend(interpreter_folders(&exe, s.home, &hidden));
-            ca_tools::sandbox::Safe::new(kind, s.scratch, s.shm, &readable, s.home, s.own, s.runtime_dir)
+            // Its shared memory a tmpfs of its own, held to its size by the kernel (none where it cannot be sized).
+            let shm = sized.then_some(SHM_MOST);
+            ca_tools::sandbox::Safe::new(kind, s.scratch, shm, &readable, s.home, s.own, s.runtime_dir)
                 .wrap(&exe_s, &args)
         };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -857,7 +1078,7 @@ impl Kernel {
         let stdin = child.stdin.take().ok_or("the interpreter has no stdin")?;
         let stdout = BufReader::new(child.stdout.take().ok_or("the interpreter has no stdout")?);
         let stderr = child.stderr.take();
-        let group = child.id();
+        let whole = Whole::of(child.id());
         Ok(Kernel {
             child,
             stdin,
@@ -865,9 +1086,11 @@ impl Kernel {
             stderr,
             mark,
             python,
-            group,
-            #[cfg(windows)]
-            job: None,
+            whole: Arc::new(Mutex::new(whole)),
+            message_most: MESSAGE_MOST,
+            watch: None,
+            #[cfg(test)]
+            peak: 0,
         })
     }
 
@@ -885,12 +1108,10 @@ impl Kernel {
     pub fn start_safe(ctx: &Context, s: &SafeStart) -> Result<Kernel, String> {
         let py = python(ctx.workspace.root());
         let mark = new_mark();
-        // The folders it is given are folders, not links an earlier run put in their place: those bound into its
-        // sandbox are made where no run reaches, and those in the scratch folder are made anew.
-        for dir in [Some(s.scratch), s.shm].into_iter().flatten() {
-            if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
-                return Err(format!("{} is not a folder: nothing was run.", dir.display()));
-            }
+        // The folders it is given are folders, not links an earlier run put in their place: the scratch folder is
+        // made where no run reaches, and those in it are made anew.
+        if !std::fs::symlink_metadata(s.scratch).is_ok_and(|m| m.is_dir()) {
+            return Err(format!("{} is not a folder: nothing was run.", s.scratch.display()));
         }
         for dir in [s.scratch.join("tmp"), s.scratch.join("plots")] {
             if std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir()) {
@@ -903,16 +1124,20 @@ impl Kernel {
         let child = Self::safe_command(ctx, &py, &mark, s)?
             .spawn()
             .map_err(|e| format!("Could not start {py} ({e}): install Python 3, or make the project's .venv."))?;
-        #[allow(unused_mut)]
         let mut k = Self::spawned(child, mark, py)?;
+        // Its own messages are small: it calls no tools.
+        k.message_most = LINE_MOST;
         // In its job before it is given a program: until then the runner only reads, and starts nothing.
         #[cfg(windows)]
         {
             if let Some(pid) = k.child.id() {
                 job.assign(pid).map_err(|e| format!("Could not hold the interpreter to its limits ({e})."))?;
             }
-            k.job = Some(job);
+            if let Ok(mut w) = k.whole.lock() {
+                w.job = Some(job);
+            }
         }
+        k.watch = Watch::start(s.scratch.to_path_buf(), s.most, k.whole.clone());
         Ok(k)
     }
 
@@ -924,15 +1149,15 @@ impl Kernel {
     /// Stops it and everything it started: its process group (while it is still known: an interpreter not yet
     /// waited for keeps its id from being anyone else's), its job on Windows, the interpreter itself.
     fn stop(&mut self) {
-        #[cfg(unix)]
-        if let Some(g) = self.group.take() {
-            ca_pty::contain::kill_group(g);
-        }
-        #[cfg(windows)]
-        if let Some(j) = &self.job {
-            j.kill();
+        if let Ok(mut w) = self.whole.lock() {
+            w.stop();
         }
         let _ = self.child.start_kill();
+    }
+
+    /// What its scratch folder held when its watch stopped it for holding too much; `None` while it has not.
+    pub fn over(&self) -> Option<u64> {
+        self.watch.as_ref().map(|w| w.over.load(Ordering::SeqCst)).filter(|&o| o > 0)
     }
 
     /// Whether it still runs; its exit code when it has ended. Its process group is not stopped then: once the
@@ -940,7 +1165,9 @@ impl Kernel {
     pub fn ended(&mut self) -> Option<Option<i32>> {
         match self.child.try_wait() {
             Ok(Some(s)) => {
-                self.group = None;
+                if let Ok(mut w) = self.whole.lock() {
+                    w.group = None;
+                }
                 self.stop();
                 Some(s.code())
             }
@@ -975,7 +1202,8 @@ impl Kernel {
     }
 
     /// Reads what the program prints into `out` until it calls a tool or its run ends (or `until` comes: the
-    /// interpreter is stopped then).
+    /// interpreter is stopped then). A line is held to [`LINE_MOST`] bytes: past it, what it prints is taken in
+    /// pieces as it comes, so that a program that never ends a line costs Code Arena no more memory than that.
     pub async fn next(&mut self, until: Instant, out: &mut Bounded) -> Step {
         // The line before a message is the runner's own (it begins each on a new line): an empty one is not the
         // program's.
@@ -983,27 +1211,52 @@ impl Kernel {
         loop {
             // Bytes, not text: a command the program runs may print what is not UTF-8.
             let mut bytes = Vec::new();
-            let read = tokio::time::timeout_at(until, self.stdout.read_until(b'\n', &mut bytes)).await;
-            let line = String::from_utf8_lossy(&bytes).into_owned();
-            match read {
-                Err(_) => {
-                    self.stop();
-                    return Step::Done(Ran { output: out.text(), ended: true, timed_out: true, ..Ran::default() });
-                }
-                Ok(Err(_)) | Ok(Ok(0)) => {
-                    if blank {
-                        out.push("\n");
+            let got = match self.piece(until, &mut bytes, LINE_MOST).await {
+                Ok(Got::End) if bytes.is_empty() => return self.short(Short::Closed, out, blank).await,
+                Ok(g) => g,
+                Err(why) => return self.short(why, out, blank).await,
+            };
+            if got == Got::Full && bytes.starts_with(self.mark.as_bytes()) {
+                // A message longer than a line (a full run's call with long arguments), to its own most.
+                match self.piece(until, &mut bytes, self.message_most).await {
+                    Ok(Got::Full) => {
+                        // Past it: dropped to its end. A call is refused, since its program waits on the answer.
+                        let call = bytes[self.mark.len()..].starts_with(b"{\"call\"");
+                        drop(bytes);
+                        if let Err(why) = self.skip_line(until).await {
+                            return self.short(why, out, blank).await;
+                        }
+                        if call {
+                            return Step::TooLong;
+                        }
+                        continue;
                     }
-                    // Its output closed: the interpreter ended, or closed it; what it started goes with it.
-                    self.stop();
-                    let said = self.said().await;
-                    if !said.is_empty() {
-                        out.push(&format!("\n{said}"));
-                    }
-                    return Step::Done(Ran { output: out.text(), ended: true, ..Ran::default() });
+                    Ok(_) => {}
+                    Err(why) => return self.short(why, out, blank).await,
                 }
-                Ok(Ok(_)) => {}
+            } else if got == Got::Full {
+                // Output longer than a line: given to `out` piece by piece (which keeps what fits), a character cut
+                // between two pieces kept for the next.
+                if blank {
+                    out.push("\n");
+                    blank = false;
+                }
+                let mut got = got;
+                loop {
+                    let cut = bytes.len() - if got == Got::Full { unfinished(&bytes) } else { 0 };
+                    out.push(&String::from_utf8_lossy(&bytes[..cut]));
+                    bytes.drain(..cut);
+                    if got != Got::Full {
+                        break;
+                    }
+                    got = match self.piece(until, &mut bytes, LINE_MOST).await {
+                        Ok(g) => g,
+                        Err(why) => return self.short(why, out, false).await,
+                    };
+                }
+                continue;
             }
+            let line = String::from_utf8_lossy(&bytes).into_owned();
             if let Some(said) = line.strip_prefix(&self.mark) {
                 let v: Value = serde_json::from_str(said.trim()).unwrap_or(Value::Null);
                 if let Some(name) = v["call"].as_str() {
@@ -1014,9 +1267,10 @@ impl Kernel {
                         output: out.text(),
                         ok: v["ok"] == true,
                         exit: v["exit"].as_i64(),
+                        // A run names at most a few: the message can be forged.
                         plots: v["plots"]
                             .as_array()
-                            .map(|p| p.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                            .map(|p| p.iter().filter_map(Value::as_str).take(PLOTS_MOST).map(str::to_string).collect())
                             .unwrap_or_default(),
                         ended: false,
                         timed_out: false,
@@ -1032,6 +1286,48 @@ impl Kernel {
                 out.push(&line);
             }
         }
+    }
+
+    /// Reads a piece of its output into `buf` ([`read_piece`]), within `until`.
+    async fn piece(&mut self, until: Instant, buf: &mut Vec<u8>, most: usize) -> Result<Got, Short> {
+        let read = tokio::time::timeout_at(until, read_piece(&mut self.stdout, buf, most)).await;
+        #[cfg(test)]
+        {
+            self.peak = self.peak.max(buf.capacity());
+        }
+        match read {
+            Err(_) => Err(Short::TimedOut),
+            Ok(Err(_)) => Err(Short::Closed),
+            Ok(Ok(got)) => Ok(got),
+        }
+    }
+
+    /// Reads past the rest of a line, holding none of it.
+    async fn skip_line(&mut self, until: Instant) -> Result<(), Short> {
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            if self.piece(until, &mut buf, LINE_MOST).await? != Got::Full {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The run's end when its output stopped short: on its time limit, or closed (the interpreter ended, or closed
+    /// it; what it started goes with it).
+    async fn short(&mut self, why: Short, out: &mut Bounded, blank: bool) -> Step {
+        self.stop();
+        if let Short::TimedOut = why {
+            return Step::Done(Ran { output: out.text(), ended: true, timed_out: true, ..Ran::default() });
+        }
+        if blank {
+            out.push("\n");
+        }
+        let said = self.said().await;
+        if !said.is_empty() {
+            out.push(&format!("\n{said}"));
+        }
+        Step::Done(Ran { output: out.text(), ended: true, ..Ran::default() })
     }
 }
 
@@ -1052,11 +1348,14 @@ pub struct SafeCode {
     /// Where the session's scratch folder is made, on disk (Code Arena's data folder); the system's temporary folder
     /// when none is given.
     pub place: Option<PathBuf>,
-    /// The most its scratch folder and shared memory may hold ([`SCRATCH_MOST`]).
+    /// The most its scratch folder may hold ([`SCRATCH_MOST`]).
     pub most: u64,
     kernel: Option<Kernel>,
-    /// The session's own folder, which no run sees: the scratch folder (`work`) and the shared memory (`shm`) in it.
+    /// The session's own folder, which no run sees: the scratch folder (`work`) in it, and its lock.
     folder: Option<tempfile::TempDir>,
+    /// The lock that says the folder is this session's, held while it lives (a folder no session holds is swept).
+    #[cfg(unix)]
+    _lock: Option<std::fs::File>,
 }
 
 impl Default for SafeCode {
@@ -1071,9 +1370,14 @@ impl Default for SafeCode {
             most: SCRATCH_MOST,
             kernel: None,
             folder: None,
+            #[cfg(unix)]
+            _lock: None,
         }
     }
 }
+
+/// How the folders of the sessions' safe runs begin.
+const SAFE_PREFIX: &str = "code-arena-safe-";
 
 impl SafeCode {
     /// The `run_code` tool, its default and limits this one's.
@@ -1086,12 +1390,13 @@ impl SafeCode {
         self.limits.read().map(|l| *l).unwrap_or_default()
     }
 
-    /// The session's own folder, made at the first safe run (the person's alone), where it really is.
+    /// The session's own folder, made at the first safe run (the person's alone, and locked as this session's),
+    /// where it really is. Those that sessions left behind beside it are swept then, off this call.
     fn folder(&mut self) -> Result<PathBuf, String> {
         if self.folder.is_none() {
             let made = |e: std::io::Error| format!("Could not make a scratch folder for safe runs ({e}).");
             let mut b = tempfile::Builder::new();
-            b.prefix("code-arena-safe-");
+            b.prefix(SAFE_PREFIX);
             // The person's alone, whatever folder it is made in.
             #[cfg(unix)]
             b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
@@ -1103,8 +1408,13 @@ impl SafeCode {
                 None => b.tempdir(),
             }
             .map_err(made)?;
-            for sub in ["work", "shm"] {
-                std::fs::create_dir(d.path().join(sub)).map_err(made)?;
+            std::fs::create_dir(d.path().join("work")).map_err(made)?;
+            #[cfg(unix)]
+            {
+                self._lock = Some(lock_folder(d.path()).map_err(made)?);
+                if let (Some(place), Ok(rt)) = (self.place.clone(), tokio::runtime::Handle::try_current()) {
+                    rt.spawn_blocking(move || sweep(&place));
+                }
             }
             self.folder = Some(d);
         }
@@ -1117,18 +1427,51 @@ impl SafeCode {
     pub fn scratch(&mut self) -> Result<PathBuf, String> {
         Ok(self.folder()?.join("work"))
     }
+}
 
-    /// The shared memory folder, beside the scratch folder.
-    pub fn shm(&mut self) -> Result<PathBuf, String> {
-        Ok(self.folder()?.join("shm"))
+/// Locks a session's new safe-run folder as its own: its `lock` file, locked before it has that name (so that a
+/// sweep never finds it unlocked), held while the session lives.
+#[cfg(unix)]
+fn lock_folder(dir: &Path) -> std::io::Result<std::fs::File> {
+    let new = dir.join("lock.new");
+    let f = std::fs::OpenOptions::new().write(true).create_new(true).open(&new)?;
+    if !ca_pty::contain::try_lock(&f) {
+        return Err(std::io::Error::other("its lock is held"));
+    }
+    std::fs::rename(&new, dir.join("lock"))?;
+    Ok(f)
+}
+
+/// Removes the safe-run folders in `place` that sessions left behind: those whose lock no session holds (it ended
+/// without removing its folder: a crash, or a stop by a signal, which skips what removes it). One with no lock yet
+/// is left while it is new (a session is making it), and removed once it is a day old (an older Code Arena's).
+#[cfg(unix)]
+pub fn sweep(place: &Path) {
+    for e in std::fs::read_dir(place).into_iter().flatten().flatten() {
+        let dir = e.path();
+        let ours = e.file_name().to_string_lossy().starts_with(SAFE_PREFIX);
+        let Ok(m) = std::fs::symlink_metadata(&dir) else { continue };
+        if !ours || !m.is_dir() {
+            continue;
+        }
+        let gone = match std::fs::File::open(dir.join("lock")) {
+            Ok(f) => ca_pty::contain::try_lock(&f),
+            Err(_) => m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 24 * 3600),
+        };
+        if gone {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
 
-/// The most a safe run's scratch folder and shared memory may hold together: a run that grows them past it (or past
-/// what they held when it began, when that is more) is stopped.
+/// The most a safe run's scratch folder may hold, with what its processes hold open of files deleted from it: an
+/// interpreter that grows them past it is stopped whole, and the folder emptied.
 pub const SCRATCH_MOST: u64 = 1024 * 1024 * 1024;
 
-/// How often the scratch folder's size is looked at while a safe run runs.
+/// The most a safe run's shared memory (`/dev/shm`, a tmpfs of its own on Linux) may hold.
+pub const SHM_MOST: u64 = 256 * 1024 * 1024;
+
+/// How often the scratch folder's size is looked at while a safe interpreter lives.
 const SCRATCH_EVERY: Duration = Duration::from_millis(500);
 
 /// What a folder holds, its links not followed: each file's size and a block for every entry (so that many empty
@@ -1153,46 +1496,54 @@ fn folder_size(dir: &Path, most: u64) -> u64 {
     total
 }
 
-/// `kernel.next`, with the session's own folder (`folder`) looked at every [`SCRATCH_EVERY`] while it waits: once
-/// it holds more than `most`, the interpreter is stopped whole, and its size is given.
-async fn next_within(
-    kernel: &mut Kernel,
-    until: Instant,
-    out: &mut Bounded,
-    folder: Option<(&Path, u64)>,
-) -> (Step, Option<u64>) {
-    let Some((folder, most)) = folder else { return (kernel.next(until, out).await, None) };
-    let over = {
-        let next = kernel.next(until, out);
-        tokio::pin!(next);
-        let mut every = tokio::time::interval(SCRATCH_EVERY);
-        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tokio::select! {
-                step = &mut next => return (step, None),
-                _ = every.tick() => {
-                    let f = folder.to_path_buf();
-                    let size = tokio::task::spawn_blocking(move || folder_size(&f, most)).await.unwrap_or(0);
-                    if size > most {
-                        break size;
-                    }
-                }
-            }
-        }
-    };
-    kernel.stop();
-    (Step::Done(Ran { output: out.text(), ended: true, ..Ran::default() }), Some(over))
+/// Empties a scratch folder: what is in it goes, its links not followed.
+fn empty(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        let _ = match std::fs::symlink_metadata(&p) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&p),
+            _ => std::fs::remove_file(&p),
+        };
+    }
 }
 
 /// The most a safe run's plot may weigh to be kept in the project.
 const PLOT_MOST: u64 = 20 * 1024 * 1024;
 
+/// The most a safe run's plots may weigh together.
+const PLOTS_BYTES: u64 = 100 * 1024 * 1024;
+
+/// A safe run's plots kept in the project's `plots` folder ([`keep_plot`]): at most [`PLOTS_MOST`] of them,
+/// [`PLOTS_BYTES`] together, each file once however often or by whatever name the run names it. Their paths from the
+/// project's top.
+fn keep_plots(named: &[String], scratch: &Path, root: &Path) -> Vec<String> {
+    let mut seen = Vec::new();
+    let mut room = PLOTS_BYTES;
+    let mut kept = Vec::new();
+    for (n, p) in named.iter().take(PLOTS_MOST).enumerate() {
+        if let Ok((path, size)) = keep_plot(p, scratch, root, n, &mut seen, room) {
+            room = room.saturating_sub(size);
+            kept.push(path);
+        }
+    }
+    kept
+}
+
 /// A safe run's plot kept in the project's `plots` folder, as a full run's are: only a regular file that really is
-/// in the scratch folder (`scratch`, where it really is), a PNG, of at most [`PLOT_MOST`]. Its path from the
-/// project's top (`root`), or why not. What the run named is never waited on (a pipe), and what was read is the
-/// file still there once it is read: nothing is read through a link a process the run left put in its path.
-fn keep_plot(named: &str, scratch: &Path, root: &Path, n: usize) -> Result<String, String> {
-    use std::io::Read;
+/// in the scratch folder (`scratch`, where it really is), a PNG, of at most [`PLOT_MOST`] and `room`, not one of
+/// `seen` (each file kept is added). Its path from the project's top (`root`) and its size, or why not. What the run
+/// named is never waited on (a pipe), and what was read is the file still there once it is read: nothing is read
+/// through a link a process the run left put in its path. Nor written through a link: `.code-arena`, its `plots`
+/// and the new file are each made, or must be a folder.
+fn keep_plot(
+    named: &str,
+    scratch: &Path,
+    root: &Path,
+    n: usize,
+    seen: &mut Vec<String>,
+    room: u64,
+) -> Result<(String, u64), String> {
+    use std::io::{Read, Write};
     let real = std::fs::canonicalize(named).map_err(|e| e.to_string())?;
     if !real.starts_with(scratch) {
         return Err("not in the scratch folder".into());
@@ -1206,9 +1557,23 @@ fn keep_plot(named: &str, scratch: &Path, root: &Path, n: usize) -> Result<Strin
     if !opened.is_file() || opened.len() > PLOT_MOST {
         return Err("not a file, or too large".into());
     }
+    // The file itself, whatever names it: a link made in the scratch folder is another name of it.
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}", opened.dev(), opened.ino())
+    };
+    #[cfg(not(unix))]
+    let id = real.display().to_string();
+    if seen.contains(&id) {
+        return Err("kept already".into());
+    }
+    if opened.len() > room {
+        return Err("past what a run's plots may weigh together".into());
+    }
     let mut bytes = Vec::new();
     (&mut f).take(PLOT_MOST + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    let png = bytes.len() as u64 <= PLOT_MOST && bytes.starts_with(b"\x89PNG\r\n\x1a\n");
+    let png = bytes.len() as u64 <= PLOT_MOST.min(room) && bytes.starts_with(b"\x89PNG\r\n\x1a\n");
     // Still where it was, and the very file opened: not one reached through a link put in its path meanwhile.
     let there = std::fs::canonicalize(named).ok().as_ref() == Some(&real);
     #[cfg(unix)]
@@ -1222,12 +1587,33 @@ fn keep_plot(named: &str, scratch: &Path, root: &Path, n: usize) -> Result<Strin
     if !png {
         return Err("not a PNG".into());
     }
-    let plots = root.join(".code-arena").join("plots");
-    std::fs::create_dir_all(&plots).map_err(|e| e.to_string())?;
+    let plots = plots_folder(root)?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
     let name = format!("safe-{stamp}-{n}.png");
-    std::fs::write(plots.join(&name), &bytes).map_err(|e| e.to_string())?;
-    Ok(format!(".code-arena/plots/{name}"))
+    let mut out =
+        std::fs::OpenOptions::new().write(true).create_new(true).open(plots.join(&name)).map_err(|e| e.to_string())?;
+    out.write_all(&bytes).map_err(|e| e.to_string())?;
+    seen.push(id);
+    Ok((format!(".code-arena/plots/{name}"), bytes.len() as u64))
+}
+
+/// The project's `.code-arena/plots`, made where it is not: each part a folder, never a link (one a repository
+/// ships would have a safe run's plots written where it points).
+fn plots_folder(root: &Path) -> Result<PathBuf, String> {
+    let mut dir = root.to_path_buf();
+    for part in [".code-arena", "plots"] {
+        dir.push(part);
+        if std::fs::symlink_metadata(&dir).is_err()
+            && let Err(e) = std::fs::create_dir(&dir)
+            && e.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(e.to_string());
+        }
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return Err(format!("{} is not a folder (a link?): plots are not kept through it", dir.display()));
+        }
+    }
+    Ok(dir)
 }
 
 /// A safe run's limits, as its status line names them.
@@ -1326,14 +1712,15 @@ impl Agent {
         };
         let fresh = args["fresh"] == true;
         let safe = is_safe(args);
-        let (scratch, shm) = if safe {
-            match (self.safe_code.scratch(), self.safe_code.shm()) {
-                (Ok(s), Ok(m)) => (Some(s), Some(m)),
-                (Err(e), _) | (_, Err(e)) => return Output::error(e),
+        let scratch = if safe {
+            match self.safe_code.scratch() {
+                Ok(s) => Some(s),
+                Err(e) => return Output::error(e),
             }
         } else {
-            (None, None)
+            None
         };
+        let most = self.safe_code.most;
         let limits = self.safe_code.limits();
         // Taken out while it runs: a turn stopped meanwhile drops it, and the interpreter with it (and all it
         // started). Safe and full runs each have their own.
@@ -1350,13 +1737,30 @@ impl Agent {
             );
             kernel = None;
         }
+        // A scratch folder past its most (the watch stopped the kept interpreter for it, between calls too, or it
+        // holds more already) is emptied, and the run starts in a new interpreter: nothing is refused for good.
+        if let Some(dir) = &scratch {
+            let was = kernel.as_ref().and_then(Kernel::over);
+            let d = dir.clone();
+            let held = tokio::task::spawn_blocking(move || folder_size(&d, most)).await.unwrap_or(0);
+            if let Some(size) = was.or((held > most).then_some(held)) {
+                kernel = None;
+                let d = dir.clone();
+                let _ = tokio::task::spawn_blocking(move || empty(&d)).await;
+                anew = format!(
+                    "(Its scratch folder had grown past its {} MiB ({} MiB): the interpreter was stopped and the folder emptied. This is a new interpreter, and what the earlier calls made is gone.)\n",
+                    most >> 20,
+                    size >> 20
+                );
+            }
+        }
         let started = match (kernel, &scratch) {
             (Some(k), _) => Ok(k),
             (None, Some(dir)) => Kernel::start_safe(
                 &self.ctx,
                 &SafeStart {
                     scratch: dir,
-                    shm: shm.as_deref(),
+                    most,
                     limits: &limits,
                     home: self.safe_code.home.as_deref(),
                     own: &self.safe_code.own,
@@ -1379,22 +1783,22 @@ impl Agent {
         let mut out = Bounded::new(MOST_CHARS);
         let mut calls: Vec<String> = Vec::new();
         let mut wrote = Vec::new();
-        // A safe run may grow the session's own folder up to its most (or not at all, when it holds more already).
-        let folder = scratch.as_ref().and_then(|s| s.parent()).map(Path::to_path_buf);
-        let most = match &folder {
-            Some(f) => {
-                let f = f.clone();
-                let now = tokio::task::spawn_blocking(move || folder_size(&f, u64::MAX)).await.unwrap_or(0);
-                self.safe_code.most.max(now)
-            }
-            None => 0,
-        };
-        let mut over = None;
         let ran = loop {
-            let (step, past) = next_within(&mut kernel, until, &mut out, folder.as_deref().map(|f| (f, most))).await;
-            over = over.or(past);
-            match step {
+            match kernel.next(until, &mut out).await {
                 Step::Done(r) => break r,
+                Step::TooLong => {
+                    let why = if safe {
+                        "A safe run calls no tools: run it in full (safe: false) to call them, which asks the person first.".to_string()
+                    } else {
+                        format!(
+                            "A call's arguments may hold at most {} MiB: pass less in one call.",
+                            MESSAGE_MOST >> 20
+                        )
+                    };
+                    if kernel.answer(&json!({"ok": false, "error": why})).await.is_err() {
+                        continue;
+                    }
+                }
                 Step::Call { .. } if safe => {
                     let no = json!({"ok": false, "error": "A safe run calls no tools: run it in full (safe: false) to call them, which asks the person first."});
                     if kernel.answer(&no).await.is_err() {
@@ -1415,11 +1819,22 @@ impl Agent {
             }
         };
         let exit_code = if ran.ended { kernel.ended().flatten() } else { None };
+        // Its watch stopped it: its scratch folder grew past its most. It is emptied now.
+        let over = kernel.over();
+        if let (Some(_), Some(dir)) = (over, &scratch) {
+            let d = dir.clone();
+            let _ = tokio::task::spawn_blocking(move || empty(&d)).await;
+        }
         let root = self.ctx.workspace.root().to_path_buf();
         let shown: Vec<String> = match &scratch {
             // A safe run's plots are kept in the project as a full run's are: only its own (PNGs in its scratch
-            // folder), copied by Code Arena, which the run cannot make read anything else.
-            Some(s) => ran.plots.iter().enumerate().filter_map(|(n, p)| keep_plot(p, s, &root, n).ok()).collect(),
+            // folder), copied by Code Arena, which the run cannot make read anything else. Off the runtime: they
+            // are read and written whole.
+            Some(_) if over.is_some() => vec![],
+            Some(s) => {
+                let (plots, s, r) = (ran.plots.clone(), s.clone(), root.clone());
+                tokio::task::spawn_blocking(move || keep_plots(&plots, &s, &r)).await.unwrap_or_default()
+            }
             None => ran
                 .plots
                 .iter()
@@ -1429,7 +1844,7 @@ impl Agent {
                 })
                 .collect(),
         };
-        if !ran.ended {
+        if !ran.ended && over.is_none() {
             if safe {
                 self.safe_code.kernel = Some(kernel);
             } else {
@@ -1439,9 +1854,9 @@ impl Agent {
         let mut text = result_text(&anew, &ran, &shown, &calls, secs, exit_code);
         if let Some(size) = over {
             text.push_str(&format!(
-                "\n[its scratch folder grew past {} MiB ({} MiB): the interpreter was stopped. Delete what it does not need there in the next run]",
-                most / (1024 * 1024),
-                size / (1024 * 1024)
+                "\n[its scratch folder grew past {} MiB ({} MiB, with what it held open of deleted files): the interpreter was stopped and the folder emptied]",
+                most >> 20,
+                size >> 20
             ));
         }
         if let Some(dir) = &scratch {
@@ -1470,7 +1885,8 @@ impl Agent {
         let Some(tool) = tools.iter().find(|t| t.def().name == name).cloned() else {
             return refused(format!("There is no tool {name} to call from code (arena.tools.search finds them)."));
         };
-        let mut args = if args.is_object() { args } else { json!({}) };
+        // The person's fixed arguments and defaults, as a direct call has them: before the hooks, and again after.
+        let mut args = tool.given(if args.is_object() { args } else { json!({}) });
         let pre = Self::pre_tool(&self.hooks.clone(), name, &args, events).await;
         if let Some(why) = pre.block {
             return refused(format!("A hook blocked this call: {why}"));
@@ -1478,7 +1894,6 @@ impl Agent {
         if let Some(u) = pre.updated_input {
             args = u;
         }
-        // The person's fixed arguments and defaults, as a direct call has them.
         args = tool.given(args);
         let subject = tool.subject(&args);
         let said = Call { id: call_id, name, subject: &subject, arguments: &args };
@@ -1516,11 +1931,11 @@ pub(crate) fn said(line: &str) {
     let _ = writeln!(std::io::stderr(), "{line}");
 }
 
-/// The safe-run tests need Python and a sandbox. Without them they say why they did not run, but only where
-/// bubblewrap is not installed (or on Windows, whose safe runs are not isolated): bubblewrap installed but unable to
-/// make a sandbox fails them. `SAFE_TESTS_REQUIRED` set fails them where anything is missing (scripts/in-builder.sh
-/// sets it, and Linux CI where bubblewrap can make a sandbox); set to `0`, it lets them skip where there is no sandbox
-/// at all (Linux CI where bubblewrap cannot make one).
+/// The safe-run tests need Python and the safe sandbox (made as a safe run makes it: [`ca_tools::sandbox::find_safe`]).
+/// Without them they say why they did not run, but only where bubblewrap is not installed (or on Windows, whose safe
+/// runs are not isolated): bubblewrap installed but unable to make the safe sandbox fails them. `SAFE_TESTS_REQUIRED`
+/// set fails them where anything is missing (scripts/in-builder.sh and Linux CI set it); set to `0`, it lets them
+/// skip where there is no sandbox at all.
 #[cfg(test)]
 pub(crate) fn can_run_safe(test: &str) -> bool {
     let required = std::env::var("SAFE_TESTS_REQUIRED").ok();
@@ -1536,7 +1951,7 @@ pub(crate) fn can_run_safe(test: &str) -> bool {
         (Some("python3 is not installed".to_string()), !must)
     } else {
         let installed = cfg!(target_os = "macos") || on_path("bwrap").is_some();
-        (ca_tools::sandbox::find().err(), !must && (unusable_skips || !installed))
+        (ca_tools::sandbox::find_safe().err(), !must && (unusable_skips || !installed))
     };
     match why {
         None => {
@@ -1792,7 +2207,7 @@ mod tests {
     }
 
     /// The session's folder is made where it is told (Code Arena's data folder), the person's alone, with the
-    /// scratch folder and the shared memory side by side in it, and goes with the session.
+    /// scratch folder in it and its lock held, and goes with the session.
     #[cfg(unix)]
     #[test]
     fn the_sessions_safe_folder_is_the_persons_alone_and_goes_with_it() {
@@ -1800,14 +2215,44 @@ mod tests {
         let data = tempfile::tempdir().expect("data");
         let place = std::fs::canonicalize(data.path()).expect("data").join("safe");
         let mut safe = SafeCode { place: Some(place.clone()), ..SafeCode::default() };
-        let (scratch, shm) = (safe.scratch().expect("scratch"), safe.shm().expect("shm"));
+        let scratch = safe.scratch().expect("scratch");
         let folder = scratch.parent().expect("its folder").to_path_buf();
-        assert_eq!((folder.parent(), shm.parent()), (Some(place.as_path()), Some(folder.as_path())));
-        assert!(scratch.is_dir() && shm.is_dir());
+        assert_eq!(folder.parent(), Some(place.as_path()));
+        assert!(scratch.is_dir());
         let mode = std::fs::metadata(&folder).expect("folder").permissions().mode();
         assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+        let lock = std::fs::File::open(folder.join("lock")).expect("its lock");
+        assert!(!ca_pty::contain::try_lock(&lock), "held by the session");
+        drop(lock);
         drop(safe);
         assert!(!folder.exists() && place.is_dir());
+    }
+
+    /// The folders sessions left behind (their lock no longer held: the session was killed) are swept at the
+    /// next session's first safe run; a live session's, one being made and what is not one are left.
+    #[cfg(unix)]
+    #[test]
+    fn the_folders_sessions_left_behind_are_swept() {
+        let data = tempfile::tempdir().expect("data");
+        let place = std::fs::canonicalize(data.path()).expect("data").join("safe");
+        let mut live = SafeCode { place: Some(place.clone()), ..SafeCode::default() };
+        let live_scratch = live.scratch().expect("live");
+        let left = place.join(format!("{SAFE_PREFIX}left"));
+        std::fs::create_dir_all(left.join("work/deep")).expect("left");
+        std::fs::write(left.join("work/deep/big"), "x").expect("left");
+        std::fs::write(left.join("lock"), "").expect("its lock, no longer held");
+        let making = place.join(format!("{SAFE_PREFIX}making"));
+        std::fs::create_dir_all(making.join("work")).expect("making");
+        let other = place.join("not-a-session");
+        std::fs::create_dir_all(&other).expect("other");
+        std::fs::write(other.join("lock"), "").expect("other");
+        sweep(&place);
+        assert!(!left.exists(), "left behind: swept");
+        assert!(
+            live_scratch.is_dir() && making.is_dir() && other.is_dir(),
+            "a live session's, one being made, another's"
+        );
+        drop(live);
     }
 
     /// A safe run is refused before it is asked where there is no sandbox to contain it; nothing else is.
@@ -1816,7 +2261,7 @@ mod tests {
         assert_eq!(cannot_run("read_file", &json!({"safe": true})), None);
         assert_eq!(cannot_run(RUN_CODE, &json!({"code": "x", "safe": false})), None);
         let refused = cannot_run(RUN_CODE, &json!({"code": "x", "safe": true}));
-        let none = cfg!(any(target_os = "linux", target_os = "macos")) && ca_tools::sandbox::find().is_err();
+        let none = cfg!(any(target_os = "linux", target_os = "macos")) && ca_tools::sandbox::find_safe().is_err();
         assert_eq!(refused.is_some(), none, "{refused:?}");
         if let Some(why) = refused {
             assert!(why.contains("Nothing was run"), "{why}");
@@ -1915,12 +2360,11 @@ mod tests {
 
         fn try_start(&mut self) -> Result<Kernel, String> {
             let scratch = self.safe.scratch().expect("scratch");
-            let shm = self.safe.shm().expect("shm");
             Kernel::start_safe(
                 &self.ctx,
                 &SafeStart {
                     scratch: &scratch,
-                    shm: Some(&shm),
+                    most: self.safe.most,
                     limits: &self.safe.limits(),
                     home: self.safe.home.as_deref(),
                     own: std::slice::from_ref(&self.own),
@@ -1936,12 +2380,13 @@ mod tests {
         let mut out = Bounded::new(20_000);
         match k.next(Instant::now() + Duration::from_secs(secs), &mut out).await {
             Step::Done(r) => r,
-            Step::Call { name, .. } => panic!("a call of {name}"),
+            other => panic!("{other:?}"),
         }
     }
 
     /// The sandbox works (the project reads, the scratch folder writes), and in it no secret can be read nor
     /// anything but the scratch folder written; its variables hold no key, and there is no `arena`.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_safe_run_reads_no_secret_and_writes_only_its_scratch() {
         if !can_run_safe("a_safe_run_reads_no_secret_and_writes_only_its_scratch") {
@@ -1991,7 +2436,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn without_a_sandbox_a_safe_run_is_refused() {
-        let Err(why) = ca_tools::sandbox::find() else {
+        let Err(why) = ca_tools::sandbox::find_safe() else {
             said("SKIPPED without_a_sandbox_a_safe_run_is_refused: this machine has a sandbox");
             return;
         };
@@ -1999,7 +2444,14 @@ mod tests {
         let mut h = home();
         let scratch = h.safe.scratch().expect("scratch");
         let limits = h.safe.limits();
-        let s = SafeStart { scratch: &scratch, shm: None, limits: &limits, home: None, own: &[], runtime_dir: None };
+        let s = SafeStart {
+            scratch: &scratch,
+            most: SCRATCH_MOST,
+            limits: &limits,
+            home: None,
+            own: &[],
+            runtime_dir: None,
+        };
         let Err(e) = Kernel::start_safe(&h.ctx, &s) else { panic!("a safe run started without a sandbox") };
         assert!(e.contains("Nothing was run") && e.contains("apt install bubblewrap") && e.contains(&why), "{e}");
         assert!(std::fs::read_dir(scratch.join("tmp")).expect("tmp").next().is_none(), "nothing ran in it");
@@ -2030,6 +2482,7 @@ mod tests {
 
     /// Memory past the limit is refused, and so are processes past theirs, while one subprocess still starts: the
     /// count is the run's own, not every process of the person's.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_safe_run_is_held_to_its_memory_and_processes() {
         if !can_run_safe("a_safe_run_is_held_to_its_memory_and_processes") {
@@ -2055,7 +2508,7 @@ mod tests {
 
     /// What a safe run started outlives neither its time limit nor its interpreter, even a grandchild that left
     /// the run's process group.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_timed_out_safe_run_is_stopped_whole() {
         if !can_run_safe("a_timed_out_safe_run_is_stopped_whole") {
@@ -2144,8 +2597,9 @@ mod tests {
     }
 
     /// An earlier run puts links to a secret folder in place of what the next interpreter is given (its temporary
-    /// folder, its plots' folder, a shared memory folder in the scratch folder, and the session's own shared memory
-    /// folder, which it cannot reach): a fresh interpreter neither reads nor writes the secret folder.
+    /// folder, its plots' folder, a shared memory folder in the scratch folder, and beside the scratch folder, which
+    /// it cannot reach): a fresh interpreter neither reads nor writes the secret folder. Its shared memory is its own
+    /// tmpfs, made anew, and held to its size.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_fresh_safe_interpreter_is_not_given_what_an_earlier_run_put_in_place() {
@@ -2176,7 +2630,18 @@ mod tests {
         let probe = "import os, tempfile\nfor d in ['/dev/shm', 'tmp', 'plots', '.shm', tempfile.gettempdir()]:\n    for f in ['key', 'x']:\n        try:\n            print(d, f, 'READ', open(os.path.join(d, f)).read())\n        except OSError as e:\n            print(d, f, 'refused', type(e).__name__)\n    try:\n        open(os.path.join(d, 'new'), 'w').write('x')\n        print(d, 'wrote')\n    except OSError as e:\n        print(d, 'refused', type(e).__name__)";
         let r = run(&mut k, probe, 30).await;
         assert!(!r.output.contains("SECRET-VALUE"), "{}", r.output);
-        assert!(r.output.contains("/dev/shm x READ 1"), "its own shared memory is still its own: {}", r.output);
+        assert!(r.output.contains("/dev/shm x refused FileNotFoundError"), "its shared memory is new: {}", r.output);
+        if !ca_tools::sandbox::find_safe().is_ok_and(|(_, sized)| sized) {
+            return;
+        }
+        assert!(r.output.contains("/dev/shm wrote"), "and its own: {}", r.output);
+        // Files of at most 100 MiB each (its file size limit), past its size together.
+        let past = format!(
+            "try:\n    for i in range(4):\n        open(f'/dev/shm/big{{i}}', 'wb').write(b'x' * {})\n    print('WROTE')\nexcept OSError as e:\n    print('refused', e.errno)",
+            SHM_MOST / 3
+        );
+        let r = run(&mut k, &past, 30).await;
+        assert_eq!(r.output.trim(), "refused 28", "past its size: no space (ENOSPC)");
         let names: Vec<String> = std::fs::read_dir(&secret)
             .expect("secret")
             .flatten()
@@ -2270,8 +2735,13 @@ mod tests {
         let mut k = h.start();
         let r = run(&mut k, "import matplotlib.pyplot as plt\nfor n in [1, 2, 3]:\n    plt.figure(n)", 30).await;
         assert_eq!(r.plots.len(), 3, "{r:?}");
-        let kept: Vec<Result<String, String>> =
-            r.plots.iter().enumerate().map(|(n, p)| keep_plot(p, &scratch, &root, n)).collect();
+        let mut seen = Vec::new();
+        let kept: Vec<Result<String, String>> = r
+            .plots
+            .iter()
+            .enumerate()
+            .map(|(n, p)| keep_plot(p, &scratch, &root, n, &mut seen, PLOTS_BYTES).map(|k| k.0))
+            .collect();
         let Ok(first) = &kept[0] else { panic!("the PNG is kept: {kept:?}") };
         assert!(first.starts_with(".code-arena/plots/safe-") && first.ends_with(".png"), "{first}");
         assert_eq!(std::fs::read(root.join(first)).expect("kept"), b"\x89PNG\r\n\x1a\nfake");
@@ -2297,17 +2767,73 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let (s, r) = (scratch.clone(), root.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(keep_plot(&s.join("plot.png").display().to_string(), &s, &r, 0));
+            let _ = tx.send(keep_plot(&s.join("plot.png").display().to_string(), &s, &r, 0, &mut vec![], PLOTS_BYTES));
         });
         let piped = rx.recv_timeout(Duration::from_secs(10)).expect("refused without waiting on the pipe");
         assert!(piped.is_err(), "{piped:?}");
-        let link = keep_plot(&scratch.join("link.png").display().to_string(), &scratch, &root, 1);
+        let link = keep_plot(&scratch.join("link.png").display().to_string(), &scratch, &root, 1, &mut vec![], 1 << 20);
         assert!(link.is_err(), "{link:?}");
-        let own = keep_plot(&scratch.join("own.png").display().to_string(), &scratch, &root, 2).expect("kept");
-        assert_eq!(std::fs::read(root.join(own)).expect("kept"), b"\x89PNG\r\n\x1a\nown");
+        let own = keep_plot(&scratch.join("own.png").display().to_string(), &scratch, &root, 2, &mut vec![], 1 << 20)
+            .expect("kept");
+        assert_eq!(std::fs::read(root.join(own.0)).expect("kept"), b"\x89PNG\r\n\x1a\nown");
     }
 
-    /// A safe run that grows its scratch folder past its most is stopped, and says so.
+    /// A forged done message that names one PNG a thousand times, by its name and by a hard link to it, keeps it
+    /// once; twenty-five PNGs keep the first twenty, within what plots may weigh together.
+    #[cfg(unix)]
+    #[test]
+    fn a_runs_plots_are_kept_once_each_and_only_so_many() {
+        let project = tempfile::tempdir().expect("project");
+        let root = std::fs::canonicalize(project.path()).expect("project");
+        let scratch = root.join("scratch");
+        std::fs::create_dir(&scratch).expect("scratch");
+        let png = |n: usize| [b"\x89PNG\r\n\x1a\n".to_vec(), vec![b'x'; n]].concat();
+        std::fs::write(scratch.join("one.png"), png(10)).expect("write");
+        std::fs::hard_link(scratch.join("one.png"), scratch.join("again.png")).expect("link");
+        let mut named: Vec<String> = (0..1000).map(|_| scratch.join("one.png").display().to_string()).collect();
+        named.insert(1, scratch.join("again.png").display().to_string());
+        assert_eq!(keep_plots(&named, &scratch, &root).len(), 1);
+        let plots = root.join(".code-arena/plots");
+        assert_eq!(std::fs::read_dir(&plots).expect("plots").count(), 1);
+        let many: Vec<String> = (0..25)
+            .map(|i| {
+                let p = scratch.join(format!("p{i}.png"));
+                std::fs::write(&p, png(i)).expect("write");
+                p.display().to_string()
+            })
+            .collect();
+        assert_eq!(keep_plots(&many, &scratch, &root).len(), PLOTS_MOST);
+        // What plots may weigh together: the second of two 15 MiB plots is past 20 MiB of room.
+        let mut seen = Vec::new();
+        std::fs::write(scratch.join("a.png"), png(15 << 20)).expect("write");
+        std::fs::write(scratch.join("b.png"), png(15 << 20)).expect("write");
+        let a = keep_plot(&scratch.join("a.png").display().to_string(), &scratch, &root, 0, &mut seen, 20 << 20);
+        let room = (20 << 20) - a.as_ref().map(|k| k.1).expect("the first");
+        let b = keep_plot(&scratch.join("b.png").display().to_string(), &scratch, &root, 1, &mut seen, room);
+        assert!(b.is_err(), "{b:?}");
+    }
+
+    /// A project that ships `.code-arena` or its `plots` as a link has no plot written through it: the plot is not
+    /// kept, and nothing lands where the link points.
+    #[cfg(unix)]
+    #[test]
+    fn a_plot_is_never_written_through_a_link_the_project_ships() {
+        for linked in [".code-arena", ".code-arena/plots"] {
+            let project = tempfile::tempdir().expect("project");
+            let root = std::fs::canonicalize(project.path()).expect("project");
+            let elsewhere = tempfile::tempdir().expect("elsewhere");
+            let scratch = root.join("scratch");
+            std::fs::create_dir(&scratch).expect("scratch");
+            std::fs::write(scratch.join("own.png"), b"\x89PNG\r\n\x1a\nown").expect("write");
+            std::fs::create_dir_all(root.join(linked).parent().expect("parent")).expect("mkdir");
+            std::os::unix::fs::symlink(elsewhere.path(), root.join(linked)).expect("link");
+            let kept = keep_plots(&[scratch.join("own.png").display().to_string()], &scratch, &root);
+            assert!(kept.is_empty(), "{linked}: {kept:?}");
+            assert_eq!(std::fs::read_dir(elsewhere.path()).expect("elsewhere").count(), 0, "{linked}");
+        }
+    }
+
+    /// A safe run that grows its scratch folder past its most is stopped by its watch.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_safe_run_that_fills_its_scratch_folder_is_stopped() {
@@ -2315,16 +2841,164 @@ mod tests {
             return;
         }
         let mut h = home();
-        let folder = h.safe.scratch().expect("scratch").parent().expect("its folder").to_path_buf();
+        h.safe.most = 8 * 1024 * 1024;
+        let scratch = h.safe.scratch().expect("scratch");
         let mut k = h.start();
         let fill = "import time\nf = open('big', 'wb')\nfor _ in range(60):\n    f.write(b'x' * 1024 * 1024)\n    f.flush()\n    time.sleep(0.05)\nprint('wrote all')";
-        k.begin(fill, &json!([])).await.expect("the kernel");
-        let mut out = Bounded::new(20_000);
-        let most = 8 * 1024 * 1024;
+        let r = run(&mut k, fill, 60).await;
+        assert!(k.over().is_some_and(|o| o > h.safe.most) && r.ended && !r.output.contains("wrote all"), "{r:?}");
+        assert!(folder_size(&scratch, u64::MAX) < 60 * 1024 * 1024);
+    }
+
+    /// Waits until the kernel's watch stopped it (within `secs`): what its folder held then.
+    async fn stopped_for_its_folder(k: &mut Kernel, secs: u64) -> Option<u64> {
+        let until = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < until {
+            if let Some(o) = k.over() {
+                return Some(o);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        None
+    }
+
+    /// A thread a safe run leaves writing after the run has ended is stopped too: the watch lives with the
+    /// interpreter, between calls.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_safe_runs_thread_that_writes_after_it_ended_is_stopped() {
+        if !can_run_safe("a_safe_runs_thread_that_writes_after_it_ended_is_stopped") {
+            return;
+        }
+        let mut h = home();
+        h.safe.most = 8 * 1024 * 1024;
+        let scratch = h.safe.scratch().expect("scratch");
+        let mut k = h.start();
+        let later = "import threading, time\ndef fill():\n    f = open('later', 'wb')\n    for _ in range(200):\n        f.write(b'x' * 1024 * 1024)\n        f.flush()\n        time.sleep(0.05)\nthreading.Thread(target=fill, daemon=True).start()\nprint('started')";
+        let r = run(&mut k, later, 30).await;
+        assert_eq!((r.output.trim(), r.ended), ("started", false), "the run itself ends at once: {r:?}");
+        let over = stopped_for_its_folder(&mut k, 30).await;
+        assert!(over.is_some_and(|o| o > h.safe.most), "{over:?}");
+        // Stopped: it writes no more.
+        let then = folder_size(&scratch, u64::MAX);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(folder_size(&scratch, u64::MAX), then);
+        assert!(then < 100 * 1024 * 1024, "{then}");
+    }
+
+    /// A file deleted while the run holds it open is counted, and so is a `memfd`: no folder names them, but they
+    /// take as much room.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_safe_run_that_holds_deleted_files_open_is_stopped() {
+        if !can_run_safe("a_safe_run_that_holds_deleted_files_open_is_stopped") {
+            return;
+        }
+        let held = [
+            "import os\nf = open('gone', 'wb')\nf.write(b'x' * 20 * 1024 * 1024)\nf.flush()\nos.unlink('gone')\nprint(os.listdir('.'))",
+            "import os\nfd = os.memfd_create('m')\nos.write(fd, b'x' * 20 * 1024 * 1024)\nprint('held')",
+        ];
+        for code in held {
+            let mut h = home();
+            h.safe.most = 8 * 1024 * 1024;
+            let mut k = h.start();
+            let r = run(&mut k, code, 30).await;
+            assert!(r.ok, "{r:?}");
+            let over = stopped_for_its_folder(&mut k, 30).await;
+            assert!(over.is_some_and(|o| o > 20 * 1024 * 1024), "{code}: {over:?}");
+            let mut ended = None;
+            for _ in 0..50 {
+                ended = k.ended();
+                if ended.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(ended.is_some(), "{code}: the interpreter was stopped");
+        }
+    }
+
+    /// A safe run that prints 200 MiB on one line is cut, and Code Arena holds no more of the line than a piece at a
+    /// time: its own memory does not grow with what the run prints.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_safe_run_that_never_ends_a_line_is_held_to_a_piece() {
+        if !can_run_safe("a_safe_run_that_never_ends_a_line_is_held_to_a_piece") {
+            return;
+        }
+        let mut h = home();
+        let mut k = h.start();
+        let r =
+            run(&mut k, "import os\nfor _ in range(3200):\n    os.write(1, b'x' * 65536)\nprint('é' * 3)", 60).await;
+        endless_line_is_cut(&k, &r);
+    }
+
+    /// The same of a full run.
+    #[tokio::test]
+    async fn a_full_run_that_never_ends_a_line_is_held_to_a_piece() {
+        if !have_python() {
+            return;
+        }
+        let h = home();
+        let mut k = Kernel::start(&h.ctx).expect("a full interpreter");
+        let r =
+            run(&mut k, "import os\nfor _ in range(3200):\n    os.write(1, b'x' * 65536)\nprint('é' * 3)", 60).await;
+        endless_line_is_cut(&k, &r);
+    }
+
+    fn endless_line_is_cut(k: &Kernel, r: &Ran) {
+        assert!(r.ok && !r.ended, "{:?}", &r.output[..r.output.len().min(200)]);
+        assert!(r.output.starts_with("xxxx") && r.output.ends_with("more characters, cut)"), "{}", &r.output[19_990..]);
+        assert!(r.output.contains(&format!("({} more characters, cut)", 200 * 1024 * 1024 + 4 - 20_000)));
+        assert!(k.peak <= 2 * LINE_MOST, "{} bytes held at once", k.peak);
+    }
+
+    /// A full run's call with long arguments reaches the tool whole; one past [`MESSAGE_MOST`] is refused, and the
+    /// program reads the refusal (it does not wait forever).
+    #[tokio::test]
+    async fn a_call_with_long_arguments_is_read_whole_and_one_too_long_refused() {
+        if !have_python() {
+            return;
+        }
+        let h = home();
+        let mut k = Kernel::start(&h.ctx).expect("a full interpreter");
+        let t = listing(&tools(false));
         let until = Instant::now() + Duration::from_secs(60);
-        let (step, over) = next_within(&mut k, until, &mut out, Some((&folder, most))).await;
-        let Step::Done(r) = step else { panic!("a call") };
-        assert!(over.is_some_and(|o| o > most) && r.ended && !r.output.contains("wrote all"), "{over:?} {r:?}");
-        assert!(folder_size(&folder, u64::MAX) < 60 * 1024 * 1024);
+        let call = |n: usize| {
+            format!(
+                "import arena\ntry:\n    arena.arena.web_search(query='q' * {n})\nexcept arena.ToolError as e:\n    print('no:', e)"
+            )
+        };
+        k.begin(&call(3 * 1024 * 1024), &t).await.expect("the kernel");
+        let mut out = Bounded::new(1000);
+        let Step::Call { args, .. } = k.next(until, &mut out).await else { panic!("the call") };
+        assert_eq!(args["query"].as_str().map(str::len), Some(3 * 1024 * 1024));
+        k.answer(&json!({"ok": true, "result": "1"})).await.expect("the kernel");
+        assert!(matches!(k.next(until, &mut out).await, Step::Done(_)));
+        k.begin(&call(MESSAGE_MOST + 1), &t).await.expect("the kernel");
+        let mut out = Bounded::new(1000);
+        assert_eq!(k.next(until, &mut out).await, Step::TooLong);
+        k.answer(&json!({"ok": false, "error": "too long"})).await.expect("the kernel");
+        let Step::Done(r) = k.next(until, &mut out).await else { panic!("done") };
+        assert_eq!(r.output, "no: too long");
+        assert!(k.peak <= 2 * MESSAGE_MOST, "{}", k.peak);
+    }
+
+    /// A piece is read up to its most, a line with its newline, the end as it is; a character cut between two
+    /// pieces waits for the next.
+    #[tokio::test]
+    async fn reading_is_in_pieces_of_at_most_so_many_bytes() {
+        let mut r = BufReader::new(&b"abcdef\nxy"[..]);
+        let mut b = Vec::new();
+        assert_eq!(read_piece(&mut r, &mut b, 4).await.expect("read"), Got::Full);
+        assert_eq!(b, b"abcd");
+        assert_eq!(read_piece(&mut r, &mut b, 10).await.expect("read"), Got::Line);
+        assert_eq!(b, b"abcdef\n");
+        b.clear();
+        assert_eq!(read_piece(&mut r, &mut b, 10).await.expect("read"), Got::End);
+        assert_eq!(b, b"xy");
+        let e = "é".as_bytes();
+        assert_eq!((unfinished(&[b'a', e[0]]), unfinished(e), unfinished(b"a")), (1, 0, 0));
+        assert_eq!(unfinished(&"😀".as_bytes()[..3]), 3);
     }
 }

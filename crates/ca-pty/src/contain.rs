@@ -88,6 +88,17 @@ pub fn kill_group(pid: u32) {
     }
 }
 
+/// Takes `f`'s exclusive lock without waiting: whether it was free. The lock is held while the file is open, and
+/// goes with this process however it ends (a session's safe-run folder is told left behind by it).
+#[cfg(unix)]
+pub fn try_lock(f: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: flock takes a descriptor `f` owns for the call, and touches no memory.
+    #[allow(unsafe_code)]
+    let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    r == 0
+}
+
 /// Opens a file a contained program named, to read: only a regular file, its last part not a link, and never
 /// waiting on what is not a file (a pipe it named would hold the opener until something writes it).
 #[cfg(unix)]

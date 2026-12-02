@@ -11,17 +11,28 @@ Safe and full runs each have their own interpreter: what one defines the other d
 - **No network.** No connection, not even to this machine's own ports, and no name lookups.
 - **Writes only in its scratch folder.** Each session has one, made on disk in Code Arena's data folder at the
   first safe run (`safe/code-arena-safe-…/work`, the system's temporary folder when there is no data folder) and
-  removed when the session ends; one a session left behind (it did not end: a crash) stays there until removed by
-  hand. It is the run's working folder, its home (`HOME`), its temporary folder (`TMPDIR`) and where its plots are
-  made. Its shared memory (`/dev/shm` on Linux) is a folder beside it that the run cannot see the rest of, so a run
-  cannot put a link in its place for the next interpreter to be given.
-- **At most 1 GiB in its scratch folder.** The scratch folder and the shared memory together: a run that grows them
-  past it (or past what they held when it began, when that was more) is stopped whole, and its result says so. They
-  are looked at every half second, so a run may pass the limit by what it writes in that time.
+  removed when the session ends. The session holds a lock on it while it lives; one a session left behind (a crash,
+  or a stop by a signal) is removed at the next session's first safe run. It is the run's working folder, its home
+  (`HOME`), its temporary folder (`TMPDIR`) and where its plots are made.
+- **Its shared memory is its own.** On Linux `/dev/shm` is a tmpfs made anew for each interpreter, of at most
+  256 MiB (the kernel holds it to that). Where bubblewrap is too old to size one (before 0.7), `/dev/shm` is an
+  empty folder it cannot write.
+- **At most 1 GiB in its scratch folder.** What the folder holds, with what the interpreter's processes hold open
+  of files deleted from it (and `memfd`s), is looked at every half second for as long as the interpreter lives,
+  between calls too (a thread or a process the run left goes on writing). Past 1 GiB the interpreter is stopped
+  whole and the folder emptied, and the result says so; the next call starts a new interpreter in the empty
+  folder. A folder found over 1 GiB when a call begins is emptied the same way. This is a watch, not a quota: no
+  unprivileged program can set a disk quota, so a run may pass the limit by what it writes in half a second
+  before it is stopped (at most 100 MiB a file), and what it maps of a deleted file without holding it open is
+  not counted (its memory limit bounds it).
 - **Its plots are kept in the project, as a full run's are.** Code Arena copies each one into `.code-arena/plots`
   (also in plan mode) and the result names it there: only a PNG of at most 20 MiB that really is in the scratch
   folder, never a link out of it, nor a pipe it names (Code Arena never waits on one). The file read is the one
   still at that path once it is read, so a process the run left cannot swap a folder of the path for a link meanwhile.
+  Each file is kept once however often the run names it, at most 20 plots and 100 MiB a run, and none is written
+  where the project's `.code-arena` or `.code-arena/plots` is a link (a repository could ship one).
+- **What it prints costs Code Arena little.** A line is read in pieces of at most 1 MiB, so a run that prints
+  without ever ending a line is cut as any long output is, without Code Arena holding all of it.
 - **Reads the project read-only, and the interpreter's own files.** That is the system's folders (`/usr`, `/etc`,
   `/opt`, …), the project's virtual environment and the Python it was made from. Those last two are named by the
   project's own files (`.venv/pyvenv.cfg`'s `home`, the link `.venv/bin/python`), so each is read only where it is a
@@ -60,12 +71,17 @@ On Linux a safe run is contained, so:
 - in plan mode it runs (it cannot change the project);
 - in yolo mode it runs, as every call does.
 
-A kept deny rule, Configure Tools' **Ask** and the hooks hold as for any call. A rule's pattern is matched
-against the program (`run_code(import os*)`), against the subject with its mark (`run_code([full] *)`) and against
-what follows the mark (`run_code((fresh)*)`).
+A kept deny rule, Configure Tools' **Ask** and the hooks hold as for any call. A PreToolUse hook sees `safe` in
+`tool_input` as the call runs: the person's default is put in before the hook is asked (and again after a hook
+changes the call). A rule's pattern is matched
+against the program (`run_code(import os*)`) and against what follows the mark (`run_code((fresh)*)`). A pattern
+that begins with a mark (`run_code([safe] *)`, `run_code([full]*)`) is matched against the subject whole, mark
+first: an allow rule for safe runs never passes a full run whose program begins `[safe] ` (which is valid Python).
+A deny rule's pattern is also tried against the subject whole.
 
 **A deny rule for reading files makes a safe run ask.** A safe run reads the whole project, so where a kept rule
-denies `read_file` or `grep` (`read_file(.env*)`, say), it would read what the rule keeps from the model. There a
+denies `read_file`, `grep`, `glob`, `list_dir` or the code tools (`code_search`, `code_outline`, `code_symbol`)
+(`read_file(.env*)`, say), it would read what the rule keeps from the model. There a
 safe run asks in every mode but yolo, **Always** is not offered, and plan mode refuses it.
 
 **Where it cannot be contained it is refused before it is asked:** on Linux without bubblewrap, a safe run is
@@ -75,9 +91,9 @@ On macOS and Windows a safe run asks as a full run does (in plan mode it is refu
 
 A full run asks as a command does. In plan mode it is refused.
 
-In the thread, a call is marked `[safe]` or `[full]` by how it ran. A call read back from a session kept before safe
-runs were has no mark (they all ran in full), nor has one whose arguments did not say and whose result is not a
-safe run's.
+In the thread, a call is marked `[safe]` or `[full]` by how it ran, refused or denied calls too: the session keeps
+it with the call's result when its turn ends, and a thread read back after a start marks the call from that. A call
+kept before that was is marked `[safe]` only where its result ends as a safe run's does, and else has no mark.
 
 ## On each system
 
@@ -91,11 +107,13 @@ safe run's.
 | Memory | each process's address space | **not held** (macOS ignores it) | the whole job's memory |
 | CPU, files, processes | each process's CPU, file size, processes in its namespace, open files | each process's CPU, file size, open files; processes counted over all the person's (theirs now and its own 64) | the whole job's CPU, processes at once |
 | Stopped whole | its process namespace ends with it | its process group (a process that leaves the group with `setsid` is not stopped) | every process in the job |
-| Scratch folder's size | at most 1 GiB | at most 1 GiB | at most 1 GiB (but it may write anywhere) |
+| Scratch folder's size | at most 1 GiB, with deleted files held open | at most 1 GiB | at most 1 GiB (but it may write anywhere) |
+| Shared memory | a tmpfs of its own, at most 256 MiB | the system's | the system's |
 | Asks | as a contained run | **as a full run** | **as a full run** |
 
-**Linux needs bubblewrap.** Where it is not installed, or cannot make a sandbox (some containers do not allow
-user namespaces), a safe run is refused and says how to install it (`sudo apt install bubblewrap`,
+**Linux needs bubblewrap.** Where it is not installed, or cannot make the safe sandbox with its own user and
+network namespaces (some containers do not allow them, nor Ubuntu 24.04's AppArmor where
+`kernel.apparmor_restrict_unprivileged_userns` is 1 and bubblewrap has no profile of its own), a safe run is refused and says how to install it (`sudo apt install bubblewrap`,
 `sudo dnf install bubblewrap`, `sudo pacman -S bubblewrap`, `sudo zypper install bubblewrap`). It never runs
 unguarded instead.
 

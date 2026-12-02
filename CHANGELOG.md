@@ -22,14 +22,17 @@ Sections used:
   network or called tools through `import arena` now needs a full run, which asks first; `tools.codeSafe: false`
   makes full runs the default again. Its subject, which the question shows and kept rules match, begins with
   `[safe] ` or `[full] `; a rule's pattern is matched against the program alone and against what follows the mark
-  too, so `run_code(import os*)` and `run_code((fresh)*)` still hold. Safe and full runs each have their own
+  too, so `run_code(import os*)` and `run_code((fresh)*)` still hold. A pattern that begins with a mark
+  (`run_code([safe] *)`) is matched against the subject whole, so an allow rule for safe runs never passes a full
+  run whose program begins `[safe] `. PreToolUse hooks see `safe` in `tool_input` as the call runs (the person's
+  default put in), as they see every tool's defaults now. Safe and full runs each have their own
   interpreter. Every run's interpreter is now the leader of its own process group, stopped whole on its time
   limit, Stop and the session's end.
 - **scripts/in-builder.sh runs run_code's safe-mode tests, and fails where they cannot run.** It leaves Docker's
   seccomp and AppArmor profiles off so that bubblewrap can make its sandbox, and sets `SAFE_TESTS_REQUIRED=1`; the
   builder image needs bubblewrap and python3 (`docker build -t code-arena-builder docker/builder`).
-  `BUILDER_SANDBOX=0` and `SAFE_TESTS_REQUIRED=0` turn each off. Linux CI requires them where bubblewrap can make a
-  sandbox.
+  `BUILDER_SANDBOX=0` and `SAFE_TESTS_REQUIRED=0` turn each off. Linux CI requires them: it lifts Ubuntu's AppArmor
+  restriction on unprivileged user namespaces, and fails where bubblewrap still cannot make the safe sandbox.
 - **`agent.maxSteps` is gone.** A turn no longer stops after a number of requests to the model: it runs until
   the model gives its answer or the person stops it (Stop, Ctrl+C). An `agent.maxSteps` left in a settings file
   is no setting any more: it stays in the file, is listed apart with the other keys Code Arena does not know,
@@ -64,8 +67,10 @@ Sections used:
   for any address; another word leaves the provider out until it is logged in to again, which drops the word.
   Neither has been tried against the real provider yet.
 - **`run_code` has a safe mode, and it is the default** (`tools.codeSafe`). A safe run reaches no network,
-  writes only in the session's scratch folder (on disk in Code Arena's data folder, at most 1 GiB: a run that
-  grows it past that is stopped), reads the project read-only and the interpreter's own files but none of the
+  writes only in the session's scratch folder (on disk in Code Arena's data folder, at most 1 GiB with what its
+  processes hold open of deleted files: watched while its interpreter lives, between calls too, and an interpreter
+  that grows it past that is stopped and the folder emptied; a folder a killed session left is removed at the next
+  session's first safe run) and its own shared memory (a tmpfs of at most 256 MiB on Linux), reads the project read-only and the interpreter's own files but none of the
   person's secrets (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.qwen`, keyrings, browsers' profiles, Code
   Arena's own folders and more), gets no variable that looks like a key, has no `import arena`, and is held to
   1 GiB of address space and 120 s of CPU for each process, files of 100 MiB, 64 processes and 256 open files
@@ -73,11 +78,16 @@ Sections used:
   description names those in force). What the project's virtual environment names (`pyvenv.cfg`'s `home`, its
   `python`'s link) is read only where it is a real Python installation away from the secrets. Its plots are
   copied into `.code-arena/plots`, as a full run's are kept: only regular files that are PNGs in its scratch
-  folder, never a pipe it names (which is not waited on) nor a file reached through a link. On its time limit,
+  folder, never a pipe it names (which is not waited on) nor a file reached through a link, each file once, at
+  most 20 of them and 100 MiB together, and never written through a `.code-arena` or `plots` that is a link. What
+  a run prints on one line is read in pieces of 1 MiB, so a line that never ends costs Code Arena no more memory
+  than that. On its time limit,
   Stop and the session's end it is stopped with all it started. On Linux it runs in bubblewrap, where it
   is contained, so **Always** is offered for it, auto-edit mode runs it without asking and plan mode runs it;
   where bubblewrap is missing a safe run is refused, with how to install it, before the person is asked. Where a
-  kept rule denies reading files (`read_file(.env*)`), a safe run asks instead, since it reads the whole project.
+  kept rule denies reading or listing files (`read_file(.env*)`, `grep`, `glob`, `list_dir`, the code tools), a
+  safe run asks instead, since it reads the whole project. A call read back after a start is marked `[safe]` or
+  `[full]` as it ran, refused or denied calls too.
   On macOS it runs in `sandbox-exec`, whose profile has not been tried against attacks (`open` and `osascript`
   can start programs outside it), and on Windows it is only held to a Job Object's limits, not isolated: there it
   asks as a full run does. The model asks for a full run with `safe: false`, which asks as before.

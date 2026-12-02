@@ -1185,6 +1185,8 @@ impl Agent {
             if !reads.is_empty() {
                 let mut ready = Vec::new();
                 for (idx, mut m, t) in reads {
+                    // The person's fixed arguments and defaults, before the hooks too: they see what would run.
+                    m.args = t.given(m.args);
                     let pre = Self::pre_tool(&self.hooks.clone(), &m.name, &m.args, events).await;
                     if let Some(why) = pre.block {
                         let why = format!("A hook blocked this call: {why}");
@@ -1245,6 +1247,11 @@ impl Agent {
                 }
                 Ok(mut m) => {
                     self.load(&m.name);
+                    // The person's defaults put in before the hooks see the call (whether a run_code call runs safe),
+                    // and again after a hook changed it.
+                    if let Some(t) = self.tool(&m.name) {
+                        m.args = t.given(m.args);
+                    }
                     let pre = Self::pre_tool(&self.hooks.clone(), &m.name, &m.args, events).await;
                     if let Some(why) = pre.block {
                         let why = format!("A hook blocked this call: {why}");
@@ -2872,5 +2879,62 @@ mod tests {
             assert!(!full.contains("full ran"), "{mode:?}: a full run is not run unasked: {full}");
             assert_eq!(out.refused.len(), usize::from(mode == Mode::AutoEdit), "{mode:?}: {:?}", out.refused);
         }
+    }
+
+    /// A PreToolUse hook sees a run_code call with the person's default put in: whether it runs safe, though the
+    /// model did not say.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pre_hook_sees_whether_a_run_code_call_runs_safe() {
+        for default in [true, false] {
+            let (_s, mut a, d, _seen) =
+                agent(vec![call("run_code", r#"{"code": "print(1)"}"#), say("ok", "stop")], Mode::Yolo).await;
+            let t = crate::code_mode::RunCode::default();
+            t.safe.store(default, std::sync::atomic::Ordering::Relaxed);
+            a.tools.push(Arc::new(t));
+            let (list, problems) = crate::hooks::parse(
+                &serde_json::json!({"PreToolUse": [{"matcher": "run_code", "hooks": [{"type": "command", "command":
+                    "cat > seen.json; echo no >&2; exit 2"}]}]}),
+                "test",
+            );
+            assert!(problems.is_empty(), "{problems:?}");
+            a.hooks = Arc::new(crate::hooks::Hooks {
+                list,
+                cwd: d.path().to_path_buf(),
+                session: "s1".into(),
+                project_vars: vec![],
+            });
+            a.turn("run it", &mut Quiet).await.expect("turn");
+            let seen: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join("seen.json")).expect("seen"))
+                .expect("json");
+            assert_eq!(seen["tool_input"]["safe"], default, "{seen}");
+        }
+    }
+
+    /// A safe run that grows its scratch folder past its most is stopped and the folder emptied, as its result says;
+    /// the next starts anew in an empty folder.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_safe_run_over_its_most_has_its_folder_emptied() {
+        if !crate::code_mode::can_run_safe("a_safe_run_over_its_most_has_its_folder_emptied") {
+            return;
+        }
+        let fill = serde_json::json!({"code": "import time\nf = open('big', 'wb')\nfor _ in range(60):\n    f.write(b'x' * 1024 * 1024)\n    f.flush()\n    time.sleep(0.05)"}).to_string();
+        let list = serde_json::json!({"code": "import os\nprint(sorted(os.listdir('.')))"}).to_string();
+        let (_s, mut a, d, seen) =
+            agent(vec![call("run_code", &fill), call("run_code", &list), say("Done.", "stop")], Mode::AutoEdit).await;
+        a.tools.push(Arc::new(crate::code_mode::RunCode::default()));
+        a.safe_code.home = Some(d.path().to_path_buf());
+        a.safe_code.most = 8 * 1024 * 1024;
+        a.turn("run it", &mut Quiet).await.expect("turn");
+        let seen = seen.lock().expect("lock");
+        let result = |i: usize| -> String {
+            let m = seen[i]["messages"].as_array().expect("messages");
+            m.iter().rev().find(|m| m["role"] == "tool").and_then(|m| m["content"].as_str()).unwrap_or("").into()
+        };
+        let filled = result(1);
+        assert!(filled.contains("the interpreter was stopped and the folder emptied"), "{filled}");
+        let listed = result(2);
+        assert!(listed.contains("['plots', 'tmp']"), "{listed}");
     }
 }

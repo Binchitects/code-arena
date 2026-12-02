@@ -440,9 +440,10 @@ pub struct Safe {
     pub kind: Kind,
     /// The one folder its programs may write: their working folder, home and temporary folder.
     pub scratch: PathBuf,
-    /// Their shared memory (`/dev/shm` in bubblewrap): a folder of its own on disk, outside the scratch folder and
-    /// made by Code Arena in a folder the programs never see, so that they cannot put another in its place.
-    pub shm: Option<PathBuf>,
+    /// Their shared memory (`/dev/shm` in bubblewrap): a tmpfs of its own of at most this many bytes, made anew for
+    /// each sandbox (the kernel holds it to its size); `None`, where bubblewrap cannot size one, an empty read-only
+    /// folder.
+    pub shm: Option<u64>,
     /// What they may read besides the system: the project's folders and the interpreter's.
     pub readable: Vec<PathBuf>,
     /// What they never read, even inside what is readable; a readable folder inside one of these is read all the
@@ -460,12 +461,12 @@ enum Over<'a> {
 }
 
 impl Safe {
-    /// The safe sandbox writing in `scratch` (and its shared memory in `shm`), reading `readable` (each where it
+    /// The safe sandbox writing in `scratch` (and its shared memory, a tmpfs of `shm` bytes), reading `readable` (each where it
     /// really is, but one that is hidden), hiding [`safe_hidden`]'s.
     pub fn new(
         kind: Kind,
         scratch: &Path,
-        shm: Option<&Path>,
+        shm: Option<u64>,
         readable: &[PathBuf],
         home: Option<&Path>,
         own: &[PathBuf],
@@ -481,7 +482,7 @@ impl Safe {
                 seen.push(r);
             }
         }
-        Safe { kind, scratch: real(scratch), shm: shm.map(real), readable: seen, hidden, home: home.map(real) }
+        Safe { kind, scratch: real(scratch), shm, readable: seen, hidden, home: home.map(real) }
     }
 
     /// The readable folders and the hidden ones inside them (or `every_hidden`), shallowest first, a readable folder
@@ -500,7 +501,7 @@ impl Safe {
 
     /// `program args…` as the safe sandbox runs it, in its scratch folder. Bubblewrap's own folders are made
     /// read-only once they are set up (its root, `/dev`, `/tmp`, what hides): the temporary folder its programs
-    /// use is the scratch's `tmp` (`TMPDIR`), their shared memory the `shm` folder, both on disk.
+    /// use is the scratch's `tmp` (`TMPDIR`), on disk; their shared memory a tmpfs of its own, held to its size.
     pub fn wrap(&self, program: &str, args: &[String]) -> (String, Vec<String>) {
         let s = |p: &Path| p.display().to_string();
         let scratch = s(&self.scratch);
@@ -518,8 +519,10 @@ impl Safe {
                 for own in ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"] {
                     a.push(own.into());
                 }
-                match &self.shm {
-                    Some(shm) => a.extend(["--bind".into(), s(shm), "/dev/shm".into()]),
+                match self.shm {
+                    Some(most) => a.extend(
+                        ["--size", &most.to_string(), "--perms", "0700", "--tmpfs", "/dev/shm"].map(String::from),
+                    ),
                     None => a.extend(["--perms".into(), "0700".into(), "--dir".into(), "/dev/shm".into()]),
                 }
                 let readable: Vec<&PathBuf> = self
@@ -548,7 +551,7 @@ impl Safe {
                     a.extend(["--remount-ro".into(), ro.into()]);
                 }
                 // A user namespace of its own, so that its process limit counts only its own processes.
-                a.extend(["--unshare-net".into(), "--unshare-user".into()]);
+                a.extend(SAFE_NAMESPACES.iter().map(|n| n.to_string()));
                 a.extend(NAMESPACES.iter().map(|n| n.to_string()));
                 a.extend([
                     "--die-with-parent".into(),
@@ -612,6 +615,43 @@ impl Safe {
         s
     }
 }
+
+/// This machine's sandbox program, if it can make `run_code`'s safe sandbox here: bubblewrap with every namespace
+/// [`Safe::wrap`] gives it, its own user and network ones too (Ubuntu's AppArmor may refuse an unprivileged user
+/// namespace where [`find`]'s pass), and whether it can size a tmpfs (`--size`, bubblewrap 0.7 on: else a safe run's
+/// shared memory is not writable). Found once a run. `Err` says why not.
+pub fn find_safe() -> Result<(Kind, bool), String> {
+    static FOUND: OnceLock<Result<(Kind, bool), String>> = OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let kind = find()?;
+            let Kind::Bubblewrap(bwrap) = &kind else { return Ok((kind, false)) };
+            let probe = |sized: bool| {
+                let mut c = std::process::Command::new(bwrap);
+                c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
+                if sized {
+                    c.args(["--size", "65536", "--perms", "0700", "--tmpfs", "/dev/shm"]);
+                }
+                c.args(SAFE_NAMESPACES)
+                    .args(NAMESPACES)
+                    .args(["--", "true"])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            };
+            if !probe(false) {
+                return Err("bubblewrap cannot make a sandbox with its own user and network namespaces here (unprivileged user namespaces are not allowed: some containers, and Ubuntu's AppArmor where kernel.apparmor_restrict_unprivileged_userns is 1)".into());
+            }
+            let sized = probe(true);
+            Ok((kind, sized))
+        })
+        .clone()
+}
+
+/// The namespaces the safe sandbox has besides [`NAMESPACES`]: no network, and a user of its own (so that its
+/// process limit counts only its own processes).
+const SAFE_NAMESPACES: &[&str] = &["--unshare-net", "--unshare-user"];
 
 /// This machine's sandbox program, if it can make a sandbox here (bubblewrap needs user namespaces, which some
 /// containers do not allow): found once a run. `Err` says why not.
@@ -1079,17 +1119,16 @@ mod tests {
     fn the_safe_sandbox_has_no_network_and_writes_only_its_scratch() {
         let d = tempfile::tempdir().expect("temp");
         let home = std::fs::canonicalize(d.path()).expect("canon");
-        for s in [".ssh", ".config/app", "proj", ".qwen", "run/shm"] {
+        for s in [".ssh", ".config/app", "proj", ".qwen"] {
             std::fs::create_dir_all(home.join(s)).expect("mkdir");
         }
         let scratch = home.join(".config/app/safe/run/work");
         std::fs::create_dir_all(&scratch).expect("mkdir");
-        let shm = home.join("run/shm");
         let own = home.join(".config/app");
         let safe = Safe::new(
             Kind::Bubblewrap("/usr/bin/bwrap".into()),
             &scratch,
-            Some(&shm),
+            Some(1 << 20),
             std::slice::from_ref(&home),
             Some(&home),
             std::slice::from_ref(&own),
@@ -1101,8 +1140,8 @@ mod tests {
         let s = |p: &Path| p.display().to_string();
         assert!(a.contains(&"--unshare-net".to_string()) && a.contains(&"--unshare-user".to_string()), "{a:?}");
         let writable: Vec<&String> = a.windows(2).filter(|w| w[0] == "--bind").map(|w| &w[1]).collect();
-        assert_eq!(writable, [&s(&shm), &s(&scratch)], "{a:?}");
-        assert!(at(&["--bind", &s(&shm), "/dev/shm"]).is_some(), "{a:?}");
+        assert_eq!(writable, [&s(&scratch)], "{a:?}");
+        assert!(at(&["--size", "1048576", "--perms", "0700", "--tmpfs", "/dev/shm"]).is_some(), "{a:?}");
         assert!(at(&["--ro-bind", &s(&home), &s(&home)]).is_some(), "{a:?}");
         for hidden in [".ssh", ".qwen", ".config"] {
             assert!(at(&["--tmpfs", &s(&home.join(hidden))]).is_some(), "{hidden}: {a:?}");
