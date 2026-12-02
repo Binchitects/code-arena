@@ -133,13 +133,38 @@ async fn a_host_that_cannot_be_reached_or_takes_no_key_says_what_to_do() {
     let h = host();
     std::fs::write(h.down(), "").expect("down");
     let e = h.ssh.probe(&target()).await.expect_err("down");
-    assert!(e.starts_with("dev@box could not be reached: "), "{e}");
+    assert!(e.text.starts_with("dev@box could not be reached: "), "{e}");
+    // A host down may come back: tried again by itself.
+    assert_eq!((e.why, e.waits()), (Why::Unreachable, false));
     std::fs::remove_file(h.down()).expect("up");
     std::fs::write(h.dir.path().join("deny"), "").expect("deny");
     let e = h.ssh.probe(&target()).await.expect_err("denied");
-    assert!(e.contains("Code Arena never types a password") && e.contains("ssh-copy-id dev@box"), "{e}");
+    assert!(e.text.contains("Code Arena never types a password") && e.text.contains("ssh-copy-id dev@box"), "{e}");
+    // A key refused is not tried again by itself: each try would count against the account.
+    assert_eq!((e.why, e.waits()), (Why::Auth, true));
     let e = Ssh { program: h.dir.path().join("no-ssh") }.probe(&target()).await.expect_err("no ssh");
-    assert!(e.contains("is not installed here"), "{e}");
+    assert!(e.text.contains("is not installed here"), "{e}");
+    assert!(e.waits());
+}
+
+#[test]
+fn a_failure_is_known_by_ssh_s_end_and_not_by_words_alone() {
+    let t = target();
+    let key = why_not(&t, Some(255), "dev@box: Permission denied (publickey).");
+    assert_eq!(key.why, Why::Auth);
+    let changed = why_not(&t, Some(255), "@@@ WARNING\nHost key verification failed.\n");
+    assert_eq!(changed.why, Why::HostKey);
+    assert!(changed.waits());
+    // A program on the host that says the same words is not ssh refusing a key.
+    let theirs = why_not(&t, Some(1), "cat: /root/x: Permission denied");
+    assert_eq!(theirs.why, Why::Other);
+    assert_eq!(theirs.text, "On dev@box: cat: /root/x: Permission denied");
+    // A host named for an installer that cannot be reached is a host that cannot be reached.
+    let installer = Target::parse("installer.example").expect("t");
+    let down = why_not(&installer, Some(255), "ssh: connect to host installer.example port 22: Connection refused");
+    assert_eq!((down.why, down.waits()), (Why::Unreachable, false));
+    let gone = why_not(&t, Some(255), "Connection reset by peer");
+    assert_eq!((gone.why, gone.waits()), (Why::Unreachable, false));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -209,12 +234,18 @@ async fn the_session_is_started_with_its_folder_and_session_quoted_for_the_host(
     write_program(&program, "#!/bin/sh\nfor a in \"$@\"; do echo \"[$a]\"; done\n");
     let out = h
         .ssh
-        .session(&target(), &program.display().to_string(), Some("/srv/my app's"), Some("s-1"), false)
+        .session(
+            &target(),
+            &program.display().to_string(),
+            Some("/srv/my app's"),
+            &["--resume".into(), "s-1".into()],
+            false,
+        )
         .output()
         .await
         .expect("ran");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "[ide]\n[--stdio]\n[-C]\n[/srv/my app's]\n[--resume]\n[s-1]\n");
-    let out = h.ssh.session(&target(), &program.display().to_string(), None, None, true).output().await.expect("ran");
+    let out = h.ssh.session(&target(), &program.display().to_string(), None, &[], true).output().await.expect("ran");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "[ide]\n[--stdio]\n[--folders]\n");
 }
 
@@ -256,14 +287,16 @@ async fn a_port_of_the_host_s_is_forwarded_here_and_its_link_rewritten() {
 }
 
 #[test]
-fn only_links_to_the_host_s_own_machine_are_forwarded() {
-    assert_eq!(local_port("http://127.0.0.1:5173"), Some(5173));
-    assert_eq!(local_port("https://[::1]:8443/x"), Some(8443));
-    assert_eq!(local_port("http://app.localhost:3000/"), Some(3000));
-    assert_eq!(local_port("http://0.0.0.0:8000"), Some(8000));
-    assert_eq!(local_port("http://localhost/"), None);
-    assert_eq!(local_port("https://example.com:3000/"), None);
-    assert_eq!(local_port("file:///tmp/x"), None);
+fn cargo_s_own_build_is_offered_only_when_it_is_this_version() {
+    let dir = tempfile::tempdir().expect("dir");
+    let here = dir.path().join("target/release");
+    std::fs::create_dir_all(&here).expect("here");
+    let cargo_s = dir.path().join("target/x86_64-unknown-linux-musl/release/code-arena");
+    write_program(&cargo_s, &says_version("0.0.1"));
+    // A stale build would be uploaded as this version, refused by the probe, and offered again.
+    assert_eq!(local_build("linux-x64-static", std::slice::from_ref(&here)), None);
+    write_program(&cargo_s, &says_version(ca_core::VERSION));
+    assert_eq!(local_build("linux-x64-static", std::slice::from_ref(&here)), Some(cargo_s));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -275,6 +308,13 @@ async fn a_file_of_the_host_s_is_fetched_and_a_folder_or_a_large_file_is_not() {
     let whole = |n: &str| h.home().join(n).display().to_string();
     h.ssh.fetch(&target(), &whole("chart.png"), &to, 1024).await.expect("fetched");
     assert_eq!(std::fs::read(&to).expect("copy"), b"\x89PNG data");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&to).expect("copy").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "the copy is the person's alone");
+    }
+    // Fetched again over the copy before.
+    h.ssh.fetch(&target(), &whole("chart.png"), &to, 1024).await.expect("fetched again");
     let e = h.ssh.fetch(&target(), &whole("out"), &to, 1024).await.expect_err("folder");
     assert!(e.contains("is a folder on dev@box"), "{e}");
     let e = h.ssh.fetch(&target(), &whole("chart.png"), &to, 4).await.expect_err("large");

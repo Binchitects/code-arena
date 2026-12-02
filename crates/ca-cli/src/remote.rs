@@ -223,7 +223,7 @@ impl Ssh {
     }
 
     /// What the host has (see [`Probe`]), or why it could not be asked.
-    pub async fn probe(&self, t: &Target) -> Result<Probe, String> {
+    pub async fn probe(&self, t: &Target) -> Result<Probe, Failed> {
         let v = ca_core::VERSION;
         let script = format!(
             "echo \"ca_os=$(uname -s)\"; echo \"ca_arch=$(uname -m)\"; echo \"ca_home=$HOME\"; \
@@ -235,7 +235,7 @@ impl Ssh {
         );
         let out = tokio::time::timeout(PROBE_WAIT, self.command(t, &script).output())
             .await
-            .map_err(|_| format!("{} did not answer within a minute.", t.label()))?
+            .map_err(|_| Failed::new(Why::Unreachable, format!("{} did not answer within a minute.", t.label())))?
             .map_err(|e| self.not_started(&e))?;
         let text = String::from_utf8_lossy(&out.stdout);
         if !text.lines().any(|l| l.trim() == "ca_done=1") {
@@ -244,12 +244,14 @@ impl Ssh {
         Ok(probe_of(&text))
     }
 
-    fn not_started(&self, e: &std::io::Error) -> String {
-        if e.kind() == std::io::ErrorKind::NotFound {
+    /// Why ssh did not start here: this computer's to mend, never tried again by itself.
+    pub fn not_started(&self, e: &std::io::Error) -> Failed {
+        let text = if e.kind() == std::io::ErrorKind::NotFound {
             format!("{} is not installed here: install OpenSSH's client.", self.program.display())
         } else {
             format!("{} could not be started: {e}", self.program.display())
-        }
+        };
+        Failed::new(Why::NoSsh, text)
     }
 
     /// The build at `build` put on the host as `~/.code-arena/bin/code-arena-VERSION`, its SHA-256 checked there:
@@ -286,7 +288,7 @@ impl Ssh {
         );
         let mut c = self.command(t, &script);
         c.stdin(Stdio::piped());
-        let mut child = c.spawn().map_err(|e| self.not_started(&e))?;
+        let mut child = c.spawn().map_err(|e| self.not_started(&e).text)?;
         let mut stdin = child.stdin.take().ok_or("ssh took no input")?;
         let mut from = tokio::fs::File::open(build).await.map_err(|e| format!("{}: {e}", build.display()))?;
         let copied = tokio::io::copy(&mut from, &mut stdin).await;
@@ -305,16 +307,17 @@ impl Ssh {
         if let Err(e) = copied {
             return Err(format!("The upload to {} stopped: {e}", t.label()));
         }
-        Err(why_not(t, out.status.code(), &String::from_utf8_lossy(&out.stderr)))
+        Err(why_not(t, out.status.code(), &String::from_utf8_lossy(&out.stderr)).text)
     }
 
-    /// `code-arena ide --stdio` on the host, its input and output piped here (`folders_only`: the folder picker).
+    /// `code-arena ide --stdio` on the host, its input and output piped here (`folders_only`: the folder picker),
+    /// with `more` of its options (`--resume ID`, `--mode M`, …: each word quoted for the host's shell).
     pub fn session(
         &self,
         t: &Target,
         program: &str,
         folder: Option<&str>,
-        resume: Option<&str>,
+        more: &[String],
         folders_only: bool,
     ) -> Command {
         let mut line = format!("{} ide --stdio", quote(program));
@@ -324,8 +327,9 @@ impl Ssh {
         if let Some(f) = folder.filter(|f| !f.is_empty()) {
             line.push_str(&format!(" -C {}", quote(f)));
         }
-        if let Some(id) = resume.filter(|r| !r.is_empty()) {
-            line.push_str(&format!(" --resume {}", quote(id)));
+        for w in more {
+            line.push(' ');
+            line.push_str(&quote(w));
         }
         let mut c = self.base();
         c.stdin(Stdio::piped());
@@ -340,7 +344,7 @@ impl Ssh {
         let mut c = self.base();
         c.args(["-N", "-o", "ExitOnForwardFailure=yes", "-L", &format!("127.0.0.1:{local}:localhost:{remote_port}")]);
         c.args(t.args());
-        let mut child = c.spawn().map_err(|e| self.not_started(&e))?;
+        let mut child = c.spawn().map_err(|e| self.not_started(&e).text)?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(CONNECT_TIMEOUT + 5);
         loop {
             // Open once ssh listens there: seen by the port being taken, not by a connection (which would reach
@@ -353,7 +357,7 @@ impl Ssh {
                 if let Some(mut e) = child.stderr.take() {
                     let _ = tokio::io::AsyncReadExt::read_to_string(&mut e, &mut err).await;
                 }
-                return Err(why_not(t, Some(255), &err));
+                return Err(why_not(t, Some(255), &err).text);
             }
             if tokio::time::Instant::now() > deadline {
                 return Err(format!("The forward to {}:{remote_port} did not open in time.", t.label()));
@@ -362,55 +366,109 @@ impl Ssh {
         }
     }
 
-    /// A file of the host's copied to `to` here, `most` bytes at most; a folder says so.
+    /// A file of the host's copied to `to` here, `most` bytes at most, readable by the person only; a folder says so.
     pub async fn fetch(&self, t: &Target, path: &str, to: &Path, most: u64) -> Result<(), String> {
         let p = quote(path);
         let script = format!(
             "if [ -d {p} ]; then exit 4; fi; s=$(wc -c < {p}) || exit 5; if [ \"$s\" -gt {most} ]; then exit 6; fi; \
              exec cat -- {p}"
         );
-        let out = self.command(t, &script).output().await.map_err(|e| self.not_started(&e))?;
+        let out = self.command(t, &script).output().await.map_err(|e| self.not_started(&e).text)?;
         match out.status.code() {
-            Some(0) => std::fs::write(to, &out.stdout).map_err(|e| format!("{}: {e}", to.display())),
+            Some(0) => write_private(to, &out.stdout).map_err(|e| format!("{}: {e}", to.display())),
             Some(4) => {
                 Err(format!("{path} is a folder on {}: this computer's file manager cannot show it.", t.label()))
             }
             Some(5) => Err(format!("{path} could not be read on {}.", t.label())),
             Some(6) => Err(format!("{path} is larger than {} MB: it is not copied here.", most / (1024 * 1024))),
-            code => Err(why_not(t, code, &String::from_utf8_lossy(&out.stderr))),
+            code => Err(why_not(t, code, &String::from_utf8_lossy(&out.stderr)).text),
         }
     }
 }
 
-/// Why ssh did not do what it was asked, in the person's words, with what to do about it.
-pub fn why_not(t: &Target, code: Option<i32>, stderr: &str) -> String {
+/// What kept ssh from doing what it was asked: whether it may mend by itself (a host down, a link gone), or waits
+/// for the person (a key, a host key, ssh itself), whatever words say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// The host's key is not known here, or changed.
+    HostKey,
+    /// The host took no key (ssh never types a password).
+    Auth,
+    /// The host's name is not found, it does not answer, or the link to it went.
+    Unreachable,
+    /// This computer has no ssh to run.
+    NoSsh,
+    /// The host has no Code Arena of this version to run, and none was put there.
+    NoProgram,
+    /// Anything else ssh or the host said.
+    Other,
+}
+
+/// Why ssh did not do what it was asked: its kind, and the person's words with what to do about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Failed {
+    pub why: Why,
+    pub text: String,
+}
+
+impl Failed {
+    pub fn new(why: Why, text: impl Into<String>) -> Failed {
+        Failed { why, text: text.into() }
+    }
+
+    /// Whether trying again by itself would only try the same sign-in again (a host's lockout counts each one):
+    /// it waits for the person.
+    pub fn waits(&self) -> bool {
+        matches!(self.why, Why::HostKey | Why::Auth | Why::NoSsh | Why::NoProgram)
+    }
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+/// Why ssh did not do what it was asked, in the person's words, with what to do about it. A key or a host key
+/// refused is ssh's own end (255); the same words from a program on the host are only its words.
+pub fn why_not(t: &Target, code: Option<i32>, stderr: &str) -> Failed {
     let host = t.label();
     let last = stderr.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("").to_string();
-    let has = |s: &str| stderr.to_lowercase().contains(s);
-    if has("host key verification failed") || has("no ed25519 host key is known") || has("host key for") {
-        return format!(
-            "{host}'s host key is not known here (or has changed): connect once with ssh {host} in a terminal to \
-             check it and accept it."
+    let lower = stderr.to_lowercase();
+    let has = |s: &str| lower.contains(s);
+    let ssh_s = code == Some(255);
+    if ssh_s && (has("host key verification failed") || has("no ed25519 host key is known") || has("host key for")) {
+        return Failed::new(
+            Why::HostKey,
+            format!(
+                "{host}'s host key is not known here (or has changed): connect once with ssh {host} in a terminal \
+                 to check it and accept it, then Reconnect."
+            ),
         );
     }
-    if has("permission denied") || has("too many authentication failures") {
-        return format!(
-            "{host} did not take a key without asking (Code Arena never types a password): add your key to the \
-             agent (ssh-add), or set one up with ssh-copy-id {host}."
+    if ssh_s && (has("permission denied") || has("too many authentication failures")) {
+        return Failed::new(
+            Why::Auth,
+            format!(
+                "{host} did not take a key without asking (Code Arena never types a password): add your key to the \
+                 agent (ssh-add), or set one up with ssh-copy-id {host}, then Reconnect."
+            ),
         );
     }
-    if has("could not resolve hostname") || has("name or service not known") {
-        return format!("{host} is not a host this computer can find: {last}");
+    if ssh_s && (has("could not resolve hostname") || has("name or service not known")) {
+        return Failed::new(Why::Unreachable, format!("{host} is not a host this computer can find: {last}"));
     }
-    if has("connection refused") || has("timed out") || has("no route to host") {
-        return format!("{host} could not be reached: {last}");
+    if ssh_s && (has("connection refused") || has("timed out") || has("no route to host")) {
+        return Failed::new(Why::Unreachable, format!("{host} could not be reached: {last}"));
     }
-    match code {
+    let text = match code {
         Some(255) if !last.is_empty() => format!("ssh could not connect to {host}: {last}"),
         _ if !last.is_empty() => format!("On {host}: {last}"),
         Some(c) => format!("ssh to {host} ended with exit code {c}."),
         None => format!("ssh to {host} was stopped."),
-    }
+    };
+    // ssh's own end with words it has no kind for (a link reset, a proxy gone): tried again as a link that went.
+    Failed::new(if ssh_s { Why::Unreachable } else { Why::Other }, text)
 }
 
 fn probe_of(text: &str) -> Probe {
@@ -470,19 +528,34 @@ pub fn build_dirs(data: &Path, env: &ca_settings::Env) -> Vec<PathBuf> {
 /// (`code-arena-VERSION-RID.tar.gz`), unpacked (`code-arena-VERSION-RID/code-arena`), or its program alone
 /// (`code-arena-VERSION-RID`); in a build tree, cargo's own musl build beside this one's
 /// (`target/x86_64-unknown-linux-musl/release/code-arena`).
+/// cargo's, whose name says no version, only when it says it is this one (`--version`): a stale build would be
+/// uploaded, refused by the probe, and offered again.
 pub fn local_build(rid: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     let name = format!("code-arena-{}-{rid}", ca_core::VERSION);
     let triple = triple_of(rid);
     for d in dirs {
-        let mut tries = vec![d.join(format!("{name}.tar.gz")), d.join(&name).join("code-arena"), d.join(&name)];
-        if let Some(target) = d.parent() {
-            tries.push(target.join(triple).join("release").join("code-arena"));
-        }
-        if let Some(found) = tries.into_iter().find(|p| p.is_file()) {
+        let named = [d.join(format!("{name}.tar.gz")), d.join(&name).join("code-arena"), d.join(&name)];
+        if let Some(found) = named.into_iter().find(|p| p.is_file()) {
             return Some(found);
+        }
+        if let Some(cargo_s) = d.parent().map(|target| target.join(triple).join("release").join("code-arena"))
+            && cargo_s.is_file()
+            && says_this_version(&cargo_s)
+        {
+            return Some(cargo_s);
         }
     }
     None
+}
+
+/// Whether a program says it is this version of Code Arena (`--version`).
+fn says_this_version(program: &Path) -> bool {
+    std::process::Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().nth(1) == Some(ca_core::VERSION))
 }
 
 /// The folder a release's package holds its program in (`code-arena-VERSION-RID` of `….tar.gz`), none for a
@@ -536,6 +609,29 @@ fn free_port(wanted: u16) -> Option<u16> {
     free(wanted).or_else(|| free(0)).map(|a| a.port())
 }
 
+/// `bytes` written to a new file at `to` (one there before taken away), readable by the person only.
+pub fn write_private(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let _ = std::fs::remove_file(to);
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    open.open(to)?.write_all(bytes)
+}
+
+/// A new folder of the system's temporary one, readable by the person only, named so no one could have made it
+/// before: its making fails if it is there.
+pub fn private_folder(prefix: &str) -> std::io::Result<PathBuf> {
+    let name = format!("{prefix}{}", ca_server::new_key()?.get(..16).unwrap_or("0"));
+    let dir = std::env::temp_dir().join(name);
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&dir)?;
+    Ok(dir)
+}
+
 /// A file's SHA-256, in hex.
 pub fn sha256_of(path: &Path) -> std::io::Result<String> {
     use sha2::Digest;
@@ -553,22 +649,7 @@ pub fn sha256_of(path: &Path) -> std::io::Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// The port of a link to the host's own machine (`http://localhost:3000/x`, `127.0.0.1`, `0.0.0.0`, `[::1]`), and
-/// the link with the host's port put in place of `local` once forwarded.
-pub fn local_port(url: &str) -> Option<u16> {
-    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
-    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
-        let (h, after) = inner.split_once(']')?;
-        (h, after.strip_prefix(':')?)
-    } else {
-        authority.rsplit_once(':')?
-    };
-    let local = matches!(host.to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "0.0.0.0" | "::1" | "::")
-        || host.to_ascii_lowercase().ends_with(".localhost");
-    local.then(|| port.parse().ok()).flatten()
-}
+pub use ca_core::net::local_port;
 
 /// `url` with its host and port made `127.0.0.1:local`.
 pub fn forwarded_url(url: &str, local: u16) -> String {

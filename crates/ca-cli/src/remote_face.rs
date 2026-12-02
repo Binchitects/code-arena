@@ -15,6 +15,13 @@
 //!
 //! `--folders` (the window's remote folder picker): no session; `folders{path, files, key}` and
 //! `recent_folders{key}` are answered as the session answers them, until the window goes.
+//!
+//! One driver runs a session at a time. A driver holds a lock of the data folder's `drivers/` for the session it
+//! runs (`SESSION.lock`, its process in it), moved whenever its `state` names another. A link may drop with its
+//! driver left running on the host (a network gone, a computer asleep: the host's sshd hears no end); the next
+//! `--resume` of that session asks that driver to stop (a TERM, on which a driver of a window elsewhere quits at
+//! once) and waits for its lock, or refuses with words (`remote_refused`) when it does not end in time.
+//! What a driver ends with (`quit`, its input's end, a TERM) is never a TERM of another's.
 
 use std::io::{BufRead, Write};
 
@@ -82,13 +89,180 @@ pub fn write_line(out: &mut impl Write, text: &str) -> std::io::Result<()> {
 }
 
 /// The window's hello when it forwarded the Arena key: the connection read again (a project's settings, a session
-/// taken up) is given it again, for this run alone.
-static FORWARDED: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+/// taken up, the providers changed) is given it again, for this run alone, until the person signs in or out here.
+static FORWARDED: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
 
-/// The forwarded key, if any, applied to a connection just read (`App::load`).
+fn forwarded() -> std::sync::MutexGuard<'static, Option<Value>> {
+    FORWARDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The forwarded key, if any, applied to a connection just read that becomes the run's own (`App::load`, the
+/// providers read again). Never to one read to be changed and written back: the key is not kept on the host.
 pub fn forwarded_key(connection: &mut ca_settings::Connection) {
-    if let Some(theirs) = FORWARDED.get() {
+    if let Some(theirs) = forwarded().as_ref() {
         take_key(connection, theirs);
+    }
+}
+
+/// Whether the run's Arena key is the one the window forwarded (a sign-out here forgets it, and does not revoke
+/// the key of the window's computer).
+pub fn key_is_forwarded() -> bool {
+    forwarded().is_some()
+}
+
+/// The person signed in or out on the host: the forwarded key is not put back over their choice.
+pub fn forget_forwarded() {
+    *forwarded() = None;
+}
+
+/// Whether this process is the driver of a window on another computer (`--stdio`).
+static SERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process is the driver of a window on another computer: a TERM quits it at once (its window,
+/// across a link, would not hear `stop_asked` before it goes).
+pub fn serving() -> bool {
+    SERVING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a message's line says it is of `kind` near its start (its `type` is its first field, or second after
+/// `to_face`), read as bytes: the rest of a long line is not looked at. For lines this program wrote; a line of
+/// another's may say its type anywhere.
+pub fn begins_as(line: &str, kind: &str) -> bool {
+    let head = &line.as_bytes()[..line.len().min(64)];
+    const TYPE: &[u8] = b"\"type\":\"";
+    head.windows(TYPE.len()).position(|w| w == TYPE).is_some_and(|at| {
+        let rest = &head[at + TYPE.len()..];
+        rest.strip_prefix(kind.as_bytes()).is_some_and(|r| r.first() == Some(&b'"'))
+    })
+}
+
+/// The lock of the driver that runs a session (see the module's words).
+pub struct Driving {
+    pub session: String,
+    #[cfg(unix)]
+    _held: nix::fcntl::Flock<std::fs::File>,
+    #[cfg(not(unix))]
+    _held: std::fs::File,
+}
+
+/// How long a driver that was asked to stop is waited for: it quits at once, and ends by itself 25 s after the TERM
+/// at the latest (`ide.rs`).
+pub const TAKE_OVER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The lock's file of `session`: its id as it is when it is a plain word, else its SHA-256.
+fn driver_file(data: &std::path::Path, session: &str) -> std::path::PathBuf {
+    let plain = !session.is_empty()
+        && session.len() <= 128
+        && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let name = if plain {
+        session.to_string()
+    } else {
+        use sha2::Digest;
+        sha2::Sha256::digest(session.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    };
+    data.join("drivers").join(format!("{name}.lock"))
+}
+
+/// The lock of `session`, when no other driver holds it; this process's number written in it.
+pub fn drive(data: &std::path::Path, session: &str) -> std::io::Result<Option<Driving>> {
+    use std::io::{Seek, Write as _};
+    let file = driver_file(data, session);
+    std::fs::create_dir_all(file.parent().unwrap_or(data))?;
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    let mut held = {
+        use nix::fcntl::{Flock, FlockArg};
+        match Flock::lock(open.open(&file)?, FlockArg::LockExclusiveNonblock) {
+            Ok(held) => held,
+            Err((_, nix::errno::Errno::EWOULDBLOCK)) => return Ok(None),
+            Err((_, e)) => return Err(std::io::Error::from(e)),
+        }
+    };
+    #[cfg(not(unix))]
+    let mut held = {
+        // Opened shared with nobody: while it is open, another process's open of it fails (a sharing violation).
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARING_VIOLATION: i32 = 32;
+        match open.share_mode(0).open(&file) {
+            Ok(f) => f,
+            Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    };
+    held.set_len(0)?;
+    held.rewind()?;
+    held.write_all(std::process::id().to_string().as_bytes())?;
+    Ok(Some(Driving { session: session.to_string(), _held: held }))
+}
+
+/// The process that holds `session`'s lock, as its file says. Read only while the lock is held by another: a number
+/// left in a free one names nobody.
+#[cfg(unix)]
+fn holder(data: &std::path::Path, session: &str) -> Option<i32> {
+    std::fs::read_to_string(driver_file(data, session)).ok()?.trim().parse().ok().filter(|p| *p > 0)
+}
+
+/// `session` taken over for this driver: the driver that runs it now (whose link dropped unheard) asked to stop and
+/// waited for, `within` at most. Why not, in the window's words, when it did not end.
+pub fn take_over(data: &std::path::Path, session: &str, within: std::time::Duration) -> Result<Driving, String> {
+    let end = std::time::Instant::now() + within;
+    #[cfg(unix)]
+    let mut asked = None;
+    loop {
+        match drive(data, session) {
+            Ok(Some(d)) => return Ok(d),
+            Ok(None) => {}
+            Err(e) => return Err(format!("The session's lock could not be taken on this host: {e}")),
+        }
+        #[cfg(unix)]
+        if asked.is_none()
+            && let Some(pid) = holder(data, session)
+        {
+            use nix::sys::signal::{Signal, kill};
+            let _ = kill(nix::unistd::Pid::from_raw(pid), Signal::SIGTERM);
+            asked = Some(pid);
+        }
+        if std::time::Instant::now() >= end {
+            #[cfg(unix)]
+            let who = asked.map(|p| format!(" (process {p})")).unwrap_or_default();
+            #[cfg(not(unix))]
+            let who = String::new();
+            return Err(format!(
+                "The session is still run on this host by the driver of a link that dropped{who}, which did not end \
+                 when asked: Reconnect asks it again, and it ends at once then."
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The session a `state` line names, read without the rest of it.
+fn session_of(line: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Head {
+        session: Option<String>,
+    }
+    serde_json::from_str::<Head>(line).ok()?.session.filter(|s| !s.is_empty())
+}
+
+/// The lock a driver holds follows the session its `state` lines name: the one before let go, the next taken when no
+/// other driver holds it (one that does keeps it: two windows on one session is theirs to say).
+pub fn follow_session(data: std::path::PathBuf, mut held: Option<Driving>) -> impl FnMut(&str) + Send {
+    move |line: &str| {
+        if !begins_as(line, "state") {
+            return;
+        }
+        let Some(s) = session_of(line) else { return };
+        if held.as_ref().is_some_and(|d| d.session == s) {
+            return;
+        }
+        held = None;
+        match drive(&data, &s) {
+            Ok(Some(d)) => held = Some(d),
+            Ok(None) => crate::log::line(&format!("the session {s} is run by another driver of this host as well")),
+            Err(e) => crate::log::line(&format!("the session {s}'s lock: {e}")),
+        }
     }
 }
 
@@ -152,6 +326,7 @@ pub fn lines_out(
     mut from_driver: tokio::sync::broadcast::Receiver<String>,
     out: impl Write,
     to_driver: tokio::sync::mpsc::UnboundedSender<(u64, Value)>,
+    mut seen: impl FnMut(&str),
 ) {
     use tokio::sync::broadcast::error::RecvError;
     let mut out = std::io::BufWriter::with_capacity(64 * 1024, out);
@@ -162,6 +337,7 @@ pub fn lines_out(
             Err(RecvError::Lagged(_)) => json!({"type": "behind"}).to_string(),
             Err(RecvError::Closed) => break,
         };
+        seen(&text);
         let wrote =
             write_line(&mut out, &text).and_then(|()| if from_driver.is_empty() { out.flush() } else { Ok(()) });
         if wrote.is_err() {
@@ -228,14 +404,29 @@ pub async fn serve(
     write_line(&mut output, &ours.to_string()).and_then(|()| output.flush())?;
     let theirs = tokio::task::block_in_place(|| read_hello(&mut input))
         .map_err(|e| anyhow::anyhow!("the window's hello: {e}"))?;
-    if let Err(e) = check(&theirs, PROTOCOL, ca_core::VERSION, "host", "window") {
+    let refuse = |mut output: Box<dyn Write>, e: String| -> anyhow::Result<i32> {
         let _ = write_line(&mut output, &json!({"type": "remote_refused", "error": e}).to_string());
         let _ = output.flush();
         eprintln!("{e}");
-        return Ok(2);
+        Ok(2)
+    };
+    if let Err(e) = check(&theirs, PROTOCOL, ca_core::VERSION, "host", "window") {
+        return refuse(Box::new(output), e);
     }
+    SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
+    // A session taken up again (a link that dropped) is this driver's alone: the one before is stopped first.
+    let data = app.paths.data.clone();
+    let held = match &resume {
+        crate::session::Resume::Id(id) if !folders_only => {
+            match tokio::task::block_in_place(|| take_over(&data, id, TAKE_OVER_WAIT)) {
+                Ok(d) => Some(d),
+                Err(e) => return refuse(Box::new(output), e),
+            }
+        }
+        _ => None,
+    };
     if theirs["arena"]["key"].as_str().is_some_and(|k| !k.is_empty()) {
-        let _ = FORWARDED.set(theirs.clone());
+        *forwarded() = Some(theirs.clone());
     }
     take_key(&mut app.connection, &theirs);
     if folders_only {
@@ -254,8 +445,9 @@ pub async fn serve(
     std::thread::spawn(move || lines_in(input, quit));
     let quit = to_driver.clone();
     let (wrote, written) = std::sync::mpsc::channel::<()>();
+    let seen = follow_session(data, held);
     std::thread::spawn(move || {
-        lines_out(recv, output, quit);
+        lines_out(recv, output, quit, seen);
         let _ = wrote.send(());
     });
     drop(to_driver);
@@ -339,7 +531,7 @@ mod tests {
         to_ui.send(ca_server::to_face(0, json!({"type": "mine"})).to_string()).expect("c");
         drop(to_ui);
         let out = Shared::default();
-        lines_out(recv, out.clone(), tx);
+        lines_out(recv, out.clone(), tx, |_| {});
         let text = String::from_utf8(out.0.lock().expect("lock").clone()).expect("utf-8");
         let kinds: Vec<String> = text
             .lines()

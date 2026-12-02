@@ -412,7 +412,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             }
             #[cfg(feature = "native")]
             if let Some(host) = ssh {
-                return remote_window::window(&app, &host, opts.cwd.clone(), resume).await;
+                return remote_window::window(&app, &host, &opts, resume).await;
             }
             #[cfg(not(feature = "native"))]
             if ssh.is_some() {

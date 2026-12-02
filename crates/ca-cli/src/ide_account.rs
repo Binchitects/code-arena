@@ -253,7 +253,13 @@ async fn signed_in(ctx: &mut Ctx<'_>, s: PasswordSignIn, url: String, user: Stri
         Ok(k) => k,
         Err(e) => return refused(ctx, &url, &user, &format!("Signed in, but no key could be made: {e}")),
     };
-    let mut conn = match kept_as(&ctx.app.connection, &url, key.clone()) {
+    // What the host keeps, not the key a window forwarded for this run (which is never written here).
+    let before = if crate::remote_face::key_is_forwarded() {
+        Connection::load(&ctx.app.paths.credentials_file(), &ca_settings::Env::default()).unwrap_or_default()
+    } else {
+        ctx.app.connection.clone()
+    };
+    let mut conn = match kept_as(&before, &url, key.clone()) {
         Ok(c) => c,
         Err(e) => return refused(ctx, &url, &user, &e),
     };
@@ -265,6 +271,8 @@ async fn signed_in(ctx: &mut Ctx<'_>, s: PasswordSignIn, url: String, user: Stri
     if let Err(e) = conn.save(&ctx.app.paths.credentials_file()) {
         return refused(ctx, &url, &user, &format!("Signed in, but the key could not be kept: {e}"));
     }
+    // The person's choice on this host: the forwarded key is not put back over it.
+    crate::remote_face::forget_forwarded();
     ctx.app.connection = conn;
     taken_up_again(ctx).await;
     send(&ctx.drv.out, json!({"type": "sign_in", "status": "ok", "error": null, "url": url, "user": user}));
@@ -274,7 +282,10 @@ async fn signed_in(ctx: &mut Ctx<'_>, s: PasswordSignIn, url: String, user: Stri
 /// Signed out as `code-arena logout` does: Arena told, the key forgotten here whatever it said.
 async fn sign_out(ctx: &mut Ctx<'_>) {
     let mut error = None;
-    let revoked = match ctx.drv.arena.clone().filter(ArenaClient::has_key) {
+    // A key a window forwarded is its computer's: forgotten for this run, never revoked from here.
+    let forwarded = crate::remote_face::key_is_forwarded();
+    crate::remote_face::forget_forwarded();
+    let revoked = match ctx.drv.arena.clone().filter(ArenaClient::has_key).filter(|_| !forwarded) {
         None => false,
         Some(a) => match a.sign_out().await {
             Ok(()) => true,

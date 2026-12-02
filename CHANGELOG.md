@@ -57,6 +57,8 @@ Sections used:
   session running on the host (`code-arena ide --ssh HOST -C FOLDER` does the same from a terminal). It is the
   system's own ssh with your agent and keys, never asked for a password (`BatchMode`); a host that needs one
   says how to set up a key. The window shows the host in its title, the command center and the status bar.
+  `--mode`, `--model`, `--thinking`, `--add-dir`, `-c`, `--fork-session` and `--plan` with `--ssh` go to the
+  host's session.
   - The window and the host's driver (`code-arena ide --stdio`, its standard output the protocol's alone) say
     a hello with their version and protocol, and refuse each other with words that name both when they differ.
   - A Linux host without this version is offered, on your yes, this computer's static build (the release's
@@ -66,13 +68,25 @@ Sections used:
   - The host uses its own Code Arena login; Sign In to Arena on the host signs in there. `remote.sendKey` lists
     the hosts this computer's Arena key may be sent to, inside the hello over the link only (never in a command
     line, the environment or a log), kept in the host's memory for that run.
-  - A link that drops is said in a banner and connected again by itself, the stored session resumed; the chat's
-    box keeps its message until the link is up.
+  - A link that drops is said in a banner and connected again by itself, the stored session resumed in the mode,
+    model and thinking the window showed; the chat's box keeps its message until the link is up, and the window
+    starts its language servers and asks for its terminals again. A host down, or a link gone, is tried again
+    by itself, later each time; a key or a host key refused, ssh missing here, or no Code Arena of this version
+    there waits for Reconnect, so no sign-in is tried again unattended (a host's lockout counts each one).
+  - One driver runs a session: a driver whose link dropped unheard (a network gone, a computer asleep) is
+    stopped by the next link's before it takes the session up, or the link says why not and waits.
+  - While the link is down a save says it was not saved, hot exit's texts wait for the next link, and Exit says
+    the changes cannot be saved instead of closing with them.
   - What would have acted on the host's desktop is done here: an attached file is sent as its bytes, a picture
-    or a sound opens from a copy fetched here (a folder says why it cannot), a link to the host's localhost (a
-    dev server's) opens through an `ssh -L` forward, the Ports view says the folder is on the host, and the
-    desktop's single-instance guard names the host and its folder (`ssh://user@host/folder`), never a path of
-    this computer's.
+    or a sound opens from a copy fetched here (a folder says why it cannot) into a folder only you may read, a
+    link to the host's localhost (a dev server's, with or without a port) opens through an `ssh -L` forward,
+    and the Ports view says the folder is on the host. A second `--ssh` launch on the same host and folder
+    raises the window open on it, whatever window holds the desktop's guard; a window opened on the host's
+    home is found by `~` too.
+  - The host is not trusted with this computer's files: a file is sent only when you dropped, pasted or picked
+    it here (a pick's answer is taken once), never larger than the attach limit, and a message the host says
+    that only this computer's side may say is passed over. A key a window forwarded is never written on the
+    host, and signing in or out there puts it away for the run (a sign-out does not revoke it).
   - `CODE_ARENA_SSH` names another ssh program, and `CODE_ARENA_REMOTE_BUILDS` a folder of builds looked in
     first.
 - A model that makes the same calls with the same results four steps in a row is told once to try another

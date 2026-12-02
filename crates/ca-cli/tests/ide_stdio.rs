@@ -287,3 +287,39 @@ async fn a_host_with_no_login_runs_on_the_key_the_window_forwarded_and_on_its_ow
         assert!(!text.contains(key), "the key is in the host's log {}", f.path().display());
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_driver_left_running_by_a_link_that_dropped_unheard_is_stopped_before_its_session_is_taken_up() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    // The first link: the host never hears it drop (its input stays open, nothing more comes).
+    let mut first = start(home.path(), folder.path(), &gw.uri(), &["--mode", "plan"]);
+    first.next().expect("hello");
+    first.say(hello(env!("CARGO_PKG_VERSION")));
+    first.say(json!({"type": "hello"}));
+    let state = first.until(|v| v["type"] == "state");
+    assert_eq!(state["mode"], "plan", "the mode the window was opened with");
+    let session = state["session"].as_str().expect("a session").to_string();
+    first.say(json!({"type": "send", "text": "hello there"}));
+    first.until(|v| v["type"] == "turn_end");
+    // The window connects again and takes the session up, in the mode it last showed: the first driver is asked
+    // to stop, and ends, before the second runs the session.
+    let mut again = start(home.path(), folder.path(), &gw.uri(), &["--resume", &session, "--mode", "auto-edit"]);
+    again.next().expect("hello");
+    again.say(hello(env!("CARGO_PKG_VERSION")));
+    again.say(json!({"type": "hello"}));
+    let state = again.until(|v| v["type"] == "state");
+    assert_eq!(state["session"], session.as_str());
+    assert_eq!(state["mode"], "auto-edit");
+    // The first has ended (its output closed, not merely quiet): one driver runs the session.
+    loop {
+        match first.lines.recv_timeout(Duration::from_secs(30)) {
+            Ok(_) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("the first driver still runs; it said: {}", first.said()),
+        }
+    }
+    assert!(state["messages"].to_string().contains("hello there"), "the thread is there: {}", state["messages"]);
+    again.say(json!({"type": "quit"}));
+    again.until(|v| v["type"] == "bye");
+}
