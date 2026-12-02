@@ -370,9 +370,66 @@ const SAFE_HIDDEN: &[&str] = &[
     "Library/Safari",
 ];
 
+/// Where Python installers keep the Pythons they install, under the home folder: an interpreter there may be read by
+/// a safe run though its store lies in a hidden folder (`~/.local/share`). Nothing else in a hidden folder ever is.
+const PYTHON_STORES: &[&str] = &[
+    ".local/share/uv/python",
+    ".local/share/pyenv/versions",
+    ".local/share/mise/installs",
+    ".local/share/rtx/installs",
+    ".local/share/virtualenvs",
+    ".pyenv/versions",
+    ".asdf/installs",
+];
+
 /// The system's own folders a safe run reads in bubblewrap (each that is there; a link, as the link): the programs,
 /// their libraries and settings, and what is installed beside them.
 const SYSTEM: &[&str] = &["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/opt", "/nix"];
+
+/// What a safe run never reads: what holds secrets under `home` ([`SECRETS`] and the folders of every program's
+/// settings and state), Code Arena's own folders (`own`), the person's runtime folder and the container engines'
+/// sockets. Each where it really is.
+pub fn safe_hidden(home: Option<&Path>, own: &[PathBuf], runtime_dir: Option<&Path>) -> Vec<PathBuf> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut hidden: Vec<PathBuf> = own.iter().map(|p| real(p)).collect();
+    if let Some(h) = home {
+        hidden.extend(SECRETS.iter().chain(SAFE_HIDDEN).map(|s| real(&h.join(s))));
+        hidden.extend(home_json(h).iter().map(|p| real(p)));
+    }
+    hidden.extend(SOCKETS.iter().map(|s| real(Path::new(s))));
+    if let Some(r) = runtime_folder(runtime_dir, Path::new("/run/user")) {
+        hidden.push(real(&r));
+    }
+    // A device is never hidden (a history linked to /dev/null).
+    hidden.retain(|h| !h.starts_with("/dev"));
+    let mut once: Vec<PathBuf> = Vec::new();
+    for h in hidden {
+        if !once.contains(&h) {
+            once.push(h);
+        }
+    }
+    once
+}
+
+/// Whether `folder` (where it really is) may be read by a safe run as its interpreter's own: a real Python
+/// installation (`bin/python…` and `lib/python…` in it), not the home folder nor one that holds it, and neither
+/// holding nor equal to what is `hidden`, nor inside it but in one of the [`PYTHON_STORES`]. It is what a project's
+/// file (`pyvenv.cfg`) or link (`.venv/bin/python`) names, so it is taken on no one's word.
+pub fn python_folder(folder: &Path, home: Option<&Path>, hidden: &[PathBuf]) -> bool {
+    let has = |sub: &str, prefix: &str| {
+        std::fs::read_dir(folder.join(sub))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(prefix))
+    };
+    let installed = folder.is_absolute() && folder.parent().is_some() && has("bin", "python") && has("lib", "python");
+    let stores: Vec<PathBuf> = home.map(|h| PYTHON_STORES.iter().map(|s| h.join(s)).collect()).unwrap_or_default();
+    let in_store = |h: &Path| stores.iter().any(|s| folder.starts_with(s) && s != folder && s.starts_with(h));
+    installed
+        && home.is_none_or(|h| !h.starts_with(folder))
+        && hidden.iter().all(|h| !h.starts_with(folder) && (!folder.starts_with(h) || in_store(h)))
+}
 
 /// The sandbox of `run_code`'s safe mode, stricter than [`Sandbox`]: its programs reach no network, write only in
 /// their scratch folder, and read only the system's folders, the project and the interpreter's own: never the home
@@ -383,56 +440,67 @@ pub struct Safe {
     pub kind: Kind,
     /// The one folder its programs may write: their working folder, home and temporary folder.
     pub scratch: PathBuf,
+    /// Their shared memory (`/dev/shm` in bubblewrap): a folder of its own on disk, outside the scratch folder and
+    /// made by Code Arena in a folder the programs never see, so that they cannot put another in its place.
+    pub shm: Option<PathBuf>,
     /// What they may read besides the system: the project's folders and the interpreter's.
     pub readable: Vec<PathBuf>,
+    /// What they never read, even inside what is readable; a readable folder inside one of these is read all the
+    /// same, and what is hidden inside that stays hidden.
     pub hidden: Vec<PathBuf>,
     /// The home folder, unread but for what is readable in it (macOS).
     pub home: Option<PathBuf>,
 }
 
+/// One of the safe sandbox's mounts over the system's (bubblewrap) or rules (macOS), applied shallowest first, so
+/// that a deeper one wins: what is hidden inside a readable folder, and a readable folder inside what is hidden.
+enum Over<'a> {
+    Read(&'a Path),
+    Hide(&'a Path),
+}
+
 impl Safe {
-    /// The safe sandbox writing in `scratch`, reading `readable` (each where it really is), hiding what holds secrets
-    /// under `home`, Code Arena's own folders (`own`) and the person's runtime folder.
+    /// The safe sandbox writing in `scratch` (and its shared memory in `shm`), reading `readable` (each where it
+    /// really is, but one that is hidden), hiding [`safe_hidden`]'s.
     pub fn new(
         kind: Kind,
         scratch: &Path,
+        shm: Option<&Path>,
         readable: &[PathBuf],
         home: Option<&Path>,
         own: &[PathBuf],
         runtime_dir: Option<&Path>,
     ) -> Safe {
         let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let hidden = safe_hidden(home, own, runtime_dir);
         let mut seen: Vec<PathBuf> = Vec::new();
         for r in readable {
             let r = real(r);
-            if !seen.contains(&r) {
+            // What is hidden stays hidden: never read because something readable is it.
+            if !seen.contains(&r) && !hidden.contains(&r) {
                 seen.push(r);
             }
         }
-        let mut hidden: Vec<PathBuf> = own.iter().map(|p| real(p)).collect();
-        if let Some(h) = home {
-            hidden.extend(SECRETS.iter().chain(SAFE_HIDDEN).map(|s| real(&h.join(s))));
-            hidden.extend(home_json(h).iter().map(|p| real(p)));
+        Safe { kind, scratch: real(scratch), shm: shm.map(real), readable: seen, hidden, home: home.map(real) }
+    }
+
+    /// The readable folders and the hidden ones inside them (or `every_hidden`), shallowest first, a readable folder
+    /// before what hides at the same depth.
+    fn overs<'a>(&'a self, readable: &[&'a PathBuf], every_hidden: bool) -> Vec<Over<'a>> {
+        let mut overs: Vec<(usize, u8, Over)> = Vec::new();
+        for r in readable {
+            overs.push((r.components().count(), 0, Over::Read(r.as_path())));
         }
-        hidden.extend(SOCKETS.iter().map(|s| real(Path::new(s))));
-        if let Some(r) = runtime_folder(runtime_dir, Path::new("/run/user")) {
-            hidden.push(real(&r));
+        for h in self.hidden.iter().filter(|h| every_hidden || readable.iter().any(|r| h.starts_with(r))) {
+            overs.push((h.components().count(), 1, Over::Hide(h)));
         }
-        // A device is never hidden (a history linked to /dev/null), nor what holds a readable folder (an interpreter
-        // under ~/.local/share): what holds secrets inside it stays hidden on its own.
-        hidden.retain(|h| !h.starts_with("/dev") && !seen.iter().any(|r| r.starts_with(h)));
-        let mut once: Vec<PathBuf> = Vec::new();
-        for h in hidden {
-            if !once.contains(&h) {
-                once.push(h);
-            }
-        }
-        Safe { kind, scratch: real(scratch), readable: seen, hidden: once, home: home.map(real) }
+        overs.sort_by_key(|(depth, kind, _)| (*depth, *kind));
+        overs.into_iter().map(|(_, _, o)| o).collect()
     }
 
     /// `program args…` as the safe sandbox runs it, in its scratch folder. Bubblewrap's own folders are made
-    /// read-only once they are set up (its root, `/dev`, `/tmp`): the temporary folder its programs use is the
-    /// scratch's `tmp` (`TMPDIR`), their shared memory the scratch's `.shm`, both on disk.
+    /// read-only once they are set up (its root, `/dev`, `/tmp`, what hides): the temporary folder its programs
+    /// use is the scratch's `tmp` (`TMPDIR`), their shared memory the `shm` folder, both on disk.
     pub fn wrap(&self, program: &str, args: &[String]) -> (String, Vec<String>) {
         let s = |p: &Path| p.display().to_string();
         let scratch = s(&self.scratch);
@@ -447,32 +515,36 @@ impl Safe {
                         Err(_) => {}
                     }
                 }
+                for own in ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"] {
+                    a.push(own.into());
+                }
+                match &self.shm {
+                    Some(shm) => a.extend(["--bind".into(), s(shm), "/dev/shm".into()]),
+                    None => a.extend(["--perms".into(), "0700".into(), "--dir".into(), "/dev/shm".into()]),
+                }
                 let readable: Vec<&PathBuf> = self
                     .readable
                     .iter()
                     .filter(|r| r.exists() && !r.starts_with("/dev") && !r.starts_with("/proc"))
                     .collect();
-                for r in readable.iter().filter(|r| !r.starts_with("/tmp")) {
-                    a.extend(["--ro-bind".into(), s(r), s(r)]);
-                }
-                for own in ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"] {
-                    a.push(own.into());
-                }
-                // Over the sandbox's own /tmp.
-                for r in readable.iter().filter(|r| r.starts_with("/tmp")) {
-                    a.extend(["--ro-bind".into(), s(r), s(r)]);
-                }
-                a.extend(["--bind".into(), s(&self.scratch.join(".shm")), "/dev/shm".into()]);
-                for h in self.hidden.iter().filter(|h| readable.iter().any(|r| h.starts_with(r))) {
-                    if h.is_dir() {
-                        a.extend(["--tmpfs".into(), s(h), "--remount-ro".into(), s(h)]);
-                    } else if h.exists() || std::fs::symlink_metadata(h).is_ok() {
-                        a.extend(["--ro-bind".into(), "/dev/null".into(), s(h)]);
+                // Made read-only once all is mounted: a readable folder inside one is mounted in it first.
+                let mut hiding: Vec<String> = Vec::new();
+                for over in self.overs(&readable, false) {
+                    match over {
+                        Over::Read(r) => a.extend(["--ro-bind".into(), s(r), s(r)]),
+                        Over::Hide(h) if h.is_dir() => {
+                            a.extend(["--tmpfs".into(), s(h)]);
+                            hiding.push(s(h));
+                        }
+                        Over::Hide(h) if h.exists() || std::fs::symlink_metadata(h).is_ok() => {
+                            a.extend(["--ro-bind".into(), "/dev/null".into(), s(h)]);
+                        }
+                        Over::Hide(_) => {}
                     }
                 }
-                // Last, so that nothing hides it (it is made in the system's temporary folder).
+                // Last, so that nothing hides it (it may be made in Code Arena's own folder, which is hidden).
                 a.extend(["--bind".into(), scratch.clone(), scratch.clone()]);
-                for ro in ["/tmp", "/dev", "/"] {
+                for ro in hiding.iter().map(String::as_str).chain(["/tmp", "/dev", "/"]) {
                     a.extend(["--remount-ro".into(), ro.into()]);
                 }
                 // A user namespace of its own, so that its process limit counts only its own processes.
@@ -499,36 +571,40 @@ impl Safe {
 
     /// macOS's profile for it (the last rule that matches decides): no network, writes only in the scratch folder;
     /// no reading the home folders, other disks or the temporary folders but what is readable, nor what holds
-    /// secrets; and not the keychain's and the clipboard's services.
+    /// secrets (but a readable folder inside it); and not the keychain's and the clipboard's services.
     fn profile(&self) -> String {
         let q = |p: &Path| format!("\"{}\"", p.display().to_string().replace('\\', "\\\\").replace('"', "\\\""));
         let mut s = String::from("(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n");
-        s.push_str(&format!(
-            "(allow file-write* (subpath {}) (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (regex #\"^/dev/fd/\"))\n",
-            q(&self.scratch)
-        ));
+        s.push_str(
+            "(allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (regex #\"^/dev/fd/\"))\n",
+        );
         let mut unread: Vec<PathBuf> =
             ["/Users", "/Volumes", "/private/tmp", "/private/var/folders"].iter().map(PathBuf::from).collect();
         unread.extend(self.home.iter().cloned());
         for u in &unread {
             s.push_str(&format!("(deny file-read* (subpath {}))\n", q(u)));
         }
+        let readable: Vec<&PathBuf> = self.readable.iter().collect();
+        for over in self.overs(&readable, true) {
+            match over {
+                Over::Read(r) => s.push_str(&format!("(allow file-read* (subpath {}))\n", q(r))),
+                Over::Hide(h) => s.push_str(&format!("(deny file-read* file-write* (subpath {}))\n", q(h))),
+            }
+        }
+        // A readable folder's path is walked: its folders' own entries (not what else they hold) may be read.
         let mut ancestors: Vec<PathBuf> = Vec::new();
         for r in self.readable.iter().chain(std::iter::once(&self.scratch)) {
-            s.push_str(&format!("(allow file-read* (subpath {}))\n", q(r)));
             for a in r.ancestors().skip(1) {
                 if !ancestors.iter().any(|x| x == a) {
                     ancestors.push(a.to_path_buf());
                 }
             }
         }
-        // A readable folder's path is walked: its folders' own entries (not what else they hold) may be read.
         for a in &ancestors {
             s.push_str(&format!("(allow file-read-metadata (literal {}))\n", q(a)));
         }
-        for h in &self.hidden {
-            s.push_str(&format!("(deny file-read* file-write* (subpath {}))\n", q(h)));
-        }
+        // Last, so that nothing hides it (it may be made in Code Arena's own folder, which is hidden).
+        s.push_str(&format!("(allow file-read* file-write* (subpath {}))\n", q(&self.scratch)));
         s.push_str(
             "(deny mach-lookup (global-name \"com.apple.SecurityServer\") (global-name \"com.apple.securityd\") \
              (global-name \"com.apple.secd\") (global-name \"com.apple.pboard\"))\n",
@@ -995,23 +1071,25 @@ mod tests {
         }
     }
 
-    /// The safe sandbox in bubblewrap: no network, its scratch folder the only one bound writable (besides its
-    /// shared memory, kept there), the project read-only, the home's secrets hidden inside it, and the scratch
-    /// folder bound after what hides.
+    /// The safe sandbox in bubblewrap: no network, its scratch folder and its shared memory (kept outside it) the
+    /// only ones bound writable, the project read-only, the home's secrets hidden inside it, and the scratch folder
+    /// bound after what hides, which is made read-only last.
     #[cfg(unix)]
     #[test]
     fn the_safe_sandbox_has_no_network_and_writes_only_its_scratch() {
         let d = tempfile::tempdir().expect("temp");
         let home = std::fs::canonicalize(d.path()).expect("canon");
-        for s in [".ssh", ".config/app", "proj", ".qwen"] {
+        for s in [".ssh", ".config/app", "proj", ".qwen", "run/shm"] {
             std::fs::create_dir_all(home.join(s)).expect("mkdir");
         }
-        let scratch = home.join("scratch");
+        let scratch = home.join(".config/app/safe/run/work");
         std::fs::create_dir_all(&scratch).expect("mkdir");
+        let shm = home.join("run/shm");
         let own = home.join(".config/app");
         let safe = Safe::new(
             Kind::Bubblewrap("/usr/bin/bwrap".into()),
             &scratch,
+            Some(&shm),
             std::slice::from_ref(&home),
             Some(&home),
             std::slice::from_ref(&own),
@@ -1023,24 +1101,103 @@ mod tests {
         let s = |p: &Path| p.display().to_string();
         assert!(a.contains(&"--unshare-net".to_string()) && a.contains(&"--unshare-user".to_string()), "{a:?}");
         let writable: Vec<&String> = a.windows(2).filter(|w| w[0] == "--bind").map(|w| &w[1]).collect();
-        assert_eq!(writable, [&s(&scratch.join(".shm")), &s(&scratch)], "{a:?}");
+        assert_eq!(writable, [&s(&shm), &s(&scratch)], "{a:?}");
+        assert!(at(&["--bind", &s(&shm), "/dev/shm"]).is_some(), "{a:?}");
         assert!(at(&["--ro-bind", &s(&home), &s(&home)]).is_some(), "{a:?}");
         for hidden in [".ssh", ".qwen", ".config"] {
             assert!(at(&["--tmpfs", &s(&home.join(hidden))]).is_some(), "{hidden}: {a:?}");
         }
         let hides = at(&["--tmpfs", &s(&home.join(".config"))]).expect("hidden");
-        assert!(at(&["--bind", &s(&scratch), &s(&scratch)]).is_some_and(|b| b > hides), "{a:?}");
+        let bound = at(&["--bind", &s(&scratch), &s(&scratch)]).expect("bound");
+        assert!(bound > hides, "{a:?}");
+        // Made read-only after the scratch folder is mounted in it.
+        assert!(at(&["--remount-ro", &s(&home.join(".config"))]).is_some_and(|r| r > bound), "{a:?}");
         assert!(at(&["--remount-ro", "/"]).is_some(), "{a:?}");
         assert_eq!(a.iter().filter(|x| *x == "--").count(), 1);
     }
 
+    /// What is hidden stays hidden: a readable folder that is a hidden one is not read, and one inside a hidden
+    /// folder (a Python in uv's store) is mounted after what hides it, while the rest of that folder, and what is
+    /// hidden inside the readable one, stay hidden.
+    #[cfg(unix)]
+    #[test]
+    fn a_readable_folder_never_unhides_what_holds_it() {
+        let d = tempfile::tempdir().expect("temp");
+        let home = std::fs::canonicalize(d.path()).expect("canon");
+        let uv = home.join(".local/share/uv/python/cpython-3.12");
+        for s in [".ssh", ".local/share/keyrings", "proj"] {
+            std::fs::create_dir_all(home.join(s)).expect("mkdir");
+        }
+        std::fs::create_dir_all(uv.join("lib/python3.12")).expect("mkdir");
+        std::fs::create_dir_all(uv.join("bin")).expect("mkdir");
+        std::fs::write(uv.join("bin/python3"), "").expect("write");
+        let scratch = home.join("scratch");
+        std::fs::create_dir_all(&scratch).expect("mkdir");
+        let readable = [home.clone(), home.join(".ssh"), uv.clone()];
+        let kind = Kind::Bubblewrap("/usr/bin/bwrap".into());
+        let safe = Safe::new(kind, &scratch, None, &readable, Some(&home), &[], None);
+        assert!(safe.hidden.contains(&home.join(".ssh")) && safe.hidden.contains(&home.join(".local/share")));
+        assert!(!safe.readable.contains(&home.join(".ssh")), "a hidden folder is not read: {:?}", safe.readable);
+        let (_, a) = safe.wrap("python3", &[]);
+        let at = |w: &[&str]| a.windows(w.len()).position(|x| x.iter().zip(w).all(|(a, b)| a == b));
+        let s = |p: &Path| p.display().to_string();
+        let share = at(&["--tmpfs", &s(&home.join(".local/share"))]).expect("hidden");
+        let read = at(&["--ro-bind", &s(&uv), &s(&uv)]).expect("read");
+        assert!(read > share, "{a:?}");
+        assert!(at(&["--tmpfs", &s(&home.join(".ssh"))]).is_some(), "{a:?}");
+        // macOS: the same, by the rules' order.
+        let mac = Safe { kind: Kind::SandboxExec, ..safe };
+        let p = &mac.wrap("python3", &[]).1[1];
+        let order = |l: &str| p.find(l).unwrap_or_else(|| panic!("{l}: {p}"));
+        let deny = |f: &Path| format!("(deny file-read* file-write* (subpath \"{}\"))", f.display());
+        let allow = |f: &Path| format!("(allow file-read* (subpath \"{}\"))", f.display());
+        assert!(order(&deny(&home.join(".local/share"))) < order(&allow(&uv)), "{p}");
+        assert!(order(&allow(&home)) < order(&deny(&home.join(".ssh"))), "{p}");
+        assert!(!p.contains(&allow(&home.join(".ssh"))), "{p}");
+    }
+
+    /// An interpreter's folder is read only when it is a real Python installation that neither is, holds nor lies in
+    /// what is hidden (but in a known store of Pythons), and neither is nor holds the home folder.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_real_python_outside_the_secrets_is_an_interpreters_folder() {
+        let d = tempfile::tempdir().expect("temp");
+        let home = std::fs::canonicalize(d.path()).expect("canon");
+        let python = |f: &Path| {
+            std::fs::create_dir_all(f.join("bin")).expect("mkdir");
+            std::fs::create_dir_all(f.join("lib/python3.12")).expect("mkdir");
+            std::fs::write(f.join("bin/python3"), "").expect("write");
+        };
+        let (uv, pyenv, in_ssh, fake) = (
+            home.join(".local/share/uv/python/cpython-3.12"),
+            home.join(".pyenv/versions/3.12.0"),
+            home.join(".ssh/py"),
+            home.join("tools"),
+        );
+        for f in [&uv, &pyenv, &in_ssh, &home, &home.join(".local/share")] {
+            python(f);
+        }
+        std::fs::create_dir_all(&fake).expect("mkdir");
+        std::fs::create_dir_all(home.join(".ssh")).expect("mkdir");
+        let hidden = safe_hidden(Some(&home), &[home.join(".config/arena")], None);
+        let ok = |f: &Path| python_folder(f, Some(&home), &hidden);
+        assert!(ok(&uv) && ok(&pyenv), "a Python in its store");
+        assert!(!ok(&in_ssh), "inside a secret");
+        assert!(!ok(&home.join(".ssh")), "a secret itself");
+        assert!(!ok(&home), "the home folder, which holds the secrets");
+        assert!(!ok(&home.join(".local/share")), "a hidden folder, though it looks like a Python");
+        assert!(!ok(&home.join(".local/share/uv/python")), "a store itself, not one Python in it");
+        assert!(!ok(&fake), "no Python in it");
+        assert!(!ok(Path::new("relative/py")), "not where it really is");
+    }
     /// macOS's safe profile: no network, writes only in the scratch folder (not the temporary folders), the home
-    /// folder unread but for what is readable, and the secrets denied after what allows.
+    /// folder unread but for what is readable, the secrets denied after what allows, and the scratch folder last.
     #[test]
     fn the_safe_profile_denies_the_network_and_writes_outside_scratch() {
         let safe = Safe {
             kind: Kind::SandboxExec,
             scratch: "/private/var/folders/x/scratch".into(),
+            shm: None,
             readable: vec!["/Users/me/proj".into()],
             hidden: vec!["/Users/me/.ssh".into()],
             home: Some("/Users/me".into()),
@@ -1049,11 +1206,13 @@ mod tests {
         assert_eq!(program, "/usr/bin/sandbox-exec");
         let p = &a[1];
         assert!(p.contains("(deny network*)") && p.contains("(deny file-write*)\n"), "{p}");
-        let writes: Vec<&str> = p.lines().filter(|l| l.starts_with("(allow file-write*")).collect();
-        assert_eq!(writes.len(), 1, "{p}");
-        assert!(writes[0].contains("(subpath \"/private/var/folders/x/scratch\")"), "{p}");
-        assert!(!writes[0].contains("/private/tmp"), "{p}");
+        let writes: Vec<&str> = p.lines().filter(|l| l.starts_with("(allow") && l.contains("file-write*")).collect();
+        assert_eq!(writes.len(), 2, "{p}");
+        assert!(writes[0].contains("/dev/null") && !writes[0].contains("subpath"), "{p}");
+        assert_eq!(writes[1], "(allow file-read* file-write* (subpath \"/private/var/folders/x/scratch\"))", "{p}");
         let order = |l: &str| p.find(l).unwrap_or_else(|| panic!("{l}: {p}"));
+        // The scratch folder last of what allows or denies files: nothing hidden covers it.
+        assert!(order(writes[1]) > order("(deny file-read* file-write* (subpath \"/Users/me/.ssh\"))"), "{p}");
         assert!(
             order("(deny file-read* (subpath \"/Users/me\"))")
                 < order("(allow file-read* (subpath \"/Users/me/proj\"))")

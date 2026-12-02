@@ -18,7 +18,7 @@ const ALLOWED: &[(&str, &str)] = &[
     // A safe run's variables: every one goes through `safe_env`, which keeps the locale's and the system's alone.
     ("ca-agent/src/code_mode.rs", "safe_env(std::env::vars()"),
     // Whether the safe-run tests must run (the builder with bubblewrap), in a test.
-    ("ca-agent/src/code_mode.rs", "std::env::var_os(\"SAFE_TESTS_REQUIRED\")"),
+    ("ca-agent/src/code_mode.rs", "std::env::var(\"SAFE_TESTS_REQUIRED\")"),
     ("ca-cli/src/ide_files.rs", "std::env::var_os(\"PATH\")"),
     ("ca-cli/src/ide_format.rs", "std::env::var_os(\"PATH\")"),
     // Windows' own command shell, the last a terminal falls back to there.

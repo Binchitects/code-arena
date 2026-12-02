@@ -1269,7 +1269,11 @@ impl Agent {
                     let kind = tool.kind();
                     let subject = tool.subject(&m.args);
                     let said = Call { id: &call.id, name: &m.name, subject: &subject, arguments: &m.args };
-                    let allowed = self.allow(kind, &said, pre.permission.as_deref(), events).await;
+                    // A safe run with no sandbox to contain it is refused before anyone is asked.
+                    let allowed = match crate::code_mode::cannot_run(&m.name, &m.args) {
+                        Some(why) => Err(why),
+                        None => self.allow(kind, &said, pre.permission.as_deref(), events).await,
+                    };
                     match allowed {
                         Err(why) => {
                             events.tool_not_run(&said, &why, true);
@@ -2839,8 +2843,9 @@ mod tests {
         assert!(!a.keep_cut_answer(), "kept once");
     }
 
-    /// A safe run, contained, runs unasked in auto-edit and plan mode (nobody is there to answer); a tool call it
-    /// forges with the runner's own mark is refused, and a full run still asks (so here it is refused).
+    /// A safe run, contained (Linux), runs unasked in auto-edit and plan mode (nobody is there to answer); a tool
+    /// call it forges with the runner's own mark is refused, and a full run still asks (so here it is refused).
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_safe_run_runs_unasked_calls_no_tool_and_a_full_one_asks() {
         if !crate::code_mode::can_run_safe("a_safe_run_runs_unasked_calls_no_tool_and_a_full_one_asks") {
