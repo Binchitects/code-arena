@@ -41,15 +41,28 @@ pub struct Frame {
     pub height: f64,
 }
 
+/// The page a cast runs on: its connection and session.
+type Casting = Arc<std::sync::Mutex<Option<(Arc<Cdp>, String)>>>;
+
+fn held(c: &Casting) -> std::sync::MutexGuard<'_, Option<(Arc<Cdp>, String)>> {
+    c.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// A screencast running for a view; dropped, it stops.
 pub struct Cast {
     drawn: mpsc::UnboundedSender<u64>,
     task: tokio::task::JoinHandle<()>,
+    casting: Casting,
 }
 
+/// Stopped at the browser too: a cast left running with a frame not acknowledged would keep the page from sending
+/// another to the next cast (the view made another size begins one).
 impl Drop for Cast {
     fn drop(&mut self) {
         self.task.abort();
+        if let Some((cdp, session)) = held(&self.casting).take() {
+            cdp.tell(Some(&session), "Page.stopScreencast", json!({}));
+        }
     }
 }
 
@@ -72,8 +85,9 @@ impl Cast {
     pub fn start(b: Arc<Browsers>, width: u32, height: u32, send: impl Fn(Frame) + std::marker::Send + Sync + 'static) -> Cast {
         let (drawn, rx) = mpsc::unbounded_channel();
         let size = (width.clamp(16, MOST_SIDE), height.clamp(16, MOST_SIDE));
-        let task = tokio::spawn(cast(b, size, rx, send));
-        Cast { drawn, task }
+        let casting = Casting::default();
+        let task = tokio::spawn(cast(b, size, rx, send, casting.clone()));
+        Cast { drawn, task, casting }
     }
 
     /// The view drew the frame of this number (and so every one before it).
@@ -82,7 +96,13 @@ impl Cast {
     }
 }
 
-async fn cast(b: Arc<Browsers>, size: (u32, u32), mut drawn: mpsc::UnboundedReceiver<u64>, send: impl Fn(Frame) + Sync) {
+async fn cast(
+    b: Arc<Browsers>,
+    size: (u32, u32),
+    mut drawn: mpsc::UnboundedReceiver<u64>,
+    send: impl Fn(Frame) + Sync,
+    casting: Casting,
+) {
     let mut changed = b.watch();
     let mut seq = 0u64;
     loop {
@@ -93,6 +113,7 @@ async fn cast(b: Arc<Browsers>, size: (u32, u32), mut drawn: mpsc::UnboundedRece
             continue;
         };
         let mut events = on.cdp.events();
+        *held(&casting) = Some((on.cdp.clone(), on.page.session.clone()));
         let started = on
             .cdp
             .call(
@@ -103,16 +124,18 @@ async fn cast(b: Arc<Browsers>, size: (u32, u32), mut drawn: mpsc::UnboundedRece
             )
             .await;
         if started.is_ok() {
-            casting(&b, &on, &mut events, &mut changed, &mut drawn, &mut seq, &send).await;
+            casting_one(&b, &on, &mut events, &mut changed, &mut drawn, &mut seq, &send).await;
             on.cdp.tell(Some(&on.page.session), "Page.stopScreencast", json!({}));
-        } else if changed.changed().await.is_err() {
+        }
+        held(&casting).take();
+        if started.is_err() && changed.changed().await.is_err() {
             return;
         }
     }
 }
 
 /// Frames of one page, until it is no longer the current one (or the browser closes).
-async fn casting(
+async fn casting_one(
     b: &Browsers,
     on: &On,
     events: &mut tokio::sync::broadcast::Receiver<Arc<Event>>,
@@ -298,6 +321,26 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), frames.recv()).await.expect("frame").expect("three");
         assert!(at.elapsed() >= LEAST_GAP - Duration::from_millis(5), "{:?}", at.elapsed());
         drop(cast);
+    }
+
+    #[tokio::test]
+    async fn a_cast_in_place_of_another_stops_the_one_before_at_the_browser() {
+        let (fake, b) = opened().await;
+        let (tx, mut frames) = mpsc::unbounded_channel();
+        let first = Cast::start(b.clone(), 800, 600, move |f| {
+            let _ = tx.send(f);
+        });
+        tokio::time::timeout(Duration::from_secs(5), frames.recv()).await.expect("frame").expect("one");
+        // Not drawn, and dropped: the browser is told to stop it before the next begins.
+        drop(first);
+        let (tx, mut frames) = mpsc::unbounded_channel();
+        let _second = Cast::start(b.clone(), 640, 480, move |f| {
+            let _ = tx.send(f);
+        });
+        tokio::time::timeout(Duration::from_secs(5), frames.recv()).await.expect("frame").expect("two");
+        let casts: Vec<String> =
+            fake.calls().into_iter().map(|c| c.method).filter(|m| m.contains("Screencast")).collect();
+        assert_eq!(casts, ["Page.startScreencast", "Page.stopScreencast", "Page.startScreencast"]);
     }
 
     #[tokio::test]

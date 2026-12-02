@@ -14,8 +14,9 @@ use crate::Context;
 const PAGE: &str = r#"<!doctype html><html><head><meta name="viewport" content="width=device-width"><title>Shop</title></head><body>
 <h1>Welcome</h1>
 <label>Email <input id="email"></label>
-<button id="go" onclick="document.getElementById('out').textContent = 'Hi ' + email.value; console.error('signed up ' + email.value); fetch('/api?x=1').then(r => r.text())">Sign up</button>
+<button id="go" onclick="document.getElementById('out').textContent = 'Hi ' + email.value; console.error('signed up ' + email.value); fetch('/api?x=1').then(r => r.text()).then(t => api.textContent = 'api ' + t)">Sign up</button>
 <p id="out"></p>
+<p id="api"></p>
 <a href="/two">Two</a>
 <script>window.clicks = 0; document.addEventListener('mousedown', () => window.clicks++); console.log('ready');</script>
 </body></html>"#;
@@ -98,16 +99,11 @@ async fn the_tools_drive_a_real_chrome() {
     assert!(errors.contains("error: signed up a@b.c"), "{errors}");
     let all = call(&b, &ctx, "browser_console", json!({})).await.text;
     assert!(all.contains("log: ready"), "{all}");
-    // The fetch is listed once it has its answer.
-    call(&b, &ctx, "browser_wait_for", json!({"text": "Hi", "timeout_ms": 1000})).await;
-    let mut api = String::new();
-    for _ in 0..50 {
-        api = call(&b, &ctx, "browser_network", json!({"filter": "/api"})).await.text;
-        if api.contains(" 200 ") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    // The fetch is listed with its answer once the page has read it (the browser tells of an answer before the page
+    // is given it).
+    call(&b, &ctx, "browser_wait_for", json!({"text": "api {\"ok\":true}", "timeout_ms": 5000})).await;
+    let api = call(&b, &ctx, "browser_network", json!({"filter": "/api"})).await.text;
+    assert!(api.contains(" 200 "), "{api}");
     let n: u64 = api.lines().nth(1).and_then(|l| l.trim_start_matches('#').split(' ').next()?.parse().ok()).expect(&api);
     let r = call(&b, &ctx, "browser_request", json!({"n": n})).await.text;
     assert!(r.contains("Status: 200") && r.contains(r#"{"ok":true}"#), "{r}");
@@ -139,16 +135,34 @@ async fn the_tools_drive_a_real_chrome() {
     let jpeg = base64::engine::general_purpose::STANDARD.decode(&f.data).expect("base64");
     assert_eq!(&jpeg[..2], [0xff, 0xd8], "a JPEG");
     assert_eq!((f.width, f.height), (390.0, 844.0));
-    let before = call(&b, &ctx, "browser_eval", json!({"function": "() => window.clicks"})).await.text;
+    let before: u64 = call(&b, &ctx, "browser_eval", json!({"function": "() => window.clicks"})).await.text.parse().expect("n");
+    // The person's input is not waited for, so the page says when it came (after the counter's own listener).
+    let armed = "() => { window.downed = new Promise(r => document.addEventListener('mousedown', () => r(window.clicks), {once: true})) }";
+    call(&b, &ctx, "browser_eval", json!({"function": armed})).await;
     person_input(&b, &json!({"kind": "mouse", "event": "down", "x": 200, "y": 400})).await;
     person_input(&b, &json!({"kind": "mouse", "event": "up", "x": 200, "y": 400})).await;
-    let clicks = call(&b, &ctx, "browser_eval", json!({"function": "() => window.clicks"})).await.text;
-    assert_eq!(clicks.parse::<u64>().ok(), before.parse::<u64>().ok().map(|n| n + 1), "the person's click reached the page");
+    let said = call(&b, &ctx, "browser_eval", json!({"function": "() => window.downed"})).await.text;
+    let clicks: u64 = said.parse().expect(&said);
+    assert_eq!(clicks, before + 1, "the person's click reached the page");
     call(&b, &ctx, "browser_eval", json!({"function": "() => { document.body.style.background = 'red' }"})).await;
     cast.drawn(f.seq);
     let next = tokio::time::timeout(Duration::from_secs(10), frames.recv()).await.expect("next").expect("frame");
     assert!(next.seq > f.seq);
+    // To another site (another renderer): the cast goes on there.
+    cast.drawn(next.seq);
+    call(&b, &ctx, "browser_navigate", json!({"url": format!("http://127.0.0.1:{port}/two")})).await;
+    let mut there = None;
+    for _ in 0..10 {
+        let f = tokio::time::timeout(Duration::from_secs(10), frames.recv()).await.expect("a frame there").expect("frame");
+        if f.url.contains("127.0.0.1") {
+            there = Some(f);
+            break;
+        }
+        cast.drawn(f.seq);
+    }
+    assert!(there.is_some(), "no frame of the other site");
     drop(cast);
+    call(&b, &ctx, "browser_navigate", json!({"url": home})).await;
     call(&b, &ctx, "browser_emulate", json!({"viewport": "reset", "color_scheme": "auto"})).await;
 
     let two = call(&b, &ctx, "browser_navigate", json!({"url": format!("{home}two")})).await;
@@ -158,8 +172,9 @@ async fn the_tools_drive_a_real_chrome() {
 
     call(&b, &ctx, "browser_trace", json!({"action": "start"})).await;
     call(&b, &ctx, "browser_navigate", json!({"action": "reload"})).await;
-    // The largest paint is said a moment after it.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // The largest paint is in the trace once the page was told of it.
+    let lcp = "() => new Promise(r => new PerformanceObserver(l => r(l.getEntries().length)).observe({type: 'largest-contentful-paint', buffered: true}))";
+    call(&b, &ctx, "browser_eval", json!({"function": lcp})).await;
     let t = call(&b, &ctx, "browser_trace", json!({"action": "stop"})).await;
     assert!(t.text.contains("Largest contentful paint: ") && t.text.contains(" after the navigation began ("), "{}", t.text);
     assert!(t.text.contains("First contentful paint: ") && t.text.contains("Cumulative layout shift:"), "{}", t.text);
@@ -171,19 +186,54 @@ async fn the_tools_drive_a_real_chrome() {
     call(&b, &ctx, "browser_close", json!({})).await;
     let last = call(&b, &ctx, "browser_close", json!({})).await;
     assert!(last.text.contains("the browser is closed too"), "{}", last.text);
-    // Its DevTools port is shut: Chrome is gone.
-    let ws = std::fs::read_to_string(profile.path().join("profile/DevToolsActivePort")).unwrap_or_default();
-    if let Some((port, _)) = super::launch::active_port(&ws) {
-        let mut gone = false;
-        for _ in 0..50 {
-            if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err() {
-                gone = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        assert!(gone, "Chrome still listens on {port}");
-    }
+    // Its DevTools port is shut once the last page is closed: Chrome is gone (killed, it leaves its port file).
+    let ws = std::fs::read_to_string(profile.path().join("profile/DevToolsActivePort")).expect("port file");
+    let (port, _) = super::launch::active_port(&ws).expect("port");
+    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "Chrome still listens on {port}");
     server.abort();
     drop(dir);
+}
+
+#[tokio::test]
+async fn a_cast_in_place_of_one_not_drawn_and_after_an_address_that_did_not_load_still_gets_frames() {
+    if find(None).is_none() {
+        eprintln!("skipped: no Chrome, Chromium, Edge or Brave is installed here");
+        return;
+    }
+    let (port, server) = serve().await;
+    let home = format!("http://localhost:{port}/");
+    let profile = tempfile::tempdir().expect("temp");
+    let b = Arc::new(Browsers::new(Config { profile: profile.path().join("profile"), ..Config::default() }));
+    super::screen::person_go(&b, Some(&home), None).await.expect("home");
+    let (tx, mut frames) = tokio::sync::mpsc::unbounded_channel();
+    let cast = Cast::start(b.clone(), 640, 640, move |f| {
+        let _ = tx.send(f);
+    });
+    tokio::time::timeout(Duration::from_secs(10), frames.recv()).await.expect("a frame").expect("frame");
+    // The view made another size: a cast in place of one whose frame was not drawn.
+    drop((cast, frames));
+    let (tx, mut frames) = tokio::sync::mpsc::unbounded_channel();
+    let cast = Cast::start(b.clone(), 600, 600, move |f| {
+        let _ = tx.send(f);
+    });
+    let again = tokio::time::timeout(Duration::from_secs(10), frames.recv()).await;
+    assert!(again.is_ok(), "no frame from a cast in place of one whose frame was not drawn");
+    let bad = super::screen::person_go(&b, Some("http://nowhere.invalid/"), None).await;
+    assert!(bad.is_err_and(|e| e.contains("did not load")));
+    super::screen::person_go(&b, Some(&format!("{home}two")), None).await.expect("two");
+    // Frames of the page that did not load are drawn; one of the page after it comes.
+    let got = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let f = frames.recv().await.expect("frame");
+            if f.url.ends_with("/two") {
+                return f;
+            }
+            cast.drawn(f.seq);
+        }
+    })
+    .await;
+    assert!(got.is_ok(), "no frame after the page that did not load");
+    drop(cast);
+    b.shut().await;
+    server.abort();
 }

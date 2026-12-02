@@ -285,20 +285,16 @@ mod tests {
             screen.input(json!({"kind": "mouse", "event": e, "x": 10, "y": 20}));
         }
         screen.input(json!({"kind": "text", "text": "hi"}));
-        let mut sent = vec![];
-        for _ in 0..100 {
-            sent = fake.calls().into_iter().filter(|c| c.method.starts_with("Input.")).collect();
-            if sent.len() == 3 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        let inputs = |c: &[ca_tools::browser::fake::Called]| c.iter().filter(|c| c.method.starts_with("Input.")).count();
+        let all = tokio::time::timeout(std::time::Duration::from_secs(5), fake.until(|c| inputs(c) >= 3)).await.expect("inputs");
+        let sent: Vec<_> = all.into_iter().filter(|c| c.method.starts_with("Input.")).collect();
         let kinds: Vec<&str> = sent.iter().map(|c| c.params["type"].as_str().unwrap_or(c.method.as_str())).collect();
         assert_eq!(kinds, ["mousePressed", "mouseReleased", "Input.insertText"]);
-        // Hidden: no more frames.
+        // Hidden: the cast stopped (at the browser too), and no more frames.
         screen.hide();
         screen.drawn(2);
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let stopped = |c: &[ca_tools::browser::fake::Called]| c.iter().any(|c| c.method == "Page.stopScreencast");
+        tokio::time::timeout(std::time::Duration::from_secs(5), fake.until(stopped)).await.expect("stopped");
         assert!(heard_all(&mut heard).iter().all(|m| m["type"] != "browser_frame"));
     }
 }

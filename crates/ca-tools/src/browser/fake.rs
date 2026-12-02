@@ -1,7 +1,7 @@
 //! A fake browser for the tests: a DevTools WebSocket on a port of its own that answers as Chrome does for the
 //! methods the tools call (pages and their sessions, navigation and its events, the accessibility tree, a picture,
-//! a trace as a stream), logs every call, and lets a test hold an answer back, add an answer of its own, or send an
-//! event. `Echo.*` answers its parameters; `Fail.*` fails.
+//! a trace as a stream), logs every call (a test may wait for the ones it expects), and lets a test hold an answer
+//! back, add an answer of its own, or send an event. `Echo.*` answers its parameters; `Fail.*` fails.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -10,7 +10,7 @@ use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 /// A one-pixel PNG.
@@ -32,6 +32,8 @@ pub struct Called {
 #[derive(Default)]
 struct State {
     calls: Vec<Called>,
+    /// How many calls came: told each time one does.
+    counted: watch::Sender<usize>,
     held: HashSet<String>,
     waiting: Vec<(u64, Option<String>, String, Value)>,
     answers: HashMap<String, Value>,
@@ -160,6 +162,21 @@ impl Fake {
         held(&self.state).calls.clone()
     }
 
+    /// The calls so far once they are as a test expects (a call sent without an answer, as the person's input is,
+    /// is seen when it comes).
+    pub async fn until(&self, expected: impl Fn(&[Called]) -> bool) -> Vec<Called> {
+        let mut counted = held(&self.state).counted.subscribe();
+        loop {
+            {
+                let s = held(&self.state);
+                if expected(&s.calls) {
+                    return s.calls.clone();
+                }
+            }
+            counted.changed().await.expect("the fake runs");
+        }
+    }
+
     /// The calls of this method.
     pub fn of(&self, method: &str) -> Vec<Value> {
         self.calls().into_iter().filter(|c| c.method == method).map(|c| c.params).collect()
@@ -179,6 +196,7 @@ fn answer(st: &Mutex<State>, v: &Value) -> Vec<Value> {
     let session = v["sessionId"].as_str().map(str::to_string);
     let mut s = held(st);
     s.calls.push(Called { method: method.clone(), params: params.clone(), session: session.clone() });
+    s.counted.send_replace(s.calls.len());
     if s.held.contains(&method) {
         s.waiting.push((id, session, method, params));
         return vec![];
