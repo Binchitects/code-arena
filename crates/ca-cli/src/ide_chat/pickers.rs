@@ -16,11 +16,26 @@ use crate::ide_ext::Shared;
 /// The levels a face offers, as Arena's web chat sends them (`reasoning_effort`).
 pub const THINKING_LEVELS: &[&str] = &["default", "off", "low", "medium", "high", "xhigh"];
 
-/// The modes, each with what it lets run without asking.
+/// The modes, each with what it lets run without asking. A safe Python run (run_code) is contained on Linux only:
+/// there it runs unasked in auto-edit mode and runs in plan mode.
 pub const MODES: &[(&str, &str)] = &[
     ("ask", "Edits and commands ask first"),
-    ("auto-edit", "File edits run without asking; commands ask"),
-    ("plan", "Read-only: no edits, no commands"),
+    (
+        "auto-edit",
+        if cfg!(target_os = "linux") {
+            "File edits and safe Python run without asking; commands ask"
+        } else {
+            "File edits run without asking; commands ask"
+        },
+    ),
+    (
+        "plan",
+        if cfg!(target_os = "linux") {
+            "Read-only: no edits, no commands; safe Python runs"
+        } else {
+            "Read-only: no edits, no commands"
+        },
+    ),
     ("yolo", "Nothing asks: edits and commands run at once"),
 ];
 
@@ -92,5 +107,14 @@ mod tests {
             assert_eq!(ca_agent::Mode::parse(name).map(|m| m.name()), Some(*name));
         }
         assert_eq!(MODES.len(), 4);
+        // Where a safe run is contained (Linux), plan and auto-edit mode say it runs there; elsewhere it asks.
+        for (name, description) in MODES {
+            let said = description.contains("safe Python");
+            assert_eq!(
+                said,
+                cfg!(target_os = "linux") && ["plan", "auto-edit"].contains(name),
+                "{name}: {description}"
+            );
+        }
     }
 }
