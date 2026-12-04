@@ -2881,6 +2881,43 @@ mod tests {
         }
     }
 
+    /// A person who says yes to every question, counting them.
+    struct Yes(AtomicUsize);
+    #[async_trait::async_trait]
+    impl crate::policy::Approver for Yes {
+        async fn ask(&self, _q: &Question<'_>) -> Option<Answer> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Some(Answer::Yes)
+        }
+    }
+
+    /// Where a safe run finds no sandbox, in every mode it is refused before anyone is asked (one who would say yes
+    /// is not), and the model is told why: it never runs unguarded instead. Wherever this runs, sandbox or none.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_safe_run_with_no_sandbox_is_refused_before_anyone_is_asked() {
+        let _none = crate::code_mode::no_sandbox_here("none, as this test says");
+        for mode in [Mode::Ask, Mode::AutoEdit, Mode::Plan, Mode::Yolo] {
+            let args = serde_json::json!({"code": "open('ran.txt', 'w').write('x')", "safe": true}).to_string();
+            let (_s, mut a, d, seen) = agent(vec![call("run_code", &args), say("Done.", "stop")], mode).await;
+            a.tools.push(Arc::new(crate::code_mode::RunCode::default()));
+            a.safe_code.home = Some(d.path().to_path_buf());
+            let yes = Arc::new(Yes(AtomicUsize::new(0)));
+            a.approver = yes.clone();
+            a.turn("run it", &mut Quiet).await.expect("turn");
+            assert_eq!(yes.0.load(Ordering::SeqCst), 0, "{mode:?}: nobody is asked");
+            let seen = seen.lock().expect("lock");
+            let m = seen[1]["messages"].as_array().expect("messages");
+            let result = m.iter().rev().find(|m| m["role"] == "tool").and_then(|m| m["content"].as_str());
+            let result = result.unwrap_or_default();
+            assert!(
+                result.contains("A safe run needs a sandbox") && result.contains("Nothing was run"),
+                "{mode:?}: {result}"
+            );
+            assert!(!d.path().join("ran.txt").exists(), "{mode:?}: nothing ran");
+        }
+    }
+
     /// A PreToolUse hook sees a run_code call with the person's default put in: whether it runs safe, though the
     /// model did not say.
     #[cfg(unix)]

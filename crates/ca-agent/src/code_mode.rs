@@ -107,7 +107,37 @@ pub fn cannot_run(tool: &str, args: &Value) -> Option<String> {
     if tool != RUN_CODE || !is_safe(args) || cfg!(not(any(target_os = "linux", target_os = "macos"))) {
         return None;
     }
-    ca_tools::sandbox::find_safe().err().map(|why| no_sandbox(&why))
+    safe_sandbox().err().map(|why| no_sandbox(&why))
+}
+
+/// The safe sandbox, as a safe run finds it ([`ca_tools::sandbox::find_safe`]); in a test, none where
+/// [`no_sandbox_here`] says so.
+fn safe_sandbox() -> Result<(ca_tools::sandbox::Kind, bool), String> {
+    #[cfg(test)]
+    if let Some(why) = NO_SANDBOX.with(|n| n.borrow().clone()) {
+        return Err(why);
+    }
+    ca_tools::sandbox::find_safe()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Why there is no safe sandbox, on this thread, as a test says.
+    static NO_SANDBOX: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// In a test: on this thread, a safe run finds no sandbox, for `why` (whatever this machine has), until the guard
+/// is dropped. So the refusal is tested where a sandbox can be made too.
+#[cfg(test)]
+pub(crate) fn no_sandbox_here(why: &str) -> impl Drop {
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            NO_SANDBOX.with(|n| *n.borrow_mut() = None);
+        }
+    }
+    NO_SANDBOX.with(|n| *n.borrow_mut() = Some(why.to_string()));
+    Back
 }
 
 /// Whether a kept `run_code` result is a safe run's: its last line is the one Code Arena puts last on a safe run's
@@ -1114,7 +1144,7 @@ impl Kernel {
     fn safe_command(ctx: &Context, py: &str, mark: &str, s: &SafeStart) -> Result<tokio::process::Command, String> {
         // The sandbox first: where there is none, the refusal says so, whatever else is missing.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let (kind, sized) = ca_tools::sandbox::find_safe().map_err(|why| no_sandbox(&why))?;
+        let (kind, sized) = safe_sandbox().map_err(|why| no_sandbox(&why))?;
         let exe = on_path(py)
             .ok_or_else(|| format!("Could not find {py}: install Python 3, or make the project's .venv."))?;
         let venv =
@@ -2597,6 +2627,40 @@ mod tests {
         let Err(e) = Kernel::start_safe(&h.ctx, &s) else { panic!("a safe run started without a sandbox") };
         assert!(e.contains("Nothing was run") && e.contains("apt install bubblewrap") && e.contains(&why), "{e}");
         assert!(std::fs::read_dir(scratch.join("tmp")).expect("tmp").next().is_none(), "nothing ran in it");
+    }
+
+    /// Wherever this runs, sandbox or none: with no sandbox found, a safe run is refused before it is asked and again
+    /// where it would start, says why and how to have one, and nothing runs in its stead; a full run is not refused.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_safe_run_finding_no_sandbox_is_refused_whatever_this_machine_has() {
+        let why = "no sandbox, as this test says";
+        let back = no_sandbox_here(why);
+        let refused = cannot_run(RUN_CODE, &json!({"code": "x", "safe": true})).expect("refused before it is asked");
+        assert!(
+            refused.contains("Nothing was run") && refused.contains(why) && refused.contains("safe: false"),
+            "{refused}"
+        );
+        assert_eq!(cannot_run(RUN_CODE, &json!({"code": "x", "safe": false})), None, "a full run asks as before");
+        let mut h = home();
+        let scratch = h.safe.scratch().expect("scratch");
+        let limits = h.safe.limits();
+        let s = SafeStart {
+            scratch: &scratch,
+            most: SCRATCH_MOST,
+            limits: &limits,
+            home: None,
+            own: &[],
+            runtime_dir: None,
+        };
+        let Err(e) = Kernel::start_safe(&h.ctx, &s) else { panic!("a safe run started without a sandbox") };
+        assert!(e.contains("Nothing was run") && e.contains(why), "{e}");
+        if cfg!(target_os = "linux") {
+            assert!(e.contains("apt install bubblewrap"), "{e}");
+        }
+        assert!(std::fs::read_dir(scratch.join("tmp")).expect("tmp").next().is_none(), "nothing ran in it");
+        drop(back);
+        assert_ne!(safe_sandbox().err().as_deref(), Some(why), "the guard gives the machine's own back");
     }
 
     /// A safe run reaches no network, where a full one (no sandbox) reaches the same port.
