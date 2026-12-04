@@ -352,6 +352,8 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let mut result;
     // Every turn's calls that could not ask (a goal run has several turns).
     let mut refused: Vec<ca_agent::Refused> = vec![];
+    // The run's time, said with what it used.
+    let began = std::time::Instant::now();
     loop {
         let started = std::time::Instant::now();
         // A goal's turn takes no more steps than its budget left. Without --goal the run works on no goal, though the
@@ -424,7 +426,7 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             if !progress.at_line_start {
                 ui::out("\n");
             }
-            ui.say(&ui.dim(&usage_line(&out)));
+            ui.say(&ui.dim(&usage_line(&out, began.elapsed())));
             say_refused(ui, &refused, p.agent.policy.mode, &p.session);
         }
         (OutputFormat::Text, Err(e)) => {
@@ -517,12 +519,24 @@ pub fn print_failure(output: OutputFormat, error: &str) {
     }
 }
 
-/// `12.4k in (81% cached) · 310 out · 3 requests`
-pub fn usage_line(out: &ca_agent::TurnOutcome) -> String {
+/// `12 s · 12.4k in (81% cached) · 310 out · 3 requests`: how long the turn took, and what it used.
+pub fn usage_line(out: &ca_agent::TurnOutcome, took: std::time::Duration) -> String {
     let u = out.usage;
     let cached = (u.cached * 100).checked_div(u.prompt).map(|p| format!(" ({p}% cached)")).unwrap_or_default();
     let requests = if out.steps == 1 { "request" } else { "requests" };
-    format!("{} in{cached} · {} out · {} {requests}", ui::short(u.prompt), ui::short(u.completion), out.steps)
+    format!(
+        "{} · {} in{cached} · {} out · {} {requests}",
+        took_words(took.as_millis() as u64),
+        ui::short(u.prompt),
+        ui::short(u.completion),
+        out.steps
+    )
+}
+
+/// How long, as the chat says it everywhere: "12 s", "2 min 5 s" (a part of a second is a second).
+pub fn took_words(ms: u64) -> String {
+    let s = ms.div_ceil(1000).max(u64::from(ms > 0));
+    if s < 60 { format!("{s} s") } else { format!("{} min {} s", s / 60, s % 60) }
 }
 
 #[cfg(test)]
@@ -574,6 +588,23 @@ mod tests {
         assert_eq!(first_line("echo a\necho b"), ("echo a…".to_string(), false));
         let long = "a".repeat(250);
         assert_eq!(first_line(&long), (format!("{}…", "a".repeat(200)), false));
+    }
+
+    #[test]
+    fn a_turns_line_says_how_long_it_took_before_what_it_used() {
+        let out = ca_agent::TurnOutcome {
+            usage: ca_llm::Usage { prompt: 12_400, cached: 10_044, completion: 310 },
+            steps: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            usage_line(&out, std::time::Duration::from_millis(11_200)),
+            "12 s · 12.4k in (81% cached) · 310 out · 3 requests"
+        );
+        assert_eq!(
+            (took_words(0), took_words(1), took_words(65_000)),
+            ("0 s".into(), "1 s".into(), "1 min 5 s".into())
+        );
     }
 
     #[test]

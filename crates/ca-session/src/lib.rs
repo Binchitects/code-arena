@@ -58,6 +58,7 @@ CREATE TABLE messages (
   details TEXT,
   usage TEXT,
   rating TEXT,
+  rating_sent TEXT,
   PRIMARY KEY (session, seq)
 ) WITHOUT ROWID;
 CREATE INDEX messages_by_turn ON messages(session, turn);
@@ -129,6 +130,8 @@ const ADDED: &[(&str, &str, &str)] = &[
     // found without reading every kept text. A row without them (kept before them) is never taken for another.
     ("results", "len", "INTEGER"),
     ("results", "hash", "INTEGER"),
+    // The rating Arena has of that answer, as it was last sent (none: none there): a rating that differs is sent.
+    ("messages", "rating_sent", "TEXT"),
 ];
 
 /// What `add_missing` adds beside the columns: their index.
@@ -480,16 +483,17 @@ impl Store {
         Ok(new)
     }
 
-    /// What the turn just ended used (`{prompt, cached, completion, ms, model, cost?}`), kept on the session's last
-    /// message when it is the model's: the answer's footer, shown again after a reload. Nothing when the last
-    /// message is another's.
-    pub fn set_usage(&self, id: &str, usage: &serde_json::Value) -> Result<()> {
-        self.db.execute(
-            "UPDATE messages SET usage = ?2 WHERE session = ?1 AND role = 'assistant'
-               AND seq = (SELECT MAX(seq) FROM messages WHERE session = ?1)",
+    /// What the turn just ended used (`{prompt, cached, completion, ms, tools_ms, wait_ms, model, cost?}`), kept on
+    /// the model's last message in the session's last turn: the answer's footer, shown again after a reload. Whether
+    /// it was kept: a turn the model said nothing in (stopped at once) has no message of the model's to keep it on.
+    pub fn set_usage(&self, id: &str, usage: &serde_json::Value) -> Result<bool> {
+        let changed = self.db.execute(
+            "UPDATE messages SET usage = ?2 WHERE session = ?1 AND seq = (SELECT MAX(seq) FROM messages
+               WHERE session = ?1 AND role = 'assistant'
+                 AND turn = (SELECT MAX(turn) FROM messages WHERE session = ?1))",
             params![id, usage.to_string()],
         )?;
-        Ok(())
+        Ok(changed > 0)
     }
 
     /// What the turns of messages `from` on used, by the place of the message each is kept on.
@@ -538,6 +542,49 @@ impl Store {
             out.insert(seq, serde_json::from_str(&rating)?);
         }
         Ok(out)
+    }
+
+    /// The ratings Arena does not have as they are now, of answers it has: each answer's place, its id in Arena and
+    /// the rating to send (none: taken back, to take back there too).
+    pub fn ratings_unsent(&self, id: &str) -> Result<Vec<(i64, String, Option<serde_json::Value>)>> {
+        let mut q = self.db.prepare(
+            "SELECT seq, arena, rating FROM messages WHERE session = ?1 AND arena IS NOT NULL
+               AND rating IS NOT rating_sent ORDER BY seq",
+        )?;
+        let rows = q.query_map(params![id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (seq, arena, rating) = row?;
+            out.push((seq, arena, rating.map(|r| serde_json::from_str(&r)).transpose()?));
+        }
+        Ok(out)
+    }
+
+    /// What Arena has now of the rating of the answer kept as message `seq`: the rating sent (none: none there). A
+    /// rating changed while it was sent differs from it, and is sent next.
+    pub fn rating_sent(&self, id: &str, seq: i64, sent: Option<&serde_json::Value>) -> Result<()> {
+        self.db.execute(
+            "UPDATE messages SET rating_sent = ?3 WHERE session = ?1 AND seq = ?2",
+            params![id, seq, sent.map(|r| r.to_string())],
+        )?;
+        Ok(())
+    }
+
+    /// How many of the session's answers were rated up, and how many down.
+    pub fn rating_counts(&self, id: &str) -> Result<(usize, usize)> {
+        let mut q = self.db.prepare("SELECT rating FROM messages WHERE session = ?1 AND rating IS NOT NULL")?;
+        let rows = q.query_map(params![id], |r| r.get::<_, String>(0))?;
+        let (mut up, mut down) = (0, 0);
+        for row in rows {
+            match serde_json::from_str::<serde_json::Value>(&row?)?["up"].as_bool() {
+                Some(true) => up += 1,
+                Some(false) => down += 1,
+                None => {}
+            }
+        }
+        Ok((up, down))
     }
 
     /// The session a fork was made from, and how many of its messages it took.
@@ -937,6 +984,61 @@ mod tests {
         assert_eq!(s.ratings(&fork, 0).expect("ratings")[&3], down);
         s.set_rating(&id, 3, None).expect("take back");
         assert!(s.ratings(&id, 0).expect("ratings").is_empty());
+    }
+
+    #[test]
+    fn a_rating_that_differs_from_what_arena_has_waits_to_be_sent_and_the_counts_say_each_side() {
+        let s = Store::in_memory().expect("store");
+        let id = s.create("/w", "m", "ask").expect("create");
+        turn(&s, &id, 1);
+        turn(&s, &id, 2);
+        let (up, down) = (serde_json::json!({"up": true}), serde_json::json!({"up": false, "reason": "wrong"}));
+        s.set_rating(&id, 3, Some(&up)).expect("rate");
+        s.set_rating(&id, 7, Some(&down)).expect("rate");
+        assert_eq!(s.rating_counts(&id).expect("counts"), (1, 1));
+        // Not in Arena yet: nothing to send.
+        assert!(s.ratings_unsent(&id).expect("unsent").is_empty());
+        s.mark_sent(&id, &[(3, "a3".into())]).expect("sent");
+        assert_eq!(s.ratings_unsent(&id).expect("unsent"), [(3, "a3".to_string(), Some(up.clone()))]);
+        s.rating_sent(&id, 3, Some(&up)).expect("sent");
+        assert!(s.ratings_unsent(&id).expect("unsent").is_empty());
+        // Changed, then taken back: what Arena has differs, and taking back is sent as none.
+        s.set_rating(&id, 3, Some(&down)).expect("rate");
+        assert_eq!(s.ratings_unsent(&id).expect("unsent")[0].2, Some(down.clone()));
+        s.set_rating(&id, 3, None).expect("take back");
+        assert_eq!(s.ratings_unsent(&id).expect("unsent"), [(3, "a3".to_string(), None)]);
+        s.rating_sent(&id, 3, None).expect("sent");
+        assert!(s.ratings_unsent(&id).expect("unsent").is_empty());
+        // A rating given and taken back before it was sent is nothing to send.
+        s.mark_sent(&id, &[(7, "a7".into())]).expect("sent");
+        s.set_rating(&id, 7, None).expect("take back");
+        assert!(s.ratings_unsent(&id).expect("unsent").is_empty());
+        assert_eq!(s.rating_counts(&id).expect("counts"), (0, 0));
+        // A fork has no chat of its own yet: what it was sent as is not its.
+        s.set_rating(&id, 3, Some(&up)).expect("rate");
+        s.rating_sent(&id, 3, Some(&up)).expect("sent");
+        let fork = s.fork(&id, None).expect("fork");
+        s.mark_sent(&fork, &[(3, "b3".into())]).expect("sent");
+        assert_eq!(s.ratings_unsent(&fork).expect("unsent"), [(3, "b3".to_string(), Some(up))]);
+    }
+
+    #[test]
+    fn a_turns_usage_goes_on_its_last_answer_even_before_a_result_and_none_without_an_answer() {
+        let s = Store::in_memory().expect("store");
+        let id = s.create("/w", "m", "ask").expect("create");
+        turn(&s, &id, 1);
+        // Stopped after a call: the result is the last message, the step that made the call takes the time.
+        s.append(&id, &Message::user("question 2"), true).expect("user");
+        let mut a = Message::assistant("");
+        a.tool_calls.push(ToolCall { id: "c9".into(), name: "read_file".into(), arguments: "{}".into() });
+        s.append(&id, &a, false).expect("call");
+        s.append(&id, &Message::tool("c9", "result"), false).expect("result");
+        assert!(s.set_usage(&id, &serde_json::json!({"ms": 4000})).expect("usage"));
+        assert_eq!(s.usages(&id, 0).expect("usages")[&5], serde_json::json!({"ms": 4000}));
+        // Stopped before the model said anything: no answer of this turn takes it (nor the turn's before).
+        s.append(&id, &Message::user("question 3"), true).expect("user");
+        assert!(!s.set_usage(&id, &serde_json::json!({"ms": 1000})).expect("usage"));
+        assert_eq!(s.usages(&id, 0).expect("usages").len(), 1);
     }
 
     #[test]

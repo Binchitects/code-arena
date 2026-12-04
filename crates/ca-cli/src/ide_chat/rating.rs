@@ -1,14 +1,16 @@
 //! An answer's rating: thumbs up or down, a reason with a down one, words, and whether the admins may read the chat.
 //!
-//! - `rate{q, up, reason?, comment?, share?}` or `rate{q, clear: true}` → `rated{q, up}` (`up` null: taken back,
-//!   or nothing to rate), with the request's `key`. The rating is kept on the last message of question `q`'s
-//!   answer (shown again in `state`'s messages as `rating`), then told to that answer in Arena when the session is
-//!   kept there; what keeps it from Arena is said in the thread.
-//! - `state.rating`: whether the answers can be rated (the session is kept with a chat in Arena).
+//! - `rate{q, up, reason?, comment?, share?}` or `rate{q, clear: true}` → `rated{q, up, rating}` (`up` and `rating`
+//!   null: taken back, or nothing to rate), with the request's `key`; `q` left out (`/rate`) is the last question
+//!   answered. The rating is kept on the last message of question `q`'s answer (shown again in `state`'s messages as
+//!   `rating`, whole), in every session, kept in Arena or not. The session's chat in Arena is told it by the sync's
+//!   own sending: at once when the chat is kept there, else once it is (`/sync on`, a sign-in), each change once.
+//! - `state.rating`: `{can, arena}`: answers can be rated (always), and whether the session is kept with a chat in
+//!   Arena (the box offers to share the chat with the admins only then).
 
 use serde_json::{Value, json};
 
-use crate::ide_ext::{Shared, kind, say, send};
+use crate::ide_ext::{Shared, kind, send};
 use crate::session::questions_in;
 
 /// The reasons Arena takes for a down vote, as its web chat offers them.
@@ -22,38 +24,61 @@ pub fn asked(sh: &Shared, m: &Value) -> bool {
     if kind(m) != "rate" {
         return false;
     }
+    let synced = synced(sh);
+    let rating = rating_of(m).map(|r| kept_here_only(r, synced));
     let q = m["q"].as_u64().unwrap_or(0) as usize;
-    let rating = rating_of(m);
-    let seq = sh.store.lock().ok().and_then(|store| {
-        let questions = questions_in(&store, &sh.session).ok()?;
-        let at = questions.iter().position(|(n, _, _)| *n == q)?;
-        let next = questions.get(at + 1).map(|(_, seq, _)| *seq);
-        let seq = store.last_answer(&sh.session, questions[at].1, next).ok().flatten()?;
-        store.set_rating(&sh.session, seq, rating.as_ref()).ok()?;
-        Some(seq)
-    });
-    let up = seq.and(rating.as_ref()).map(|r| r["up"].clone()).unwrap_or(Value::Null);
-    let mut reply = json!({"type": "rated", "q": q, "up": up});
+    let kept = sh.store.lock().ok().and_then(|store| keep(&store, &sh.session, q, rating.as_ref()));
+    let q = kept.unwrap_or(q);
+    let shown = kept.and(rating);
+    let mut reply = json!({"type": "rated", "q": q, "up": shown.as_ref().map(|r| r["up"].clone()), "rating": shown});
     if let Some(key) = m.get("key").filter(|k| k.is_string() || k.is_number()) {
         reply["key"] = key.clone();
     }
     send(&sh.out, reply);
-    if let (Some(seq), Some(sync)) = (seq, sh.sync.clone()) {
-        let out = sh.out.clone();
-        tokio::spawn(async move {
-            if let Err(e) = sync.rate(seq, rating.as_ref()).await {
-                say(&out, &format!("The rating is kept here but did not reach Arena: {e}"));
-            }
-        });
+    if kept.is_some()
+        && let Some(sync) = &sh.sync
+    {
+        sync.poke();
     }
     true
 }
 
-/// Whether the session's answers can be rated: it is kept with a chat in Arena.
+/// Keeps `rating` (none: taken back) on the answer of question `q`, the last question answered when `q` is 0: the
+/// question's number, none when there is no such answer.
+pub fn keep(store: &ca_session::Store, session: &str, q: usize, rating: Option<&Value>) -> Option<usize> {
+    let questions = questions_in(store, session).ok()?;
+    let answer_of = |at: usize| {
+        let next = questions.get(at + 1).map(|(_, seq, _)| *seq);
+        store.last_answer(session, questions[at].1, next).ok().flatten()
+    };
+    let (at, seq) = match q {
+        0 => (0..questions.len()).rev().find_map(|at| Some((at, answer_of(at)?)))?,
+        q => {
+            let at = questions.iter().position(|(n, _, _)| *n == q)?;
+            (at, answer_of(at)?)
+        }
+    };
+    store.set_rating(session, seq, rating).ok()?;
+    Some(questions[at].0)
+}
+
+/// Whether the session is kept with a chat in Arena now.
+fn synced(sh: &Shared) -> bool {
+    sh.sync.is_some() && sh.store.lock().ok().and_then(|s| s.chat_link(&sh.session).ok()).is_some_and(|l| !l.off)
+}
+
+/// A rating of a session kept here only does not share its chat: the person was not offered it, and the chat may be
+/// sent to Arena later.
+fn kept_here_only(mut r: Value, synced: bool) -> Value {
+    if !synced {
+        r["share"] = json!(false);
+    }
+    r
+}
+
+/// Answers can always be rated; whether the session is kept with a chat in Arena.
 pub fn state(sh: &Shared, v: &mut Value) {
-    let kept =
-        sh.sync.is_some() && sh.store.lock().ok().and_then(|s| s.chat_link(&sh.session).ok()).is_some_and(|l| !l.off);
-    v["rating"] = json!(kept);
+    v["rating"] = json!({"can": true, "arena": synced(sh)});
 }
 
 /// The rating a `rate` asks for, as Arena keeps it (none: taken back): a reason only with a down vote and only one
@@ -71,6 +96,36 @@ pub fn rating_of(m: &Value) -> Option<Value> {
         r["comment"] = json!(c.chars().take(MOST).collect::<String>());
     }
     Some(r)
+}
+
+/// How `/rate` is said.
+pub const USAGE: &str = "Say /rate up or /rate down, then a reason (down only: wrong, incomplete, too_long, unsafe, \
+                         ignored_instructions, other) and your words if you like; /rate clear takes it back.";
+
+/// `/rate up|down [reason] [words]` or `/rate clear`, as the `rate` it asks for of the last answer (`q` left out).
+pub fn words(rest: &str) -> Result<Value, &'static str> {
+    let rest = rest.trim();
+    let (first, more) = rest.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).unwrap_or((rest, ""));
+    let up = match first {
+        "up" | "+" | "good" => true,
+        "down" | "-" | "bad" => false,
+        "clear" | "off" | "back" if more.is_empty() => return Ok(json!({"type": "rate", "clear": true})),
+        _ => return Err(USAGE),
+    };
+    let (reason, comment) = match more.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())) {
+        _ if up => (None, more),
+        Some((r, c)) if REASONS.contains(&r) => (Some(r), c),
+        None if REASONS.contains(&more) => (Some(more), ""),
+        _ => (None, more),
+    };
+    let mut m = json!({"type": "rate", "up": up});
+    if let Some(r) = reason {
+        m["reason"] = json!(r);
+    }
+    if !comment.is_empty() {
+        m["comment"] = json!(comment);
+    }
+    Ok(m)
 }
 
 #[cfg(test)]
@@ -94,5 +149,46 @@ mod tests {
         // Taken back, or no vote said.
         assert_eq!(rating_of(&json!({"q": 2, "clear": true, "up": true})), None);
         assert_eq!(rating_of(&json!({"q": 2})), None);
+        // A session kept here only shares nothing.
+        assert_eq!(kept_here_only(json!({"up": true, "share": true}), false), json!({"up": true, "share": false}));
+        assert_eq!(kept_here_only(json!({"up": true, "share": true}), true), json!({"up": true, "share": true}));
+    }
+
+    #[test]
+    fn rate_says_up_or_down_a_reason_of_arenas_and_words() {
+        assert_eq!(words("up"), Ok(json!({"type": "rate", "up": true})));
+        assert_eq!(words("up wrong but nice"), Ok(json!({"type": "rate", "up": true, "comment": "wrong but nice"})));
+        assert_eq!(words("down wrong"), Ok(json!({"type": "rate", "up": false, "reason": "wrong"})));
+        assert_eq!(
+            words("down too_long  three pages "),
+            Ok(json!({"type": "rate", "up": false, "reason": "too_long", "comment": "three pages"}))
+        );
+        assert_eq!(
+            words("down it missed the test"),
+            Ok(json!({"type": "rate", "up": false, "comment": "it missed the test"}))
+        );
+        assert_eq!(words("clear"), Ok(json!({"type": "rate", "clear": true})));
+        assert_eq!(words(""), Err(USAGE));
+        assert_eq!(words("sideways"), Err(USAGE));
+    }
+
+    #[test]
+    fn a_rating_is_kept_on_the_answer_of_its_question_or_the_last_answered() {
+        let store = ca_session::Store::in_memory().expect("store");
+        let id = store.create("/w", "m", "ask").expect("create");
+        for n in 1..=2 {
+            store.append(&id, &ca_llm::Message::user(format!("question {n}")), true).expect("user");
+            store.append(&id, &ca_llm::Message::assistant(format!("answer {n}")), false).expect("answer");
+        }
+        // Asked, not answered yet: the last answered is the one before.
+        store.append(&id, &ca_llm::Message::user("question 3"), true).expect("user");
+        let up = json!({"up": true});
+        assert_eq!(keep(&store, &id, 0, Some(&up)), Some(2));
+        assert_eq!(keep(&store, &id, 1, Some(&up)), Some(1));
+        assert_eq!(keep(&store, &id, 3, Some(&up)), None, "no answer yet");
+        assert_eq!(keep(&store, &id, 9, Some(&up)), None);
+        assert_eq!(store.rating_counts(&id).expect("counts"), (2, 0));
+        assert_eq!(keep(&store, &id, 2, None), Some(2));
+        assert_eq!(store.rating_counts(&id).expect("counts"), (1, 0));
     }
 }

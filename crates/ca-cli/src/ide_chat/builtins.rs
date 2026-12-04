@@ -10,6 +10,7 @@
 //! | `/resume` | opens the Sessions view; `/resume ID` switches to that session |
 //! | `/fork [N]` | `session_fork{before_q?}`, as the Sessions view sends it |
 //! | `/compact` | the driver's `compact` |
+//! | `/rate up\|down [REASON] [words]`, `/rate clear` | the driver's `rate` of the last answer |
 //! | `/rewind N [code\|chat]` | the driver's `rewind{q, what}`; `/rewind` alone lists the questions |
 //! | `/clear`, `/new` | `ide_sessions`'s |
 //! | `/review [WHAT]` | a turn: the model reviews the changes not committed yet |
@@ -85,6 +86,7 @@ pub const BUILTINS: &[Builtin] = &[
     b("/commit", "Commit the working tree's changes, grouped and written by the model"),
     b("/review", "Review the changes not committed yet"),
     b("/hooks", "Show the hooks that run; trust runs the project's own"),
+    b("/rate", "Rate the last answer up or down, with a reason and words; clear takes it back"),
     b("/sync", "Show where this session stands with its chat in Arena"),
     b("/web", "Show your chats in Arena; /web N continues one here"),
     b("/exit", "Leave: close the window"),
@@ -177,6 +179,10 @@ pub fn route(line: &str) -> Route {
             }
         }
         "/review" => Route::Review(rest.to_string()),
+        "/rate" => match super::rating::words(rest) {
+            Ok(m) => Route::Post(m),
+            Err(how) => Route::Say(how),
+        },
         "/exit" | "/quit" => Route::Exit,
         _ if BUILTINS.iter().any(|c| c.name == name) => Route::Text,
         _ => Route::Leave,
@@ -498,6 +504,8 @@ mod tests {
         assert_eq!(route("/rewind 2"), Route::Post(json!({"type": "rewind", "q": 2, "what": "both"})));
         assert_eq!(route("/rewind"), Route::Text);
         assert!(matches!(route("/rewind 2 files"), Route::Say(_)), "neither the code nor the chat");
+        assert_eq!(route("/rate down wrong"), Route::Post(json!({"type": "rate", "up": false, "reason": "wrong"})));
+        assert_eq!(route("/rate"), Route::Say(super::super::rating::USAGE));
         assert_eq!(route("/rewind all"), Route::Text, "the terminal lists the questions");
         assert_eq!(route("/compact"), Route::Post(json!({"type": "compact"})));
         assert_eq!(route("/model qwen"), Route::Text);

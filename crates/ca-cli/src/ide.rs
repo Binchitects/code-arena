@@ -22,6 +22,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::app::App;
 use crate::ide_chat::replay::Replay;
+use crate::ide_chat::times::{Times, TurnTimes};
 use crate::ide_ext::{self, Ctx, Driver, Kept, Later, Rule, Sent, Shared, TurnEnd, send};
 use crate::ide_files::Side;
 use crate::session::{self, Opts, Prepared, Resume};
@@ -138,15 +139,20 @@ impl Asks {
 struct PageApprover {
     out: broadcast::Sender<String>,
     asks: Arc<Asks>,
+    /// The running turn's clock: the time a question waits is the person's.
+    times: Arc<TurnTimes>,
 }
 
 #[async_trait::async_trait]
 impl Approver for PageApprover {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
         let (id, rx) = self.asks.put(None);
+        self.times.ask(std::time::Instant::now(), true);
         send(&self.out, ask_message(id, q));
         // A turn stopped (its questions dropped) answers no.
-        Some(rx.await.unwrap_or(Answer::No))
+        let answer = rx.await.unwrap_or(Answer::No);
+        self.times.ask(std::time::Instant::now(), false);
+        Some(answer)
     }
 }
 
@@ -194,11 +200,21 @@ struct PageEvents {
     thought_ms: u64,
     /// How full the window is after the step that ends next: said with its `step_end`.
     window: Option<Value>,
+    /// The turn's clock, told when a call runs (none with no session's handles).
+    times: Option<Arc<TurnTimes>>,
 }
 
 impl PageEvents {
     fn new(out: broadcast::Sender<String>, tasks: Option<Shared>) -> Self {
-        PageEvents { out, tasks, thinking: None, thought_ms: 0, window: None }
+        let times = tasks.as_ref().map(|sh| sh.kept.of::<TurnTimes>());
+        PageEvents { out, tasks, thinking: None, thought_ms: 0, window: None, times }
+    }
+
+    /// A call began (`true`) or ended: the turn's clock is told.
+    fn call_runs(&self, on: bool) {
+        if let Some(t) = &self.times {
+            t.call(std::time::Instant::now(), on);
+        }
     }
 
     /// The model's thinking gave way (to its words, a call, the step's or the turn's end): the faces are told how
@@ -221,10 +237,12 @@ impl PageEvents {
 }
 
 /// What a turn used as the faces show it under its answer, and as the session keeps it: the tokens read (and how
-/// many of them from the cache) and written, how long it took and on which model. Its cost is added when a model's
-/// prices are known (none are yet).
-fn usage(u: &ca_llm::Usage, ms: u64, model: &str) -> Value {
-    json!({"prompt": u.prompt, "cached": u.cached, "completion": u.completion, "ms": ms, "model": model})
+/// many of them from the cache) and written, how long it took (`ms`, of which the calls ran `tools_ms` and the
+/// person was waited for `wait_ms`; the rest is the model's) and on which model. Its cost is added when a model's
+/// prices are known (none are yet). A turn stopped or failed says its time and no tokens.
+fn usage(u: &ca_llm::Usage, ms: u64, times: &Times, model: &str) -> Value {
+    json!({"prompt": u.prompt, "cached": u.cached, "completion": u.completion, "ms": ms,
+           "tools_ms": times.tools.as_millis() as u64, "wait_ms": times.wait.as_millis() as u64, "model": model})
 }
 
 /// What one argument of a call shows in the page at most (a file written whole is long).
@@ -371,12 +389,14 @@ impl Events for PageEvents {
     }
     fn tool_start(&mut self, call: &Call<'_>) {
         self.thought_ends(false);
+        self.call_runs(true);
         if let Some(sh) = &self.tasks {
             crate::ide_diffs::Diffs::begin(sh, call);
         }
         send(&self.out, said_call("tool_start", call));
     }
     fn tool_end(&mut self, call: &Call<'_>, output: &Output, took: std::time::Duration) {
+        self.call_runs(false);
         let (text, cut) = shown_result(&output.text);
         let (ok, ms) = (!output.is_error, took.as_millis() as u64);
         let status = if ok { "done" } else { "failed" };
@@ -565,7 +585,7 @@ fn thread_page(
                 v["usage"] = u.clone();
             }
             if let Some(r) = rated.get(&m.seq) {
-                v["rating"] = r["up"].clone();
+                v["rating"] = r.clone();
             }
             // Each call with what the session kept of it, beside their names (which stay as they were).
             if !m.message.tool_calls.is_empty() {
@@ -592,16 +612,29 @@ fn thread_page(
 }
 
 /// How each turn ended (`ended`, `error`), kept with its request, said with the turn's last message instead: where
-/// the faces draw it.
+/// the faces draw it. The time of a turn the model said nothing in, kept with its request too (`usage`), goes with
+/// it.
 fn turn_ends_last(messages: &mut [Value]) {
     for i in 0..messages.len() {
         let Some(ended) = messages[i].as_object_mut().and_then(|o| o.remove("ended")) else { continue };
         let error = messages[i].as_object_mut().and_then(|o| o.remove("error"));
+        let used = if messages[i]["role"] == "user" {
+            messages[i].as_object_mut().and_then(|o| o.remove("usage"))
+        } else {
+            None
+        };
         let turn = messages[i]["turn"].clone();
         let last = (i..messages.len()).take_while(|&j| messages[j]["turn"] == turn).last().unwrap_or(i);
         messages[last]["ended"] = ended;
         if let Some(e) = error.filter(|e| !e.is_null()) {
             messages[last]["error"] = e;
+        }
+        if let Some(u) = used {
+            match (i..=last).rev().find(|&j| messages[j]["role"] == "assistant") {
+                Some(j) if messages[j].get("usage").is_none() => messages[j]["usage"] = u,
+                Some(_) => {}
+                None => messages[last]["usage"] = u,
+            }
         }
     }
 }
@@ -1192,7 +1225,8 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
     };
     let kept = Kept::default();
     let pending = kept.of::<Asks>();
-    let approver: Arc<dyn ca_agent::Approver> = Arc::new(PageApprover { out: out.clone(), asks: pending.clone() });
+    let approver: Arc<dyn ca_agent::Approver> =
+        Arc::new(PageApprover { out: out.clone(), asks: pending.clone(), times: kept.of::<TurnTimes>() });
     let opts = Opts { interactive: true, modelless: true, kept_account: true, ..args.opts.clone() };
     let mut p = session::prepare(app, &opts, approver.clone(), args.resume).await?;
     let inbox = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -1552,8 +1586,15 @@ async fn turn(
     p.agent.close_open_calls();
     // Where the request will be kept, to keep its details beside it once the turn has written it.
     let at = p.store.lock().ok().and_then(|s| s.summary(&p.session).ok()).map(|s| s.messages);
-    send(&out, json!({"type": "turn_start"}));
-    let before = state(p, app, sh, true);
+    // The turn's clock: from its start as the faces are told it (`at`, so a face that comes later counts from it too)
+    // to its end as they are told it.
+    let clock = std::time::Instant::now();
+    let began_at = crate::ide_jobs::now_ms();
+    let times = sh.kept.of::<TurnTimes>();
+    times.begin(clock);
+    send(&out, json!({"type": "turn_start", "at": began_at}));
+    let mut before = state(p, app, sh, true);
+    before["turn_started_at"] = json!(began_at);
     ide_ext::before_turn(&mut Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh }, &message)
         .await;
     session::begin_turn(p, ui, &message).await;
@@ -1645,7 +1686,6 @@ async fn turn(
     // paused or cancelled while it ran, before the bars are told.
     let check = crate::goals::GoalCheck::of(p, done, took);
     send(&out, tasks(sh));
-    let ms = took.as_millis() as u64;
     let mut end =
         TurnEnd { message, outcome: None, stopped: false, error: None, took, carried: how == How::Carried, goal: None };
     // The goal's check is the turn's last part: the faces see it running, and Stop reaches it. The turn's changes are
@@ -1655,13 +1695,21 @@ async fn turn(
         crate::ide_chat::builtins::commit_turn(&mut ctx, done).await;
     }
     end.goal = check_goal(w, p, app, drv, sh, check, &mut end.stopped, &mut cut_shown).await;
+    // What the turn used, its time however it ended: kept on its last answer (on its request when the model said
+    // nothing), so its footer is shown again after a reload.
+    let now = std::time::Instant::now();
+    let ms = now.saturating_duration_since(clock).as_millis() as u64;
+    let spent = times.end(now);
+    let tokens = match &result {
+        Some(Ok(o)) => o.usage,
+        _ => ca_llm::Usage::default(),
+    };
+    let used = usage(&tokens, ms, &spent, &model);
+    if let Ok(store) = p.store.lock() {
+        session::keep_usage(&store, &p.session, &used);
+    }
     match result {
         Some(Ok(o)) => {
-            let used = usage(&o.usage, ms, &model);
-            // Kept on the answer, so its footer is shown again after a reload.
-            if let Ok(store) = p.store.lock() {
-                let _ = store.set_usage(&p.session, &used);
-            }
             send(
                 &out,
                 json!({"type": "turn_end", "ok": true, "ms": ms, "steps": o.steps, "tool_calls": o.tool_calls,
@@ -1670,7 +1718,11 @@ async fn turn(
             end.outcome = Some(o);
         }
         Some(Err(e)) => {
-            send(&out, json!({"type": "turn_end", "ok": false, "ms": ms, "model": model, "error": e.to_string()}));
+            send(
+                &out,
+                json!({"type": "turn_end", "ok": false, "ms": ms, "model": model, "error": e.to_string(),
+                       "usage": used}),
+            );
             end.error = Some(e.to_string());
         }
         None => {
@@ -1679,7 +1731,10 @@ async fn turn(
             {
                 j.stop_turn(t);
             }
-            send(&out, json!({"type": "turn_end", "ok": false, "ms": ms, "model": model, "stopped": true}));
+            send(
+                &out,
+                json!({"type": "turn_end", "ok": false, "ms": ms, "model": model, "stopped": true, "usage": used}),
+            );
             end.stopped = true;
         }
     }
@@ -1946,6 +2001,17 @@ mod tests {
         assert_eq!(messages[2], json!({"role": "assistant", "turn": 2}));
         assert_eq!(messages[3], json!({"role": "tool", "turn": 2, "ended": "stopped"}));
         assert_eq!(messages[4], json!({"role": "user", "turn": 3}));
+        // The time of a turn stopped before the model said anything goes with how it ended.
+        let mut quick = vec![
+            json!({"role": "user", "text": "three", "turn": 3, "ended": "stopped", "usage": {"ms": 900}}),
+            json!({"role": "user", "text": "four", "turn": 4, "ended": "stopped", "usage": {"ms": 800}}),
+            json!({"role": "assistant", "text": "Half", "turn": 4, "tools": ["read_file"]}),
+            json!({"role": "tool", "text": "result", "turn": 4}),
+        ];
+        turn_ends_last(&mut quick);
+        assert_eq!((&quick[0]["ended"], &quick[0]["usage"]), (&json!("stopped"), &json!({"ms": 900})));
+        assert_eq!(quick[1].get("usage"), None);
+        assert_eq!((&quick[2]["usage"], &quick[3]["ended"]), (&json!({"ms": 800}), &json!("stopped")));
     }
 
     #[test]

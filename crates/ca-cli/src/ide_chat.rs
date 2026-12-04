@@ -24,7 +24,8 @@
 //! - `pieces.rs`: the lines of files a message is sent with (its `context`), read for the model and named in its
 //!   `files`.
 //! - `quotes.rs`: a message that quotes part of an answer (`send{quote}`): the quote put first for the model.
-//! - `rating.rs`: an answer's thumbs, kept with it and told to Arena (`rate`), and whether answers can be rated.
+//! - `rating.rs`: an answer's thumbs, kept with it and told to Arena by the sync (`rate`), in every session.
+//! - `times.rs`: how a turn's time went: the model's, the calls' and the person's, said with its end.
 //! - `rewind.rs`: what going back to a question would do (`rewind_preview`), and a question asked again.
 //! - `builtins.rs`: the chat's own commands (`/help`, `/model`, ... and `!command`) answered in the thread or by
 //!   opening a view (`ui_action`), and what follows each turn (`git.autoCommit`, the status line, the notices).
@@ -44,9 +45,10 @@ pub mod pickers;
 mod pieces;
 pub mod queue;
 pub mod quotes;
-mod rating;
+pub(crate) mod rating;
 pub mod replay;
 pub mod rewind;
+pub(crate) mod times;
 
 /// This area in the driver.
 pub struct Here;

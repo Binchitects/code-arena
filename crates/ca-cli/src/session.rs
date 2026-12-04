@@ -1052,6 +1052,21 @@ pub fn end_turn(store: &Store, session: &str, ended: Ended<'_>) -> bool {
     store.merge_details(session, request, &fields).is_ok()
 }
 
+/// What the session's last turn used, its time however it ended: kept on its last answer, or beside its request when
+/// the model said nothing in it (stopped at once), so a thread read back shows it either way.
+pub fn keep_usage(store: &Store, session: &str, usage: &serde_json::Value) {
+    if store.set_usage(session, usage).unwrap_or(false) {
+        return;
+    }
+    let Ok(page) = store.page(session, 1, None) else { return };
+    let Some(request) = page.messages.first().filter(|m| m.message.role == ca_llm::Role::User).map(|m| m.seq) else {
+        return;
+    };
+    let mut fields = serde_json::Map::new();
+    fields.insert("usage".into(), usage.clone());
+    let _ = store.merge_details(session, request, &fields);
+}
+
 /// Keeps each message in the session's store as it is added.
 pub struct StoreRecorder {
     pub store: Arc<Mutex<Store>>,
@@ -1813,6 +1828,20 @@ mod tests {
     fn ended(store: &Arc<Mutex<Store>>, id: &str, seq: i64) -> serde_json::Value {
         let details = store.lock().expect("lock").details(id, seq).expect("details");
         details.get(&seq).map(|d| json!({"ended": d["ended"], "error": d["error"]})).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_turns_time_is_kept_on_its_answer_or_beside_its_request_when_the_model_said_nothing() {
+        let store = Store::in_memory().expect("store");
+        let id = store.create("/f", "qwen", "ask").expect("session");
+        store.append(&id, &Message::user("one"), true).expect("user");
+        store.append(&id, &Message::assistant("half"), false).expect("answer");
+        keep_usage(&store, &id, &json!({"ms": 5000}));
+        assert_eq!(store.usages(&id, 0).expect("usages")[&1], json!({"ms": 5000}));
+        let two = store.append(&id, &Message::user("two"), true).expect("user");
+        keep_usage(&store, &id, &json!({"ms": 700}));
+        assert_eq!(store.usages(&id, 0).expect("usages").len(), 1, "not on the turn before's answer");
+        assert_eq!(store.details(&id, two).expect("details")[&two]["usage"], json!({"ms": 700}));
     }
 
     #[test]

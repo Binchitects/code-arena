@@ -615,24 +615,142 @@ async fn a_first_turn_makes_the_chat_and_holds_it() {
     assert!(reqs.iter().any(|r| r.url.path().ends_with("/turn")), "the first turn holds the chat");
 }
 
+/// Where Arena keeps the rating of the session's answer at `seq` (each message's id there is `a` + its ref).
+fn feedback(id: &str, seq: i64) -> String {
+    format!("/api/code-arena/chats/chat-1/messages/a{id}:{seq}/feedback")
+}
+
 #[tokio::test]
-async fn a_rating_goes_to_the_answer_arena_has_and_not_from_a_chat_kept_here() {
+async fn a_rating_given_while_the_chat_was_kept_here_goes_once_it_is_sent_again_and_only_once() {
     let (server, _) = arena().await;
     let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
     let id = session(&store.lock().expect("store"));
     let (sync, _) = sync(&server, &store, &id);
-    assert_eq!(sync.push().await, Pushed::Done);
+    sync.set_on(false);
     let down = json!({"up": false, "reason": "wrong"});
+    store.lock().expect("store").set_rating(&id, 3, Some(&down)).expect("rate");
     Mock::given(method("PUT"))
-        .and(path(format!("/api/code-arena/chats/chat-1/messages/a{id}:3/feedback")))
+        .and(path(feedback(&id, 3)))
         .and(wiremock::matchers::body_json(&down))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"up": false})))
         .expect(1)
         .mount(&server)
         .await;
-    sync.rate(3, Some(&down)).await.expect("rated");
-    sync.set_on(false);
-    assert!(sync.rate(3, None).await.expect_err("kept here").contains("kept here only"));
+    assert_eq!(sync.push().await, Pushed::Off);
+    assert_eq!(sync.pending(), 0, "nothing waits while it is kept here");
+    sync.set_on(true);
+    // The answer goes first, then its rating; pushed again, nothing more is sent.
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(sync.pending(), 0);
+    assert_eq!(sync.push().await, Pushed::Done);
+}
+
+#[tokio::test]
+async fn a_rating_arena_could_not_take_now_is_sent_again_then_taken_back_there() {
+    let (server, _) = arena().await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    let (sync, _) = sync(&server, &store, &id);
+    assert_eq!(sync.push().await, Pushed::Done);
+    let up = json!({"up": true});
+    Mock::given(method("PUT"))
+        .and(path(feedback(&id, 3)))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(feedback(&id, 3)))
+        .and(wiremock::matchers::body_json(&up))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"up": true})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(feedback(&id, 3)))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    store.lock().expect("store").set_rating(&id, 3, Some(&up)).expect("rate");
+    assert!(matches!(sync.push().await, Pushed::Retry(_)), "Arena out of reach: tried again later");
+    assert_eq!(sync.pending(), 1, "the rating waits");
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(sync.pending(), 0);
+    store.lock().expect("store").set_rating(&id, 3, None).expect("take back");
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(sync.push().await, Pushed::Done, "taken back once");
+}
+
+/// Arena's feedback, taken while the person changes the rating: what was sent is what Arena has.
+struct ChangedMeanwhile(Arc<Mutex<Store>>, String, Arc<Mutex<Vec<Value>>>);
+
+impl Respond for ChangedMeanwhile {
+    fn respond(&self, r: &Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+        let mut seen = self.2.lock().expect("seen");
+        if seen.is_empty() {
+            let s = self.0.lock().expect("store");
+            s.set_rating(&self.1, 3, Some(&json!({"up": false, "reason": "incomplete"}))).expect("rate");
+        }
+        seen.push(body);
+        ResponseTemplate::new(200).set_body_json(json!({}))
+    }
+}
+
+#[tokio::test]
+async fn a_rating_changed_while_it_was_sent_is_sent_again_as_it_is_now() {
+    let (server, _) = arena().await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    let (sync, _) = sync(&server, &store, &id);
+    assert_eq!(sync.push().await, Pushed::Done);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    Mock::given(method("PUT"))
+        .and(path(feedback(&id, 3)))
+        .respond_with(ChangedMeanwhile(Arc::clone(&store), id.clone(), Arc::clone(&seen)))
+        .expect(2)
+        .mount(&server)
+        .await;
+    store.lock().expect("store").set_rating(&id, 3, Some(&json!({"up": true}))).expect("rate");
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(sync.pending(), 1, "changed while it was on its way");
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(sync.push().await, Pushed::Done);
+    let seen = seen.lock().expect("seen").clone();
+    assert_eq!(seen, [json!({"up": true}), json!({"up": false, "reason": "incomplete"})]);
+}
+
+#[tokio::test]
+async fn a_rating_taken_back_before_it_was_sent_is_not_sent_and_one_arena_refuses_is_not_tried_again() {
+    let (server, _) = arena().await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    let (sync, said) = sync(&server, &store, &id);
+    Mock::given(method("DELETE"))
+        .and(path(feedback(&id, 3)))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(feedback(&id, 3)))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"status": "bad", "error": "No such reason."})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    {
+        let s = store.lock().expect("store");
+        s.set_rating(&id, 3, Some(&json!({"up": true}))).expect("rate");
+        s.set_rating(&id, 3, None).expect("take back");
+    }
+    assert_eq!(sync.push().await, Pushed::Done);
+    store.lock().expect("store").set_rating(&id, 3, Some(&json!({"up": false}))).expect("rate");
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(sync.pending(), 0);
+    assert!(said.lock().expect("said").iter().any(|w| w.contains("did not take the rating: No such reason.")));
 }
 
 #[tokio::test]

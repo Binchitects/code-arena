@@ -246,9 +246,11 @@ fn items(store: &ca_session::Store, folder: &str, current: &str, today: i64) -> 
         let link = store.chat_link(&s.id).unwrap_or_default();
         let chat = link.chat.is_some() && !link.off;
         let unsent = chat && store.unsent(&s.id, 1).is_ok_and(|u| !u.is_empty());
+        let (up, down) = store.rating_counts(&s.id).unwrap_or_default();
         out.push(json!({
             "id": s.id, "title": s.title, "updated": s.updated, "days": (today - day_of(s.updated)).max(0),
             "messages": s.messages, "chat": chat, "unsent": unsent, "current": s.id == current,
+            "up": up, "down": down,
         }));
     }
     out
@@ -352,6 +354,22 @@ mod tests {
         s.link_chat(&a, "chat-1").expect("link");
         let list = items(&s, "/w", &a, today());
         assert_eq!((list[0]["chat"].clone(), list[0]["unsent"].clone()), (json!(true), json!(true)));
+    }
+
+    #[test]
+    fn each_session_says_how_many_of_its_answers_were_rated_up_and_down() {
+        let d = tempfile::tempdir().expect("temp");
+        let s = ca_session::Store::open(&d.path().join("s.db")).expect("open");
+        let a = s.create("/w", "m", "ask").expect("a");
+        for n in 0..3 {
+            s.append(&a, &Message::user(format!("question {n}")), true).expect("u");
+            s.append(&a, &Message::assistant(format!("answer {n}")), false).expect("a");
+        }
+        s.set_rating(&a, 1, Some(&json!({"up": true}))).expect("rate");
+        s.set_rating(&a, 3, Some(&json!({"up": true}))).expect("rate");
+        s.set_rating(&a, 5, Some(&json!({"up": false, "reason": "wrong"}))).expect("rate");
+        let list = items(&s, "/w", &a, today());
+        assert_eq!((list[0]["up"].clone(), list[0]["down"].clone()), (json!(2), json!(1)));
     }
 
     #[test]

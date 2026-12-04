@@ -229,6 +229,8 @@ fn help() -> &'static str {
 /commit [yes|no]      commits of the working tree's changes, grouped and written by the model; yes makes them\n\
 /loop [EVERY [--edits] PROMPT | stop N]  run PROMPT every 30m (2h, 1d) as a background sub-agent while the session is open\n\
 /hooks [trust]        the hooks that run; trust runs the project's own\n\
+/rate up|down [REASON] [words]  rate the last answer (a down one's REASON: wrong, incomplete, too_long, unsafe,
+                      ignored_instructions, other); /rate clear takes it back; sent to Arena with the chat
 /sync [on|off|all]    where this session stands with its chat in Arena; off keeps it here only; all sends every session here\n\
 /web [N]              your chats in Arena; /web N continues one here\n\
 /exit                 leave (also Ctrl+D)\n\
@@ -456,6 +458,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         if let Ok(store) = p.store.lock() {
             session::end_turn(&store, &p.session, ended);
         }
+        let took = started.elapsed();
+        let tokens = outcome.as_ref().map(|o| o.usage).unwrap_or_default();
         match result {
             None => {
                 if let Ok(mut g) = pending.lock() {
@@ -465,19 +469,31 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 // it was writing got to is kept as its answer.
                 p.agent.close_open_calls();
                 p.agent.keep_cut_answer();
-                ui.say(&ui.yellow("Stopped. What was said is kept."));
+                let after = crate::run::took_words(took.as_millis() as u64);
+                ui.say(&ui.yellow(&format!("Stopped after {after}. What was said is kept.")));
             }
             Some(Ok(out)) => {
                 session_usage.add(out.usage);
                 p.nudge = out.steps >= 8;
-                let secs = started.elapsed().as_secs();
-                ui.say(&ui.dim(&format!("{} · {}", usage_line(&out), context_line(&p.agent))));
-                if secs > 10 {
+                ui.say(&ui.dim(&format!("{} · {}", usage_line(&out, took), context_line(&p.agent))));
+                if took.as_secs() > 10 {
                     ui::out("\x07");
                 }
             }
-            Some(Err(TurnError::Llm(e))) => ui.say(&ui.red(&e.to_string())),
-            Some(Err(e)) => ui.say(&ui.red(&e.to_string())),
+            Some(Err(TurnError::Llm(e))) => {
+                ui.say(&ui.red(&e.to_string()));
+                ui.say(&ui.dim(&format!("After {}.", crate::run::took_words(took.as_millis() as u64))));
+            }
+            Some(Err(e)) => {
+                ui.say(&ui.red(&e.to_string()));
+                ui.say(&ui.dim(&format!("After {}.", crate::run::took_words(took.as_millis() as u64))));
+            }
+        }
+        // Its time and tokens kept with it, for the IDE's footer when the session is taken up there.
+        let used = serde_json::json!({"prompt": tokens.prompt, "cached": tokens.cached, "completion": tokens.completion,
+                                      "ms": took.as_millis() as u64, "model": p.agent.model});
+        if let Ok(store) = p.store.lock() {
+            session::keep_usage(&store, &p.session, &used);
         }
         if let Some(s) = &p.sync {
             s.end_turn_soon();
@@ -1228,6 +1244,7 @@ pub(crate) async fn command(
                 Err(e) => ui.say(&ui.red(&e)),
             }
         }
+        "/rate" => rate_last(p, rest, ui),
         "/sync" => match (&p.sync, rest) {
             (None, _) => ui.say(&ui.dim(
                 "Kept here only: sign in (code-arena login) with arena.syncChats on to keep sessions in Arena's chats.",
@@ -1483,6 +1500,28 @@ async fn skills_transfer(rest: &str, p: &mut Prepared, app: &App) -> String {
         }
         other => format!("--to is project, mine or arena, not {other}."),
     }
+}
+
+/// `/rate up|down [reason] [words]` and `/rate clear`: the last answer's rating, kept with the session and sent to
+/// its chat in Arena by the sync (once it is kept there).
+fn rate_last(p: &Prepared, rest: &str, ui: &Ui) {
+    use crate::ide_chat::rating;
+    let asked = match rating::words(rest) {
+        Ok(m) => m,
+        Err(how) => return ui.say(&ui.dim(how)),
+    };
+    let r = rating::rating_of(&asked);
+    let kept = p.store.lock().ok().and_then(|s| rating::keep(&s, &p.session, 0, r.as_ref()));
+    let Some(q) = kept else { return ui.say(&ui.dim("There is no answer to rate yet.")) };
+    if let Some(s) = &p.sync {
+        s.poke();
+    }
+    let side = match r.as_ref().map(|r| r["up"] == true) {
+        Some(true) => "rated up",
+        Some(false) => "rated down",
+        None => "no longer rated",
+    };
+    ui.say(&format!("The answer to question {q} is {side}."));
 }
 
 /// `/sync all`: every session of this folder that Arena lacks (made before chats were kept, or while it was out of
