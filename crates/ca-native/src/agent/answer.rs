@@ -297,8 +297,11 @@ pub fn time_tip(u: &Usage) -> Option<String> {
         split.push_str(&format!(", the calls {}", duration(u.tools_ms)));
     }
     Some(if wait > 0 {
+        // Said in whole seconds that add up: the work's and the wait's make the whole.
+        let secs = |ms: u64| ms.div_ceil(1000);
+        let waited = (secs(u.ms) - secs(u.ms - wait).min(secs(u.ms))).max(1) * 1000;
         let work = duration(u.ms - wait);
-        format!("Took {}: {work} of work ({split}) and {} waiting for you", duration(u.ms), duration(wait))
+        format!("Took {}: {work} of work ({split}) and {} waiting for you", duration(u.ms), duration(waited))
     } else {
         format!("Took {}: {split}", duration(u.ms))
     })
@@ -698,6 +701,12 @@ mod tests {
         assert_eq!(footer_tip(&u), format!("{}\n900 tokens in; 40 tokens out", time_tip(&u).expect("time")));
         // The footer says the whole time, the wait in it.
         assert_eq!(footer_line("qwen", &u), "qwen \u{b7} 1 min 5 s \u{b7} 900 in \u{b7} 40 out");
+        // The parts in whole seconds add up to the whole.
+        let waited = Usage { ms: 28_400, wait_ms: 27_900, ..Usage::default() };
+        assert_eq!(
+            time_tip(&waited).as_deref(),
+            Some("Took 29 s: 1 s of work (the model 1 s) and 28 s waiting for you")
+        );
         let alone = Usage { ms: 12_000, ..Usage::default() };
         assert_eq!(footer_tip(&alone), "Took 12 s: the model 12 s");
         assert_eq!(footer_line("", &alone), "12 s");

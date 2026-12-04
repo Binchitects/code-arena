@@ -70,7 +70,10 @@ export function timeTip(u: Usage): string {
   const tools = u.tools_ms ?? 0;
   let split = `the model ${duration(Math.max(0, ms - tools - wait))}`;
   if (tools > 0) split += `, the calls ${duration(tools)}`;
-  if (wait > 0) return `Took ${duration(ms)}: ${duration(ms - wait)} of work (${split}) and ${duration(wait)} waiting for you`;
+  // Said in whole seconds that add up: the work's and the wait's make the whole.
+  const secs = (v: number) => Math.ceil(v / 1000);
+  const waited = Math.max(1, secs(ms) - Math.min(secs(ms - wait), secs(ms))) * 1000;
+  if (wait > 0) return `Took ${duration(ms)}: ${duration(ms - wait)} of work (${split}) and ${duration(waited)} waiting for you`;
   return `Took ${duration(ms)}: ${split}`;
 }
 
