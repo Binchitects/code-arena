@@ -680,6 +680,7 @@ dependencies = [
  "base64 0.22.1",
  "bincode",
  "ca-llm",
+ "ca-pty",
  "ca-workspace",
  "chrono",
  "futures-util",

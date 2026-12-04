@@ -21,6 +21,8 @@ const ALLOWED: &[(&str, &str)] = &[
     // Where a Chrome (or Chromium, Edge, Brave) is installed: on PATH, or where the system puts programs.
     ("ca-tools/src/browser/mod.rs", "std::env::var_os(\"PATH\")"),
     ("ca-tools/src/browser/mod.rs", "std::env::var_os(\"HOME\")"),
+    // A test's own: it runs itself as the program that starts a browser, told the folder to start it in.
+    ("ca-tools/src/browser/launch.rs", "std::env::var_os(\"CA_BROWSER_PARENT\")"),
     // Where mermaid-cli or a Chrome is found, to draw a diagram.
     ("ca-cli/src/ide_media.rs", "std::env::var_os(\"PATH\")"),
     // `${env:NAME}` in a tasks.json or launch.json: a variable the person names there (never a key).

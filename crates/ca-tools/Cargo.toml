@@ -11,6 +11,8 @@ rust-version.workspace = true
 # The browser tools' pictures and traces, as the DevTools protocol sends them.
 base64 = "0.22"
 ca-llm.workspace = true
+# The browser ends with this program (its parent-death signal: the only unsafe is there).
+ca-pty.workspace = true
 ca-workspace.workspace = true
 async-trait.workspace = true
 chrono.workspace = true

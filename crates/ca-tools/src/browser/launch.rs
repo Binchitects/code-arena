@@ -1,7 +1,9 @@
 //! Chrome started for the tools: a profile of Code Arena's own (never the person's), signed out, without its first
 //! run, sync, extensions or reports home, headless unless the person wants to see it, and its DevTools port chosen by
 //! Chrome itself (`--remote-debugging-port=0`) and read from the `DevToolsActivePort` file it writes in the profile.
-//! Dropped, it is killed, with every process it started.
+//! Dropped, it is killed, with every process it started; on Linux it also ends with this program however that ends
+//! (killed, a panic, a closed terminal), and a Chrome an earlier run left on the profile is ended before another
+//! starts there (the profile's [`OWNER`] file says whose it is).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -80,6 +82,58 @@ fn kill(pid: u32) {
     let _ = pid;
 }
 
+/// The file in the profile that says which Code Arena (its process id) runs which Chrome there, while it does.
+pub const OWNER: &str = "code-arena-owner";
+
+/// Whether a process of this id runs.
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else { return false };
+    !matches!(nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None), Err(nix::errno::Errno::ESRCH))
+}
+
+/// Whether the process of this id is a browser on this profile (an id may be another program's by now).
+#[cfg(unix)]
+fn runs_on(pid: u32, profile: &Path) -> bool {
+    let flag = format!("--user-data-dir={}", profile.display());
+    if cfg!(target_os = "linux") {
+        let Ok(line) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
+        return line.split(|b| *b == 0).any(|a| a == flag.as_bytes());
+    }
+    std::process::Command::new("ps")
+        .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&flag))
+}
+
+/// What an earlier run left on the profile, before a browser starts there: a Chrome whose Code Arena is gone (it
+/// outlived it in its process group) is ended; one another running Code Arena has is said, and none is started.
+#[cfg(unix)]
+async fn left_over(profile: &Path) -> Result<(), String> {
+    let file = profile.join(OWNER);
+    let Ok(text) = std::fs::read_to_string(&file) else { return Ok(()) };
+    let ids: Vec<u32> = text.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+    if let [owner, chrome] = ids[..]
+        && alive(chrome)
+        && runs_on(chrome, profile)
+    {
+        if owner != std::process::id() && alive(owner) {
+            return Err(format!(
+                "Another Code Arena (process {owner}) has this folder's browser open (Chrome, process {chrome}, on \
+                 its profile {}): close that one, or use the browser there.",
+                profile.display()
+            ));
+        }
+        kill(chrome);
+        let began = Instant::now();
+        while alive(chrome) && runs_on(chrome, profile) && began.elapsed() < START_LIMIT {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    let _ = std::fs::remove_file(&file);
+    Ok(())
+}
+
 /// A Chrome this program started.
 pub struct Chrome {
     child: tokio::process::Child,
@@ -87,6 +141,8 @@ pub struct Chrome {
     pid: Option<u32>,
     pub ws: String,
     pub program: PathBuf,
+    /// Its profile, where [`OWNER`] names it while it runs.
+    profile: PathBuf,
 }
 
 impl Chrome {
@@ -95,23 +151,30 @@ impl Chrome {
         std::fs::create_dir_all(&config.profile)
             .map_err(|e| format!("the browser's profile {} could not be made: {e}", config.profile.display()))?;
         // A port file left by an earlier run would name a port nobody listens on any more.
+        #[cfg(unix)]
+        left_over(&config.profile).await?;
         let file = config.profile.join("DevToolsActivePort");
         let _ = std::fs::remove_file(&file);
-        let mut cmd = tokio::process::Command::new(program);
-        cmd.args(args(config))
+        let mut std_cmd = std::process::Command::new(program);
+        std_cmd
+            .args(args(config))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        // Its own process group, so that its helpers go with it.
+            .stderr(std::process::Stdio::piped());
+        // Its own process group, so that its helpers go with it; and ended with this program, which no signal to
+        // this program's group would do (Linux).
         #[cfg(unix)]
-        cmd.process_group(0);
+        std::os::unix::process::CommandExt::process_group(&mut std_cmd, 0);
+        ca_pty::end_with_parent(&mut std_cmd);
+        let mut cmd = tokio::process::Command::from(std_cmd);
+        cmd.kill_on_drop(true);
         let mut child = cmd.spawn().map_err(|e| format!("{} could not be started: {e}", program.display()))?;
         started().extend(child.id());
         let stderr = child.stderr.take();
         // Held from here, so that a start that fails ends it too.
         let pid = child.id();
-        let mut chrome = Chrome { child, pid, ws: String::new(), program: program.to_path_buf() };
+        let mut chrome =
+            Chrome { child, pid, ws: String::new(), program: program.to_path_buf(), profile: config.profile.clone() };
         // What it says on stderr, kept for when it does not start (its last lines say why).
         let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         if let Some(mut e) = stderr {
@@ -139,6 +202,9 @@ impl Chrome {
             tick.tick().await;
             if let Some((port, path)) = std::fs::read_to_string(&file).ok().as_deref().and_then(active_port) {
                 chrome.ws = format!("ws://127.0.0.1:{port}{path}");
+                if let Some(pid) = chrome.pid {
+                    let _ = std::fs::write(chrome.profile.join(OWNER), format!("{} {pid}\n", std::process::id()));
+                }
                 return Ok(chrome);
             }
             if let Ok(Some(status)) = chrome.child.try_wait() {
@@ -160,11 +226,22 @@ impl Chrome {
 impl Chrome {
     /// Ended, with its helpers, and waited for.
     pub async fn end(mut self) {
+        self.forget();
+        let _ = self.child.kill().await;
+    }
+
+    /// Its process group killed, and it no longer named as running.
+    fn forget(&mut self) {
         if let Some(pid) = self.pid.take() {
             started().retain(|p| *p != pid);
             kill(pid);
+            let file = self.profile.join(OWNER);
+            let ours = std::fs::read_to_string(&file)
+                .is_ok_and(|t| t.split_whitespace().nth(1).and_then(|w| w.parse().ok()) == Some(pid));
+            if ours {
+                let _ = std::fs::remove_file(file);
+            }
         }
-        let _ = self.child.kill().await;
     }
 }
 
@@ -186,10 +263,7 @@ fn why_not(program: &Path, profile: &Path, what: &str, said: &str) -> String {
 
 impl Drop for Chrome {
     fn drop(&mut self) {
-        if let Some(pid) = self.pid.take() {
-            started().retain(|p| *p != pid);
-            kill(pid);
-        }
+        self.forget();
         let _ = self.child.start_kill();
     }
 }
@@ -275,6 +349,153 @@ mod tests {
         )
         .await;
         assert!(matches!(ended, Ok(Ok(Ok(0)))), "the browser outlived its handle: {ended:?}");
+    }
+
+    /// A stand-in for Chrome in `dir` (`chrome`), as the test above has it: it says its port, then holds the FIFO
+    /// `alive` open for writing until it is killed.
+    #[cfg(unix)]
+    fn stand_in(dir: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let (program, fifo) = (dir.join("chrome"), dir.join("alive"));
+        let script = format!(
+            "#!/bin/sh\nfor a in \"$@\"; do case $a in --user-data-dir=*) d=${{a#--user-data-dir=}};; esac; done\nprintf '4567\\n/devtools/browser/fake\\n' > \"$d/DevToolsActivePort\"\nexec 3>'{}'\nexec sleep 600\n",
+            fifo.display()
+        );
+        let wrote = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$2" > "$1" && mkfifo "$3""#, "sh"])
+            .arg(&program)
+            .arg(&script)
+            .arg(&fifo)
+            .status()
+            .expect("sh");
+        assert!(wrote.success());
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        (program, fifo)
+    }
+
+    /// Whether whatever holds the FIFO for writing is gone within 20 s (its reader sees the end).
+    #[cfg(unix)]
+    async fn gone(alive: std::fs::File) -> bool {
+        use std::io::Read;
+        let mut alive = alive;
+        let ended = tokio::time::timeout(
+            Duration::from_secs(20),
+            tokio::task::spawn_blocking(move || alive.read_to_end(&mut Vec::new())),
+        )
+        .await;
+        matches!(ended, Ok(Ok(Ok(0))))
+    }
+
+    /// A process that ran and ended: its id names nothing.
+    #[cfg(unix)]
+    fn ended_id() -> u32 {
+        let mut c = std::process::Command::new("true").spawn().expect("true");
+        let id = c.id();
+        c.wait().expect("wait");
+        id
+    }
+
+    /// An earlier browser on the profile, in a process group of its own, holding the FIFO open.
+    #[cfg(unix)]
+    fn earlier(profile: &Path, fifo: &Path) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        std::process::Command::new("/bin/sh")
+            .args(["-c", r#"exec 3>"$1"; sleep 600; true"#, "sh"])
+            .arg(fifo)
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .process_group(0)
+            .spawn()
+            .expect("earlier")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_browser_left_on_the_profile_by_a_run_that_is_gone_is_ended_before_another_starts() {
+        let d = tempfile::tempdir().expect("temp");
+        let (program, _) = stand_in(d.path());
+        let mut c = config(true);
+        c.profile = d.path().join("profile");
+        std::fs::create_dir_all(&c.profile).expect("dir");
+        let old_fifo = d.path().join("old");
+        assert!(std::process::Command::new("mkfifo").arg(&old_fifo).status().expect("mkfifo").success());
+        let mut old = earlier(&c.profile, &old_fifo);
+        let held = std::fs::File::open(&old_fifo).expect("fifo");
+        std::fs::write(c.profile.join(OWNER), format!("{} {}\n", ended_id(), old.id())).expect("owner");
+        let chrome = Chrome::start(&program, &c).await.expect("start");
+        assert!(gone(held).await, "the browser left on the profile still runs");
+        let _ = old.wait();
+        // The profile names this run and its browser now, and no longer once it is dropped.
+        let owner = std::fs::read_to_string(c.profile.join(OWNER)).expect("owner");
+        assert_eq!(owner, format!("{} {}\n", std::process::id(), chrome.pid.expect("pid")));
+        drop(chrome);
+        assert!(!c.profile.join(OWNER).exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_browser_another_running_code_arena_has_is_left_alone_and_said() {
+        let d = tempfile::tempdir().expect("temp");
+        let (program, _) = stand_in(d.path());
+        let mut c = config(true);
+        c.profile = d.path().join("profile");
+        std::fs::create_dir_all(&c.profile).expect("dir");
+        let old_fifo = d.path().join("old");
+        assert!(std::process::Command::new("mkfifo").arg(&old_fifo).status().expect("mkfifo").success());
+        let mut old = earlier(&c.profile, &old_fifo);
+        let _held = std::fs::File::open(&old_fifo).expect("fifo");
+        // Its owner runs: the process that runs these tests' parent stands for it.
+        let owner = std::os::unix::process::parent_id();
+        std::fs::write(c.profile.join(OWNER), format!("{owner} {}\n", old.id())).expect("owner");
+        let e = Chrome::start(&program, &c).await.err().expect("refused");
+        assert!(e.contains(&format!("Another Code Arena (process {owner})")), "{e}");
+        assert!(alive(old.id()));
+        kill(old.id());
+        let _ = old.wait();
+    }
+
+    /// Run as its own program by the test below (`CA_BROWSER_PARENT` names its folder): it starts the stand-in, says
+    /// its id, and waits to be killed.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_browser_ends_with_the_program_that_started_it_however_that_ends() {
+        if let Some(dir) = std::env::var_os("CA_BROWSER_PARENT") {
+            let dir = PathBuf::from(dir);
+            let mut c = config(true);
+            c.profile = dir.join("profile");
+            let chrome = Chrome::start(&dir.join("chrome"), &c).await.expect("start");
+            std::fs::write(dir.join("started"), chrome.pid.expect("pid").to_string()).expect("said");
+            // Held by this thread, the one that started it, until the program is killed.
+            std::thread::sleep(Duration::from_secs(600));
+            return;
+        }
+        let d = tempfile::tempdir().expect("temp");
+        let (_, fifo) = stand_in(d.path());
+        let me = std::env::current_exe().expect("exe");
+        let mut parent = std::process::Command::new(me)
+            .args([
+                "--exact",
+                "browser::launch::tests::a_browser_ends_with_the_program_that_started_it_however_that_ends",
+            ])
+            .args(["--nocapture", "--test-threads=1"])
+            .env("CA_BROWSER_PARENT", d.path())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("parent");
+        // Opened once the stand-in holds it.
+        let alive_fifo =
+            tokio::task::spawn_blocking(move || std::fs::File::open(fifo)).await.expect("join").expect("fifo");
+        let started = d.path().join("started");
+        let began = Instant::now();
+        while !started.exists() && began.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let pid: u32 = std::fs::read_to_string(&started).expect("started").trim().parse().expect("pid");
+        // Killed: nothing of it runs to end the browser, which is in a process group of its own.
+        parent.kill().expect("kill");
+        let _ = parent.wait();
+        let ended = gone(alive_fifo).await;
+        kill(pid);
+        assert!(ended, "the browser outlived the program that started it");
     }
 
     #[cfg(unix)]
