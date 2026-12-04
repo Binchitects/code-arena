@@ -15,6 +15,10 @@
 //!
 //! A face that comes while a turn runs is sent the thread before the turn (`state{running: true}`) and then every
 //! message of the turn so far again (`replay: true`): they are taken as they came, so it sees the turn from its start.
+//!
+//! Only the person scrolling it up (their wheel or touchpad, the scroll bar) stops it following. What else moves its
+//! viewport (a view in it given the keys and panned to, a clamp to a new height, its scroll view built again when its
+//! dock group shows another view and it again) does not; built again, it is resumed as the person left it.
 
 use floem::kurbo::{Point, Rect};
 use floem::reactive::{RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith};
@@ -84,9 +88,9 @@ struct Follow {
     /// The thread was made again and is followed: once laid out, steps before those drawn by their weight are drawn
     /// too until those drawn cover the viewport and a screen above it ([`fill`]).
     fill: RwSignal<bool>,
-    /// An item was gone to (a quote's answer): the viewport's next move up is that, not the person reading back
-    /// (until it is flashed, [`gone_to`]).
-    jumped: RwSignal<bool>,
+    /// The scroll view was built again while the thread was read back: where it was read (its viewport's top), gone
+    /// back to as the new view is laid out, until it is there, the person scrolls or its first layout is done.
+    restore: RwSignal<Option<f64>>,
     phase: RwSignal<Phase>,
     /// The block's blink and the dots' count, and whether their timer runs.
     tick: RwSignal<u32>,
@@ -126,7 +130,7 @@ impl crate::ext::State for Follow {
             made: s.create_rw_signal(false),
             again: s.create_rw_signal(None),
             fill: s.create_rw_signal(false),
-            jumped: s.create_rw_signal(false),
+            restore: s.create_rw_signal(None),
             phase: s.create_rw_signal(Phase::Idle),
             tick: s.create_rw_signal(0),
             ticking: s.create_rw_signal(false),
@@ -148,19 +152,27 @@ pub fn near_end(top: f64, seen: f64, content: f64) -> bool {
     content - (top + seen) <= NEAR_END
 }
 
-/// Whether the thread still follows after its viewport changed. A viewport that only changed size (a bar shown over
-/// the box, the window made smaller) keeps it. Moved up, it follows no more, however near the end: one wheel step up
-/// while an answer streams is the person reading back, and the next piece must not pull them down again (only a top
-/// held at the very end by the content shrinking under it is not a step up). Moved down, it follows again once
-/// within [`NEAR_END`] of the end.
-pub fn stays(stick: bool, old_top: f64, top: f64, seen: f64, content: f64) -> bool {
+/// Whether the thread still follows after its viewport changed, moved by the person (`hand`: their wheel or touchpad,
+/// the scroll bar) or not. A viewport that only changed size (a bar shown over the box, the window made smaller)
+/// keeps it. Moved up by the person, it follows no more, however near the end: one wheel step up while an answer
+/// streams is the person reading back, and the next piece must not pull them down again (only a top held at the very
+/// end by the content shrinking under it is not a step up). Moved up otherwise (a view in it given the keys and panned
+/// to, a clamp to a stale height, a scroll view built again starting at its top), it still follows. Moved down, it
+/// follows again once within [`NEAR_END`] of the end.
+pub fn stays(stick: bool, hand: bool, old_top: f64, top: f64, seen: f64, content: f64) -> bool {
     if (top - old_top).abs() < 0.5 {
         stick || near_end(top, seen, content)
     } else if top < old_top {
-        stick && content - (top + seen) <= 1.0
+        stick && (!hand || content - (top + seen) <= 1.0)
     } else {
-        near_end(top, seen, content)
+        stick || near_end(top, seen, content)
     }
+}
+
+/// Whether an item laid out `y` down the thread (none: not laid out), `h` high, is in a viewport at `top`, `seen`
+/// high, so that going to it moves nothing: its top in view, and as much of it below as the viewport holds.
+pub fn in_view(y: Option<f64>, h: f64, top: f64, seen: f64) -> bool {
+    y.is_some_and(|y| y >= top - 0.5 && y + h.min(seen) <= top + seen + 0.5)
 }
 
 /// Where the viewport goes when the content is laid out `new` high: to the end when it is read there, else kept by
@@ -386,11 +398,14 @@ fn trim(ui: Ui, slack: usize) {
     change(f.from, from);
 }
 
-/// An item of the thread is gone to (a step of an answer, for a quote): drawn from its step on, the place read kept,
-/// and the viewport's move up to it draws nothing more.
+/// An item of the thread is gone to at the person's press (a step of an answer, for a quote): drawn from its step on,
+/// the place read kept. Not in view, the thread follows no more, so what they asked to read is not left for the end;
+/// the viewport's move to it is not theirs, and draws nothing more.
 pub(super) fn draw_item(ui: Ui, id: u64) {
     let f = ui.state::<Follow>();
-    change(f.jumped, true);
+    if !in_view(offset(f, id), laid(f, id), f.top.get_untracked(), f.seen.get_untracked()) {
+        change(f.stick, false);
+    }
     let from = ui.items.with_untracked(|l| {
         let n = l.iter().position(|i| i.id == id)?;
         (n < drawn_at(l, f.from.get_untracked())).then(|| from_at(l, step_at(l, n)))
@@ -399,12 +414,6 @@ pub(super) fn draw_item(ui: Ui, id: u64) {
         put_above(ui);
         change(f.from, from);
     }
-}
-
-/// The item gone to was brought into view and flashed: whether or not the viewport moved up to it (it moved down,
-/// or was there already), its next move up is the person reading back again, however they scroll.
-pub(super) fn gone_to(ui: Ui) {
-    change(ui.state::<Follow>().jumped, false);
 }
 
 /// The phase a message of the session leads to (none: it does not change it).
@@ -478,9 +487,9 @@ impl Follow {
         to
     }
 
-    /// The viewport moved or changed size (`r`, as the scroll view says it), within content `laid` high as it is laid
-    /// out now: whether it still follows, and where it goes (none: it stays).
-    fn moved(self, r: Rect, laid: f64) -> Option<f64> {
+    /// The viewport moved or changed size (`r`, as the scroll view says it; by the person: `hand`), within content
+    /// `laid` high as it is laid out now: whether it still follows, and where it goes (none: it stays).
+    fn moved(self, r: Rect, laid: f64, hand: bool) -> Option<f64> {
         let old = self.top.get_untracked();
         change(self.top, r.y0);
         change(self.seen, r.height());
@@ -498,16 +507,45 @@ impl Follow {
                 change(self.above, None);
             }
         }
-        let stick = stays(self.stick.get_untracked(), old, r.y0, r.height(), laid);
+        let stick = stays(self.stick.get_untracked(), hand, old, r.y0, r.height(), laid);
         change(self.stick, stick);
-        // Followed, but the viewport changed size (a bar over the box, the window): to the end again.
+        // Followed, but the viewport changed size (a bar over the box, the window) or was moved up by other than the
+        // person: to the end again.
         (stick && !near_end(r.y0, r.height(), laid)).then_some(laid)
     }
 
     /// To the end, and following again.
     fn follow_on(self) {
         change(self.stick, true);
+        change(self.restore, None);
         self.scroll_to(self.content.get_untracked().max(1.0e7));
+    }
+
+    /// The thread's scroll view was built again (the Agent's dock group showed another of its views and this one
+    /// again, the view moved or docked elsewhere): a new viewport at the top of a list laid out anew, while this state
+    /// still holds where the old one was. What the person left is resumed, not taken from that first viewport:
+    /// followed, the thread goes to its end and follows on; read back, it goes back to where it was read ([`restore`])
+    /// as the new view is laid out. Nothing is kept from what was put above (its layout is gone).
+    fn rebuilt(self) {
+        let (stick, top) = (self.stick.get_untracked(), self.top.get_untracked());
+        change(self.above, None);
+        change(self.pending, false);
+        // Laid out anew: its first height is told as new, and its first viewport as the first.
+        self.content.set(0.0);
+        self.seen.set(0.0);
+        if stick {
+            change(self.restore, None);
+            self.scroll_to(1.0e7);
+        } else {
+            self.restore.set(Some(top));
+            self.scroll_to(top);
+        }
+    }
+
+    /// The scroll view built again is laid out (its first update is done): where it was read is gone back to no
+    /// more, reached or not (the thread laid out shorter than it was, at another width).
+    fn settled(self) {
+        change(self.restore, None);
     }
 }
 
@@ -553,17 +591,16 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
                 .on_resize(move |r: Rect| list_laid(ui, r.height()))
                 .style(|s| s.flex_col().width_full().padding_horiz(16.0).padding_vert(12.0).gap(GAP));
             let list_id = list.id();
+            // Built again (shown again in its dock group, moved): resumed as the person left it, once laid out.
+            f.rebuilt();
+            floem::action::exec_after(std::time::Duration::ZERO, move |_| f.settled());
             let view = scroll(list)
                 // A press in the thread (a block's Wrap Lines, a selection) is the person's: the place is no longer
                 // kept from what was put above.
-                .on_event_cont(floem::event::EventListener::PointerDown, move |_| {
-                    change(f.above, None);
-                    change(f.jumped, false);
-                })
-                // The person's wheel, told before the scroll view moves: a move up from it is theirs, even after an
-                // item was gone to that needed no move.
-                .on_event_cont(floem::event::EventListener::PointerWheel, move |_| change(f.jumped, false))
-                .on_scroll(move |r: Rect| scrolled_to(ui, r, list_id.get_size()))
+                .on_event_cont(floem::event::EventListener::PointerDown, move |_| change(f.above, None))
+                // Told whether the person moved it (their wheel or touchpad, the scroll bar): only they stop it
+                // following.
+                .on_scroll_by(move |r: Rect, hand| scrolled_to(ui, r, list_id.get_size(), hand))
                 .scroll_to(move || {
                     let (n, y) = f.to.get();
                     (n > 0).then_some(Point::new(0.0, y))
@@ -581,6 +618,12 @@ fn list_laid(ui: Ui, height: f64) {
     let f = ui.state::<Follow>();
     if let Some(y) = f.resized(height) {
         f.scroll_to(y);
+    } else if let Some(at) = f.restore.get_untracked()
+        && (f.top.get_untracked() - at).abs() >= 1.0
+    {
+        // Built again while read back, laid out in more than one pass (its words wrap once their width is known):
+        // where it was read, again at each pass until the viewport is there.
+        f.scroll_to(at);
     }
     fill(ui);
 }
@@ -636,35 +679,41 @@ fn made_again(ui: Ui) {
     change(f.from, ui.items.with_untracked(|l| from_at(l, at)));
 }
 
-/// The thread's viewport moved or changed size (`r`), within the list as laid out now (`size`; none: not laid out,
-/// its height as last told): whether it still follows and where it goes; read back up to within a screen of its top,
-/// the steps kept above are drawn (the session's earlier turns are asked for by 'Show earlier' only).
+/// The thread's viewport moved or changed size (`r`; by the person: `hand`), within the list as laid out now (`size`;
+/// none: not laid out, its height as last told): whether it still follows and where it goes; read back by the person
+/// up to within a screen of its top, the steps kept above are drawn (the session's earlier turns are asked for by
+/// 'Show earlier' only).
 ///
 /// The height is the list's as laid out when the scroll view holds the viewport within it: the scroll view says where
 /// it is before the list says its new height (`on_resize`, after it), so the height last told is a pass old when the
 /// list shrank under it.
-fn scrolled_to(ui: Ui, r: Rect, size: Option<floem::kurbo::Size>) {
+fn scrolled_to(ui: Ui, r: Rect, size: Option<floem::kurbo::Size>, hand: bool) {
     let f = ui.state::<Follow>();
-    let told = f.content.get_untracked();
-    let laid = size.map_or(told, |s| s.height);
-    // Held within content that shrank under it, its bottom at the new end, the viewport moved up by itself: that is
-    // not the person reading back, and draws nothing more.
-    let clamped = laid < told - 0.5 && (r.y1 - laid).abs() < 1.0;
-    let up = !clamped && r.y0 < f.top.get_untracked() - 0.5;
-    // Gone up to an item (a quote's answer): not the person reading back either.
-    let jumped = up && f.jumped.get_untracked();
-    if jumped {
-        f.jumped.set(false);
+    // A scroll view built again while read back, being laid out: its moves are its own until it is where it was read.
+    if let Some(at) = f.restore.get_untracked() {
+        if !hand {
+            change(f.top, r.y0);
+            change(f.seen, r.height());
+            if (r.y0 - at).abs() < 1.0 {
+                f.restore.set(None);
+            }
+            return;
+        }
+        f.restore.set(None);
     }
+    let laid = size.map_or(f.content.get_untracked(), |s| s.height);
+    // Only the person moving up reads back: a clamp to content that shrank, a view panned to as it takes the keys, a
+    // quote's answer gone to draw nothing more.
+    let up = hand && r.y0 < f.top.get_untracked() - 0.5;
     let first = f.seen.get_untracked() <= 0.0;
-    if let Some(y) = f.moved(r, laid) {
+    if let Some(y) = f.moved(r, laid, hand) {
         f.scroll_to(y);
     }
     // Its first viewport: a thread made again draws more if it covers too little of it; scrolled up, it does not.
     if first || !f.stick.get_untracked() {
         fill(ui);
     }
-    if up && !jumped && r.y0 < r.height() && !f.stick.get_untracked() && !f.pending.get_untracked() {
+    if up && r.y0 < r.height() && !f.stick.get_untracked() && !f.pending.get_untracked() {
         reveal(ui);
     }
 }
@@ -1122,16 +1171,20 @@ mod tests {
         assert_eq!(scrolled(40.0, false, Some(2500.0), 4000.0), Some(2540.0));
         assert_eq!(scrolled(0.0, true, Some(2500.0), 4000.0), Some(4000.0));
         // A bar over the box makes the viewport 120 px shorter: still followed. Scrolled up by the person: not.
-        assert!(stays(true, 1000.0, 1000.0, 380.0, 1500.0));
-        assert!(!stays(true, 1000.0, 700.0, 500.0, 1500.0));
-        assert!(stays(false, 700.0, 960.0, 500.0, 1500.0), "back down at the end: followed again");
+        assert!(stays(true, false, 1000.0, 1000.0, 380.0, 1500.0));
+        assert!(!stays(true, true, 1000.0, 700.0, 500.0, 1500.0));
+        assert!(stays(false, true, 700.0, 960.0, 500.0, 1500.0), "back down at the end: followed again");
         // One wheel step up (40 px) while following, still within 80 px of the end: it follows no more, so the next
         // streamed piece does not pull the reader down again.
-        assert!(!stays(true, 1000.0, 960.0, 500.0, 1500.0));
+        assert!(!stays(true, true, 1000.0, 960.0, 500.0, 1500.0));
         // The content shrank under a followed thread, its top held at the very end: still followed.
-        assert!(stays(true, 1000.0, 900.0, 500.0, 1400.0));
+        assert!(stays(true, true, 1000.0, 900.0, 500.0, 1400.0));
         // Scrolled up, more streamed below: not followed until the reader comes back down.
-        assert!(!stays(false, 960.0, 960.0, 500.0, 1800.0));
+        assert!(!stays(false, false, 960.0, 960.0, 500.0, 1800.0));
+        // Moved up by other than the person (a view panned to as it takes the keys, a clamp, a new scroll view at its
+        // top), however far: still followed. Not followed, such a move does not follow either.
+        assert!(stays(true, false, 1000.0, 0.0, 500.0, 1500.0));
+        assert!(!stays(false, false, 1000.0, 300.0, 500.0, 1500.0));
     }
 
     /// A rect of the viewport at `top`, `seen` high.
@@ -1144,13 +1197,14 @@ mod tests {
         let ui = Ui::new();
         let f = ui.state::<Follow>();
         let seen = 624.0;
-        // The scroll view says where the viewport is, with the list as laid out then (as `on_scroll` does): whether
-        // the thread was then sent somewhere.
-        let scrolled = |top: f64, laid: f64| {
+        // The scroll view says where the viewport is, with the list as laid out then (as `on_scroll` does), and
+        // whether the person moved it: whether the thread was then sent somewhere.
+        let by = |top: f64, laid: f64, hand: bool| {
             let (asked, _) = f.to.get_untracked();
-            scrolled_to(ui, viewport(top, seen), laid_out(laid));
+            scrolled_to(ui, viewport(top, seen), laid_out(laid), hand);
             f.to.get_untracked().0 != asked
         };
+        let scrolled = |top: f64, laid: f64| by(top, laid, false);
         // A thread taller than its viewport, read at its end.
         let mut content = 2000.0;
         assert_eq!(f.resized(content), Some(content));
@@ -1175,7 +1229,7 @@ mod tests {
             assert!(f.stick.get_untracked(), "followed after step {step}");
         }
         // One wheel step up is still the person reading back.
-        assert!(!scrolled(content - seen - 40.0, content));
+        assert!(!by(content - seen - 40.0, content, true));
         assert!(!f.stick.get_untracked());
     }
 
@@ -1438,24 +1492,24 @@ mod tests {
         crate::ext::taken(ui, &json!({"type": "turn_end", "ok": true}), &send);
         f.trimming.set(false);
         f.resized(3000.0);
-        scrolled_to(ui, viewport(2400.0, 600.0), laid_out(3000.0));
+        scrolled_to(ui, viewport(2400.0, 600.0), laid_out(3000.0), false);
         assert_eq!(drawn(), 4);
         // A quote's answer drawn already, near the top: the move up to it draws nothing more.
         draw_item(ui, 10);
-        scrolled_to(ui, viewport(100.0, 600.0), laid_out(3000.0));
+        scrolled_to(ui, viewport(100.0, 600.0), laid_out(3000.0), false);
         assert_eq!((drawn(), f.stick.get_untracked()), (4, false));
         // The person's next move up there does.
-        scrolled_to(ui, viewport(60.0, 600.0), laid_out(3000.0));
+        scrolled_to(ui, viewport(60.0, 600.0), laid_out(3000.0), true);
         assert_eq!(drawn(), 8);
         // One not drawn: drawn from its step on, the place kept as it is laid out; the move up to it draws no more.
         f.resized(5000.0);
         draw_item(ui, 2);
         assert_eq!(drawn(), 11);
         let kept = f.resized(9000.0).expect("the place kept");
-        scrolled_to(ui, viewport(kept, 600.0), laid_out(9000.0));
-        scrolled_to(ui, viewport(50.0, 600.0), laid_out(9000.0));
+        scrolled_to(ui, viewport(kept, 600.0), laid_out(9000.0), false);
+        scrolled_to(ui, viewport(50.0, 600.0), laid_out(9000.0), false);
         assert_eq!(drawn(), 11);
-        scrolled_to(ui, viewport(20.0, 600.0), laid_out(9000.0));
+        scrolled_to(ui, viewport(20.0, 600.0), laid_out(9000.0), true);
         assert_eq!(drawn(), 12);
     }
 
@@ -1494,7 +1548,7 @@ mod tests {
     }
 
     #[test]
-    fn once_a_quotes_answer_is_flashed_the_next_move_up_of_any_kind_is_the_person_reading_back() {
+    fn the_scroll_bar_dragged_up_after_a_quotes_answer_was_gone_to_draws_the_steps_kept_above() {
         let ui = Ui::new();
         let send: Send = std::rc::Rc::new(|_| {});
         register(ui, &send);
@@ -1505,14 +1559,14 @@ mod tests {
         crate::ext::taken(ui, &json!({"type": "turn_end", "ok": true}), &send);
         f.trimming.set(false);
         f.resized(3000.0);
-        scrolled_to(ui, viewport(2400.0, 600.0), laid_out(3000.0));
-        scrolled_to(ui, viewport(1500.0, 600.0), laid_out(3000.0));
+        scrolled_to(ui, viewport(2400.0, 600.0), laid_out(3000.0), false);
+        scrolled_to(ui, viewport(1500.0, 600.0), laid_out(3000.0), true);
         assert_eq!((drawn(), f.stick.get_untracked()), (4, false));
-        // A quote's answer drawn and in view already: no move up to it. Once it is flashed, one drag of the scrollbar
-        // (no wheel, no press told to the thread) up to within a screen of the top draws the steps kept above.
+        // A quote's answer drawn and in view already: no move up to it. One drag of the scroll bar (no wheel, no press
+        // told to the thread, but the scroll view says it is the person's) up to within a screen of the top draws the
+        // steps kept above.
         draw_item(ui, 10);
-        gone_to(ui);
-        scrolled_to(ui, viewport(300.0, 600.0), laid_out(3000.0));
+        scrolled_to(ui, viewport(300.0, 600.0), laid_out(3000.0), true);
         assert_eq!(drawn(), 8);
     }
 
@@ -1925,31 +1979,31 @@ mod tests {
         // Laid out 5000 high, read at its end.
         f.trimming.set(false);
         f.resized(5000.0);
-        scrolled_to(ui, viewport(4400.0, 600.0), laid_out(5000.0));
+        scrolled_to(ui, viewport(4400.0, 600.0), laid_out(5000.0), false);
         // Scrolled up a little, then the content shrinks under it to within a screen of the top (a card folds): the
         // viewport held within it moved up by itself, and nothing more is drawn for it.
-        scrolled_to(ui, viewport(4300.0, 600.0), laid_out(5000.0));
+        scrolled_to(ui, viewport(4300.0, 600.0), laid_out(5000.0), true);
         assert!(!f.stick.get_untracked());
-        scrolled_to(ui, viewport(300.0, 600.0), laid_out(900.0));
+        scrolled_to(ui, viewport(300.0, 600.0), laid_out(900.0), false);
         assert_eq!(drawn_of(ui).0, at, "a clamp is not the person reading back");
         f.resized(900.0);
         f.resized(5000.0);
-        scrolled_to(ui, viewport(4400.0, 600.0), laid_out(5000.0));
+        scrolled_to(ui, viewport(4400.0, 600.0), laid_out(5000.0), true);
         // A wheel step up far from the top: nothing more drawn.
-        scrolled_to(ui, viewport(3000.0, 600.0), laid_out(5000.0));
+        scrolled_to(ui, viewport(3000.0, 600.0), laid_out(5000.0), true);
         assert_eq!((drawn_of(ui).0, f.stick.get_untracked()), (at, false));
         // Within a screen of the top: the steps kept above are drawn, the place to be kept.
-        scrolled_to(ui, viewport(400.0, 600.0), laid_out(5000.0));
+        scrolled_to(ui, viewport(400.0, 600.0), laid_out(5000.0), true);
         let (more, _) = drawn_of(ui);
         assert!(more < at, "earlier steps drawn");
         // Wheeled again before they are laid out: the place is kept from where it was wheeled to, and no more is
         // drawn until they are.
-        scrolled_to(ui, viewport(360.0, 600.0), laid_out(5000.0));
+        scrolled_to(ui, viewport(360.0, 600.0), laid_out(5000.0), true);
         assert_eq!(drawn_of(ui).0, more);
         assert_eq!(f.resized(9000.0), Some(4360.0));
         // Laid out: wheeled up to the top again, more of them.
-        scrolled_to(ui, viewport(4300.0, 600.0), laid_out(9000.0));
-        scrolled_to(ui, viewport(200.0, 600.0), laid_out(9000.0));
+        scrolled_to(ui, viewport(4300.0, 600.0), laid_out(9000.0), true);
+        scrolled_to(ui, viewport(200.0, 600.0), laid_out(9000.0), true);
         assert!(drawn_of(ui).0 < more);
     }
 
@@ -2000,5 +2054,221 @@ mod tests {
         popup::choose(&menu_of(ui, 1), "Copy");
         assert_eq!(popup::copied().as_deref(), Some("How?"));
         assert_eq!(popup::said(&menu_of(ui, 9)), ["Copy (dimmed)", "Copy All"]);
+    }
+
+    /// Six turns read at their end, the last two drawn, laid out `content` high in a viewport 600 high.
+    fn read_at_its_end(ui: Ui, send: &Send, content: f64) {
+        let f = ui.state::<Follow>();
+        ui.items.set(turns(ui, 6, 20 * 1024));
+        crate::ext::taken(ui, &json!({"type": "turn_end", "ok": true}), send);
+        f.trimming.set(false);
+        f.resized(content);
+        scrolled_to(ui, viewport(content - 600.0, 600.0), laid_out(content), false);
+        assert!(f.stick.get_untracked());
+    }
+
+    /// Where the thread was last sent (none: nowhere since `since`, the count it was at).
+    fn sent_since(f: Follow, since: u64) -> Option<f64> {
+        let (n, y) = f.to.get_untracked();
+        (n > since).then_some(y)
+    }
+
+    #[test]
+    fn a_followed_thread_whose_scroll_view_is_built_again_stays_followed_and_goes_to_its_end() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        read_at_its_end(ui, &send, 5600.0);
+        let drawn = drawn_of(ui).0;
+        // The Agent's dock group shows Sessions and then the Agent again (or the view is docked elsewhere): a new
+        // scroll view, its viewport at 0 while the state still says 5000. It is sent to the end.
+        f.rebuilt();
+        let (n, y) = f.to.get_untracked();
+        assert!(y >= 5600.0, "to the end: {y}");
+        // Its first layout: the scroll view holds its viewport within the list at the top (its words not wrapped yet,
+        // 3000 high), not the person's move; then the list says its height.
+        scrolled_to(ui, viewport(0.0, 600.0), laid_out(3000.0), false);
+        assert!(f.stick.get_untracked(), "a new viewport at the top is no reading back");
+        assert_eq!(sent_since(f, n), Some(3000.0), "to the end of what is laid out");
+        list_laid(ui, 3000.0);
+        scrolled_to(ui, viewport(2400.0, 600.0), laid_out(3000.0), false);
+        // The words wrap in a second pass: to the new end, still followed, nothing more drawn above.
+        let (n, _) = f.to.get_untracked();
+        list_laid(ui, 5600.0);
+        assert_eq!(sent_since(f, n), Some(5600.0));
+        scrolled_to(ui, viewport(5000.0, 600.0), laid_out(5600.0), false);
+        assert!(f.stick.get_untracked());
+        assert_eq!((drawn_of(ui).0, f.restore.get_untracked()), (drawn, None));
+        // An answer streams on: followed.
+        let (n, _) = f.to.get_untracked();
+        list_laid(ui, 5700.0);
+        assert_eq!(sent_since(f, n), Some(5700.0));
+    }
+
+    #[test]
+    fn a_thread_read_back_whose_scroll_view_is_built_again_goes_back_to_where_it_was_read() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        read_at_its_end(ui, &send, 5600.0);
+        let drawn = drawn_of(ui).0;
+        // The person wheels up to 2000.
+        scrolled_to(ui, viewport(2000.0, 600.0), laid_out(5600.0), true);
+        assert!(!f.stick.get_untracked());
+        // Built again: sent back to 2000, its own moves meanwhile neither following nor reading back.
+        f.rebuilt();
+        assert_eq!((f.to.get_untracked().1, f.restore.get_untracked()), (2000.0, Some(2000.0)));
+        scrolled_to(ui, viewport(0.0, 600.0), laid_out(1500.0), false);
+        assert_eq!(drawn_of(ui).0, drawn, "the new viewport at the top draws nothing above");
+        // Laid out 1500 high at first: the place is asked for again; held at that list's end, near it, it does not
+        // follow.
+        let (n, _) = f.to.get_untracked();
+        list_laid(ui, 1500.0);
+        assert_eq!(sent_since(f, n), Some(2000.0));
+        scrolled_to(ui, viewport(900.0, 600.0), laid_out(1500.0), false);
+        assert!(!f.stick.get_untracked(), "a viewport held at the first pass's end is not the person going there");
+        // Wrapped, 5600 high: there at last.
+        let (n, _) = f.to.get_untracked();
+        list_laid(ui, 5600.0);
+        assert_eq!(sent_since(f, n), Some(2000.0));
+        scrolled_to(ui, viewport(2000.0, 600.0), laid_out(5600.0), false);
+        assert_eq!(f.restore.get_untracked(), None);
+        assert_eq!((f.top.get_untracked(), f.stick.get_untracked(), drawn_of(ui).0), (2000.0, false, drawn));
+        // More streams under it: it stays where it is read.
+        let (n, _) = f.to.get_untracked();
+        list_laid(ui, 5700.0);
+        assert_eq!(sent_since(f, n), None);
+        // Built again where the thread is laid out shorter (a wider dock): what is reached is kept once the view's
+        // first update is done, and nothing is asked for again after.
+        f.rebuilt();
+        scrolled_to(ui, viewport(0.0, 600.0), laid_out(2400.0), false);
+        list_laid(ui, 2400.0);
+        scrolled_to(ui, viewport(1800.0, 600.0), laid_out(2400.0), false);
+        assert_eq!(f.restore.get_untracked(), Some(2000.0));
+        f.settled();
+        let (n, _) = f.to.get_untracked();
+        list_laid(ui, 2500.0);
+        assert_eq!(sent_since(f, n), None);
+        assert!(!f.stick.get_untracked());
+        // Built again, and the person wheels before it is back: theirs is where it is read.
+        f.rebuilt();
+        scrolled_to(ui, viewport(0.0, 600.0), laid_out(2500.0), false);
+        scrolled_to(ui, viewport(40.0, 600.0), laid_out(2500.0), true);
+        assert_eq!(f.restore.get_untracked(), None);
+        let (n, _) = f.to.get_untracked();
+        list_laid(ui, 2600.0);
+        assert_eq!(sent_since(f, n), None);
+    }
+
+    #[test]
+    fn only_the_persons_own_move_up_stops_the_thread_following() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        read_at_its_end(ui, &send, 3000.0);
+        let drawn = drawn_of(ui).0;
+        // A view in the thread takes the keys (the Edit box of a question, a queued message's Edit) and is panned to
+        // 200 px up; a clamp to a stale height moves it up too; a quote's answer in view is gone to: still followed,
+        // and back to the end each time, nothing drawn above.
+        for top in [2200.0, 1800.0, 100.0] {
+            let (n, _) = f.to.get_untracked();
+            scrolled_to(ui, viewport(top, 600.0), laid_out(3000.0), false);
+            assert!(f.stick.get_untracked(), "a move up to {top} not the person's");
+            assert_eq!(sent_since(f, n), Some(3000.0));
+            scrolled_to(ui, viewport(2400.0, 600.0), laid_out(3000.0), false);
+        }
+        assert_eq!(drawn_of(ui).0, drawn);
+        // One wheel step up (or a touchpad's, the scroll bar dragged or its track pressed): the person reading back.
+        let (n, _) = f.to.get_untracked();
+        scrolled_to(ui, viewport(2360.0, 600.0), laid_out(3000.0), true);
+        assert!(!f.stick.get_untracked());
+        assert_eq!(sent_since(f, n), None);
+        // More streams: it stays where it is read.
+        list_laid(ui, 3100.0);
+        assert_eq!(sent_since(f, n), None);
+        // Back down within 80 px of the end by the person: followed again.
+        scrolled_to(ui, viewport(2440.0, 600.0), laid_out(3100.0), true);
+        assert!(f.stick.get_untracked());
+        // Read back, and a request sent: to the end, followed.
+        scrolled_to(ui, viewport(1000.0, 600.0), laid_out(3100.0), true);
+        assert!(!f.stick.get_untracked());
+        let (n, _) = f.to.get_untracked();
+        follow(ui);
+        assert!(f.stick.get_untracked());
+        assert!(sent_since(f, n).is_some_and(|y| y >= 3100.0));
+    }
+
+    #[test]
+    fn a_quotes_answer_gone_to_out_of_view_is_read_where_it_is_and_one_in_view_leaves_the_thread_following() {
+        assert!(in_view(Some(1000.0), 300.0, 900.0, 600.0));
+        assert!(!in_view(Some(800.0), 300.0, 900.0, 600.0), "its top above");
+        assert!(!in_view(Some(1300.0), 300.0, 900.0, 600.0), "its foot below");
+        assert!(in_view(Some(900.0), 5000.0, 900.0, 600.0), "taller than the viewport, its top at the viewport's");
+        assert!(!in_view(None, 300.0, 900.0, 600.0), "not laid out");
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        read_at_its_end(ui, &send, 3000.0);
+        // Gone to (not laid out here, so out of view): the thread follows no more, and the move up to it stays.
+        draw_item(ui, 10);
+        let (n, _) = f.to.get_untracked();
+        scrolled_to(ui, viewport(300.0, 600.0), laid_out(3000.0), false);
+        assert_eq!((f.stick.get_untracked(), sent_since(f, n)), (false, None));
+    }
+
+    #[test]
+    fn what_grows_or_changes_size_while_followed_is_followed_and_a_turn_follows_on_as_it_was() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "go", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        let mut content = 2000.0;
+        f.resized(content);
+        scrolled_to(ui, viewport(content - 600.0, 600.0), laid_out(content), false);
+        // Words streamed within a step, a call's output growing, a card opened, a compaction's mark: the list grows,
+        // and the thread goes to its new end each time; a card folded: it shrinks, held at the end.
+        for grown in [19.5, 300.0, 120.0, 48.0, -80.0] {
+            content += grown;
+            let (n, _) = f.to.get_untracked();
+            list_laid(ui, content);
+            assert_eq!(sent_since(f, n), Some(content));
+            scrolled_to(ui, viewport(content - 600.0, 600.0), laid_out(content), false);
+            assert!(f.stick.get_untracked());
+        }
+        // The window made smaller, a bar shown over the box: the viewport 120 px shorter at the same top, to the end.
+        let (n, _) = f.to.get_untracked();
+        scrolled_to(ui, viewport(content - 600.0, 480.0), laid_out(content), false);
+        assert_eq!((f.stick.get_untracked(), sent_since(f, n)), (true, Some(content)));
+        scrolled_to(ui, viewport(content - 480.0, 480.0), laid_out(content), false);
+        // The next turn, said by the session (a goal's, a loop's): followed on, as it was.
+        take(json!({"type": "turn_end", "ok": true}));
+        take(json!({"type": "user", "text": "next", "q": 2, "carried": true}));
+        take(json!({"type": "turn_start"}));
+        assert!(f.stick.get_untracked());
+        // Read back by the person: the next such turn does not take them down, nor the window changing size.
+        scrolled_to(ui, viewport(500.0, 480.0), laid_out(content), true);
+        take(json!({"type": "turn_end", "ok": true}));
+        take(json!({"type": "user", "text": "again", "q": 3, "carried": true}));
+        take(json!({"type": "turn_start"}));
+        let (n, _) = f.to.get_untracked();
+        scrolled_to(ui, viewport(500.0, 600.0), laid_out(content), false);
+        list_laid(ui, content + 200.0);
+        assert_eq!((f.stick.get_untracked(), sent_since(f, n)), (false, None));
+        // A request the person sent (the session says it back): to the end, followed.
+        take(json!({"type": "user", "text": "mine", "q": 4}));
+        assert!(f.stick.get_untracked());
+        assert!(sent_since(f, n).is_some_and(|y| y >= content));
+        // Read back, then the session resumed (the thread made again): to the end, followed.
+        scrolled_to(ui, viewport(100.0, 600.0), laid_out(content + 200.0), true);
+        assert!(!f.stick.get_untracked());
+        take(json!({"type": "state", "session": "s1", "messages": []}));
+        assert!(f.stick.get_untracked());
     }
 }

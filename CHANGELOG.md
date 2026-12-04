@@ -126,6 +126,12 @@ Sections used:
   first 64 MiB, so a longer output lost its end, where errors are), and one past 30,000 characters is kept aside
   whole: `read_result` reads all of it, not only the part cut in the middle. The model's view of a command's
   output past one result (16,000 characters) lists the lines it leaves out that look like errors.
+- The native window's thread now stops following a turn only when the person scrolls it up (the wheel or the
+  touchpad, the scroll bar). Before, any move up did: showing the Agent's dock group another view (Sessions, the
+  plan) and the Agent again, or moving or docking the Agent, left the thread at its top, unfollowed; an Edit box
+  taking the keys, or the thread held to a height told late, stopped it too. Built again, the thread now goes back
+  to its end and follows on, or, read back, to where it was read. Going to a quote's answer that is out of view
+  still keeps the person there.
 
 ## v0.8.0 (2026-12-01)
 

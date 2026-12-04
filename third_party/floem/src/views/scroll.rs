@@ -146,7 +146,11 @@ pub struct Scroll {
     /// The origin is relative to `actual_rect`.
     computed_child_viewport: Rect,
 
-    onscroll: Option<Box<dyn Fn(Rect)>>,
+    /// Code Arena: told each move, with whether the person made it (`by_hand`).
+    onscroll: Option<Box<dyn Fn(Rect, bool)>>,
+    /// Code Arena: the viewport is being moved by the person's own input (their wheel or touchpad, the scroll bar
+    /// dragged or its track pressed), not by the app (a scroll to, a view panned to, a clamp to a new size).
+    by_hand: bool,
     held: BarHeldState,
     v_handle_hover: bool,
     h_handle_hover: bool,
@@ -176,6 +180,7 @@ pub fn scroll<V: IntoView + 'static>(child: V) -> Scroll {
         child_viewport: Rect::ZERO,
         computed_child_viewport: Rect::ZERO,
         onscroll: None,
+        by_hand: false,
         held: BarHeldState::None,
         v_handle_hover: false,
         h_handle_hover: false,
@@ -197,8 +202,24 @@ impl Scroll {
     /// This callback receives the viewport rectangle that represents the currently
     /// visible portion of the scrollable content.
     pub fn on_scroll(mut self, onscroll: impl Fn(Rect) + 'static) -> Self {
+        self.onscroll = Some(Box::new(move |r, _| onscroll(r)));
+        self
+    }
+
+    /// Code Arena: the same, told also whether the person moved the viewport (their wheel or touchpad, the scroll
+    /// bar dragged or its track pressed) rather than the app (a scroll to, a view panned to as it takes the focus, a
+    /// clamp to a new size), so a view that follows its end stops only for the person.
+    pub fn on_scroll_by(mut self, onscroll: impl Fn(Rect, bool) + 'static) -> Self {
         self.onscroll = Some(Box::new(onscroll));
         self
+    }
+
+    /// Code Arena: the viewport moved by the person's own input (`by_hand`).
+    fn by_person<R>(&mut self, then: impl FnOnce(&mut Self) -> R) -> R {
+        self.by_hand = true;
+        let r = then(self);
+        self.by_hand = false;
+        r
     }
 
     /// Ensures that a specific rectangular area is visible within the scroll view by automatically
@@ -386,7 +407,7 @@ impl Scroll {
             app_state.request_paint(self.id());
             self.child_viewport = child_viewport;
             if let Some(onscroll) = &self.onscroll {
-                onscroll(child_viewport);
+                onscroll(child_viewport, self.by_hand);
             }
         } else {
             return None;
@@ -802,7 +823,7 @@ impl View for Scroll {
                             self.id.request_paint();
                             return EventPropagation::Stop;
                         }
-                        self.click_vertical_bar_area(cx.app_state, event.pos);
+                        self.by_person(|s| s.click_vertical_bar_area(cx.app_state, event.pos));
                         let scroll_offset = self.child_viewport.origin().to_vec2();
                         self.held = BarHeldState::Vertical(
                             // The bounds must be non-empty, because the point hits the scrollbar.
@@ -823,7 +844,7 @@ impl View for Scroll {
                             cx.app_state.request_paint(self.id());
                             return EventPropagation::Stop;
                         }
-                        self.click_horizontal_bar_area(cx.app_state, event.pos);
+                        self.by_person(|s| s.click_horizontal_bar_area(cx.app_state, event.pos));
                         let scroll_offset = self.child_viewport.origin().to_vec2();
                         self.held = BarHeldState::Horizontal(
                             // The bounds must be non-empty, because the point hits the scrollbar.
@@ -852,20 +873,18 @@ impl View for Scroll {
                             BarHeldState::Vertical(offset, initial_scroll_offset) => {
                                 let scale_y = viewport_size.height / content_size.height;
                                 let y = initial_scroll_offset.y + (event.pos.y - offset) / scale_y;
-                                self.clamp_child_viewport(
-                                    cx.app_state,
-                                    self.child_viewport
-                                        .with_origin(Point::new(initial_scroll_offset.x, y)),
-                                );
+                                let to = self
+                                    .child_viewport
+                                    .with_origin(Point::new(initial_scroll_offset.x, y));
+                                self.by_person(|s| s.clamp_child_viewport(cx.app_state, to));
                             }
                             BarHeldState::Horizontal(offset, initial_scroll_offset) => {
                                 let scale_x = viewport_size.width / content_size.width;
                                 let x = initial_scroll_offset.x + (event.pos.x - offset) / scale_x;
-                                self.clamp_child_viewport(
-                                    cx.app_state,
-                                    self.child_viewport
-                                        .with_origin(Point::new(x, initial_scroll_offset.y)),
-                                );
+                                let to = self
+                                    .child_viewport
+                                    .with_origin(Point::new(x, initial_scroll_offset.y));
+                                self.by_person(|s| s.clamp_child_viewport(cx.app_state, to));
                             }
                             BarHeldState::None => {}
                         }
@@ -912,7 +931,8 @@ impl View for Scroll {
             } else {
                 delta
             };
-            let any_change = self.clamp_child_viewport(cx.app_state, self.child_viewport + delta);
+            let to = self.child_viewport + delta;
+            let any_change = self.by_person(|s| s.clamp_child_viewport(cx.app_state, to));
 
             // Check if the scroll bars now hover
             self.update_hover_states(cx.app_state, pointer_event.pos);
