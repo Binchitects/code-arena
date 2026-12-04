@@ -11,6 +11,11 @@
 //!   next turn, or by `plan_review{action, error}` when there is no plan to review or a step is wrong.
 //! - `plan_undo{step}`, `plan_resume`, `plan_clear` [R]: answered by `plan_undo{step, text | error}`,
 //!   `plan_resume{text | error}`, `plan_clear{text}`.
+//! - `plan_left_dismiss{session}` [T]: the plan left by that session is not offered again in this one (`tasks`
+//!   says it no more); answered by `tasks`, or `plan_left_dismiss{error}`.
+//!
+//! `tasks{plan_left}` is `{session, title, done, total}`: the latest plan another session of the folder left
+//! unfinished, that no running process holds open and this session did not set aside, while this one has none.
 //!
 //! - `checklists` [T]: answered by `checklists{on, mine, repo, problem, edit}` (see `checklists_said`).
 //! - `checklist_on{id | repo}`, `checklist_off`, `checklist_tick{n, done}`, `checklist_save{id?, name, items}`,
@@ -32,6 +37,7 @@ impl Area for Here {
         ("plan_undo", Rule::Refuse("undo a step of the plan")),
         ("plan_resume", Rule::Refuse("carry on an earlier plan")),
         ("plan_clear", Rule::Refuse("clear the plan")),
+        ("plan_left_dismiss", Rule::Turn),
         ("checklists", Rule::Turn),
         ("checklist_on", Rule::Queue),
         ("checklist_off", Rule::Queue),
@@ -41,6 +47,19 @@ impl Area for Here {
     ];
 
     fn shared(sh: &Shared, m: &Value) -> bool {
+        if crate::ide_ext::kind(m) == "plan_left_dismiss" {
+            let from = m["session"].as_str().unwrap_or("");
+            let done = match sh.store.lock() {
+                _ if from.is_empty() => Err("Say which session's plan to set aside.".to_string()),
+                Ok(s) => crate::session::dismiss_plan_left(&s, &sh.session, from),
+                Err(_) => Err("The session store is not to be read now.".into()),
+            };
+            match done {
+                Ok(()) => send(&sh.out, crate::ide::tasks(sh)),
+                Err(e) => send(&sh.out, json!({"type": "plan_left_dismiss", "error": e})),
+            }
+            return true;
+        }
         if crate::ide_ext::kind(m) != "checklists" {
             return false;
         }
@@ -94,15 +113,8 @@ impl Area for Here {
     /// The checklist on (as last heard from Arena), and the plan an earlier session of this folder left unfinished,
     /// while this session has none of its own.
     fn tasks(sh: &Shared, v: &mut Value) {
-        if let Some(c) = sh.plan.checklist() {
-            v["checklist"] = c.to_json();
-        }
-        if !sh.plan.get().is_empty() {
-            return;
-        }
-        let left = sh.store.lock().ok().and_then(|s| s.plan_left(&sh.folder, &sh.session).ok().flatten());
-        if let Some(l) = left.and_then(|(_, _, json)| left_of(&json)) {
-            v["plan_left"] = l;
+        if let Ok(s) = sh.store.lock() {
+            tasks_of(&sh.plan, &s, &sh.folder, &sh.session, &crate::session::holder_runs, v);
         }
     }
 }
@@ -261,12 +273,22 @@ fn answered(m: &Value, done: Result<(), String>) -> Value {
     v
 }
 
-/// A plan left, as `tasks` says it: `{title, done, total}`; none when it cannot be read, is empty or is done (as
-/// `session::resume_plan` would refuse it).
-fn left_of(json: &str) -> Option<Value> {
-    let plan: ca_tools::plan::Plan = serde_json::from_str(json).ok()?;
-    let (done, total) = (plan.done(), plan.steps.len());
-    (total > 0 && done < total).then(|| json!({"title": plan.title, "done": done, "total": total}))
+/// This area's part of `tasks`: the checklist on, as last heard from Arena, and the plan left (see the head).
+fn tasks_of(
+    plan: &ca_tools::plan::PlanBook,
+    store: &ca_session::Store,
+    folder: &str,
+    session: &str,
+    runs: &dyn Fn(&str) -> bool,
+    v: &mut Value,
+) {
+    if let Some(c) = plan.checklist() {
+        v["checklist"] = c.to_json();
+    }
+    if let Ok(l) = crate::session::plan_left_in(store, folder, session, &plan.get(), true, runs) {
+        v["plan_left"] = json!({"session": l.session, "title": l.plan.title, "done": l.plan.done(),
+            "total": l.plan.steps.len()});
+    }
 }
 
 #[cfg(test)]
@@ -288,17 +310,54 @@ mod tests {
         assert!(r(json!({"action": "maybe"})).is_err());
     }
 
+    fn plan_json(a: &str, b: &str) -> String {
+        format!(
+            r#"{{"title":"T","steps":[{{"number":1,"title":"a","status":"{a}"}},{{"number":2,"title":"b","status":"{b}"}}]}}"#
+        )
+    }
+
     #[test]
-    fn a_plan_left_is_offered_only_while_some_of_it_is_to_do() {
-        let plan = |a: &str, b: &str| {
-            format!(
-                r#"{{"title":"T","steps":[{{"number":1,"title":"a","status":"{a}"}},{{"number":2,"title":"b","status":"{b}"}}]}}"#
-            )
+    fn tasks_say_the_checklist_on_and_a_plan_left_only_while_some_of_it_is_to_do() {
+        use ca_tools::plan::{Checklist, ChecklistItem, PlanBook};
+        let store = ca_session::Store::in_memory().expect("store");
+        let me = store.create("/w", "m", "ask").expect("me");
+        let other = store.create("/w", "m", "ask").expect("other");
+        let book = PlanBook::default();
+        let none = |_: &str| false;
+        let said = |book: &PlanBook| {
+            let mut v = json!({});
+            tasks_of(book, &store, "/w", &me, &none, &mut v);
+            v
         };
-        assert_eq!(left_of(&plan("done", "todo")), Some(json!({"title": "T", "done": 1, "total": 2})));
-        assert_eq!(left_of(&plan("done", "done")), None);
-        assert_eq!(left_of(r#"{"title":"T","steps":[]}"#), None);
-        assert_eq!(left_of("not json"), None);
+        assert_eq!(said(&book), json!({}), "nothing left, no checklist");
+        // Done: nothing to offer. Unfinished: offered with the session it came from.
+        store.set_plan(&other, Some(&plan_json("done", "done"))).expect("set");
+        assert_eq!(said(&book), json!({}));
+        store.set_plan(&other, Some(&plan_json("done", "todo"))).expect("set");
+        assert_eq!(said(&book)["plan_left"], json!({"session": other, "title": "T", "done": 1, "total": 2}));
+        // A plan of its own: none offered.
+        book.load(ca_tools::plan::Plan { title: "Mine".into(), ..Default::default() });
+        assert_eq!(said(&book).get("plan_left"), None);
+        book.load(ca_tools::plan::Plan::default());
+        // The checklist kept beside the plan (as `checklist::keep` keeps what Arena said), then off.
+        let list = Checklist {
+            name: "Before a merge".into(),
+            items: vec![
+                ChecklistItem { number: 1, text: "tests".into(), done: true },
+                ChecklistItem { number: 2, text: "docs".into(), done: false },
+            ],
+        };
+        book.set_checklist(Some(list));
+        assert_eq!(
+            said(&book)["checklist"],
+            json!({"name": "Before a merge", "done": 1, "total": 2, "items": [
+                {"number": 1, "text": "tests", "done": true}, {"number": 2, "text": "docs", "done": false}]})
+        );
+        book.set_checklist(None);
+        assert_eq!(said(&book).get("checklist"), None);
+        // Set aside here: not offered again (another session would be).
+        crate::session::dismiss_plan_left(&store, &me, &other).expect("dismiss");
+        assert_eq!(said(&book).get("plan_left"), None);
     }
 
     #[test]

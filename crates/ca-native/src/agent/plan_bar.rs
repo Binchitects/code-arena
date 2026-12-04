@@ -1,7 +1,7 @@
 //! The plan's bar over the input: its title, how many of its steps are done (with a bar of the same), and "waiting
 //! for your review" while a plan proposed waits for one. A click opens it to the steps, each with its mark. With no
-//! plan of the session's own, the plan an earlier session of the folder left unfinished, and Carry on with the plan
-//! (it is never carried on by itself).
+//! plan of the session's own, the plan an earlier session of the folder left unfinished, Carry on with the plan (it
+//! is never carried on by itself) and Not now, which sets it aside for this session.
 
 use floem::IntoView;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
@@ -89,10 +89,19 @@ fn left_view(ui: Ui, send: Send) -> impl IntoView {
             .line_height(1.3)
             .text_overflow(TextOverflow::Wrap)
     });
-    let carry = h_stack((button(t, "Carry on with the plan", false, move || {
-        between_turns(ui, &send, json!({"type": "plan_resume"}));
-    }),))
-    .style(|s| s.flex_shrink(0.0_f32));
+    let resume = send.clone();
+    let carry = h_stack((
+        button(t, "Carry on with the plan", false, move || {
+            between_turns(ui, &resume, json!({"type": "plan_resume"}));
+        }),
+        // Answered at once, while a turn runs too: only this session's offer changes.
+        button(t, "Not now", false, move || {
+            if let Some(l) = st.left.get_untracked() {
+                send(json!({"type": "plan_left_dismiss", "session": l.session}));
+            }
+        }),
+    ))
+    .style(|s| s.flex_shrink(0.0_f32).gap(6.0));
     h_stack((label(|| "Plan").style(move |s| bold(s).font_size(12.0).flex_shrink(0.0_f32)), words, carry)).style(
         move |s| {
             let hidden = st.plan.with(Option::is_some) || st.left.with(Option::is_none);
@@ -148,7 +157,7 @@ mod tests {
 
     #[test]
     fn a_plan_left_is_offered_with_how_far_it_got() {
-        let l = Left { title: "Tidy".into(), done: 1, total: 3 };
+        let l = Left { session: "s1".into(), title: "Tidy".into(), done: 1, total: 3 };
         assert_eq!(left_said(&l), "An earlier session left \u{201c}Tidy\u{201d}, 1 of 3 steps done.");
     }
 }

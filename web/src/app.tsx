@@ -516,6 +516,9 @@ function Bars() {
               <button class="small" disabled={session.running} onClick={() => send({ type: "plan_resume" })}>
                 Carry on with the plan
               </button>
+              <button class="small" onClick={() => send({ type: "plan_left_dismiss", session: l().session })}>
+                Not now
+              </button>
             </div>
           </div>
         )}

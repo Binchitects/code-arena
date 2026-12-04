@@ -82,7 +82,7 @@ export type Tasks = {
   plan?: { title: string; steps: PlanStep[]; review?: string } | null;
   goal?: { text: string; status: string; turns: number } | null;
   /** The plan an earlier session of the folder left unfinished, while this one has none of its own. */
-  plan_left?: { title: string; done: number; total: number } | null;
+  plan_left?: { session: string; title: string; done: number; total: number } | null;
   /** The checklist on in the session's chat, as the session last heard of it. */
   checklist?: { name: string; done: number; total: number; items: { number: number; text: string; done: boolean }[] } | null;
   waiting: number;

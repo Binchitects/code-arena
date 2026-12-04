@@ -970,40 +970,94 @@ pub fn undo_step(p: &mut Prepared, n: u32) -> Result<String, String> {
     Ok(said)
 }
 
-/// The plan an earlier session of this folder left unfinished, offered while this session has none of its own (it is
-/// not carried on by itself): `(title, done, total)`.
-pub fn plan_left(p: &Prepared) -> Option<(String, usize, usize)> {
-    if !p.agent.ctx.plan.get().is_empty() {
-        return None;
-    }
-    let (_, _, json) = p.store.lock().ok().and_then(|s| s.plan_left(&p.folder, &p.session).ok().flatten())?;
-    let plan: ca_tools::plan::Plan = serde_json::from_str(&json).ok()?;
-    let (done, total) = (plan.done(), plan.steps.len());
-    (total > 0 && done < total).then_some((plan.title, done, total))
+/// A plan an earlier session of this folder left unfinished.
+#[derive(Debug, Clone)]
+pub struct Left {
+    /// The session that left it.
+    pub session: String,
+    /// When that session was last worked in (milliseconds since 1970).
+    pub updated: i64,
+    pub plan: ca_tools::plan::Plan,
 }
 
-/// The line that offers it in the terminal.
-pub fn plan_left_line((title, done, total): &(String, usize, usize)) -> String {
-    format!(
-        "An earlier session left a plan in progress here: \u{201c}{title}\u{201d}, {done} of {total} steps done. Carry on with the plan: /plan resume."
-    )
+/// What holds a session open: this process (its id and start, as a schedule's run is told).
+pub fn holder() -> String {
+    serde_json::to_string(&crate::schedules::Proc::of(std::process::id())).unwrap_or_default()
 }
 
-/// `/plan resume`, `code-arena --plan`: the plan an earlier session of this folder left, carried on here; the agent is
-/// told where it stands and to see what that session changed before going on.
-pub fn resume_plan(p: &mut Prepared) -> Result<String, String> {
-    if !p.agent.ctx.plan.get().is_empty() {
+/// The holder is a process that runs still (where that cannot be told: not).
+pub fn holder_runs(held: &str) -> bool {
+    serde_json::from_str::<crate::schedules::Proc>(held).ok().and_then(|p| p.alive()) == Some(true)
+}
+
+/// The plan an earlier session of `folder` left, for `session` while its own plan (`own`) is empty: the latest
+/// plan of a session no running process holds (`runs` tells), unfinished. `offer`: for the offer, which leaves out
+/// the plan this session set aside (dismissed, or carried on and cleared); `/plan resume` takes it all the same.
+/// `Err` says why there is none.
+pub fn plan_left_in(
+    store: &Store,
+    folder: &str,
+    session: &str,
+    own: &ca_tools::plan::Plan,
+    offer: bool,
+    runs: &dyn Fn(&str) -> bool,
+) -> Result<Left, String> {
+    if !own.is_empty() {
         return Err("This session has a plan of its own: /plan shows it.".into());
     }
-    let left = p.store.lock().ok().and_then(|s| s.plan_left(&p.folder, &p.session).ok().flatten());
-    let Some((_from, updated, json)) = left else {
-        return Err("No earlier session of this folder left a plan.".into());
+    let left = store.plans_left(folder, session).map_err(|e| e.to_string())?;
+    let open = left.iter().any(|l| l.held.as_deref().is_some_and(runs));
+    let Some(l) = left.into_iter().find(|l| !l.held.as_deref().is_some_and(runs)) else {
+        return Err(if open {
+            "The plan left here is in a session open now: carry it on there.".into()
+        } else {
+            "No earlier session of this folder left a plan.".into()
+        });
     };
+    if offer && store.plan_left_off(session).ok().flatten().as_deref() == Some(l.session.as_str()) {
+        return Err("This session set the plan left aside.".into());
+    }
     let plan: ca_tools::plan::Plan =
-        serde_json::from_str(&json).map_err(|e| format!("The plan left could not be read: {e}"))?;
+        serde_json::from_str(&l.plan).map_err(|e| format!("The plan left could not be read: {e}"))?;
     if plan.is_empty() || plan.done() == plan.steps.len() {
         return Err("The plan the last session left is done: nothing to carry on.".into());
     }
+    Ok(Left { session: l.session, updated: l.updated, plan })
+}
+
+/// The plan an earlier session of this folder left unfinished, offered while this session has none of its own (it is
+/// not carried on by itself).
+pub fn plan_left(p: &Prepared) -> Option<Left> {
+    let s = p.store.lock().ok()?;
+    plan_left_in(&s, &p.folder, &p.session, &p.agent.ctx.plan.get(), true, &holder_runs).ok()
+}
+
+/// The line that offers it in the terminal.
+pub fn plan_left_line(left: &Left) -> String {
+    format!(
+        "An earlier session left a plan in progress here: \u{201c}{}\u{201d}, {} of {} steps done. Carry on with the plan: /plan resume.",
+        left.plan.title,
+        left.plan.done(),
+        left.plan.steps.len()
+    )
+}
+
+/// The offer of the plan left set aside in this session: not made again here (`/plan resume` still takes it).
+pub fn dismiss_plan_left(store: &Store, session: &str, from: &str) -> Result<(), String> {
+    store.set_plan_left_off(session, from).map_err(|e| e.to_string())
+}
+
+/// `/plan resume`, `code-arena --plan`: the plan an earlier session of this folder left, carried on here; the agent is
+/// told where it stands and to see what that session changed before going on. Carried on, it is not offered again
+/// here.
+pub fn resume_plan(p: &mut Prepared) -> Result<String, String> {
+    let left = {
+        let s = p.store.lock().map_err(|_| "The session store is not to be read now.".to_string())?;
+        let left = plan_left_in(&s, &p.folder, &p.session, &p.agent.ctx.plan.get(), false, &holder_runs)?;
+        let _ = dismiss_plan_left(&s, &p.session, &left.session);
+        left
+    };
+    let (plan, updated) = (left.plan, left.updated);
     let when = chrono::DateTime::from_timestamp_millis(updated)
         .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_default();
@@ -1528,6 +1582,10 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         loops: vec![],
         loop_reports: Arc::new(Mutex::new(Vec::new())),
     };
+    // Open in this process: another session of the folder does not offer its plan as one left.
+    if let Ok(s) = prepared.store.lock() {
+        let _ = s.hold(&prepared.session, Some(&holder()));
+    }
     // Each tool's own settings (Configure Tools): off, how it asks, what the model is told of it.
     crate::ide_tools::settings::first(&mut prepared, &app.paths, &ws_root);
     refresh_crew(&mut prepared, ui);
@@ -1661,6 +1719,68 @@ pub fn rewind_to(p: &mut Prepared, n: usize, code: bool, chat: bool) -> anyhow::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plan_left_is_offered_unfinished_from_a_session_not_open_and_not_set_aside() {
+        let store = Store::in_memory().expect("store");
+        let me = store.create("/w", "m", "ask").expect("me");
+        let (a, b) = (store.create("/w", "m", "ask").expect("a"), store.create("/w", "m", "ask").expect("b"));
+        let plan = |title: &str, states: &[&str]| {
+            let steps: Vec<_> = states
+                .iter()
+                .enumerate()
+                .map(|(i, st)| json!({"number": i + 1, "title": format!("s{i}"), "status": st}))
+                .collect();
+            json!({"title": title, "steps": steps}).to_string()
+        };
+        let own = ca_tools::plan::Plan::default();
+        let runs = |h: &str| h == "running";
+        let left = |offer: bool| plan_left_in(&store, "/w", &me, &own, offer, &runs).map(|l| l.plan.title);
+        assert_eq!(left(true), Err("No earlier session of this folder left a plan.".into()));
+        // Finished: nothing to carry on.
+        store.set_plan(&a, Some(&plan("Done", &["done", "done"]))).expect("set");
+        assert_eq!(left(true), Err("The plan the last session left is done: nothing to carry on.".into()));
+        // Unfinished: offered, and the terminal's line names it and /plan resume.
+        store.set_plan(&a, Some(&plan("Tidy", &["done", "doing", "todo"]))).expect("set");
+        let l = plan_left_in(&store, "/w", &me, &own, true, &runs).expect("left");
+        assert_eq!((l.session.as_str(), l.plan.title.as_str()), (a.as_str(), "Tidy"));
+        assert_eq!(
+            plan_left_line(&l),
+            "An earlier session left a plan in progress here: \u{201c}Tidy\u{201d}, 1 of 3 steps done. Carry on with the plan: /plan resume."
+        );
+        // A plan of its own: none offered, none carried on.
+        let mine = ca_tools::plan::Plan { title: "Mine".into(), ..Default::default() };
+        assert_eq!(
+            plan_left_in(&store, "/w", &me, &mine, true, &runs).map(|l| l.session),
+            Err("This session has a plan of its own: /plan shows it.".into())
+        );
+        // Held open by a running process: left out, whichever is the latest; the one not open is offered.
+        store.set_plan(&b, Some(&plan("Live", &["doing"]))).expect("set");
+        store.hold(&b, Some("running")).expect("hold");
+        assert_eq!(left(true), Ok("Tidy".into()));
+        assert_eq!(left(false), Ok("Tidy".into()), "/plan resume takes the same one");
+        store.hold(&a, Some("running-too")).expect("hold");
+        store.hold(&b, Some("running")).expect("hold");
+        let runs_both = |h: &str| h.starts_with("running");
+        assert_eq!(
+            plan_left_in(&store, "/w", &me, &own, true, &runs_both).map(|l| l.session),
+            Err("The plan left here is in a session open now: carry it on there.".into())
+        );
+        // Held by a process that ended: offered.
+        store.hold(&b, None).expect("let go");
+        store.set_plan(&b, None).expect("no plan");
+        assert_eq!(left(true), Ok("Tidy".into()), "a holder that does not run holds nothing");
+        // Set aside here: not offered again, but /plan resume still takes it.
+        dismiss_plan_left(&store, &me, &a).expect("dismiss");
+        assert_eq!(left(true), Err("This session set the plan left aside.".into()));
+        assert_eq!(left(false), Ok("Tidy".into()));
+    }
+
+    #[test]
+    fn this_process_is_told_from_one_that_ended() {
+        assert!(holder_runs(&holder()) || cfg!(not(unix)), "this process runs");
+        assert!(!holder_runs("not a process"));
+    }
 
     /// Arena's gateway listing qwen, its chat config as given (none: it does not answer), and a provider of one's own:
     /// the answer, and Arena's word on the providers as it was given before the models were listed.
