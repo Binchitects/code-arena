@@ -97,14 +97,17 @@ impl Rule {
         }
         let Some(p) = &self.pattern else { return true };
         if tool == crate::code_mode::RUN_CODE {
+            use crate::code_mode::{MarkLed, begins_with_a_mark, code_of, mark_led, without_mark};
             // A pattern written for the mark is matched against the subject whole: a full run whose program begins
-            // `[safe] ` (valid Python) is `[full] [safe] …`, which `run_code([safe] *)` never passes.
-            if crate::code_mode::names_a_mark(p) {
-                return wildcard(p, subject);
-            }
-            return [crate::code_mode::without_mark(subject), crate::code_mode::code_of(subject)]
-                .iter()
-                .any(|s| wildcard(p, s));
+            // `[safe] ` (valid Python) is `[full] [safe] …`, which `run_code([safe] *)` never passes. One that is only
+            // a mark's start (`[f*`) is the program's, as it was before runs had a mark, and passes no program that
+            // itself begins with a mark: there it could be read as the mark's.
+            let program = [without_mark(subject), code_of(subject)];
+            return match mark_led(p) {
+                MarkLed::Whole => wildcard(p, subject),
+                MarkLed::Partly => !begins_with_a_mark(code_of(subject)) && program.iter().any(|s| wildcard(p, s)),
+                MarkLed::No => program.iter().any(|s| wildcard(p, s)),
+            };
         }
         if tool != "run_shell" {
             return wildcard(p, subject);
@@ -1345,6 +1348,33 @@ mod tests {
                 assert_eq!(p.decide("run_code", Kind::Shell, subject), Decision::Ask, "{allow}: {subject}");
             }
         }
+        // A pattern that is only a mark's start is the program's: it passes no full run whose program it does not
+        // match, nor one whose program begins with a mark, and still the programs it was written for.
+        for allow in ["run_code([f*)", "run_code([*)", "run_code([fu*)", "run_code((fresh) [*)", "run_code([s*)"] {
+            let mut p = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": [allow]})));
+            p.safe_contained = true;
+            for subject in [
+                "[full] import os",
+                "[full] (fresh) import os",
+                "[safe] import os",
+                "[full] [full] import os",
+                "[full] (fresh) [full] import os",
+                "[full] [safe]import os",
+            ] {
+                assert_eq!(p.decide("run_code", Kind::Shell, subject), Decision::Ask, "{allow}: {subject}");
+            }
+        }
+        let listed_f = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["run_code([f*)"]})));
+        assert_eq!(listed_f.decide("run_code", Kind::Shell, "[full] [f(x) for x in y]"), Decision::Run);
+        let any_list = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["run_code([*)"]})));
+        for subject in ["[full] [x for x in y]", "[safe] [x for x in y]", "[full] (fresh) [x for x in y]"] {
+            assert_eq!(any_list.decide("run_code", Kind::Shell, subject), Decision::Run, "{subject}");
+        }
+        let fresh_list = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["run_code((fresh) [*)"]})));
+        for subject in ["[full] (fresh) [x for x in y]", "[safe] (fresh) [x for x in y]"] {
+            assert_eq!(fresh_list.decide("run_code", Kind::Shell, subject), Decision::Run, "{subject}");
+        }
+        assert_eq!(fresh_list.decide("run_code", Kind::Shell, "[full] [x for x in y]"), Decision::Ask);
         let allowed = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["run_code([safe] *)"]})));
         assert_eq!(allowed.decide("run_code", Kind::Shell, "[safe] print(1)"), Decision::Run);
         // A rule for the program still holds for safe and full runs alike, and one for `[`-led code is the program's.

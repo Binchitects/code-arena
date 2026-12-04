@@ -24,7 +24,8 @@ Sections used:
   `[safe] ` or `[full] `; a rule's pattern is matched against the program alone and against what follows the mark
   too, so `run_code(import os*)` and `run_code((fresh)*)` still hold. A pattern that begins with a mark
   (`run_code([safe] *)`) is matched against the subject whole, so an allow rule for safe runs never passes a full
-  run whose program begins `[safe] `. PreToolUse hooks see `safe` in `tool_input` as the call runs (the person's
+  run whose program begins `[safe] `; one that is only a mark's start (`run_code([f*)`) is the program's, and
+  passes no program that begins with a mark itself. PreToolUse hooks see `safe` in `tool_input` as the call runs (the person's
   default put in), as they see every tool's defaults now. Safe and full runs each have their own
   interpreter. Every run's interpreter is now the leader of its own process group, stopped whole on its time
   limit, Stop and the session's end.
@@ -79,12 +80,15 @@ Sections used:
   `python`'s link) is read only where it is a real Python installation away from the secrets. Its plots are
   copied into `.code-arena/plots`, as a full run's are kept: only regular files that are PNGs in its scratch
   folder, never a pipe it names (which is not waited on) nor a file reached through a link, each file once, at
-  most 20 of them and 100 MiB together, and never written through a `.code-arena` or `plots` that is a link. What
+  most 20 of them and 100 MiB a run, 500 MiB a session, and never written through a `.code-arena` or `plots` that is a link. What
   a run prints on one line is read in pieces of 1 MiB, so a line that never ends costs Code Arena no more memory
   than that. On its time limit,
-  Stop and the session's end it is stopped with all it started. On Linux it runs in bubblewrap, where it
+  Stop and the session's end it is stopped with all it started. On Linux it runs in bubblewrap (0.8 or newer),
+  where its programs make no user namespace of their own, a Unix socket in a folder it reads is covered when its
+  interpreter starts, and a process that hides what it holds open (undumpable) stops the interpreter; there it
   is contained, so **Always** is offered for it, auto-edit mode runs it without asking and plan mode runs it;
-  where bubblewrap is missing a safe run is refused, with how to install it, before the person is asked. Where a
+  where bubblewrap is missing a safe run is refused, with how to install it, before the person is asked (the
+  next safe run looks again, so installing it needs no restart). Where a
   kept rule denies reading or listing files (`read_file(.env*)`, `grep`, `glob`, `list_dir`, the code tools), a
   safe run asks instead, since it reads the whole project. A call read back after a start is marked `[safe]` or
   `[full]` as it ran, refused or denied calls too.

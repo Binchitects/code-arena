@@ -8,7 +8,11 @@ Safe and full runs each have their own interpreter: what one defines the other d
 
 ## What a safe run is
 
-- **No network.** No connection, not even to this machine's own ports, and no name lookups.
+- **No network.** No connection, not even to this machine's own ports, and no name lookups. A Unix socket it
+  could see in a readable folder (a project's own Docker or dev server's socket, a tool's) is covered when its
+  interpreter starts, as a hidden file is, so connecting to it is refused; one made after that is not (see below).
+- **No namespaces of its own.** Its programs cannot make user namespaces (bubblewrap's `--disable-userns`, which
+  needs bubblewrap 0.8), so they cannot mount anything, a tmpfs that no limit of its holds among them.
 - **Writes only in its scratch folder.** Each session has one, made on disk in Code Arena's data folder at the
   first safe run (`safe/code-arena-safe-…/work`, the system's temporary folder when there is no data folder) and
   removed when the session ends. The session holds a lock on it while it lives; one a session left behind (a crash,
@@ -24,13 +28,16 @@ Safe and full runs each have their own interpreter: what one defines the other d
   folder. A folder found over 1 GiB when a call begins is emptied the same way. This is a watch, not a quota: no
   unprivileged program can set a disk quota, so a run may pass the limit by what it writes in half a second
   before it is stopped (at most 100 MiB a file), and what it maps of a deleted file without holding it open is
-  not counted (its memory limit bounds it).
+  not counted (its memory limit bounds it). A process of it that hides what it holds open from Code Arena (it
+  makes itself undumpable, `prctl(PR_SET_DUMPABLE, 0)`) at two looks in a row is taken as over the limit: the
+  interpreter is stopped whole the same way.
 - **Its plots are kept in the project, as a full run's are.** Code Arena copies each one into `.code-arena/plots`
   (also in plan mode) and the result names it there: only a PNG of at most 20 MiB that really is in the scratch
   folder, never a link out of it, nor a pipe it names (Code Arena never waits on one). The file read is the one
   still at that path once it is read, so a process the run left cannot swap a folder of the path for a link meanwhile.
-  Each file is kept once however often the run names it, at most 20 plots and 100 MiB a run, and none is written
-  where the project's `.code-arena` or `.code-arena/plots` is a link (a repository could ship one).
+  Each file is kept once however often the run names it, at most 20 plots and 100 MiB a run and 500 MiB a
+  session (past that none is kept, and the result says so), and none is written where the project's
+  `.code-arena` or `.code-arena/plots` is a link (a repository could ship one).
 - **What it prints costs Code Arena little.** A line is read in pieces of at most 1 MiB, so a run that prints
   without ever ending a line is cut as any long output is, without Code Arena holding all of it.
 - **Reads the project read-only, and the interpreter's own files.** That is the system's folders (`/usr`, `/etc`,
@@ -99,7 +106,7 @@ kept before that was is marked `[safe]` only where its result ends as a safe run
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
-| How | bubblewrap, in its own user, network, process, IPC and UTS namespaces | `sandbox-exec` with a profile of its own | a Job Object |
+| How | bubblewrap, in its own user, network, process, IPC and UTS namespaces, making none of its own | `sandbox-exec` with a profile of its own | a Job Object |
 | Network | none | none | **not guarded** |
 | Writes | the scratch folder only | the scratch folder only (and `/dev/null`, `/dev/tty`) | **not guarded** |
 | Reads | the system, the project, the interpreter | everything but the home folders, other disks and the temporary folders, besides the project and the interpreter | **not guarded** |
@@ -111,11 +118,13 @@ kept before that was is marked `[safe]` only where its result ends as a safe run
 | Shared memory | a tmpfs of its own, at most 256 MiB | the system's | the system's |
 | Asks | as a contained run | **as a full run** | **as a full run** |
 
-**Linux needs bubblewrap.** Where it is not installed, or cannot make the safe sandbox with its own user and
-network namespaces (some containers do not allow them, nor Ubuntu 24.04's AppArmor where
-`kernel.apparmor_restrict_unprivileged_userns` is 1 and bubblewrap has no profile of its own), a safe run is refused and says how to install it (`sudo apt install bubblewrap`,
-`sudo dnf install bubblewrap`, `sudo pacman -S bubblewrap`, `sudo zypper install bubblewrap`). It never runs
-unguarded instead.
+**Linux needs bubblewrap 0.8 or newer.** Where it is not installed, is older (it cannot keep the sandbox's
+programs from making user namespaces), or cannot make the safe sandbox with its own user and network namespaces
+(some containers do not allow them, nor Ubuntu 24.04's AppArmor where
+`kernel.apparmor_restrict_unprivileged_userns` is 1 and bubblewrap has no profile of its own), a safe run is
+refused and says how to install it (`sudo apt install bubblewrap`, `sudo dnf install bubblewrap`,
+`sudo pacman -S bubblewrap`, `sudo zypper install bubblewrap`). It never runs unguarded instead. Each safe run
+looks again until one can be made, so installing it needs no restart.
 
 **Windows has no file or network isolation.** A safe run there is only held to its limits: it can read and
 write what the person can and reach the network. Its result says so, and it asks first as a full run does.
@@ -125,6 +134,11 @@ write what the person can and reach the network. Its result says so, and it asks
 - **What it reads reaches the model.** The project is readable, `.env` files and `.git/config` among them, and
   what a run prints goes to the model and its provider. A secret kept in the project is not hidden.
 - **The project's own code runs.** A safe run imports the project's modules; they run under the same limits.
+- **A Unix socket made after its interpreter started.** Sockets in the folders it reads are covered when the
+  interpreter starts (Linux lists them in `/proc/net/unix`); one a server binds there later, while the interpreter
+  lives, can be connected to until the next interpreter. Sockets in another network namespace (a container's) are
+  not listed, nor covered, where their folder is readable. On macOS the profile denies every network operation,
+  which Apple's sandbox applies to Unix sockets too (not yet tried on a Mac).
 - **macOS's sandbox is Apple's deprecated `sandbox-exec`, and it is not a boundary yet.** Its profile starts from
   allowing everything and denies the network, writes, the home folders' reads and a few services; it has not been
   tried against attacks on a Mac. LaunchServices and Apple Events stay open, so `open`, `open -a` or `osascript`
