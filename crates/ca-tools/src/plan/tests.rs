@@ -131,17 +131,32 @@ async fn the_tool_proposes_in_plan_mode_and_reads_with_nothing() {
 fn a_long_plan_is_said_within_its_bound_a_line_a_step_then_the_steps_done_by_number() {
     let steps: Vec<Value> = (1..=MOST_STEPS)
         .map(|n| {
-            json!({"title": format!("step {n} {}", "t".repeat(400)), "check": "the page shows it",
+            json!({"title": format!("step {n} error: it failed {}", "t".repeat(400)), "check": "the page shows it",
                    "files": (0..50).map(|f| format!("src/{f}.rs")).collect::<Vec<_>>(), "notes": "n".repeat(3000),
                    "status": if n < 150 { "done" } else if n == 150 { "doing" } else { "todo" }})
         })
         .collect();
-    let (p, _) = apply(&Plan::default(), json!({"title": "Big", "steps": steps})).expect("made");
+    let (p, _) = apply(&Plan::default(), json!({"title": "Big", "steps": steps.clone()})).expect("made");
     assert!(p.text().chars().count() > RESULT_CHARS);
     let t = p.text_within(RESULT_CHARS);
     assert!(t.chars().count() <= RESULT_CHARS, "{}", t.chars().count());
     assert!(t.starts_with("Plan: Big\nDone: steps 1, 2, 3,"), "{t}");
-    assert!(t.ends_with("149 of 200 done."), "{t}");
+    assert!(t.ends_with("more steps not done.\n149 of 200 done."), "{t}");
+    // Titles that look like errors are steps, not a command's output: no lines are listed as errors.
+    assert!(!t.contains("look like errors"), "{t}");
+    // The steps not done that fit, in their order, the one doing first among them.
+    assert!(t.contains("\n150. [doing] step 150 error: it failed"), "{t}");
+    let shown = t.lines().filter(|l| l.contains(". [todo] ")).count();
+    assert!(shown > 0 && t.contains(&format!("+{} more steps not done.", 50 - shown)), "{t}");
+    // The doing step is kept when it is the last: the others give way to it.
+    let mut last_doing = steps.clone();
+    last_doing[149]["status"] = json!("todo");
+    last_doing[199]["status"] = json!("doing");
+    let (p, _) = apply(&Plan::default(), json!({"title": "t".repeat(9_000), "steps": last_doing})).expect("made");
+    let t = p.text_within(RESULT_CHARS);
+    assert!(t.chars().count() <= RESULT_CHARS, "{}", t.chars().count());
+    assert!(t.contains("\n200. [doing] step 200"), "{t}");
+    assert!(t.lines().next().is_some_and(|l| l.chars().count() < 300), "a long title is cut");
     // A short plan is said whole.
     let (small, _) =
         apply(&Plan::default(), json!({"title": "Small", "steps": [{"title": "a", "notes": "why"}]})).expect("made");

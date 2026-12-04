@@ -480,13 +480,14 @@ impl Plan {
     }
 
     /// The plan as [`Plan::text`] says it, within `most` characters: a longer one a line a step (what done means
-    /// for the steps not done), the steps done by their numbers only when even that is too long.
+    /// for the steps not done), the steps done by their numbers only when even that is too long, and then as many
+    /// of the steps not done as fit (the one doing first), the rest counted.
     pub fn text_within(&self, most: usize) -> String {
         let whole = self.text();
         if whole.chars().count() <= most {
             return whole;
         }
-        let head = format!("Plan: {}", self.title);
+        let head = format!("Plan: {}", cut(&self.title.replace('\n', " "), 200));
         let line = |s: &Step| {
             let mut l = format!("{}. [{}] {}", s.number, s.status, cut(&s.title.replace('\n', " "), 200));
             if s.status != DONE
@@ -507,14 +508,34 @@ impl Plan {
             return short;
         }
         let done: Vec<String> = self.steps.iter().filter(|s| s.status == DONE).map(|s| s.number.to_string()).collect();
-        let open: Vec<String> = self.steps.iter().filter(|s| s.status != DONE).map(line).collect();
         let mut parts = vec![head];
         if !done.is_empty() {
             parts.push(format!("Done: steps {}.", done.join(", ")));
         }
-        parts.extend(open);
+        // The steps not done that fit, the one doing first, kept in their order; a line counts the others.
+        let more = |n: usize| format!("+{n} more steps not done.");
+        let fixed = parts.iter().chain([&foot]).map(|p| p.chars().count() + 1).sum::<usize>();
+        let mut room = most.saturating_sub(fixed + more(self.steps.len()).chars().count() + 1);
+        let mut open: Vec<&Step> = self.steps.iter().filter(|s| s.status != DONE).collect();
+        open.sort_by_key(|s| s.status != DOING);
+        let mut kept: Vec<(u32, String)> = Vec::new();
+        for s in &open {
+            let l = line(s);
+            let n = l.chars().count() + 1;
+            if n > room {
+                break;
+            }
+            room -= n;
+            kept.push((s.number, l));
+        }
+        let left = open.len() - kept.len();
+        kept.sort_by_key(|(n, _)| *n);
+        parts.extend(kept.into_iter().map(|(_, l)| l));
+        if left > 0 {
+            parts.push(more(left));
+        }
         parts.push(foot);
-        crate::text::cut_middle(&parts.join("\n"), most)
+        cut(&parts.join("\n"), most)
     }
 
     /// Arena's shape for it (`PUT /api/code-arena/chats/{id}/plan`).
