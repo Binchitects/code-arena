@@ -54,8 +54,8 @@ Sections used:
   is not tried again by itself. The version agreed is shown in the MCP servers dialog and `/mcp`, and sent as
   `MCP-Protocol-Version` on HTTP. A server's own requests are answered (`ping` empty, any other "method not
   found"), on stdio and on an HTTP stream alike. An HTTP server's session is kept, begun again once (and the
-  request sent again) when the server ends it, and ended (DELETE) when the IDE quits. A stream closed before its
-  answer is resumed from its last event. A server that says its tools changed is listed again: the tools it adds
+  request sent again) when the server ends it, and ended (DELETE) when the IDE quits or a chat or `-p` run ends.
+  A stream closed before its answer is resumed from its last event. A server that says its tools changed is listed again: the tools it adds
   join from the next request (after what the model was sent, which is never rewritten), and the model is told
   what was added, taken away or changed. A server's progress reports are shown on the running call (ten a second
   at most, the last always). Stopping a call tells the server (`notifications/cancelled`). A result's
