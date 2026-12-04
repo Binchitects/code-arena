@@ -32,7 +32,9 @@ python3 scripts/quality/gate.py summary --out OUT  # the table again
 A run is recorded as one line in `OUT/results.jsonl` when it ends, with the binary's sha256. Running the same
 command again skips every (task, window, run) already recorded there for that binary, so a stopped baseline carries on
 where it was (a run cut off before its line was written is made again from the start); an OUT folder holds one
-binary's runs, and the table counts each (task, window, run) once, its last line.
+binary's runs, and the table counts each (task, window, run) once, its last line. A run that got no answer at all and ended on an
+error (the gateway down, or listing no model) is written with `no_engine: true`, is not counted, and stops the gate
+(exit 3): run it again once the engine is back.
 
 The scales above are the baseline's (T10 1,800 s a task, R6 7,500 s a run: on a local model at 2 tokens a second one compaction takes half an hour): keep them when comparing a wave
 against it. Options: `--tasks a,b` (only these), `--windows 16384,32768`, `--keep` (keep each run's repository),

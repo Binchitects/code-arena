@@ -227,6 +227,10 @@ def run_one(bin_: str, sha: str, task: T.Task, n: int, window: int | None, out: 
     record["usage_log"] = u is not None
     if u:
         record.update(u)
+    # No request answered and the turn ended on an error: the engine was not there (the gateway down, or listing no
+    # model). Such a run is kept in results.jsonl for the record, but it is no run of the task: not counted, and
+    # made again on the next run of the gate.
+    record["no_engine"] = bool(s["is_error"]) and s["requests"] == 0 and not (u or {}).get("log_requests")
     (run_dir / "judge.txt").write_text(f"{'PASS' if record['pass'] else 'FAIL'}: {detail}\n")
     if keep:
         record["repo"] = str(repo)
@@ -260,7 +264,7 @@ def latest_runs(rows: list[dict], sha: str | None, legacy: str | None) -> list[d
     before the field was) belongs to LEGACY, the binary meta.json named before this run: an OUT holds one binary."""
     last: dict[tuple, dict] = {}
     for r in rows:
-        if sha is not None and r.get("sha256", legacy) == sha:
+        if sha is not None and r.get("sha256", legacy) == sha and not r.get("no_engine"):
             last[(r["task"], r["window"], r["run"])] = r
     return list(last.values())
 
@@ -397,6 +401,11 @@ def cmd_run(args) -> int:
                           f"req={r['requests']} prompt={r['prompt']} comp={r['compactions']} "
                           f"{'TIMEOUT ' if r['timed_out'] else ''}{r['detail']}", flush=True)
                     timeouts_in_a_row = timeouts_in_a_row + 1 if r["timed_out"] else 0
+                    if r["no_engine"]:
+                        print(f"gate: the engine did not answer ({r['result']}); stopping here, run the gate again "
+                              f"once it is back to carry on", flush=True)
+                        print(summarize(out))
+                        return 3
             if timeouts_in_a_row >= args.halt_after:
                 halted.append(w)
                 print(f"gate: {timeouts_in_a_row} runs in a row went past their limit at window {w or 'as listed'}: "
