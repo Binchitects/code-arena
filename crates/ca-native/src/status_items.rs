@@ -1,9 +1,9 @@
 //! The status bar's items of the agent and of the window, as the old Code Arena's status bar has them and in VS
 //! Code's look: on the left the remote item ("Local", which offers Open Folder and Open Recent) and a spinner with
 //! the count of the commands running with no time limit (which shows them in the chat); on the right the last
-//! turn ("12 s · 8.6K in (73% cached) · 1.2K out", while a turn runs how long it has run), the agent's mode (red in Yolo; it opens the mode pick), the
-//! model (it opens the model pick), a dot for the session's connection and "code-arena <version>" (About). Each is
-//! clickable and says what it is in its tooltip.
+//! turn ("12 s · 8.6K in (73% cached) · 1.2K out", while a turn runs how long it has run), the agent's mode (red
+//! in Yolo; it opens the mode pick), the model (it opens the model pick), a dot for the session's connection and
+//! "code-arena <version>" (About). Each is clickable and says what it is in its tooltip.
 //!
 //! What they show comes from the session: `state` (the version), `turn_end` (the last turn's time and tokens),
 //! `driver_stopped` (said by the window when the session's messages end), and the window's own signals (the mode,

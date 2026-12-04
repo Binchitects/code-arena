@@ -2,9 +2,10 @@
 //! Older, as VS Code's chat history lists its chats. Each row has its title (its words, how many messages and its
 //! id when the pointer rests on it), a dot on the one worked in (beating while an answer is written), a cloud when
 //! it is kept with a chat in Arena, "not sent" while Arena does not have all of it, how many of its answers were
-//! rated up and down, and Fork while the pointer is over it. A click takes the session up; while an answer is written the rows are dimmed and say why instead. A
-//! box at the top searches the words of the folder's sessions (a click on a message found takes its session up).
-//! The foot says the folder, its branch and the version. Bars stand in for the rows until the list comes.
+//! rated up and down, and Fork while the pointer is over it. A click takes the session up; while an answer is
+//! written the rows are dimmed and say why instead. A box at the top searches the words of the folder's sessions (a
+//! click on a message found takes its session up). The foot says the folder, its branch and the version. Bars stand
+//! in for the rows until the list comes.
 //!
 //! New Session (the view's title, the chat's More menu, `/clear` and `/new` in the input), Fork Session and Fork
 //! from a Question… are commands. The session's side is the driver's `ide_sessions.rs`.

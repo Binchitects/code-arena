@@ -492,7 +492,8 @@ mod tests {
             {"role": "assistant", "text": "", "tools": ["read_file"], "turn": 1},
             {"role": "assistant", "text": "Hello.", "turn": 1, "rating": true},
             {"role": "user", "text": "and?", "q": 2, "turn": 2},
-            {"role": "assistant", "text": "No.", "turn": 2, "rating": {"up": false, "reason": "incomplete", "comment": "why"}},
+            {"role": "assistant", "text": "No.", "turn": 2,
+             "rating": {"up": false, "reason": "incomplete", "comment": "why"}},
         ]);
         ui.take(&json!({"type": "state", "messages": msgs, "rating": {"can": true, "arena": false}}), &send);
         assert_eq!(answer_of(&items(ui), 1).map(|a| a.rating.get_untracked()), Some(Some(true)));
