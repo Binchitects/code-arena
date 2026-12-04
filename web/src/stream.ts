@@ -4,6 +4,7 @@ import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { Asked, type Mode, modeOf } from "./mode";
 import { listedModels } from "./models";
+import { PLAN_REPLIES, planReply } from "./replies";
 
 export type Tool = { name: string; subject: string; done: boolean; ok?: boolean; text?: string; cut?: boolean };
 
@@ -247,6 +248,12 @@ function onMessage(m: any): void {
     case "behind":
       send({ type: "state" });
       break;
+    default:
+      // A plan request's reply: carried on, or why not (another session's plan open, done, unreadable).
+      if ((PLAN_REPLIES as readonly string[]).includes(m.type)) {
+        const said = planReply(m);
+        if (said) setItems(produce((l) => void l.push(said)));
+      }
   }
 }
 
