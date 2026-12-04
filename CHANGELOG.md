@@ -14,7 +14,9 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## Unreleased
+## v0.8.1 (2026-12-04)
+
+Farzan Arena 8.4.2's scope locks: a session follows the scope its chat in Arena is locked to.
 
 ### :sparkles: New features & Enhancements
 
