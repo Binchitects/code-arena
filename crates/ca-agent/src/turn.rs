@@ -446,7 +446,7 @@ impl Agent {
         for c in said.context {
             self.note(format!("(Code Arena: a hook of the person's says: {c})"));
         }
-        let mut keep = crate::keep_plan::Keeper::new(self.keeps_plan());
+        let mut keep = crate::keep_plan::Keeper::new(self.keeps_plan(), self.ctx.plan.changes() > 0);
         if std::mem::take(&mut self.by_itself)
             && keep.on
             && let Some(r) = self.plan_reminder()
@@ -623,7 +623,8 @@ impl Agent {
                     let cut = &cut[0];
                     let key = (cut.name.clone(), cut.arguments.chars().take(400).collect::<String>());
                     if !whole.is_empty() {
-                        self.run_calls(whole, events, &mut out).await;
+                        let ran = self.run_calls(whole, events, &mut out).await;
+                        keep.step(&ran);
                     }
                     if last_cut.as_ref() == Some(&key) {
                         self.add(
@@ -649,7 +650,8 @@ impl Agent {
                     );
                     continue;
                 }
-                self.run_calls(&calls, events, &mut out).await;
+                let ran = self.run_calls(&calls, events, &mut out).await;
+                keep.step(&ran);
                 // The same calls with the same results, step after step: the model is told once to try another way.
                 // A note only: the turn goes on.
                 let step = self.step_made(&calls, answer_at);
@@ -666,11 +668,8 @@ impl Agent {
                     ));
                 }
                 // Every third step, what the plan has open goes after the results (appended: what was sent stays).
-                if keep.step(&calls)
-                    && let Some(r) = self.plan_reminder()
-                {
+                if let Some(r) = keep.due(&self.ctx.plan.get(), self.ctx.plan.checklist().as_ref()) {
                     self.note(r);
-                    keep.reminded();
                 }
                 continue;
             }
@@ -690,7 +689,7 @@ impl Agent {
                 continue;
             }
             // Steps left open, the plan not brought up to date after the turn's work: sent back once to do so.
-            if let Some(n) = keep.end(&self.ctx.plan.get(), !out.wrote.is_empty()) {
+            if let Some(n) = keep.end(&self.ctx.plan.get(), &out.wrote) {
                 events
                     .notice("The plan has steps left open: the model is asked to bring it up to date before it ends.");
                 self.note(n);
@@ -1063,7 +1062,7 @@ impl Agent {
 
     /// What the plan and the checklist have open, said short; none when nothing is.
     fn plan_reminder(&self) -> Option<String> {
-        crate::keep_plan::reminder(&self.ctx.plan.get(), self.ctx.plan.checklist().as_ref())
+        crate::keep_plan::reminder(Some(&self.ctx.plan.get()), self.ctx.plan.checklist().as_ref())
     }
 
     /// The steps of the turn running, after the person's message at `from`, summarized but the last ones (within
@@ -1192,7 +1191,14 @@ impl Agent {
 
     /// The calls of one answer: those that only read run at once; one that changes something runs after the calls
     /// before it, in the order given. Each result goes into the history in the order of the calls.
-    async fn run_calls(&mut self, calls: &[ToolCall], events: &mut dyn Events, out: &mut TurnOutcome) {
+    /// Runs a step's calls, each result after its call; what ran, for the keeping of the plan.
+    async fn run_calls(
+        &mut self,
+        calls: &[ToolCall],
+        events: &mut dyn Events,
+        out: &mut TurnOutcome,
+    ) -> Vec<crate::keep_plan::Ran> {
+        let mut ran = Vec::new();
         let schemas = self.schemas();
         let mut i = 0;
         while i < calls.len() {
@@ -1275,6 +1281,7 @@ impl Agent {
                     let subject = t.subject(&m.args);
                     let said = Call { id: &calls[idx].id, name: &m.name, subject: &subject, arguments: &m.args };
                     events.tool_end(&said, &o, took);
+                    ran.push(crate::keep_plan::Ran::of(&m.name, &o, false));
                     let words = self.post_tool(&m.name, &m.args, &o, events).await;
                     self.push_result(&calls[idx], o, &words, mend::note(&m));
                 }
@@ -1326,12 +1333,14 @@ impl Agent {
                             let began = std::time::Instant::now();
                             let mut ctx = self.ctx.clone();
                             ctx.call = Some(call.id.clone());
+                            let checks = self.ctx.plan.checks();
                             let o = if m.name == crate::code_mode::RUN_CODE {
                                 self.run_code(&call.id, &m.args, events).await
                             } else {
                                 tool.run(m.args.clone(), &ctx).await
                             };
                             events.tool_end(&said, &o, began.elapsed());
+                            ran.push(crate::keep_plan::Ran::of(&m.name, &o, self.ctx.plan.checks() != checks));
                             let words = self.post_tool(&m.name, &m.args, &o, events).await;
                             for w in &o.wrote {
                                 if !out.wrote.contains(w) {
@@ -1345,6 +1354,7 @@ impl Agent {
             }
             i += 1;
         }
+        ran
     }
 
     /// Whether a call may run, as the mode, the kept rules and Laya say, with a hook's word (`permission`: allow or
@@ -2902,13 +2912,12 @@ mod tests {
         let read = |n: usize| call("grep", &format!(r#"{{"pattern": "answer{n}"}}"#));
         let mut answers = vec![call("plan", OPEN_PLAN)];
         answers.extend((1..=7).map(read));
+        // Reading after the plan's change is no work it should hear of: the turn ends, not sent back.
         answers.push(say("Done reading.", "stop"));
-        // Sent back once to bring the plan up to date (it worked after the plan last changed); it ends then.
-        answers.push(say("Step 1 is still doing: the summary is next.", "stop"));
         let (_s, mut a, _d, seen) = agent(answers, Mode::Ask).await;
         a.turn("tidy the notes", &mut Quiet).await.expect("turn");
         let seen = seen.lock().expect("lock").clone();
-        assert_eq!(seen.len(), 10);
+        assert_eq!(seen.len(), 9);
         let reminded: Vec<usize> = seen
             .iter()
             .enumerate()
@@ -2930,18 +2939,14 @@ mod tests {
             assert_eq!(&after[..before.len()], &before[..], "a request rewrote what was sent before it");
             assert_eq!(w[0]["tools"], w[1]["tools"]);
         }
-        let last = last_text(&seen[9]);
-        assert!(
-            last.contains("before you end, make the plan match the work: 0 of 3 steps done, step 1 doing, 2 to do"),
-            "{last}"
-        );
+        assert!(seen.iter().all(|r| !last_text(r).contains("make the plan match the work")));
     }
 
     #[tokio::test]
     async fn a_turn_left_with_steps_open_is_sent_back_once_and_a_refused_done_mark_does_not_send_it_back_again() {
-        let check = r#"{"title":"Tidy","steps":[{"title":"Test it","status":"doing","check":"cargo test -p tidy"}]}"#;
+        let check = r#"{"title":"Tidy","steps":[{"title":"Test it","status":"doing","check":"./check.sh"}]}"#;
         let done = r#"{"steps":[{"number":1,"status":"done"}]}"#;
-        let (_s, mut a, _d, seen) = agent(
+        let (_s, mut a, d, seen) = agent(
             vec![
                 call("plan", check),
                 call("write_file", r#"{"path": "x.txt", "content": "hi"}"#),
@@ -2953,17 +2958,18 @@ mod tests {
             Mode::AutoEdit,
         )
         .await;
+        // A script in the workspace: a command wherever the tests run, whatever is on the PATH.
+        std::fs::write(d.path().join("check.sh"), "#!/bin/sh\nexit 0\n").expect("check");
         let out = a.turn("tidy", &mut Quiet).await.expect("turn");
         let seen = seen.lock().expect("lock").clone();
         assert_eq!(seen.len(), 5, "sent back once, never again");
         assert!(last_text(&seen[3]).contains("make the plan match the work"), "{}", last_text(&seen[3]));
         assert!(out.answer.ends_with("which I could not run here."), "{}", out.answer);
         let p = a.ctx.plan.get();
-        // The check is a command only where cargo is a program on the PATH; either way the rule is today's.
-        if ca_tools::plan::is_command("cargo test -p tidy", a.ctx.workspace.root()) {
-            assert_eq!(p.steps[0].status, "doing", "the check still holds the step: {p:?}");
-            assert!(last_text(&seen[4]).contains("The plan is as it was:\nPlan: Tidy"), "{}", last_text(&seen[4]));
-        }
+        assert!(ca_tools::plan::is_command("./check.sh", a.ctx.workspace.root()));
+        assert_eq!(p.steps[0].status, "doing", "the check, never run, still holds the step: {p:?}");
+        assert!(last_text(&seen[4]).contains("Step 1 is done only once its check passed"), "{}", last_text(&seen[4]));
+        assert!(last_text(&seen[4]).contains("The plan is as it was:\nPlan: Tidy"), "{}", last_text(&seen[4]));
     }
 
     #[tokio::test]

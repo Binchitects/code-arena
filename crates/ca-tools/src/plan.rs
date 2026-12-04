@@ -5,6 +5,7 @@
 //! terminal, and kept in Arena with the session's chat (the Plans board). Arena's rules hold: steps count from 1, each
 //! waits only for steps the plan has, never in a circle, one doing at a time.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ca_llm::ToolDef;
@@ -643,6 +644,10 @@ pub struct PlanBook {
     on_change: Mutex<Option<OnChange>>,
     /// A step began: the checkpoints keep what its writes change, for `/plan undo N`.
     on_begin: Mutex<Option<OnBegin>>,
+    /// Changes made in this session (`set`, not `load`): the plan is worked on here.
+    changes: AtomicU64,
+    /// Checks recorded: a command that is a step's check ran.
+    checks: AtomicU64,
 }
 
 impl std::fmt::Debug for PlanBook {
@@ -668,6 +673,7 @@ impl PlanBook {
         if let Ok(mut p) = self.plan.lock() {
             *p = plan.clone();
         }
+        self.changes.fetch_add(1, Ordering::Relaxed);
         if let Some(f) = self.on_begin.lock().ok().and_then(|g| g.clone()) {
             for n in begun {
                 f(n);
@@ -712,8 +718,19 @@ impl PlanBook {
     pub fn ran(&self, command: &str, passed: bool, output: &str) {
         let at = chrono_now();
         if let Some(p) = self.get().ran(command, passed, output, &at) {
+            self.checks.fetch_add(1, Ordering::Relaxed);
             self.set(p);
         }
+    }
+
+    /// How many times the plan was changed in this session (taken from the store is not a change).
+    pub fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Relaxed)
+    }
+
+    /// How many times a step's check ran and was recorded.
+    pub fn checks(&self) -> u64 {
+        self.checks.load(Ordering::Relaxed)
     }
 }
 
