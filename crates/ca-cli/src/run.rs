@@ -414,6 +414,8 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     if let Some(said) = once.unused() {
         ui.say(&ui.yellow(&said));
     }
+    // The sessions the MCP servers keep are ended (HTTP's DELETE), two seconds at most.
+    crate::servers::close(&p.servers, std::time::Duration::from_secs(2)).await;
     let code = match &result {
         Err(_) => 1,
         Ok(_) if !refused.is_empty() => NEEDS_DECISION,

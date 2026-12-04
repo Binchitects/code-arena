@@ -222,7 +222,7 @@ pub async fn close(servers: &Servers, within: Duration) {
     let _ = tokio::time::timeout(within, async { while all.join_next().await.is_some() {} }).await;
 }
 
-/// Context7's MCP server, as its docs give it for Claude Code.
+/// Context7's MCP server, as its docs give it for clients that reach it over HTTP.
 pub const CONTEXT7_URL: &str = "https://mcp.context7.com/mcp";
 
 /// Context7's tools that only look docs up: they never ask, whatever the server says. (`get-library-docs` is the

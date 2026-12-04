@@ -40,8 +40,9 @@ Sections used:
 ### :sparkles: New features & Enhancements
 
 - **Context7 as a preset MCP server.** The setting `mcp.context7` (off by default; also a Turn On button in the
-  MCP servers dialog) adds Context7 (https://mcp.context7.com/mcp), as Claude Code users add it, from the next new
-  session: the model looks up a library's, framework's or API's current docs and code examples, and is told to.
+  MCP servers dialog) adds Context7 (https://mcp.context7.com/mcp), as Context7's docs give it for HTTP clients,
+  from the next new session: the model looks up a library's, framework's or API's current docs and code examples,
+  and is told to.
   Its `resolve-library-id` and `query-docs` run without asking whatever the server says of them; any other tool it
   lists asks as a command does. Its key is optional: `CONTEXT7_API_KEY`, else the keyring's secret of service
   `code-arena-mcp`, server `context7` (on Linux, `secret-tool store --label "Code Arena: Context7" service
