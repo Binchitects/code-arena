@@ -48,7 +48,7 @@ pub enum McpError {
     Protocol { url: String, message: String },
     /// The server's JSON-RPC error, whole: its code and data as well as its words.
     #[error("{url}: {}", .error)]
-    Rpc { url: String, error: RpcError },
+    Rpc { url: String, error: Box<RpcError> },
     /// The server speaks no revision Code Arena does.
     #[error("{url} speaks MCP {theirs}; Code Arena speaks {}", SUPPORTED.join(", "))]
     Version { url: String, theirs: String },

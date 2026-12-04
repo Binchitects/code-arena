@@ -269,9 +269,12 @@ async fn an_ended_session_is_begun_again_once_and_the_call_sent_again_then_ended
     assert_eq!(got, want);
 }
 
+/// How a test answers a call.
+type Answer = dyn Fn(&Request, &Value) -> ResponseTemplate + Send + Sync;
+
 /// A server that answers its calls as a test says, after `initialize`.
 struct Calls {
-    call: Box<dyn Fn(&Request, &Value) -> ResponseTemplate + Send + Sync>,
+    call: Box<Answer>,
     seen: mpsc::UnboundedSender<Value>,
 }
 

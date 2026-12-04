@@ -188,7 +188,7 @@ impl Transport for StdioTransport {
                 Some(r) = prx.recv() => progress(&r),
                 answer = &mut rx => {
                     return match answer {
-                        Ok(a) => a.map_err(|error| McpError::Rpc { url: self.name.clone(), error }),
+                        Ok(a) => a.map_err(|error| McpError::Rpc { url: self.name.clone(), error: Box::new(error) }),
                         Err(_) => Err(self.ended()),
                     };
                 }

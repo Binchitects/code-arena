@@ -135,9 +135,12 @@ pub struct Context {
     pub progress: Option<Reporter>,
 }
 
-/// Shows a running call's progress: the call's id, so much done, of how much when known, and its words.
+/// What shows a call's progress: given the call's id, so much done, of how much when known, and its words.
+pub type ShowProgress = dyn Fn(&str, f64, Option<f64>, &str) + Send + Sync;
+
+/// Shows a running call's progress.
 #[derive(Clone)]
-pub struct Reporter(pub Arc<dyn Fn(&str, f64, Option<f64>, &str) + Send + Sync>);
+pub struct Reporter(pub Arc<ShowProgress>);
 
 impl std::fmt::Debug for Reporter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -94,7 +94,7 @@ impl Conn {
             Incoming::Request(rid, method) => self.send_later(reply(&rid, &method)),
             Incoming::ToolsChanged => self.hub.tools_changed(),
             Incoming::Answer(got, answer) if Some(got) == id => {
-                return Some(answer.map_err(|error| McpError::Rpc { url: self.url.clone(), error }));
+                return Some(answer.map_err(|error| McpError::Rpc { url: self.url.clone(), error: Box::new(error) }));
             }
             _ => {}
         }
@@ -124,7 +124,7 @@ impl Conn {
             _ => {}
         }
         if let Some(error) = rpc {
-            return McpError::Rpc { url: self.url.clone(), error };
+            return McpError::Rpc { url: self.url.clone(), error: Box::new(error) };
         }
         if status == 404 {
             return McpError::NotThere { url: self.url.clone() };
