@@ -23,6 +23,8 @@ const KEEP: &str =
 
 /// The calls that show the plan or the checklist whole: a reminder after them would say it again.
 const SHOWS: [&str; 3] = ["plan", "run_steps", "checklist_check"];
+/// The calls that change the plan.
+const PLANS: [&str; 2] = ["plan", "run_steps"];
 
 fn short(s: &str) -> String {
     let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -127,20 +129,20 @@ impl Keeper {
         if !self.on {
             return false;
         }
-        match calls.iter().rposition(|c| SHOWS.contains(&c.name.as_str())) {
+        if calls.iter().any(|c| SHOWS.contains(&c.name.as_str())) {
+            self.since = 0;
+        } else {
+            self.since += 1;
+        }
+        // The plan's own calls bring it up to date; what comes after the last of them is work it does not know of yet.
+        // A checklist's tick is bookkeeping, as the plan's calls are: not work.
+        let work = |cs: &[ToolCall]| cs.iter().any(|c| !SHOWS.contains(&c.name.as_str()));
+        match calls.iter().rposition(|c| PLANS.contains(&c.name.as_str())) {
             Some(last) => {
-                self.since = 0;
-                if calls[last].name != "checklist_check" {
-                    self.touched = true;
-                    self.worked = calls[last + 1..].iter().any(|c| !SHOWS.contains(&c.name.as_str()));
-                } else {
-                    self.worked = true;
-                }
+                self.touched = true;
+                self.worked = work(&calls[last + 1..]);
             }
-            None => {
-                self.since += 1;
-                self.worked = true;
-            }
+            None => self.worked |= work(calls),
         }
         self.since >= EVERY
     }
@@ -286,6 +288,13 @@ mod tests {
         let mut k = Keeper::new(true);
         k.step(&[call("edit_file"), call("plan")]);
         assert_eq!(k.end(&open, true), None);
+        // A checklist's tick after the plan's call, or in a step of its own, is bookkeeping: not work after it.
+        let mut k = Keeper::new(true);
+        k.step(&[call("edit_file"), call("plan"), call("checklist_check")]);
+        k.step(&[call("checklist_check")]);
+        assert_eq!(k.end(&open, true), None, "the plan brought up to date, then only ticked");
+        k.step(&[call("run_shell"), call("checklist_check")]);
+        assert!(k.end(&open, false).is_some(), "a command after the plan's call is work");
         // A turn that only read, the plan untouched: not its business.
         let mut k = Keeper::new(true);
         k.step(&[call("read_file")]);
