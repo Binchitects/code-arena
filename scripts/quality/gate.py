@@ -185,7 +185,7 @@ def parse_usage_log(path: Path) -> dict | None:
     return out
 
 
-def run_one(bin_: str, task: T.Task, n: int, window: int | None, out: Path, data_home: Path | None,
+def run_one(bin_: str, sha: str, task: T.Task, n: int, window: int | None, out: Path, data_home: Path | None,
             keep: bool, timeout_scale: float) -> dict:
     nonce = secrets.token_hex(4)
     label = f"{task.name}" + (f"-w{window}" if window else "") + f"-r{n}"
@@ -216,7 +216,7 @@ def run_one(bin_: str, task: T.Task, n: int, window: int | None, out: Path, data
                 code = p.wait()
     wall = round(time.monotonic() - started, 1)
     s = parse_stream(run_dir / "stream.jsonl")
-    record = {"task": task.name, "suite": task.suite, "window": window, "run": n, "nonce": nonce}
+    record = {"task": task.name, "suite": task.suite, "window": window, "run": n, "sha256": sha, "nonce": nonce}
     passed, detail = task.judge(repo, nonce, s)
     record.update({
         # `judged`: the repository's state alone; `pass` also needs the run to have ended within its limit.
@@ -243,11 +243,33 @@ def fmt(n) -> str:
     return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
 
 
+def read_results(out: Path) -> list[dict]:
+    """The runs recorded in OUT/results.jsonl; a line cut short (a run killed while writing it) is skipped."""
+    rows = []
+    path = out / "results.jsonl"
+    for line in (path.read_text().splitlines() if path.exists() else []):
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue
+    return rows
+
+
+def latest_runs(rows: list[dict], sha: str | None, legacy: str | None) -> list[dict]:
+    """One row per (task, window, run), the last written, of the binary SHA only. A row with no sha256 (written
+    before the field was) belongs to LEGACY, the binary meta.json named before this run: an OUT holds one binary."""
+    last: dict[tuple, dict] = {}
+    for r in rows:
+        if sha is not None and r.get("sha256", legacy) == sha:
+            last[(r["task"], r["window"], r["run"])] = r
+    return list(last.values())
+
+
 def summarize(out: Path) -> str:
-    rows = [json.loads(line) for line in (out / "results.jsonl").read_text().splitlines() if line.strip()]
     meta = {}
     if (out / "meta.json").exists():
         meta = json.loads((out / "meta.json").read_text())
+    rows = latest_runs(read_results(out), meta.get("sha256"), meta.get("sha256"))
     logged = any(r.get("usage_log") for r in rows)
     groups: dict[tuple, list] = {}
     for r in rows:
@@ -350,13 +372,9 @@ def cmd_run(args) -> int:
     meta["forced"] = {**kept.get("forced", {}), **{str(w): f for w, (_, f) in overlays.items()}}
     (out / "meta.json").write_text(json.dumps(meta, indent=2))
     print(f"gate: {version}, sha256 {sha}; usage log {'on' if meta['usage_log'] else 'not supported'}", flush=True)
-    # Runs already in results.jsonl are not run again (a stopped baseline carries on where it was).
-    done = set()
-    if (out / "results.jsonl").exists():
-        for line in (out / "results.jsonl").read_text().splitlines():
-            if line.strip():
-                r = json.loads(line)
-                done.add((r["task"], r["window"], r["run"]))
+    # A run already in results.jsonl for this binary is not run again, so a stopped baseline carries on where it
+    # was; a run cut off before its line was written is made again from the start.
+    done = {(r["task"], r["window"], r["run"]) for r in latest_runs(read_results(out), sha, kept.get("sha256"))}
     chosen = pick(args)
     # T10 first, then R6 one window at a time (in the order given), each window's runs one after another.
     groups = [(None, [t for t in chosen if t.suite == "t10"])]
@@ -372,7 +390,7 @@ def cmd_run(args) -> int:
                     if timeouts_in_a_row >= args.halt_after:
                         break
                     data_home = overlays[w][0] if w else None
-                    r = run_one(bin_, t, n, w, out, data_home, args.keep, args.timeout_scale)
+                    r = run_one(bin_, sha, t, n, w, out, data_home, args.keep, args.timeout_scale)
                     results.write(json.dumps(r) + "\n")
                     results.flush()
                     print(f"{'PASS' if r['pass'] else 'FAIL'} {t.name} w={w or '-'} r{n} {r['wall_s']}s "

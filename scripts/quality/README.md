@@ -29,6 +29,11 @@ BIN=/path/to/code-arena python3 scripts/quality/gate.py run --suite r6 --runs 3 
 python3 scripts/quality/gate.py summary --out OUT  # the table again
 ```
 
+A run is recorded as one line in `OUT/results.jsonl` when it ends, with the binary's sha256. Running the same
+command again skips every (task, window, run) already recorded there for that binary, so a stopped baseline carries on
+where it was (a run cut off before its line was written is made again from the start); an OUT folder holds one
+binary's runs, and the table counts each (task, window, run) once, its last line.
+
 The scales above are the baseline's (T10 1,800 s a task, R6 7,500 s a run: on a local model at 2 tokens a second one compaction takes half an hour): keep them when comparing a wave
 against it. Options: `--tasks a,b` (only these), `--windows 16384,32768`, `--keep` (keep each run's repository),
 `--timeout-scale 1.5`, `--halt-after 3` (stop after that many runs in a row went past their limit).
