@@ -223,8 +223,8 @@ export function storedCalls(m: { tools?: string[]; tool_calls?: Record<string, u
   return (m.tools ?? []).map((name) => ({ name, subject: "", done: true, ok: true }));
 }
 
-/** A job as the session's tasks say it. */
-export type Job = { id: number; command: string; running: boolean; exit?: number | null; background: boolean };
+/** A job as the session's tasks say it; `status`: "running", "ended" or "stopped". */
+export type Job = { id: number; command: string; running: boolean; exit?: number | null; background: boolean; status?: string };
 
 /** A row of the Commands list. */
 export type Command = { key: string; command: string; state: State; exit?: number; ms?: number; job?: Job; text?: string };
@@ -255,8 +255,10 @@ export function commands(turns: Tool[][], jobs: Job[], running: boolean): Comman
   return out.sort((a, b) => Number(a.state !== "running") - Number(b.state !== "running"));
 }
 
-function jobState(j: Job): State {
+/** Where a job stands, as a row's: one stopped is said stopped (interrupted), not failed, as the native window says. */
+export function jobState(j: Job): State {
   if (j.running) return "running";
+  if (j.status === "stopped") return "interrupted";
   return j.exit === 0 ? "done" : "failed";
 }
 
@@ -266,7 +268,44 @@ export function commandWords(c: Command): string {
   if (c.state === "running") return c.job ? (c.job.background ? "running in the background" : "running, no time limit") : "running";
   if (c.state === "waiting") return "waiting for you";
   if (c.state === "denied") return "not allowed";
-  if (c.state === "interrupted") return "interrupted";
+  if (c.state === "interrupted") return c.job ? "stopped" : "interrupted";
   if (c.exit !== undefined) return `exit code ${c.exit}${time}`;
   return (c.state === "failed" ? "failed" : "done") + time;
+}
+
+/** How many calls the turn of the item at `index` made (from after its request to the next), for the line under its
+ * last answer while calls are hidden: a turn split by a question or a notice is counted whole, as the native
+ * window counts it. */
+export function turnCalls(list: readonly { kind: string; tools?: Tool[] }[], index: number): number {
+  let start = index;
+  while (start > 0 && list[start - 1].kind !== "user") start--;
+  let n = 0;
+  for (let i = start; i < list.length && list[i].kind !== "user"; i++) n += list[i].tools?.length ?? 0;
+  return n;
+}
+
+/** The call a message of a call (`tool_start`, `tool_end`) is about, among the thread's answers' calls (`answers`, the
+ * one being written last): the one of its id not ended; for an end, else the last one of its id (an end said again
+ * changes it, and makes no second one). For a session that does not number its calls, the last one of its name and
+ * subject in the answer being written not ended (for a start, one that waited). None: a call of its own. */
+export function callOf(answers: Tool[][], m: { id?: string; name?: string; subject?: string }, end: boolean): Tool | undefined {
+  const last = <T>(l: readonly T[], f: (x: T) => boolean): T | undefined => {
+    for (let i = l.length - 1; i >= 0; i--) if (f(l[i])) return l[i];
+    return undefined;
+  };
+  if (m.id) {
+    for (const tools of [...answers].reverse()) {
+      const t = tools.find((t) => t.id === m.id && !t.done);
+      if (t) return t;
+    }
+    if (!end) return undefined;
+    for (const tools of [...answers].reverse()) {
+      const t = last(tools, (t) => t.id === m.id);
+      if (t) return t;
+    }
+    return undefined;
+  }
+  // A start is of a call that waited only: two calls alike may run at once, each its own.
+  const of = (t: Tool) => !t.done && (end || t.status === "waiting") && t.name === m.name && t.subject === (m.subject ?? "");
+  return last(answers[answers.length - 1] ?? [], of);
 }

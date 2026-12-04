@@ -2,7 +2,7 @@
 // the questions the agent asks are cards in the thread. Coding mode (`coder.tsx`) has the same chat in its workbench.
 import { For, Match, Show, Suspense, Switch, createEffect, createRoot, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import { produce } from "solid-js/store";
-import { type Command, commandWords, commands, groups, lineOf, liveLine, pinned, stateOf, summary } from "./calls";
+import { type Command, commandWords, commands, groups, lineOf, liveLine, pinned, stateOf, summary, turnCalls } from "./calls";
 import { editorStatus } from "./editor-status";
 import { allThemes, choice, custom, pickerOpen, setChoice, setPickerOpen, setPreview } from "./theme-store";
 import { BUILT_IN } from "./themes";
@@ -13,6 +13,7 @@ import {
   commandsOpen,
   detail,
   items,
+  jobOutput,
   send,
   session,
   setCommandsOpen,
@@ -182,9 +183,9 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
           <For each={parts().alone.map((i) => props.item.tools[i])}>{(t) => <li><CallHead tool={t} running={turn()} /></li>}</For>
         </ul>
       </Show>
-      <Show when={toolCalls() === "hidden" && props.item.open !== true && line().length && lastOfTurn(props.index)}>
+      <Show when={toolCalls() === "hidden" && props.item.open !== true && lastOfTurn(props.index) && turnCalls(items, props.index)}>
         <div class="muted hidden-calls">
-          {line().length === 1 ? "1 tool call" : `${line().length} tool calls`} ·{" "}
+          {turnCalls(items, props.index) === 1 ? "1 tool call" : `${turnCalls(items, props.index)} tool calls`} ·{" "}
           <button class="link" onClick={() => setCommandsOpen(true)}>
             Show
           </button>
@@ -613,15 +614,24 @@ function Commands() {
             <For each={all()}>
               {(c) => (
                 <li classList={{ failed: c.state === "failed" }}>
-                  <button class="command" aria-expanded={openRow() === c.key} onClick={() => setOpenRow(openRow() === c.key ? undefined : c.key)}>
+                  <button
+                    class="command"
+                    aria-expanded={openRow() === c.key}
+                    onClick={() => {
+                      const opening = openRow() !== c.key;
+                      setOpenRow(opening ? c.key : undefined);
+                      // A job's output is the session's: its end asked for as it is opened.
+                      if (opening && c.job) send({ type: "job_output", id: c.job.id });
+                    }}
+                  >
                     <Show when={c.state === "running"} fallback={<span class="mark" aria-hidden="true">{mark(c)}</span>}>
                       <span class="spinner" aria-hidden="true" />
                     </Show>
                     <code class="subject">{c.command}</code>
                     <span class="muted">{commandWords(c)}</span>
                   </button>
-                  <Show when={openRow() === c.key && c.text}>
-                    <pre class="result">{c.text}</pre>
+                  <Show when={openRow() === c.key && (c.job ? (jobOutput[String(c.job.id)] ?? c.text) : c.text)}>
+                    {(text) => <pre class="result">{text()}</pre>}
                   </Show>
                 </li>
               )}

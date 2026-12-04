@@ -2,7 +2,7 @@
 // one JSON message at a time; the thread is a store, so a streamed token changes one text node.
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
-import { type Mode as CallsMode, type Tool, modeOf as callsModeOf, storedCalls } from "./calls";
+import { type Mode as CallsMode, type Tool, callOf, modeOf as callsModeOf, storedCalls } from "./calls";
 import { Asked, type Mode, modeOf } from "./mode";
 import { listedModels } from "./models";
 
@@ -90,11 +90,14 @@ export type Tasks = {
   plan?: { title: string; steps: PlanStep[]; review?: string } | null;
   goal?: { text: string; status: string; turns: number } | null;
   waiting: number;
-  jobs: { id: number; command: string; running: boolean; exit?: number | null; background: boolean }[];
+  jobs: { id: number; command: string; running: boolean; exit?: number | null; background: boolean; status?: string }[];
 };
 
 /** What the session works through: its plan, its goal and its jobs, as Code Arena last said. */
 export const [tasks, setTasks] = createStore<Tasks>({ waiting: 0, jobs: [] });
+
+/** The end of a job's output (its last 200 lines), by its id, as the session said it when asked (`job_output`). */
+export const [jobOutput, setJobOutput] = createStore<Record<string, string>>({});
 
 let socket: WebSocket | undefined;
 let wait = 500;
@@ -206,7 +209,8 @@ function onMessage(m: any): void {
         produce((l) => {
           const status = m.type === "tool_waiting" ? "waiting" : "running";
           const began = status === "running" ? performance.now() : undefined;
-          const t = m.id ? open(l, m.id) : undefined;
+          // A start is of the call that waited (by its id, or its name and subject); a wait with an id, of its own.
+          const t = m.type === "tool_start" || m.id ? callOf(answers(l), m, false) : undefined;
           if (t) Object.assign(t, { status, began, subject: m.subject || t.subject, arguments: m.arguments ?? t.arguments });
           else current(l).tools.push({ id: m.id, name: m.name, subject: m.subject ?? "", arguments: m.arguments, done: false, status, began });
         }),
@@ -216,15 +220,14 @@ function onMessage(m: any): void {
       setItems(
         produce((l) => {
           const ended = { done: true, ok: m.ok, text: m.text, cut: m.cut, status: m.status, ms: m.ms };
-          // The call of its id, wherever it is; for a session that does not number its calls, the last one of its
-          // name and subject not ended.
-          const t =
-            (m.id ? open(l, m.id) : undefined) ??
-            (m.id ? undefined : [...current(l).tools].reverse().find((x) => !x.done && x.name === m.name && x.subject === m.subject));
+          const t = callOf(answers(l), m, true);
           if (t) Object.assign(t, ended);
           else current(l).tools.push({ id: m.id, name: m.name, subject: m.subject ?? "", arguments: m.arguments, ...ended });
         }),
       );
+      break;
+    case "job_output":
+      setJobOutput(String(m.id), m.text ?? "");
       break;
     case "notice":
       // The engine's own word for a message sent meanwhile: the page shows that message already.
@@ -270,15 +273,11 @@ function onMessage(m: any): void {
   }
 }
 
-/** The call of an id not ended yet, in any answer (a call waits under the question asked after it). */
-function open(list: Item[], id: string): Tool | undefined {
-  for (let i = list.length - 1; i >= 0; i--) {
-    const x = list[i];
-    if (x.kind !== "assistant") continue;
-    const t = x.tools.find((t) => t.id === id && !t.done);
-    if (t) return t;
-  }
-  return undefined;
+/** The calls of the thread's answers, the one being written last (none when the last item is not an answer). */
+function answers(list: Item[]): Tool[][] {
+  const out = list.flatMap((x) => (x.kind === "assistant" ? [x.tools] : []));
+  if (list[list.length - 1]?.kind !== "assistant") out.push([]);
+  return out;
 }
 
 export function connect(): void {

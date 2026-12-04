@@ -2,17 +2,20 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   type Tool,
+  callOf,
   commandWords,
   commands,
   exitOf,
   groups,
   jobOf,
+  jobState,
   lineOf,
   liveLine,
   modeOf,
   pinned,
   storedCalls,
   summary,
+  turnCalls,
 } from "./calls.ts";
 
 const done = (name: string, subject: string, more: Partial<Tool> = {}): Tool => ({ name, subject, done: true, ok: true, ...more });
@@ -106,4 +109,41 @@ test("the Commands list is the thread's commands with their jobs, those running 
     ["npm run dev", "cargo test", "make", "cargo build"],
   );
   assert.deepEqual(all.map(commandWords), ["running in the background", "exit code 101 · 900 ms", "exit code 2", "exit code 0 · 12.4s"]);
+});
+
+test("the line under a turn whose calls are hidden counts all its calls, its answers split by a question or not", () => {
+  const answer = (n: number) => ({ kind: "assistant", tools: Array.from({ length: n }, () => done("read_file", "a.rs")) });
+  const list = [{ kind: "user" }, answer(2), { kind: "ask" }, answer(3), { kind: "user" }, answer(1)];
+  assert.equal(turnCalls(list, 3), 5);
+  assert.equal(turnCalls(list, 1), 5);
+  assert.equal(turnCalls(list, 5), 1);
+  assert.equal(turnCalls([answer(0)], 0), 0);
+});
+
+test("a stopped job is said stopped, not failed", () => {
+  const job = { id: 3, command: "make", running: false, background: false, exit: null, status: "stopped" };
+  assert.equal(jobState(job), "interrupted");
+  assert.equal(commandWords({ key: "job 3", command: "make", state: jobState(job), job }), "stopped");
+  assert.equal(jobState({ ...job, status: "ended", exit: 2 }), "failed");
+  assert.equal(jobState({ ...job, status: "ended", exit: 0 }), "done");
+  assert.equal(jobState({ ...job, running: true, status: "running" }), "running");
+});
+
+test("a call's messages find the call they are about, and an end said again makes no second call", () => {
+  const waited = { id: "c1", name: "run_shell", subject: "rm x", done: false, status: "waiting" };
+  const earlier: Tool[] = [waited];
+  const now: Tool[] = [];
+  assert.equal(callOf([earlier, now], { id: "c1" }, false), waited, "found where it waited, in an answer before");
+  const ended = { ...done("run_shell", "ls"), id: "c2" };
+  now.push(ended);
+  assert.equal(callOf([earlier, now], { id: "c2" }, false), undefined, "a start of an id ended is a call of its own");
+  assert.equal(callOf([earlier, now], { id: "c2" }, true), ended, "an end of it again changes it");
+  // No ids: the call that waited is the one that starts and ends.
+  const plain: Tool = { name: "run_shell", subject: "make", done: false, status: "waiting" };
+  assert.equal(callOf([[plain]], { name: "run_shell", subject: "make" }, false), plain);
+  assert.equal(callOf([[plain]], { name: "run_shell", subject: "make test" }, false), undefined);
+  // A call alike that runs already is not the one that starts: it is a second call.
+  const runs: Tool = { name: "run_shell", subject: "make", done: false, status: "running" };
+  assert.equal(callOf([[runs]], { name: "run_shell", subject: "make" }, false), undefined);
+  assert.equal(callOf([[runs]], { name: "run_shell", subject: "make" }, true), runs, "its end ends it");
 });
