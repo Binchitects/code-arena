@@ -1,0 +1,188 @@
+//! What `browser_request` shows of a request without its secrets: the values of the headers that carry a sign-in
+//! (Cookie, Set-Cookie, Authorization, Proxy-Authorization, an API key or a token), and the fields of a form or a
+//! JSON body named as a password, a token or a key, are hidden; their names stay, so what was sent is still seen.
+//! The person signs in by hand in the Browser view, and the tool is one that looks (it asks nothing): what they typed
+//! and the session it gave them never reach the model or the session's store this way.
+
+use serde_json::Value;
+
+/// What a hidden value is shown as.
+pub const HIDDEN: &str = "(hidden)";
+
+/// Whether a header's or a field's name says its value is a secret.
+pub fn secret_name(name: &str) -> bool {
+    let n: String = name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    const HAS: &[&str] = &[
+        "password",
+        "passwd",
+        "passphrase",
+        "secret",
+        "token",
+        "apikey",
+        "credential",
+        "cookie",
+        "authorization",
+        "sessionid",
+        "privatekey",
+    ];
+    const IS: &[&str] =
+        &["pass", "pwd", "pw", "otp", "pin", "cvc", "cvv", "cardnumber", "ssn", "auth", "session", "sid", "key"];
+    HAS.iter().any(|h| n.contains(h)) || IS.contains(&n.as_str())
+}
+
+/// A header's value as shown: a cookie's names without their values, an authorization's scheme without its
+/// credentials, any other secret hidden whole.
+pub fn header(name: &str, value: &str) -> String {
+    let named = |c: &str| match c.trim().split_once('=') {
+        Some((k, _)) => format!("{}={HIDDEN}", k.trim()),
+        None => HIDDEN.to_string(),
+    };
+    match name.to_ascii_lowercase().as_str() {
+        "cookie" => value.split(';').filter(|c| !c.trim().is_empty()).map(named).collect::<Vec<_>>().join("; "),
+        // One cookie a line (the protocol joins several so): its attributes (Path, HttpOnly...) are no secret.
+        "set-cookie" => value
+            .lines()
+            .map(|l| {
+                let mut parts = l.split(';');
+                let first = named(parts.next().unwrap_or(""));
+                std::iter::once(first).chain(parts.map(|p| p.trim().to_string())).collect::<Vec<_>>().join("; ")
+            })
+            .collect::<Vec<_>>()
+            .join(" | "),
+        "authorization" | "proxy-authorization" => match value.trim().split_once(' ') {
+            Some((scheme, _)) => format!("{scheme} {HIDDEN}"),
+            None => HIDDEN.into(),
+        },
+        _ if secret_name(name) => HIDDEN.into(),
+        _ => value.to_string(),
+    }
+}
+
+/// A JSON value with its secret fields hidden, at any depth.
+fn hide_json(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            for (k, v) in o.iter_mut() {
+                if secret_name(k) && !v.is_object() && !v.is_array() {
+                    *v = Value::String(HIDDEN.into());
+                } else {
+                    hide_json(v);
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(hide_json),
+        _ => {}
+    }
+}
+
+/// A multipart form with the content of each part whose name is a secret hidden.
+fn hide_multipart(body: &str) -> String {
+    let (mut heads, mut hidden, mut said) = (false, false, false);
+    let mut out = Vec::new();
+    for line in body.split_inclusive('\n') {
+        let bare = line.trim_end_matches(['\r', '\n']);
+        if bare.starts_with("--") {
+            (heads, hidden, said) = (true, false, false);
+        } else if heads {
+            if bare.is_empty() {
+                heads = false;
+            } else if let Some(at) = bare.find("name=\"") {
+                hidden = secret_name(bare[at + 6..].split('"').next().unwrap_or(""));
+            }
+        } else if hidden {
+            if !said {
+                out.push(format!("{HIDDEN}\r\n"));
+                said = true;
+            }
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    out.concat()
+}
+
+/// A body (sent, or answered) as shown: the secret fields of a JSON body, a form and a multipart form hidden; any
+/// other as it is.
+pub fn body(text: &str, content_type: &str) -> String {
+    let t = text.trim_start();
+    if (t.starts_with('{') || t.starts_with('['))
+        && let Ok(mut v) = serde_json::from_str::<Value>(text)
+    {
+        hide_json(&mut v);
+        return serde_json::to_string(&v).unwrap_or_default();
+    }
+    let ct = content_type.to_ascii_lowercase();
+    if ct.contains("multipart/form-data") {
+        return hide_multipart(text);
+    }
+    let form = ct.contains("x-www-form-urlencoded")
+        || (ct.is_empty() && !text.is_empty() && !text.contains(char::is_whitespace) && text.contains('='));
+    if !form {
+        return text.to_string();
+    }
+    text.split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((k, _)) if secret_name(k) => format!("{k}={HIDDEN}"),
+            _ => pair.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// A headers object's Content-Type, whatever its case.
+pub fn content_type(headers: &Value) -> String {
+    headers
+        .as_object()
+        .and_then(|o| o.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")))
+        .and_then(|(_, v)| v.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_headers_that_sign_in_are_shown_without_their_values() {
+        assert_eq!(header("Cookie", "sid=placeholder-a; theme=dark"), "sid=(hidden); theme=(hidden)");
+        assert_eq!(
+            header("set-cookie", "sid=placeholder-b; Path=/; HttpOnly\nlang=en; Max-Age=60"),
+            "sid=(hidden); Path=/; HttpOnly | lang=(hidden); Max-Age=60"
+        );
+        assert_eq!(header("Authorization", "Bearer placeholder-c"), "Bearer (hidden)");
+        assert_eq!(header("Proxy-Authorization", "placeholder-d"), "(hidden)");
+        assert_eq!(header("X-Api-Key", "placeholder-e"), "(hidden)");
+        assert_eq!(header("X-CSRF-Token", "placeholder-f"), "(hidden)");
+        // Others are as they were.
+        assert_eq!(header("Content-Type", "application/json"), "application/json");
+        assert_eq!(header("Author", "someone"), "someone");
+    }
+
+    #[test]
+    fn a_bodys_secret_fields_are_hidden_and_the_rest_kept() {
+        assert_eq!(
+            body("user=ann&password=placeholder-g&remember=1", "application/x-www-form-urlencoded"),
+            "user=ann&password=(hidden)&remember=1"
+        );
+        assert_eq!(body("user=ann&pwd=placeholder-h", ""), "user=ann&pwd=(hidden)");
+        let json =
+            body(r#"{"user":"ann","auth":{"access_token":"placeholder-i","expires":3600},"list":[{"pin":1234}]}"#, "");
+        let v: Value = serde_json::from_str(&json).expect("json");
+        assert_eq!(v["user"], "ann");
+        assert_eq!(v["auth"]["access_token"], HIDDEN);
+        assert_eq!(v["auth"]["expires"], 3600);
+        assert_eq!(v["list"][0]["pin"], HIDDEN);
+        let multi = "--b\r\nContent-Disposition: form-data; name=\"user\"\r\n\r\nann\r\n--b\r\nContent-Disposition: \
+                     form-data; name=\"new_password\"\r\n\r\nplaceholder-j\r\n--b--\r\n";
+        let shown = body(multi, "multipart/form-data; boundary=b");
+        assert!(
+            shown.contains("\r\n\r\nann\r\n")
+                && shown.contains("\r\n\r\n(hidden)\r\n--b--")
+                && !shown.contains("placeholder-j"),
+            "{shown}"
+        );
+        // Prose is no form.
+        assert_eq!(body("a = b and password = c", ""), "a = b and password = c");
+    }
+}

@@ -17,6 +17,7 @@ pub mod launch;
 mod live;
 pub mod page;
 pub mod screen;
+mod secrets;
 mod snapshot;
 mod tools;
 mod trace;
@@ -39,6 +40,9 @@ pub const LIMIT: Duration = Duration::from_secs(15);
 
 /// What a tool that only reads says when no page is open.
 pub const NOT_OPEN: &str = "No page is open: open one with browser_open first.";
+
+/// What every call says while `browser.enabled` is off.
+pub const OFF: &str = "The browser is turned off (browser.enabled): it is used again once the setting is on.";
 
 /// The names Chrome and its kin are found by on `PATH`, in the order they are taken.
 const NAMES: &[&str] = &[
@@ -290,6 +294,9 @@ impl Live {
     }
 }
 
+/// The browsers made, by their profiles ([`Browsers::shared`]).
+static MADE: Mutex<Vec<(PathBuf, std::sync::Weak<Browsers>)>> = Mutex::new(Vec::new());
+
 /// The session's browser: none running until a tool (or the person, in the IDE) opens a page.
 pub struct Browsers {
     config: Mutex<Config>,
@@ -325,7 +332,6 @@ impl Browsers {
     /// session taken up in its place), told how it is started from now on. Two would fight over the profile: the
     /// second Chrome could not start while the first runs.
     pub fn shared(config: Config) -> Arc<Browsers> {
-        static MADE: Mutex<Vec<(PathBuf, std::sync::Weak<Browsers>)>> = Mutex::new(Vec::new());
         let mut made = lock(&MADE);
         made.retain(|(_, b)| b.strong_count() > 0);
         if let Some(b) = made.iter().find(|(p, _)| *p == config.profile).and_then(|(_, b)| b.upgrade()) {
@@ -336,6 +342,12 @@ impl Browsers {
         let b = Arc::new(Browsers::new(config));
         made.push((profile, Arc::downgrade(&b)));
         b
+    }
+
+    /// The one made for this profile, while a session has it.
+    pub fn of_profile(profile: &Path) -> Option<Arc<Browsers>> {
+        let made = lock(&MADE);
+        made.iter().find(|(p, _)| p == profile).and_then(|(_, b)| b.upgrade())
     }
 
     /// One that connects to this DevTools address instead of starting a browser: for tests, with a fake browser.
@@ -377,6 +389,18 @@ impl Browsers {
     /// The running browser; one is started when `start` and none runs. Without `start` and none running: `NOT_OPEN`.
     pub async fn live(&self, start: bool) -> Result<Arc<Live>, String> {
         let mut live = self.live.lock().await;
+        // Turned off: a running browser is ended (not left to the agent until its last page closes), and none starts.
+        if !self.config().enabled {
+            let was = live.take();
+            *lock(&self.common.held) = Held::default();
+            self.common.refresh(false);
+            if let Some(mut l) = was.and_then(Arc::into_inner)
+                && let Some(chrome) = l.chrome.take()
+            {
+                chrome.end().await;
+            }
+            return Err(OFF.into());
+        }
         if let Some(l) = live.as_ref() {
             if !l.cdp.is_closed() {
                 return Ok(l.clone());
@@ -392,9 +416,6 @@ impl Browsers {
             Some(ws) => (ws.clone(), None),
             None => {
                 let config = self.config();
-                if !config.enabled {
-                    return Err("The browser is turned off (browser.enabled).".into());
-                }
                 let program = find(config.executable.as_deref().and_then(Path::to_str)).ok_or_else(|| {
                     "No Chrome, Chromium, Edge or Brave is installed here (set browser.executable to one).".to_string()
                 })?;

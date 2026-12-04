@@ -126,7 +126,8 @@ row: open it, copy its address, set its label, **Share** it with everyone signed
     part(
         "browser",
         "Browser",
-        "browser",
+        // The manual has no part of its own for it yet: its Tools part, where the agent's tools are.
+        "tools",
         "Code Arena's own browser, the one the agent's browser tools drive (a Chrome with a profile of its own for this \
 folder, signed out, never yours): its page as it changes, so what the agent does there shows as it happens. Click, \
 scroll and type on it; type an address in its bar (http://localhost:5173) to open it; **Back**, **Forward**, \

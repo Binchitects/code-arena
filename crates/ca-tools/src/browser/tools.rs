@@ -231,7 +231,7 @@ impl Tool for BrowserTool {
             ),
             Which::Request => (
                 "browser_request",
-                "One request of the current page whole: its headers both ways, what was sent, and its response's body.",
+                "One request of the current page whole: its headers both ways, what was sent, and its response's body. The values that sign in are hidden: cookies, authorization, API keys and tokens, and the password, token and key fields of a form or a JSON body (their names are kept).",
                 schema(json!({"n": {"type": "integer", "description": "Its number in browser_network."}}), &["n"]),
             ),
             Which::Emulate => (
@@ -1186,11 +1186,15 @@ fn network(page: &Page, args: &Value) -> String {
     out
 }
 
+/// Headers a line each, the values that sign in hidden (`secrets.rs`).
 fn headers(h: &Value) -> String {
     h.as_object()
         .map(|o| {
             o.iter()
-                .map(|(k, v)| format!("  {k}: {}", v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())))
+                .map(|(k, v)| {
+                    let v = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+                    format!("  {k}: {}", super::secrets::header(k, &v))
+                })
                 .collect::<Vec<_>>()
                 .join("\n")
         })
@@ -1214,7 +1218,8 @@ async fn request(live: &Live, page: &Page, args: &Value) -> Result<String, Strin
     }
     out.push_str(&format!("Request headers:\n{}\n", headers(&r.request_headers)));
     if let Some(p) = &r.post {
-        out.push_str(&format!("Sent:\n{}\n", crate::text::cut_middle(p, 8_000)));
+        let sent = super::secrets::body(p, &super::secrets::content_type(&r.request_headers));
+        out.push_str(&format!("Sent:\n{}\n", crate::text::cut_middle(&sent, 8_000)));
     }
     out.push_str(&format!("Response headers:\n{}\n", headers(&r.response_headers)));
     if r.done && r.failed.is_none() {
@@ -1231,6 +1236,7 @@ async fn request(live: &Live, page: &Page, args: &Value) -> Result<String, Strin
                 } else {
                     body.to_string()
                 };
+                let text = super::secrets::body(&text, &r.mime);
                 out.push_str(&format!(
                     "Body ({} {}):\n{}\n",
                     r.mime,
@@ -1380,38 +1386,68 @@ async fn trace_call(live: &Live, page: &Page, args: &Value, ctx: &Context) -> Re
                 }
             };
             let handle = stream.ok_or("The browser did not give the trace.")?;
-            let mut data = String::new();
-            loop {
-                let r = live
-                    .cdp
-                    .call(Some(&page.session), "IO.read", json!({"handle": handle, "size": 1 << 20}), super::LIMIT)
-                    .await?;
-                let chunk = r["data"].as_str().unwrap_or("");
-                if r["base64Encoded"] == true {
-                    let bytes = base64::engine::general_purpose::STANDARD.decode(chunk).unwrap_or_default();
-                    data.push_str(&String::from_utf8_lossy(&bytes));
-                } else {
-                    data.push_str(chunk);
-                }
-                if r["eof"] == true || data.len() > 512 << 20 {
-                    break;
-                }
-            }
-            let _ = live.cdp.call(Some(&page.session), "IO.close", json!({"handle": handle}), super::LIMIT).await;
+            // Written as it is read, never held whole; read again for its summary on a thread that may wait.
             let file = media_file(ctx, "trace", "json")?;
-            std::fs::write(&file, &data).map_err(|e| format!("{} could not be written: {e}", file.display()))?;
-            let parsed: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+            let written = write_trace(live, page, &handle, &file).await;
+            let _ = live.cdp.call(Some(&page.session), "IO.close", json!({"handle": handle}), super::LIMIT).await;
+            let (size, cut) = written?;
+            let read = file.clone();
+            let summary = tokio::task::spawn_blocking(move || trace::summary_of_file(&read))
+                .await
+                .unwrap_or_else(|e| format!("The trace could not be said: {e}."));
+            let cut = if cut {
+                format!(
+                    " It was cut at {} (its file is not whole JSON, and DevTools may not open it).",
+                    size_of(Some(MOST_TRACE))
+                )
+            } else {
+                String::new()
+            };
             let mut o = Output::ok(format!(
-                "The trace is in {} ({}; DevTools' Performance panel opens it).\n{}",
+                "The trace is in {} ({}; DevTools' Performance panel opens it).{cut}\n{summary}",
                 shown_path(&file, ctx),
-                size_of(Some(data.len() as u64)),
-                trace::summary(&parsed)
+                size_of(Some(size)),
             ));
             o.wrote.push(file);
             Ok(o)
         }
         _ => Err("action is start or stop.".into()),
     }
+}
+
+/// The most of a trace kept: a longer one is cut there.
+const MOST_TRACE: u64 = 256 << 20;
+
+/// The trace the browser gives by this stream, written to the file as it is read: its size, and whether it was cut at
+/// [`MOST_TRACE`].
+async fn write_trace(live: &Live, page: &Page, handle: &str, file: &std::path::Path) -> Result<(u64, bool), String> {
+    use tokio::io::AsyncWriteExt;
+    let failed = |e: std::io::Error| format!("{} could not be written: {e}", file.display());
+    let mut out = tokio::fs::File::create(file).await.map_err(failed)?;
+    let mut size = 0u64;
+    loop {
+        let r = live
+            .cdp
+            .call(Some(&page.session), "IO.read", json!({"handle": handle, "size": 1 << 20}), super::LIMIT)
+            .await?;
+        let chunk = r["data"].as_str().unwrap_or("");
+        let bytes = if r["base64Encoded"] == true {
+            base64::engine::general_purpose::STANDARD.decode(chunk).unwrap_or_default()
+        } else {
+            chunk.as_bytes().to_vec()
+        };
+        out.write_all(&bytes).await.map_err(failed)?;
+        size += bytes.len() as u64;
+        if r["eof"] == true {
+            break;
+        }
+        if size >= MOST_TRACE {
+            out.flush().await.map_err(failed)?;
+            return Ok((size, true));
+        }
+    }
+    out.flush().await.map_err(failed)?;
+    Ok((size, false))
 }
 
 async fn dialog(live: &Live, page: &Page, args: &Value) -> Result<String, String> {
@@ -1755,6 +1791,54 @@ mod tests {
         assert!(n.text.contains("#1 GET 200 Document 1.2 KB https://example.com/"), "{}", n.text);
         let r = call(&b, &ctx, "browser_request", json!({"n": 1})).await;
         assert!(r.text.contains("Status: 200 OK") && r.text.contains("{\"ok\":true}"), "{}", r.text);
+    }
+
+    #[tokio::test]
+    async fn a_request_is_shown_without_what_signs_in() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
+        let session = fake.session_at("https://example.com/").expect("session");
+        fake.event(json!({"method": "Network.requestWillBeSent", "sessionId": session, "params": {"requestId": "L1",
+            "type": "XHR", "request": {"method": "POST", "url": "https://example.com/login",
+            "headers": {"Cookie": "sid=placeholder-1; theme=dark", "Authorization": "Bearer placeholder-2",
+                        "Content-Type": "application/x-www-form-urlencoded"},
+            "postData": "user=ann&password=placeholder-3"}}}));
+        fake.event(json!({"method": "Network.responseReceived", "sessionId": session, "params": {"requestId": "L1",
+            "response": {"status": 200, "statusText": "OK", "mimeType": "application/json",
+                         "headers": {"Set-Cookie": "sid=placeholder-4; HttpOnly"}}}}));
+        fake.answer("Echo.sync", json!({}));
+        let live = b.running().await.expect("live");
+        live.cdp.call(None, "Echo.sync", json!({}), super::super::LIMIT).await.expect("sync");
+        let n = call(&b, &ctx, "browser_network", json!({"filter": "login"})).await;
+        let number = n.text.lines().nth(1).and_then(|l| l.strip_prefix('#')).and_then(|l| l.split(' ').next());
+        let r =
+            call(&b, &ctx, "browser_request", json!({"n": number.expect("listed").parse::<u64>().expect("n")})).await;
+        assert!(!r.text.contains("placeholder-"), "{}", r.text);
+        for shown in [
+            "Cookie: sid=(hidden); theme=(hidden)",
+            "Authorization: Bearer (hidden)",
+            "user=ann&password=(hidden)",
+            "Set-Cookie: sid=(hidden); HttpOnly",
+        ] {
+            assert!(r.text.contains(shown), "{shown}: {}", r.text);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_browser_turned_off_is_ended_and_refuses_until_it_is_on_again() {
+        let (_fake, b, _d, ctx) = with_fake().await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
+        let on = b.config();
+        b.configure(crate::browser::Config { enabled: false, ..on.clone() });
+        let o = call(&b, &ctx, "browser_snapshot", json!({})).await;
+        assert!(o.is_error && o.text.contains(super::super::OFF), "{o:?}");
+        assert!(!b.now().running && b.running().await.is_none());
+        let o = call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
+        assert!(o.is_error && o.text.contains(super::super::OFF), "{o:?}");
+        b.configure(on);
+        let o = call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
+        assert!(!o.is_error, "{o:?}");
+        assert!(b.now().running);
     }
 
     #[tokio::test]

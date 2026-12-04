@@ -428,8 +428,16 @@ pub fn settings_changed(
     let browser =
         [&schema::BROWSER_ENABLED, &schema::BROWSER_EXECUTABLE, &schema::BROWSER_HEADLESS, &schema::BROWSER_ARGS];
     if browser.into_iter().any(changed) {
-        // From the next time it starts: a running browser goes on as it was started.
-        p.agent.ctx.browser.configure(browser_config(app, p.agent.ctx.workspace.root()));
+        // From the next time it starts: a running browser goes on as it was started, unless it was turned off: then
+        // it is ended at once, and its tools refuse until it is on again (they are offered from the next session to
+        // a session begun without them).
+        let config = browser_config(app, p.agent.ctx.workspace.root());
+        let off = !config.enabled;
+        p.agent.ctx.browser.configure(config);
+        if off && let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let b = p.agent.ctx.browser.clone();
+            rt.spawn(async move { b.shut().await });
+        }
     }
     (!said.is_empty()).then(|| said.join(" "))
 }
