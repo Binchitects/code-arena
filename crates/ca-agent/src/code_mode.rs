@@ -2489,6 +2489,7 @@ mod tests {
         ".config/anything/token",
         ".qwen/settings.json",
         ".local/share/keyrings/login.keyring",
+        ".cache/huggingface/token",
         ".mozilla/firefox/p/cookies.sqlite",
         ".config/google-chrome/Default/Cookies",
         ".netrc",

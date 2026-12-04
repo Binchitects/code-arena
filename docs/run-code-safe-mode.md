@@ -44,16 +44,16 @@ Safe and full runs each have their own interpreter: what one defines the other d
   `/opt`, …), the project's virtual environment and the Python it was made from. Those last two are named by the
   project's own files (`.venv/pyvenv.cfg`'s `home`, the link `.venv/bin/python`), so each is read only where it is a
   real Python installation (`bin/python…` and `lib/python…` in it) that is not the home folder, holds none of the
-  secrets below and lies in none of them, but for a Python in the stores of uv, pyenv, mise, asdf and pipenv
-  (`~/.local/share/uv/python`, `~/.pyenv/versions`, …), which is read while the rest of `~/.local/share` stays
-  hidden. Nothing else of the home folder is there.
+  secrets below and lies in none of them, but for a Python in the stores of uv, pyenv, mise, asdf and pipenv, and
+  Poetry's environments (`~/.local/share/uv/python`, `~/.pyenv/versions`, `~/.cache/pypoetry/virtualenvs`, …),
+  which is read while the rest of `~/.local/share` and `~/.cache` stays hidden. Nothing else of the home folder is there.
 - **Never the person's secrets.** These stay hidden even where the project is the home folder or holds them:
   `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.docker`, `~/.config` (every program's settings,
   `gh`, `gcloud`, browsers' and editors' among them), `~/.qwen`, `~/.local/share` and `~/.local/state`
-  (keyrings), `~/.mozilla`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, Cargo's credentials,
+  (keyrings), `~/.cache` (tools keep tokens there: Hugging Face's), `~/.mozilla`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, Cargo's credentials,
   password stores, shells' histories, the dot-named JSON files in the home folder, Code Arena's own settings and
   data folders, the person's runtime folder and Docker's and Podman's sockets; on macOS also the keychains,
-  `~/Library/Application Support`, cookies, Mail, Messages and Safari.
+  `~/Library/Application Support`, `~/Library/Caches`, cookies, Mail, Messages and Safari.
 - **No keys in its variables.** It gets only the locale's and the terminal's (`LANG`, `LC_*`, `TZ`, `TERM`) and,
   on Windows, what Python needs to start; never one whose name holds `KEY`, `TOKEN`, `SECRET`, `PASSW`,
   `CREDENTIAL`, `AUTH`, `COOKIE`, `SESSION` or `PRIVATE`. Python starts isolated (`-I`: no user site folder,

@@ -350,10 +350,12 @@ fn runtime_folder(given: Option<&Path>, base: &Path) -> Option<PathBuf> {
     }
 }
 
-/// What a safe run cannot see under the home folder besides [`SECRETS`]: every program's settings and state (keys
-/// and tokens are kept there), keyrings, browsers' profiles and the Mac's own stores.
+/// What a safe run cannot see under the home folder besides [`SECRETS`]: every program's settings, state and caches
+/// (keys and tokens are kept there: Hugging Face's in `~/.cache`), keyrings, browsers' profiles and the Mac's own
+/// stores.
 const SAFE_HIDDEN: &[&str] = &[
     ".config",
+    ".cache",
     ".qwen",
     ".local/share",
     ".local/state",
@@ -362,6 +364,7 @@ const SAFE_HIDDEN: &[&str] = &[
     "snap",
     "Library/Keychains",
     "Library/Application Support",
+    "Library/Caches",
     "Library/Cookies",
     "Library/Containers",
     "Library/Group Containers",
@@ -370,14 +373,17 @@ const SAFE_HIDDEN: &[&str] = &[
     "Library/Safari",
 ];
 
-/// Where Python installers keep the Pythons they install, under the home folder: an interpreter there may be read by
-/// a safe run though its store lies in a hidden folder (`~/.local/share`). Nothing else in a hidden folder ever is.
+/// Where Python installers keep the Pythons they install, and Poetry its environments, under the home folder: an
+/// interpreter there may be read by a safe run though its store lies in a hidden folder (`~/.local/share`,
+/// `~/.cache`). Nothing else in a hidden folder ever is.
 const PYTHON_STORES: &[&str] = &[
     ".local/share/uv/python",
     ".local/share/pyenv/versions",
     ".local/share/mise/installs",
     ".local/share/rtx/installs",
     ".local/share/virtualenvs",
+    ".cache/pypoetry/virtualenvs",
+    "Library/Caches/pypoetry/virtualenvs",
     ".pyenv/versions",
     ".asdf/installs",
 ];
@@ -1319,7 +1325,8 @@ mod tests {
             home.join(".ssh/py"),
             home.join("tools"),
         );
-        for f in [&uv, &pyenv, &in_ssh, &home, &home.join(".local/share")] {
+        let (poetry, in_cache) = (home.join(".cache/pypoetry/virtualenvs/proj-x1-py3.12"), home.join(".cache/py"));
+        for f in [&uv, &pyenv, &in_ssh, &home, &home.join(".local/share"), &poetry, &in_cache] {
             python(f);
         }
         std::fs::create_dir_all(&fake).expect("mkdir");
@@ -1327,6 +1334,8 @@ mod tests {
         let hidden = safe_hidden(Some(&home), &[home.join(".config/arena")], None);
         let ok = |f: &Path| python_folder(f, Some(&home), &hidden);
         assert!(ok(&uv) && ok(&pyenv), "a Python in its store");
+        assert!(ok(&poetry), "a Poetry environment, though ~/.cache is hidden");
+        assert!(!ok(&in_cache), "anything else in ~/.cache, though it looks like a Python");
         assert!(!ok(&in_ssh), "inside a secret");
         assert!(!ok(&home.join(".ssh")), "a secret itself");
         assert!(!ok(&home), "the home folder, which holds the secrets");
