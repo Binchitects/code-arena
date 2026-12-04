@@ -1504,7 +1504,7 @@ async fn skills_transfer(rest: &str, p: &mut Prepared, app: &App) -> String {
 
 /// `/rate up|down [reason] [words]` and `/rate clear`: the last answer's rating, kept with the session and sent to
 /// its chat in Arena by the sync (once it is kept there).
-fn rate_last(p: &Prepared, rest: &str, ui: &Ui) {
+fn rate_last(p: &Prepared, rest: &str, ui: Ui) {
     use crate::ide_chat::rating;
     let asked = match rating::words(rest) {
         Ok(m) => m,

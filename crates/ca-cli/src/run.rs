@@ -438,7 +438,8 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
                 Ok(o) => (o.answer, false, o.usage),
                 Err(e) => (e.to_string(), true, Default::default()),
             };
-            print_result(args.output, &result, is_error, Some(&p.session), Some(&model), usage, &refused);
+            let ms = Some(began.elapsed().as_millis() as u64);
+            print_result(args.output, &result, is_error, Some(&p.session), Some(&model), usage, ms, &refused);
         }
     }
     Ok(code)
@@ -485,7 +486,9 @@ fn refused_hint(mode: ca_agent::Mode, session: &str) -> String {
     }
 }
 
-/// The run's result on stdout, as JSON: its answer (or error), its session, and the calls that wait for a decision.
+/// The run's result on stdout, as JSON: its answer (or error), its session, what it used and how long it took, and the
+/// calls that wait for a decision.
+#[allow(clippy::too_many_arguments)]
 fn print_result(
     output: OutputFormat,
     result: &str,
@@ -493,6 +496,7 @@ fn print_result(
     session: Option<&str>,
     model: Option<&str>,
     usage: ca_llm::Usage,
+    ms: Option<u64>,
     refused: &[ca_agent::Refused],
 ) {
     let waiting: Vec<serde_json::Value> =
@@ -504,6 +508,8 @@ fn print_result(
         "model": model,
         "needs_decision": waiting,
         "usage": {"input_tokens": usage.prompt, "cached_tokens": usage.cached, "output_tokens": usage.completion},
+        // How long the run took (none: it failed before its session began).
+        "duration_ms": ms,
     });
     if output == OutputFormat::StreamJson {
         body["type"] = json!("result");
@@ -515,7 +521,7 @@ fn print_result(
 /// error is the result object too, with no session, so a script reads one shape.
 pub fn print_failure(output: OutputFormat, error: &str) {
     if output != OutputFormat::Text {
-        print_result(output, error, true, None, None, Default::default(), &[]);
+        print_result(output, error, true, None, None, Default::default(), None, &[]);
     }
 }
 
@@ -593,7 +599,7 @@ mod tests {
     #[test]
     fn a_turns_line_says_how_long_it_took_before_what_it_used() {
         let out = ca_agent::TurnOutcome {
-            usage: ca_llm::Usage { prompt: 12_400, cached: 10_044, completion: 310 },
+            usage: ca_llm::Usage { prompt: 12_400, cached: 10_044, completion: 310, ..Default::default() },
             steps: 3,
             ..Default::default()
         };

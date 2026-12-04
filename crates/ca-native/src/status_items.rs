@@ -1,7 +1,7 @@
 //! The status bar's items of the agent and of the window, as the old Code Arena's status bar has them and in VS
 //! Code's look: on the left the remote item ("Local", which offers Open Folder and Open Recent) and a spinner with
 //! the count of the commands running with no time limit (which shows them in the chat); on the right the last
-//! turn ("12 s · 8.6K in (73% cached) · 1.2K out"), the agent's mode (red in Yolo; it opens the mode pick), the
+//! turn ("12 s · 8.6K in (73% cached) · 1.2K out", while a turn runs how long it has run), the agent's mode (red in Yolo; it opens the mode pick), the
 //! model (it opens the model pick), a dot for the session's connection and "code-arena <version>" (About). Each is
 //! clickable and says what it is in its tooltip.
 //!
@@ -10,12 +10,12 @@
 //! the model, the jobs running). Nothing is taken away from the parts after this one.
 
 use floem::IntoView;
-use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_memo};
+use floem::reactive::{RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith, create_effect, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
 use floem::views::{Decorators, container, h_stack, label};
 use serde_json::Value;
 
-use crate::agent::answer::{duration, usage_line, usage_tip};
+use crate::agent::answer::{duration, footer_tip, usage_line};
 use crate::commands::{self, command};
 use crate::ext::State;
 use crate::icons::icon;
@@ -37,7 +37,7 @@ const OPEN_RECENT: &str = "workbench.action.openRecent";
 struct Items {
     /// The session's version (`state.version`); empty until it says it.
     version: RwSignal<String>,
-    /// The last turn that ended well: its time and tokens.
+    /// The last turn that ended: its time and tokens.
     last: RwSignal<Option<Usage>>,
     /// Whether the session's messages have ended.
     stopped: RwSignal<bool>,
@@ -77,10 +77,14 @@ fn last_turn_line(u: &Usage) -> String {
     parts.join(" \u{b7} ")
 }
 
-/// The last turn's tooltip, exact: "The last turn took 12 s: 8,600 tokens in, …; 1,200 tokens out".
+/// The last turn's tooltip, exact: "The last turn. Took 12 s: the model 12 s\n8,600 tokens in, …; 1,200 tokens out".
 fn last_turn_tip(u: &Usage) -> String {
-    let took = if u.ms > 0 { format!(" took {}", duration(u.ms)) } else { String::new() };
-    format!("The last turn{took}: {}", usage_tip(u))
+    format!("The last turn. {}", footer_tip(u))
+}
+
+/// The running turn's tooltip.
+fn running_tip(took: &str) -> String {
+    format!("This turn has run {took}")
 }
 
 /// The jobs item's words for its tooltip: "2 commands running with no time limit: …".
@@ -99,12 +103,9 @@ fn connection_tip(stopped: bool) -> &'static str {
     if stopped { "The session has stopped: the window no longer hears from it" } else { "Connected to the session" }
 }
 
-/// The last turn's time and tokens as `turn_end` says them, the turn's own time when the tokens' has none; none
-/// for a turn that did not end well or says no tokens.
+/// The last turn's time and tokens as `turn_end` says them (stopped or failed too), the turn's own time when the
+/// tokens' has none; none for a turn that says no usage.
 fn usage_of(m: &Value) -> Option<Usage> {
-    if m["ok"] != true {
-        return None;
-    }
     let mut u = Usage::from_json(&m["usage"])?;
     if u.ms == 0 {
         u.ms = m["ms"].as_u64().unwrap_or(0);
@@ -229,14 +230,29 @@ pub fn register(ui: Ui, _send: &Send) {
 
     statusbar::add("status.lastTurn", Side::Right, 285, move |ui, send| {
         let t = ui.colors;
-        let line = create_memo(move |_| me.last.with(|u| u.as_ref().map(last_turn_line).unwrap_or_default()));
+        // While a turn runs, how long it has run: moved on by the bar's clock, which ticks while it runs anyway; the
+        // label is drawn again only when the seconds change.
+        let now = create_memo(move |_| {
+            if !ui.running.get() {
+                return None;
+            }
+            me.tick.track();
+            crate::agent::timer::running(ui)
+        });
+        let line = create_memo(move |_| match now.get() {
+            Some(took) => took,
+            None => me.last.with(|u| u.as_ref().map(last_turn_line).unwrap_or_default()),
+        });
         clickable(
             h_stack((icon("pulse", crate::statusbar::ICON), label(move || line.get())))
                 .style(|s| s.gap(4.0).items_center()),
             move || {
                 commands::run(ui, &send, crate::workbench::SHOW_AGENT);
             },
-            move || me.last.with(|u| u.as_ref().map(last_turn_tip).unwrap_or_default()),
+            move || match now.get_untracked() {
+                Some(took) => running_tip(&took),
+                None => me.last.with(|u| u.as_ref().map(last_turn_tip).unwrap_or_default()),
+            },
         )
         .style(move |s| {
             statusbar::item(t, s).cursor(CursorStyle::Pointer).apply_if(line.with(String::is_empty), |s| s.hide())
@@ -379,7 +395,7 @@ mod tests {
     use super::*;
 
     fn usage(prompt: u64, cached: u64, completion: u64, ms: u64) -> Usage {
-        Usage { prompt, cached, completion, ms, cost: None }
+        Usage { prompt, cached, completion, ms, ..Usage::default() }
     }
 
     #[test]
@@ -390,9 +406,11 @@ mod tests {
         );
         assert_eq!(last_turn_line(&usage(0, 0, 0, 3_000)), "3 s");
         assert_eq!(last_turn_line(&usage(900, 0, 40, 0)), "900 in \u{b7} 40 out");
-        assert!(
-            last_turn_tip(&usage(8600, 6278, 1200, 12_000)).starts_with("The last turn took 12 s: 8,600 tokens in")
+        assert_eq!(
+            last_turn_tip(&usage(8600, 6278, 1200, 12_000)),
+            "The last turn. Took 12 s: the model 12 s\n8,600 tokens in, 6,278 of them cached; 1,200 tokens out"
         );
+        assert_eq!(running_tip("1 min 5 s"), "This turn has run 1 min 5 s");
     }
 
     #[test]
@@ -403,6 +421,8 @@ mod tests {
             json!({"type": "turn_end", "ok": true, "ms": 4000, "usage": {"prompt": 10, "completion": 2, "ms": 3500}});
         assert_eq!(usage_of(&own).map(|u| u.ms), Some(3500));
         assert_eq!(usage_of(&json!({"type": "turn_end", "ok": false, "ms": 10})), None);
+        let stopped = json!({"type": "turn_end", "ok": false, "stopped": true, "ms": 900, "usage": {"ms": 900}});
+        assert_eq!(usage_of(&stopped), Some(usage(0, 0, 0, 900)), "a stopped turn says its time too");
         assert_eq!(usage_of(&json!({"type": "turn_end", "ok": true, "ms": 10})), None);
     }
 
@@ -428,7 +448,7 @@ mod tests {
         assert!(!take(ui, &end, &send));
         assert_eq!(me.last.get_untracked(), Some(usage(5, 0, 1, 2000)));
         assert!(!take(ui, &json!({"type": "turn_end", "ok": false}), &send));
-        assert_eq!(me.last.get_untracked(), Some(usage(5, 0, 1, 2000)), "a failed turn keeps the last good one");
+        assert_eq!(me.last.get_untracked(), Some(usage(5, 0, 1, 2000)), "a turn that says no usage keeps the last");
         assert!(!me.stopped.get_untracked());
         assert!(!take(ui, &json!({"type": "driver_stopped"}), &send));
         assert!(me.stopped.get_untracked());

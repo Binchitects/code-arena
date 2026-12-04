@@ -350,6 +350,68 @@ pre {
   white-space: nowrap;
 }
 
+.answer-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.thumbs {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.thumbs button {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+}
+
+.thumbs button.given {
+  color: var(--accent);
+}
+
+.rate {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 420px;
+  font-size: 13px;
+  color: inherit;
+}
+
+.rate .reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.rate .chip {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 1px 8px;
+  font-size: 12px;
+  background: transparent;
+  color: inherit;
+}
+
+.rate .chip.on {
+  border-color: var(--accent);
+}
+
+.rate p {
+  margin: 0;
+}
+
+.working .took {
+  font-variant-numeric: tabular-nums;
+}
+
 .status .last {
   margin-left: auto;
   white-space: nowrap;

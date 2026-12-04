@@ -193,8 +193,10 @@ fn items_of(ui: Ui, msg: &Value, running: bool) -> Vec<Item> {
         Some("mark") if msg["type"] == "compaction" => items.push(super::compaction::kept(ui, msg)),
         _ => {}
     }
-    // A turn's last message says how it ended, as the turn's end said it when it came.
-    if let Some(kind) = super::answer::end_line(msg["ended"].as_str().unwrap_or(""), msg["error"].as_str()) {
+    // A turn's last message says how it ended, as the turn's end said it when it came; its time with it when the model
+    // said nothing in it (the session keeps it on the request then).
+    let alone = msg["usage"]["ms"].as_u64().filter(|_| msg["role"] != "assistant");
+    if let Some(kind) = super::answer::end_line(msg["ended"].as_str().unwrap_or(""), msg["error"].as_str(), alone) {
         items.push(Item { id: ui.id(), kind });
     }
     items
@@ -225,7 +227,8 @@ mod tests {
             {"role": "assistant", "text": "Half an ans", "turn": 1, "ended": "stopped"},
             {"role": "user", "text": "two", "q": 2},
             {"role": "tool", "text": "This call did not end", "turn": 2, "ended": "interrupted"},
-            {"role": "user", "text": "three", "q": 3, "ended": "failed", "error": "the gateway said 400"},
+            {"role": "user", "text": "three", "q": 3, "ended": "failed", "error": "the gateway said 400",
+             "usage": {"ms": 2000}},
             {"role": "user", "text": "four", "q": 4},
             {"role": "assistant", "text": "Done.", "turn": 4, "ended": "ok"},
             {"role": "user", "text": "five", "q": 5},
@@ -249,7 +252,7 @@ mod tests {
                 "?",
                 "error: Interrupted: Code Arena closed before the turn ended.",
                 "?",
-                "error: the gateway said 400",
+                "error: the gateway said 400 (after 2 s)",
                 "?",
                 "answer",
                 "?",

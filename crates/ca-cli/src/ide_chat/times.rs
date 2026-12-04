@@ -15,6 +15,8 @@ pub(crate) struct TurnTimes(Mutex<Times>);
 pub(crate) struct Times {
     /// Counted to (none: no turn runs).
     since: Option<Instant>,
+    /// When the turn began, in milliseconds since the epoch, as its `turn_start` says it.
+    pub began_at: Option<u64>,
     calls: usize,
     asks: usize,
     pub model: Duration,
@@ -48,9 +50,14 @@ impl TurnTimes {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A turn begins at `now`: counted from nothing.
-    pub fn begin(&self, now: Instant) {
-        *self.held() = Times { since: Some(now), ..Times::default() };
+    /// A turn begins at `now` (`at` milliseconds since the epoch): counted from nothing.
+    pub fn begin(&self, now: Instant, at: u64) {
+        *self.held() = Times { since: Some(now), began_at: Some(at), ..Times::default() };
+    }
+
+    /// When the running turn began (none: no turn runs), for a face that comes while it runs.
+    pub fn began_at(&self) -> Option<u64> {
+        self.held().began_at
     }
 
     /// A call began (`true`) or ended at `now`.
@@ -88,7 +95,9 @@ mod tests {
         let times = TurnTimes::default();
         // Before a turn, nothing is counted.
         times.call(at(0), true);
-        times.begin(at(0));
+        assert_eq!(times.began_at(), None);
+        times.begin(at(0), 1_700_000_000_000);
+        assert_eq!(times.began_at(), Some(1_700_000_000_000));
         // The model 0..2; two reads at once 2..5 (one ends at 4); the model 5..6; a question 6..9; the command it let
         // run 9..12, asking again within it 10..11; the model 12..13.
         times.call(at(2), true);
@@ -108,5 +117,6 @@ mod tests {
         // Ended: counted no more, and an end too many is none.
         times.call(at(14), false);
         assert_eq!(times.end(at(20)), Times::default());
+        assert_eq!(times.began_at(), None, "no turn runs");
     }
 }

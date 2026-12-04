@@ -713,6 +713,10 @@ pub(crate) fn state(p: &Prepared, app: &App, sh: &Shared, running: bool) -> Valu
         "earlier": earlier,
         "first_turn": first_turn,
     });
+    // When the running turn began, so a face that comes while it runs counts its time from there.
+    if running && let Some(at) = sh.kept.of::<TurnTimes>().began_at() {
+        v["turn_started_at"] = json!(at);
+    }
     crate::ide_view_state::put(&sh.kept, &app.paths.data, p.agent.ctx.workspace.root(), &mut v);
     ide_ext::state(sh, Some(p), &mut v);
     v
@@ -1591,10 +1595,9 @@ async fn turn(
     let clock = std::time::Instant::now();
     let began_at = crate::ide_jobs::now_ms();
     let times = sh.kept.of::<TurnTimes>();
-    times.begin(clock);
+    times.begin(clock, began_at);
     send(&out, json!({"type": "turn_start", "at": began_at}));
-    let mut before = state(p, app, sh, true);
-    before["turn_started_at"] = json!(began_at);
+    let before = state(p, app, sh, true);
     ide_ext::before_turn(&mut Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh }, &message)
         .await;
     session::begin_turn(p, ui, &message).await;

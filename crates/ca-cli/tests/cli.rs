@@ -75,6 +75,7 @@ async fn print_mode_reads_a_file_and_answers_in_json() {
     assert_eq!(v["is_error"], false);
     assert_eq!(v["model"], "qwen");
     assert_eq!(v["usage"]["input_tokens"], 120);
+    assert!(v["duration_ms"].as_u64().is_some(), "how long the run took: {v}");
     assert!(stderr.contains("● read_file notes.txt"), "{stderr}");
     assert!(!stderr.contains("sk-test-only") && !stdout.contains("sk-test-only"));
     // The project's folder was made, with its defaults.
