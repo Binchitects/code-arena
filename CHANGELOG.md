@@ -54,7 +54,8 @@ Sections used:
   IDE opens its page in, and the diagrams' Chrome), `browser.headless`, `browser.args`; turned off, a running
   browser closes at once and the tools refuse. A call runs on the page it was asked about, at the address it was
   asked about (put in by Code Arena, never by the model), or is refused. `browser_request` hides what signs in:
-  cookies, authorization, API keys and tokens, and a form's or JSON body's password, token and key fields. The
+  cookies, authorization, API keys and tokens, a sent form's or JSON body's password, token and key fields, and
+  an answer's JSON fields named as a password, token or secret (a body with nothing hidden is shown as it came). The
   browser ends with Code Arena however it ends (on Linux; a terminal closed on the chat, elsewhere), and one an
   earlier run left on the folder's profile is ended before another starts. A trace is written as it is read and
   said from its file, at most 256 MB. On the GPU renderer the view draws each picture into one place of the

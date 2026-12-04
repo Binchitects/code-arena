@@ -1,6 +1,9 @@
 //! What `browser_request` shows of a request without its secrets: the values of the headers that carry a sign-in
 //! (Cookie, Set-Cookie, Authorization, Proxy-Authorization, an API key or a token), and the fields of a form or a
-//! JSON body named as a password, a token or a key, are hidden; their names stay, so what was sent is still seen.
+//! JSON body sent named as a password, a token or a key, are hidden; their names stay, so what was sent is still
+//! seen. Of an answer's JSON body only the fields named plainly as a secret (a password, a token, a secret, an API
+//! key: not a bare `key` or `session`, which an answer's data often is) are hidden. A body with nothing hidden is
+//! shown as it came.
 //! The person signs in by hand in the Browser view, and the tool is one that looks (it asks nothing): what they typed
 //! and the session it gave them never reach the model or the session's store this way.
 
@@ -11,7 +14,22 @@ pub const HIDDEN: &str = "(hidden)";
 
 /// Whether a header's or a field's name says its value is a secret.
 pub fn secret_name(name: &str) -> bool {
-    let n: String = name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    plainly_secret(name) || {
+        let n = bare(name);
+        const IS: &[&str] =
+            &["pass", "pwd", "pw", "otp", "pin", "cvc", "cvv", "cardnumber", "ssn", "auth", "session", "sid", "key"];
+        IS.contains(&n.as_str())
+    }
+}
+
+/// A name's letters and digits, in lower case.
+fn bare(name: &str) -> String {
+    name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase()
+}
+
+/// Whether a name says plainly that its value is a secret (a password, a token, a secret, an API key...).
+fn plainly_secret(name: &str) -> bool {
+    let n = bare(name);
     const HAS: &[&str] = &[
         "password",
         "passwd",
@@ -25,9 +43,7 @@ pub fn secret_name(name: &str) -> bool {
         "sessionid",
         "privatekey",
     ];
-    const IS: &[&str] =
-        &["pass", "pwd", "pw", "otp", "pin", "cvc", "cvv", "cardnumber", "ssn", "auth", "session", "sid", "key"];
-    HAS.iter().any(|h| n.contains(h)) || IS.contains(&n.as_str())
+    HAS.iter().any(|h| n.contains(h))
 }
 
 /// A header's value as shown: a cookie's names without their values, an authorization's scheme without its
@@ -58,21 +74,43 @@ pub fn header(name: &str, value: &str) -> String {
     }
 }
 
-/// A JSON value with its secret fields hidden, at any depth.
-fn hide_json(v: &mut Value) {
+/// A JSON value with the fields `secret` names hidden, at any depth: whether one was.
+fn hide_json(v: &mut Value, secret: fn(&str) -> bool) -> bool {
+    let mut hid = false;
     match v {
         Value::Object(o) => {
             for (k, v) in o.iter_mut() {
-                if secret_name(k) && !v.is_object() && !v.is_array() {
+                if secret(k) && !v.is_object() && !v.is_array() {
                     *v = Value::String(HIDDEN.into());
+                    hid = true;
                 } else {
-                    hide_json(v);
+                    hid |= hide_json(v, secret);
                 }
             }
         }
-        Value::Array(a) => a.iter_mut().for_each(hide_json),
+        Value::Array(a) => {
+            for v in a.iter_mut() {
+                hid |= hide_json(v, secret);
+            }
+        }
         _ => {}
     }
+    hid
+}
+
+/// A JSON body with the fields `secret` names hidden; none (not JSON) or as it came (nothing hidden) otherwise.
+fn json_body(text: &str, secret: fn(&str) -> bool) -> Option<String> {
+    let t = text.trim_start();
+    if !t.starts_with('{') && !t.starts_with('[') {
+        return None;
+    }
+    let mut v = serde_json::from_str::<Value>(text).ok()?;
+    Some(if hide_json(&mut v, secret) { serde_json::to_string(&v).unwrap_or_default() } else { text.to_string() })
+}
+
+/// An answer's body as shown: a JSON body's fields named plainly as a secret hidden; any other as it came.
+pub fn answer(text: &str) -> String {
+    json_body(text, plainly_secret).unwrap_or_else(|| text.to_string())
 }
 
 /// A multipart form with the content of each part whose name is a secret hidden.
@@ -101,15 +139,10 @@ fn hide_multipart(body: &str) -> String {
     out.concat()
 }
 
-/// A body (sent, or answered) as shown: the secret fields of a JSON body, a form and a multipart form hidden; any
-/// other as it is.
+/// A body sent, as shown: the secret fields of a JSON body, a form and a multipart form hidden; any other as it is.
 pub fn body(text: &str, content_type: &str) -> String {
-    let t = text.trim_start();
-    if (t.starts_with('{') || t.starts_with('['))
-        && let Ok(mut v) = serde_json::from_str::<Value>(text)
-    {
-        hide_json(&mut v);
-        return serde_json::to_string(&v).unwrap_or_default();
+    if let Some(shown) = json_body(text, secret_name) {
+        return shown;
     }
     let ct = content_type.to_ascii_lowercase();
     if ct.contains("multipart/form-data") {
@@ -182,7 +215,22 @@ mod tests {
                 && !shown.contains("placeholder-j"),
             "{shown}"
         );
-        // Prose is no form.
+        // Prose is no form; a JSON body with nothing to hide is as it came.
         assert_eq!(body("a = b and password = c", ""), "a = b and password = c");
+        assert_eq!(body(r#"{"z": 1, "a": 2}"#, ""), r#"{"z": 1, "a": 2}"#);
+    }
+
+    #[test]
+    fn an_answer_hides_only_what_is_plainly_a_secret_and_is_otherwise_as_it_came() {
+        let plain = r#"{"key": "row-7", "session": {"title": "Monday"}, "pin": 3, "items": [1, 2]}"#;
+        assert_eq!(answer(plain), plain);
+        let signed = answer(r#"{"user": "ann", "access_token": "placeholder-k", "refresh_token": "placeholder-l"}"#);
+        let v: Value = serde_json::from_str(&signed).expect("json");
+        assert_eq!((v["user"].as_str(), v["access_token"].as_str()), (Some("ann"), Some(HIDDEN)));
+        assert!(!signed.contains("placeholder-"), "{signed}");
+        // Every one is hidden, wherever it is: not only the first found.
+        let many = answer(r#"[{"password": "placeholder-m"}, {"n": 1}, {"secret": "placeholder-n"}]"#);
+        assert!(!many.contains("placeholder-") && many.matches(HIDDEN).count() == 2, "{many}");
+        assert_eq!(answer("<p>password: shown as the page has it</p>"), "<p>password: shown as the page has it</p>");
     }
 }

@@ -192,7 +192,10 @@ async fn casting_one(
                     });
                 }
                 // Another document (the page's renderer may be another: back from the cache, a crash): the cast is
-                // begun again there.
+                // begun again there. Kept for the page back from the back-forward cache: drives of a cross-site Back
+                // without it showed the right page on both renderers once each picture had a key of its own, but in
+                // none did the page come from that cache, so the freeze first seen there was not seen again either
+                // way. It costs one stop and start of the cast for each document.
                 Ok(e) if e.session.as_deref() == Some(&on.page.session)
                     && (e.method == "Page.frameNavigated" && e.params["frame"]["parentId"].is_null()
                         || e.method == "Inspector.targetCrashed") => return,

@@ -231,7 +231,7 @@ impl Tool for BrowserTool {
             ),
             Which::Request => (
                 "browser_request",
-                "One request of the current page whole: its headers both ways, what was sent, and its response's body. The values that sign in are hidden: cookies, authorization, API keys and tokens, and the password, token and key fields of a form or a JSON body (their names are kept).",
+                "One request of the current page whole: its headers both ways, what was sent, and its response's body. The values that sign in are hidden (their names kept): cookies, authorization, API keys and tokens, the password, token and key fields of a form or JSON body sent, and an answer's JSON fields named as a password, token or secret.",
                 schema(json!({"n": {"type": "integer", "description": "Its number in browser_network."}}), &["n"]),
             ),
             Which::Emulate => (
@@ -1236,7 +1236,7 @@ async fn request(live: &Live, page: &Page, args: &Value) -> Result<String, Strin
                 } else {
                     body.to_string()
                 };
-                let text = super::secrets::body(&text, &r.mime);
+                let text = super::secrets::answer(&text);
                 out.push_str(&format!(
                     "Body ({} {}):\n{}\n",
                     r.mime,
