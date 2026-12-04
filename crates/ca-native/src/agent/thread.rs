@@ -709,13 +709,14 @@ fn scrolled_to(ui: Ui, r: Rect, size: Option<floem::kurbo::Size>, hand: bool) {
     // A scroll view built again while read back, being laid out: its moves are its own until it is where it was read.
     if let Some(at) = f.restore.get_untracked() {
         if !hand {
-            let first = f.seen.get_untracked() <= 0.0;
+            let (first, old) = (f.seen.get_untracked() <= 0.0, f.top.get_untracked());
             change(f.top, r.y0);
             change(f.seen, r.height());
             // Where the scroll view holds a viewport sent there: at the place, or at the end of a list too short for
-            // it. Its first viewport is at the top. Anywhere else, something else moved it (a view given the keys and
+            // it. Its first viewport is at the top; one that only changed size (the box's draft wrapped, the view
+            // given its size late) did not move. Anywhere else, something else moved it (a view given the keys and
             // panned to, the place kept from what was put above): the place is gone back to no more.
-            let held = (r.y0 - at.min(laid - r.height()).max(0.0)).abs() < 1.0;
+            let held = (r.y0 - at.min(laid - r.height()).max(0.0)).abs() < 1.0 || (r.y0 - old).abs() < 0.5;
             if (r.y0 - at).abs() < 1.0 || !(first || held) {
                 f.restore.set(None);
             }
@@ -2163,6 +2164,9 @@ mod tests {
         assert_eq!(sent_since(f, n), Some(2000.0));
         scrolled_to(ui, viewport(900.0, 600.0), laid_out(1500.0), false);
         assert!(!f.stick.get_untracked(), "a viewport held at the first pass's end is not the person going there");
+        // The viewport made shorter at that top meanwhile (the box's draft wraps a pass late): still gone back to.
+        scrolled_to(ui, viewport(900.0, 580.0), laid_out(1500.0), false);
+        assert_eq!(f.restore.get_untracked(), Some(2000.0));
         // Wrapped, 5600 high: there at last.
         let (n, _) = f.to.get_untracked();
         list_laid(ui, 5600.0);
