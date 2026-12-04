@@ -209,6 +209,11 @@ impl Scroll {
     /// Code Arena: the same, told also whether the person moved the viewport (their wheel or touchpad, the scroll
     /// bar dragged or its track pressed) rather than the app (a scroll to, a view panned to as it takes the focus, a
     /// clamp to a new size), so a view that follows its end stops only for the person.
+    ///
+    /// Only the wheel and the scroll bar are marked so. Keys (PageUp, Home, the arrows) and a selection dragged past
+    /// an edge do not scroll a view here; one that comes to (through `scroll_to`, `scroll_delta` or its own handling)
+    /// must move the viewport within `by_person`, or the view told must take it for the person's itself: otherwise it
+    /// is told as the app's, and a view that follows its end goes back to it.
     pub fn on_scroll_by(mut self, onscroll: impl Fn(Rect, bool) + 'static) -> Self {
         self.onscroll = Some(Box::new(onscroll));
         self
@@ -1120,5 +1125,92 @@ pub trait ScrollExt {
 impl<T: IntoView + 'static> ScrollExt for T {
     fn scroll(self) -> Scroll {
         scroll(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::context::{EventCx, UpdateCx};
+    use crate::keyboard::Modifiers;
+    use crate::pointer::{PointerButton, PointerInputEvent, PointerMoveEvent, PointerWheelEvent};
+    use crate::views::empty;
+
+    /// Code Arena: a scroll view 200 by 100 over content 1000 high, at its top, and what each move told it: whether
+    /// the person made it.
+    fn laid_out() -> (Scroll, Rc<RefCell<Vec<bool>>>) {
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let mut s = scroll(empty()).on_scroll_by({
+            let told = told.clone();
+            move |_, by_hand| told.borrow_mut().push(by_hand)
+        });
+        s.total_rect = Rect::new(0.0, 0.0, 200.0, 100.0);
+        s.content_rect = s.total_rect;
+        s.child_size = Size::new(200.0, 1000.0);
+        s.child_viewport = s.total_rect;
+        (s, told)
+    }
+
+    fn press(pos: Point) -> Event {
+        Event::PointerDown(PointerInputEvent {
+            pos,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::default(),
+            count: 1,
+        })
+    }
+
+    #[test]
+    fn the_persons_wheel_and_scroll_bar_are_told_as_theirs_and_the_apps_moves_are_not() {
+        let (mut s, told) = laid_out();
+        let mut state = AppState::new(s.id());
+        let taken = |told: &Rc<RefCell<Vec<bool>>>| std::mem::take(&mut *told.borrow_mut());
+
+        // The wheel or the touchpad.
+        let wheel = Event::PointerWheel(PointerWheelEvent {
+            pos: Point::new(50.0, 50.0),
+            delta: Vec2::new(0.0, 40.0),
+            modifiers: Modifiers::default(),
+        });
+        s.event_after_children(&mut EventCx { app_state: &mut state }, &wheel);
+        assert_eq!(taken(&told), [true]);
+        assert_eq!(s.child_viewport.y0, 40.0);
+
+        // A scroll to, right after: the app's.
+        s.update(
+            &mut UpdateCx { app_state: &mut state },
+            Box::new(ScrollState::ScrollTo(Point::new(0.0, 0.0))),
+        );
+        assert_eq!(taken(&told), [false]);
+
+        // The scroll bar's track pressed below its handle (the handle is 10 px at the top), and its handle then
+        // dragged: the person's.
+        s.event_before_children(
+            &mut EventCx { app_state: &mut state },
+            &press(Point::new(195.0, 80.0)),
+        );
+        assert_eq!(taken(&told), [true]);
+        s.event_before_children(
+            &mut EventCx { app_state: &mut state },
+            &Event::PointerMove(PointerMoveEvent {
+                pos: Point::new(195.0, 90.0),
+                modifiers: Modifiers::default(),
+            }),
+        );
+        assert_eq!(taken(&told), [true]);
+        s.held = BarHeldState::None;
+
+        // A view panned to (as it takes the keys), and a clamp to a new size (what `compute_layout` does once the
+        // child is laid out 50 high; nothing is laid out here): the app's.
+        s.pan_to_visible(&mut state, Rect::new(0.0, 20.0, 200.0, 40.0));
+        assert_eq!(taken(&told), [false]);
+        assert_eq!(s.child_viewport.y0, 20.0);
+        s.child_size = Size::new(200.0, 50.0);
+        s.clamp_child_viewport(&mut state, s.child_viewport);
+        assert_eq!(taken(&told), [false]);
+        assert_eq!(s.child_viewport.y0, 0.0);
     }
 }

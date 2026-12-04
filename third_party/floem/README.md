@@ -68,5 +68,8 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   and a press on the scroll bar is not passed on to the app, so the chat's thread took every move up for the person
   reading back and stopped following its end: when an Edit box in it took the keys, when it was clamped to a height
   told late, when its scroll view was built again at its top (its dock group showing another view and it again).
+  Only the wheel and the scroll bar are marked the person's: a key or a selection dragged past an edge that comes to
+  scroll a view must move it within `by_person`, or it is told as the app's (and a followed thread goes back to its
+  end). `src/views/scroll.rs`'s tests pin which moves are told as whose.
 
 Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the same.

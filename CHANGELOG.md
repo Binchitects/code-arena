@@ -130,8 +130,9 @@ Sections used:
   touchpad, the scroll bar). Before, any move up did: showing the Agent's dock group another view (Sessions, the
   plan) and the Agent again, or moving or docking the Agent, left the thread at its top, unfollowed; an Edit box
   taking the keys, or the thread held to a height told late, stopped it too. Built again, the thread now goes back
-  to its end and follows on, or, read back, to where it was read. Going to a quote's answer that is out of view
-  still keeps the person there.
+  to its end and follows on, or, read back, to where it was read, however late what is above it is laid out. A box
+  that takes the keys while no turn runs (an Edit box under a long answer) stays seen until the thread grows. Going
+  to a quote's answer the thread moves to still keeps the person there; one already in view leaves it following.
 
 ## v0.8.0 (2026-12-01)
 
