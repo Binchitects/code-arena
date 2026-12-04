@@ -73,7 +73,7 @@ Sections used:
   processes hold open of deleted files: watched while its interpreter lives, between calls too, and an interpreter
   that grows it past that is stopped and the folder emptied; a folder a killed session left is removed at the next
   session's first safe run) and its own shared memory (a tmpfs of at most 256 MiB on Linux), reads the project read-only and the interpreter's own files but none of the
-  person's secrets (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.qwen`, keyrings, browsers' profiles, Code
+  person's secrets (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.cache`, `~/.qwen`, keyrings, browsers' profiles, Code
   Arena's own folders and more), gets no variable that looks like a key, has no `import arena`, and is held to
   1 GiB of address space and 120 s of CPU for each process, files of 100 MiB, 64 processes and 256 open files
   (`tools.codeMemoryMb` and the others only lower them, a project's settings never raise them, and the tool's
@@ -138,6 +138,10 @@ Sections used:
 
 ### :bug: Bugs fixed
 
+- **A call that was refused, denied or failed reads back so.** A thread read back after a start drew such a call
+  (one plan mode or a kept rule refused, a safe run with no sandbox, a tool that failed) as done, with a check:
+  only the person's "no" and calls that never ended kept their status. Each call's status is now kept with its
+  result when its turn ends, for every tool.
 - A goal's step limit now holds from its first turn, and for the person's own messages while it is worked
   on. A turn that reaches it ends well, with its steps counted, and the goal ends on its budget; before, the
   turn failed and the goal was paused as if stopped, its steps not counted, and `-p` exited 1.
