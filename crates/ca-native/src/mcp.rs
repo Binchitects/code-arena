@@ -1,7 +1,8 @@
 //! The MCP servers: the status bar's plug with how many are connected of how many (in the warning colours while one
 //! is down), and the MCP servers dialog it opens (also MCP: List Servers): each server with a dot for where it
 //! stands, what it says (its tools, or why it is not connected), where it is reached, when it is tried again by
-//! itself, and Try again; at the foot, which settings turn Arena's tools and Core Intel's on and off.
+//! itself, the MCP revision a connected one speaks, and Try again; at the foot, Context7's docs turned on and off
+//! (`mcp.context7`, for new sessions), and which settings turn Arena's tools and Core Intel's on and off.
 //!
 //! The servers come in the driver's `servers` (asked when the session is said, and said again by the driver
 //! whenever one changes); Try again sends `servers_retry{name}`, Try All Again `servers_retry{}`.
@@ -49,6 +50,8 @@ pub struct Server {
     pub error: Option<String>,
     /// When it is tried again by itself, in ms since 1970.
     pub next_try: Option<u64>,
+    /// The MCP revision agreed with it, once connected (none: it did not say).
+    pub protocol: Option<String>,
 }
 
 impl Server {
@@ -66,6 +69,7 @@ impl Server {
             tools: v["tools"].as_u64().unwrap_or(0),
             error: v["error"].as_str().map(str::to_string),
             next_try: v["next_try"].as_u64(),
+            protocol: v["protocol"].as_str().map(str::to_string),
         })
     }
 
@@ -74,8 +78,13 @@ impl Server {
         let why = self.error.clone().unwrap_or_default();
         match self.state {
             Stands::Connecting => "Connecting…".into(),
-            Stands::Connected if self.tools == 1 => "Connected: 1 tool".into(),
-            Stands::Connected => format!("Connected: {} tools", self.tools),
+            Stands::Connected => {
+                let tools = if self.tools == 1 { "1 tool".to_string() } else { format!("{} tools", self.tools) };
+                match &self.protocol {
+                    Some(p) => format!("Connected: {tools} · MCP {p}"),
+                    None => format!("Connected: {tools}"),
+                }
+            }
             Stands::Unavailable if why.is_empty() => "Not available here".into(),
             Stands::Unavailable => format!("Not available here: {why}"),
             Stands::Failed if why.is_empty() => "Not connected".into(),
@@ -257,7 +266,36 @@ fn row(ui: Ui, send: Send, s: Server) -> AnyView {
 }
 
 /// The words at the dialog's foot: what turns the Arena's own servers on and off, and where the person's own are.
-pub const NOTE: &str = "Arena's tools and Core Intel's are turned on and off by the settings mcp.arenaTools and mcp.coreIntelTools. Your own servers are under mcpServers in settings.json.";
+pub const NOTE: &str = "Arena's tools and Core Intel's are turned on and off by the settings mcp.arenaTools and mcp.coreIntelTools, Context7's by mcp.context7 (its key, optional: CONTEXT7_API_KEY). Your own servers are under mcpServers in settings.json.";
+
+/// Context7's line at the dialog's foot: what it is, whether it is on, and the button that turns it on or off (for
+/// the sessions begun from then on).
+fn context7(ui: Ui, send: Send) -> AnyView {
+    let t = ui.colors;
+    let on = move || crate::settings::flag(ui, "mcp.context7", None);
+    let words = move || {
+        if on() {
+            "Context7 is on: new sessions look up libraries' and APIs' current docs at context7.com.".to_string()
+        } else {
+            "Context7: libraries' and APIs' current docs for the model, from context7.com. Off.".to_string()
+        }
+    };
+    h_stack((
+        label(words).style(move |s| {
+            s.flex_grow(1.0_f32).min_width(0.0).font_size(12.0).color(t.get().desc).text_overflow(TextOverflow::Wrap)
+        }),
+        dyn_container(on, move |is_on| {
+            let send = send.clone();
+            let title = if is_on { "Turn Off" } else { "Turn On" };
+            button(t, title, false, move || {
+                send(json!({"type": "set_setting", "key": "mcp.context7", "value": !is_on}))
+            })
+            .into_any()
+        }),
+    ))
+    .style(|s| s.gap(8.0).items_center().width_full())
+    .into_any()
+}
 
 /// The dialog's box, for the servers as they are now.
 fn dialog(ui: Ui, send: Send, all: Vec<Server>) -> AnyView {
@@ -286,6 +324,7 @@ fn dialog(ui: Ui, send: Send, all: Vec<Server>) -> AnyView {
         label(move || format!("{on} of {total} connected"))
             .style(move |s| s.color(t.get().desc).apply_if(total == 0, |s| s.hide())),
         list,
+        context7(ui, send.clone()),
         label(|| NOTE)
             .style(move |s| s.font_size(12.0).line_height(1.4).color(t.get().desc).text_overflow(TextOverflow::Wrap)),
         buttons,
@@ -372,6 +411,8 @@ mod tests {
         assert_eq!(s.status_line(), "Connected: 12 tools");
         let s = server(json!({"name": "a", "state": "connected", "tools": 1}));
         assert_eq!(s.status_line(), "Connected: 1 tool");
+        let s = server(json!({"name": "a", "state": "connected", "tools": 2, "protocol": "2025-11-25"}));
+        assert_eq!(s.status_line(), "Connected: 2 tools · MCP 2025-11-25");
         let s = server(json!({"name": "a", "state": "failed", "error": "refused"}));
         assert_eq!(s.status_line(), "Not connected: refused");
         assert!(s.may_retry());

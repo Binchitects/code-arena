@@ -111,13 +111,19 @@ impl Keyring {
 
     /// The call that reads a machine's sign-in: what it says is [`secret`]'s text.
     pub fn lookup(self, key: &str) -> Call {
+        self.lookup_in(SERVICE, "vm", key)
+    }
+
+    /// The call that reads a secret kept under `service`, its `attribute` (Secret Service's; the Keychain's account
+    /// and the vault's user name are `key` alone) being `key`: what it says is the secret.
+    pub fn lookup_in(self, service: &str, attribute: &str, key: &str) -> Call {
         match self {
-            Keyring::Secret => Call::new("secret-tool", &["lookup", "service", SERVICE, "vm", key]),
-            Keyring::Keychain => Call::new("security", &["find-generic-password", "-s", SERVICE, "-a", key, "-w"]),
+            Keyring::Secret => Call::new("secret-tool", &["lookup", "service", service, attribute, key]),
+            Keyring::Keychain => Call::new("security", &["find-generic-password", "-s", service, "-a", key, "-w"]),
             Keyring::Vault => {
                 Call::new("powershell", &["-NoProfile", "-NonInteractive", "-Command", "-"]).input(format!(
                     "{VAULT}$c = $v.Retrieve({}, {}); $c.RetrievePassword(); [Console]::Out.Write($c.Password)\n",
-                    ps_quote(SERVICE),
+                    ps_quote(service),
                     ps_quote(key)
                 ))
             }

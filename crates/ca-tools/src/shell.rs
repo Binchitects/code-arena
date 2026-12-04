@@ -82,6 +82,7 @@ pub const HIDDEN_VARS: &[&str] = &[
     "OPENROUTER_API_KEY",
     "MISTRAL_API_KEY",
     "OLLAMA_API_KEY",
+    "CONTEXT7_API_KEY",
 ];
 
 /// The shell and the flag that hands it a command line.
