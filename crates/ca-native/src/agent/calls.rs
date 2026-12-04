@@ -876,6 +876,7 @@ mod tests {
         let words: Vec<String> = chips(&calls.iter().collect::<Vec<_>>()).iter().map(chip_words).collect();
         assert_eq!(words, ["cart.rs +4 \u{2212}1"], "one per file, a failed edit's none");
     }
+
     #[test]
     fn a_read_or_an_edit_has_a_chip_of_its_file_and_lines() {
         let read = call("read_file", json!({"path": "src/a.ts", "offset": 12, "limit": 3}));

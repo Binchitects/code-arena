@@ -300,19 +300,19 @@ struct Read {
     subject: String,
 }
 
-/// The calls of a kept answer's step, as the faces show them: each with what it was asked with, its result's start
-/// (the message after it that answers its id) and, for a call of this run, how it ended.
 /// Whether a `run_shell` command ended well, as its result's head says (`ca_tools::shell`): "Exit code 0" did,
 /// another code, a signal or its time limit did not; none for a result with no such head (a job started, which ran
 /// well as a call).
 fn shell_ended_well(content: &str) -> Option<bool> {
     let head = content.lines().next().unwrap_or("");
-    if let Some(code) = head.strip_prefix("Exit code ") {
+    if let Some(code) = head.strip_prefix(ca_tools::EXIT_CODE) {
         return Some(code.split(':').next().map(str::trim) == Some("0"));
     }
     (head == "Ended by a signal" || head.starts_with("Stopped after ")).then_some(false)
 }
 
+/// The calls of a kept answer's step, as the faces show them: each with what it was asked with, its result's start
+/// (the message after it that answers its id) and, for a call of this run, how it ended.
 fn kept_calls(
     step: &ca_llm::Message,
     after: &[ca_session::Stored],
