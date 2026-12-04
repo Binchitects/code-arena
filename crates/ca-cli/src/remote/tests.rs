@@ -269,9 +269,16 @@ async fn a_port_of_the_host_s_is_forwarded_here_and_its_link_rewritten() {
             });
         }
     });
-    let (local, child) = h.ssh.forward(&target(), port).await.expect("forwarded");
+    // Another program here took the first port picked before ssh could bind it (it answers nobody): the forward
+    // is not taken for open by the port being taken, and another port is tried.
+    let other = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let theirs = other.local_addr().expect("addr").port();
+    let mut picks = vec![theirs];
+    let pick = move |wanted| picks.pop().or_else(|| free_port(wanted));
+    let (local, child) = h.ssh.forward_from(&target(), port, pick).await.expect("forwarded");
     // The host's port is taken here (the host is this machine): another is given.
     assert_ne!(local, port);
+    assert_ne!(local, theirs, "the port another program holds is not the forward's");
     let mut c = tokio::net::TcpStream::connect(("127.0.0.1", local)).await.expect("connects");
     c.write_all(b"ping\n").await.expect("write");
     let mut got = String::new();
@@ -283,7 +290,24 @@ async fn a_port_of_the_host_s_is_forwarded_here_and_its_link_rewritten() {
     let url = format!("http://localhost:{port}/app?x=1#top");
     assert_eq!(local_port(&url), Some(port));
     assert_eq!(forwarded_url(&url, local), format!("http://127.0.0.1:{local}/app?x=1#top"));
+    assert!(h.runs().contains(&format!("-L 127.0.0.1:{theirs}:localhost:{port}")), "{}", h.runs());
     assert!(h.runs().contains(&format!("-L 127.0.0.1:{local}:localhost:{port}")), "{}", h.runs());
+    drop(other);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forward_whose_ports_here_are_all_taken_says_so_and_one_refused_is_not_tried_again() {
+    let h = host();
+    let other = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let theirs = other.local_addr().expect("addr").port();
+    let e = h.ssh.forward_from(&target(), 9, |_| Some(theirs)).await.expect_err("taken");
+    assert!(e.contains("was taken") && e.contains("Address already in use"), "{e}");
+    assert_eq!(h.runs().lines().count(), FORWARD_TRIES, "{}", h.runs());
+    std::fs::write(h.dir.path().join("deny"), "").expect("deny");
+    let e = h.ssh.forward_from(&target(), 9, |_| Some(theirs)).await.expect_err("refused");
+    assert!(e.contains("ssh-copy-id"), "{e}");
+    assert_eq!(h.runs().lines().count(), FORWARD_TRIES + 1, "a refused sign-in is tried once: {}", h.runs());
+    drop(other);
 }
 
 #[test]

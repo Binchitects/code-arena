@@ -10,7 +10,9 @@
 //!   over ssh to `~/.code-arena/bin/code-arena-VERSION`, its SHA-256 checked there before it is put in place.
 //!   Nothing is ever downloaded on the host.
 //! - start: `code-arena ide --stdio` on the host (`remote_face.rs`), its input and output the link.
-//! - forward: `ssh -N -L` for a port of the host's localhost, at the same port here when it is free.
+//! - forward: `ssh -L` for a port of the host's localhost, at the same port here when it is free. It is open once the
+//!   host's command says so: ssh binds its local forwards before it runs the command (`ExitOnForwardFailure`: or
+//!   ends), so the words prove the port here is ssh's, not another program's that took it first.
 //! - fetch: a file of the host's copied here (`cat`), to be opened here.
 //!
 //! `CODE_ARENA_SSH` names another ssh program (a test's).
@@ -340,29 +342,68 @@ impl Ssh {
     /// The host's `remote_port` on its localhost, here at 127.0.0.1: at the same port when it is free, else any.
     /// The forward lasts as long as the process returned is kept.
     pub async fn forward(&self, t: &Target, remote_port: u16) -> Result<(u16, tokio::process::Child), String> {
-        let local = free_port(remote_port).ok_or("No port is free here for the forward.")?;
-        let mut c = self.base();
-        c.args(["-N", "-o", "ExitOnForwardFailure=yes", "-L", &format!("127.0.0.1:{local}:localhost:{remote_port}")]);
-        c.args(t.args());
-        let mut child = c.spawn().map_err(|e| self.not_started(&e).text)?;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(CONNECT_TIMEOUT + 5);
-        loop {
-            // Open once ssh listens there: seen by the port being taken, not by a connection (which would reach
-            // the host's program for nothing).
-            if std::net::TcpListener::bind(("127.0.0.1", local)).is_err() {
-                return Ok((local, child));
+        self.forward_from(t, remote_port, free_port).await
+    }
+
+    /// The same, its port here picked by `pick`: a port another program took before ssh could bind it is given up
+    /// for another, a few times at most; any other end is said as it is (a sign-in refused is never tried again).
+    async fn forward_from(
+        &self,
+        t: &Target,
+        remote_port: u16,
+        mut pick: impl FnMut(u16) -> Option<u16>,
+    ) -> Result<(u16, tokio::process::Child), String> {
+        let mut taken = String::new();
+        for _ in 0..FORWARD_TRIES {
+            let local = pick(remote_port).ok_or("No port is free here for the forward.")?;
+            match self.forward_at(t, local, remote_port).await {
+                Ok(child) => return Ok((local, child)),
+                Err(f) if f.why == Why::PortTaken => taken = f.text,
+                Err(f) => return Err(f.text),
             }
-            if let Ok(Some(_)) = child.try_wait() {
+        }
+        Err(taken)
+    }
+
+    /// `ssh -L 127.0.0.1:local:localhost:remote_port`, once the host's command says it runs (the forward is bound
+    /// by then); its input is kept open, which keeps the command waiting.
+    async fn forward_at(&self, t: &Target, local: u16, remote_port: u16) -> Result<tokio::process::Child, Failed> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+        let mut c = self.base();
+        c.stdin(Stdio::piped());
+        c.args(["-o", "ExitOnForwardFailure=yes", "-L", &format!("127.0.0.1:{local}:localhost:{remote_port}")]);
+        c.args(t.args()).arg(format!("echo {FORWARD_OPEN}; exec cat"));
+        let mut child = c.spawn().map_err(|e| self.not_started(&e))?;
+        let stdout = child.stdout.take().ok_or_else(|| Failed::new(Why::Other, "ssh gave no output"))?;
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        // What a login's files print before it is passed over.
+        let open = async {
+            while let Ok(Some(l)) = lines.next_line().await {
+                if l.trim() == FORWARD_OPEN {
+                    return true;
+                }
+            }
+            false
+        };
+        match tokio::time::timeout(Duration::from_secs(CONNECT_TIMEOUT + 5), open).await {
+            Ok(true) => {
+                // Read to its end, so nothing the host says later fills the pipe.
+                tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+                Ok(child)
+            }
+            Ok(false) => {
+                let code =
+                    tokio::time::timeout(Duration::from_secs(2), child.wait()).await.ok().and_then(|s| s.ok()?.code());
                 let mut err = String::new();
                 if let Some(mut e) = child.stderr.take() {
-                    let _ = tokio::io::AsyncReadExt::read_to_string(&mut e, &mut err).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(2), e.read_to_string(&mut err)).await;
                 }
-                return Err(why_not(t, Some(255), &err).text);
+                Err(why_not(t, code, &err))
             }
-            if tokio::time::Instant::now() > deadline {
-                return Err(format!("The forward to {}:{remote_port} did not open in time.", t.label()));
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            Err(_) => Err(Failed::new(
+                Why::Unreachable,
+                format!("The forward to {}:{remote_port} did not open in time.", t.label()),
+            )),
         }
     }
 
@@ -400,6 +441,8 @@ pub enum Why {
     NoSsh,
     /// The host has no Code Arena of this version to run, and none was put there.
     NoProgram,
+    /// The port here a forward was to listen on was taken first by another program.
+    PortTaken,
     /// Anything else ssh or the host said.
     Other,
 }
@@ -454,6 +497,9 @@ pub fn why_not(t: &Target, code: Option<i32>, stderr: &str) -> Failed {
                  agent (ssh-add), or set one up with ssh-copy-id {host}, then Reconnect."
             ),
         );
+    }
+    if ssh_s && (has("address already in use") || has("cannot listen to port")) {
+        return Failed::new(Why::PortTaken, format!("A port here for {host}'s forward was taken: {last}"));
     }
     if ssh_s && (has("could not resolve hostname") || has("name or service not known")) {
         return Failed::new(Why::Unreachable, format!("{host} is not a host this computer can find: {last}"));
@@ -602,6 +648,12 @@ pub fn what_to_install(t: &Target, p: &Probe, dirs: &[PathBuf]) -> String {
         }
     }
 }
+
+/// What the forward's command on the host says once it runs.
+const FORWARD_OPEN: &str = "ca_forward_open";
+
+/// How many ports here a forward tries when each was taken before ssh bound it.
+const FORWARD_TRIES: usize = 3;
 
 /// A port here for a forward: `wanted` when it is free on 127.0.0.1, else one the system gives.
 fn free_port(wanted: u16) -> Option<u16> {

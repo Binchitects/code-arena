@@ -80,8 +80,9 @@ Sections used:
     the changes cannot be saved instead of closing with them.
   - What would have acted on the host's desktop is done here: an attached file is sent as its bytes, a picture
     or a sound opens from a copy fetched here (a folder says why it cannot) into a folder only you may read, a
-    link to the host's localhost (a dev server's, with or without a port) opens through an `ssh -L` forward,
-    and the Ports view says the folder is on the host. A second `--ssh` launch on the same host and folder
+    link to the host's localhost (a dev server's, with or without a port) opens through an `ssh -L` forward
+    once the host says it runs (so a port here another program took first is never opened for it: another is
+    tried), and the Ports view says the folder is on the host. A second `--ssh` launch on the same host and folder
     raises the window open on it, whatever window holds the desktop's guard; a window opened on the host's
     home is found by `~` too.
   - The host is not trusted with this computer's files: a file is sent only when you dropped, pasted or picked

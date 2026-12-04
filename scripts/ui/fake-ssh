@@ -1,7 +1,8 @@
 #!/bin/sh
 # A stand-in for ssh, for tests and the UI harness: the "host" is this machine. It takes ssh's options as Code Arena
 # gives them, runs the remote command here in sh with HOME set to FAKE_SSH_HOME (never the real home), and for
-# `-N -L [bind:]LOCAL:HOST:PORT` relays LOCAL here to HOST:PORT (perl, which the build and UI images have).
+# `-L [bind:]LOCAL:HOST:PORT` relays LOCAL here to HOST:PORT (perl, which the build and UI images have). As ssh does,
+# it listens there before it runs the command (`-N`: none), and ends with a bind's words when it cannot.
 #
 #   FAKE_SSH_HOME   the host's home (required)
 #   FAKE_SSH_LOG    each run's arguments are appended to it, one run a line
@@ -30,18 +31,22 @@ if [ -n "${FAKE_SSH_DENY:-}" ] && [ -e "$FAKE_SSH_DENY" ]; then
   echo "$dest: Permission denied (publickey)." >&2
   exit 255
 fi
-if [ "$nocmd" = 1 ]; then
-  [ -n "$forward" ] || exit 0
+if [ -n "$forward" ]; then
   # [bind:]LOCAL:HOST:PORT
+  cmd=""
+  [ "$nocmd" = 1 ] || cmd="$*"
   set -- $(echo "$forward" | tr ':' ' ')
   [ $# -eq 4 ] && shift
   lport=$1 rhost=$2 rport=$3
   [ "$rhost" = localhost ] && rhost=127.0.0.1
+  cd "$FAKE_SSH_HOME" || exit 255
   exec perl -MIO::Socket::INET -e '
-    my ($lp, $rh, $rp) = @ARGV;
+    my ($lp, $rh, $rp, $cmd, $home) = @ARGV;
     my $l = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $lp, Listen => 16, ReuseAddr => 1)
       or do { print STDERR "bind [127.0.0.1]:$lp: $!\n"; exit 255 };
     $SIG{CHLD} = "IGNORE";
+    if ($cmd ne "" && fork == 0) { close $l; $ENV{HOME} = $home; exec "sh", "-c", $cmd }
+    close STDIN; open STDIN, "<", "/dev/null";
     while (my $c = $l->accept) {
       if (fork == 0) {
         my $r = IO::Socket::INET->new(PeerAddr => $rh, PeerPort => $rp) or exit 1;
@@ -51,8 +56,9 @@ if [ "$nocmd" = 1 ]; then
         exit 0;
       }
       close $c;
-    }' "$lport" "$rhost" "$rport"
+    }' "$lport" "$rhost" "$rport" "$cmd" "$FAKE_SSH_HOME"
 fi
+[ "$nocmd" = 1 ] && exit 0
 # ssh gives the host's shell the command's words joined by spaces; the session starts in the home folder.
 cd "$FAKE_SSH_HOME" || exit 255
 HOME=$FAKE_SSH_HOME exec sh -c "$*"
