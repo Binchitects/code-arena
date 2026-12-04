@@ -19,8 +19,9 @@ can reach the network.
 Those that look are reading tools: they run in every mode (plan mode too), never ask, and never start the browser.
 Those that act ask as a command does, unless a kept rule or the mode lets them run. Every call's subject is the
 page's address (the one it opens, else the current page's), so a rule such as `browser_*(http://localhost:*)` lets
-the browser act on your own machine without asking, and nothing else. A call asked about on one origin is refused if
-the page went to another origin before it ran. An address's user part (`http://localhost:1@evil.example/`) is not
+the browser act on your own machine without asking, and nothing else. The page and its address are put in when the
+call is asked about, never taken from the model: the call runs on that page (whichever is current by then), and is
+refused if that page closed or went to another address before it ran. An address's user part (`http://localhost:1@evil.example/`) is not
 its host: the subject is the host the browser goes to.
 
 | tool | kind | what it does |
@@ -37,9 +38,9 @@ its host: the subject is the host the browser goes to.
 | `browser_wait_for {text, timeout_ms?}` | looks | Waits for a text on the page (10 s unless said, 60 s at most). |
 | `browser_eval {function}` | acts | Runs JavaScript (a function called and awaited, or an expression) and gives its result as JSON. |
 | `browser_console {level?, all?, last?}` | looks | What the page logged and threw, and what the browser said of it, since it last loaded. |
-| `browser_network {filter?, kind?, failed?, all?}`, `browser_request {n}` | looks | The page's requests, then one whole: headers both ways, what was sent, the response's body. |
+| `browser_network {filter?, kind?, failed?, all?}`, `browser_request {n}` | looks | The page's requests, then one whole: headers both ways, what was sent, the response's body. What signs in is hidden (its name kept): the values of Cookie, Set-Cookie, Authorization, API key and token headers, and the password, token and key fields of a form or a JSON body, so a sign-in you typed in the Browser view does not reach the model. |
 | `browser_emulate {viewport?, color_scheme?, user_agent?, network?, cpu?, geolocation?}` | acts | Another device or conditions: a viewport or `reset`, light or dark, a user agent, `offline` to `fast-4g`, a CPU so many times slower, a place. |
-| `browser_trace {action}` | looks | Starts or stops a performance trace. Stopped, it is saved in `.code-arena/media` (DevTools' Performance panel opens it) and said short: largest and first contentful paint, layout shift, long tasks, the largest requests. |
+| `browser_trace {action}` | looks | Starts or stops a performance trace. Stopped, it is saved in `.code-arena/media` (DevTools' Performance panel opens it) and said short: largest and first contentful paint, layout shift, long tasks, the largest requests. It is written as the browser gives it and said from its file, never held whole; past 256 MB it is cut there. |
 | `browser_dialog {accept, text?}` | acts | Answers the alert, confirm, prompt or leave-the-page dialog the page waits on. |
 | `browser_pages`, `browser_select_page {page}` | looks | The pages by number, and which one the other tools act on. |
 | `browser_close {page?}` | acts | Closes a page; closing the last closes the browser. |
@@ -77,9 +78,18 @@ All are your own: a project's settings file cannot set them, since they choose a
 
 | setting | default | what it does |
 |---|---|---|
-| `browser.enabled` | `true` | Whether the agent has the browser tools when a browser is installed. |
-| `browser.executable` | empty | The browser to start (a path, or a name on `PATH`). Empty: the first of Google Chrome, Chromium, Edge and Brave found. Also the browser the IDE opens its own page in. |
+| `browser.enabled` | `true` | Whether the agent has the browser tools when a browser is installed. Turned off, a running browser closes at once and the tools refuse; a session begun while it was off has the tools from the next session. |
+| `browser.executable` | empty | The browser to start (a path, or a name on `PATH`). Empty: the first of Google Chrome, Chromium, Edge and Brave found. Also the browser the IDE opens its own page in, and the one diagrams are drawn with. |
 | `browser.headless` | `true` | No window of its own (the Browser view shows the page). Off: a window you can watch and use. |
 | `browser.args` | `[]` | More flags, after Code Arena's own (`--no-sandbox` in a container without a sandbox, say). |
 
-A change applies from the next time the browser starts; a running one goes on as it was started.
+A change applies from the next time the browser starts; a running one goes on as it was started (unless the browser
+is turned off).
+
+## When Code Arena ends
+
+The browser is in a process group of its own, so its helpers end with it. It ends when Code Arena does: on a normal
+exit, Ctrl+C or a closed terminal; on Linux also when Code Arena is killed or crashes (it is asked to be killed when
+its parent goes). The profile's `code-arena-owner` file names the Code Arena and the Chrome running on it: a Chrome
+left there by a Code Arena that is gone is ended before another starts, and one another running Code Arena has is
+said and left alone.
