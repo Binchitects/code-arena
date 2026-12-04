@@ -975,6 +975,14 @@ enum How {
     Carried,
 }
 
+impl How {
+    /// The session's own turn (a plan's review, a goal's next turn): it begins with what the plan has open. What
+    /// the person sent, in time or late, does not.
+    fn by_itself(self) -> bool {
+        self == How::Carried
+    }
+}
+
 /// What the session runs next by itself, when nothing waits to be answered: first what the person sent too late
 /// for the last turn to read, then what the session says next (`said_next`).
 fn next_turn(said_next: &mut Option<String>, inbox: &Mutex<Vec<String>>) -> Option<(String, How)> {
@@ -1571,7 +1579,7 @@ async fn turn(
     let result = {
         p.agent.attached = std::mem::take(&mut sent.attached);
         // A plan's review, a goal's next turn: the session's own turn begins with what the plan has open.
-        p.agent.by_itself = how == How::Carried;
+        p.agent.by_itself = how.by_itself();
         let running = p.agent.turn(&message, &mut events);
         tokio::pin!(running);
         loop {
@@ -2063,6 +2071,7 @@ mod tests {
         assert!(inbox.lock().expect("lock").is_empty(), "taken out: the turn's first step does not read it again");
         assert!(said.is_some(), "what the session says next waits its turn");
         assert_eq!(next_turn(&mut said, &inbox), Some(("Goal (turn 2): make it pass".into(), How::Carried)));
+        assert!(How::Carried.by_itself() && !How::Late.by_itself() && !How::Typed.by_itself());
         assert_eq!(next_turn(&mut said, &inbox), None, "then the faces are listened to again");
     }
 
