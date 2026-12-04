@@ -479,13 +479,17 @@ enum Said {
     Took(bool),
 }
 
-/// The tools that read the project's files, list them or read their code: a deny rule on one makes a safe run ask.
-const READS: &[&str] = &["read_file", "grep", "glob", "list_dir", "code_search", "code_outline", "code_symbol"];
+/// The tools that read the project's files, list them or read their code, and those whose commands can (`run_shell`,
+/// `git`): a deny rule on one makes a safe run ask. Any rule on a command tool counts, whatever its pattern: a safe
+/// run's program may read what `cat .env` or `git show` would, and which rules keep files from being read cannot be
+/// told from a pattern.
+const READS: &[&str] =
+    &["read_file", "grep", "glob", "list_dir", "code_search", "code_outline", "code_symbol", "run_shell", "git"];
 
 impl Rules {
-    /// Whether a deny rule keeps the project's files, their names or their code from being read (`read_file(.env*)`,
-    /// `grep`, `glob`, `list_dir`, the code tools): what a safe run, which reads and lists the whole project, would
-    /// pass by.
+    /// Whether a deny rule may keep the project's files, their names or their code from being read
+    /// (`read_file(.env*)`, `grep`, `glob`, `list_dir`, the code tools, and any rule on `run_shell` or `git`): what a
+    /// safe run, which reads and lists the whole project, would pass by.
     pub fn denies_reads(&self) -> bool {
         self.deny.iter().any(|r| READS.iter().any(|t| wildcard(&r.tool, t)))
     }
@@ -1385,7 +1389,19 @@ mod tests {
 
         // A kept rule that keeps files from being read makes a safe run, which reads the whole project, ask: it is
         // not run unasked, "always" is not offered, and plan mode refuses it.
-        for deny in ["read_file(.env*)", "read_file", "grep(*secret*)", "glob(*.pem)", "list_dir", "code_*", "*"] {
+        for deny in [
+            "read_file(.env*)",
+            "read_file",
+            "grep(*secret*)",
+            "glob(*.pem)",
+            "list_dir",
+            "code_*",
+            "run_shell(cat .env*)",
+            "run_shell",
+            "git(show*)",
+            "git(push*)",
+            "*",
+        ] {
             let rules = || Rules::from_setting(&json!({"deny": [deny]}));
             let mut auto = Policy::new(Mode::AutoEdit, rules());
             auto.safe_contained = true;
@@ -1400,6 +1416,10 @@ mod tests {
         let mut other = Policy::new(Mode::AutoEdit, Rules::from_setting(&json!({"deny": ["write_file(x)"]})));
         other.safe_contained = true;
         assert_eq!(other.decide("run_code", Kind::Shell, safe), Decision::Run, "a rule on writes only");
+        let mut web =
+            Policy::new(Mode::AutoEdit, Rules::from_setting(&json!({"deny": ["web_fetch", "run_code([full]*)"]})));
+        web.safe_contained = true;
+        assert_eq!(web.decide("run_code", Kind::Shell, safe), Decision::Run, "rules that read no project file");
 
         // Where safe runs are not contained (macOS, Windows), they are as full ones.
         for mode in [Mode::Ask, Mode::AutoEdit] {

@@ -90,8 +90,8 @@ Sections used:
   is contained, so **Always** is offered for it, auto-edit mode runs it without asking and plan mode runs it;
   where bubblewrap is missing a safe run is refused, with how to install it, before the person is asked (the
   next safe run looks again, so installing it needs no restart). Where a
-  kept rule denies reading or listing files (`read_file(.env*)`, `grep`, `glob`, `list_dir`, the code tools), a
-  safe run asks instead, since it reads the whole project. A call read back after a start is marked `[safe]` or
+  kept rule denies reading or listing files (`read_file(.env*)`, `grep`, `glob`, `list_dir`, the code tools) or
+  any command of `run_shell` or `git`, a safe run asks instead, since it reads the whole project. A call read back after a start is marked `[safe]` or
   `[full]` as it ran, refused or denied calls too.
   On macOS it runs in `sandbox-exec`, whose profile has not been tried against attacks (`open` and `osascript`
   can start programs outside it), and on Windows it is only held to a Job Object's limits, not isolated: there it

@@ -88,8 +88,10 @@ A deny rule's pattern is also tried against the subject whole.
 
 **A deny rule for reading files makes a safe run ask.** A safe run reads the whole project, so where a kept rule
 denies `read_file`, `grep`, `glob`, `list_dir` or the code tools (`code_search`, `code_outline`, `code_symbol`)
-(`read_file(.env*)`, say), it would read what the rule keeps from the model. There a
-safe run asks in every mode but yolo, **Always** is not offered, and plan mode refuses it.
+(`read_file(.env*)`, say), it would read what the rule keeps from the model. Any deny rule on `run_shell` or `git`
+counts too, whatever its pattern (`run_shell(cat .env*)`, `git(show*)`, but also `git(push*)`): a safe run's program
+can read what such a command would, and which rules keep files from being read cannot be told from a pattern. There
+a safe run asks in every mode but yolo, **Always** is not offered, and plan mode refuses it.
 
 **Where it cannot be contained it is refused before it is asked:** on Linux without bubblewrap, a safe run is
 refused at once, with how to install it; the person is not asked first.
