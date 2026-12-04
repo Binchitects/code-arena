@@ -33,12 +33,11 @@ serde_json.workspace = true
 similar.workspace = true
 syntect = { version = "5.3.0", default-features = false, features = ["default-fancy"] }
 tokio.workspace = true
+# Floem's GPU renderer (the one it draws with): the Browser view's pictures are keyed as its live ones, and the
+# spinner's test checks the pieces it strokes an arc as.
+floem_vger_renderer = "0.2"
 # A text's direction from its first strong letter (`bidi.rs`), as the shaper finds it (cosmic-text locks it).
 unicode-bidi = "0.3"
-
-[dev-dependencies]
-# The pieces Floem's GPU renderer strokes a shape as: the spinner's test checks that its arc is a few of them.
-floem_vger_renderer = "0.2"
 
 [lints]
 workspace = true

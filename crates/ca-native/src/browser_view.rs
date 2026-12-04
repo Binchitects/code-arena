@@ -417,6 +417,11 @@ impl View for Frame {
             Rect::new(0.0, 0.0, r.width(), r.height()),
         );
         cx.restore();
+        // The GPU renderer had no room for it: it makes room before the next frame, asked for here, which draws it.
+        if floem_vger_renderer::take_missed() {
+            let id = self.id;
+            floem::action::exec_after(std::time::Duration::ZERO, move |_| id.request_paint());
+        }
     }
 }
 
@@ -439,11 +444,14 @@ impl Decoded {
     }
 }
 
-/// A key of its own for each picture, in the whole program: the GPU renderer keeps pictures by their key until its
-/// atlas is cleared, so a key used again (each cast numbers its frames from 1) would draw the picture kept under it.
+/// A key of its own for each picture, in the whole program, marked as a live one: the GPU renderer keeps a picture by
+/// its key, so a key used again (each cast numbers its frames from 1) would draw the picture kept under it; and it
+/// draws live pictures from one place of its atlas written over in place (`floem_vger_renderer::LIVE`), where a new
+/// place for each would fill the atlas in a few.
 fn picture_key() -> Vec<u8> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    format!("browser\0{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).into_bytes()
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    [floem_vger_renderer::LIVE, n.to_string().as_bytes()].concat()
 }
 
 /// A picture to decode: the latest one only waits (one that comes takes the place of one not yet begun).
@@ -654,5 +662,7 @@ mod tests {
         // Each cast numbers its frames from 1: the keys are the program's own, never a frame's number.
         let keys: std::collections::HashSet<Vec<u8>> = (0..1000).map(|_| picture_key()).collect();
         assert_eq!(keys.len(), 1000);
+        // Each a live one, which the GPU renderer draws from one place of its atlas.
+        assert!(keys.iter().all(|k| k.starts_with(floem_vger_renderer::LIVE)));
     }
 }
