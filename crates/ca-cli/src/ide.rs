@@ -337,23 +337,31 @@ fn kept_calls(
     step.tool_calls
         .iter()
         .map(|call| {
-            let Read { name, arguments, mut subject } = read(call);
+            let Read { name, mut arguments, mut subject } = read(call);
             let kept = after.iter().find(|m| {
                 m.message.role == ca_llm::Role::Tool && m.message.tool_call_id.as_deref() == Some(call.id.as_str())
             });
             let result = kept.map(|m| &m.message);
-            // A run_code call kept without `safe` (the person's default ran it): marked as it ran, as this run or
-            // the session kept it (refused, denied or failed too); for a session kept before that was, safe only
-            // where its result's last line says.
-            if name == ca_agent::code_mode::RUN_CODE && !arguments["safe"].is_boolean() {
-                let ran = fact(&call.id)
+            // A run_code call is marked as it ran, as this run or the session kept it (refused, denied or failed
+            // too; a hook may have changed `safe`), before what the model asked; for a session kept before that
+            // was, and a call without `safe` (the person's default ran it), safe only where its result's last line
+            // says.
+            if name == ca_agent::code_mode::RUN_CODE {
+                use ca_agent::code_mode::{FULL_MARK, SAFE_MARK, ran_safe, without_mark};
+                let asked = arguments["safe"].as_bool();
+                let known = fact(&call.id)
                     .and_then(|f| f.safe)
-                    .or_else(|| kept.and_then(|m| details.get(&m.seq)).and_then(|d| d["safe"].as_bool()))
-                    .or_else(|| result.is_some_and(|r| ca_agent::code_mode::ran_safe(&r.content)).then_some(true));
-                match ran {
-                    Some(true) => subject = format!("{}{subject}", ca_agent::code_mode::SAFE_MARK),
-                    Some(false) => subject = format!("{}{subject}", ca_agent::code_mode::FULL_MARK),
-                    None => {}
+                    .or_else(|| kept.and_then(|m| details.get(&m.seq)).and_then(|d| d["safe"].as_bool()));
+                let ran = known.or(asked).or_else(|| result.is_some_and(|r| ran_safe(&r.content)).then_some(true));
+                // The subject already has the mark the model asked for: only that one is taken off.
+                let program = if asked.is_some() { without_mark(&subject) } else { subject.as_str() };
+                subject = match ran {
+                    Some(true) => format!("{SAFE_MARK}{program}"),
+                    Some(false) => format!("{FULL_MARK}{program}"),
+                    None => program.to_string(),
+                };
+                if let (Some(safe), Some(args)) = (known, arguments.as_object_mut()) {
+                    args.insert("safe".into(), json!(safe));
                 }
             }
             let mut v = json!({
@@ -1984,9 +1992,24 @@ mod tests {
                 "A safe run needs a sandbox, and there is none here. Nothing was run.",
             ),
             ("this-run-full", r#"{"code":"print(10)"}"#, "10\n[ok]"),
+            // A hook made the model's safe call a full one, and the other way round.
+            ("hooked-full", r#"{"code":"print(11)","safe":true}"#, "11\n[ok]"),
+            (
+                "hooked-safe",
+                r#"{"code":"print(12)","safe":false}"#,
+                "12\n[ok]\n[safe: no network, no tools; writes only in /s/work]",
+            ),
+            ("this-run-hooked-full", r#"{"code":"[safe] print(13)","safe":true}"#, "13\n[ok]"),
         ];
-        let kept: HashMap<&str, bool> =
-            [("kept-full", false), ("kept-safe-hooked", true), ("refused-safe", true), ("forged", false)].into();
+        let kept: HashMap<&str, bool> = [
+            ("kept-full", false),
+            ("kept-safe-hooked", true),
+            ("refused-safe", true),
+            ("forged", false),
+            ("hooked-full", false),
+            ("hooked-safe", true),
+        ]
+        .into();
         for (id, args, result) in calls {
             let mut answer = Message::assistant("");
             answer.tool_calls = vec![ToolCall { id: id.into(), name: "run_code".into(), arguments: args.into() }];
@@ -2000,6 +2023,7 @@ mod tests {
         }
         let facts = CallFacts::default();
         facts.keep(&session, "this-run-full", Fact { ok: true, ms: 1, status: "done", safe: Some(false) });
+        facts.keep(&session, "this-run-hooked-full", Fact { ok: true, ms: 1, status: "done", safe: Some(false) });
         let t: Arc<dyn ca_tools::Tool> = Arc::new(ca_agent::code_mode::RunCode::default());
         let d = t.def();
         let tools: Vec<ToolOf> = vec![(d.name, d.parameters, t)];
@@ -2021,9 +2045,21 @@ mod tests {
             ("kept-safe-hooked", "[safe] print(8)"),
             ("refused-safe", "[safe] print(9)"),
             ("this-run-full", "[full] print(10)"),
+            ("hooked-full", "[full] print(11)"),
+            ("hooked-safe", "[safe] print(12)"),
+            ("this-run-hooked-full", "[full] [safe] print(13)"),
         ]
         .map(|(a, b)| (a.to_string(), b.to_string()));
         assert_eq!(subjects, want);
+        // Its arguments say how it ran too.
+        let safe_of = |id: &str| {
+            page.iter()
+                .flat_map(|m| m["tool_calls"].as_array().cloned().unwrap_or_default())
+                .find(|c| c["id"] == id)
+                .map(|c| c["arguments"]["safe"].clone())
+        };
+        assert_eq!(safe_of("hooked-full"), Some(json!(false)));
+        assert_eq!(safe_of("hooked-safe"), Some(json!(true)));
     }
 
     #[test]
