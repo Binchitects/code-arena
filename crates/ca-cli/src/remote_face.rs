@@ -246,20 +246,25 @@ fn session_of(line: &str) -> Option<String> {
     serde_json::from_str::<Head>(line).ok()?.session.filter(|s| !s.is_empty())
 }
 
+/// The lock a driver holds, kept by the driver until it has ended (not by the writer of its lines, which ends first
+/// when the link's output fails), and moved by that writer as the session changes.
+pub type Held = std::sync::Arc<std::sync::Mutex<Option<Driving>>>;
+
 /// The lock a driver holds follows the session its `state` lines name: the one before let go, the next taken when no
 /// other driver holds it (one that does keeps it: two windows on one session is theirs to say).
-pub fn follow_session(data: std::path::PathBuf, mut held: Option<Driving>) -> impl FnMut(&str) + Send {
+pub fn follow_session(data: std::path::PathBuf, held: Held) -> impl FnMut(&str) + Send {
     move |line: &str| {
         if !begins_as(line, "state") {
             return;
         }
         let Some(s) = session_of(line) else { return };
+        let mut held = held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if held.as_ref().is_some_and(|d| d.session == s) {
             return;
         }
-        held = None;
+        *held = None;
         match drive(&data, &s) {
-            Ok(Some(d)) => held = Some(d),
+            Ok(Some(d)) => *held = Some(d),
             Ok(None) => crate::log::line(&format!("the session {s} is run by another driver of this host as well")),
             Err(e) => crate::log::line(&format!("the session {s}'s lock: {e}")),
         }
@@ -445,7 +450,10 @@ pub async fn serve(
     std::thread::spawn(move || lines_in(input, quit));
     let quit = to_driver.clone();
     let (wrote, written) = std::sync::mpsc::channel::<()>();
-    let seen = follow_session(data, held);
+    // The lock is let go once the session has ended here, not when the link's output fails (its writer ends then,
+    // while the session is still being stopped): a driver of the next link waits for this one's end.
+    let held: Held = std::sync::Arc::new(std::sync::Mutex::new(held));
+    let seen = follow_session(data, held.clone());
     std::thread::spawn(move || {
         lines_out(recv, output, quit, seen);
         let _ = wrote.send(());
@@ -455,6 +463,7 @@ pub async fn serve(
     let code = crate::ide::run(app, args).await;
     // `bye` and what came before it are written before the process ends (the driver's last senders go with it).
     let _ = tokio::task::block_in_place(|| written.recv_timeout(std::time::Duration::from_secs(2)));
+    drop(held);
     code
 }
 
@@ -538,6 +547,35 @@ mod tests {
             .map(|l| serde_json::from_str::<Value>(l).expect("json")["type"].as_str().unwrap_or("").to_string())
             .collect();
         assert_eq!(kinds, ["behind", "mine"]);
+    }
+
+    /// The output of a link that went.
+    struct Gone;
+
+    impl Write for Gone {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn a_driver_s_lock_is_kept_past_the_end_of_its_lines_until_the_driver_lets_it_go() {
+        let data = tempfile::tempdir().expect("data");
+        let held: Held = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (to_ui, _) = tokio::sync::broadcast::channel::<String>(8);
+        let recv = to_ui.subscribe();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        to_ui.send(json!({"type": "state", "session": "s1"}).to_string()).expect("state");
+        // The state takes the session's lock; its line cannot be written: the driver is asked to quit.
+        lines_out(recv, Gone, tx, follow_session(data.path().to_path_buf(), held.clone()));
+        assert_eq!(rx.try_recv().expect("quit").1["type"], "quit");
+        // The writer has ended, the driver is still stopping its session: a driver of the next link must wait.
+        assert!(drive(data.path(), "s1").expect("lock").is_none(), "the lock went with the writer");
+        drop(held);
+        assert!(drive(data.path(), "s1").expect("lock").is_some(), "the driver's end lets it go");
     }
 
     #[test]

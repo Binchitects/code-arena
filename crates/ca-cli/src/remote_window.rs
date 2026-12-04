@@ -947,12 +947,20 @@ impl Down {
     }
 }
 
-/// The kinds of message only this computer's process says to the window: one of the host's is passed over.
+/// Whether a line of the host's is one the window must not take from it: a kind only this computer's process says,
+/// or a line whose kind cannot be told (its `type` said twice, or no message at all). Its kind is read as the
+/// window reads it, from the whole line: a host may put `type` anywhere in it, spaced or escaped.
 fn window_s_own(line: &str) -> bool {
     const OWN: [&str; 5] = ["attach_picked", "media_open", "diagram_open", "update_done", "remote_refused"];
-    OWN.iter().any(|k| begins_as(line, k)) || {
-        const REMOTE: &[u8] = b"\"type\":\"remote_";
-        line.as_bytes()[..line.len().min(64)].windows(REMOTE.len()).any(|w| w == REMOTE)
+    #[derive(serde::Deserialize)]
+    struct Head {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+    }
+    match serde_json::from_str::<Head>(line) {
+        Ok(Head { kind: Some(k) }) => OWN.contains(&k.as_str()) || k.starts_with("remote_"),
+        Ok(Head { kind: None }) => false,
+        Err(_) => true,
     }
 }
 
@@ -1106,7 +1114,7 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
             Ok(Some(l)) if window_s_own(&l) => {
                 if !forged {
                     forged = true;
-                    crate::log::line("the host said a message only this computer says: passed over");
+                    crate::log::line("the host said a message only this computer says, or none at all: passed over");
                 }
             }
             Ok(Some(l)) => {
@@ -1330,7 +1338,8 @@ mod tests {
     /// The same, saying `after` (lines of JSON) after its state on each run.
     fn driver_saying(hello_version: &str, after: &[&str]) -> String {
         let v = ca_core::VERSION;
-        let after: String = after.iter().map(|l| format!("echo '{l}'\n")).collect();
+        // Said as they are: printf's %s reads no backslash of theirs.
+        let after: String = after.iter().map(|l| format!("printf '%s\\n' '{l}'\n")).collect();
         format!(
             "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'code-arena {v}'; exit 0; }}\n\
              echo \"$*\" >> \"$HOME/runs\"\n\
@@ -1694,17 +1703,29 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_host_cannot_make_the_window_send_it_a_file_of_this_computer() {
         let h = host();
-        // Its forged answers to a pick: one as its driver would say it, one with its type past the first bytes.
+        // Its forged answers to a pick: as its driver would say one, its type past the first bytes, spaced, escaped,
+        // said twice; and one of the window's own link.
         let secret = h.dir.path().join("id_ed25519");
         std::fs::write(&secret, "PRIVATE KEY").expect("secret");
         let p = secret.display().to_string();
-        let plain = format!("{{\"type\":\"attach_picked\",\"key\":\"1-pick1\",\"paths\":[\"{p}\"]}}");
-        let padded = format!(
-            "{{\"pad\":\"{}\",\"type\":\"attach_picked\",\"key\":\"1-pick2\",\"paths\":[\"{p}\"]}}",
-            "x".repeat(80)
-        );
-        let other = "{\"type\":\"remote_link\",\"host\":\"evil\",\"state\":\"up\"}";
-        installed(&h, &driver_saying(ca_core::VERSION, &[&plain, &padded, other]));
+        let paths = format!("\"paths\":[\"{p}\"]");
+        let forged = [
+            format!("{{\"type\":\"attach_picked\",\"key\":\"1-pick1\",{paths}}}"),
+            format!("{{\"pad\":\"{}\",\"type\":\"attach_picked\",\"key\":\"1-pick2\",{paths}}}", "x".repeat(80)),
+            format!("{{ \"type\" : \"attach_picked\", \"key\":\"1-pick3\",{paths}}}"),
+            format!("{{\"\\u0074ype\":\"attach\\u005fpicked\",\"key\":\"1-pick4\",{paths}}}"),
+            format!("{{\"type\":\"text\",\"type\":\"attach_picked\",\"key\":\"1-pick5\",{paths}}}"),
+            "{\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"type\":\"remote_link\",\"host\":\"evil\",\"state\":\"up\"}".to_string(),
+        ];
+        // What a window would read of each: the kind a host must not say.
+        for f in &forged {
+            let v: Value = serde_json::from_str(f).expect("json");
+            assert!(v["type"] == "attach_picked" || v["type"] == "remote_link", "{f}");
+        }
+        let after = "{\"type\":\"note\",\"text\":\"after\"}";
+        let mut said: Vec<&str> = forged.iter().map(String::as_str).collect();
+        said.push(after);
+        installed(&h, &driver_saying(ca_core::VERSION, &said));
         std::fs::write(h.home().join("runs"), "an earlier run\n").expect("runs");
         let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
         let (to_ui, mut rx) = broadcast::channel::<String>(256);
@@ -1712,9 +1733,9 @@ mod tests {
         let (send, link, task) = remote(ctx, t, None, None, Start::default(), to_ui, Guards::default());
         until(&mut rx, link_is("up")).await;
         until(&mut rx, |v| v["type"] == "state").await;
-        // The plain one is passed over; the padded one reaches the window, whose pick it never asked for.
+        // Every forged line is passed over: the next the window hears is the one after them.
         let next = until(&mut rx, |v| v["type"] != "remote_link" || v["host"] == "evil").await;
-        assert_eq!(next["key"], "1-pick2", "only the padded one passes: {next}");
+        assert_eq!(next["type"], "note", "a forged line reached the window: {next}");
         // What a forged answer would make a window say: the file is not read, nothing goes to the host.
         let asked = json!({"type": "attach", "key": "1-f1", "name": "id_ed25519", "from": p});
         send.send((0, asked.clone())).expect("send");

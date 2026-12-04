@@ -74,7 +74,8 @@ Sections used:
     by itself, later each time; a key or a host key refused, ssh missing here, or no Code Arena of this version
     there waits for Reconnect, so no sign-in is tried again unattended (a host's lockout counts each one).
   - One driver runs a session: a driver whose link dropped unheard (a network gone, a computer asleep) is
-    stopped by the next link's before it takes the session up, or the link says why not and waits.
+    stopped by the next link's before it takes the session up, or the link says why not and waits. A driver
+    keeps the session until it has ended, even when its output to the link failed first.
   - While the link is down a save says it was not saved, hot exit's texts wait for the next link, and Exit says
     the changes cannot be saved instead of closing with them.
   - What would have acted on the host's desktop is done here: an attached file is sent as its bytes, a picture
@@ -85,7 +86,8 @@ Sections used:
     home is found by `~` too.
   - The host is not trusted with this computer's files: a file is sent only when you dropped, pasted or picked
     it here (a pick's answer is taken once), never larger than the attach limit, and a message the host says
-    that only this computer's side may say is passed over. A key a window forwarded is never written on the
+    that only this computer's side may say is passed over, its kind read from the whole line as the window reads
+    it (anywhere in the line, spaced, escaped or said twice). A key a window forwarded is never written on the
     host, and signing in or out there puts it away for the run (a sign-out does not revoke it).
   - `CODE_ARENA_SSH` names another ssh program, and `CODE_ARENA_REMOTE_BUILDS` a folder of builds looked in
     first.
