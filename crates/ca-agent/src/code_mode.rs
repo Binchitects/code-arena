@@ -2076,8 +2076,8 @@ pub(crate) fn said(line: &str) {
 /// The safe-run tests need Python and the safe sandbox (made as a safe run makes it: [`ca_tools::sandbox::find_safe`]).
 /// Without them they say why they did not run, but only where bubblewrap is not installed (or on Windows, whose safe
 /// runs are not isolated): bubblewrap installed but unable to make the safe sandbox fails them. `SAFE_TESTS_REQUIRED`
-/// set fails them where anything is missing (scripts/in-builder.sh and Linux CI set it); set to `0`, it lets them
-/// skip where there is no sandbox at all.
+/// set fails them where anything is missing (`BUILDER_SANDBOX=1 scripts/in-builder.sh` and Linux CI set it); set to
+/// `0` (scripts/in-builder.sh's default), it lets them skip where there is no sandbox at all.
 #[cfg(test)]
 pub(crate) fn can_run_safe(test: &str) -> bool {
     let required = std::env::var("SAFE_TESTS_REQUIRED").ok();

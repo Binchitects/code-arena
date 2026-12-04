@@ -29,11 +29,6 @@ Sections used:
   default put in), as they see every tool's defaults now. Safe and full runs each have their own
   interpreter. Every run's interpreter is now the leader of its own process group, stopped whole on its time
   limit, Stop and the session's end.
-- **scripts/in-builder.sh runs run_code's safe-mode tests, and fails where they cannot run.** It leaves Docker's
-  seccomp and AppArmor profiles off so that bubblewrap can make its sandbox, and sets `SAFE_TESTS_REQUIRED=1`; the
-  builder image needs bubblewrap and python3 (`docker build -t code-arena-builder docker/builder`).
-  `BUILDER_SANDBOX=0` and `SAFE_TESTS_REQUIRED=0` turn each off. Linux CI requires them: it lifts Ubuntu's AppArmor
-  restriction on unprivileged user namespaces, and fails where bubblewrap still cannot make the safe sandbox.
 - **`agent.maxSteps` is gone.** A turn no longer stops after a number of requests to the model: it runs until
   the model gives its answer or the person stops it (Stop, Ctrl+C). An `agent.maxSteps` left in a settings file
   is no setting any more: it stays in the file, is listed apart with the other keys Code Arena does not know,
@@ -55,6 +50,12 @@ Sections used:
 
 ### :sparkles: New features & Enhancements
 
+- **`BUILDER_SANDBOX=1 scripts/in-builder.sh` runs run_code's safe-mode tests, and fails where they cannot run.**
+  Only then does it lift Docker's seccomp and AppArmor profiles and its masked /proc, so that bubblewrap can make
+  its sandbox, and set `SAFE_TESTS_REQUIRED=1`; the builder image needs bubblewrap and python3 for it
+  (`docker build -t code-arena-builder docker/builder`). By default every build stays confined and those tests say
+  they skipped. Linux CI requires them: it lifts Ubuntu's AppArmor restriction on unprivileged user namespaces, and
+  fails where bubblewrap still cannot make the safe sandbox.
 - `CODE_ARENA_USAGE_LOG=<path>` appends one JSON line per request the model answered: its time, model and purpose
   (`main`, `summary` or `side`), its bytes (and those of the system prompt and the tools), the prompt, cached,
   completion and thinking tokens as the provider counted them (`null` where it said none), and how it finished.
