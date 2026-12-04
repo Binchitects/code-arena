@@ -545,6 +545,10 @@ impl Safe {
                         Over::Hide(_) => {}
                     }
                 }
+                // A socket it would see: a read-only mount does not keep a program from connecting to it.
+                for sock in self.seen_sockets(&readable, &bound_sockets()) {
+                    a.extend(["--ro-bind".into(), "/dev/null".into(), s(&sock)]);
+                }
                 // Last, so that nothing hides it (it may be made in Code Arena's own folder, which is hidden).
                 a.extend(["--bind".into(), scratch.clone(), scratch.clone()]);
                 for ro in hiding.iter().map(String::as_str).chain(["/tmp", "/dev", "/"]) {
@@ -570,6 +574,25 @@ impl Safe {
                 ("/usr/bin/sandbox-exec".into(), a)
             }
         }
+    }
+
+    /// Of the sockets bound at a path (`bound`, where each really is), those a program in the sandbox would see: in
+    /// the system's folders or a readable one, and not in what is hidden deeper, nor in its scratch folder (its
+    /// own).
+    fn seen_sockets(&self, readable: &[&PathBuf], bound: &[PathBuf]) -> Vec<PathBuf> {
+        let depth = |p: &Path| p.components().count();
+        let system: Vec<PathBuf> =
+            SYSTEM.iter().map(Path::new).filter(|p| std::fs::read_link(p).is_err()).map(Path::to_path_buf).collect();
+        bound
+            .iter()
+            .filter(|sock| {
+                let read = readable.iter().map(|r| r.as_path()).chain(system.iter().map(PathBuf::as_path));
+                let read = read.filter(|r| sock.starts_with(r)).map(depth).max();
+                let hid = self.hidden.iter().filter(|h| sock.starts_with(h)).map(|h| depth(h)).max();
+                !sock.starts_with(&self.scratch) && read.is_some_and(|r| hid.is_none_or(|h| r > h))
+            })
+            .cloned()
+            .collect()
     }
 
     /// macOS's profile for it (the last rule that matches decides): no network, writes only in the scratch folder;
@@ -616,85 +639,130 @@ impl Safe {
     }
 }
 
+/// The sockets bound at a path in this machine's network namespace, as `/proc/net/unix` lists them, each where it
+/// really is: a safe run must not connect to one it sees (a project's own Docker or dev server's, a tool's). One bound
+/// after its sandbox is made, or in another network namespace (a container's), is not among them.
+#[cfg(target_os = "linux")]
+fn bound_sockets() -> Vec<PathBuf> {
+    use std::os::unix::fs::FileTypeExt;
+    let Ok(text) = std::fs::read_to_string("/proc/net/unix") else { return Vec::new() };
+    let mut found: Vec<PathBuf> = Vec::new();
+    for line in text.lines().skip(1) {
+        // Num RefCount Protocol Flags Type St Inode, then the path where there is one (`@…` is an abstract name).
+        let mut rest = line;
+        for _ in 0..7 {
+            rest = rest.trim_start();
+            rest = &rest[rest.find(' ').unwrap_or(rest.len())..];
+        }
+        let path = rest.trim_start();
+        if !path.starts_with('/') {
+            continue;
+        }
+        let Ok(real) = std::fs::canonicalize(path) else { continue };
+        if std::fs::metadata(&real).is_ok_and(|m| m.file_type().is_socket()) {
+            found.push(real);
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bound_sockets() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 /// This machine's sandbox program, if it can make `run_code`'s safe sandbox here: bubblewrap with every namespace
 /// [`Safe::wrap`] gives it, its own user and network ones too (Ubuntu's AppArmor may refuse an unprivileged user
-/// namespace where [`find`]'s pass), and whether it can size a tmpfs (`--size`, bubblewrap 0.7 on: else a safe run's
-/// shared memory is not writable). Found once a run. `Err` says why not.
+/// namespace where [`find`]'s pass), keeping its programs from making user namespaces of their own
+/// (`--disable-userns`, bubblewrap 0.8 on: in one, a program could mount a tmpfs, memory no limit of a safe run's
+/// holds), and whether it can size a tmpfs (`--size`, bubblewrap 0.7 on: else a safe run's shared memory is not
+/// writable). Found once a run; where it cannot be made it is looked for again at the next safe run, so that
+/// installing bubblewrap or allowing user namespaces needs no restart. `Err` says why not.
 pub fn find_safe() -> Result<(Kind, bool), String> {
-    static FOUND: OnceLock<Result<(Kind, bool), String>> = OnceLock::new();
-    FOUND
-        .get_or_init(|| {
-            let kind = find()?;
-            let Kind::Bubblewrap(bwrap) = &kind else { return Ok((kind, false)) };
-            let probe = |sized: bool| {
-                let mut c = std::process::Command::new(bwrap);
-                c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
-                if sized {
-                    c.args(["--size", "65536", "--perms", "0700", "--tmpfs", "/dev/shm"]);
-                }
-                c.args(SAFE_NAMESPACES)
-                    .args(NAMESPACES)
-                    .args(["--", "true"])
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .is_ok_and(|s| s.success())
-            };
-            if !probe(false) {
-                return Err("bubblewrap cannot make a sandbox with its own user and network namespaces here (unprivileged user namespaces are not allowed: some containers, and Ubuntu's AppArmor where kernel.apparmor_restrict_unprivileged_userns is 1)".into());
-            }
-            let sized = probe(true);
-            Ok((kind, sized))
-        })
-        .clone()
+    static FOUND: OnceLock<(Kind, bool)> = OnceLock::new();
+    if let Some(found) = FOUND.get() {
+        return Ok(found.clone());
+    }
+    let kind = match find() {
+        Ok(kind) => kind,
+        // Found once a run where it can be made; looked for again here where it could not.
+        Err(_) => find_now()?,
+    };
+    let Kind::Bubblewrap(bwrap) = &kind else { return Ok(FOUND.get_or_init(|| (kind, false)).clone()) };
+    let probe = |sized: bool, contained: bool| {
+        let mut c = std::process::Command::new(bwrap);
+        c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
+        if sized {
+            c.args(["--size", "65536", "--perms", "0700", "--tmpfs", "/dev/shm"]);
+        }
+        c.args(if contained { SAFE_NAMESPACES } else { &SAFE_NAMESPACES[..2] })
+            .args(NAMESPACES)
+            .args(["--", "true"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if !probe(false, true) {
+        return Err(if probe(false, false) {
+            "bubblewrap is too old to keep a sandbox's programs from making user namespaces of their own (--disable-userns needs bubblewrap 0.8 or newer)".into()
+        } else {
+            "bubblewrap cannot make a sandbox with its own user and network namespaces here (unprivileged user namespaces are not allowed: some containers, and Ubuntu's AppArmor where kernel.apparmor_restrict_unprivileged_userns is 1)".into()
+        });
+    }
+    let sized = probe(true, true);
+    Ok(FOUND.get_or_init(|| (kind, sized)).clone())
 }
 
 /// The namespaces the safe sandbox has besides [`NAMESPACES`]: no network, and a user of its own (so that its
-/// process limit counts only its own processes).
-const SAFE_NAMESPACES: &[&str] = &["--unshare-net", "--unshare-user"];
+/// process limit counts only its own processes), in which its programs make no other (bubblewrap fails to start
+/// where it cannot keep them from it).
+const SAFE_NAMESPACES: &[&str] = &["--unshare-net", "--unshare-user", "--disable-userns", "--assert-userns-disabled"];
 
 /// This machine's sandbox program, if it can make a sandbox here (bubblewrap needs user namespaces, which some
 /// containers do not allow): found once a run. `Err` says why not.
 pub fn find() -> Result<Kind, String> {
     static FOUND: OnceLock<Result<Kind, String>> = OnceLock::new();
-    FOUND
-        .get_or_init(|| {
-            if cfg!(target_os = "macos") {
-                return if Path::new("/usr/bin/sandbox-exec").exists() {
-                    Ok(Kind::SandboxExec)
-                } else {
-                    Err("sandbox-exec is not on this Mac".into())
-                };
-            }
-            if cfg!(windows) {
-                return Err("Windows has no sandbox Code Arena can use".into());
-            }
-            let Some(bwrap) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .filter(|d| d.is_absolute())
-                .map(|d| d.join("bwrap"))
-                .find(|p| p.is_file())
-            else {
-                return Err("bubblewrap (bwrap) is not installed: apt install bubblewrap".into());
-            };
-            // With the namespaces every command gets: a system that refuses one has no sandbox, rather than every
-            // command failing.
-            let ok = std::process::Command::new(&bwrap)
-                .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
-                .args(NAMESPACES)
-                .args(["--", "true"])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if ok {
-                Ok(Kind::Bubblewrap(bwrap))
-            } else {
-                Err("bubblewrap cannot make a sandbox here (user namespaces are not allowed, as in some containers)"
-                    .into())
-            }
-        })
-        .clone()
+    FOUND.get_or_init(find_now).clone()
+}
+
+/// This machine's sandbox program, looked for now (see [`find`]).
+fn find_now() -> Result<Kind, String> {
+    if cfg!(target_os = "macos") {
+        return if Path::new("/usr/bin/sandbox-exec").exists() {
+            Ok(Kind::SandboxExec)
+        } else {
+            Err("sandbox-exec is not on this Mac".into())
+        };
+    }
+    if cfg!(windows) {
+        return Err("Windows has no sandbox Code Arena can use".into());
+    }
+    let Some(bwrap) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join("bwrap"))
+        .find(|p| p.is_file())
+    else {
+        return Err("bubblewrap (bwrap) is not installed: apt install bubblewrap".into());
+    };
+    // With the namespaces every command gets: a system that refuses one has no sandbox, rather than every
+    // command failing.
+    let ok = std::process::Command::new(&bwrap)
+        .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
+        .args(NAMESPACES)
+        .args(["--", "true"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        Ok(Kind::Bubblewrap(bwrap))
+    } else {
+        Err("bubblewrap cannot make a sandbox here (user namespaces are not allowed, as in some containers)".into())
+    }
 }
 
 #[cfg(test)]
@@ -1138,7 +1206,9 @@ mod tests {
         assert_eq!(program, "/usr/bin/bwrap");
         let at = |w: &[&str]| a.windows(w.len()).position(|x| x.iter().zip(w).all(|(a, b)| a == b));
         let s = |p: &Path| p.display().to_string();
-        assert!(a.contains(&"--unshare-net".to_string()) && a.contains(&"--unshare-user".to_string()), "{a:?}");
+        for n in ["--unshare-net", "--unshare-user", "--disable-userns", "--assert-userns-disabled"] {
+            assert!(a.contains(&n.to_string()), "{n}: {a:?}");
+        }
         let writable: Vec<&String> = a.windows(2).filter(|w| w[0] == "--bind").map(|w| &w[1]).collect();
         assert_eq!(writable, [&s(&scratch)], "{a:?}");
         assert!(at(&["--size", "1048576", "--perms", "0700", "--tmpfs", "/dev/shm"]).is_some(), "{a:?}");
@@ -1153,6 +1223,42 @@ mod tests {
         assert!(at(&["--remount-ro", &s(&home.join(".config"))]).is_some_and(|r| r > bound), "{a:?}");
         assert!(at(&["--remount-ro", "/"]).is_some(), "{a:?}");
         assert_eq!(a.iter().filter(|x| *x == "--").count(), 1);
+    }
+
+    /// A socket bound in a readable folder is covered, as a hidden file is: a read-only mount does not keep a
+    /// program from connecting to it. One in what is hidden, or in the scratch folder, is not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_socket_the_safe_sandbox_would_see_is_covered() {
+        let d = tempfile::tempdir().expect("temp");
+        let home = std::fs::canonicalize(d.path()).expect("canon");
+        for s in ["proj/run", ".ssh", "arena/safe/work"] {
+            std::fs::create_dir_all(home.join(s)).expect("mkdir");
+        }
+        let (seen, hidden, own) =
+            (home.join("proj/run/dev.sock"), home.join(".ssh/agent.sock"), home.join("arena/safe/work/own.sock"));
+        let _listening: Vec<std::os::unix::net::UnixListener> =
+            [&seen, &hidden, &own].iter().map(|p| std::os::unix::net::UnixListener::bind(p).expect("bind")).collect();
+        assert!(bound_sockets().contains(&seen), "/proc/net/unix lists it");
+        let safe = Safe::new(
+            Kind::Bubblewrap("/usr/bin/bwrap".into()),
+            &home.join("arena/safe/work"),
+            None,
+            &[home.join("proj"), home.clone()],
+            Some(&home),
+            &[home.join("arena")],
+            None,
+        );
+        let (_, a) = safe.wrap("python3", &[]);
+        let covers = |p: &Path| {
+            let w = ["--ro-bind".to_string(), "/dev/null".into(), p.display().to_string()];
+            a.windows(3).any(|x| x == w)
+        };
+        assert!(covers(&seen), "{a:?}");
+        assert!(!covers(&hidden) && !covers(&own), "{a:?}");
+        let covered = a.windows(3).position(|x| x[2] == seen.display().to_string()).expect("covered");
+        let read = a.windows(3).position(|x| x[0] == "--ro-bind" && x[2] == home.join("proj").display().to_string());
+        assert!(read.is_some_and(|r| r < covered), "after the folder it is in is mounted: {a:?}");
     }
 
     /// What is hidden stays hidden: a readable folder that is a hidden one is not read, and one inside a hidden
