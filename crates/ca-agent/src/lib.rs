@@ -8,6 +8,7 @@ pub mod context;
 pub mod goal;
 pub mod hooks;
 pub mod instructions;
+pub mod keep_plan;
 pub mod library;
 pub mod mend;
 pub mod mentions;

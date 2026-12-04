@@ -288,6 +288,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             None => web(w, &mut p, app, ui).await?,
         }
     }
+    if let Some(left) = session::plan_left(&p) {
+        ui.say(&ui.yellow(&session::plan_left_line(&left)));
+    }
     ui.say(&ui.dim("/help for the commands. Ctrl+C stops a turn; Ctrl+D leaves."));
 
     let mut ended = match &p.agent.ctx.jobs {
@@ -413,6 +416,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         let mut typed = Editor::default();
         let jobs = p.agent.ctx.jobs.clone();
         let skip = p.agent.skip.clone();
+        // A plan's review, a goal's next turn, a job's end: the session's own turn begins with what the plan has open.
+        p.agent.by_itself = carry_on;
         let result = {
             let turn = p.agent.turn(&message, &mut progress);
             tokio::pin!(turn);

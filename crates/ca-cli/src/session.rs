@@ -970,6 +970,25 @@ pub fn undo_step(p: &mut Prepared, n: u32) -> Result<String, String> {
     Ok(said)
 }
 
+/// The plan an earlier session of this folder left unfinished, offered while this session has none of its own (it is
+/// not carried on by itself): `(title, done, total)`.
+pub fn plan_left(p: &Prepared) -> Option<(String, usize, usize)> {
+    if !p.agent.ctx.plan.get().is_empty() {
+        return None;
+    }
+    let (_, _, json) = p.store.lock().ok().and_then(|s| s.plan_left(&p.folder, &p.session).ok().flatten())?;
+    let plan: ca_tools::plan::Plan = serde_json::from_str(&json).ok()?;
+    let (done, total) = (plan.done(), plan.steps.len());
+    (total > 0 && done < total).then_some((plan.title, done, total))
+}
+
+/// The line that offers it in the terminal.
+pub fn plan_left_line((title, done, total): &(String, usize, usize)) -> String {
+    format!(
+        "An earlier session left a plan in progress here: \u{201c}{title}\u{201d}, {done} of {total} steps done. Carry on with the plan: /plan resume."
+    )
+}
+
 /// `/plan resume`, `code-arena --plan`: the plan an earlier session of this folder left, carried on here; the agent is
 /// told where it stands and to see what that session changed before going on.
 pub fn resume_plan(p: &mut Prepared) -> Result<String, String> {
@@ -1373,6 +1392,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         },
         repo_key: Some(ca_memory::keys::project_key(&ws_root)).filter(|k| !k.starts_with("local/")),
         attached: Default::default(),
+        by_itself: false,
         tool_mode: tool_mode(&app.settings),
         kernel: None,
         refused: vec![],
@@ -1889,6 +1909,7 @@ mod tests {
             repo_key: None,
             hooks: Arc::default(),
             attached: Default::default(),
+            by_itself: false,
             tool_mode: ca_agent::code_mode::ToolMode::Direct,
             kernel: None,
             refused: vec![],

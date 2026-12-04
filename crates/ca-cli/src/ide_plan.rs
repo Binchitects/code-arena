@@ -1,5 +1,6 @@
 //! The plan's review (approve, another way, reject, change a step), a step undone, an earlier session's plan carried
-//! on, the plan cleared; and, in `tasks`, the plan an earlier session of this folder left (`plan_left`).
+//! on, the plan cleared; and, in `tasks`, the plan an earlier session of this folder left (`plan_left`) and the
+//! checklist on, as the session last heard of it from Arena (`checklist{name, done, total, items}`).
 //!
 //! One of the IDE's areas: `ide_ext` says how an area joins the driver (its messages and their turn rules, its
 //! fields in `state` and `tasks`, its part around a turn). The work itself is the terminal's (`session::review_plan`,
@@ -44,7 +45,10 @@ impl Area for Here {
             return false;
         }
         let sh = sh.clone();
-        tokio::spawn(async move { send(&sh.out, listing(&sh).await) });
+        tokio::spawn(async move {
+            send(&sh.out, listing(&sh).await);
+            send(&sh.out, crate::ide::tasks(&sh));
+        });
         true
     }
 
@@ -55,6 +59,7 @@ impl Area for Here {
             let done = checklist(ctx.p, m).await;
             send(&out, answered(m, done));
             send(&out, listing(ctx.sh).await);
+            send(&out, crate::ide::tasks(ctx.sh));
             return true;
         }
         match kind {
@@ -86,8 +91,12 @@ impl Area for Here {
         true
     }
 
-    /// The plan an earlier session of this folder left unfinished, while this session has none of its own.
+    /// The checklist on (as last heard from Arena), and the plan an earlier session of this folder left unfinished,
+    /// while this session has none of its own.
     fn tasks(sh: &Shared, v: &mut Value) {
+        if let Some(c) = sh.plan.checklist() {
+            v["checklist"] = c.to_json();
+        }
         if !sh.plan.get().is_empty() {
             return;
         }
@@ -148,6 +157,10 @@ async fn listing(sh: &Shared) -> Value {
         }),
         None => None,
     };
+    // Heard from Arena: the checklist kept beside the plan (for the model's reminders and the bars) is this one.
+    if problem.is_none() {
+        crate::checklist::keep(&sh.plan, on.as_ref());
+    }
     let kept = ca_arena::Kept::read(&ca_arena::Kept::file(&sh.paths.servers_dir(), arena.base()));
     let edit = kept.is_none_or(|k| k.capabilities.has(ca_arena::Feature::ChecklistsEdit));
     checklists_said(on.as_ref(), &mine, &repo, problem, edit)

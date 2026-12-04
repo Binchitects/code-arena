@@ -393,8 +393,10 @@ impl Events for PageEvents {
         }
         send(&self.out, m);
         // The plan, a goal's check or a job changed with it: the bars are told at once.
-        if matches!(call.name, "plan" | "goal_check" | "run_shell" | "command_output" | "stop_command")
-            && let Some(sh) = &self.tasks
+        if matches!(
+            call.name,
+            "plan" | "run_steps" | "checklist_check" | "goal_check" | "run_shell" | "command_output" | "stop_command"
+        ) && let Some(sh) = &self.tasks
         {
             send(&self.out, tasks(sh));
         }
@@ -1568,6 +1570,8 @@ async fn turn(
     let mut events = PageEvents::new(out.clone(), Some(sh.clone()));
     let result = {
         p.agent.attached = std::mem::take(&mut sent.attached);
+        // A plan's review, a goal's next turn: the session's own turn begins with what the plan has open.
+        p.agent.by_itself = how == How::Carried;
         let running = p.agent.turn(&message, &mut events);
         tokio::pin!(running);
         loop {

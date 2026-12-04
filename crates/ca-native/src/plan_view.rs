@@ -192,7 +192,7 @@ pub fn state(ui: Ui) -> PlanState {
 }
 
 /// Sends a request that changes the plan, unless an answer is being written (then says why).
-fn between_turns(ui: Ui, send: &Send, m: Value) {
+pub(crate) fn between_turns(ui: Ui, send: &Send, m: Value) {
     if ui.running.get_untracked() {
         toast::info(ui, BUSY);
     } else {

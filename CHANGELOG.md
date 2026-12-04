@@ -126,6 +126,21 @@ Sections used:
   first 64 MiB, so a longer output lost its end, where errors are), and one past 30,000 characters is kept aside
   whole: `read_result` reads all of it, not only the part cut in the middle. The model's view of a command's
   output past one result (16,000 characters) lists the lines it leaves out that look like errors.
+- The plan and the checklist keep up with the work, as qwen-code keeps its todo list. While either has items
+  open, the model is reminded of them (a short line of the open items, at most six of each, then "+N more")
+  after the tool results of every third step and at the start of a turn the session begins by itself (a goal's
+  next turn, a plan's review, a job's end). The reminder is added after what was sent, never written into it,
+  so each request still begins with the one before it. The system prompt has a short Task management part. A
+  turn that ends with steps still doing or to do, after work the plan was not brought up to date for, is sent
+  back once to mark what was done or say what is left; never twice. The plan tool's result, a refused change's
+  too, is the whole plan, a line a step once it is long (at most 8,000 characters). A step whose check is a
+  command is still done only once that command passed.
+- A new session in a folder where an earlier session left a plan unfinished offers it, without carrying it on
+  by itself: a line and **Carry on with the plan** over the input in the native window and the web page, a line
+  naming `/plan resume` in the terminal.
+- The checklist on in the session shows over the input in the native window and the web page, as the plan
+  does (how many items are ticked; a click shows them), and goes with every compaction's summary; the bars are
+  told after each `checklist_check` and `run_steps` call.
 
 ## v0.8.0 (2026-12-01)
 

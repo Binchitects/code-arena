@@ -120,4 +120,37 @@ async fn the_tool_proposes_in_plan_mode_and_reads_with_nothing() {
     PlanTool.run(json!({"steps": [{"number": 1, "status": "doing"}]}), &ctx).await;
     assert_eq!(*changed.lock().expect("n"), 1);
     assert_eq!(*begun.lock().expect("b"), vec![1]);
+    // A change refused: why, and the plan as it stands.
+    let o = PlanTool.run(json!({"steps": [{"number": 9, "status": "done"}]}), &ctx).await;
+    assert!(o.is_error);
+    assert!(o.text.starts_with("The plan has no step 9"), "{}", o.text);
+    assert!(o.text.contains("The plan is as it was:\nPlan: T"), "{}", o.text);
+}
+
+#[test]
+fn a_long_plan_is_said_within_its_bound_a_line_a_step_then_the_steps_done_by_number() {
+    let steps: Vec<Value> = (1..=MOST_STEPS)
+        .map(|n| {
+            json!({"title": format!("step {n} {}", "t".repeat(400)), "check": "the page shows it",
+                   "files": (0..50).map(|f| format!("src/{f}.rs")).collect::<Vec<_>>(), "notes": "n".repeat(3000),
+                   "status": if n < 150 { "done" } else if n == 150 { "doing" } else { "todo" }})
+        })
+        .collect();
+    let (p, _) = apply(&Plan::default(), json!({"title": "Big", "steps": steps})).expect("made");
+    assert!(p.text().chars().count() > RESULT_CHARS);
+    let t = p.text_within(RESULT_CHARS);
+    assert!(t.chars().count() <= RESULT_CHARS, "{}", t.chars().count());
+    assert!(t.starts_with("Plan: Big\nDone: steps 1, 2, 3,"), "{t}");
+    assert!(t.ends_with("149 of 200 done."), "{t}");
+    // A short plan is said whole.
+    let (small, _) =
+        apply(&Plan::default(), json!({"title": "Small", "steps": [{"title": "a", "notes": "why"}]})).expect("made");
+    assert_eq!(small.text_within(RESULT_CHARS), small.text());
+    // A line a step when that fits: every step on its line.
+    let mid: Vec<Value> = (1..=40).map(|n| json!({"title": format!("step {n}"), "notes": "n".repeat(3000)})).collect();
+    let (mid, _) = apply(&Plan::default(), json!({"title": "Mid", "steps": mid})).expect("made");
+    assert!(mid.text().chars().count() > RESULT_CHARS);
+    let t = mid.text_within(RESULT_CHARS);
+    assert!(t.contains("\n40. [todo] step 40\n0 of 40 done."), "{t}");
+    assert!(!t.contains("notes:"), "{t}");
 }

@@ -108,7 +108,12 @@ only for new files or a whole rewrite.\n\
 - Check your work: run the project's tests or build with run_shell when there are some, and say what you ran and what it gave.\n\
 - Calls that only read can go together in one answer; calls that change things run in the order given.\n\
 - When a tool is refused, do not try to get around it: say what you would have done, or find another way.\n\
-- Cite code as path:line. Be brief: say what you did and what is left, not every step.\n",
+- Cite code as path:line. Be brief: say what you did and what is left, not every step.\n\n\
+Task management:\n\
+- For work of several steps, keep a plan with the plan tool: a few steps in order, each saying what done means.\n\
+- Keep it current as you work: one step doing at a time; mark each step done as you finish it (steps that finish \
+together in one call); change the plan when the approach changes.\n\
+- A successful tool call is not the task done: end when the steps are done, or say which are left and why.\n",
     );
     let mut s = match style.filter(|st| !st.text.is_empty()) {
         Some(st) if st.keep_coding => format!("{coding}\n# Output style: {}\n{}\n", st.name, st.text),

@@ -393,6 +393,8 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             Some(n) if result.is_ok() => {
                 session::begin_turn(&mut p, ui, &n).await;
                 prompt = n;
+                // The goal's next turn, begun by the run itself: it begins with what the plan has open.
+                p.agent.by_itself = true;
             }
             _ => break,
         }

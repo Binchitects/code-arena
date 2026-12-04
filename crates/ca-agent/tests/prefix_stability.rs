@@ -222,6 +222,7 @@ async fn a_long_turns_requests_extend_each_other_but_where_counted() {
         repo_key: None,
         hooks: Arc::default(),
         attached: Default::default(),
+        by_itself: false,
         tool_mode: ca_agent::code_mode::ToolMode::Direct,
         kernel: None,
         refused: vec![],
@@ -295,4 +296,112 @@ fn a_change_of_bytes_is_seen_where_values_are_equal() {
     let condensed = r#"{"model":"m","messages":[{"role":"system","content":"s"},{"role":"tool","content":"(Summarised x)"},{"role":"tool","content":"z"}],"tools":[]}"#;
     let c_body: Value = serde_json::from_str(condensed).expect("json");
     assert_eq!(changes(&read(two), &read(condensed), &c_body), vec![(0, "condensed"), (1, "unexplained")]);
+}
+
+/// With a plan open, its reminders go after the results of every third step and in no other place: over two turns,
+/// big results condensed among them, each request still extends the one before but where a result was condensed.
+#[tokio::test]
+async fn a_plans_reminders_only_add_to_what_was_sent() {
+    let dir = tempfile::tempdir().expect("temp");
+    let root = dir.path();
+    std::fs::write(root.join("alpha.rs"), lines("alpha", 110)).expect("write");
+    std::fs::write(root.join("beta.rs"), lines("beta", 200)).expect("write");
+    std::fs::write(root.join("gamma.rs"), lines("gamma", 280)).expect("write");
+    std::fs::write(root.join("notes.txt"), "the answer is 42\n").expect("write");
+    let plan = json!({"title": "Read the code", "steps": [
+        {"title": "Read alpha and beta", "status": "doing"}, {"title": "Read gamma"}, {"title": "Say the answer"}]});
+    let answers = vec![
+        call(1, "plan", plan),
+        call(2, "read_file", json!({"path": "alpha.rs"})),
+        call(3, "read_file", json!({"path": "beta.rs"})),
+        call(4, "grep", json!({"pattern": "line 00[0-4]", "path": "."})),
+        call(5, "read_file", json!({"path": "gamma.rs"})),
+        call(6, "list_dir", json!({"path": "."})),
+        call(7, "read_file", json!({"path": "notes.txt"})),
+        call(8, "plan", json!({"steps": [{"number": 1, "status": "done"}, {"number": 2, "status": "done"}]})),
+        say("Read: the answer is 42; step 3 is next."),
+        // The next turn, the person's: still one step open.
+        call(9, "read_file", json!({"path": "alpha.rs"})),
+        call(10, "glob", json!({"pattern": "*.rs"})),
+        call(11, "read_file", json!({"path": "beta.rs"})),
+        call(12, "list_dir", json!({"path": "."})),
+        say("The answer is 42."),
+    ];
+    let server = MockServer::start().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(Script { answers, at: AtomicUsize::new(0), seen: seen.clone() })
+        .mount(&server)
+        .await;
+    let ws = ca_workspace::Workspace::open(root, &[]).expect("ws");
+    let tools: Vec<Arc<dyn Tool>> = vec![
+        Arc::new(ca_tools::ReadFile),
+        Arc::new(ca_tools::ListDir),
+        Arc::new(ca_tools::Glob),
+        Arc::new(ca_tools::Grep),
+        Arc::new(ca_tools::plan::PlanTool),
+    ];
+    let mut agent = Agent {
+        gateway: Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw"),
+        model: "m".into(),
+        thinking: Thinking::Default,
+        max_tokens: None,
+        tools,
+        deferred: vec![],
+        joins: None,
+        // The session's own agent (the context's owner by default), so it keeps the plan.
+        ctx: Context::new(Arc::new(ws), None, Duration::from_secs(30)),
+        policy: Policy::new(Mode::Yolo, Rules::default()),
+        approver: Arc::new(NoAsking),
+        step_budget: None,
+        system: "You are a coding agent. Work in small steps.".into(),
+        history: vec![],
+        recorder: None,
+        inbox: None,
+        window: Window::new(Some(131_000), Some(32_768), Some(80), 25),
+        aside: Some(Box::new(Kept::default())),
+        notes: vec![],
+        streamed: Default::default(),
+        tags: vec![],
+        skip: Arc::default(),
+        second_reading: false,
+        repo_key: None,
+        hooks: Arc::default(),
+        attached: Default::default(),
+        by_itself: false,
+        tool_mode: ca_agent::code_mode::ToolMode::Direct,
+        kernel: None,
+        refused: vec![],
+    };
+    agent.turn("Read the code and plan it.", &mut Quiet).await.expect("the first turn ends");
+    agent.turn("Go on.", &mut Quiet).await.expect("the second turn ends");
+
+    let seen = seen.lock().expect("lock").clone();
+    let main: Vec<&(String, Value)> = seen.iter().filter(|(_, b)| b["tool_choice"] != "none").collect();
+    assert_eq!(main.len(), 14, "every scripted step was asked, none sent back");
+    let reminded: Vec<usize> = main
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, b))| {
+            let last = b["messages"].as_array().and_then(|m| m.last()).cloned().unwrap_or_default();
+            last["role"] == "user" && last["content"].as_str().unwrap_or("").starts_with(ca_agent::keep_plan::REMINDER)
+        })
+        .map(|(i, _)| i + 1)
+        .collect();
+    // Three steps after the plan was shown (steps 2-4), three more (5-7); then the plan changed (8) and the second
+    // turn's third step (12).
+    assert_eq!(reminded, vec![5, 8, 13], "the requests (by step) that end with a reminder");
+
+    let rendered: Vec<Rendered> = main.iter().map(|(raw, body)| Rendered::of(raw, body)).collect();
+    let mut breaks = Vec::new();
+    for n in 1..main.len() {
+        for (at, reason) in changes(&rendered[n - 1], &rendered[n], &main[n].1) {
+            breaks.push((n + 1, at, reason));
+        }
+    }
+    assert!(
+        !breaks.iter().any(|(_, _, r)| *r == "unexplained" || *r == "dropped"),
+        "a request rewrote what it sent before for no counted reason: {breaks:?}"
+    );
+    assert!(breaks.iter().any(|(_, _, r)| *r == "condensed"), "the big reads were condensed among the reminders");
 }

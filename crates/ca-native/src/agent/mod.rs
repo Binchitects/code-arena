@@ -21,6 +21,7 @@ pub mod answer;
 pub mod ask;
 pub mod attach;
 pub mod calls;
+pub mod checklist_bar;
 pub mod compaction;
 pub mod composer;
 pub mod diffs;
