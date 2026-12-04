@@ -552,6 +552,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         s.end_turn().await;
         s.flush(Duration::from_secs(5)).await;
     }
+    // The sessions the MCP servers keep are ended (HTTP's DELETE), two seconds at most.
+    crate::servers::close(&p.servers, Duration::from_secs(2)).await;
     Ok(0)
 }
 
