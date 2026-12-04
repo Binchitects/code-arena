@@ -82,6 +82,7 @@ impl ChatSync {
                     }
                 }
             };
+            self.scoped(read.scope_id.as_deref());
             if read.unchanged {
                 return taken;
             }

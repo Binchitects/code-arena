@@ -130,6 +130,10 @@ pub struct SyncRead {
     /// Only "nothing moved since the stamp given".
     #[serde(default)]
     pub unchanged: bool,
+    /// The Core Intel scope the chat is locked to now (a lock made on the web moves no message: an unchanged read says
+    /// it too); none when it is not, or Arena is older than 8.4.2.
+    #[serde(default)]
+    pub scope_id: Option<String>,
 }
 
 /// A chat of the person's, as the list gives it.
@@ -175,6 +179,9 @@ pub struct Made {
     pub project_id: Option<String>,
     #[serde(default)]
     pub project_name: Option<String>,
+    /// The Core Intel scope the chat is locked to (its project's, or one its person chose): none when it is not.
+    #[serde(default)]
+    pub scope_id: Option<String>,
 }
 
 /// What a new chat is made with.
@@ -211,7 +218,7 @@ pub struct Appended {
 pub enum Append {
     Done(Appended),
     /// The web added after the parent, or shows another branch: what Code Arena lacks, to take in first.
-    Behind(SyncRead),
+    Behind(Box<SyncRead>),
     /// The web chat is answering: send again when its answer ends.
     Answering,
 }
@@ -298,7 +305,7 @@ impl ArenaClient {
         match raw.status {
             s if s.is_success() => serde_json::from_str(&raw.body).map(Append::Done).map_err(|e| parse(&e.to_string())),
             StatusCode::CONFLICT => {
-                serde_json::from_str(&raw.body).map(Append::Behind).map_err(|e| parse(&e.to_string()))
+                serde_json::from_str(&raw.body).map(|r| Append::Behind(Box::new(r))).map_err(|e| parse(&e.to_string()))
             }
             _ => Err(refusal(&raw)),
         }

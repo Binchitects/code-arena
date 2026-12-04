@@ -14,6 +14,16 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :sparkles: New features & Enhancements
+
+- **A session follows the scope its chat in Arena is locked to** (Farzan Arena 8.4.2): the scope of the Arena project the
+  session was started in, or one its person chose in the chat's scope menu or with `/scope`. It is named to Arena's and
+  Core Intel's tools (`Core-Intel-Scope`) instead of the `coreIntel.scope` setting, which still holds for a chat that
+  has none. A lock changed on the web is read as soon as Arena says the chat changed, or at the next turn while the
+  session is answering.
+
 ## v0.8.0 (2026-12-01)
 
 Farzan Arena 8.4's Core Intel: its new names, and a project's sessions locked to one of its scopes.

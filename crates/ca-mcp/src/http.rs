@@ -14,6 +14,7 @@ pub struct HttpTransport {
     url: String,
     key: Option<Secret>,
     headers: Vec<(String, Secret)>,
+    live: Option<crate::LiveHeaders>,
     http: reqwest::Client,
     session: Option<String>,
 }
@@ -23,9 +24,10 @@ impl HttpTransport {
         url: &str,
         key: Option<Secret>,
         headers: Vec<(String, Secret)>,
+        live: Option<crate::LiveHeaders>,
         ca: Option<&Path>,
     ) -> Result<Self, McpError> {
-        Ok(Self { url: url.to_string(), key, headers, http: ca_net::client(ca)?, session: None })
+        Ok(Self { url: url.to_string(), key, headers, live, http: ca_net::client(ca)?, session: None })
     }
 
     fn post(&self, body: &Value) -> reqwest::RequestBuilder {
@@ -40,6 +42,10 @@ impl HttpTransport {
         }
         for (name, value) in &self.headers {
             r = r.header(name.as_str(), value.expose());
+        }
+        // Those whose values may have changed since the last request: asked now.
+        for (name, value) in self.live.as_ref().map(|l| l()).unwrap_or_default() {
+            r = r.header(name, value);
         }
         if let Some(s) = &self.session {
             r = r.header("Mcp-Session-Id", s);

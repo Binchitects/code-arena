@@ -15,6 +15,10 @@ use serde_json::{Value, json};
 pub use media::{Media, decode_base64};
 pub use stdio::StdioSpec;
 
+/// Headers asked for at each request, whose values may change while the client lives (the scope a session's chat is
+/// locked to on the web).
+pub type LiveHeaders = std::sync::Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>;
+
 const PROTOCOL: &str = "2025-06-18";
 
 /// Ten minutes without a word, unless the tool says it takes longer.
@@ -103,7 +107,18 @@ impl Client {
         headers: Vec<(String, Secret)>,
         ca: Option<&Path>,
     ) -> Result<Self, McpError> {
-        Ok(Self::over(Box::new(http::HttpTransport::new(url, key, headers, ca)?)))
+        Self::http_live(url, key, headers, None, ca)
+    }
+
+    /// [`http`](Self::http), with headers asked for at each request.
+    pub fn http_live(
+        url: &str,
+        key: Option<Secret>,
+        headers: Vec<(String, Secret)>,
+        live: Option<LiveHeaders>,
+        ca: Option<&Path>,
+    ) -> Result<Self, McpError> {
+        Ok(Self::over(Box::new(http::HttpTransport::new(url, key, headers, live, ca)?)))
     }
 
     pub async fn stdio(spec: StdioSpec) -> Result<Self, McpError> {
@@ -299,6 +314,39 @@ mod tests {
                 _ => ResponseTemplate::new(400),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn live_headers_go_with_each_request_as_they_are_then() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(Server).mount(&server).await;
+        let scope = std::sync::Arc::new(std::sync::Mutex::new(Some("shop".to_string())));
+        let now = std::sync::Arc::clone(&scope);
+        let live: LiveHeaders = std::sync::Arc::new(move || {
+            now.lock().expect("scope").clone().map(|v| vec![("Core-Intel-Scope".to_string(), v)]).unwrap_or_default()
+        });
+        let mut m =
+            Client::http_live(&server.uri(), Some(Secret::new("sk")), vec![], Some(live), None).expect("client");
+        m.initialize().await.expect("init");
+        *scope.lock().expect("scope") = None;
+        m.list_tools().await.expect("tools");
+        *scope.lock().expect("scope") = Some("v4".to_string());
+        m.call_tool("web_search", json!({"q": "x"}), DEADLINE, &mut |_| {}).await.expect("call");
+        let sent: Vec<(String, Option<String>)> = server
+            .received_requests()
+            .await
+            .expect("requests")
+            .iter()
+            .map(|r| {
+                let body: Value = serde_json::from_slice(&r.body).expect("json");
+                let scope = r.headers.get("core-intel-scope").and_then(|v| v.to_str().ok()).map(str::to_string);
+                (body["method"].as_str().unwrap_or_default().to_string(), scope)
+            })
+            .collect();
+        let of = |name: &str| sent.iter().filter(|(m, _)| m == name).map(|(_, s)| s.clone()).collect::<Vec<_>>();
+        assert_eq!(of("initialize"), vec![Some("shop".to_string())]);
+        assert_eq!(of("tools/list"), vec![None, None]);
+        assert_eq!(of("tools/call"), vec![Some("v4".to_string())]);
     }
 
     #[tokio::test]

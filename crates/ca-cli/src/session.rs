@@ -1453,7 +1453,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     agent.tools.extend(crate::automation::tools(app));
     // The MCP servers: those that answer within a few seconds now, the others when they do.
     let local: Vec<String> = agent.tools.iter().map(|t| t.def().name).collect();
-    let (configured, notes) = crate::servers::configured(app, &local);
+    let (configured, notes) = crate::servers::configured(app, &local, sync.as_ref().map(|s| s.scope()));
     for n in notes {
         ui.say(&ui.yellow(&n));
     }

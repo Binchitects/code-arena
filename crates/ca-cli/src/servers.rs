@@ -20,14 +20,22 @@ use crate::app::App;
 /// How to reach one server.
 #[derive(Clone)]
 pub enum Spec {
-    Http { url: String, key: Option<Secret>, headers: Vec<(String, Secret)>, ca: Option<PathBuf> },
+    Http {
+        url: String,
+        key: Option<Secret>,
+        headers: Vec<(String, Secret)>,
+        live: Option<ca_mcp::LiveHeaders>,
+        ca: Option<PathBuf>,
+    },
     Stdio(StdioSpec),
 }
 
 impl Spec {
     async fn connect(&self) -> Result<Client, McpError> {
         let mut c = match self {
-            Spec::Http { url, key, headers, ca } => Client::http(url, key.clone(), headers.clone(), ca.as_deref())?,
+            Spec::Http { url, key, headers, live, ca } => {
+                Client::http_live(url, key.clone(), headers.clone(), live.clone(), ca.as_deref())?
+            }
             Spec::Stdio(s) => Client::stdio(s.clone()).await?,
         };
         c.initialize().await?;
@@ -156,18 +164,22 @@ impl Server {
 }
 
 /// The servers this session has, from the connection and the settings.
-pub fn configured(app: &App, reserved: &[String]) -> (Vec<Server>, Vec<String>) {
+pub fn configured(
+    app: &App,
+    reserved: &[String],
+    chat_scope: Option<ca_sync::ChatScope>,
+) -> (Vec<Server>, Vec<String>) {
     let mut out = Vec::new();
     let mut notes = Vec::new();
     let c = &app.connection;
-    // The scope the project's sessions are locked to: named to Arena and to Core Intel on every request.
-    let scope: Vec<(String, Secret)> = app
-        .settings
-        .string(&schema::CORE_INTEL_SCOPE)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(|s| vec![("Core-Intel-Scope".to_string(), Secret::new(s))])
-        .unwrap_or_default();
+    // The scope named to Arena and to Core Intel on every request: the one the session's chat in Arena is locked to (its
+    // project's, or one its person chose on the web), else the project's setting.
+    let setting =
+        app.settings.string(&schema::CORE_INTEL_SCOPE).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let scope: ca_mcp::LiveHeaders = Arc::new(move || {
+        let locked = chat_scope.as_ref().and_then(|s| s.read().ok()?.clone());
+        locked.or_else(|| setting.clone()).map(|s| vec![("Core-Intel-Scope".to_string(), s)]).unwrap_or_default()
+    });
     if c.signed_in()
         && app.settings.bool(&schema::ARENA_TOOLS)
         && let Some(url) = c.mcp_url()
@@ -175,7 +187,13 @@ pub fn configured(app: &App, reserved: &[String]) -> (Vec<Server>, Vec<String>) 
         out.push(Server::new(
             "arena",
             "Arena's tools",
-            Spec::Http { url, key: c.api_key.clone(), headers: scope.clone(), ca: c.ca.clone() },
+            Spec::Http {
+                url,
+                key: c.api_key.clone(),
+                headers: Vec::new(),
+                live: Some(scope.clone()),
+                ca: c.ca.clone(),
+            },
             false,
             false,
         ));
@@ -187,7 +205,13 @@ pub fn configured(app: &App, reserved: &[String]) -> (Vec<Server>, Vec<String>) 
         out.push(Server::new(
             "core-intel",
             "Core Intel's tools",
-            Spec::Http { url, key: c.api_key.clone(), headers: scope.clone(), ca: c.ca.clone() },
+            Spec::Http {
+                url,
+                key: c.api_key.clone(),
+                headers: Vec::new(),
+                live: Some(scope.clone()),
+                ca: c.ca.clone(),
+            },
             false,
             false,
         ));
@@ -227,7 +251,7 @@ pub fn configured(app: &App, reserved: &[String]) -> (Vec<Server>, Vec<String>) 
                     Some((k.clone(), Secret::new(text)))
                 })
                 .collect();
-            Spec::Http { url: expand(url).0, key: None, headers, ca: c.ca.clone() }
+            Spec::Http { url: expand(url).0, key: None, headers, live: None, ca: c.ca.clone() }
         } else if let Some(cmd) = v.get("command").and_then(Value::as_str) {
             let args = v
                 .get("args")

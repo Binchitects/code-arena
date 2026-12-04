@@ -30,6 +30,10 @@ const RETRY_AT_MOST: Duration = Duration::from_secs(10);
 /// What the session tells the person: a line, and whether it is a problem.
 pub type Notice = Arc<dyn Fn(bool, String) + Send + Sync>;
 
+/// The Core Intel scope the session's chat in Arena is locked to, as Arena last said it: none while it is not (or not
+/// known yet). Read at each request to Arena's and Core Intel's tools.
+pub type ChatScope = Arc<std::sync::RwLock<Option<String>>>;
+
 #[derive(Debug, Default)]
 struct State {
     /// Arena has messages this session has not taken in: sending waits for the next turn's start.
@@ -70,6 +74,8 @@ pub struct ChatSync {
     /// Held by a send and by a take-in: what one writes into the session the other must see whole (a send's ids
     /// marked before the web's messages are placed after them).
     io: tokio::sync::Mutex<()>,
+    /// The scope the chat is locked to.
+    scope: ChatScope,
 }
 
 /// How a push ended.
@@ -114,7 +120,20 @@ impl ChatSync {
             ending: Mutex::new(None),
             streaming: std::sync::atomic::AtomicBool::new(false),
             io: tokio::sync::Mutex::new(()),
+            scope: Arc::new(std::sync::RwLock::new(None)),
         })
+    }
+
+    /// The scope the session's chat is locked to, kept current as Arena says it.
+    pub fn scope(&self) -> ChatScope {
+        Arc::clone(&self.scope)
+    }
+
+    /// What Arena said of the chat's scope (its id, or none).
+    pub(crate) fn scoped(&self, id: Option<&str>) {
+        if let Ok(mut s) = self.scope.write() {
+            *s = id.map(str::to_string);
+        }
     }
 
     /// Sends in the background from now on: at each [`poke`](Self::poke), and again until Arena has it all.
@@ -402,6 +421,7 @@ impl ChatSync {
         };
         match self.arena.make_chat(&new).await {
             Ok(made) => {
+                self.scoped(made.scope_id.as_deref());
                 if let Ok(s) = self.store.lock() {
                     let _ = s.link_chat(&self.session, &made.id);
                 }
@@ -465,7 +485,7 @@ impl ChatSync {
                         }
                     }
                     if let Ok(mut st) = self.state.lock() {
-                        st.behind = Some(read);
+                        st.behind = Some(*read);
                     }
                     return Pushed::Behind;
                 }
@@ -537,7 +557,7 @@ impl ChatSync {
             }
             Ok(Append::Behind(read)) => {
                 if let Ok(mut st) = self.state.lock() {
-                    st.behind = Some(read);
+                    st.behind = Some(*read);
                 }
                 Pushed::Behind
             }

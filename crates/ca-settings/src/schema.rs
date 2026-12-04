@@ -326,7 +326,7 @@ pub static CORE_INTEL_SCOPE: Setting = Setting {
     key: "coreIntel.scope",
     kind: Kind::String,
     default: "",
-    description: "The Core Intel scope this project's sessions are locked to (its key, such as product-v3.5): Arena's and Core Intel's tools answer only from it. Empty: no scope.",
+    description: "The Core Intel scope this project's sessions are locked to (its key, such as product-v3.5): Arena's and Core Intel's tools answer only from it. A session whose chat in Arena is locked to a scope (its project's there, or one chosen on the web) uses that one instead. Empty: no scope.",
     scope: Scope::Project,
     env: Some("ARENA_CORE_INTEL_SCOPE"),
     section: "MCP servers",

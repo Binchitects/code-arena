@@ -145,6 +145,41 @@ async fn what_the_web_added_stops_sending_until_it_is_taken_in() {
 }
 
 #[tokio::test]
+async fn the_scope_the_chat_is_locked_to_is_kept_as_arena_says_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"id": "chat-1", "created": true, "scopeId": "sc1"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/messages"))
+        .respond_with(Takes(Arc::new(Mutex::new(Vec::new()))))
+        .mount(&server)
+        .await;
+    // Taken off on the web: no message moved, and the short answer says so.
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/chats/chat-1"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"unchanged": true, "stamp": "s", "scopeId": null})),
+        )
+        .mount(&server)
+        .await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    let (sync, _) = sync(&server, &store, &id);
+    let scope = sync.scope();
+    assert_eq!(*scope.read().expect("scope"), None);
+    // A session started in a project with a scope: its chat is made locked to it.
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(scope.read().expect("scope").as_deref(), Some("sc1"));
+    sync.take_in().await;
+    assert_eq!(*scope.read().expect("scope"), None);
+}
+
+#[tokio::test]
 async fn a_chat_deleted_on_the_web_ends_the_sync() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
