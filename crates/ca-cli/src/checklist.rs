@@ -29,11 +29,15 @@ impl Tool for CheckTool {
             }, "required": ["item", "note"]}),
         }
     }
+    /// A tick changes the chat's run in Arena, which the web chat shows: it asks as a server's tool that writes does,
+    /// and is refused in plan mode.
     fn kind(&self) -> Kind {
-        Kind::Read
+        Kind::Shell
     }
     fn subject(&self, args: &Value) -> String {
-        format!("item {}", args.get("item").and_then(Value::as_u64).unwrap_or(0))
+        let item = args.get("item").and_then(Value::as_u64).unwrap_or(0);
+        let done = if args.get("done").and_then(Value::as_bool) == Some(false) { "untick" } else { "tick" };
+        format!("{done} item {item}")
     }
     async fn run(&self, args: Value, _ctx: &Context) -> Output {
         let Some(chat) = self.sync.chat_id() else {

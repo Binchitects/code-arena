@@ -730,10 +730,11 @@ async fn a_checklist_on_in_the_chat_is_told_and_ticked() {
     };
     let first = run(&["-p", "start"]);
     assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
-    let second = run(&["-p", "go through it", "--continue"]);
+    // A tick changes the chat's run in Arena: a run that cannot ask makes it only in a mode that lets it run.
+    let second = run(&["-p", "go through it", "--continue", "--mode", "yolo"]);
     let stderr = String::from_utf8_lossy(&second.stderr);
     assert!(second.status.success(), "{stderr}");
-    assert!(stderr.contains("● checklist_check item 1"), "{stderr}");
+    assert!(stderr.contains("● checklist_check tick item 1"), "{stderr}");
     let requests = gateway.received_requests().await.expect("requests");
     let asked = String::from_utf8_lossy(&requests.last().expect("one").body).to_string();
     assert!(asked.contains("The person turned on a checklist"), "{asked}");
