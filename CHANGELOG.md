@@ -47,15 +47,18 @@ Sections used:
   +4 −1") that opens the compare, and the full diff shows when the line is opened. A click, Enter or Space opens
   the line to the calls' cards, and what was opened stays so when the step is drawn again. The new setting
   `codeArena.chat.toolCalls` chooses `collapsed` (the default), `expanded` (every line open) or `hidden` (none
-  drawn but the failures, a line under the turn, "12 tool calls · Show"); a call that waits for you, and its
-  question, are always shown. **Expand Tool Calls** and **Collapse Tool Calls** in the palette open or close
+  drawn but the failures and a sub-agent that failed, was not allowed or waits; a line under the turn, "12 tool
+  calls · Show"); a call that waits for you, and its question, are always shown. A turn's lines are the same as
+  it streams and read back after a restart, and a turn stopped in a step of calls only keeps its "N files
+  changed" and its rating under it. **Expand Tool Calls** and **Collapse Tool Calls** in the palette open or close
   them all until the setting changes.
 - **A Commands list** at the top of the Tasks view: the commands the agent ran in the thread, with the session's
   jobs, those that run first, then the newest. Each says where it stands with an icon and in words, its command
   and "exit code 1 · 12.4s"; it opens to its output and has **Show in chat**, which goes to its step and opens its
   line. It is reached from the terminal icon on a line of calls or a command's card, from the chat header's Tasks
-  button and from **Show Commands** in the palette. The browser page has the same lines, pinned failures and live
-  line, a **Commands · N, M running** list over the box, and follows `codeArena.chat.toolCalls`.
+  button and from **Show Commands** in the palette; its links and the terminal icons are reached by the keys too.
+  The browser page has the same lines, pinned failures and live line, a **Commands · N, M running** list over the
+  box whose jobs open to their output and say a stopped job stopped, and follows `codeArena.chat.toolCalls`.
 - A failed command read back after Code Arena started again stays failed, with its exit code: it is read from
   the head of its stored result when the run that made it is gone.
 - `CODE_ARENA_USAGE_LOG=<path>` appends one JSON line per request the model answered: its time, model and purpose
