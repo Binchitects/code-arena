@@ -152,6 +152,38 @@ fn hello(version: &str) -> Value {
     json!({"type": "remote_hello", "protocol": 1, "version": version})
 }
 
+/// What a driver another window's took the session from says to its window: it ends then.
+const TAKEN_UP: &str = "Another window took this session up on the host: Reconnect takes it back here.";
+
+/// The rest of what a driver says, to the end of its output (30 s at most between two lines).
+fn to_the_end(host: &Host) -> Vec<Value> {
+    let mut said = Vec::new();
+    loop {
+        match host.lines.recv_timeout(Duration::from_secs(30)) {
+            Ok(l) => said.push(serde_json::from_str(&l).unwrap_or_else(|_| panic!("not a message: {l:?}"))),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return said,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("the driver still runs; it said: {}", host.said()),
+        }
+    }
+}
+
+/// A driver stopped by a take-over told its window so (which waits for the person then), and ended with `bye`.
+fn ended_taken_up(host: &Host) {
+    let said = to_the_end(host);
+    let kinds: Vec<&str> = said.iter().map(|v| v["type"].as_str().unwrap_or("")).collect();
+    let refused = said.iter().find(|v| v["type"] == "remote_refused").unwrap_or_else(|| panic!("{kinds:?}"));
+    assert_eq!(refused["error"], TAKEN_UP);
+    assert_eq!(kinds.last(), Some(&"bye"), "{kinds:?}");
+}
+
+/// The driver started, the hellos said and the window's `hello` answered: its state.
+fn begun(host: &mut Host) -> Value {
+    host.next().expect("the host's hello");
+    host.say(hello(env!("CARGO_PKG_VERSION")));
+    host.say(json!({"type": "hello"}));
+    host.until(|v| v["type"] == "state")
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_host_says_hello_first_then_runs_the_session_over_its_input_and_output_alone() {
     let (home, folder) = home_and_folder();
@@ -311,15 +343,124 @@ async fn a_driver_left_running_by_a_link_that_dropped_unheard_is_stopped_before_
     let state = again.until(|v| v["type"] == "state");
     assert_eq!(state["session"], session.as_str());
     assert_eq!(state["mode"], "auto-edit");
-    // The first has ended (its output closed, not merely quiet): one driver runs the session.
-    loop {
-        match first.lines.recv_timeout(Duration::from_secs(30)) {
-            Ok(_) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => panic!("the first driver still runs; it said: {}", first.said()),
-        }
-    }
+    // The first has ended (its output closed, not merely quiet): one driver runs the session. Its window was told
+    // the session was taken up, so it waits for the person rather than taking it back.
+    ended_taken_up(&first);
     assert!(state["messages"].to_string().contains("hello there"), "the thread is there: {}", state["messages"]);
     again.say(json!({"type": "quit"}));
     again.until(|v| v["type"] == "bye");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_whose_session_another_window_took_up_is_told_so_and_the_folder_s_latest_is_taken_over_too() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    // A window runs the session, and keeps its link.
+    let mut first = start(home.path(), folder.path(), &gw.uri(), &[]);
+    let session = begun(&mut first)["session"].as_str().expect("a session").to_string();
+    first.say(json!({"type": "send", "text": "hello there"}));
+    first.until(|v| v["type"] == "turn_end");
+    // Another window takes the folder's latest session up (`--continue`): it runs it alone, and the first is told it
+    // was taken up (so it does not take it back by itself), then ends.
+    let mut second = start(home.path(), folder.path(), &gw.uri(), &["--continue"]);
+    let state = begun(&mut second);
+    assert_eq!(state["session"], session.as_str());
+    assert!(state["messages"].to_string().contains("hello there"), "the thread is there: {}", state["messages"]);
+    ended_taken_up(&first);
+    // The first window takes it back when the person asks (`--resume`): the second is told in turn.
+    let mut back = start(home.path(), folder.path(), &gw.uri(), &["--resume", &session]);
+    assert_eq!(begun(&mut back)["session"], session.as_str());
+    ended_taken_up(&second);
+    back.say(json!({"type": "quit"}));
+    back.until(|v| v["type"] == "bye");
+}
+
+/// A model that asks to make a file with a command, and says "Done." once it has the command's result.
+struct MakesAFile;
+
+impl wiremock::Respond for MakesAFile {
+    fn respond(&self, req: &wiremock::Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let answered = body["messages"].as_array().and_then(|m| m.last()).is_some_and(|m| m["role"] == "tool");
+        let event = if answered {
+            json!({"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]})
+        } else {
+            let call = json!([{"index": 0, "id": "c1", "function": {"name": "run_shell",
+                "arguments": json!({"command": "touch made"}).to_string()}}]);
+            json!({"choices": [{"delta": {"tool_calls": call}, "finish_reason": "tool_calls"}]})
+        };
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_lost_while_a_command_waits_for_approval_is_taken_up_with_no_turn_running_nothing_approved_and_its_mode()
+{
+    let (home, folder) = home_and_folder();
+    let gw = MockServer::start().await;
+    Mock::given(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "qwen"}]})))
+        .mount(&gw)
+        .await;
+    Mock::given(path("/v1/chat/completions")).respond_with(MakesAFile).mount(&gw).await;
+    let root = std::fs::canonicalize(folder.path()).expect("real");
+    // The window shows the session in `ask`; its command waits for the person when the link drops unheard.
+    let mut first = start(home.path(), folder.path(), &gw.uri(), &["--mode", "ask"]);
+    let state = begun(&mut first);
+    assert_eq!(state["mode"], "ask");
+    let session = state["session"].as_str().expect("a session").to_string();
+    first.say(json!({"type": "send", "text": "make the file"}));
+    let asked = first.until(|v| v["type"] == "ask");
+    assert!(asked.to_string().contains("touch made"), "{asked}");
+    // Connected again, in the mode the window last showed.
+    let mut again = start(home.path(), folder.path(), &gw.uri(), &["--resume", &session, "--mode", "ask"]);
+    let state = begun(&mut again);
+    ended_taken_up(&first);
+    assert_eq!(state["session"], session.as_str());
+    assert_eq!(state["mode"], "ask", "the mode is not looser than the one shown");
+    assert_eq!(state["running"], false, "no turn runs");
+    assert!(state["messages"].to_string().contains("make the file"), "the thread is there: {}", state["messages"]);
+    // No question is carried over: none is asked before the state asked for again.
+    again.say(json!({"type": "state"}));
+    let mut before = Vec::new();
+    loop {
+        let v = again.next().unwrap_or_else(|| panic!("the host ended; it said: {}", again.said()));
+        if v["type"] == "state" {
+            break;
+        }
+        before.push(v);
+    }
+    assert!(before.iter().all(|v| v["type"] != "ask"), "a question was carried over: {before:?}");
+    assert!(!root.join("made").exists(), "the command ran without the person's yes");
+    again.say(json!({"type": "quit"}));
+    again.until(|v| v["type"] == "bye");
+    assert!(!root.join("made").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_out_of_the_key_a_window_forwarded_leaves_the_host_s_own_login() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    let credentials = home.path().join("config/credentials.json");
+    let own = json!({"url": "https://own.example", "apiKey": "sk-host-own-test-only", "account": "host person"});
+    std::fs::write(&credentials, own.to_string()).expect("credentials");
+    let mut host = start(home.path(), folder.path(), "", &[]);
+    host.next().expect("the host's hello");
+    let mut ours = hello(env!("CARGO_PKG_VERSION"));
+    ours["arena"] = json!({"url": "https://arena.example", "key": "sk-forwarded-test-only", "gateway": gw.uri()});
+    host.say(ours);
+    host.say(json!({"type": "hello"}));
+    host.until(|v| v["type"] == "state");
+    host.say(json!({"type": "sign_out"}));
+    let out = host.until(|v| v["type"] == "signed_out");
+    assert_eq!(out["revoked"], false, "the forwarded key is its computer's: {out}");
+    assert!(out["error"].is_null(), "{out}");
+    // The host's own login is still there, kept as it was.
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&credentials).expect("read")).expect("json");
+    assert_eq!(kept["apiKey"], "sk-host-own-test-only");
+    assert_eq!(kept["account"], "host person");
+    host.say(json!({"type": "quit"}));
+    host.until(|v| v["type"] == "bye");
 }

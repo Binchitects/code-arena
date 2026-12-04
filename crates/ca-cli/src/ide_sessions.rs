@@ -181,6 +181,11 @@ pub async fn switch_in(ctx: &mut Ctx<'_>, resume: Resume, folder: Option<std::pa
             Some(_) => return Err("That session's folder is not there any more.".into()),
             None => return Err(format!("There is no session {id}.")),
         }
+        // A host's driver runs its session alone: the driver of another window that runs it is asked to stop first
+        // (before this one reads it, or closes a turn it left open).
+        if crate::remote_face::serving() {
+            tokio::task::block_in_place(|| crate::remote_face::take_up(id))?;
+        }
     }
     let new = resume == Resume::New;
     let opts = Opts {

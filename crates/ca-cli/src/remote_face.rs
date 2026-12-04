@@ -18,10 +18,13 @@
 //!
 //! One driver runs a session at a time. A driver holds a lock of the data folder's `drivers/` for the session it
 //! runs (`SESSION.lock`, its process in it), moved whenever its `state` names another. A link may drop with its
-//! driver left running on the host (a network gone, a computer asleep: the host's sshd hears no end); the next
-//! `--resume` of that session asks that driver to stop (a TERM, on which a driver of a window elsewhere quits at
-//! once) and waits for its lock, or refuses with words (`remote_refused`) when it does not end in time.
-//! What a driver ends with (`quit`, its input's end, a TERM) is never a TERM of another's.
+//! driver left running on the host (a network gone, a computer asleep: the host's sshd hears no end); a driver that
+//! is to run a session another holds (`--resume`, `--continue`, a session opened in the window) asks that one to
+//! stop (a USR1, which none but a take-over sends) and waits for its lock, or refuses with words (`remote_refused`)
+//! when it does not end in time. The driver asked to stop tells its window it was taken over (`remote_refused`,
+//! [`TAKEN_UP`]), so the window waits for the person rather than taking the session back by itself. A TERM is
+//! another matter (the host going, sshd stopping): the driver quits, and its window connects again by itself.
+//! What a driver ends with (`quit`, its input's end, a TERM) is never a stop of another's.
 
 use std::io::{BufRead, Write};
 
@@ -119,7 +122,7 @@ pub fn forget_forwarded() {
 static SERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether this process is the driver of a window on another computer: a TERM quits it at once (its window,
-/// across a link, would not hear `stop_asked` before it goes).
+/// across a link, would not hear `stop_asked` before it goes), and a session it takes up is taken over ([`take_up`]).
 pub fn serving() -> bool {
     SERVING.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -145,9 +148,15 @@ pub struct Driving {
     _held: std::fs::File,
 }
 
-/// How long a driver that was asked to stop is waited for: it quits at once, and ends by itself 25 s after the TERM
-/// at the latest (`ide.rs`).
+/// How long a driver that was asked to stop is waited for: it quits at once, and ends by itself [`TAKEN_UP_END`]
+/// after it was asked at the latest.
 pub const TAKE_OVER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long a driver asked to stop by a take-over is given to end as `quit` ends it, before its process ends.
+const TAKEN_UP_END: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// What a driver whose session another window took up says to its window as it ends (`remote_refused`).
+pub const TAKEN_UP: &str = "Another window took this session up on the host: Reconnect takes it back here.";
 
 /// The lock's file of `session`: its id as it is when it is a plain word, else its SHA-256.
 fn driver_file(data: &std::path::Path, session: &str) -> std::path::PathBuf {
@@ -203,8 +212,9 @@ fn holder(data: &std::path::Path, session: &str) -> Option<i32> {
     std::fs::read_to_string(driver_file(data, session)).ok()?.trim().parse().ok().filter(|p| *p > 0)
 }
 
-/// `session` taken over for this driver: the driver that runs it now (whose link dropped unheard) asked to stop and
-/// waited for, `within` at most. Why not, in the window's words, when it did not end.
+/// `session` taken over for this driver: the driver that runs it now (whose link dropped unheard, or whose window
+/// is another's) asked to stop and waited for, `within` at most. Why not, in the window's words, when it did not
+/// end.
 pub fn take_over(data: &std::path::Path, session: &str, within: std::time::Duration) -> Result<Driving, String> {
     let end = std::time::Instant::now() + within;
     #[cfg(unix)]
@@ -215,12 +225,13 @@ pub fn take_over(data: &std::path::Path, session: &str, within: std::time::Durat
             Ok(None) => {}
             Err(e) => return Err(format!("The session's lock could not be taken on this host: {e}")),
         }
+        // Never this process: a lock of its own is not another driver's.
         #[cfg(unix)]
         if asked.is_none()
-            && let Some(pid) = holder(data, session)
+            && let Some(pid) = holder(data, session).filter(|p| u32::try_from(*p).ok() != Some(std::process::id()))
         {
             use nix::sys::signal::{Signal, kill};
-            let _ = kill(nix::unistd::Pid::from_raw(pid), Signal::SIGTERM);
+            let _ = kill(nix::unistd::Pid::from_raw(pid), Signal::SIGUSR1);
             asked = Some(pid);
         }
         if std::time::Instant::now() >= end {
@@ -229,8 +240,8 @@ pub fn take_over(data: &std::path::Path, session: &str, within: std::time::Durat
             #[cfg(not(unix))]
             let who = String::new();
             return Err(format!(
-                "The session is still run on this host by the driver of a link that dropped{who}, which did not end \
-                 when asked: Reconnect asks it again, and it ends at once then."
+                "The session is still run on this host by another driver{who}, which did not end when asked: \
+                 Reconnect asks it again."
             ));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -246,28 +257,58 @@ fn session_of(line: &str) -> Option<String> {
     serde_json::from_str::<Head>(line).ok()?.session.filter(|s| !s.is_empty())
 }
 
-/// The lock a driver holds, kept by the driver until it has ended (not by the writer of its lines, which ends first
-/// when the link's output fails), and moved by that writer as the session changes.
-pub type Held = std::sync::Arc<std::sync::Mutex<Option<Driving>>>;
+/// The locks a driver holds: the session it runs, and the one it is taking up while a switch is prepared. Kept by
+/// the driver until it has ended (not by the writer of its lines, which ends first when the link's output fails),
+/// and moved by that writer as the session changes.
+pub type Held = std::sync::Arc<std::sync::Mutex<Vec<Driving>>>;
 
-/// The lock a driver holds follows the session its `state` lines name: the one before let go, the next taken when no
-/// other driver holds it (one that does keeps it: two windows on one session is theirs to say).
-pub fn follow_session(data: std::path::PathBuf, held: Held) -> impl FnMut(&str) + Send {
+fn locked(held: &Held) -> std::sync::MutexGuard<'_, Vec<Driving>> {
+    held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// This process's data folder and locks, while it serves a window ([`take_up`]).
+static DRIVER: std::sync::OnceLock<(std::path::PathBuf, Held)> = std::sync::OnceLock::new();
+
+/// `session`, about to be taken up in place of the one run now (a session opened in the window), made this
+/// driver's: the driver that runs it asked to stop first. Nothing to do when this process serves no window, or
+/// holds it already; why not, in the window's words.
+pub fn take_up(session: &str) -> Result<(), String> {
+    let Some((data, held)) = DRIVER.get() else { return Ok(()) };
+    if locked(held).iter().any(|d| d.session == session) {
+        return Ok(());
+    }
+    let d = take_over(data, session, TAKE_OVER_WAIT)?;
+    locked(held).push(d);
+    Ok(())
+}
+
+/// What a driver says to its window when the session its `state` names is run by another driver all the same.
+pub const RUN_TWICE: &str =
+    "Another window on this host runs this session as well, and both write it: close one of them.";
+
+/// The lock a driver holds follows the session its `state` lines name: the others let go, that one taken when no
+/// other driver holds it. One that does is said to the window ([`RUN_TWICE`], a `notice`: the line returned).
+pub fn follow_session(data: std::path::PathBuf, held: Held) -> impl FnMut(&str) -> Option<String> + Send {
     move |line: &str| {
         if !begins_as(line, "state") {
-            return;
+            return None;
         }
-        let Some(s) = session_of(line) else { return };
-        let mut held = held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if held.as_ref().is_some_and(|d| d.session == s) {
-            return;
+        let s = session_of(line)?;
+        let mut held = locked(&held);
+        if held.iter().any(|d| d.session == s) {
+            held.retain(|d| d.session == s);
+            return None;
         }
-        *held = None;
+        held.clear();
         match drive(&data, &s) {
-            Ok(Some(d)) => *held = Some(d),
-            Ok(None) => crate::log::line(&format!("the session {s} is run by another driver of this host as well")),
+            Ok(Some(d)) => held.push(d),
+            Ok(None) => {
+                crate::log::line(&format!("the session {s} is run by another driver of this host as well"));
+                return Some(json!({"type": "notice", "text": RUN_TWICE}).to_string());
+            }
             Err(e) => crate::log::line(&format!("the session {s}'s lock: {e}")),
         }
+        None
     }
 }
 
@@ -327,11 +368,12 @@ pub fn lines_in(input: impl BufRead, to_driver: tokio::sync::mpsc::UnboundedSend
 
 /// The session's messages (those for this face) become lines, flushed whenever none waits; a message the line
 /// fell behind on is `behind` (the window asks for the state again). A write that fails (the link went) is `quit`.
+/// `seen` is shown each message first, and may give a line to say after it.
 pub fn lines_out(
     mut from_driver: tokio::sync::broadcast::Receiver<String>,
     out: impl Write,
     to_driver: tokio::sync::mpsc::UnboundedSender<(u64, Value)>,
-    mut seen: impl FnMut(&str),
+    mut seen: impl FnMut(&str) -> Option<String>,
 ) {
     use tokio::sync::broadcast::error::RecvError;
     let mut out = std::io::BufWriter::with_capacity(64 * 1024, out);
@@ -342,9 +384,10 @@ pub fn lines_out(
             Err(RecvError::Lagged(_)) => json!({"type": "behind"}).to_string(),
             Err(RecvError::Closed) => break,
         };
-        seen(&text);
-        let wrote =
-            write_line(&mut out, &text).and_then(|()| if from_driver.is_empty() { out.flush() } else { Ok(()) });
+        let after = seen(&text);
+        let wrote = write_line(&mut out, &text)
+            .and_then(|()| after.map_or(Ok(()), |a| write_line(&mut out, &a)))
+            .and_then(|()| if from_driver.is_empty() { out.flush() } else { Ok(()) });
         if wrote.is_err() {
             let _ = to_driver.send((0, json!({"type": "quit"})));
             return;
@@ -419,16 +462,26 @@ pub async fn serve(
         return refuse(Box::new(output), e);
     }
     SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
-    // A session taken up again (a link that dropped) is this driver's alone: the one before is stopped first.
+    // Heard before any lock is taken: a driver that holds one is always one a take-over can stop with words.
+    #[cfg(unix)]
+    let taken = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1()).ok();
+    // A session taken up (a link that dropped, the folder's latest) is this driver's alone: the one that runs it is
+    // stopped first.
     let data = app.paths.data.clone();
+    let resume = match resume {
+        crate::session::Resume::Latest if !folders_only => {
+            latest(app, &opts).map_or(crate::session::Resume::Latest, crate::session::Resume::Id)
+        }
+        r => r,
+    };
     let held = match &resume {
         crate::session::Resume::Id(id) if !folders_only => {
             match tokio::task::block_in_place(|| take_over(&data, id, TAKE_OVER_WAIT)) {
-                Ok(d) => Some(d),
+                Ok(d) => vec![d],
                 Err(e) => return refuse(Box::new(output), e),
             }
         }
-        _ => None,
+        _ => Vec::new(),
     };
     if theirs["arena"]["key"].as_str().is_some_and(|k| !k.is_empty()) {
         *forwarded() = Some(theirs.clone());
@@ -453,18 +506,51 @@ pub async fn serve(
     // The lock is let go once the session has ended here, not when the link's output fails (its writer ends then,
     // while the session is still being stopped): a driver of the next link waits for this one's end.
     let held: Held = std::sync::Arc::new(std::sync::Mutex::new(held));
+    let _ = DRIVER.set((data.clone(), held.clone()));
     let seen = follow_session(data, held.clone());
     std::thread::spawn(move || {
         lines_out(recv, output, quit, seen);
         let _ = wrote.send(());
     });
+    // Another window took the session up: this one is told so, then the session ends as `quit` ends it (the process
+    // ends by itself a while later all the same, so its lock goes). Held weakly: the lines end with the session.
+    #[cfg(unix)]
+    if let Some(mut taken) = taken {
+        let (told, quit) = (to_ui.downgrade(), to_driver.downgrade());
+        tokio::spawn(async move {
+            if taken.recv().await.is_none() {
+                return;
+            }
+            crate::log::line("another window took the session up: this driver ends");
+            if let Some(t) = told.upgrade() {
+                let _ = t.send(json!({"type": "remote_refused", "error": TAKEN_UP}).to_string());
+            }
+            if let Some(q) = quit.upgrade() {
+                let _ = q.send((0, json!({"type": "quit"})));
+            }
+            std::thread::spawn(|| {
+                std::thread::sleep(TAKEN_UP_END);
+                std::process::exit(128 + 10);
+            });
+        });
+    }
     drop(to_driver);
     let args = crate::ide::IdeArgs { opts, resume, face: crate::ide::Face::Native { from_ui, to_ui } };
     let code = crate::ide::run(app, args).await;
     // `bye` and what came before it are written before the process ends (the driver's last senders go with it).
     let _ = tokio::task::block_in_place(|| written.recv_timeout(std::time::Duration::from_secs(2)));
-    drop(held);
+    locked(&held).clear();
     code
+}
+
+/// The folder's latest session on this host (`--continue`), as the session's preparing finds it.
+fn latest(app: &crate::app::App, opts: &crate::session::Opts) -> Option<String> {
+    let cwd = match &opts.cwd {
+        Some(c) => c.clone(),
+        None => std::env::current_dir().ok()?,
+    };
+    let folder = std::fs::canonicalize(cwd).ok()?;
+    crate::session::open_store(app).ok()?.latest(&folder.display().to_string()).ok()?.map(|s| s.id)
 }
 
 /// Whether this host keeps the session `id`.
@@ -540,7 +626,7 @@ mod tests {
         to_ui.send(ca_server::to_face(0, json!({"type": "mine"})).to_string()).expect("c");
         drop(to_ui);
         let out = Shared::default();
-        lines_out(recv, out.clone(), tx, |_| {});
+        lines_out(recv, out.clone(), tx, |_| None);
         let text = String::from_utf8(out.0.lock().expect("lock").clone()).expect("utf-8");
         let kinds: Vec<String> = text
             .lines()
@@ -564,7 +650,7 @@ mod tests {
     #[test]
     fn a_driver_s_lock_is_kept_past_the_end_of_its_lines_until_the_driver_lets_it_go() {
         let data = tempfile::tempdir().expect("data");
-        let held: Held = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let held: Held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let (to_ui, _) = tokio::sync::broadcast::channel::<String>(8);
         let recv = to_ui.subscribe();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -576,6 +662,32 @@ mod tests {
         assert!(drive(data.path(), "s1").expect("lock").is_none(), "the lock went with the writer");
         drop(held);
         assert!(drive(data.path(), "s1").expect("lock").is_some(), "the driver's end lets it go");
+    }
+
+    #[test]
+    fn a_session_another_driver_runs_all_the_same_is_said_to_the_window() {
+        let data = tempfile::tempdir().expect("data");
+        let held: Held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut seen = follow_session(data.path().to_path_buf(), held.clone());
+        let state = |s: &str| json!({"type": "state", "session": s}).to_string();
+        assert_eq!(seen(&state("s1")), None);
+        // Another driver holds s2 (one that could not be stopped in time, say).
+        let other = drive(data.path(), "s2").expect("lock").expect("free");
+        let said = seen(&state("s2")).expect("said to the window");
+        let v: Value = serde_json::from_str(&said).expect("json");
+        assert_eq!((v["type"].as_str(), v["text"].as_str()), (Some("notice"), Some(RUN_TWICE)));
+        assert!(held.lock().expect("lock").is_empty(), "s1 was let go");
+        drop(other);
+        // A switch being prepared holds the next one beside the one run now; the state that names it keeps it alone.
+        assert_eq!(seen(&state("s1")), None);
+        take_over(data.path(), "s3", std::time::Duration::from_secs(1))
+            .map(|d| held.lock().expect("lock").push(d))
+            .expect("s3");
+        assert_eq!(held.lock().expect("lock").len(), 2);
+        assert_eq!(seen(&state("s3")), None);
+        let sessions: Vec<String> = held.lock().expect("lock").iter().map(|d| d.session.clone()).collect();
+        assert_eq!(sessions, ["s3"]);
+        assert!(drive(data.path(), "s1").expect("lock").is_some(), "s1 is free");
     }
 
     #[test]
