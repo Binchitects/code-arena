@@ -19,8 +19,14 @@
 //!   the host's session; the next resumes it (`--resume`, the session the last `state` named, in the mode, model and
 //!   thinking the window last showed), the terminals of the one before ended (`term_exit`), and the window is told
 //!   `behind` (it asks for the state, its terminals, and starts its language servers again).
-//! - While the link is down, a `save` is answered `saved{error}`, and hot exit's `backup` and `backup_drop` are kept
-//!   for the next link; the rest is not sent (the window's banner says the link is down).
+//! - While the link is down, a `save` is answered `saved{error}`, and a `send` `refused{of: "send", key}` (its words
+//!   go back into the box); the rest is not sent (the window's banner says the link is down).
+//! - A link may drop unheard: what is written to it then is lost until ssh notices (15 s at most). So a `send` is
+//!   kept until the host says it took it (its `user`, `queued` or `refused` with that key, or one of a later
+//!   `send`'s), and a link that drops before is answered `refused` for it; and the last `backup` or `backup_drop` of
+//!   each file is said again on each new link (saying it again changes nothing). A window that leaves while its host
+//!   does not answer its `quit` (no `bye`) keeps hot exit's lines here, by host and folder, for the next link on
+//!   that folder.
 //! - `remote_forward{url}`: a link to the host's localhost opened here through `ssh -L` (`remote_forward{url,
 //!   local, error?}`).
 //! - What would act on the host's desktop, or read a path of this computer there, is done here: `attach{from}` is
@@ -503,29 +509,55 @@ pub struct Link {
     start: Mutex<Start>,
     /// The host's home, as its driver's hello said it.
     home: Mutex<Option<String>>,
-    /// Where the window's messages go to while the link is up.
-    writer: Mutex<Option<mpsc::UnboundedSender<String>>>,
-    /// The window's messages before the first link (its `hello` among them).
-    waiting: Mutex<Vec<String>>,
-    /// Hot exit's `backup` and `backup_drop` said while the link was down, the last of each file: the next link's.
-    held: Mutex<HashMap<String, String>>,
-    ever_up: AtomicBool,
+    /// Where the window's messages go (see [`Wire`]).
+    wire: Mutex<Wire>,
+    /// Hot exit's `backup` and `backup_drop`, the last of each file: said again on each new link.
+    hot: Mutex<HashMap<String, String>>,
+    /// The keys of the `send`s written to this link that the host has not said it took, in order.
+    unacked: Mutex<Vec<String>>,
+    /// `quit` was written to the link, and the host's `bye` heard on it.
+    quit_written: AtomicBool,
+    bye_heard: AtomicBool,
     quitting: AtomicBool,
+    /// This computer's data folder: hot exit's lines kept for a host that did not answer (`remote-kept/`).
+    data: PathBuf,
     /// Connect again now (the person asked, the host was installed, or the window quit). Said only to a link that
     /// waits: one asked meanwhile is not kept for the next wait.
     wake: Notify,
     /// The terminals open on the host, to be said ended when the link drops.
     terminals: Mutex<HashSet<u64>>,
-    /// The forwards open, by the host's port: this computer's port, and the ssh that holds it.
-    forwards: Mutex<HashMap<u16, (u16, tokio::process::Child)>>,
-    /// The folder of this computer where fetched copies are kept, made the first time (the person's alone).
-    copies: Mutex<Option<PathBuf>>,
+    /// The forwards open, by the host's port: this computer's port, and the ssh that holds it; each made by one
+    /// request at a time (a second for the same port waits, and takes the first's).
+    forwards: Mutex<HashMap<u16, Forward>>,
+    /// The folder of this computer where fetched copies are kept, made the first time (the person's alone), taken
+    /// away when the window goes.
+    copies: Mutex<Copies>,
     /// The paths this process's own dialog gave (`attach_pick`): each read once for `attach{from}`.
     picked: Mutex<HashSet<String>>,
     /// The most a file attached may hold, as the host last said it (`state.attach`, `attach_limits`).
     most: std::sync::atomic::AtomicU64,
     /// The desktop's guards this window holds, told when the host's folder changes.
     guards: Guards,
+}
+
+/// What the window's messages go to: the link's writer while it is up; before the first link, a queue. Decided under
+/// one lock, so no message is queued after the queue was taken, nor passed over while the link comes up.
+#[derive(Default)]
+struct Wire {
+    writer: Option<mpsc::UnboundedSender<String>>,
+    ever_up: bool,
+    /// The window's messages before the first link (its `hello` among them).
+    waiting: Vec<String>,
+}
+
+/// A forward of a host's port: this computer's port, and the ssh that holds it.
+type Forward = Arc<tokio::sync::Mutex<Option<(u16, tokio::process::Child)>>>;
+
+/// The folder of fetched copies, once made; none is made once the window has gone.
+#[derive(Default)]
+struct Copies {
+    dir: Option<PathBuf>,
+    gone: bool,
 }
 
 /// The desktop's guards of a window on a host (`instance`): `ide.instance` (with the PET) when it holds it, and its
@@ -604,13 +636,25 @@ impl Link {
 
     /// The folder of fetched copies, made the first time.
     fn copies(&self) -> Result<PathBuf, String> {
-        let mut c = self.copies.lock().map_err(|e| e.to_string())?;
-        if let Some(d) = c.as_ref() {
+        let mut c = lock(&self.copies);
+        if c.gone {
+            return Err("The window has closed.".into());
+        }
+        if let Some(d) = c.dir.as_ref() {
             return Ok(d.clone());
         }
         let d = crate::remote::private_folder("code-arena-remote-").map_err(|e| e.to_string())?;
-        *c = Some(d.clone());
+        c.dir = Some(d.clone());
         Ok(d)
+    }
+
+    /// The copies fetched taken away, and none made from now on (a fetch on its way finds no folder to write in).
+    fn copies_gone(&self) {
+        let mut c = lock(&self.copies);
+        c.gone = true;
+        if let Some(d) = c.dir.take() {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     /// The keys of the desktop's guard for `folder` of the host: its own, and `~` while it is the host's home.
@@ -642,15 +686,17 @@ pub fn remote(
         session: Mutex::new(resume),
         start: Mutex::new(start),
         home: Mutex::new(None),
-        writer: Mutex::new(None),
-        waiting: Mutex::default(),
-        held: Mutex::default(),
-        ever_up: AtomicBool::new(false),
+        wire: Mutex::default(),
+        hot: Mutex::default(),
+        unacked: Mutex::default(),
+        quit_written: AtomicBool::new(false),
+        bye_heard: AtomicBool::new(false),
         quitting: AtomicBool::new(false),
+        data: ctx.data.clone(),
         wake: Notify::new(),
         terminals: Mutex::default(),
         forwards: Mutex::default(),
-        copies: Mutex::new(None),
+        copies: Mutex::default(),
         picked: Mutex::default(),
         most: std::sync::atomic::AtomicU64::new(0),
         guards,
@@ -684,42 +730,71 @@ async fn pump(
         {
             t.remove(&id);
         }
-        let line = m.to_string();
+        let mut line = m.to_string();
         if kind == "quit" {
             link.quitting.store(true, Ordering::SeqCst);
             link.wake.notify_waiters();
         }
-        let writer = link.writer.lock().ok().and_then(|w| w.clone());
-        match writer {
-            Some(w) if w.send(line.clone()).is_ok() => {}
-            // The window asked (Exit says first what is not saved while the link is down).
-            _ if kind == "quit" => say(&to_ui, json!({"type": "bye"})),
-            _ if !link.ever_up.load(Ordering::SeqCst) => {
-                if let Ok(mut q) = link.waiting.lock() {
-                    q.push(line);
-                }
+        // Hot exit's go to every link from `hot`, the last of each file.
+        let hot = matches!(kind, "backup" | "backup_drop");
+        if hot && let Some(path) = m["path"].as_str() {
+            lock(&link.hot).insert(path.to_string(), line.clone());
+        }
+        let key = m["key"].as_str().filter(|_| kind == "send").map(str::to_string);
+        let mut wire = lock(&link.wire);
+        if let Some(w) = wire.writer.as_ref() {
+            // Kept before it is written: the host's answer may come before this goes on.
+            if let Some(k) = &key {
+                lock(&link.unacked).push(k.clone());
             }
+            if kind == "quit" {
+                link.quit_written.store(true, Ordering::SeqCst);
+            }
+            match w.send(line) {
+                Ok(()) => continue,
+                Err(e) => line = e.0,
+            }
+            if let Some(k) = &key {
+                lock(&link.unacked).retain(|u| u != k);
+            }
+        }
+        if kind == "quit" {
+            // The window asked (Exit says first what is not saved while the link is down).
+            say(&to_ui, json!({"type": "bye"}));
+        } else if !wire.ever_up {
+            if !hot {
+                if let Some(k) = key {
+                    lock(&link.unacked).push(k);
+                }
+                wire.waiting.push(line);
+            }
+        } else {
             // The link is down: the window was told, and the next link begins with the session's state. What
-            // would be lost unsaid is answered, or kept for that link.
-            _ => down(&link, &to_ui, kind, &m, line),
+            // would be lost unsaid is answered.
+            drop(wire);
+            down(&link, &to_ui, kind, &m);
         }
     }
 }
 
-/// A message of the window's while the link is down: a save is refused with words, what hot exit keeps aside is
-/// kept for the next link (the last of each file), and the rest is not sent.
-fn down(link: &Link, to_ui: &broadcast::Sender<String>, kind: &str, m: &Value, line: String) {
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A message of the window's while the link is down: a save is refused with words, a message to the session goes
+/// back into the box, and the rest is not sent (hot exit's wait in `hot`).
+fn down(link: &Link, to_ui: &broadcast::Sender<String>, kind: &str, m: &Value) {
     match kind {
         "save" => say(
             to_ui,
             json!({"type": "saved", "path": m["path"],
                    "error": format!("the link to {} is down: save it again once it is up.", link.target.label())}),
         ),
-        "backup" | "backup_drop" => {
-            if let (Some(path), Ok(mut h)) = (m["path"].as_str(), link.held.lock()) {
-                h.insert(path.to_string(), line);
-            }
-        }
+        "send" if m["key"].is_string() => say(
+            to_ui,
+            json!({"type": "refused", "of": "send", "key": m["key"],
+                   "reason": format!("The link to {} is down: it was not sent.", link.target.label())}),
+        ),
         _ => {}
     }
 }
@@ -856,6 +931,11 @@ async fn read_most(path: &Path, most: u64) -> Result<Vec<u8>, String> {
 
 /// The host's file copied here and opened with this computer's program for it.
 async fn open_copy(ctx: &Ctx, link: &Link, path: &str) -> Result<(), String> {
+    crate::ide_media::system_open(&fetch_copy(ctx, link, path).await?)
+}
+
+/// The host's file copied here, in the window's folder of copies: where.
+async fn fetch_copy(ctx: &Ctx, link: &Link, path: &str) -> Result<PathBuf, String> {
     let whole = link.whole(path);
     let name = Path::new(&whole).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if name.is_empty() {
@@ -863,27 +943,25 @@ async fn open_copy(ctx: &Ctx, link: &Link, path: &str) -> Result<(), String> {
     }
     let to = link.copies()?.join(name);
     ctx.ssh.fetch(&link.target, &whole, &to, MOST_COPY).await?;
-    crate::ide_media::system_open(&to)
+    Ok(to)
 }
 
 /// The largest file copied here to be opened.
 const MOST_COPY: u64 = 512 * 1024 * 1024;
 
-/// The host's port the link names, forwarded here (once: a forward open is used again): this computer's port.
+/// The host's port the link names, forwarded here (once: a forward open is used again, and one asked for while it
+/// is being opened waits for it): this computer's port.
 async fn forward(ctx: &Ctx, link: &Link, url: &str) -> Result<u16, String> {
     let port = crate::remote::local_port(url).ok_or_else(|| format!("{url} is not an address of the host's own."))?;
-    if let Ok(mut f) = link.forwards.lock()
-        && let Some((local, child)) = f.get_mut(&port)
+    let slot = lock(&link.forwards).entry(port).or_default().clone();
+    let mut slot = slot.lock().await;
+    if let Some((local, child)) = slot.as_mut()
+        && matches!(child.try_wait(), Ok(None))
     {
-        if matches!(child.try_wait(), Ok(None)) {
-            return Ok(*local);
-        }
-        f.remove(&port);
+        return Ok(*local);
     }
     let (local, child) = ctx.ssh.forward(&link.target, port).await?;
-    if let Ok(mut f) = link.forwards.lock() {
-        f.insert(port, (local, child));
-    }
+    *slot = Some((local, child));
     Ok(local)
 }
 
@@ -1074,20 +1152,21 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
             }
         }
     });
-    let first = !link.ever_up.swap(true, Ordering::SeqCst);
-    {
-        let Ok(mut w) = link.writer.lock() else { return Ok(()) };
-        if first {
-            for line in link.waiting.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default() {
-                let _ = tx.send(line);
-            }
-        }
-        // What hot exit kept aside while the link was down.
-        for (_, line) in link.held.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default() {
+    link.bye_heard.store(false, Ordering::SeqCst);
+    let first = {
+        let mut wire = lock(&link.wire);
+        let first = !wire.ever_up;
+        wire.ever_up = true;
+        for line in std::mem::take(&mut wire.waiting) {
             let _ = tx.send(line);
         }
-        *w = Some(tx);
-    }
+        // What hot exit kept aside, the last of each file: the link before may have dropped with it unheard.
+        for line in lock(&link.hot).values() {
+            let _ = tx.send(line.clone());
+        }
+        wire.writer = Some(tx);
+        first
+    };
     link.tell(to_ui, "up", json!({}));
     if !first {
         // A new driver: the window takes it up as one it fell behind on (its state, its terminals and its language
@@ -1095,10 +1174,12 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
         say(to_ui, json!({"type": "behind"}));
     }
     let since = std::time::Instant::now();
-    if link.quitting.load(Ordering::SeqCst)
-        && let Some(w) = link.writer.lock().ok().and_then(|w| w.clone())
-    {
-        let _ = w.send(json!({"type": "quit"}).to_string());
+    if link.quitting.load(Ordering::SeqCst) {
+        let wire = lock(&link.wire);
+        if let Some(w) = wire.writer.as_ref() {
+            link.quit_written.store(true, Ordering::SeqCst);
+            let _ = w.send(json!({"type": "quit"}).to_string());
+        }
     }
     let mut refused = None;
     let mut forged = false;
@@ -1126,10 +1207,16 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
             _ => break,
         }
     }
-    if let Ok(mut w) = link.writer.lock() {
-        *w = None;
-    }
+    lock(&link.wire).writer = None;
     writer.abort();
+    // What the window sent that the host never said it took goes back to the window (its words into the box).
+    for key in std::mem::take(&mut *lock(&link.unacked)) {
+        say(
+            to_ui,
+            json!({"type": "refused", "of": "send", "key": key,
+                   "reason": format!("The link to {} dropped before the session took it.", t.label())}),
+        );
+    }
     let code = match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
         Ok(Ok(s)) => s.code(),
         _ => {
@@ -1253,16 +1340,7 @@ pub async fn window(
     };
     let (send, link, task) = remote(Ctx::of(app), t, folder, session, start, to_ui, guards);
     tokio::task::block_in_place(|| ca_native::launch(ca_native::Hub { send: send.clone(), recv, pet }));
-    link.guards.let_go();
-    // The window has gone: the host's session is told the IDE ends, and given a while to end before the link goes.
-    let _ = send.send((0, json!({"type": "quit"})));
-    let _ = tokio::time::timeout(Duration::from_secs(15), task).await;
-    // The forwards go with the window.
-    let forwards: Vec<_> = link.forwards.lock().map(|mut f| f.drain().collect()).unwrap_or_default();
-    for (_, (_, mut child)) in forwards {
-        let _ = child.start_kill();
-        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-    }
+    gone(&link, &send, task).await;
     Ok(0)
 }
 
@@ -1291,6 +1369,9 @@ fn follow(link: &Link, line: &str) {
             drop(k);
             link.guards.moved(&link.keys_for(f));
         }
+        if let Some(f) = v["folder"].as_str() {
+            kept_back(link, f);
+        }
         if let (Some(s), Ok(mut k)) = (v["session"].as_str().filter(|s| !s.is_empty()), link.session.lock()) {
             *k = Some(s.to_string());
             // The session is known: the next link takes it up, not the latest or a fork of it.
@@ -1300,6 +1381,10 @@ fn follow(link: &Link, line: &str) {
                 st.carry_plan = false;
             }
         }
+    } else if begins_as(line, "user") || begins_as(line, "queued") || begins_as(line, "refused") {
+        took(link, line);
+    } else if begins_as(line, "bye") {
+        link.bye_heard.store(true, Ordering::SeqCst);
     } else if begins_as(line, "attach_limits") {
         if let Ok(v) = serde_json::from_str::<Value>(line)
             && let Some(most) = v["most_bytes"].as_u64()
@@ -1315,11 +1400,100 @@ fn follow(link: &Link, line: &str) {
     }
 }
 
+/// The host took a `send` (it said its `user`, `queued` or `refused` with its key): that one and those before it
+/// (the host reads them in order) are no longer kept.
+fn took(link: &Link, line: &str) {
+    #[derive(serde::Deserialize)]
+    struct Head {
+        key: Option<String>,
+    }
+    let mut unacked = lock(&link.unacked);
+    if unacked.is_empty() {
+        return;
+    }
+    if let Some(key) = serde_json::from_str::<Head>(line).ok().and_then(|h| h.key)
+        && let Some(at) = unacked.iter().position(|k| *k == key)
+    {
+        unacked.drain(..=at);
+    }
+}
+
+/// Where hot exit's lines are kept for the host and folder of a window whose host did not answer its `quit`.
+fn kept_file(data: &Path, t: &Target, folder: &str) -> PathBuf {
+    use sha2::Digest;
+    let key = claim_key(t, Some(folder));
+    let name: String =
+        sha2::Sha256::digest(key.to_string_lossy().as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    data.join("remote-kept").join(format!("{name}.json"))
+}
+
+/// The window went and its host did not answer its `quit` (no `bye`): hot exit's lines, the last of each file, are
+/// kept here for the next link on its folder (they may not have reached the host).
+#[cfg_attr(not(any(feature = "native", test)), allow(dead_code))]
+fn keep_aside(link: &Link) {
+    let Some(folder) = lock(&link.folder).clone() else { return };
+    let lines: Vec<String> = lock(&link.hot).values().cloned().collect();
+    if lines.is_empty() {
+        return;
+    }
+    let file = kept_file(&link.data, &link.target, &folder);
+    let wrote = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
+        crate::remote::write_private(&file, serde_json::to_string(&lines).unwrap_or_default().as_bytes())
+    });
+    if let Err(e) = wrote {
+        crate::log::line(&format!("hot exit's texts for {} could not be kept: {e}", link.target.label()));
+    }
+}
+
+/// The host's session is on `folder`: hot exit's lines kept for it at a window's leaving are said to it now (before
+/// the window asks for them), and let go here.
+fn kept_back(link: &Link, folder: &str) {
+    let file = kept_file(&link.data, &link.target, folder);
+    let Ok(bytes) = std::fs::read(&file) else { return };
+    let _ = std::fs::remove_file(&file);
+    let lines: Vec<String> = serde_json::from_slice(&bytes).unwrap_or_default();
+    let wire = lock(&link.wire);
+    let mut hot = lock(&link.hot);
+    for line in lines {
+        let Some(path) = serde_json::from_str::<Value>(&line).ok().and_then(|v| v["path"].as_str().map(str::to_string))
+        else {
+            continue;
+        };
+        // What this window said of that file since is newer.
+        if hot.contains_key(&path) {
+            continue;
+        }
+        if let Some(w) = wire.writer.as_ref() {
+            let _ = w.send(line.clone());
+        }
+        hot.insert(path, line);
+    }
+}
+
+/// The window has gone: its guards let go, the host's session told the IDE ends (and given a while to end before
+/// the link goes), hot exit's lines kept here when the host never answered, the forwards closed and the copies
+/// fetched for it taken away.
+#[cfg_attr(not(any(feature = "native", test)), allow(dead_code))]
+async fn gone(link: &Arc<Link>, send: &mpsc::UnboundedSender<Msg>, task: tokio::task::JoinHandle<()>) {
+    link.guards.let_go();
+    let _ = send.send((0, json!({"type": "quit"})));
+    let _ = tokio::time::timeout(Duration::from_secs(15), task).await;
+    if link.quit_written.load(Ordering::SeqCst) && !link.bye_heard.load(Ordering::SeqCst) {
+        keep_aside(link);
+    }
+    let forwards: Vec<Forward> = lock(&link.forwards).drain().map(|(_, f)| f).collect();
+    for f in forwards {
+        if let Some((_, mut child)) = f.lock().await.take() {
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        }
+    }
+    link.copies_gone();
+}
+
 impl Drop for Link {
     fn drop(&mut self) {
-        if let Ok(Some(d)) = self.copies.lock().map(|c| c.clone()) {
-            let _ = std::fs::remove_dir_all(d);
-        }
+        self.copies_gone();
     }
 }
 
@@ -1330,7 +1504,7 @@ mod tests {
 
     /// A host's Code Arena of the test's: it says `hello_version` in its hello, keeps each run's arguments and the
     /// window's hello; its first run drops the link once it has said its state (asked to stop there, as a TERM
-    /// asks it), the next ones keep the window's lines until `quit`.
+    /// asks it: `bye`, then the end of its output), the next ones keep the window's lines until `quit`.
     fn driver(hello_version: &str) -> String {
         driver_saying(hello_version, &[])
     }
@@ -1347,7 +1521,7 @@ mod tests {
              read -r hello || exit 0\necho \"$hello\" >> \"$HOME/hellos\"\n\
              echo '{{\"type\":\"state\",\"session\":\"s1\",\"folder\":\"/work/app\",\"mode\":\"auto-edit\",\"model\":\"m1\",\"thinking\":\"high\"}}'\n\
              {after}\
-             [ \"$(wc -l < \"$HOME/runs\")\" -gt 1 ] || {{ echo '{{\"type\":\"stop_asked\"}}'; exit 0; }}\n\
+             [ \"$(wc -l < \"$HOME/runs\")\" -gt 1 ] || {{ echo '{{\"type\":\"bye\"}}'; exit 0; }}\n\
              while read -r line; do echo \"$line\" >> \"$HOME/got\"; \
              case $line in *'\"type\":\"quit\"'*) echo '{{\"type\":\"bye\"}}'; exit 0 ;; esac; done\n"
         )
@@ -1432,12 +1606,9 @@ mod tests {
         let state = until(&mut rx, |v| v["type"] == "state").await;
         assert_eq!(state["session"], "s1");
         // The first run ends at once: the window is told, and told when it is tried again.
-        // The host's process was asked to stop: the window is not (it would close), it is told the link dropped.
-        let lost = until(&mut rx, |v| {
-            assert_ne!(v["type"], "stop_asked", "the host's stop reached the window");
-            link_is("lost")(v)
-        })
-        .await;
+        // The host's process was asked to stop (its `bye`, which the window did not ask for, does not close it): the
+        // window is told the link dropped.
+        let lost = until(&mut rx, link_is("lost")).await;
         assert_eq!(lost["host"], "dev@box");
         assert_eq!(lost["retry_in"], 1);
         assert_eq!(link.session.lock().expect("lock").as_deref(), Some("s1"));
@@ -1669,7 +1840,7 @@ mod tests {
     async fn while_the_link_is_down_a_save_is_refused_with_words_and_hot_exit_s_texts_wait_for_the_next_link() {
         let h = host();
         // The host goes down as its first run drops the link: the link stays down.
-        let first_drop = "{ echo '{\"type\":\"stop_asked\"}'; exit 0; }";
+        let first_drop = "{ echo '{\"type\":\"bye\"}'; exit 0; }";
         let text = driver(ca_core::VERSION).replace(first_drop, "{ touch \"$HOME/../down\"; exit 0; }");
         assert_ne!(text, driver(ca_core::VERSION));
         installed(&h, &text);
@@ -1757,6 +1928,170 @@ mod tests {
         assert_eq!(read(&h, "got").matches("\"attach\"").count(), 1, "one file was sent, once");
         send.send((0, json!({"type": "quit"}))).expect("quit");
         let _ = tokio::time::timeout(Duration::from_secs(30), task).await;
+    }
+
+    /// A host's Code Arena whose session is `s1` in `/work/app`, written as `body` says after its state (`$line`: each
+    /// of the window's lines, kept in `got`).
+    fn driver_doing(body: &str) -> String {
+        let v = ca_core::VERSION;
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'code-arena {v}'; exit 0; }}\n\
+             echo \"$*\" >> \"$HOME/runs\"\n\
+             echo '{{\"type\":\"remote_hello\",\"protocol\":{PROTOCOL},\"version\":\"{v}\",\"home\":\"/h\"}}'\n\
+             read -r hello || exit 0\n\
+             echo '{{\"type\":\"state\",\"session\":\"s1\",\"folder\":\"/work/app\"}}'\n\
+             while read -r line; do echo \"$line\" >> \"$HOME/got\"\n{body}\ndone\n"
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_window_whose_session_another_window_took_up_waits_for_the_person() {
+        let h = host();
+        // The driver is stopped by a take-over: it says so, then ends as `quit` ends it.
+        let refused = format!("{{\"type\":\"remote_refused\",\"error\":\"{}\"}}", crate::remote_face::TAKEN_UP);
+        let text = driver_saying(ca_core::VERSION, &[&refused]).replace("\"$(wc -l < \"$HOME/runs\")\" -gt 1", "1 = 2");
+        assert_ne!(text, driver_saying(ca_core::VERSION, &[&refused]));
+        installed(&h, &text);
+        let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
+        let (to_ui, mut rx) = broadcast::channel::<String>(256);
+        let t = Target::parse("dev@box").expect("t");
+        let (send, _link, task) = remote(ctx, t, None, None, Start::default(), to_ui, Guards::default());
+        until(&mut rx, link_is("up")).await;
+        // It is not connected again by itself: that would take the session back from the other window, which would
+        // take it back in turn.
+        let failed = until(&mut rx, |v| {
+            assert!(!link_is("lost")(v) && !link_is("connecting")(v), "it connects again by itself: {v}");
+            link_is("failed")(v)
+        })
+        .await;
+        assert_eq!(failed["error"], crate::remote_face::TAKEN_UP);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(read(&h, "runs").lines().count(), 1, "no run since");
+        // The person's Reconnect takes it back.
+        send.send((0, json!({"type": "remote_reconnect"}))).expect("send");
+        until(&mut rx, link_is("connecting")).await;
+        waited(&h, "runs", "--resume s1");
+        send.send((0, json!({"type": "quit"}))).expect("quit");
+        task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_the_host_never_said_it_took_goes_back_to_the_box_when_the_link_drops() {
+        let h = host();
+        // It says it took each message (its `user`, by its key), and drops the link at the one that says "drop",
+        // before it says it took it; the host is down from then on.
+        let body = "case $line in *'\"text\":\"drop\"'*) touch \"$HOME/../down\"; exit 0 ;; esac\n\
+                    k=$(printf '%s' \"$line\" | sed -n 's/.*\"key\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+                    [ -n \"$k\" ] && printf '{\"type\":\"user\",\"key\":\"%s\"}\\n' \"$k\"";
+        installed(&h, &driver_doing(body));
+        let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
+        let (to_ui, mut rx) = broadcast::channel::<String>(256);
+        let t = Target::parse("dev@box").expect("t");
+        let (send, _link, task) = remote(ctx, t, None, None, Start::default(), to_ui, Guards::default());
+        until(&mut rx, link_is("up")).await;
+        send.send((0, json!({"type": "send", "text": "taken", "key": "w-1"}))).expect("send");
+        assert_eq!(until(&mut rx, |v| v["type"] == "user").await["key"], "w-1");
+        send.send((0, json!({"type": "send", "text": "drop", "key": "w-2"}))).expect("send");
+        let back = until(&mut rx, |v| v["type"] == "refused" || link_is("lost")(v)).await;
+        assert_eq!(
+            (back["type"].as_str(), back["of"].as_str(), back["key"].as_str()),
+            (Some("refused"), Some("send"), Some("w-2"))
+        );
+        until(&mut rx, link_is("lost")).await;
+        // While the link is down, one goes back at once.
+        send.send((0, json!({"type": "send", "text": "while down", "key": "w-3"}))).expect("send");
+        let back = until(&mut rx, |v| v["type"] == "refused").await;
+        assert_eq!(back["key"], "w-3");
+        assert!(back["reason"].as_str().is_some_and(|r| r.contains("is down")), "{back}");
+        send.send((0, json!({"type": "quit"}))).expect("quit");
+        task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn hot_exit_s_texts_reach_the_next_link_and_a_window_its_host_never_answered_keeps_them_for_the_next() {
+        let h = host();
+        // It drops the link at a backup while `drop` is there (before or after it took it: the window cannot tell),
+        // and ends at `quit` without a `bye` (the link died unheard).
+        let body = "case $line in *'\"type\":\"quit\"'*) exit 0 ;; \
+                    *'\"type\":\"backup\"'*) [ -e \"$HOME/drop\" ] && { rm -f \"$HOME/drop\"; exit 0; } ;; esac";
+        installed(&h, &driver_doing(body));
+        std::fs::write(h.home().join("drop"), "").expect("drop");
+        let data = h.dir.path().join("data");
+        let ctx = Arc::new(Ctx::for_test(&data, h.ssh.clone(), vec![]));
+        let backups = || read(&h, "got").lines().filter(|l| l.contains("\"backup\"")).count();
+        let (to_ui, mut rx) = broadcast::channel::<String>(256);
+        let t = Target::parse("dev@box").expect("t");
+        let (send, link, task) = remote(ctx.clone(), t.clone(), None, None, Start::default(), to_ui, Guards::default());
+        until(&mut rx, link_is("up")).await;
+        send.send((0, json!({"type": "backup", "path": "a.rs", "text": "mine"}))).expect("backup");
+        until(&mut rx, link_is("lost")).await;
+        send.send((0, json!({"type": "remote_reconnect"}))).expect("send");
+        until(&mut rx, link_is("up")).await;
+        // Said again on the next link: the one before may have dropped with it unheard.
+        waited_for(|| backups() == 2, "the backup said again");
+        // Exit: the host never answers its `quit`.
+        send.send((0, json!({"type": "quit"}))).expect("quit");
+        gone(&link, &send, task).await;
+        let kept = kept_file(&data, &t, "/work/app");
+        assert!(kept.exists(), "hot exit's texts are kept here");
+        // The next window on that folder says them to its host before the window asks for them, and lets them go.
+        let (to_ui, mut rx) = broadcast::channel::<String>(256);
+        let (send, _link, task) = remote(ctx, t, None, None, Start::default(), to_ui, Guards::default());
+        until(&mut rx, link_is("up")).await;
+        waited_for(|| backups() == 3, "the kept backup said to the next window's host");
+        assert!(read(&h, "got").lines().filter(|l| l.contains("\"backup\"")).all(|l| l.contains("\"mine\"")));
+        assert!(!kept.exists(), "let go once said");
+        send.send((0, json!({"type": "quit"}))).expect("quit");
+        let _ = tokio::time::timeout(Duration::from_secs(30), task).await;
+    }
+
+    /// Waits for `done`.
+    fn waited_for(done: impl Fn() -> bool, what: &str) {
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(std::time::Instant::now() < end, "never: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_copies_fetched_for_a_window_go_with_it() {
+        let h = host();
+        std::fs::write(h.home().join("chart.png"), b"\x89PNG data").expect("file");
+        let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
+        let (to_ui, _rx) = broadcast::channel::<String>(64);
+        let t = Target::parse("dev@box").expect("t");
+        let (send, link, task) = remote(ctx.clone(), t, None, None, Start::default(), to_ui, Guards::default());
+        let whole = h.home().join("chart.png").display().to_string();
+        let copy = fetch_copy(&ctx, &link, &whole).await.expect("fetched");
+        assert_eq!(std::fs::read(&copy).expect("copy"), b"\x89PNG data");
+        let folder = copy.parent().expect("folder").to_path_buf();
+        gone(&link, &send, task).await;
+        assert!(!folder.exists(), "{} is left behind", folder.display());
+        // One asked for as the window went makes no folder again.
+        let e = fetch_copy(&ctx, &link, &whole).await.expect_err("gone");
+        assert_eq!(e, "The window has closed.");
+        assert!(!folder.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_forwards_of_one_port_asked_at_once_are_one() {
+        let h = host();
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = server.local_addr().expect("addr").port();
+        let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
+        let (to_ui, _rx) = broadcast::channel::<String>(64);
+        let t = Target::parse("dev@box").expect("t");
+        let (send, link, task) = remote(ctx.clone(), t, None, None, Start::default(), to_ui, Guards::default());
+        let url = format!("http://localhost:{port}/");
+        let (a, b) = tokio::join!(forward(&ctx, &link, &url), forward(&ctx, &link, &url));
+        let (a, b) = (a.expect("first"), b.expect("second"));
+        assert_eq!(a, b, "the second takes the first's");
+        assert_eq!(h.runs().lines().filter(|l| l.contains(" -L ")).count(), 1, "{}", h.runs());
+        // Still open: the first's ssh was not let go for the second's.
+        tokio::net::TcpStream::connect(("127.0.0.1", a)).await.expect("the forward is open");
+        gone(&link, &send, task).await;
+        drop(server);
     }
 
     #[test]

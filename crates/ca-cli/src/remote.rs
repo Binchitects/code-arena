@@ -208,11 +208,12 @@ impl Ssh {
     }
 
     /// ssh with what every run here has: no terminal, no question asked, a time to connect, and a link that says
-    /// when the host stops answering.
+    /// within 15 s when the host stops answering (what the window writes to a link that dropped unheard is lost until
+    /// then).
     fn base(&self) -> Command {
         let mut c = Command::new(&self.program);
         c.args(["-T", "-o", "BatchMode=yes", "-o", &format!("ConnectTimeout={CONNECT_TIMEOUT}")]);
-        c.args(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]);
+        c.args(["-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         c
     }
@@ -366,11 +367,13 @@ impl Ssh {
     }
 
     /// `ssh -L 127.0.0.1:local:localhost:remote_port`, once the host's command says it runs (the forward is bound
-    /// by then); its input is kept open, which keeps the command waiting.
+    /// by then); its input is kept open, which keeps the command waiting. Never through a shared connection (a
+    /// `ControlMaster` of the person's): the forward would be the master's then, and outlive this ssh.
     async fn forward_at(&self, t: &Target, local: u16, remote_port: u16) -> Result<tokio::process::Child, Failed> {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt};
         let mut c = self.base();
         c.stdin(Stdio::piped());
+        c.args(["-o", "ControlMaster=no", "-o", "ControlPath=none"]);
         c.args(["-o", "ExitOnForwardFailure=yes", "-L", &format!("127.0.0.1:{local}:localhost:{remote_port}")]);
         c.args(t.args()).arg(format!("echo {FORWARD_OPEN}; exec cat"));
         let mut child = c.spawn().map_err(|e| self.not_started(&e))?;

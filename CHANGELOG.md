@@ -73,23 +73,32 @@ Sections used:
     starts its language servers and asks for its terminals again. A host down, or a link gone, is tried again
     by itself, later each time; a key or a host key refused, ssh missing here, or no Code Arena of this version
     there waits for Reconnect, so no sign-in is tried again unattended (a host's lockout counts each one).
-  - One driver runs a session: a driver whose link dropped unheard (a network gone, a computer asleep) is
-    stopped by the next link's before it takes the session up, or the link says why not and waits. A driver
-    keeps the session until it has ended, even when its output to the link failed first.
-  - While the link is down a save says it was not saved, hot exit's texts wait for the next link, and Exit says
-    the changes cannot be saved instead of closing with them.
+  - One driver runs a session: a driver whose link dropped unheard (a network gone, a computer asleep), or
+    whose window is another's, is stopped by the one that takes the session up (`--resume`, `-c`, a session
+    opened in the window) before it reads it, or that one says why not and waits. The window whose session was
+    taken up says so and waits for Reconnect instead of taking it back by itself, so two windows on one session
+    no longer stop each other in turn. A session another driver runs all the same is said in the thread. A
+    driver keeps the session until it has ended, even when its output to the link failed first.
+  - While the link is down a save says it was not saved, a message goes back into the chat's box, and Exit says
+    the changes cannot be saved instead of closing with them. A link that dies unheard is noticed within 15 s;
+    a message sent on it before the host said it took it goes back into the box, hot exit's texts are said
+    again on the next link, and a window that leaves while its host does not answer keeps them on this computer
+    for the next window on that folder.
   - What would have acted on the host's desktop is done here: an attached file is sent as its bytes, a picture
     or a sound opens from a copy fetched here (a folder says why it cannot) into a folder only you may read, a
     link to the host's localhost (a dev server's, with or without a port) opens through an `ssh -L` forward
     once the host says it runs (so a port here another program took first is never opened for it: another is
-    tried), and the Ports view says the folder is on the host. A second `--ssh` launch on the same host and folder
+    tried; never through a `ControlMaster` connection of yours, so it closes with the window; a second click while
+    it opens uses the same), and the Ports view says the folder is on the host. The copies fetched are taken
+    away when the window closes. A second `--ssh` launch on the same host and folder
     raises the window open on it, whatever window holds the desktop's guard; a window opened on the host's
     home is found by `~` too.
   - The host is not trusted with this computer's files: a file is sent only when you dropped, pasted or picked
     it here (a pick's answer is taken once), never larger than the attach limit, and a message the host says
     that only this computer's side may say is passed over, its kind read from the whole line as the window reads
     it (anywhere in the line, spaced, escaped or said twice). A key a window forwarded is never written on the
-    host, and signing in or out there puts it away for the run (a sign-out does not revoke it).
+    host, and signing in or out there puts it away for the run (a sign-out does not revoke it, and leaves the
+    host's own login as it was).
   - `CODE_ARENA_SSH` names another ssh program, and `CODE_ARENA_REMOTE_BUILDS` a folder of builds looked in
     first.
 - A model that makes the same calls with the same results four steps in a row is told once to try another

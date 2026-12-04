@@ -292,6 +292,10 @@ async fn a_port_of_the_host_s_is_forwarded_here_and_its_link_rewritten() {
     assert_eq!(forwarded_url(&url, local), format!("http://127.0.0.1:{local}/app?x=1#top"));
     assert!(h.runs().contains(&format!("-L 127.0.0.1:{theirs}:localhost:{port}")), "{}", h.runs());
     assert!(h.runs().contains(&format!("-L 127.0.0.1:{local}:localhost:{port}")), "{}", h.runs());
+    // Each forward is an ssh of its own, never one through a connection the person shares (it would outlive it).
+    for run in h.runs().lines().filter(|l| l.contains(" -L ")) {
+        assert!(run.contains("-o ControlMaster=no -o ControlPath=none"), "{run}");
+    }
     drop(other);
 }
 
