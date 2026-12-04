@@ -279,13 +279,28 @@ async fn signed_in(ctx: &mut Ctx<'_>, s: PasswordSignIn, url: String, user: Stri
     tell_account(ctx.drv.out.clone(), ctx.app.connection.url.clone(), ctx.drv.arena.clone());
 }
 
-/// Signed out as `code-arena logout` does: Arena told, the key forgotten here whatever it said.
+/// Signed out as `code-arena logout` does: Arena told, the key forgotten here whatever it said. On a host whose run
+/// uses the key a window forwarded, that key is forgotten for this run alone (it is its computer's, never revoked
+/// from here), and the host's own login, if it has one, is left as it is and taken up again.
 async fn sign_out(ctx: &mut Ctx<'_>) {
     let mut error = None;
-    // A key a window forwarded is its computer's: forgotten for this run, never revoked from here.
-    let forwarded = crate::remote_face::key_is_forwarded();
-    crate::remote_face::forget_forwarded();
-    let revoked = match ctx.drv.arena.clone().filter(ArenaClient::has_key).filter(|_| !forwarded) {
+    let file = ctx.app.paths.credentials_file();
+    if crate::remote_face::key_is_forwarded() {
+        crate::remote_face::forget_forwarded();
+        match Connection::load(&file, ctx.app.settings.env()) {
+            Ok(own) => ctx.app.connection = own,
+            Err(e) => {
+                error = Some(format!("The host's own login could not be read from {}: {e}", file.display()));
+                ctx.app.connection.api_key = None;
+                ctx.app.connection.account = None;
+            }
+        }
+        taken_up_again(ctx).await;
+        send(&ctx.drv.out, json!({"type": "signed_out", "revoked": false, "error": error}));
+        tell_account(ctx.drv.out.clone(), ctx.app.connection.url.clone(), ctx.drv.arena.clone());
+        return;
+    }
+    let revoked = match ctx.drv.arena.clone().filter(ArenaClient::has_key) {
         None => false,
         Some(a) => match a.sign_out().await {
             Ok(()) => true,
@@ -296,7 +311,6 @@ async fn sign_out(ctx: &mut Ctx<'_>) {
             }
         },
     };
-    let file = ctx.app.paths.credentials_file();
     let kept = Connection::load(&file, &ca_settings::Env::default()).and_then(|mut c| {
         c.api_key = None;
         c.account = None;
