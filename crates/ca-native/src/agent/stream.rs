@@ -160,10 +160,10 @@ pub fn thread_of(ui: Ui, m: &Value) -> Vec<Item> {
 }
 
 /// An earlier page of the thread (`older`), as items: put before those it was last made of, to be found again too.
+/// Its lines are worked out once it is put before the thread (`tools::join_all` over the whole).
 pub fn older_of(ui: Ui, m: &Value) -> Vec<Item> {
     let mut all = made_into(ui, m, |_| None);
     let items: Vec<Item> = all.iter().flat_map(|(_, items)| items.iter().cloned()).collect();
-    super::tools::join_all(&items);
     ui.state::<Made>().items.update(|l| {
         all.append(l);
         *l = all;

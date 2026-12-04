@@ -245,11 +245,10 @@ fn focus(ui: Ui, key: Key) {
 fn show_in_chat(ui: Ui, step: u64) {
     let lead = ui.items.with_untracked(|l| {
         let mut at = l.iter().position(|i| i.id == step)?;
-        while let Kind::Assistant(a) = &l[at].kind
+        if let Kind::Assistant(a) = &l[at].kind
             && a.follows.get_untracked()
-            && at > 0
         {
-            at -= 1;
+            at = super::tools::lead_before(l, at)?;
         }
         match &l[at].kind {
             Kind::Assistant(a) => Some((l[at].id, *a)),
@@ -382,8 +381,9 @@ fn row(ui: Ui, send: Send, all: floem::reactive::Memo<Vec<Command>>, key: Key) -
         },
     )
     .style(|s| s.width(14.0).height(14.0).items_center().justify_center().flex_shrink(0.0_f32));
+    // Reached by the keys as the row is (Enter and Space are its click), its ring the rows'; a hidden one is passed.
     let link = |words: &'static str| {
-        label(move || words).style(move |s| {
+        label(move || words).keyboard_navigable().class(crate::accessibility::FocusRow).style(move |s| {
             let c = t.get();
             s.font_size(12.0)
                 .color(c.link)

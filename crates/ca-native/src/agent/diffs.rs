@@ -89,8 +89,13 @@ pub struct Total {
 
 /// The files an answer's edits changed, each once in the order first edited.
 pub fn totals<'a>(tools: impl IntoIterator<Item = &'a Tool>) -> Vec<Total> {
+    totals_of(tools.into_iter().filter(|t| t.ok).filter_map(|t| t.diff.as_deref()))
+}
+
+/// The files edits' diffs changed, each once in the order first edited.
+pub fn totals_of<'a>(diffs: impl IntoIterator<Item = &'a EditDiff>) -> Vec<Total> {
     let mut out: Vec<Total> = Vec::new();
-    for d in tools.into_iter().filter(|t| t.ok).filter_map(|t| t.diff.as_deref()) {
+    for d in diffs {
         match out.iter_mut().find(|f| f.path == d.path) {
             Some(f) => {
                 f.added += d.added;
@@ -303,7 +308,7 @@ pub fn turn_span(marks: &[Mark], at: usize) -> Option<std::ops::Range<usize>> {
 
 /// Whether the answer at `id` is the last of its turn ([`crate::model::turn_of`]: a message read meanwhile is within
 /// it), of a turn that is over: not the last one while a turn runs (`busy`).
-fn last_answer(items: &[Item], id: u64, busy: bool) -> bool {
+pub(super) fn last_answer(items: &[Item], id: u64, busy: bool) -> bool {
     let Some(at) = items.iter().position(|i| i.id == id) else { return false };
     let turn = crate::model::turn_of(items, at);
     matches!(items[at].kind, Kind::Assistant(_))

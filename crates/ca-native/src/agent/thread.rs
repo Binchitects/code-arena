@@ -911,9 +911,10 @@ fn item(ui: Ui, i: Item, send: Send) -> impl IntoView {
         Kind::Assistant(answer) => {
             let own = super::question::flashable(ui, i.id, super::answer::view(ui, answer, send.clone()).into_any());
             let all = around_item(ui, &send, ItemSlot::AnswerTop, with_menu(ui, i.id, own), ItemSlot::AnswerFoot, &i);
-            // A step whose calls are all in the line of the step before it, and that says nothing, takes no room.
+            // A step whose calls are all in the line of the step before it, and that says nothing, takes no room (but
+            // the last of a turn that is over, which has what is under a turn under it).
             let me = i.clone();
-            let drawn = floem::reactive::create_memo(move |_| super::tools::drawn(&me, ui.running.get()));
+            let drawn = floem::reactive::create_memo(move |_| super::tools::drawn(ui, &me));
             floem::views::container(all)
                 .style(move |s| s.width_full().min_width(0.0).apply_if(!drawn.get(), |s| s.hide()))
                 .into_any()
@@ -1047,6 +1048,9 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
                     older.append(l);
                     *l = older;
                 });
+                // The lines worked out over the whole thread: a step of calls only first in what was drawn joins the
+                // line of the older page's last step as it would have, read whole.
+                ui.items.with_untracked(|l| super::tools::join_all(l));
             }
         }
         _ => {}
@@ -2085,5 +2089,33 @@ mod tests {
         popup::choose(&menu_of(ui, 1), "Copy");
         assert_eq!(popup::copied().as_deref(), Some("How?"));
         assert_eq!(popup::said(&menu_of(ui, 9)), ["Copy (dimmed)", "Copy All"]);
+    }
+
+    /// A step of calls only first in what was read back joins the line of the last step of an older page put before
+    /// it, as it would were the thread read whole.
+    #[test]
+    fn a_step_of_calls_only_first_in_the_thread_joins_the_line_of_an_older_pages_last_step() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let kept = |text: &str, id: &str| json!({"role": "assistant", "text": text, "tool_calls": [{"id": id, "name": "grep", "done": true, "ok": true}]});
+        ui.take(&json!({"type": "state", "messages": [kept("", "c2")], "earlier": 1, "first_turn": 2}), &send);
+        let steps = || -> Vec<crate::model::Answer> {
+            ui.items.with_untracked(|l| {
+                l.iter()
+                    .filter_map(|i| match &i.kind {
+                        Kind::Assistant(a) => Some(*a),
+                        _ => None,
+                    })
+                    .collect()
+            })
+        };
+        assert!(!steps()[0].follows.get_untracked(), "alone, it leads its line");
+        ui.state::<Follow>().asked.set(Some(2));
+        let page = json!({"type": "older", "before_turn": 2, "earlier": 0, "first_turn": 1,
+            "messages": [{"role": "user", "text": "go", "q": 1}, kept("Looking.", "c1")]});
+        ui.take(&page, &send);
+        let [lead, follower] = steps()[..] else { panic!("two steps: {}", steps().len()) };
+        assert!(follower.follows.get_untracked() && !lead.follows.get_untracked());
+        assert!(lead.joined.get_untracked() == [follower], "its leader is told of it");
     }
 }

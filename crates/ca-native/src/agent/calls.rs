@@ -219,18 +219,61 @@ pub fn shows(mode: Mode, open: Option<bool>) -> (bool, bool) {
     }
 }
 
+/// Whether a group drawn by itself (`Group::One`, `Group::Crew`) is drawn: a call that waits always; a sub-agent's
+/// line or crew always but hidden, where only one with a call that failed, was not allowed or waits is (as a line's
+/// pinned calls; one interrupted is not), unless the step was shown in chat (`open`).
+pub fn group_shown(tools: &[Tool], g: Group, running: bool, mode: Mode, open: Option<bool>) -> bool {
+    let calls = match g {
+        Group::Line => return shows(mode, open).0,
+        Group::One(n) => tools.get(n..=n),
+        Group::Crew { start, len } => tools.get(start..start + len),
+    };
+    let Some(calls) = calls else { return false };
+    if calls.iter().all(|t| t.name != "task") || shows(mode, open).0 {
+        return true;
+    }
+    calls.iter().any(|t| matches!(state(t, running), State::Failed | State::Denied | State::Waiting))
+}
+
+/// Whether a group of a step's calls draws anything in a mode, as its view draws it: a line its head (`shows`) or
+/// the calls pinned under it (`pinned_of`, of `line`: the states of its calls and of those of the steps that join
+/// it); a group drawn by itself as `group_shown` says. The one decision a step's views and `tools::draws` take.
+pub fn group_draws(tools: &[Tool], g: Group, line: &[State], running: bool, mode: Mode, open: Option<bool>) -> bool {
+    match g {
+        Group::Line => {
+            let drawn = shows(mode, open).0;
+            drawn || !pinned_of(line, drawn).is_empty()
+        }
+        g => group_shown(tools, g, running, mode, open),
+    }
+}
+
 /// The calls of a line that are pinned under it while it is closed (or hidden): those that failed or were not
 /// allowed, by their place in `calls`. Those interrupted are counted in its words, not pinned (a stopped turn would
-/// pin many).
+/// pin many). (A line's view works it out from its calls' states: `pinned_of`.)
+#[cfg(test)]
 pub fn pinned(calls: &[&Tool], running: bool) -> Vec<usize> {
-    let pins = |t: &&Tool| matches!(state(t, running), State::Failed | State::Denied);
-    calls.iter().enumerate().filter(|(_, t)| pins(t)).map(|(n, _)| n).collect()
+    pinned_of(&calls.iter().map(|t| state(t, running)).collect::<Vec<_>>(), false)
+}
+
+/// Whether a call that stands so is pinned under its line: it failed or was not allowed.
+pub fn pins(s: State) -> bool {
+    matches!(s, State::Failed | State::Denied)
 }
 
 /// The calls pinned under a line as it is shown (`drawn`: the line itself is drawn): those `pinned` says, but none
 /// under a drawn line of one call, which says itself where that call stands ("Ran make · exit 2").
+#[cfg(test)]
 pub fn pinned_under(calls: &[&Tool], running: bool, drawn: bool) -> Vec<usize> {
-    if drawn && calls.len() == 1 { Vec::new() } else { pinned(calls, running) }
+    pinned_of(&calls.iter().map(|t| state(t, running)).collect::<Vec<_>>(), drawn)
+}
+
+/// `pinned_under`, of the calls' states.
+pub fn pinned_of(states: &[State], drawn: bool) -> Vec<usize> {
+    if drawn && states.len() == 1 {
+        return Vec::new();
+    }
+    states.iter().enumerate().filter(|(_, s)| pins(**s)).map(|(n, _)| n).collect()
 }
 
 /// What a tool's call is said to have done, to be doing and to do: "Ran", "Running", "Run" (none: its name is said).
@@ -291,7 +334,9 @@ pub fn line_parts(t: &Tool, state: State, secs: u64) -> (String, String) {
 /// A line's words, as both faces say them: its calls counted by what they did, in the order first done ("Ran 3
 /// commands, read 4 files, edited cart.rs"), or one call's own ("Ran cargo test"); after them how many failed, were
 /// not allowed or were interrupted ("1 failed"), or where one call stands ("exit 1 · 12.4s"); and the call that runs
-/// now, live ("Running cargo test · 12s").
+/// now, live ("Running cargo test · 12s"). (A line's view keeps its parts apart, worked out from its calls' facts:
+/// `said_of`, `live_of`.)
+#[cfg(test)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
     pub text: String,
@@ -310,37 +355,67 @@ fn kind(name: &str) -> usize {
     }
 }
 
+/// What a line needs of one of its calls to say it, small (no result, no arguments): what it is, where it stands and,
+/// for an edit, its file's name. A line keeps these, not its calls, so it is worked out again as one of them changes
+/// without copying the others' results.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fact {
+    pub name: String,
+    pub state: State,
+    /// An edit's file's name (empty: none).
+    pub edited: String,
+}
+
+impl Fact {
+    pub fn of(t: &Tool, running: bool) -> Fact {
+        let edited = if kind(&t.name) == 3 {
+            let path = t.arguments["path"].as_str().unwrap_or(&t.subject);
+            path.rsplit('/').next().unwrap_or(path).to_string()
+        } else {
+            String::new()
+        };
+        Fact { name: t.name.clone(), state: state(t, running), edited }
+    }
+}
+
 /// The words of a line of `calls`; `secs` is how long the first that runs has run.
+#[cfg(test)]
 pub fn summary(calls: &[&Tool], running: bool, secs: u64) -> Summary {
-    let states: Vec<State> = calls.iter().map(|t| state(t, running)).collect();
-    let runs: Vec<usize> = (0..calls.len()).filter(|&n| states[n] == State::Running).collect();
-    let live = runs.first().map(|&n| {
-        let more = if runs.len() > 1 { format!(" · {} running", runs.len()) } else { String::new() };
-        live(calls[n], secs) + &more
-    });
-    if let [t] = calls {
-        if states[0] == State::Running {
-            return Summary { text: String::new(), tail: String::new(), live };
+    let facts: Vec<Fact> = calls.iter().map(|t| Fact::of(t, running)).collect();
+    let (text, tail) = said_of(&facts, calls.first().copied());
+    let first = facts.iter().position(|f| f.state == State::Running).map(|n| calls[n]);
+    Summary { text, tail, live: live_of(&facts, first, secs) }
+}
+
+/// The call that runs, as its line says it live ("Running cargo test · 12s · 2 running"), of the line's `facts` and
+/// the first of them that runs (`first`); none while none runs.
+pub fn live_of(facts: &[Fact], first: Option<&Tool>, secs: u64) -> Option<String> {
+    let runs = facts.iter().filter(|f| f.state == State::Running).count();
+    let more = if runs > 1 { format!(" \u{b7} {runs} running") } else { String::new() };
+    first.filter(|_| runs > 0).map(|t| live(t, secs) + &more)
+}
+
+/// A line's words and where it stands (`Summary::text`, `Summary::tail`), of its calls' `facts`; `one` is the call of
+/// a line of one (its own line says it whole), else unread.
+pub fn said_of(facts: &[Fact], one: Option<&Tool>) -> (String, String) {
+    if let ([f], Some(t)) = (facts, one) {
+        if f.state == State::Running {
+            return (String::new(), String::new());
         }
-        let (text, tail) = line_parts(t, states[0], secs);
-        return Summary { text, tail, live };
+        return line_parts(t, f.state, 0);
     }
     // Each kind of call once, in the order first done: its count, or for edits the files' names.
     let mut order: Vec<usize> = Vec::new();
     let mut counts = [0usize; 5];
-    let mut edited: Vec<String> = Vec::new();
-    for t in calls {
-        let k = kind(&t.name);
+    let mut edited: Vec<&str> = Vec::new();
+    for f in facts {
+        let k = kind(&f.name);
         if !order.contains(&k) {
             order.push(k);
         }
         counts[k] += 1;
-        if k == 3 {
-            let path = t.arguments["path"].as_str().unwrap_or(&t.subject);
-            let name = path.rsplit('/').next().unwrap_or(path).to_string();
-            if !edited.contains(&name) {
-                edited.push(name);
-            }
+        if k == 3 && !edited.contains(&f.edited.as_str()) {
+            edited.push(&f.edited);
         }
     }
     let many = |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
@@ -358,16 +433,16 @@ pub fn summary(calls: &[&Tool], running: bool, secs: u64) -> Summary {
     let joined = parts.join(", ");
     let mut chars = joined.chars();
     let text = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
-    let n = |s: State| states.iter().filter(|x| **x == s).count();
+    let n = |s: State| facts.iter().filter(|f| f.state == s).count();
     let counted =
         [(n(State::Failed), "failed"), (n(State::Denied), "not allowed"), (n(State::Interrupted), "interrupted")];
     let tail =
         counted.iter().filter(|(c, _)| *c > 0).map(|(c, w)| format!("{c} {w}")).collect::<Vec<_>>().join(" \u{b7} ");
-
-    Summary { text, tail, live }
+    (text, tail)
 }
 
 /// The files a line's edits changed, a chip each ("cart.rs +4 −1"), in the order first edited.
+#[cfg(test)]
 pub fn chips(calls: &[&Tool]) -> Vec<super::diffs::Total> {
     super::diffs::totals(calls.iter().copied())
 }
@@ -384,25 +459,30 @@ pub fn hidden_line(n: usize) -> String {
 }
 
 /// What an item of the thread is, to the line its calls are in: a step (an answer), whether it says something of
-/// its own (words, thinking or a notice), and whether it made calls.
+/// its own (words or thinking), whether it made calls, and whether it is passed over (the agent's question, a notice
+/// of its own: the session does not keep them in the thread it gives back, so a line goes on past them).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shape {
     pub step: bool,
     pub says: bool,
     pub calls: bool,
+    pub passed: bool,
 }
 
 /// For each item, the item whose line its calls join (none: it leads a line of its own, or makes none): a step that
-/// says nothing and made calls, right after a step that made calls (nothing between them: no question, notice or
-/// message read), joins that step's line, and so a run of such steps is one line.
+/// says nothing and made calls, right after a step that made calls (nothing between them but what is passed over:
+/// no request or compaction), joins that step's line, and so a run of such steps is one line.
 pub fn leads(shapes: &[Shape]) -> Vec<Option<usize>> {
     let mut out: Vec<Option<usize>> = Vec::with_capacity(shapes.len());
+    let mut before: Option<usize> = None;
     for (n, s) in shapes.iter().enumerate() {
-        let before = n.checked_sub(1).map(|b| (b, shapes[b]));
         out.push(match before {
-            Some((b, p)) if s.step && !s.says && s.calls && p.step && p.calls => Some(out[b].unwrap_or(b)),
+            Some(b) if s.step && !s.says && s.calls && shapes[b].step && shapes[b].calls => Some(out[b].unwrap_or(b)),
             _ => None,
         });
+        if !s.passed {
+            before = Some(n);
+        }
     }
     out
 }
@@ -836,11 +916,101 @@ mod tests {
     }
 
     #[test]
+    fn hidden_a_sub_agents_line_is_drawn_only_when_a_call_of_it_failed_was_not_allowed_or_waits() {
+        let task = |status: &str, done: bool, ok: bool| Tool { status: status.into(), done, ok, ..ended("task", "x") };
+        let cases = [
+            ("done", task("done", true, true), false),
+            ("running", task("running", false, true), false),
+            ("interrupted", task("skipped", true, false), false),
+            ("failed", task("failed", true, false), true),
+            ("denied", task("denied", true, false), true),
+            ("waiting", task("waiting", false, true), true),
+        ];
+        for (what, t, shown) in cases {
+            let one = [ended("read_file", "a.rs"), t.clone()];
+            assert_eq!(group_shown(&one, Group::One(1), true, Mode::Hidden, None), shown, "one {what}");
+            let crew = [task("done", true, true), t];
+            assert_eq!(group_shown(&crew, Group::Crew { start: 0, len: 2 }, true, Mode::Hidden, None), shown, "{what}");
+            // Drawn in the other modes, and once the step was shown in chat.
+            for (m, open) in [(Mode::Collapsed, None), (Mode::Expanded, None), (Mode::Hidden, Some(true))] {
+                assert!(group_shown(&one, Group::One(1), true, m, open), "one {what} {m:?}");
+                assert!(group_shown(&crew, Group::Crew { start: 0, len: 2 }, true, m, open), "{what} {m:?}");
+            }
+        }
+        // A call that waits (not a sub-agent's) is drawn in every mode.
+        let waits = [Tool { status: "waiting".into(), done: false, ..ended("run_shell", "rm x") }];
+        assert!(group_shown(&waits, Group::One(0), true, Mode::Hidden, None));
+    }
+
+    /// Whether a step of one call draws anything, decided as its views decide it (`group_draws` for each group).
+    fn step_draws(t: &Tool, mode: Mode, open: Option<bool>) -> bool {
+        let tools = std::slice::from_ref(t);
+        let line: Vec<State> = tools.iter().filter(|t| in_line(t, true)).map(|t| state(t, true)).collect();
+        groups(tools, true, false).into_iter().any(|g| group_draws(tools, g, &line, true, mode, open))
+    }
+
+    #[test]
+    fn what_a_step_draws_in_each_mode_by_where_its_call_stands_for_a_sub_agent_and_any_other_call() {
+        let with = |name: &str, status: &str, done: bool, ok: bool| Tool {
+            status: status.into(),
+            done,
+            ok,
+            ..ended(name, "x")
+        };
+        // Where it stands, and whether it is drawn hidden: a call that waits, failed or was not allowed always is.
+        let states = [
+            ("waiting", false, true, true),
+            ("failed", true, false, true),
+            ("denied", true, false, true),
+            ("skipped", true, false, false),
+            ("running", false, true, false),
+            ("done", true, true, false),
+        ];
+        for name in ["task", "run_shell"] {
+            for (status, done, ok, hidden) in states {
+                let t = with(name, status, done, ok);
+                assert_eq!(step_draws(&t, Mode::Hidden, None), hidden, "{name} {status} hidden");
+                assert!(step_draws(&t, Mode::Hidden, Some(true)), "{name} {status} hidden, shown in chat");
+                for m in [Mode::Collapsed, Mode::Expanded] {
+                    for open in [None, Some(false), Some(true)] {
+                        assert!(step_draws(&t, m, open), "{name} {status} {m:?} {open:?}");
+                    }
+                }
+            }
+        }
+        // A line closed hidden draws its failed call pinned; drawn, a line of one call says it itself.
+        let failed = [with("run_shell", "failed", true, false)];
+        assert_eq!(pinned_of(&[State::Failed], false), [0]);
+        assert!(group_draws(&failed, Group::Line, &[State::Failed], true, Mode::Hidden, None));
+        assert!(pinned_of(&[State::Failed], true).is_empty());
+    }
+
+    #[test]
+    fn a_lines_facts_say_it_as_its_calls_do() {
+        let calls = [
+            ended("run_shell", "make"),
+            Tool { arguments: json!({"path": "src/cart.rs"}), ..ended("edit_file", "src/cart.rs") },
+            Tool { ok: false, status: "failed".into(), ..ended("run_shell", "make test") },
+            Tool { done: false, ..ended("run_shell", "cargo test") },
+        ];
+        let facts: Vec<Fact> = calls.iter().map(|t| Fact::of(t, true)).collect();
+        assert_eq!(facts[1].edited, "cart.rs");
+        let s = summary(&calls.iter().collect::<Vec<_>>(), true, 3);
+        assert_eq!(said_of(&facts, None), (s.text, s.tail));
+        assert_eq!(live_of(&facts, Some(&calls[3]), 3), s.live);
+        assert_eq!(s.live.as_deref(), Some("Running cargo test · 3s"));
+        assert_eq!(pinned_of(&facts.iter().map(|f| f.state).collect::<Vec<_>>(), true), [2]);
+        assert_eq!(live_of(&facts[..3], Some(&calls[0]), 3), None, "none runs");
+    }
+
+    #[test]
     fn steps_of_calls_only_join_the_line_before_them() {
-        let step = |says: bool, calls: bool| Shape { step: true, says, calls };
+        let step = |says: bool, calls: bool| Shape { step: true, says, calls, passed: false };
         let other = Shape::default();
-        // A request, a step with words and calls, two steps of calls only, a step with words, an approval, a step
-        // of calls only after it, a step of calls only after a step that made none.
+        let ask = Shape { passed: true, ..Shape::default() };
+        // A request, a step with words and calls, two steps of calls only, a step with words, a compaction, a step
+        // of calls only after it, a step of calls only after a step that made none, then a step of calls, the agent's
+        // question and a step of calls only.
         let shapes = [
             other,
             step(true, true),
@@ -852,11 +1022,15 @@ mod tests {
             step(true, false),
             step(false, true),
             step(false, false),
+            step(true, true),
+            ask,
+            step(false, true),
         ];
         assert_eq!(
             leads(&shapes),
-            [None, None, Some(1), Some(1), None, None, None, None, None, None],
-            "a run of calls-only steps is one line; nothing between them, or a step with no calls, ends it"
+            [None, None, Some(1), Some(1), None, None, None, None, None, None, None, None, Some(10)],
+            "a run of calls-only steps is one line; a request, a compaction or a step with no calls ends it, the \
+             question (not kept in the thread read back) does not"
         );
         // A turn's first step that says nothing has no line before it.
         assert_eq!(leads(&[step(false, true), step(false, true)]), [None, Some(0)]);
