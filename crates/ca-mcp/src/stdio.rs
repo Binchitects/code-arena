@@ -1,5 +1,6 @@
 //! A server run as a child process, speaking MCP as JSON lines on its stdin and stdout. Its stderr is kept (the
-//! last lines) for when it fails.
+//! last lines) for when it fails. One task reads what it says (answers, progress for the call it names, its own
+//! requests, which are answered), one writes what is sent to it, so neither waits on the other.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -8,10 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{Incoming, McpError, Progress, Transport, classify};
+use crate::{Canceller, Hub, Incoming, McpError, Progress, Report, RpcError, Transport, classify, each, reply, token_id};
 
 /// How to start the server: as `mcpServers` gives it (`command`, `args`, `env`, `cwd`).
 #[derive(Debug, Clone, Default)]
@@ -24,14 +25,24 @@ pub struct StdioSpec {
     pub cwd: Option<PathBuf>,
 }
 
-type Waiting = Arc<Mutex<HashMap<u64, (oneshot::Sender<Result<Value, String>>, mpsc::UnboundedSender<String>)>>>;
+/// A call waiting: who hears its answer, and its progress.
+type Waiting = Arc<Mutex<HashMap<u64, (oneshot::Sender<Result<Value, RpcError>>, mpsc::UnboundedSender<Report>)>>>;
 
 pub struct StdioTransport {
     name: String,
-    stdin: tokio::process::ChildStdin,
+    /// Lines for the writing task.
+    out: mpsc::UnboundedSender<Vec<u8>>,
     waiting: Waiting,
     stderr: Arc<Mutex<VecDeque<String>>>,
-    _child: tokio::process::Child,
+    hub: Arc<Hub>,
+    _child: Option<tokio::process::Child>,
+}
+
+/// A message as a line.
+fn line(message: &Value) -> Vec<u8> {
+    let mut l = serde_json::to_vec(message).unwrap_or_default();
+    l.push(b'\n');
+    l
 }
 
 impl StdioTransport {
@@ -54,37 +65,9 @@ impl StdioTransport {
         let stdin = child.stdin.take().ok_or_else(|| McpError::Spawn(spec.name.clone(), "no stdin".into()))?;
         let stdout = child.stdout.take().ok_or_else(|| McpError::Spawn(spec.name.clone(), "no stdout".into()))?;
         let stderr_pipe = child.stderr.take();
-        let waiting: Waiting = Arc::new(Mutex::new(HashMap::new()));
-        let stderr = Arc::new(Mutex::new(VecDeque::new()));
-        let w = waiting.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-                match classify(&msg) {
-                    Incoming::Answer(id, answer) => {
-                        if let Some((tx, _)) = w.lock().ok().and_then(|mut m| m.remove(&id)) {
-                            let _ = tx.send(answer);
-                        }
-                    }
-                    Incoming::Progress(text) => {
-                        // A progress report starts again the wait of every call running.
-                        if let Ok(m) = w.lock() {
-                            for (_, p) in m.values() {
-                                let _ = p.send(text.clone());
-                            }
-                        }
-                    }
-                    Incoming::Other => {}
-                }
-            }
-            // The server ended: every call still waiting hears it.
-            if let Ok(mut m) = w.lock() {
-                m.clear();
-            }
-        });
+        let mut t = Self::over(&spec.name, stdout, stdin);
         if let Some(pipe) = stderr_pipe {
-            let kept = stderr.clone();
+            let kept = t.stderr.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(pipe).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
@@ -97,15 +80,79 @@ impl StdioTransport {
                 }
             });
         }
-        Ok(Self { name: spec.name, stdin, waiting, stderr, _child: child })
+        t._child = Some(child);
+        Ok(t)
     }
 
-    async fn write(&mut self, message: &Value) -> Result<(), McpError> {
-        let mut line = serde_json::to_vec(message)
-            .map_err(|e| McpError::Protocol { url: self.name.clone(), message: e.to_string() })?;
-        line.push(b'\n');
-        self.stdin.write_all(&line).await.map_err(|_| self.ended())?;
-        self.stdin.flush().await.map_err(|_| self.ended())
+    /// JSON lines over any pair of streams (a child's stdout and stdin; a test's own).
+    pub fn over(
+        name: &str,
+        reader: impl AsyncRead + Unpin + Send + 'static,
+        mut writer: impl AsyncWrite + Unpin + Send + 'static,
+    ) -> Self {
+        let (out, mut lines_out) = mpsc::unbounded_channel::<Vec<u8>>();
+        tokio::spawn(async move {
+            while let Some(l) = lines_out.recv().await {
+                if writer.write_all(&l).await.is_err() || writer.flush().await.is_err() {
+                    break;
+                }
+            }
+        });
+        let waiting: Waiting = Arc::new(Mutex::new(HashMap::new()));
+        let hub = Arc::new(Hub::default());
+        let (w, h, answers) = (waiting.clone(), hub.clone(), out.clone());
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(reader).lines();
+            while let Ok(Some(text)) = lines.next_line().await {
+                let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+                for msg in each(v) {
+                    match classify(&msg) {
+                        Incoming::Answer(id, answer) => {
+                            if let Some((tx, _)) = w.lock().ok().and_then(|mut m| m.remove(&id)) {
+                                let _ = tx.send(answer);
+                            }
+                        }
+                        Incoming::Progress(token, report) => {
+                            let Ok(m) = w.lock() else { continue };
+                            match token.as_ref() {
+                                // The call it names; a report that names none starts again every call's wait.
+                                Some(t) => {
+                                    if let Some((_, p)) = token_id(t).and_then(|id| m.get(&id)) {
+                                        let _ = p.send(report);
+                                    }
+                                }
+                                None => {
+                                    for (_, p) in m.values() {
+                                        let _ = p.send(report.clone());
+                                    }
+                                }
+                            }
+                        }
+                        Incoming::Request(id, method) => {
+                            let _ = answers.send(line(&reply(&id, &method)));
+                        }
+                        Incoming::ToolsChanged => h.tools_changed(),
+                        Incoming::Other => {}
+                    }
+                }
+            }
+            // The server ended: every call still waiting hears it.
+            if let Ok(mut m) = w.lock() {
+                m.clear();
+            }
+        });
+        Self {
+            name: name.to_string(),
+            out,
+            waiting,
+            stderr: Arc::new(Mutex::new(VecDeque::new())),
+            hub,
+            _child: None,
+        }
+    }
+
+    fn write(&self, message: &Value) -> Result<(), McpError> {
+        self.out.send(line(message)).map_err(|_| self.ended())
     }
 
     fn ended(&self) -> McpError {
@@ -133,15 +180,20 @@ impl Transport for StdioTransport {
         if let Ok(mut m) = self.waiting.lock() {
             m.insert(id, (tx, ptx));
         }
-        self.write(message).await?;
+        if let Err(e) = self.write(message) {
+            if let Ok(mut m) = self.waiting.lock() {
+                m.remove(&id);
+            }
+            return Err(e);
+        }
         loop {
             // Progress first: a report sent before the answer is taken before it.
             tokio::select! {
                 biased;
-                Some(text) = prx.recv() => progress(&text),
+                Some(r) = prx.recv() => progress(&r),
                 answer = &mut rx => {
                     return match answer {
-                        Ok(a) => a.map_err(|m| McpError::Protocol { url: self.name.clone(), message: m }),
+                        Ok(a) => a.map_err(|error| McpError::Rpc { url: self.name.clone(), error }),
                         Err(_) => Err(self.ended()),
                     };
                 }
@@ -156,64 +208,28 @@ impl Transport for StdioTransport {
     }
 
     async fn notify(&mut self, message: &Value) -> Result<(), McpError> {
-        self.write(message).await
+        self.write(message)
     }
 
     fn describe(&self) -> String {
         self.name.clone()
     }
-}
 
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use crate::Client;
-    use serde_json::json;
-
-    /// A tiny MCP server in sh: answers initialize, lists one tool, echoes a call.
-    const SERVER: &str = r#"
-while IFS= read -r line; do
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-  case "$line" in
-    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"serverInfo":{"name":"echo"}}}\n' "$id" ;;
-    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
-    *'"tools/call"'*) printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1,"total":2}}\n'
-                       printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"echoed"}]}}\n' "$id" ;;
-  esac
-done
-"#;
-
-    #[tokio::test]
-    async fn a_child_process_server() {
-        let spec = StdioSpec {
-            name: "echo".into(),
-            command: "sh".into(),
-            args: vec!["-c".into(), SERVER.into()],
-            ..Default::default()
-        };
-        let mut c = Client::stdio(spec).await.expect("start");
-        c.initialize().await.expect("init");
-        assert_eq!(c.server_name.as_deref(), Some("echo"));
-        assert_eq!(c.list_tools().await.expect("tools")[0].name, "echo");
-        let mut said = vec![];
-        let r = c
-            .call_tool("echo", json!({}), Duration::from_secs(10), &mut |p| said.push(p.to_string()))
-            .await
-            .expect("call");
-        assert_eq!(r.text, "echoed");
-        assert_eq!(said, vec!["50%"]);
+    fn canceller(&self) -> Canceller {
+        let (waiting, out) = (self.waiting.clone(), self.out.clone());
+        Arc::new(move |id, msg| {
+            // Its answer, if one still comes, is heard by nobody.
+            if let Ok(mut m) = waiting.lock() {
+                m.remove(&id);
+            }
+            let _ = out.send(line(&msg));
+        })
     }
 
-    #[tokio::test]
-    async fn a_server_that_ends_is_said() {
-        let spec = StdioSpec {
-            name: "gone".into(),
-            command: "sh".into(),
-            args: vec!["-c".into(), "echo bye >&2; exit 0".into()],
-            ..Default::default()
-        };
-        let mut c = Client::stdio(spec).await.expect("start");
-        let e = c.initialize().await.expect_err("ended");
-        assert!(e.gone(), "{e}");
+    fn hub(&self) -> Arc<Hub> {
+        self.hub.clone()
     }
 }
+
+#[cfg(test)]
+mod tests;

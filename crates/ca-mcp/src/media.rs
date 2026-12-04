@@ -44,20 +44,38 @@ pub(crate) fn read_result(r: &Value) -> CallResult {
                     out.media.push(Media { mime: mime.into(), bytes, name });
                 }
             }
-            Some("resource_link") => {
-                let uri = c.get("uri").and_then(Value::as_str).unwrap_or_default();
-                texts.push(format!("(a file at {uri})"));
-            }
+            Some("resource_link") => texts.push(link(c)),
             _ => {}
         }
     }
-    if texts.is_empty()
-        && let Some(s) = r.get("structuredContent")
-    {
-        texts.push(s.to_string());
+    // Structured content, which the text may already give as JSON (the protocol asks servers to): said when no text
+    // does, so the model has it either way.
+    if let Some(s) = r.get("structuredContent").filter(|s| !s.is_null()) {
+        let given = texts.iter().any(|t| serde_json::from_str::<Value>(t.trim()).is_ok_and(|v| &v == s));
+        if !given {
+            let pretty = serde_json::to_string_pretty(s).unwrap_or_else(|_| s.to_string());
+            texts.push(if texts.is_empty() { pretty } else { format!("Structured result:\n{pretty}") });
+        }
     }
     out.text = texts.join("\n");
     out
+}
+
+/// A link to a resource the tool gave, as the model reads it: what it is, where, and of what type.
+fn link(c: &Value) -> String {
+    let field = |k: &str| c.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
+    let uri = field("uri").unwrap_or("(no address)");
+    let mut s = match field("title").or(field("name")) {
+        Some(n) if n != uri => format!("Resource link: {n} at {uri}"),
+        _ => format!("Resource link: {uri}"),
+    };
+    if let Some(m) = field("mimeType") {
+        s.push_str(&format!(" ({m})"));
+    }
+    if let Some(d) = field("description") {
+        s.push_str(&format!(": {d}"));
+    }
+    s
 }
 
 /// Standard base64 (with or without padding, line breaks ignored).
@@ -105,8 +123,24 @@ mod tests {
             {"type": "resource_link", "uri": "https://arena/files/1"}
         ], "isError": true});
         let c = read_result(&r);
-        assert_eq!(c.text, "a\n(a file at https://arena/files/1)");
+        assert_eq!(c.text, "a\nResource link: https://arena/files/1");
         assert!(c.is_error);
         assert_eq!(c.media[0].bytes, b"RIFF");
+    }
+
+    #[test]
+    fn a_link_names_what_it_is_and_structured_content_is_said_once() {
+        let r = serde_json::json!({"content": [
+            {"type": "resource_link", "uri": "file:///p/src/main.rs", "name": "main.rs", "mimeType": "text/x-rust", "description": "The entry point"}
+        ], "structuredContent": {"temperature": 22.5}});
+        assert_eq!(
+            read_result(&r).text,
+            "Resource link: main.rs at file:///p/src/main.rs (text/x-rust): The entry point\nStructured result:\n{\n  \"temperature\": 22.5\n}"
+        );
+        // Given as text already (as servers should): not said twice.
+        let r = serde_json::json!({"content": [{"type": "text", "text": "{\"temperature\": 22.5}"}], "structuredContent": {"temperature": 22.5}});
+        assert_eq!(read_result(&r).text, "{\"temperature\": 22.5}");
+        // Only structured: said alone. Any JSON value counts.
+        assert_eq!(read_result(&serde_json::json!({"structuredContent": [1, 2]})).text, "[\n  1,\n  2\n]");
     }
 }

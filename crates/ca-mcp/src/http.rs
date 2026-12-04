@@ -1,21 +1,153 @@
 //! Streamable HTTP: each request a POST, its answer JSON or an event stream read as it comes (so progress reports
-//! arrive while the call runs).
+//! arrive while the call runs). A stream the server closes before the answer is resumed by GET from its last event;
+//! the server's own requests on a stream are answered by POST; its session is kept, begun again when it ends, and
+//! ended (DELETE) when Code Arena is done with it. A server that says it tells of its tools' changes is listened to
+//! on its GET stream.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ca_core::Secret;
 use futures_util::StreamExt;
 use serde_json::Value;
 
-use crate::{Incoming, McpError, PROTOCOL, Progress, Transport, classify};
+use crate::sse::Events;
+use crate::{Canceller, Hub, Incoming, McpError, Progress, RpcError, Transport, classify, each, reply};
 
-pub struct HttpTransport {
+/// How many times a stream closed before its answer is resumed.
+const MOST_RESUMES: usize = 100;
+
+/// How long the GET stream waits at most before it connects again after a failure.
+const LISTEN_BACKOFF: Duration = Duration::from_secs(60);
+
+/// What every request to the server is sent with.
+struct Conn {
     url: String,
     key: Option<Secret>,
     headers: Vec<(String, Secret)>,
     http: reqwest::Client,
-    session: Option<String>,
+    session: Mutex<Option<String>>,
+    /// The revision agreed at `initialize`: `MCP-Protocol-Version` on every request after it.
+    version: Mutex<Option<String>>,
+    hub: Arc<Hub>,
+}
+
+impl Conn {
+    fn session(&self) -> Option<String> {
+        self.session.lock().ok().and_then(|s| s.clone())
+    }
+
+    fn set_session(&self, s: Option<String>) {
+        if let Ok(mut g) = self.session.lock() {
+            *g = s;
+        }
+    }
+
+    fn with_headers(&self, mut r: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if let Some(k) = &self.key {
+            r = r.bearer_auth(k.expose());
+        }
+        for (name, value) in &self.headers {
+            r = r.header(name.as_str(), value.expose());
+        }
+        if let Some(s) = self.session() {
+            r = r.header("Mcp-Session-Id", s);
+        }
+        if let Some(v) = self.version.lock().ok().and_then(|v| v.clone()) {
+            r = r.header("MCP-Protocol-Version", v);
+        }
+        r
+    }
+
+    fn post(&self, body: &Value) -> reqwest::RequestBuilder {
+        self.with_headers(self.http.post(&self.url).header("Accept", "application/json, text/event-stream").json(body))
+    }
+
+    fn get(&self, last_event: Option<&str>) -> reqwest::RequestBuilder {
+        let mut r = self.with_headers(self.http.get(&self.url).header("Accept", "text/event-stream"));
+        if let Some(id) = last_event {
+            r = r.header("Last-Event-ID", id);
+        }
+        r
+    }
+
+    /// A message sent without waiting for what comes of it (a reply, a cancellation).
+    fn send_later(self: &Arc<Self>, body: Value) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+        let me = self.clone();
+        rt.spawn(async move {
+            let _ = me.post(&body).timeout(Duration::from_secs(30)).send().await;
+        });
+    }
+
+    /// A server's message on a stream: progress said, its requests answered, its tools' changes told; the answer
+    /// to `id`, when it is that.
+    fn take(self: &Arc<Self>, msg: Value, id: Option<u64>, progress: &mut Progress<'_>) -> Option<Result<Value, McpError>> {
+        match classify(&msg) {
+            Incoming::Progress(_, r) => progress(&r),
+            Incoming::Request(rid, method) => self.send_later(reply(&rid, &method)),
+            Incoming::ToolsChanged => self.hub.tools_changed(),
+            Incoming::Answer(got, answer) if Some(got) == id => {
+                return Some(answer.map_err(|error| McpError::Rpc { url: self.url.clone(), error }));
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn refusal(&self, status: u16, text: &str, had_session: bool, retry_after: Option<&str>) -> McpError {
+        let body = serde_json::from_str::<Value>(text).ok();
+        let rpc = body.as_ref().filter(|b| b.get("error").is_some_and(Value::is_object)).and_then(RpcError::of);
+        match status {
+            401 | 403 => {
+                let message = body
+                    .as_ref()
+                    .and_then(|v| {
+                        v.get("error").and_then(|e| {
+                            e.as_str().map(str::to_string).or_else(|| e.get("message")?.as_str().map(str::to_string))
+                        })
+                    })
+                    .unwrap_or_else(|| text.chars().take(200).collect());
+                return McpError::Refused { url: self.url.clone(), status, message };
+            }
+            // The session it named is over: never named again (nor ended: it is).
+            404 if had_session => {
+                self.set_session(None);
+                return McpError::SessionEnded { url: self.url.clone() };
+            }
+            _ => {}
+        }
+        if let Some(error) = rpc {
+            return McpError::Rpc { url: self.url.clone(), error };
+        }
+        if status == 404 {
+            return McpError::NotThere { url: self.url.clone() };
+        }
+        let mut message: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+        if let Some(r) = retry_after {
+            message = if message.is_empty() {
+                format!("try again after {r} s")
+            } else {
+                format!("{message} (try again after {r} s)")
+            };
+        }
+        McpError::Status { url: self.url.clone(), status, message }
+    }
+
+    /// Ends the session, when there is one.
+    async fn delete(&self) {
+        if self.session().is_none() {
+            return;
+        }
+        let _ = self.with_headers(self.http.delete(&self.url)).timeout(Duration::from_secs(5)).send().await;
+        self.set_session(None);
+    }
+}
+
+pub struct HttpTransport {
+    conn: Arc<Conn>,
+    listener: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl HttpTransport {
@@ -25,45 +157,41 @@ impl HttpTransport {
         headers: Vec<(String, Secret)>,
         ca: Option<&Path>,
     ) -> Result<Self, McpError> {
-        Ok(Self { url: url.to_string(), key, headers, http: ca_net::client(ca)?, session: None })
+        let conn = Conn {
+            url: url.to_string(),
+            key,
+            headers,
+            http: ca_net::client(ca)?,
+            session: Mutex::new(None),
+            version: Mutex::new(None),
+            hub: Arc::default(),
+        };
+        Ok(Self { conn: Arc::new(conn), listener: None })
     }
+}
 
-    fn post(&self, body: &Value) -> reqwest::RequestBuilder {
-        let mut r = self
-            .http
-            .post(&self.url)
-            .header("Accept", "application/json, text/event-stream")
-            .header("MCP-Protocol-Version", PROTOCOL)
-            .json(body);
-        if let Some(k) = &self.key {
-            r = r.bearer_auth(k.expose());
+impl Drop for HttpTransport {
+    fn drop(&mut self) {
+        if let Some(l) = self.listener.take() {
+            l.abort();
         }
-        for (name, value) in &self.headers {
-            r = r.header(name.as_str(), value.expose());
+        // A session not ended yet is ended on the way out, where a runtime is there to do it.
+        if self.conn.session().is_some()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            let conn = self.conn.clone();
+            rt.spawn(async move { conn.delete().await });
         }
-        if let Some(s) = &self.session {
-            r = r.header("Mcp-Session-Id", s);
-        }
-        r
     }
+}
 
-    fn refusal(&self, status: u16, text: &str) -> McpError {
-        match status {
-            401 | 403 => {
-                let message = serde_json::from_str::<Value>(text)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("error").and_then(|e| {
-                            e.as_str().map(str::to_string).or_else(|| e.get("message")?.as_str().map(str::to_string))
-                        })
-                    })
-                    .unwrap_or_else(|| text.chars().take(200).collect());
-                McpError::Refused { url: self.url.clone(), status, message }
-            }
-            404 => McpError::NotThere { url: self.url.clone() },
-            s => McpError::Status { url: self.url.clone(), status: s },
-        }
+/// A response's status, its session and its wait, read before its body.
+fn status_of(conn: &Conn, res: &reqwest::Response) -> (u16, Option<String>) {
+    if let Some(s) = res.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+        conn.set_session(Some(s.to_string()));
     }
+    let retry = res.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string);
+    (res.status().as_u16(), retry)
 }
 
 #[async_trait::async_trait]
@@ -73,96 +201,205 @@ impl Transport for HttpTransport {
         id: u64,
         message: &Value,
         idle: Duration,
-        progress: Progress<'_>,
+        mut progress: Progress<'_>,
     ) -> Result<Value, McpError> {
-        let send = self.post(message).send();
-        let res = match tokio::time::timeout(idle, send).await {
+        let conn = self.conn.clone();
+        let had_session = conn.session().is_some();
+        let res = match tokio::time::timeout(idle, conn.post(message).send()).await {
             Err(_) => return Err(McpError::Timeout(idle.as_secs())),
             Ok(r) => r.map_err(|e| McpError::Net(ca_net::explain(&e)))?,
         };
-        if let Some(s) = res.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
-            self.session = Some(s.to_string());
-        }
-        let status = res.status().as_u16();
-        let content_type =
-            res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        let (status, retry_after) = status_of(&conn, &res);
         if !(200..300).contains(&status) {
             let text = res.text().await.unwrap_or_default();
-            return Err(self.refusal(status, &text));
+            return Err(conn.refusal(status, &text, had_session, retry_after.as_deref()));
         }
-        let protocol = |m: String| McpError::Protocol { url: self.url.clone(), message: m };
+        let labelled = res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().contains("text/event-stream");
+        let protocol = |m: &str| McpError::Protocol { url: conn.url.clone(), message: m.to_string() };
         let mut stream = res.bytes_stream();
-        let mut buf = String::new();
+        let mut events = Events::default();
+        let mut raw = Vec::new();
+        // Whether it is an event stream: by its label, else by its first bytes.
+        let mut streaming = labelled.then_some(true);
+        let mut resumes = 0;
         loop {
             let chunk = match tokio::time::timeout(idle, stream.next()).await {
                 Err(_) => return Err(McpError::Timeout(idle.as_secs())),
-                Ok(None) => break,
                 Ok(Some(Err(e))) => return Err(McpError::Net(ca_net::explain(&e))),
                 Ok(Some(Ok(b))) => b,
+                Ok(None) => {
+                    // The stream closed before the answer: resumed from its last event, after the wait it asked for.
+                    if streaming == Some(true) && resumes < MOST_RESUMES && let Some(last) = events.last_id.clone() {
+                        resumes += 1;
+                        let wait = Duration::from_millis(events.retry.unwrap_or(1000)).min(idle);
+                        tokio::time::sleep(wait).await;
+                        let res = match tokio::time::timeout(idle, conn.get(Some(&last)).send()).await {
+                            Err(_) => return Err(McpError::Timeout(idle.as_secs())),
+                            Ok(r) => r.map_err(|e| McpError::Net(ca_net::explain(&e)))?,
+                        };
+                        let (status, retry_after) = status_of(&conn, &res);
+                        if !(200..300).contains(&status) {
+                            let text = res.text().await.unwrap_or_default();
+                            return Err(conn.refusal(status, &text, true, retry_after.as_deref()));
+                        }
+                        stream = res.bytes_stream();
+                        continue;
+                    }
+                    break;
+                }
             };
-            buf.push_str(&String::from_utf8_lossy(&chunk));
-            // An event stream by its header or by its shape (some servers label it as text): read event by event.
-            let streaming = content_type.contains("text/event-stream")
-                || buf.trim_start().starts_with("event:")
-                || buf.trim_start().starts_with("data:");
-            if !streaming {
-                continue;
-            }
-            while let Some(end) = buf.find("\n\n") {
-                let event: String = buf.drain(..end + 2).collect();
-                let data: Vec<&str> =
-                    event.lines().filter_map(|l| l.strip_prefix("data:").map(str::trim_start)).collect();
-                if data.is_empty() {
+            if streaming.is_none() {
+                raw.extend_from_slice(&chunk);
+                let start = String::from_utf8_lossy(&raw).trim_start().to_string();
+                if start.is_empty() {
                     continue;
                 }
-                let Ok(msg) = serde_json::from_str::<Value>(&data.join("\n")) else { continue };
-                match classify(&msg) {
-                    Incoming::Progress(text) => progress(&text),
-                    Incoming::Answer(got, answer) if got == id => return answer.map_err(protocol),
-                    _ => {}
+                let is = start.starts_with(['{', '[']);
+                streaming = Some(!is);
+                if is {
+                    continue;
+                }
+                let first = std::mem::take(&mut raw);
+                for data in events.push(&first) {
+                    let Ok(v) = serde_json::from_str::<Value>(&data) else { continue };
+                    for msg in each(v) {
+                        if let Some(a) = conn.take(msg, Some(id), &mut progress) {
+                            return a;
+                        }
+                    }
+                }
+                continue;
+            }
+            if streaming == Some(false) {
+                raw.extend_from_slice(&chunk);
+                continue;
+            }
+            for data in events.push(&chunk) {
+                let Ok(v) = serde_json::from_str::<Value>(&data) else { continue };
+                for msg in each(v) {
+                    if let Some(a) = conn.take(msg, Some(id), &mut progress) {
+                        return a;
+                    }
                 }
             }
         }
         // A JSON answer, or what was left of a stream.
-        let rest = buf.trim();
+        let rest = if streaming == Some(true) { events.rest() } else { String::from_utf8_lossy(&raw).to_string() };
+        let rest = rest.trim();
         let candidates: Vec<Value> = if rest.starts_with('{') || rest.starts_with('[') {
-            match serde_json::from_str::<Value>(rest) {
-                Ok(Value::Array(a)) => a,
-                Ok(v) => vec![v],
-                Err(_) => vec![],
-            }
+            serde_json::from_str::<Value>(rest).map(each).unwrap_or_default()
         } else {
             rest.lines()
                 .filter_map(|l| l.strip_prefix("data:"))
                 .filter_map(|d| serde_json::from_str(d.trim()).ok())
+                .flat_map(each)
                 .collect()
         };
         for msg in candidates {
-            match classify(&msg) {
-                Incoming::Progress(text) => progress(&text),
-                Incoming::Answer(got, answer) if got == id => return answer.map_err(protocol),
-                _ => {}
+            if let Some(a) = conn.take(msg, Some(id), &mut progress) {
+                return a;
             }
         }
-        Err(protocol("no answer to the request".into()))
+        Err(protocol("no answer to the request"))
     }
 
     async fn notify(&mut self, message: &Value) -> Result<(), McpError> {
+        let had_session = self.conn.session().is_some();
         let res = self
+            .conn
             .post(message)
             .timeout(Duration::from_secs(30))
             .send()
             .await
             .map_err(|e| McpError::Net(ca_net::explain(&e)))?;
-        let status = res.status().as_u16();
+        let (status, retry_after) = status_of(&self.conn, &res);
         if (200..300).contains(&status) {
             Ok(())
         } else {
-            Err(self.refusal(status, &res.text().await.unwrap_or_default()))
+            Err(self.conn.refusal(status, &res.text().await.unwrap_or_default(), had_session, retry_after.as_deref()))
         }
     }
 
     fn describe(&self) -> String {
-        self.url.clone()
+        self.conn.url.clone()
+    }
+
+    fn canceller(&self) -> Canceller {
+        let conn = self.conn.clone();
+        Arc::new(move |_, msg| conn.send_later(msg))
+    }
+
+    fn hub(&self) -> Arc<Hub> {
+        self.conn.hub.clone()
+    }
+
+    fn negotiated(&mut self, version: Option<&str>) {
+        if let Ok(mut g) = self.conn.version.lock() {
+            *g = version.map(str::to_string);
+        }
+    }
+
+    fn restart(&mut self) {
+        if let Some(l) = self.listener.take() {
+            l.abort();
+        }
+        self.conn.set_session(None);
+        self.negotiated(None);
+    }
+
+    fn listen(&mut self) {
+        if self.listener.is_some() {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+        self.listener = Some(rt.spawn(listen(self.conn.clone())));
+    }
+
+    async fn close(&mut self) {
+        if let Some(l) = self.listener.take() {
+            l.abort();
+        }
+        self.conn.delete().await;
+    }
+}
+
+/// The server's GET stream: what it says unasked (its tools changed, a ping), until it has no such stream (405 or
+/// another refusal: said nowhere, as it is no fault) or Code Arena is done with it. A stream that ends is opened
+/// again from its last event after the wait it asked for; one that fails, after a longer wait each time.
+async fn listen(conn: Arc<Conn>) {
+    let mut events = Events::default();
+    let mut backoff = Duration::from_secs(1);
+    loop {
+        let res = match conn.get(events.last_id.as_deref()).send().await {
+            Ok(r) => r,
+            Err(_) => {
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(LISTEN_BACKOFF);
+                continue;
+            }
+        };
+        let (status, _) = status_of(&conn, &res);
+        let labelled = res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().contains("text/event-stream");
+        if (400..500).contains(&status) || ((200..300).contains(&status) && !labelled) {
+            return;
+        }
+        if !(200..300).contains(&status) {
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(LISTEN_BACKOFF);
+            continue;
+        }
+        backoff = Duration::from_secs(1);
+        let mut stream = res.bytes_stream();
+        while let Some(Ok(chunk)) = stream.next().await {
+            for data in events.push(&chunk) {
+                let Ok(v) = serde_json::from_str::<Value>(&data) else { continue };
+                for msg in each(v) {
+                    let mut quiet = |_: &crate::Report| {};
+                    let mut p: Progress<'_> = &mut quiet;
+                    conn.take(msg, None, &mut p);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(events.retry.unwrap_or(2000)).max(Duration::from_millis(100))).await;
     }
 }
