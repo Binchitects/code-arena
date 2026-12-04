@@ -12,7 +12,9 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{Canceller, Hub, Incoming, McpError, Progress, Report, RpcError, Transport, classify, each, reply, token_id};
+use crate::{
+    Canceller, Hub, Incoming, McpError, Progress, Report, RpcError, Transport, classify, each, reply, token_id,
+};
 
 /// How to start the server: as `mcpServers` gives it (`command`, `args`, `env`, `cwd`).
 #[derive(Debug, Clone, Default)]
@@ -141,14 +143,7 @@ impl StdioTransport {
                 m.clear();
             }
         });
-        Self {
-            name: name.to_string(),
-            out,
-            waiting,
-            stderr: Arc::new(Mutex::new(VecDeque::new())),
-            hub,
-            _child: None,
-        }
+        Self { name: name.to_string(), out, waiting, stderr: Arc::new(Mutex::new(VecDeque::new())), hub, _child: None }
     }
 
     fn write(&self, message: &Value) -> Result<(), McpError> {

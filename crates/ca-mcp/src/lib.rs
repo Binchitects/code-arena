@@ -55,6 +55,9 @@ pub enum McpError {
     /// The server ended the session (a 404 to a request that named it): a new one begins with `initialize`.
     #[error("{url} ended the session")]
     SessionEnded { url: String },
+    /// The session ended while a call ran: its answer is lost, and it is not sent again.
+    #[error("{url} ended the session while the call ran: its answer is lost, and the call was not sent again")]
+    SessionLost { url: String },
     #[error("{0} could not start: {1}")]
     Spawn(String, String),
     #[error("{0} ended")]
@@ -220,14 +223,7 @@ impl Client {
     }
 
     pub fn over(transport: Box<dyn Transport>) -> Self {
-        Self {
-            transport,
-            next_id: 1,
-            instructions: None,
-            server_name: None,
-            protocol: None,
-            capabilities: Value::Null,
-        }
+        Self { transport, next_id: 1, instructions: None, server_name: None, protocol: None, capabilities: Value::Null }
     }
 
     /// Wakes `n` whenever the server says its tools changed (`notifications/tools/list_changed`).
@@ -289,6 +285,12 @@ impl Client {
                 self.transport.restart();
                 self.initialize().await?;
                 self.send(method, params, idle, progress).await
+            }
+            // A new session for the next request; this one's answer stays lost.
+            Err(e @ McpError::SessionLost { .. }) => {
+                self.transport.restart();
+                let _ = self.initialize().await;
+                Err(e)
             }
             r => r,
         }

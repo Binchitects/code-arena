@@ -83,7 +83,12 @@ impl Conn {
 
     /// A server's message on a stream: progress said, its requests answered, its tools' changes told; the answer
     /// to `id`, when it is that.
-    fn take(self: &Arc<Self>, msg: Value, id: Option<u64>, progress: &mut Progress<'_>) -> Option<Result<Value, McpError>> {
+    fn take(
+        self: &Arc<Self>,
+        msg: Value,
+        id: Option<u64>,
+        progress: &mut Progress<'_>,
+    ) -> Option<Result<Value, McpError>> {
         match classify(&msg) {
             Incoming::Progress(_, r) => progress(&r),
             Incoming::Request(rid, method) => self.send_later(reply(&rid, &method)),
@@ -214,7 +219,12 @@ impl Transport for HttpTransport {
             let text = res.text().await.unwrap_or_default();
             return Err(conn.refusal(status, &text, had_session, retry_after.as_deref()));
         }
-        let labelled = res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().contains("text/event-stream");
+        let labelled = res
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .contains("text/event-stream");
         let protocol = |m: &str| McpError::Protocol { url: conn.url.clone(), message: m.to_string() };
         let mut stream = res.bytes_stream();
         let mut events = Events::default();
@@ -229,7 +239,10 @@ impl Transport for HttpTransport {
                 Ok(Some(Ok(b))) => b,
                 Ok(None) => {
                     // The stream closed before the answer: resumed from its last event, after the wait it asked for.
-                    if streaming == Some(true) && resumes < MOST_RESUMES && let Some(last) = events.last_id.clone() {
+                    if streaming == Some(true)
+                        && resumes < MOST_RESUMES
+                        && let Some(last) = events.last_id.clone()
+                    {
                         resumes += 1;
                         let wait = Duration::from_millis(events.retry.unwrap_or(1000)).min(idle);
                         tokio::time::sleep(wait).await;
@@ -240,7 +253,13 @@ impl Transport for HttpTransport {
                         let (status, retry_after) = status_of(&conn, &res);
                         if !(200..300).contains(&status) {
                             let text = res.text().await.unwrap_or_default();
-                            return Err(conn.refusal(status, &text, true, retry_after.as_deref()));
+                            let had = conn.session().is_some();
+                            // The call was taken: a session that ended meanwhile loses its answer, and the call is
+                            // never sent again (it may have done its work).
+                            return Err(match conn.refusal(status, &text, had, retry_after.as_deref()) {
+                                McpError::SessionEnded { url } => McpError::SessionLost { url },
+                                e => e,
+                            });
                         }
                         stream = res.bytes_stream();
                         continue;
@@ -379,7 +398,12 @@ async fn listen(conn: Arc<Conn>) {
             }
         };
         let (status, _) = status_of(&conn, &res);
-        let labelled = res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().contains("text/event-stream");
+        let labelled = res
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .contains("text/event-stream");
         if (400..500).contains(&status) || ((200..300).contains(&status) && !labelled) {
             return;
         }

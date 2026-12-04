@@ -67,7 +67,11 @@ async fn the_version_agreed_is_kept_and_one_not_spoken_refused() {
     };
     let (r, ()) = tokio::join!(c.initialize(), server);
     let e = r.expect_err("refused");
-    assert!(e.to_string().ends_with("speaks MCP 2026-07-28; Code Arena speaks 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05"), "{e}");
+    assert!(
+        e.to_string()
+            .ends_with("speaks MCP 2026-07-28; Code Arena speaks 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05"),
+        "{e}"
+    );
 }
 
 #[tokio::test]
@@ -141,7 +145,8 @@ async fn a_dropped_call_is_told_to_the_server_and_its_late_answer_heard_by_nobod
     f.say(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "late"}]}})).await;
     let server = async {
         let call = f.next().await;
-        f.say(json!({"jsonrpc": "2.0", "id": call["id"], "result": {"content": [{"type": "text", "text": "mine"}]}})).await;
+        f.say(json!({"jsonrpc": "2.0", "id": call["id"], "result": {"content": [{"type": "text", "text": "mine"}]}}))
+            .await;
     };
     let mut quiet = |_: &Report| {};
     let (r, ()) = tokio::join!(c.call_tool("next", json!({}), Duration::from_secs(10), &mut quiet), server);
@@ -191,10 +196,8 @@ done
         assert_eq!(c.protocol.as_deref(), Some("2025-06-18"));
         assert_eq!(c.list_tools().await.expect("tools")[0].name, "echo");
         let mut said = vec![];
-        let r = c
-            .call_tool("echo", json!({}), Duration::from_secs(10), &mut |p| said.push(p.text()))
-            .await
-            .expect("call");
+        let r =
+            c.call_tool("echo", json!({}), Duration::from_secs(10), &mut |p| said.push(p.text())).await.expect("call");
         assert_eq!(r.text, "echoed");
         // A report that names no call is taken as the running one's.
         assert_eq!(said, vec!["50%"]);

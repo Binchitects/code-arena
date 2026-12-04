@@ -44,23 +44,33 @@ impl wiremock::Respond for Server {
         let version = header(r, "mcp-protocol-version");
         match body["method"].as_str() {
             // The version header comes only after the version is agreed.
-            Some("initialize") if version.is_none() && body.pointer("/params/protocolVersion") == Some(&json!(LATEST)) => {
-                ResponseTemplate::new(200).insert_header("mcp-session-id", "s1").set_body_json(answer(&id, init_result("2025-06-18")))
+            Some("initialize")
+                if version.is_none() && body.pointer("/params/protocolVersion") == Some(&json!(LATEST)) =>
+            {
+                ResponseTemplate::new(200)
+                    .insert_header("mcp-session-id", "s1")
+                    .set_body_json(answer(&id, init_result("2025-06-18")))
             }
             _ if !with_session || version.as_deref() != Some("2025-06-18") => ResponseTemplate::new(400),
             Some("notifications/initialized") => ResponseTemplate::new(202),
-            Some("tools/list") if body["params"].get("cursor").is_none() => sse(&[answer(&id, json!({"tools": [
+            Some("tools/list") if body["params"].get("cursor").is_none() => sse(&[answer(
+                &id,
+                json!({"tools": [
                 {"name": "web_search", "annotations": {"readOnlyHint": true}, "_meta": {"arena/timeoutSeconds": 900, "arena/tool": "web"}}
-            ], "nextCursor": "p2"}))]),
+            ], "nextCursor": "p2"}),
+            )]),
             Some("tools/list") => ResponseTemplate::new(200)
                 .set_body_json(answer(&id, json!({"tools": [{"name": "make_image", "description": "Pictures"}]}))),
             Some("tools/call") => {
                 let token = body.pointer("/params/_meta/progressToken").cloned();
                 let progress = json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": token, "progress": 1, "total": 2, "message": "half way"}});
-                let result = answer(&id, json!({"content": [
-                    {"type": "text", "text": "found 3 pages"},
-                    {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}
-                ]}));
+                let result = answer(
+                    &id,
+                    json!({"content": [
+                        {"type": "text", "text": "found 3 pages"},
+                        {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}
+                    ]}),
+                );
                 ResponseTemplate::new(200)
                     .set_body_string(format!("data: {progress}\n\ndata: {result}\n\n"))
                     .insert_header("content-type", "text/event-stream")
@@ -118,7 +128,9 @@ impl wiremock::Respond for Script {
     }
 }
 
-async fn scripted(init: impl Fn(&Value) -> ResponseTemplate + Send + Sync + 'static) -> (MockServer, mpsc::UnboundedReceiver<Value>) {
+async fn scripted(
+    init: impl Fn(&Value) -> ResponseTemplate + Send + Sync + 'static,
+) -> (MockServer, mpsc::UnboundedReceiver<Value>) {
     let server = MockServer::start().await;
     let (seen, rx) = mpsc::unbounded_channel();
     Mock::given(wiremock::matchers::any()).respond_with(Script { init: Box::new(init), seen }).mount(&server).await;
@@ -128,7 +140,9 @@ async fn scripted(init: impl Fn(&Value) -> ResponseTemplate + Send + Sync + 'sta
 #[tokio::test]
 async fn a_version_not_spoken_is_refused_and_its_session_ended() {
     let (server, mut seen) = scripted(|b| {
-        ResponseTemplate::new(200).insert_header("mcp-session-id", "s9").set_body_json(answer(&b["id"], init_result("2099-01-01")))
+        ResponseTemplate::new(200)
+            .insert_header("mcp-session-id", "s9")
+            .set_body_json(answer(&b["id"], init_result("2099-01-01")))
     })
     .await;
     let mut m = Client::new(&server.uri(), None, None).expect("client");
@@ -208,11 +222,11 @@ impl wiremock::Respond for Sessions {
                     return ResponseTemplate::new(404);
                 }
                 *ended = true;
-                ResponseTemplate::new(200).set_body_json(answer(&b["id"], json!({"content": [{"type": "text", "text": "one"}]})))
+                ResponseTemplate::new(200)
+                    .set_body_json(answer(&b["id"], json!({"content": [{"type": "text", "text": "one"}]})))
             }
-            Some("tools/call") if session.as_deref() == Some("s2") => {
-                ResponseTemplate::new(200).set_body_json(answer(&b["id"], json!({"content": [{"type": "text", "text": "two"}]})))
-            }
+            Some("tools/call") if session.as_deref() == Some("s2") => ResponseTemplate::new(200)
+                .set_body_json(answer(&b["id"], json!({"content": [{"type": "text", "text": "two"}]}))),
             _ if r.method.as_str() == "DELETE" => ResponseTemplate::new(200),
             _ => ResponseTemplate::new(202),
         }
@@ -308,7 +322,12 @@ async fn a_servers_own_requests_on_a_stream_are_answered() {
         }
     }
     let of = |id: Value| replies.iter().find(|r| r["id"] == id).cloned();
-    assert_eq!(of(json!(7)), Some(json!({"jsonrpc": "2.0", "id": 7, "error": {"code": -32601, "message": "Method not found: sampling/createMessage"}})));
+    assert_eq!(
+        of(json!(7)),
+        Some(
+            json!({"jsonrpc": "2.0", "id": 7, "error": {"code": -32601, "message": "Method not found: sampling/createMessage"}})
+        )
+    );
     assert_eq!(of(json!("srv-1")), Some(json!({"jsonrpc": "2.0", "id": "srv-1", "result": {}})));
 }
 
@@ -334,7 +353,9 @@ async fn an_error_keeps_its_code_and_data_and_a_refusals_body_is_read() {
 async fn a_stream_closed_before_its_answer_is_resumed_from_its_last_event() {
     let (mut m, _server, mut seen) = calls(|r, b| match (r.method.as_str(), b["method"].as_str()) {
         // The server primes the stream, says how long to wait, and closes it.
-        ("POST", Some("tools/call")) => ResponseTemplate::new(200).set_body_raw("id: e1\nretry: 10\ndata:\n\n", "text/event-stream"),
+        ("POST", Some("tools/call")) => {
+            ResponseTemplate::new(200).set_body_raw("id: e1\nretry: 10\ndata:\n\n", "text/event-stream")
+        }
         ("GET", _) => sse(&[answer(&json!(2), json!({"content": [{"type": "text", "text": "resumed"}]}))]),
         _ => ResponseTemplate::new(202),
     })
@@ -402,7 +423,10 @@ async fn a_server_that_tells_of_tool_changes_is_listened_to() {
             let b = body(r);
             if b["method"] == "initialize" {
                 let _ = self.0.seen.send(json!({"http": "POST", "body": b}));
-                return ResponseTemplate::new(200).set_body_json(answer(&b["id"], json!({"protocolVersion": LATEST, "capabilities": {"tools": {"listChanged": true}}})));
+                return ResponseTemplate::new(200).set_body_json(answer(
+                    &b["id"],
+                    json!({"protocolVersion": LATEST, "capabilities": {"tools": {"listChanged": true}}}),
+                ));
             }
             self.0.respond(r)
         }
@@ -424,4 +448,57 @@ async fn a_server_that_tells_of_tool_changes_is_listened_to() {
             break;
         }
     }
+}
+
+/// A server whose session ends while a call's stream is being resumed: the call must not run twice.
+struct LostOnResume {
+    inits: Mutex<u32>,
+    seen: mpsc::UnboundedSender<Value>,
+}
+
+impl wiremock::Respond for LostOnResume {
+    fn respond(&self, r: &Request) -> ResponseTemplate {
+        let b = body(r);
+        let _ = self
+            .seen
+            .send(json!({"http": r.method.as_str(), "method": b["method"], "session": header(r, "mcp-session-id")}));
+        match (r.method.as_str(), b["method"].as_str()) {
+            ("POST", Some("initialize")) => {
+                let Ok(mut inits) = self.inits.lock() else { return ResponseTemplate::new(500) };
+                *inits += 1;
+                ResponseTemplate::new(200)
+                    .insert_header("mcp-session-id", format!("s{inits}"))
+                    .set_body_json(answer(&b["id"], init_result(LATEST)))
+            }
+            ("POST", Some("tools/call")) => {
+                ResponseTemplate::new(200).set_body_raw("id: e1\nretry: 10\ndata:\n\n", "text/event-stream")
+            }
+            ("GET", _) => ResponseTemplate::new(404),
+            _ => ResponseTemplate::new(202),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_session_that_ends_while_a_call_runs_loses_its_answer_and_never_sends_it_again() {
+    let server = MockServer::start().await;
+    let (seen, mut rx) = mpsc::unbounded_channel();
+    Mock::given(wiremock::matchers::any())
+        .respond_with(LostOnResume { inits: Mutex::new(0), seen })
+        .mount(&server)
+        .await;
+    let mut m = Client::new(&server.uri(), None, None).expect("client");
+    m.initialize().await.expect("init");
+    let e = m.call_tool("pay", json!({}), DEADLINE, &mut |_| {}).await.expect_err("lost");
+    assert!(matches!(e, McpError::SessionLost { .. }), "{e}");
+    let got: Vec<(String, String, String)> = std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|v| {
+            let s = |k: &str| v[k].as_str().unwrap_or("-").to_string();
+            (s("http"), s("method"), s("session"))
+        })
+        .collect();
+    let calls = got.iter().filter(|g| g.1 == "tools/call").count();
+    assert_eq!(calls, 1, "{got:?}");
+    // A new session is begun for what comes next.
+    assert_eq!(got.last().map(|g| (g.1.as_str(), g.2.as_str())), Some(("notifications/initialized", "s2")), "{got:?}");
 }
