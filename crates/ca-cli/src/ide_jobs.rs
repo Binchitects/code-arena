@@ -319,7 +319,7 @@ fn shell_jobs(sh: &Shared) -> Vec<Job> {
                 None => (State::Failed, Some("ended without an exit code".to_string())),
             };
             let mut j = Job::new(Kind::Shell, &i.id.to_string(), i.command.clone(), state);
-            let mode = mode_of(&i.owner, &sh.was.mode, |name| crate::ide_agents::mode_of_apart(sh, name));
+            let mode = mode_of(&i.owner, &sh.mode_now(), |name| crate::ide_agents::mode_of_apart(sh, name));
             j.scope = ca_core::job::Scope { mode, folder: sh.folder.clone(), edits: true };
             j.owner = Some(sh.session.clone());
             (j.started_ms, j.ended_ms, j.result) = (Some(i.started_ms), i.ended_ms, result);
@@ -672,6 +672,7 @@ mod tests {
             risk: None,
             timeless: false,
             background: false,
+            withdrawn: None,
         };
         assert_eq!(shown_question(&q), "Run this command? rm -rf build");
         q.risk = Some(ca_agent::Risk { destructive: 0.9, outside: 0.0, network: 0.1 });

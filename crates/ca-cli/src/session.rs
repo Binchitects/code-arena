@@ -265,7 +265,7 @@ pub fn take_account(app: &App, p: &mut Prepared, account: &Account) -> bool {
     if chosen {
         let model = account.listed[0].id.clone();
         if let Ok(s) = p.store.lock() {
-            let _ = s.set_model(&p.session, &model, p.agent.policy.mode.name());
+            let _ = s.set_model(&p.session, &model, p.agent.policy.mode().name());
         }
         if let Some(s) = &p.sync {
             s.set_model(&model);
@@ -347,14 +347,15 @@ pub fn refresh_crew(p: &mut Prepared, ui: crate::ui::Ui) {
     }
 }
 
-/// The session's mode changed. The crew takes it at once too: a loop's run and the person's background task start
-/// from the crew between turns, and must not go on in the mode the session has left.
+/// The session's mode changed, for this session only (the settings are left as they are). It is the session's live
+/// mode, which the crew and the sub-agents at work share: a running turn, a loop's run and the person's background
+/// task take it at their next call (each forced mode only ever made stricter by it).
 pub fn set_mode(p: &mut Prepared, mode: ca_agent::Mode) {
-    p.agent.policy.mode = mode;
+    p.agent.policy.set_mode(mode);
     if let Ok(mut c) = p.crew.lock()
         && let Some(c) = c.as_mut()
     {
-        c.policy.mode = mode;
+        c.policy.set_mode(mode);
     }
 }
 
@@ -1377,6 +1378,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         kernel: None,
         refused: vec![],
     };
+    // The session's mode is live: changed while a turn runs (the IDE's pill, the terminal's /mode and Shift+Tab), it
+    // holds from the turn's next call, in its copies too.
+    agent.policy.follow(ca_agent::LiveMode::new(mode));
     // Laya reads each command first, when signed in to an Arena that has it.
     if app.connection.signed_in()
         && let Ok(arena) = app.arena()

@@ -513,7 +513,7 @@ fn new_task(sh: &Shared, m: &Value) -> Value {
         return json!({"type": "agent_task_new", "error": "Sub-agents are not set up in this session."});
     };
     // The session's mode as it is now: the crew is given each change of it (`session::set_mode`).
-    let mode = crew.policy.mode;
+    let mode = crew.policy.mode();
     // With when this driver began, so that one begun after it, in a session taken up again, gives no id of the
     // tasks kept from it.
     static BEGAN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
@@ -638,7 +638,7 @@ async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: 
     if asked_stop != Some(false) {
         return end("stopped", "Stopped by you.".into());
     }
-    crew.policy.mode = crate::loops::unattended(mode, asked.edits);
+    crew.policy.force(crate::loops::unattended(mode, asked.edits));
     let (approver, mut denied) = crate::ide_jobs::asker(&sh, job_id(&sh.session, &id), waits(&sh, &id));
     crew.approver = approver;
     crew.say = Arc::new(|_| {});

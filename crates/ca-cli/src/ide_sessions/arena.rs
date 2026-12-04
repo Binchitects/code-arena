@@ -212,7 +212,7 @@ async fn continue_here(ctx: &mut Ctx<'_>, id: &str) -> Result<(), String> {
             _ => {
                 let model = model.unwrap_or_else(|| ctx.p.agent.model.clone());
                 let made =
-                    store.create(&ctx.p.folder, &model, ctx.p.agent.policy.mode.name()).map_err(|e| e.to_string())?;
+                    store.create(&ctx.p.folder, &model, ctx.p.agent.policy.mode().name()).map_err(|e| e.to_string())?;
                 store.link_chat(&made, id).map_err(|e| e.to_string())?;
                 (made, true)
             }

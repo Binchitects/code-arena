@@ -313,7 +313,7 @@ fn set_seen(sh: &Shared, seen: Vec<Seen>) {
 pub(crate) fn loop_jobs(sh: &Shared) -> Vec<ca_core::job::Job> {
     use ca_core::job::{Job, Kind, State};
     let seen = sh.kept.of::<LoopsSeen>().0.lock().map(|s| s.clone()).unwrap_or_default();
-    let session = ca_agent::Mode::parse(&sh.was.mode).unwrap_or(ca_agent::Mode::Ask);
+    let session = ca_agent::Mode::parse(&sh.mode_now()).unwrap_or(ca_agent::Mode::Ask);
     seen.iter()
         .map(|l| {
             let mut j = Job::new(Kind::Loop, &l.id.to_string(), l.prompt.clone(), State::Running);

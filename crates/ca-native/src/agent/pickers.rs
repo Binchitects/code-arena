@@ -6,8 +6,9 @@
 //! longest answer, whether it calls tools, thinks, sees images); one that is not loaded and does not load when
 //! asked cannot be chosen. The thinking pill is there only while the model thinks.
 //!
-//! The pickers work while a turn runs: the session takes the choice when the turn ends (`deferred`), so until its
-//! `status` says it the pill shows what was chosen and the menu says it applies to the next turn.
+//! The pickers work while a turn runs. The mode is the session's at once, from the turn's next call (its `status`
+//! says so while the turn runs); the model and the thinking are taken when the turn ends (`deferred`), so until the
+//! session's `status` says them the pill shows what was chosen and the menu says it applies to the next turn.
 
 use std::rc::Rc;
 
@@ -38,8 +39,9 @@ const MODES: &[(&str, &str)] = &[
 ];
 pub(super) const THINKING: &[&str] = &["default", "off", "low", "medium", "high", "xhigh"];
 
-/// What the menus say while a turn runs.
+/// What the menus say while a turn runs: of the model and the thinking, and of the mode.
 const NEXT_TURN: &str = "Applies to the next turn";
+const NEXT_CALL: &str = "Applies from the agent's next call";
 /// What the model menu says when there is no model.
 const NO_MODEL: &str = "The gateway lists no model.";
 /// What choosing Yolo warns of.
@@ -282,7 +284,8 @@ fn choose(ui: Ui, send: &Send, which: Picker, v: &str) {
     if which == Picker::Mode && v == "yolo" && current(ui, which) != "yolo" {
         toast::warning(ui, YOLO_WARNING);
     }
-    if ui.running.get_untracked() {
+    // The mode is the session's at once: nothing waits for the turn's end.
+    if ui.running.get_untracked() && which != Picker::Mode {
         ui.state::<Pickers>().pending.update(|p| {
             p.retain(|(w, _)| *w != which);
             p.push((which, v.to_string()));
@@ -312,7 +315,11 @@ pub fn quick(ui: Ui, send: &Send, which: Picker) {
         .collect();
     let send = send.clone();
     crate::widgets::quick::pick(title)
-        .placeholder(if ui.running.get_untracked() { NEXT_TURN } else { placeholder })
+        .placeholder(match (ui.running.get_untracked(), which) {
+            (false, _) => placeholder,
+            (true, Picker::Mode) => NEXT_CALL,
+            (true, _) => NEXT_TURN,
+        })
         .items(items)
         .active(&current(ui, which))
         .open(ui, move |item| {
@@ -504,10 +511,13 @@ pub(super) fn menu(ui: Ui, send: Send, anchor: RwSignal<Rect>, frame: ViewId, ba
             ui.picker_at.set(next);
         }
     };
-    // The note under the rows: there is no model, or what is chosen now waits for the turn to end.
+    // The note under the rows: there is no model, or when what is chosen now applies (the mode's from the next call,
+    // the rest's at the turn's end).
     let foot = label(move || {
         if ui.picker.get() == Some(Picker::Model) && ui.models.get().is_empty() {
             NO_MODEL.to_string()
+        } else if ui.picker.get() == Some(Picker::Mode) {
+            NEXT_CALL.to_string()
         } else {
             NEXT_TURN.to_string()
         }
@@ -725,17 +735,29 @@ mod tests {
         sent.borrow_mut().clear();
         choose(ui, &send, Picker::Mode, "plan");
         choose(ui, &send, Picker::Model, "small");
-        assert_eq!(sent.borrow().len(), 2, "both told at once: the session keeps them for the turn's end");
-        assert_eq!((current(ui, Picker::Mode), current(ui, Picker::Model)), ("plan".into(), "small".into()));
+        assert_eq!(sent.borrow().len(), 2, "both told at once: the mode taken now, the model at the turn's end");
+        assert_eq!(
+            ui.state::<Pickers>().pending.get_untracked(),
+            [(Picker::Model, "small".to_string())],
+            "the mode waits for nothing"
+        );
+        assert_eq!(current(ui, Picker::Model), "small");
         assert!(!ui.state::<Pickers>().infos.with_untracked(|i| thinks(i, &current(ui, Picker::Model))));
-        // The state said again during the turn keeps them; the status at its end, with what was before, too.
+        // The session says the mode at once, as the turn's own: the pill shows it, and the turn still runs.
         ui.take(
-            &json!({"type": "state", "model": "big", "mode": "ask", "models": ["big", "small"], "running": true}),
+            &json!({"type": "status", "model": "big", "mode": "plan", "thinking": "default", "running": true}),
             &send,
         );
-        ui.take(&json!({"type": "status", "model": "big", "mode": "ask", "thinking": "default"}), &send);
         assert_eq!(current(ui, Picker::Mode), "plan");
+        assert!(ui.running.get_untracked());
+        // The state said again during the turn keeps the model that waits; the status at its end, with what was
+        // before, too.
+        ui.take(
+            &json!({"type": "state", "model": "big", "mode": "plan", "models": ["big", "small"], "running": true}),
+            &send,
+        );
         ui.take(&json!({"type": "status", "model": "big", "mode": "plan", "thinking": "default"}), &send);
+        assert_eq!(current(ui, Picker::Mode), "plan");
         assert_eq!(ui.state::<Pickers>().pending.get_untracked(), [(Picker::Model, "small".to_string())]);
         ui.take(&json!({"type": "refused", "of": "model"}), &send);
         assert!(ui.state::<Pickers>().pending.get_untracked().is_empty());

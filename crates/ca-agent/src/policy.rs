@@ -38,6 +38,63 @@ impl Mode {
             Mode::Yolo => "yolo",
         }
     }
+
+    /// How much runs without asking: plan the least, then ask, auto-edit, yolo.
+    fn reach(self) -> u8 {
+        match self {
+            Mode::Plan => 0,
+            Mode::Ask => 1,
+            Mode::AutoEdit => 2,
+            Mode::Yolo => 3,
+        }
+    }
+
+    /// The one of the two that lets less run.
+    pub fn stricter(self, other: Mode) -> Mode {
+        if other.reach() < self.reach() { other } else { self }
+    }
+
+    /// What the mode lets run, as the model is told when it changes.
+    pub fn allows(self) -> &'static str {
+        match self {
+            Mode::Ask => "file edits and commands ask the person first",
+            Mode::AutoEdit => "file edits run without asking; commands ask the person first",
+            Mode::Plan => {
+                "nothing is changed (no edits, no commands): investigate, then propose the plan for the person's review"
+            }
+            Mode::Yolo => "file edits and commands run without asking",
+        }
+    }
+}
+
+/// The session's mode as the person sets it, while a turn runs too: the session's agent, its copies (the crew, the
+/// sub-agents at work, a loop's run) and whoever changes it (the IDE's driver, the terminal's keys) hold the same
+/// one, so a change applies to the next call at once, and a question that waits is decided again.
+#[derive(Debug)]
+pub struct LiveMode(tokio::sync::watch::Sender<Mode>);
+
+impl LiveMode {
+    pub fn new(mode: Mode) -> Arc<Self> {
+        Arc::new(LiveMode(tokio::sync::watch::Sender::new(mode)))
+    }
+
+    pub fn get(&self) -> Mode {
+        *self.0.borrow()
+    }
+
+    /// The mode changed; `false` when it was that already.
+    pub fn set(&self, mode: Mode) -> bool {
+        self.0.send_if_modified(|m| {
+            let changed = *m != mode;
+            *m = mode;
+            changed
+        })
+    }
+
+    /// Told of each change from now on.
+    pub fn watch(&self) -> tokio::sync::watch::Receiver<Mode> {
+        self.0.subscribe()
+    }
 }
 
 /// A kept rule: a tool's name, with a pattern in brackets matched against its subject (`*` is anything):
@@ -630,6 +687,10 @@ pub struct Question<'a> {
     pub timeless: bool,
     /// A command left running in the background.
     pub background: bool,
+    /// Why the question was taken back while it waited (the mode changed to one that refuses the call), set before
+    /// its asking is dropped: an approver closes its card with it. Unset when its asking is dropped another way (the
+    /// turn stopped).
+    pub withdrawn: Option<&'a std::sync::OnceLock<String>>,
 }
 
 #[async_trait::async_trait]
@@ -732,7 +793,16 @@ impl std::fmt::Debug for Laya {
 /// The mode and rules of one session, with what was said "always" to, and Laya when the server has it.
 #[derive(Debug, Clone)]
 pub struct Policy {
-    pub mode: Mode,
+    /// Its own mode: the one it was made with, or the one forced on a copy ([`Policy::force`]). With the session's
+    /// live mode, the live one is in force ([`Policy::mode`]).
+    mode: Mode,
+    /// The session's mode as it is now, shared with its copies; none for a run apart (`-p`, a test).
+    live: Option<Arc<LiveMode>>,
+    /// Its mode was forced (a research step's plan, a worker's auto-edit, a loop's run): the session's mode makes it
+    /// stricter at once, never looser.
+    forced: bool,
+    /// The mode the system prompt says: the one it was made with (or forced).
+    prompted: Mode,
     pub rules: Rules,
     /// What was said "always" to, one set for the session: its copies (the crew, each sub-agent at work, a loop's
     /// run) share it, so what is said in one holds in all at once. The mode and `contained` stay each copy's own.
@@ -748,7 +818,61 @@ pub struct Policy {
 
 impl Policy {
     pub fn new(mode: Mode, rules: Rules) -> Self {
-        Self { mode, rules, always: Arc::default(), laya: None, approvals: Default::default(), contained: false }
+        Self {
+            mode,
+            live: None,
+            forced: false,
+            prompted: mode,
+            rules,
+            always: Arc::default(),
+            laya: None,
+            approvals: Default::default(),
+            contained: false,
+        }
+    }
+
+    /// The mode in force now: the session's live one (or the stricter of it and the one forced on this copy), else
+    /// its own.
+    pub fn mode(&self) -> Mode {
+        match &self.live {
+            None => self.mode,
+            Some(l) if !self.forced => l.get(),
+            Some(l) => self.mode.stricter(l.get()),
+        }
+    }
+
+    /// The session's mode changed: the live one too, which its copies and a running turn read at their next call.
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        if !self.forced
+            && let Some(l) = &self.live
+        {
+            l.set(mode);
+        }
+    }
+
+    /// The session's mode from now on is `live`, set to this one's: the session's agent, before its copies are made.
+    pub fn follow(&mut self, live: Arc<LiveMode>) {
+        live.set(self.mode);
+        self.live = Some(live);
+    }
+
+    /// The session's live mode, when it follows one.
+    pub fn live(&self) -> Option<&Arc<LiveMode>> {
+        self.live.as_ref()
+    }
+
+    /// A copy's own mode, which the session's makes stricter at once and never looser (a research step reads only,
+    /// a worker edits in its own worktree, a loop's run is unattended). Its model is told of it in its own words.
+    pub fn force(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.forced = true;
+        self.prompted = mode;
+    }
+
+    /// The mode the model was told of in the system prompt.
+    pub fn prompted(&self) -> Mode {
+        self.prompted
     }
 
     /// Whether code runs contained, from the sandbox its commands run in: only one with no network is.
@@ -772,7 +896,8 @@ impl Policy {
                 "a kept rule refuses it ({shown}): find another way, or ask the person to change the rule"
             ));
         }
-        if self.mode == Mode::Plan && kind != Kind::Read {
+        let mode = self.mode();
+        if mode == Mode::Plan && kind != Kind::Read {
             return Decision::Refuse(
                 "plan mode: nothing is changed until the plan is approved. Investigate, then propose the plan".into(),
             );
@@ -786,7 +911,7 @@ impl Policy {
             Some(crate::tool_settings::Approval::Allow) if kind != Kind::Read => return Decision::Run,
             _ => {}
         }
-        if kind == Kind::Read || self.mode == Mode::Yolo {
+        if kind == Kind::Read || mode == Mode::Yolo {
             return Decision::Run;
         }
         if self.rules.allow.iter().any(|r| r.matches_all(tool, subject))
@@ -794,7 +919,7 @@ impl Policy {
         {
             return Decision::Run;
         }
-        match (self.mode, kind) {
+        match (mode, kind) {
             (Mode::AutoEdit, Kind::Edit) => Decision::Run,
             _ => Decision::Ask,
         }
@@ -882,6 +1007,32 @@ mod tests {
         let p = Policy::new(Mode::Ask, rules);
         assert_eq!(p.decide("run_shell", Kind::Shell, "npm test -- --watch=false"), Decision::Run);
         assert_eq!(p.decide("run_shell", Kind::Shell, "npm install"), Decision::Ask);
+    }
+
+    #[test]
+    fn a_live_mode_holds_for_every_copy_at_once_and_a_forced_one_only_tightens() {
+        let mut session = Policy::new(Mode::Ask, Rules::default());
+        session.follow(LiveMode::new(Mode::Plan));
+        assert_eq!(session.mode(), Mode::Ask, "following takes the session's mode");
+        let copy = session.clone();
+        let mut worker = session.clone();
+        worker.force(Mode::AutoEdit);
+        let mut research = session.clone();
+        research.force(Mode::Plan);
+        assert_eq!((copy.mode(), worker.mode(), research.mode()), (Mode::Ask, Mode::Ask, Mode::Plan));
+        session.set_mode(Mode::Yolo);
+        assert_eq!(copy.decide("run_shell", Kind::Shell, "ls"), Decision::Run, "a copy follows at once");
+        assert_eq!(worker.mode(), Mode::AutoEdit, "a forced mode is never loosened");
+        assert_eq!(research.mode(), Mode::Plan);
+        session.live().expect("live").set(Mode::Plan);
+        assert_eq!((session.mode(), copy.mode(), worker.mode()), (Mode::Plan, Mode::Plan, Mode::Plan));
+        assert!(matches!(worker.decide("write_file", Kind::Edit, "a"), Decision::Refuse(_)), "stricter at once");
+        // A forced copy setting its own mode leaves the session's alone.
+        worker.set_mode(Mode::Yolo);
+        assert_eq!((session.mode(), worker.mode()), (Mode::Plan, Mode::Plan));
+        assert_eq!((session.prompted(), worker.prompted()), (Mode::Ask, Mode::AutoEdit));
+        assert_eq!(Mode::Ask.stricter(Mode::Yolo), Mode::Ask);
+        assert_eq!(Mode::AutoEdit.stricter(Mode::Plan), Mode::Plan);
     }
 
     #[test]

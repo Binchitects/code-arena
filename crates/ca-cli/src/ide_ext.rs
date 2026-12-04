@@ -371,6 +371,8 @@ pub struct Shared {
     pub inbox: Arc<Mutex<Vec<String>>>,
     /// Asks the model to stop thinking and answer.
     pub skip: Arc<ca_agent::Skip>,
+    /// The session's mode as it is now: changed while a turn runs, it holds from the turn's next call.
+    pub mode: Option<Arc<ca_agent::LiveMode>>,
     pub gateway: ca_llm::Gateway,
     /// Where commands, skills and sub-agents are read from.
     pub sources: Arc<Vec<ca_agent::library::Source>>,
@@ -409,6 +411,11 @@ pub struct Was {
 }
 
 impl Shared {
+    /// The session's mode as it is now: changed while a turn runs, it is not the one `was` began with.
+    pub fn mode_now(&self) -> String {
+        self.mode.as_ref().map_or_else(|| self.was.mode.clone(), |l| l.get().name().to_string())
+    }
+
     /// The session's handles and copies, as it stands now.
     pub fn of(p: &Prepared, app: &App, drv: &Driver, side: &Arc<Side>) -> Shared {
         let w = &p.agent.window;
@@ -433,6 +440,7 @@ impl Shared {
             crew: p.crew.clone(),
             inbox: drv.inbox.clone(),
             skip: p.agent.skip.clone(),
+            mode: p.agent.policy.live().cloned(),
             gateway: p.agent.gateway.clone(),
             sources: Arc::new(p.sources.clone()),
             settings: Arc::new(app.settings.clone()),
@@ -446,7 +454,7 @@ impl Shared {
             tags: Arc::new(p.agent.tags.clone()),
             was: Was {
                 model: p.agent.model.clone(),
-                mode: p.agent.policy.mode.name().to_string(),
+                mode: p.agent.policy.mode().name().to_string(),
                 thinking: crate::ide::thinking_name(&p.agent.thinking),
                 context: json!({"used": p.agent.context_used(), "size": w.size, "compact_at": w.compact_at}),
                 hooks: p
@@ -862,16 +870,18 @@ mod tests {
         assert_eq!(later.next().expect("first")["model"], "a");
         assert_eq!(later.next().expect("then")["n"], 2);
         for i in 0..MOST_LATER {
-            assert!(!meanwhile(&json!({"type": "mode", "mode": "ask", "id": i}), &mut later, &out));
+            assert!(!meanwhile(&json!({"type": "thinking", "level": "low", "id": i}), &mut later, &out));
         }
         assert_eq!(later.len(), MOST_LATER);
         got(&mut rx);
-        assert!(!meanwhile(&json!({"type": "mode", "mode": "plan"}), &mut later, &out));
+        assert!(!meanwhile(&json!({"type": "thinking", "level": "high"}), &mut later, &out));
         let said = got(&mut rx);
         assert_eq!(said[1]["type"], "refused", "{said:?}");
         assert_eq!(later.len(), MOST_LATER, "the one too many was not kept");
         // A newer one of a kind already waiting still takes its place.
-        assert!(later.keep(json!({"type": "mode", "mode": "yolo"}), true));
+        assert!(later.keep(json!({"type": "thinking", "level": "off"}), true));
+        // The mode is no message to wait: it is in force from the running turn's next call.
+        assert!(meanwhile(&json!({"type": "mode", "mode": "plan"}), &mut later, &out));
         assert_eq!(later.len(), 1);
     }
 

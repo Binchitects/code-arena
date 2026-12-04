@@ -2167,12 +2167,8 @@ async fn what_the_ide_is_asked_while_it_answers_is_answered_kept_for_the_turns_e
     let at = |all: &[Value], want: &dyn Fn(&Value) -> bool| all.iter().position(want);
     assert_eq!(meanwhile.last().expect("end")["ok"], true, "{meanwhile:?}");
     // Kept for the turn's end, each said so at once; the step back refused, with why.
-    for (of, key) in [
-        ("model", Value::Null),
-        ("thinking", Value::Null),
-        ("mode", Value::Null),
-        ("set_setting", json!("workbench.colorTheme")),
-    ] {
+    for (of, key) in [("model", Value::Null), ("thinking", Value::Null), ("set_setting", json!("workbench.colorTheme"))]
+    {
         assert!(
             at(&meanwhile, &|v| v["type"] == "deferred" && v["of"] == of && v["key"] == key).is_some(),
             "{of}: {meanwhile:?}"
@@ -2192,7 +2188,17 @@ async fn what_the_ide_is_asked_while_it_answers_is_answered_kept_for_the_turns_e
         at(&meanwhile, &|v| *v == json!({"type": "queued", "text": "and then?", "id": 2})).is_some(),
         "{meanwhile:?}"
     );
-    assert!(at(&meanwhile, &|v| v["type"] == "status" || v["type"] == "setting_kept").is_none(), "{meanwhile:?}");
+    // The mode is in force at once, from the turn's next call: said as the turn's own status (the model and the
+    // thinking as the turn began), not kept for its end.
+    assert!(at(&meanwhile, &|v| v["type"] == "deferred" && v["of"] == "mode").is_none(), "{meanwhile:?}");
+    let statuses: Vec<&Value> = meanwhile.iter().filter(|v| v["type"] == "status").collect();
+    assert_eq!(statuses.len(), 1, "{meanwhile:?}");
+    assert_eq!(
+        (&statuses[0]["mode"], &statuses[0]["running"], &statuses[0]["model"], &statuses[0]["thinking"]),
+        (&json!("auto-edit"), &json!(true), &json!("qwen"), &json!("default")),
+        "{meanwhile:?}"
+    );
+    assert!(at(&meanwhile, &|v| v["type"] == "setting_kept").is_none(), "{meanwhile:?}");
     assert!(at(&meanwhile, &|v| v["type"] == "state").is_none(), "nothing went back: {meanwhile:?}");
 
     // The turn ended: what waited is answered in the order asked, the command among it as a turn of its own (its
@@ -2201,10 +2207,8 @@ async fn what_the_ide_is_asked_while_it_answers_is_answered_kept_for_the_turns_e
     let after = until(&mut page, &|v| v["type"] == "turn_end").await;
     let model = at(&after, &|v| v["type"] == "status" && v["model"] == "qwen-large" && v["thinking"] == "default")
         .expect("the model, first");
-    let thinking = at(&after, &|v| v["type"] == "status" && v["thinking"] == "high" && v["mode"] == "ask")
-        .expect("then how much it thinks");
-    let mode = at(&after, &|v| v["type"] == "status" && v["thinking"] == "high" && v["mode"] == "auto-edit")
-        .expect("then the mode");
+    let thinking = at(&after, &|v| v["type"] == "status" && v["thinking"] == "high" && v["mode"] == "auto-edit")
+        .expect("then how much it thinks, in the mode chosen during the turn");
     let kept = at(&after, &|v| v["type"] == "setting_kept" && v["key"] == "workbench.colorTheme").expect("kept");
     let theme = at(&after, &|v| v["type"] == "theme" && v["theme"] == "Light Modern").expect("theme");
     let started = at(&after, &|v| v["type"] == "turn_start").expect("the command's turn");
@@ -2213,10 +2217,7 @@ async fn what_the_ide_is_asked_while_it_answers_is_answered_kept_for_the_turns_e
         after[asked],
         json!({"type": "user", "text": "/explain the parser", "q": 2, "late": true, "queued": [1]})
     );
-    assert!(
-        model < thinking && thinking < mode && mode < kept && kept < theme && theme < asked && asked < started,
-        "{after:?}"
-    );
+    assert!(model < thinking && thinking < kept && kept < theme && theme < asked && asked < started, "{after:?}");
     let text: String = after.iter().filter(|v| v["type"] == "text").filter_map(|v| v["delta"].as_str()).collect();
     assert_eq!(text, "The second answer.");
     assert_eq!(after.last().expect("end")["ok"], true, "{after:?}");

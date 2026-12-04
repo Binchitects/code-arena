@@ -10,6 +10,7 @@
 # "picture" runs a command that makes a picture in .code-arena/media/,
 # "python" runs a run_code program that lists the folder through `import arena` and sums,
 # "kebab test" adds a test to the heck crate's src/kebab.rs and "misspell" breaks its build (scripts/ui/journey.sh),
+# "slow edit" writes for 8 seconds, then edits src/main.rs as "edit" does,
 # "build" runs a command with no time limit (some seconds of output; its end is answered with a line),
 # "persian" answers in right-to-left and mixed text,
 # "think" thinks for some seconds before it answers (with its usage), "long code" answers a block of 300 lines,
@@ -236,12 +237,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 ev({"content": word + " "})
                 time.sleep(0.2)
             ev({}, "stop")
-        elif last["role"] == "tool":
+        elif last["role"] == "tool" or text.startswith("(Code Arena: the person changed the mode"):
             ev({"content": "Done."})
             ev({}, "stop")
         elif "(Code Arena: job" in text:
             ev({"content": "The build passed."})
             ev({}, "stop")
+        elif "slow edit" in text:
+            # Some seconds of words before the edit, so the mode can be changed while the model writes.
+            for i in range(1, 9):
+                ev({"content": f"Reading the code, part {i}. "})
+                time.sleep(1)
+            call("edit_file", {"path": "src/main.rs", "old_string": "\"hello\"", "new_string": "\"hello, world\""})
         elif "slowly" in text:
             # Lines that come over a while, as a long run's: its output grows while it is watched.
             for i in range(1, 41):

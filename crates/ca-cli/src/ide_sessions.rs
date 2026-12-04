@@ -185,7 +185,7 @@ pub async fn switch_in(ctx: &mut Ctx<'_>, resume: Resume, folder: Option<std::pa
     let new = resume == Resume::New;
     let opts = Opts {
         cwd: Some(cwd),
-        mode: Some(ctx.p.agent.policy.mode.name().into()),
+        mode: Some(ctx.p.agent.policy.mode().name().into()),
         model: new.then(|| ctx.p.agent.model.clone()),
         carry_plan: false,
         ..ctx.drv.opts.clone()

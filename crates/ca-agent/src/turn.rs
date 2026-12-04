@@ -26,6 +26,8 @@ const REPEATS: usize = 3;
 pub const EARLIER_PART: &str = "(Code Arena: the earlier part of this conversation";
 /// How the note of a summary of the running turn's own steps begins.
 const STEPS_PART: &str = "(Code Arena: the earlier steps of this turn are summarized here";
+/// How the note of a change of the mode begins, its new mode's name next.
+const MODE_CHANGED: &str = "(Code Arena: the person changed the mode to ";
 /// How the working plan begins when it goes with a summary.
 const PLAN_HEADING: &str = "\n\nYour working plan as it stands:\n";
 /// The characters of the person's message a long turn's kept summary carries (its images are not kept with it).
@@ -437,6 +439,8 @@ impl Agent {
         // A call the last turn left open (Code Arena closed during it, or a stop that did not close it) gets its result
         // before the person's message, which a model would refuse after a call with none.
         self.close_open_calls();
+        // A mode changed since the last turn is told before the person's message, so that their words come last.
+        self.tell_mode();
         let mut asked = Message::user(crate::mentions::attach(text, &self.ctx.workspace) + &attached.section);
         asked.images = attached.images;
         let seq = self.add(asked, true).unwrap_or(self.history.len() as i64);
@@ -477,8 +481,7 @@ impl Agent {
                 return Ok(out);
             }
             self.take_joins(events);
-            // A plan made in plan mode is proposed, for the person's review.
-            self.ctx.planning = self.policy.mode == crate::policy::Mode::Plan;
+            self.tell_mode();
             if out.steps > 0 {
                 let waiting: Vec<String> = match &self.inbox {
                     Some(i) => i.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default(),
@@ -1148,6 +1151,8 @@ impl Agent {
         let schemas = self.schemas();
         let mut i = 0;
         while i < calls.len() {
+            // The mode may have changed since the step began: each call is decided by the mode as it is now.
+            self.sync_planning();
             if calls[i].name == LOAD_TOOLS {
                 let names: Vec<String> = mend::parse_args(&calls[i].arguments, &mut vec![])
                     .ok()
@@ -1308,6 +1313,8 @@ impl Agent {
         permission: Option<&str>,
         events: &mut dyn Events,
     ) -> Result<(), String> {
+        // Watched from before it is decided, so that no change of the mode is missed while it waits.
+        let changes = self.policy.live().map(|l| l.watch());
         // A hook's "allow" spares the question (not a mode's refusal); its "ask" asks whatever the mode.
         let decision = match (self.policy.decide(said.name, kind, said.subject), permission) {
             (Decision::Ask, Some("allow")) => Decision::Run,
@@ -1334,6 +1341,7 @@ impl Agent {
                     .filter(|_| !forced && !risk.is_some_and(|r| r.asks()));
                 let title = policy::title(said.name, kind);
                 let (timeless, background, _) = policy::waits(said.subject);
+                let withdrawn = std::sync::OnceLock::new();
                 let q = Question {
                     tool: said.name,
                     subject: said.subject,
@@ -1343,8 +1351,22 @@ impl Agent {
                     risk,
                     timeless,
                     background,
+                    withdrawn: Some(&withdrawn),
                 };
-                let answer = Self::ask(self.hooks.clone(), self.approver.clone(), &q).await;
+                let refuses = |p: &Policy| match p.decide(said.name, kind, said.subject) {
+                    Decision::Refuse(why) => Some(why),
+                    _ => None,
+                };
+                let answer = Self::ask_while(
+                    &self.policy,
+                    self.hooks.clone(),
+                    self.approver.clone(),
+                    &q,
+                    &withdrawn,
+                    changes,
+                    refuses,
+                )
+                .await?;
                 if answer.is_none() {
                     self.note_refused(said.name, said.subject, &title);
                 }
@@ -1365,7 +1387,7 @@ impl Agent {
                     None => Err(format!(
                         "This run cannot ask, and {} asks in {} mode: it was not run. Say what you would have done; the person can run again with --mode auto-edit (edits) or --mode yolo (commands too).",
                         said.name,
-                        self.policy.mode.name()
+                        self.policy.mode().name()
                     )),
                 }
             }
@@ -1376,6 +1398,40 @@ impl Agent {
     fn note_refused(&mut self, tool: &str, subject: &str, title: &str) {
         if !self.refused.iter().any(|r| r.tool == tool && r.subject == subject) {
             self.refused.push(Refused { tool: tool.into(), subject: subject.into(), title: title.into() });
+        }
+    }
+
+    /// The person asked, while the session's mode may change (`changes`, watched from before the call was decided):
+    /// one that refuses what is asked about (`refuses` says why) takes the question back at once, its card closed
+    /// with why (`withdrawn`, set before its asking is dropped); one that would let it run leaves the question to the
+    /// person, as a call that waits is never run unasked.
+    pub(crate) async fn ask_while(
+        policy: &Policy,
+        hooks: Arc<crate::hooks::Hooks>,
+        approver: Arc<dyn Approver>,
+        q: &Question<'_>,
+        withdrawn: &std::sync::OnceLock<String>,
+        mut changes: Option<tokio::sync::watch::Receiver<crate::policy::Mode>>,
+        refuses: impl Fn(&Policy) -> Option<String>,
+    ) -> Result<Option<Answer>, String> {
+        let asking = Self::ask(hooks, approver, q);
+        tokio::pin!(asking);
+        loop {
+            let Some(c) = changes.as_mut() else { return Ok((&mut asking).await) };
+            tokio::select! {
+                a = &mut asking => return Ok(a),
+                r = c.changed() => {
+                    if r.is_err() {
+                        changes = None;
+                        continue;
+                    }
+                    if let Some(why) = refuses(policy) {
+                        let why = format!("The mode changed while this call waited for the person: {why}");
+                        let _ = withdrawn.set(why.clone());
+                        return Err(why);
+                    }
+                }
+            }
         }
     }
 
@@ -1530,6 +1586,41 @@ impl Agent {
         m.reasoning = (!reasoning.is_empty()).then_some(reasoning);
         self.add(m, false);
         true
+    }
+
+    /// The mode changed since the model was last told: one short note says so, before the person's message (a change
+    /// between turns) or at a step's start (one while the turn runs; never between an answer's calls and their
+    /// results). The system prompt is left as it is.
+    fn tell_mode(&mut self) {
+        self.sync_planning();
+        let now = self.policy.mode();
+        if now != self.mode_told() {
+            self.note(format!(
+                "{MODE_CHANGED}{}: {}. This holds from now on, over what was said of the mode before.)",
+                now.name(),
+                now.allows()
+            ));
+        }
+    }
+
+    /// The mode the model reads of last: the newest note of a change that it still reads (one a compaction summed
+    /// up, or a history read again from the store, is gone), else the system prompt's.
+    fn mode_told(&self) -> crate::policy::Mode {
+        self.history
+            .iter()
+            .zip(&self.notes)
+            .rev()
+            .filter(|(_, note)| **note)
+            .find_map(|(m, _)| {
+                let rest = m.content.strip_prefix(MODE_CHANGED)?;
+                crate::policy::Mode::parse(rest.split(':').next()?)
+            })
+            .unwrap_or(self.policy.prompted())
+    }
+
+    /// A plan made in plan mode is proposed, for the person's review: as the mode is now.
+    fn sync_planning(&mut self) {
+        self.ctx.planning = self.policy.mode() == crate::policy::Mode::Plan;
     }
 
     /// A note of Code Arena's for the model: not kept in the session, not shown.
@@ -2834,5 +2925,276 @@ mod tests {
         assert_eq!(a.notes.last(), Some(&false), "the session's own, not a note");
         assert_eq!(kept.lock().expect("lock").len(), 3);
         assert!(!a.keep_cut_answer(), "kept once");
+    }
+
+    /// As [`Script`], and the session's mode set to `to` while request `at` (the first is 0) is answered: the person
+    /// changes it while the model writes, before its calls are decided.
+    struct Flip {
+        script: Script,
+        live: Arc<crate::policy::LiveMode>,
+        at: usize,
+        to: Mode,
+    }
+
+    impl Respond for Flip {
+        fn respond(&self, req: &WireRequest) -> ResponseTemplate {
+            if self.script.at.load(Ordering::SeqCst) == self.at {
+                self.live.set(self.to);
+            }
+            self.script.respond(req)
+        }
+    }
+
+    /// An agent in `mode` that follows a live mode, which changes to `to` while request `at` is answered.
+    async fn flipping(
+        answers: Vec<String>,
+        mode: Mode,
+        at: usize,
+        to: Mode,
+    ) -> (MockServer, Agent, tempfile::TempDir, Arc<std::sync::Mutex<Vec<Value>>>) {
+        let (server, mut a, dir, _) = agent(vec![], mode).await;
+        let live = crate::policy::LiveMode::new(mode);
+        a.policy.follow(live.clone());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let script = Script { answers, at: AtomicUsize::new(0), seen: seen.clone() };
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(Flip { script, live, at, to })
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        (server, a, dir, seen)
+    }
+
+    const WRITE_X: &str = r#"{"path":"x.txt","content":"hi"}"#;
+
+    /// What request `n` sent, as text.
+    fn sent(seen: &Arc<std::sync::Mutex<Vec<Value>>>, n: usize) -> Value {
+        seen.lock().expect("lock")[n]["messages"].clone()
+    }
+
+    #[tokio::test]
+    async fn a_mode_made_stricter_while_the_model_writes_refuses_its_next_edit_and_the_model_is_told_once() {
+        let answers =
+            vec![call("write_file", WRITE_X), call("read_file", r#"{"path":"notes.txt"}"#), say("Ok.", "stop")];
+        let (_s, mut a, d, seen) = flipping(answers, Mode::Ask, 0, Mode::Plan).await;
+        // Nobody to ask: had the edit asked, it would say it could not.
+        a.turn("write x", &mut Quiet).await.expect("turn");
+        assert!(!d.path().join("x.txt").exists());
+        assert!(a.ctx.planning, "a plan made now is proposed");
+        let second = sent(&seen, 1);
+        let all = second.as_array().expect("messages");
+        assert_eq!(all[0], sent(&seen, 0)[0], "the system prompt is as it was");
+        let n = all.len();
+        assert_eq!((all[n - 2]["role"].as_str(), all[n - 1]["role"].as_str()), (Some("tool"), Some("user")));
+        assert!(all[n - 2]["content"].as_str().unwrap_or("").contains("plan mode: nothing is changed"), "{second}");
+        let note = all[n - 1]["content"].as_str().unwrap_or("");
+        assert!(note.starts_with("(Code Arena: the person changed the mode to plan: nothing is changed"), "{note}");
+        let third = sent(&seen, 2).to_string();
+        assert_eq!(third.matches("the person changed the mode").count(), 1, "one note for one change: {third}");
+    }
+
+    #[tokio::test]
+    async fn a_mode_made_looser_while_the_model_writes_lets_its_next_edit_run_without_a_new_message() {
+        let answers = vec![call("write_file", WRITE_X), say("Ok.", "stop")];
+        let (_s, mut a, d, seen) = flipping(answers, Mode::Plan, 0, Mode::AutoEdit).await;
+        a.turn("write x", &mut Quiet).await.expect("turn");
+        assert_eq!(std::fs::read_to_string(d.path().join("x.txt")).expect("written"), "hi");
+        assert!(!a.ctx.planning);
+        let second = sent(&seen, 1).to_string();
+        assert!(second.contains("the person changed the mode to auto-edit: file edits run without asking"), "{second}");
+    }
+
+    #[tokio::test]
+    async fn a_mode_changed_between_turns_is_told_before_the_persons_message_and_once() {
+        let answers = vec![say("Ok.", "stop"), say("Ok.", "stop"), say("Ok.", "stop"), say("Ok.", "stop")];
+        let (_s, mut a, _d, seen) = agent(answers, Mode::Ask).await;
+        let live = crate::policy::LiveMode::new(Mode::Ask);
+        a.policy.follow(live.clone());
+        live.set(Mode::AutoEdit);
+        a.turn("hello", &mut Quiet).await.expect("turn");
+        let first = sent(&seen, 0);
+        let all = first.as_array().expect("messages");
+        let n = all.len();
+        assert!(all[n - 2]["content"].as_str().is_some_and(|c| c.contains("changed the mode to auto-edit")), "{first}");
+        assert_eq!(all[n - 1]["content"], "hello", "the person's words come last");
+        a.turn("again", &mut Quiet).await.expect("turn");
+        assert_eq!(sent(&seen, 1).to_string().matches("changed the mode").count(), 1, "told once");
+        // The history read again from the store has no notes: the model no longer reads of the change, and is told
+        // again.
+        a.notes.resize(a.history.len(), false);
+        let kept: Vec<(Message, bool)> = a.history.drain(..).zip(a.notes.drain(..)).filter(|(_, note)| !note).collect();
+        (a.history, a.notes) = kept.into_iter().unzip();
+        a.turn("and again", &mut Quiet).await.expect("turn");
+        let third = sent(&seen, 2).to_string();
+        assert_eq!(third.matches("changed the mode to auto-edit").count(), 1, "told again: {third}");
+        // Back to the system prompt's mode: told too, as the note before says another.
+        live.set(Mode::Ask);
+        a.turn("last", &mut Quiet).await.expect("turn");
+        assert!(sent(&seen, 3).to_string().contains("changed the mode to ask: file edits and commands ask"));
+    }
+
+    /// A person who is asked: `asked` is told when the question comes; `answer`, when given, is what they say (else
+    /// they never answer). What the question was taken back with, when its asking ended, is kept.
+    #[derive(Default)]
+    struct Waits {
+        asked: tokio::sync::Notify,
+        answer: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<Answer>>>,
+        taken_back: Arc<std::sync::Mutex<Option<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::policy::Approver for Waits {
+        async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
+            struct Ends<'a>(&'a std::sync::Mutex<Option<String>>, Option<&'a std::sync::OnceLock<String>>);
+            impl Drop for Ends<'_> {
+                fn drop(&mut self) {
+                    *self.0.lock().expect("lock") = self.1.and_then(|w| w.get().cloned());
+                }
+            }
+            let _ends = Ends(&self.taken_back, q.withdrawn);
+            let answer = self.answer.lock().expect("lock").take();
+            self.asked.notify_one();
+            match answer {
+                Some(rx) => rx.await.ok(),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_question_that_waits_is_refused_at_once_by_a_mode_that_refuses_its_call() {
+        let answers = vec![call("run_shell", r#"{"command":"echo hi > x.txt"}"#), say("Ok.", "stop")];
+        let (_s, mut a, d, seen) = agent(answers, Mode::AutoEdit).await;
+        let live = crate::policy::LiveMode::new(Mode::AutoEdit);
+        a.policy.follow(live.clone());
+        let person = Arc::new(Waits::default());
+        a.approver = person.clone();
+        {
+            let mut quiet = Quiet;
+            let turn = a.turn("write x", &mut quiet);
+            tokio::pin!(turn);
+            tokio::select! {
+                _ = &mut turn => panic!("the turn waits for the person"),
+                () = person.asked.notified() => {}
+            }
+            // Stricter but still asking (a command asks in ask mode too): the question stays.
+            live.set(Mode::Ask);
+            tokio::select! {
+                biased;
+                _ = &mut turn => panic!("a mode that still asks leaves the question"),
+                () = tokio::task::yield_now() => {}
+            }
+            assert_eq!(*person.taken_back.lock().expect("lock"), None);
+            live.set(Mode::Plan);
+            turn.await.expect("turn");
+        }
+        assert!(!d.path().join("x.txt").exists());
+        let why = person.taken_back.lock().expect("lock").clone().expect("taken back with why");
+        assert!(why.starts_with("The mode changed while this call waited for the person: plan mode:"), "{why}");
+        let told = sent(&seen, 1).to_string();
+        assert!(told.contains("The mode changed while this call waited"), "{told}");
+        assert!(a.refused.is_empty(), "not a call that could not ask");
+    }
+
+    #[tokio::test]
+    async fn a_question_that_waits_stays_for_the_person_when_the_mode_would_let_its_call_run() {
+        let answers = vec![call("write_file", WRITE_X), say("Ok.", "stop")];
+        let (_s, mut a, d, seen) = agent(answers, Mode::Ask).await;
+        let live = crate::policy::LiveMode::new(Mode::Ask);
+        a.policy.follow(live.clone());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let person = Arc::new(Waits { answer: std::sync::Mutex::new(Some(rx)), ..Waits::default() });
+        a.approver = person.clone();
+        {
+            let mut quiet = Quiet;
+            let turn = a.turn("write x", &mut quiet);
+            tokio::pin!(turn);
+            tokio::select! {
+                _ = &mut turn => panic!("the turn waits for the person"),
+                () = person.asked.notified() => {}
+            }
+            live.set(Mode::Yolo);
+            // The turn takes the change in (it is polled first), and still waits.
+            tokio::select! {
+                biased;
+                _ = &mut turn => panic!("a call that waits is never run unasked"),
+                () = tokio::task::yield_now() => {}
+            }
+            assert!(!d.path().join("x.txt").exists());
+            tx.send(Answer::No).expect("still asked");
+            turn.await.expect("turn");
+        }
+        assert!(!d.path().join("x.txt").exists());
+        assert_eq!(*person.taken_back.lock().expect("lock"), None, "answered, not taken back");
+        assert!(sent(&seen, 1).to_string().contains(SAID_NO));
+    }
+
+    /// The crew of a session's agent, as the session makes it.
+    fn crew_of(a: &Agent) -> crate::task::Crew {
+        crate::task::Crew {
+            gateway: a.gateway.clone(),
+            model: a.model.clone(),
+            thinking: a.thinking.clone(),
+            ctx: a.ctx.clone(),
+            policy: a.policy.clone(),
+            approver: a.approver.clone(),
+            system: a.system.clone(),
+            tools: a.tools.clone(),
+            sources: vec![],
+            library: Arc::default(),
+            hooks: a.hooks.clone(),
+            window: a.window.clone(),
+            say: Arc::new(|_| {}),
+            watch: None,
+            refused: Arc::default(),
+        }
+    }
+
+    /// A sub-agent of `crew` given a task: what it reported.
+    async fn sub_agent(crew: crate::task::Crew, ctx: &Context) -> Output {
+        crate::task::TaskTool::new(Arc::new(std::sync::Mutex::new(Some(crew))))
+            .run(serde_json::json!({"description": "d", "prompt": "write x"}), ctx)
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_running_sub_agent_follows_a_stricter_mode_at_once() {
+        let answers = vec![call("write_file", WRITE_X), say("Not written.", "stop")];
+        let (_s, a, d, seen) = flipping(answers, Mode::AutoEdit, 0, Mode::Plan).await;
+        let o = sub_agent(crew_of(&a), &a.ctx).await;
+        assert!(!o.is_error, "{}", o.text);
+        assert!(!d.path().join("x.txt").exists());
+        let told = sent(&seen, 1).to_string();
+        assert!(told.contains("plan mode:") && told.contains("the person changed the mode to plan"), "{told}");
+    }
+
+    #[tokio::test]
+    async fn a_sub_agents_forced_mode_is_never_loosened_by_the_sessions() {
+        // A research step's: plan, the session gone to yolo while it works.
+        let answers = vec![call("write_file", WRITE_X), say("Not written.", "stop")];
+        let (_s, a, d, seen) = flipping(answers, Mode::Ask, 0, Mode::Yolo).await;
+        let mut research = crew_of(&a);
+        research.policy.force(Mode::Plan);
+        sub_agent(research, &a.ctx).await;
+        assert!(!d.path().join("x.txt").exists());
+        let told = sent(&seen, 1).to_string();
+        assert!(told.contains("plan mode:") && !told.contains("changed the mode"), "{told}");
+        // A worker's: auto-edit, so its commands still ask (and here nobody can be asked) with the session in yolo.
+        let answers = vec![call("run_shell", r#"{"command":"echo hi > y.txt"}"#), say("Not run.", "stop")];
+        let (_s, a, d, seen) = flipping(answers, Mode::AutoEdit, 0, Mode::Yolo).await;
+        let mut worker = crew_of(&a);
+        worker.policy.force(Mode::AutoEdit);
+        sub_agent(worker, &a.ctx).await;
+        assert!(!d.path().join("y.txt").exists());
+        let told = sent(&seen, 1).to_string();
+        assert!(told.contains("asks in auto-edit mode"), "{told}");
+        // And made stricter at once: the session gone to plan.
+        let answers = vec![call("write_file", WRITE_X), say("Not written.", "stop")];
+        let (_s, a, d, seen) = flipping(answers, Mode::AutoEdit, 0, Mode::Plan).await;
+        let mut worker = crew_of(&a);
+        worker.policy.force(Mode::AutoEdit);
+        sub_agent(worker, &a.ctx).await;
+        assert!(!d.path().join("x.txt").exists());
+        assert!(sent(&seen, 1).to_string().contains("the person changed the mode to plan"));
     }
 }

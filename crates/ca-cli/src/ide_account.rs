@@ -310,7 +310,7 @@ async fn taken_up_again(ctx: &mut Ctx<'_>) {
     let resume = if kept { Resume::Id(id.clone()) } else { Resume::New };
     let opts = Opts {
         cwd: Some(ctx.p.agent.ctx.workspace.cwd().to_path_buf()),
-        mode: Some(ctx.p.agent.policy.mode.name().into()),
+        mode: Some(ctx.p.agent.policy.mode().name().into()),
         carry_plan: false,
         ..ctx.drv.opts.clone()
     };

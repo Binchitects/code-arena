@@ -425,11 +425,11 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
                 ui::out("\n");
             }
             ui.say(&ui.dim(&usage_line(&out)));
-            say_refused(ui, &refused, p.agent.policy.mode, &p.session);
+            say_refused(ui, &refused, p.agent.policy.mode(), &p.session);
         }
         (OutputFormat::Text, Err(e)) => {
             ui.say(&ui.red(&e.to_string()));
-            say_refused(ui, &refused, p.agent.policy.mode, &p.session);
+            say_refused(ui, &refused, p.agent.policy.mode(), &p.session);
         }
         (OutputFormat::Json | OutputFormat::StreamJson, r) => {
             let (result, is_error, usage) = match r {
@@ -539,6 +539,7 @@ mod tests {
             risk: None,
             timeless: false,
             background: false,
+            withdrawn: None,
         }
     }
 

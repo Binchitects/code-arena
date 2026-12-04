@@ -92,6 +92,17 @@ Sections used:
 
 ### :bug: Bugs fixed
 
+- A mode chosen while a turn runs is in force from its next call, not from the next prompt: the IDE's mode pill,
+  `/mode` typed and agent.mode set from Settings in the IDE, and `/mode` or Shift+Tab (ask, auto-edit, plan) in
+  the terminal. The model is told of the change in one short note at its next request; the system prompt stays as
+  it was. A question already waiting is decided again: a mode that refuses its call (plan) refuses it at once and
+  closes its card in every face with why, while a looser one leaves the card for the person, so a waiting call is
+  never run unasked. Sub-agents at work follow a stricter mode at once; a research step's plan, a worker's
+  auto-edit and a loop's unattended mode are never loosened by it. The mode stays the session's own, and the
+  settings are not written.
+- `project_goal`, `project_task` and `checklist_check` change what others see (a project's goals and tasks, a
+  chat's checklist) but never asked: they now ask as an MCP tool that writes does, in auto-edit too, and plan mode
+  refuses them. `project_plan` still only reads.
 - A goal's step limit now holds from its first turn, and for the person's own messages while it is worked
   on. A turn that reaches it ends well, with its steps counted, and the goal ends on its budget; before, the
   turn failed and the goal was paused as if stopped, its steps not counted, and `-p` exited 1.

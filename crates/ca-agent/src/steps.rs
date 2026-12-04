@@ -143,6 +143,8 @@ async fn consent(
     steps: &[Step],
     root: &Path,
 ) -> Consent {
+    // Watched from before the checks are decided, so that no change of the mode is missed while they wait.
+    let changes = policy.live().map(|l| l.watch());
     let mut c = Consent::default();
     // (step, check, Laya's reading, why it cannot run unasked)
     let mut asks: Vec<(u32, &str, Option<Risk>, String)> = Vec::new();
@@ -189,7 +191,7 @@ async fn consent(
             }
             _ => format!(
                 "this run cannot ask, and run_shell asks in {} mode. The person can run again with --mode yolo, or keep a rule that allows it",
-                policy.mode.name()
+                policy.mode().name()
             ),
         };
         match crate::policy::weigh(decision, risk.as_ref()) {
@@ -208,6 +210,7 @@ async fn consent(
     let top = |r: &Risk| r.destructive.max(r.outside).max(r.network);
     let risk = asks.iter().filter_map(|a| a.2).max_by(|a, b| top(a).total_cmp(&top(b)));
     let title = crate::policy::title("run_steps", Kind::Shell);
+    let withdrawn = std::sync::OnceLock::new();
     let q = Question {
         tool: "run_steps",
         subject: &subject,
@@ -217,16 +220,25 @@ async fn consent(
         risk,
         timeless: false,
         background: false,
+        withdrawn: Some(&withdrawn),
     };
-    let answer = crate::turn::Agent::ask(hooks.clone(), approver.clone(), &q).await;
+    // A mode that refuses the checks now (plan) takes the question back, and none is run.
+    let first = asks[0].1;
+    let refuses = |p: &Policy| match p.decide("run_shell", Kind::Shell, first) {
+        Decision::Refuse(why) => Some(why),
+        _ => None,
+    };
+    let answer =
+        crate::turn::Agent::ask_while(policy, hooks.clone(), approver.clone(), &q, &withdrawn, changes, refuses).await;
     for (n, cmd, _, unasked) in asks {
-        let why = match answer {
-            Some(Answer::Yes | Answer::Always) => {
+        let why = match &answer {
+            Ok(Some(Answer::Yes | Answer::Always)) => {
                 c.runs.push(n);
                 continue;
             }
-            Some(Answer::No) => crate::turn::SAID_NO.to_string(),
-            None => unasked,
+            Ok(Some(Answer::No)) => crate::turn::SAID_NO.to_string(),
+            Ok(None) => unasked,
+            Err(why) => why.clone(),
         };
         c.refused.push((n, format!("Its check `{}` was not run: {why}.", one_line(cmd))));
     }
@@ -304,7 +316,7 @@ type Ran = (bool, String, String);
 
 async fn research(crew: &Crew, plan: &Plan, step: &Step, ctx: &Context) -> Ran {
     let mut c = crew.clone();
-    c.policy.mode = Mode::Plan;
+    c.policy.force(Mode::Plan);
     c.approver = Arc::new(crate::policy::NoAsking);
     // Each step's sub-agent is told of by an id of its own, not by the call that runs the steps.
     let mut ctx = ctx.clone();
@@ -337,7 +349,7 @@ async fn worker(crew: &Crew, plan: &Plan, step: &Step, root: &Path, base: &str, 
         c.ctx = ctx.clone();
         // "Always" said to run_code in the session holds here only as its sandbox allows (with none, it does not).
         c.policy.contain(ctx.sandbox.as_deref());
-        c.policy.mode = Mode::AutoEdit;
+        c.policy.force(Mode::AutoEdit);
         c.approver = Arc::new(OnlyItsCheck(check.map(str::to_string)));
         c.tools.retain(|t| !matches!(t.def().name.as_str(), "run_steps" | "stop_command" | "command_output"));
         let o = TaskTool::new(Arc::new(Mutex::new(Some(c))))
@@ -488,7 +500,7 @@ impl Tool for RunSteps {
         let mut allowed = Consent::default();
         let mut dir = None;
         if !changing.is_empty() {
-            if !matches!(crew.policy.mode, Mode::AutoEdit | Mode::Yolo) {
+            if !matches!(crew.policy.mode(), Mode::AutoEdit | Mode::Yolo) {
                 return Output::error(format!(
                     "Steps that change files ({}) run at once only in auto-edit or yolo mode, where edits run without asking: carry them out one at a time.",
                     changing.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
@@ -634,6 +646,44 @@ mod tests {
         assert_eq!(c.runs, [2, 3], "always is a yes, and nothing more");
     }
 
+    /// Never answers; the mode is changed to `to` once it is asked, and what its question was taken back with is
+    /// kept.
+    #[cfg(unix)]
+    struct ChangesTheMode(Arc<crate::policy::LiveMode>, Mode, Mutex<Option<String>>);
+
+    #[cfg(unix)]
+    #[async_trait::async_trait]
+    impl Approver for ChangesTheMode {
+        async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
+            struct Ends<'a>(&'a Mutex<Option<String>>, Option<&'a std::sync::OnceLock<String>>);
+            impl Drop for Ends<'_> {
+                fn drop(&mut self) {
+                    *self.0.lock().expect("held") = self.1.and_then(|w| w.get().cloned());
+                }
+            }
+            let _ends = Ends(&self.2, q.withdrawn);
+            self.0.set(self.1);
+            std::future::pending().await
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn checks_that_wait_are_taken_back_when_the_mode_changes_to_plan() {
+        let live = crate::policy::LiveMode::new(Mode::AutoEdit);
+        let mut policy = Policy::new(Mode::AutoEdit, Rules::default());
+        policy.follow(live.clone());
+        let who = Arc::new(ChangesTheMode(live, Mode::Plan, Mutex::default()));
+        let approver: Arc<dyn Approver> = who.clone();
+        let c = consent(&policy, &Arc::default(), &approver, &steps(), Path::new(".")).await;
+        assert!(c.runs.is_empty());
+        let why = c.refused(2).expect("refused");
+        assert!(why.starts_with("Its check `true` was not run: The mode changed while this call waited"), "{why}");
+        assert!(c.refused(3).is_some());
+        let taken = who.2.lock().expect("held").clone().expect("taken back with why");
+        assert!(taken.contains("plan mode"), "{taken}");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_check_said_no_to_or_that_cannot_be_asked_about_does_not_run() {
@@ -656,6 +706,7 @@ mod tests {
             risk: None,
             timeless: false,
             background: false,
+            withdrawn: None,
         };
         assert_eq!(OnlyItsCheck(None).ask(&q).await, Some(Answer::No));
     }
@@ -728,6 +779,7 @@ mod tests {
             risk: None,
             timeless: false,
             background: false,
+            withdrawn: None,
         };
         let only = OnlyItsCheck(Some("true # rm -rf x".into()));
         assert_eq!(only.ask(&q("true # rm -rf x")).await, Some(Answer::Yes));

@@ -101,6 +101,7 @@ pub fn said(answer: &str) -> &'static str {
         "always" => "Allowed for this session",
         "yes" => "Allowed",
         "gone" => "No longer asked: the turn ended",
+        "mode" => "No longer asked: the mode now refuses it",
         _ => "",
     }
 }
@@ -227,5 +228,6 @@ mod tests {
         );
         assert!(!Risk { destructive: 0.59, outside: 0.0, network: 0.1 }.asks());
         assert_eq!(said("always"), "Allowed for this session");
+        assert_eq!(said("mode"), "No longer asked: the mode now refuses it");
     }
 }

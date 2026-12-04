@@ -21,7 +21,7 @@ pub mod tool_settings;
 mod turn;
 
 pub use context::Window;
-pub use policy::{Answer, Approver, CommandCheck, Decision, Laya, Mode, NoAsking, Question, Risk, Rules};
+pub use policy::{Answer, Approver, CommandCheck, Decision, Laya, LiveMode, Mode, NoAsking, Question, Risk, Rules};
 pub use turn::{
     Agent, Aside, Attached, Call, EARLIER_PART, Events, Joined, NOT_ENDED, Recorder, Refused, SAID_NO, Skip, TurnError,
     TurnOutcome,

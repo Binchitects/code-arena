@@ -84,7 +84,7 @@ function Ask(props: { item: Extract<Item, { kind: "ask" }> }) {
         when={!props.item.answer}
         fallback={
           <div class="answered">
-            {{ no: "Denied", always: "Allowed for this session", yes: "Allowed", gone: "No longer asked: the turn ended" }[props.item.answer ?? ""] ?? ""}
+            {{ no: "Denied", always: "Allowed for this session", yes: "Allowed", gone: "No longer asked: the turn ended", mode: "No longer asked: the mode now refuses it" }[props.item.answer ?? ""] ?? ""}
           </div>
         }
       >
