@@ -18,6 +18,11 @@ test("the footer says the model, the whole time and the tokens; its tooltip the 
   assert.equal(timeTip(u), "Took 1 min 5 s: 1 min 0 s of work (the model 40 s, the calls 20 s) and 5 s waiting for you");
   assert.equal(footerTip(u), `${timeTip(u)}\n8,600 tokens in, 6,278 of them cached; 1,200 tokens out`);
   assert.equal(timeTip({ ms: 28_400, wait_ms: 27_900 }), "Took 29 s: 1 s of work (the model 1 s) and 28 s waiting for you");
+  // A call of some milliseconds is a second of the work, not one more.
+  assert.equal(
+    timeTip({ ms: 80_000, tools_ms: 3, wait_ms: 47_000 }),
+    "Took 1 min 20 s: 33 s of work (the model 32 s, the calls 1 s) and 47 s waiting for you",
+  );
   // A stopped turn: its time alone.
   assert.equal(footerLine({ ms: 7_000, model: "qwen" }), "qwen · 7 s");
   assert.equal(footerTip({ ms: 7_000 }), "Took 7 s: the model 7 s");

@@ -66,12 +66,13 @@ export function footerLine(u: Usage): string {
 export function timeTip(u: Usage): string {
   const ms = u.ms ?? 0;
   if (!ms) return "";
-  const wait = Math.min(u.wait_ms ?? 0, ms);
-  const tools = u.tools_ms ?? 0;
-  let split = `the model ${duration(Math.max(0, ms - tools - wait))}`;
-  if (tools > 0) split += `, the calls ${duration(tools)}`;
-  // Said in whole seconds that add up: the work's and the wait's make the whole.
+  // Said in whole seconds that add up: the model's and the calls' make the work, the work's and the wait's the whole
+  // (the calls' as they are, the model's what is left of the work).
   const secs = (v: number) => Math.ceil(v / 1000);
+  const wait = Math.min(u.wait_ms ?? 0, ms);
+  const tools = Math.min(u.tools_ms ?? 0, ms - wait);
+  let split = `the model ${duration(Math.max(0, secs(ms - wait) - secs(tools)) * 1000)}`;
+  if (tools > 0) split += `, the calls ${duration(tools)}`;
   const waited = Math.max(1, secs(ms) - Math.min(secs(ms - wait), secs(ms))) * 1000;
   if (wait > 0) return `Took ${duration(ms)}: ${duration(ms - wait)} of work (${split}) and ${duration(waited)} waiting for you`;
   return `Took ${duration(ms)}: ${split}`;

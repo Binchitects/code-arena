@@ -291,14 +291,16 @@ pub fn time_tip(u: &Usage) -> Option<String> {
     if u.ms == 0 {
         return None;
     }
+    // Said in whole seconds that add up: the model's and the calls' make the work, the work's and the wait's the
+    // whole (the calls' as they are, the model's what is left of the work).
+    let secs = |ms: u64| ms.div_ceil(1000);
     let wait = u.wait_ms.min(u.ms);
-    let mut split = format!("the model {}", duration(u.model_ms()));
-    if u.tools_ms > 0 {
-        split.push_str(&format!(", the calls {}", duration(u.tools_ms)));
+    let calls = u.tools_ms.min(u.ms - wait);
+    let mut split = format!("the model {}", duration(secs(u.ms - wait).saturating_sub(secs(calls)) * 1000));
+    if calls > 0 {
+        split.push_str(&format!(", the calls {}", duration(calls)));
     }
     Some(if wait > 0 {
-        // Said in whole seconds that add up: the work's and the wait's make the whole.
-        let secs = |ms: u64| ms.div_ceil(1000);
         let waited = (secs(u.ms) - secs(u.ms - wait).min(secs(u.ms))).max(1) * 1000;
         let work = duration(u.ms - wait);
         format!("Took {}: {work} of work ({split}) and {} waiting for you", duration(u.ms), duration(waited))
@@ -706,6 +708,12 @@ mod tests {
         assert_eq!(
             time_tip(&waited).as_deref(),
             Some("Took 29 s: 1 s of work (the model 1 s) and 28 s waiting for you")
+        );
+        // A call of some milliseconds is a second of the work, not one more.
+        let quick = Usage { ms: 80_000, tools_ms: 3, wait_ms: 47_000, ..Usage::default() };
+        assert_eq!(
+            time_tip(&quick).as_deref(),
+            Some("Took 1 min 20 s: 33 s of work (the model 32 s, the calls 1 s) and 47 s waiting for you")
         );
         let alone = Usage { ms: 12_000, ..Usage::default() };
         assert_eq!(footer_tip(&alone), "Took 12 s: the model 12 s");

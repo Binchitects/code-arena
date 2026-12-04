@@ -254,11 +254,6 @@ impl Usage {
             cost: v["cost"].as_f64(),
         })
     }
-
-    /// The model's part of its time: what neither the calls nor the person took.
-    pub fn model_ms(&self) -> u64 {
-        self.ms.saturating_sub(self.tools_ms).saturating_sub(self.wait_ms)
-    }
 }
 
 /// The person's rating of an answer as the session keeps it: up or down, the reason of a down one, their words and
@@ -538,7 +533,7 @@ mod tests {
         let want = Usage { prompt: 8600, cached: 6278, completion: 1200, ms: 12000, ..Usage::default() };
         assert_eq!(used, Some(want));
         let split = Usage::from_json(&json!({"ms": 10_000, "tools_ms": 6_000, "wait_ms": 5_000})).expect("usage");
-        assert_eq!((split.tools_ms, split.wait_ms, split.model_ms()), (6_000, 5_000, 0), "never below none");
+        assert_eq!((split.tools_ms, split.wait_ms), (6_000, 5_000));
         assert_eq!(Rated::from_json(&json!(true)), Some(Rated { up: true, ..Rated::default() }));
         let down = json!({"up": false, "reason": "wrong", "comment": "too short", "share": true});
         let whole = Rated { up: false, reason: Some("wrong".into()), comment: "too short".into(), share: true };
