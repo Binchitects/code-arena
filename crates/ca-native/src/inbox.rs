@@ -54,6 +54,9 @@ const REBUILT: &[&str] = &[
     "steps_compacted",
 ];
 
+/// A picture of the browser's page (`browser_view.rs`): the latest only waits.
+const FRAME: &str = "browser_frame";
+
 /// What calls the window to take what has come in (in the window, its trigger registered with Floem).
 type Wake = Box<dyn Fn() + std::marker::Send>;
 
@@ -150,6 +153,12 @@ impl Inbox {
     /// is called when it was not already on its way.
     pub fn put(&self, m: Value) {
         let mut q = self.queue();
+        // A picture of the browser's page takes the place of one still waiting: only the latest is drawn.
+        if m["type"] == FRAME {
+            let before = q.waiting.len();
+            q.waiting.retain(|w| w["type"] != FRAME);
+            q.dropped += before - q.waiting.len();
+        }
         if q.behind && rebuilt(&m) {
             q.dropped += 1;
         } else {
@@ -348,6 +357,22 @@ mod tests {
         assert_eq!(all_words, words);
         assert_eq!(seen.last().expect("the status")["type"], "status");
         assert!(slices > words.len() / (WORDS_A_FRAME + PIECE), "a frame's words a slice: {slices} slices");
+    }
+
+    #[test]
+    fn only_the_latest_picture_of_the_browser_waits() {
+        let (inbox, _) = counted();
+        inbox.put(json!({"type": "browser_frame", "seq": 1}));
+        inbox.put(json!({"type": "status", "running": true}));
+        for seq in 2..=50 {
+            inbox.put(json!({"type": "browser_frame", "seq": seq}));
+        }
+        let mut seen = Vec::new();
+        all(&inbox, &mut seen);
+        let kinds: Vec<(&str, u64)> =
+            seen.iter().map(|m| (m["type"].as_str().unwrap_or(""), m["seq"].as_u64().unwrap_or(0))).collect();
+        assert_eq!(kinds, [("status", 0), ("browser_frame", 50)]);
+        assert_eq!(inbox.dropped(), 49);
     }
 
     #[test]

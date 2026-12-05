@@ -1,5 +1,5 @@
 //! The Help overlay's own words, as the old Code Arena's help has them: what the workbench is for, what each of its
-//! 23 parts does, the common tasks step by step, and the keys. **Words** in bold are the window's own labels. The
+//! 24 parts does, the common tasks step by step, and the keys. **Words** in bold are the window's own labels. The
 //! overlay (`help.rs`) draws them as Markdown, which [`markdown`] writes: the part asked about first, every part,
 //! the recipes, then the keys as the keymap has them now. Keep it plain and short.
 
@@ -31,7 +31,7 @@ const fn part(id: &'static str, name: &'static str, manual: &'static str, text: 
 }
 
 /// Every part, in the order the help lists them.
-pub const PARTS: [Part; 23] = [
+pub const PARTS: [Part; 24] = [
     part(
         "automation",
         "Automation",
@@ -122,6 +122,16 @@ opens it too (**Show Language Server Log**).",
 address of its own that only you open, signed in to Arena. A new one is announced with **Open in Browser**. On a \
 row: open it, copy its address, set its label, **Share** it with everyone signed in (or make it private again), \
 **Stop Forwarding**. **Forward a Port** adds one before its server starts.",
+    ),
+    part(
+        "browser",
+        "Browser",
+        // The manual has no part of its own for it yet: its Tools part, where the agent's tools are.
+        "tools",
+        "Code Arena's own browser, the one the agent's browser tools drive (a Chrome with a profile of its own for this \
+folder, signed out, never yours): its page as it changes, so what the agent does there shows as it happens. Click, \
+scroll and type on it; type an address in its bar (http://localhost:5173) to open it; **Back**, **Forward**, \
+**Reload**. With more than one page, the row under the bar picks the one shown and acted on.",
     ),
     part(
         "settings",
@@ -345,6 +355,7 @@ pub fn part_of_view(v: View) -> Option<&'static Part> {
         DebugConsole => "console",
         Output => "output",
         Ports => "ports",
+        Browser => "browser",
         Plan | Memory | Harness => return None,
     };
     part_of(id)
@@ -643,7 +654,7 @@ mod tests {
     #[test]
     fn every_part_has_its_words_and_a_heading_of_the_manual() {
         let ids: std::collections::HashSet<_> = PARTS.iter().map(|p| p.id).collect();
-        assert_eq!(ids.len(), 23);
+        assert_eq!(ids.len(), 24);
         assert!(PARTS.iter().all(|p| !p.name.is_empty() && p.text.len() > 40 && !p.manual.is_empty()));
         assert_eq!(recipes().len(), 21);
     }

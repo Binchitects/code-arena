@@ -12,6 +12,8 @@
 # one that sums, writes its scratch folder and is refused the network,
 # "kebab test" adds a test to the heck crate's src/kebab.rs and "misspell" breaks its build (scripts/ui/journey.sh),
 # "slow edit" writes for 8 seconds, then edits src/main.rs as "edit" does,
+# "browse URL" drives the browser there, a call a step (open, snapshot, fill its first textbox, click its first
+# button, screenshot),
 # "build" runs a command with no time limit (some seconds of output; its end is answered with a line),
 # "fail" runs a command that fails (exit code 3), "mixed" is a turn of six steps, some of calls only (a read, a
 # search, two commands, the second failing, an edit and a check),
@@ -32,6 +34,7 @@
 # another or is gone.
 import http.server
 import json
+import re
 import sys
 import time
 
@@ -79,6 +82,24 @@ HALFWAY = [
     ("", "write_file", {"path": "notes/halfway.md", "content": "# Halfway\n\nThe cart was read.\n"}),
     ("", "run_shell", {"command": "sleep 60; echo slept"}),
 ]
+
+
+def browse_step(step, url, seen=""):
+    """A browsing turn's step: its words and its call (none: the answer). The field and the button are the first
+    textbox and button the snapshot (`seen`, the turn's results so far) names."""
+    def uid(role):
+        m = re.search(r"uid=(e\d+) " + role, seen)
+        return m.group(1) if m else "e1"
+    steps = [
+        ("Opening the page.", ("browser_open", {"url": url})),
+        ("Reading it.", ("browser_snapshot", {})),
+        ("Filling in the email.", ("browser_fill", {"uid": uid("textbox"), "value": "ada@example.com"})),
+        ("Joining.", ("browser_click", {"uid": uid("button")})),
+        ("Taking a picture.", ("browser_screenshot", {})),
+    ]
+    if step > len(steps):
+        return "The page thanks ada@example.com for joining.", None
+    return steps[step - 1]
 
 
 def lt_step(step, total, calls=False):
@@ -281,6 +302,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 ev({"content": "The cart's total is fixed; one check failed, and it is said above." if kind == "mx" else "Noted."})
                 ev({}, "stop")
+        elif last["role"] == "tool" and (last.get("tool_call_id") or "").startswith("br-"):
+            step = int(last["tool_call_id"].split("-")[1]) + 1
+            asked = [m.get("content") or "" for m in body["messages"] if m["role"] == "user"]
+            url = next((w for t in reversed(asked) if isinstance(t, str) for w in t.split() if "://" in w), "")
+            seen = " ".join(m.get("content") or "" for m in body["messages"] if m["role"] == "tool" and isinstance(m.get("content"), str))
+            words, tool = browse_step(step, url, seen)
+            ev({"content": words})
+            time.sleep(0.6)
+            if tool:
+                ev({"tool_calls": [{"index": 0, "id": f"br-{step}", "function": {
+                    "name": tool[0], "arguments": json.dumps(tool[1])}}]}, "tool_calls")
+            else:
+                ev({}, "stop")
         elif last["role"] == "tool" or text.startswith("(Code Arena: the person changed the mode"):
             ev({"content": "Done."})
             ev({}, "stop")
@@ -388,6 +422,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 {"title": "Run the tests", "status": "todo", "check": "true"},
             ]
             call("plan", {"title": "A friendlier greeting", "steps": steps})
+        elif text.startswith("browse"):
+            words, tool = browse_step(1, (text.split() + [""])[1])
+            ev({"content": words})
+            ev({"tool_calls": [{"index": 0, "id": "br-1", "function": {
+                "name": tool[0], "arguments": json.dumps(tool[1])}}]}, "tool_calls")
         elif "picture" in text:
             ev({"content": "Drawing it."})
             call("run_shell", {"command": PICTURE})

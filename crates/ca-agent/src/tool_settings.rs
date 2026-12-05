@@ -371,6 +371,37 @@ mod tests {
         assert!(t.subject(&json!({"text": "hi"})).contains("\"loud\":true"));
     }
 
+    /// A tool that puts in what it was asked about, over what the model sent (as the browser's tools do).
+    struct Stamped;
+
+    #[async_trait::async_trait]
+    impl Tool for Stamped {
+        fn def(&self) -> ToolDef {
+            Echo.def()
+        }
+        fn kind(&self) -> Kind {
+            Kind::Read
+        }
+        fn subject(&self, args: &Value) -> String {
+            args["asked"].to_string()
+        }
+        async fn run(&self, args: Value, _ctx: &Context) -> Output {
+            Output::ok(args.to_string())
+        }
+        fn given(&self, mut args: Value) -> Value {
+            args["asked"] = json!("here");
+            args
+        }
+    }
+
+    #[test]
+    fn the_tools_own_given_runs_under_the_persons_settings() {
+        let t = configure(&(Arc::new(Stamped) as Arc<dyn Tool>), &choice(json!({"fixed": {"loud": true}})));
+        let given = t.given(json!({"text": "hi", "asked": "the model's"}));
+        assert_eq!(given, json!({"text": "hi", "loud": true, "asked": "here"}));
+        assert_eq!(t.subject(&given), "\"here\"");
+    }
+
     #[test]
     fn settings_that_change_nothing_leave_the_tool_as_it_is() {
         let t: Arc<dyn Tool> = Arc::new(Echo);

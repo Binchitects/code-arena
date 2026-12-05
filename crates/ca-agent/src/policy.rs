@@ -977,7 +977,7 @@ impl Policy {
     }
 
     /// "Always", for this session: every file edit; a plain command of one part by its first two words, its
-    /// program and subcommand (`npm test …`). Nothing is kept for a call [`Policy::always_text`] offers none.
+    /// program and subcommand (`npm test …`); a browser call by its tool and its page's site. Nothing is kept for a call [`Policy::always_text`] offers none.
     pub fn remember(&self, tool: &str, kind: Kind, subject: &str) {
         if let Some(k) = self.always_key(tool, kind, subject)
             && let Ok(mut a) = self.always.write()
@@ -1003,7 +1003,10 @@ impl Policy {
                 format!("for commands that start with \"{}\"{how}", first_words(subject))
             }
             _ if self.safe(tool, subject) => format!("for {tool} in safe mode"),
-            _ => format!("for {tool}"),
+            _ => match ca_tools::browser::site(subject) {
+                Some(site) if tool.starts_with("browser_") => format!("for {tool} on {site}"),
+                _ => format!("for {tool}"),
+            },
         };
         Some(format!("Always for this session: no more questions {what}."))
     }
@@ -1023,6 +1026,8 @@ impl Policy {
             // Safe runs apart: an "always" for them never covers a full run.
             ("run_code", _) if self.safe(tool, subject) => Some("run_code:safe".into()),
             ("run_code", _) if !self.contained => None,
+            // A browser call by its site, as its question is per address: none for what is no web address.
+            _ if tool.starts_with("browser_") => ca_tools::browser::site(subject).map(|s| format!("{tool}:{s}")),
             _ => Some(tool.to_string()),
         }
     }
@@ -1179,6 +1184,49 @@ mod tests {
         assert_eq!(waits("[no time limit] make"), (true, false, "make"));
         assert_eq!(waits("[in the background] npm run dev"), (false, true, "npm run dev"));
         assert_eq!(title("run_shell", Kind::Shell), "Run this command?");
+    }
+
+    #[test]
+    fn a_kept_rule_lets_the_browser_act_on_this_machine_and_plan_mode_lets_it_look() {
+        let p = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["browser_*(http://localhost:*)"]})));
+        let subject = ca_tools::browser::subject_url;
+        assert_eq!(p.decide("browser_click", Kind::Shell, &subject("http://localhost:5173/cart")), Decision::Run);
+        assert_eq!(p.decide("browser_open", Kind::Shell, &subject("https://example.com/")), Decision::Ask);
+        // A user in the address is not the host it names.
+        assert_eq!(p.decide("browser_open", Kind::Shell, &subject("http://localhost:1@evil.example/")), Decision::Ask);
+        let plan = Policy::new(Mode::Plan, Rules::default());
+        assert_eq!(plan.decide("browser_snapshot", Kind::Read, "http://localhost:5173/"), Decision::Run);
+        assert!(matches!(plan.decide("browser_click", Kind::Shell, "http://localhost:5173/"), Decision::Refuse(_)));
+    }
+
+    #[test]
+    fn always_for_a_browser_call_is_kept_by_its_site_and_offered_only_for_a_web_address() {
+        let p = Policy::new(Mode::Ask, Rules::default());
+        let subject = ca_tools::browser::subject_url;
+        let local = subject("http://localhost:5173/cart");
+        assert_eq!(
+            p.always_text("browser_click", Kind::Shell, &local).as_deref(),
+            Some("Always for this session: no more questions for browser_click on http://localhost:5173.")
+        );
+        p.remember("browser_click", Kind::Shell, &local);
+        assert_eq!(p.decide("browser_click", Kind::Shell, &subject("http://localhost:5173/pay")), Decision::Run);
+        // Another site, another port, another tool: each asks again.
+        assert_eq!(p.decide("browser_click", Kind::Shell, &subject("https://example.com/")), Decision::Ask);
+        assert_eq!(p.decide("browser_click", Kind::Shell, &subject("http://localhost:8080/")), Decision::Ask);
+        assert_eq!(p.decide("browser_eval", Kind::Shell, &local), Decision::Ask);
+        // What is no web address is offered nothing, and nothing is kept for it.
+        for s in [
+            String::new(),
+            subject("http://localhost:evil.example/"),
+            "the newest local address a command printed".to_string(),
+            subject("file:///home/someone/a.html"),
+            subject("about:blank"),
+            subject("data:text/html,hi"),
+        ] {
+            assert_eq!(p.always_text("browser_eval", Kind::Shell, &s), None, "{s}");
+            p.remember("browser_eval", Kind::Shell, &s);
+            assert_eq!(p.decide("browser_eval", Kind::Shell, &s), Decision::Ask, "{s}");
+        }
     }
 
     #[test]

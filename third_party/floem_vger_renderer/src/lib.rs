@@ -45,10 +45,29 @@ pub fn stroke_pieces(shape: &impl Shape, mut f: impl FnMut(Piece)) {
     }
 }
 
+/// What the key of a picture that changes as it is shown (a page's screencast) begins with. Each picture of it has a
+/// key of its own after this, and is drawn from one place of the atlas kept for pictures of its size, written over in
+/// place when the key changes. The atlas keeps a picture by its key and frees none until it is cleared, so a new
+/// place for each picture filled it in a few: the atlas was cleared every few pictures (the text's glyphs with it, to
+/// be drawn again), or a picture that no longer fitted was drawn as nothing, for good.
+pub const LIVE: &[u8] = b"\0live\0";
+
+/// Whether a live picture could not be drawn (the atlas had no room): the atlas is cleared before the next frame, and
+/// the view that drew it asks for that frame ([`take_missed`]).
+static MISSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a live picture was not drawn since this was last asked: the view asks for another frame, which draws it.
+pub fn take_missed() -> bool {
+    MISSED.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct VgerRenderer {
     device: Arc<Device>,
-    #[allow(unused)]
     queue: Arc<Queue>,
+    /// The key of the live picture in its place of the atlas now (none: not known, so the next one is written).
+    live: Option<Vec<u8>>,
+    /// The atlas is cleared before the next frame: a live picture had no room in it.
+    clear_next: bool,
     surface: Surface<'static>,
     vger: Vger,
     alt_vger: Option<Vger>,
@@ -126,6 +145,8 @@ impl VgerRenderer {
             surface,
             vger,
             alt_vger: None,
+            live: None,
+            clear_next: false,
             scale,
             config,
             transform: Affine::IDENTITY,
@@ -299,6 +320,67 @@ impl VgerRenderer {
     }
 }
 
+impl VgerRenderer {
+    /// A live picture ([`LIVE`]): drawn from the place of the atlas kept for pictures of its size, its pixels written
+    /// there when it is not the one there already.
+    fn draw_live(&mut self, img: Img<'_>, x: f32, y: f32, width: u32, height: u32) {
+        let (w, h) = (img.img.width, img.img.height);
+        let place = format!("\0live-place\0{w}x{h}").into_bytes();
+        let rgba = img.img.data.data();
+        let mut placed = false;
+        let info = self.vger.glyph_cache.get_image_mask(&place, || {
+            placed = true;
+            Image {
+                width: w,
+                height: h,
+                data: rgba.to_vec(),
+                pixel_format: PixelFormat::Rgba,
+            }
+        });
+        let Some(r) = info.rect else {
+            // No room: the atlas is cleared before the next frame, which the view asks for.
+            self.clear_next = true;
+            self.live = None;
+            MISSED.store(true, std::sync::atomic::Ordering::Relaxed);
+            return;
+        };
+        // Made now, the place has this picture's pixels already (the atlas uploads them with this frame).
+        if !placed && self.live.as_deref() != Some(img.hash) {
+            self.queue.write_texture(
+                wgpu::ImageCopyTexture {
+                    texture: &self.vger.glyph_cache.color_atlas.atlas_texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: r.x as u32,
+                        y: r.y as u32,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                rgba,
+                wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        self.live = Some(img.hash.to_vec());
+        self.vger
+            .render_image(x, y, &place, width, height, || Image {
+                width: w,
+                height: h,
+                data: rgba.to_vec(),
+                pixel_format: PixelFormat::Rgba,
+            });
+    }
+}
+
 impl Renderer for VgerRenderer {
     fn begin(&mut self, capture: bool) {
         // Switch to the capture Vger if needed
@@ -311,7 +393,12 @@ impl Renderer for VgerRenderer {
                     TextureFormat::Rgba8Unorm,
                 ));
             }
-            mem::swap(&mut self.vger, self.alt_vger.as_mut().unwrap())
+            mem::swap(&mut self.vger, self.alt_vger.as_mut().unwrap());
+            self.live = None;
+        }
+        if mem::take(&mut self.clear_next) {
+            self.vger.glyph_cache.clear();
+            self.live = None;
         }
 
         self.transform = Affine::IDENTITY;
@@ -549,6 +636,11 @@ impl Renderer for VgerRenderer {
 
         let width = (rect.width() * scale_x).round().max(1.0) as u32;
         let height = (rect.height() * scale_y).round().max(1.0) as u32;
+
+        if img.hash.starts_with(LIVE) {
+            self.draw_live(img, x, y, width, height);
+            return;
+        }
 
         self.vger.render_image(x, y, img.hash, width, height, || {
             let rgba = img.img.data.data();

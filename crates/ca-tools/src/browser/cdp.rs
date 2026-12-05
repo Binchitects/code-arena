@@ -1,0 +1,211 @@
+//! The Chrome DevTools Protocol over a WebSocket: each request has an id and its answer is matched to it, events
+//! go to whoever listens ([`Cdp::events`]), and every call has a deadline of its own. One connection reaches the
+//! whole browser; a page's commands carry the session id its target was attached with (flattened sessions).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+/// The most bytes one message may be: a full page's screenshot or a large response body comes as one.
+const MOST_MESSAGE: usize = 256 << 20;
+
+/// How many events wait for a slow listener before it is told it missed some.
+const EVENTS_KEPT: usize = 4096;
+
+/// An event the browser sent: its method, its parameters, and the session it came from (none: the browser's own).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub method: String,
+    pub params: Value,
+    pub session: Option<String>,
+}
+
+type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+
+/// A connection to a browser's DevTools endpoint. Dropped, the connection is closed.
+pub struct Cdp {
+    out: mpsc::UnboundedSender<Message>,
+    waiting: Waiting,
+    next: AtomicU64,
+    events: broadcast::Sender<Arc<Event>>,
+    closed: Arc<AtomicBool>,
+}
+
+fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Cdp {
+    /// Connects to a `ws://` DevTools address.
+    pub async fn connect(url: &str, limit: Duration) -> Result<Cdp, String> {
+        let config = WebSocketConfig::default().max_message_size(Some(MOST_MESSAGE)).max_frame_size(Some(MOST_MESSAGE));
+        let connecting = tokio_tungstenite::connect_async_with_config(url, Some(config), true);
+        let (ws, _) = tokio::time::timeout(limit, connecting)
+            .await
+            .map_err(|_| format!("the browser did not answer at {url} within {}s", limit.as_secs()))?
+            .map_err(|e| format!("could not connect to the browser at {url}: {e}"))?;
+        let (mut sink, mut stream) = ws.split();
+        let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
+        let waiting: Waiting = Arc::default();
+        let (events, _) = broadcast::channel(EVENTS_KEPT);
+        let closed = Arc::new(AtomicBool::new(false));
+        tokio::spawn(async move {
+            while let Some(m) = outgoing.recv().await {
+                if sink.send(m).await.is_err() {
+                    break;
+                }
+            }
+            let _ = sink.close().await;
+        });
+        {
+            let (waiting, events, closed) = (waiting.clone(), events.clone(), closed.clone());
+            tokio::spawn(async move {
+                while let Some(m) = stream.next().await {
+                    let text = match m {
+                        Ok(Message::Text(t)) => t.to_string(),
+                        Ok(Message::Binary(b)) => String::from_utf8_lossy(&b).into_owned(),
+                        Ok(Message::Close(_)) | Err(_) => break,
+                        Ok(_) => continue,
+                    };
+                    let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+                    take(v, &waiting, &events);
+                }
+                closed.store(true, Ordering::SeqCst);
+                for (_, w) in held(&waiting).drain() {
+                    let _ = w.send(Err("the browser closed".into()));
+                }
+            });
+        }
+        Ok(Cdp { out, waiting, next: AtomicU64::new(1), events, closed })
+    }
+
+    /// Calls a method and waits at most `limit` for its answer. `session`: a page's (none: the browser's own).
+    pub async fn call(
+        &self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> Result<Value, String> {
+        if self.is_closed() {
+            return Err("the browser closed".into());
+        }
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let mut m = json!({"id": id, "method": method, "params": params});
+        if let Some(s) = session {
+            m["sessionId"] = json!(s);
+        }
+        let (tx, rx) = oneshot::channel();
+        held(&self.waiting).insert(id, tx);
+        if self.out.send(Message::text(m.to_string())).is_err() {
+            held(&self.waiting).remove(&id);
+            return Err("the browser closed".into());
+        }
+        match tokio::time::timeout(limit, rx).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => Err("the browser closed".into()),
+            Err(_) => {
+                held(&self.waiting).remove(&id);
+                Err(format!("{method} had no answer within {}s", limit.as_secs_f32()))
+            }
+        }
+    }
+
+    /// Sends a method without waiting for its answer (an acknowledgement, a key the person pressed).
+    pub fn tell(&self, session: Option<&str>, method: &str, params: Value) {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let mut m = json!({"id": id, "method": method, "params": params});
+        if let Some(s) = session {
+            m["sessionId"] = json!(s);
+        }
+        let _ = self.out.send(Message::text(m.to_string()));
+    }
+
+    /// The events from now on.
+    pub fn events(&self) -> broadcast::Receiver<Arc<Event>> {
+        self.events.subscribe()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    /// How many calls wait for their answers (for the tests).
+    #[cfg(test)]
+    pub fn waiting(&self) -> usize {
+        held(&self.waiting).len()
+    }
+}
+
+/// A message from the browser: an answer to the call of its id, or an event.
+fn take(v: Value, waiting: &Waiting, events: &broadcast::Sender<Arc<Event>>) {
+    if let Some(id) = v["id"].as_u64() {
+        let Some(w) = held(waiting).remove(&id) else { return };
+        let r = match v.get("error") {
+            Some(e) => Err(e["message"].as_str().map(str::to_string).unwrap_or_else(|| e.to_string())),
+            None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
+        };
+        let _ = w.send(r);
+        return;
+    }
+    if let Some(method) = v["method"].as_str() {
+        let session = v["sessionId"].as_str().map(str::to_string);
+        let params = v.get("params").cloned().unwrap_or(Value::Null);
+        let _ = events.send(Arc::new(Event { method: method.to_string(), params, session }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser::fake::Fake;
+
+    #[tokio::test]
+    async fn answers_are_matched_by_id_and_events_are_broadcast() {
+        let fake = Fake::start().await;
+        let cdp = Cdp::connect(&fake.url(), Duration::from_secs(5)).await.expect("connect");
+        let mut events = cdp.events();
+        // Two calls at once: the fake answers the second first, each gets its own answer.
+        fake.hold("Slow.first");
+        let (a, b) = tokio::join!(cdp.call(None, "Slow.first", json!({"n": 1}), Duration::from_secs(5)), async {
+            let r = cdp.call(None, "Echo.second", json!({"n": 2}), Duration::from_secs(5)).await;
+            fake.release("Slow.first");
+            r
+        });
+        assert_eq!(a.expect("a")["echo"]["n"], 1);
+        assert_eq!(b.expect("b")["echo"]["n"], 2);
+        fake.event(json!({"method": "Page.loadEventFired", "params": {"timestamp": 1}, "sessionId": "S1"}));
+        let e = events.recv().await.expect("event");
+        assert_eq!((e.method.as_str(), e.session.as_deref()), ("Page.loadEventFired", Some("S1")));
+    }
+
+    #[tokio::test]
+    async fn a_call_past_its_deadline_fails_and_is_forgotten_and_an_error_is_its_message() {
+        let fake = Fake::start().await;
+        let cdp = Cdp::connect(&fake.url(), Duration::from_secs(5)).await.expect("connect");
+        fake.hold("Slow.never");
+        let r = cdp.call(None, "Slow.never", json!({}), Duration::from_millis(50)).await;
+        assert!(r.is_err_and(|e| e.contains("Slow.never had no answer")));
+        assert_eq!(cdp.waiting(), 0);
+        let r = cdp.call(None, "Fail.now", json!({}), Duration::from_secs(5)).await;
+        assert_eq!(r, Err("Fail.now failed".to_string()));
+    }
+
+    #[tokio::test]
+    async fn calls_waiting_when_the_browser_goes_fail_at_once() {
+        let fake = Fake::start().await;
+        let cdp = Cdp::connect(&fake.url(), Duration::from_secs(5)).await.expect("connect");
+        fake.hold("Slow.never");
+        let call = cdp.call(None, "Slow.never", json!({}), Duration::from_secs(30));
+        let (r, _) = tokio::join!(call, async { fake.close() });
+        assert_eq!(r, Err("the browser closed".to_string()));
+        assert!(cdp.is_closed());
+    }
+}

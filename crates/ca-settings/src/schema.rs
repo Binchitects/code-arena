@@ -596,6 +596,49 @@ pub static CODE_OPEN_FILES: Setting = Setting {
 pub static CODE_LIMITS: &[&Setting] =
     &[&CODE_MEMORY_MB, &CODE_CPU_SECONDS, &CODE_FILE_MB, &CODE_PROCESSES, &CODE_OPEN_FILES];
 
+// The browser the agent opens and drives (`ca_tools::browser`). The person's own: a project's file could otherwise
+// choose the program that runs, or its flags.
+
+pub static BROWSER_ENABLED: Setting = Setting {
+    key: "browser.enabled",
+    kind: Kind::Bool,
+    default: "true",
+    description: "Whether the agent has the browser tools (browser_open, browser_snapshot, browser_click...) when a Chrome, Chromium, Edge or Brave is installed. The browser is Code Arena's own: a profile of its own for each folder, signed out, never yours. Turned off, a running browser is closed at once and the tools refuse; a session begun while it was off (or before a Chrome was installed) has the tools from the next session.",
+    scope: Scope::User,
+    env: None,
+    section: "Browser",
+};
+
+pub static BROWSER_EXECUTABLE: Setting = Setting {
+    key: "browser.executable",
+    kind: Kind::String,
+    default: "null",
+    description: "The browser to start (a path, or a name on PATH). Empty: the first of Google Chrome, Chromium, Edge and Brave found. Also the browser the IDE opens its page in, and the one diagrams are drawn with.",
+    scope: Scope::User,
+    env: None,
+    section: "Browser",
+};
+
+pub static BROWSER_HEADLESS: Setting = Setting {
+    key: "browser.headless",
+    kind: Kind::Bool,
+    default: "true",
+    description: "Whether the browser runs without a window of its own: the IDE's Browser view shows its page. Off: it opens a window you can watch and use (from the next time it starts).",
+    scope: Scope::User,
+    env: None,
+    section: "Browser",
+};
+
+pub static BROWSER_ARGS: Setting = Setting {
+    key: "browser.args",
+    kind: Kind::StringList,
+    default: "[]",
+    description: "More flags the browser is started with, after Code Arena's own (--no-sandbox in a container without one, say).",
+    scope: Scope::User,
+    env: None,
+    section: "Browser",
+};
+
 /// Every setting, in the Settings editor's order.
 pub static ALL: &[&Setting] = &[
     &MODEL,
@@ -642,6 +685,10 @@ pub static ALL: &[&Setting] = &[
     &CODE_FILE_MB,
     &CODE_PROCESSES,
     &CODE_OPEN_FILES,
+    &BROWSER_ENABLED,
+    &BROWSER_EXECUTABLE,
+    &BROWSER_HEADLESS,
+    &BROWSER_ARGS,
 ];
 
 /// A setting by its key: one of [`ALL`], or one of the IDE's own ([`crate::ide_schema::ALL`]).

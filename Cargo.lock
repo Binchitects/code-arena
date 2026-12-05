@@ -671,8 +671,10 @@ name = "ca-tools"
 version = "0.8.1"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "bincode",
  "ca-llm",
+ "ca-pty",
  "ca-workspace",
  "chrono",
  "futures-util",
@@ -687,6 +689,8 @@ dependencies = [
  "similar",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
+ "url",
 ]
 
 [[package]]

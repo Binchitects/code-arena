@@ -8,7 +8,11 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# The browser tools' pictures and traces, as the DevTools protocol sends them.
+base64 = "0.22"
 ca-llm.workspace = true
+# The browser ends with this program (its parent-death signal: the only unsafe is there).
+ca-pty.workspace = true
 ca-workspace.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
@@ -20,7 +24,10 @@ ignore.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 similar.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net"] }
+# The browser tools: the DevTools protocol over a WebSocket, and the addresses they act on.
+tokio-tungstenite = "0.26"
+url.workspace = true
 # For the code index and the formatters: declarations and error places by pattern.
 regex.workspace = true
 # The code index's file.
@@ -28,6 +35,10 @@ bincode.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
+
+[features]
+# A fake browser (a DevTools WebSocket that answers as Chrome does), for the tests of the crates that use this one.
+fake = []
 
 [dev-dependencies]
 tempfile.workspace = true

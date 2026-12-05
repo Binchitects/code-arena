@@ -265,6 +265,14 @@ impl PageEvents {
             sh.kept.of::<CallFacts>().keep(&sh.session, id, fact);
         }
     }
+
+    /// What a call was asked about as it was said, kept for the thread a face asks for again (and, at the turn's
+    /// end, with its result).
+    fn said_subject(&self, call: &Call<'_>) {
+        if let Some(sh) = &self.tasks {
+            sh.kept.of::<CallFacts>().keep_subject(&sh.session, call.id, call.subject);
+        }
+    }
 }
 
 /// What a turn used as the faces show it under its answer, and as the session keeps it: the tokens read (and how
@@ -326,26 +334,107 @@ fn ran_safe_as(call: &Call<'_>) -> Option<bool> {
     (call.name == ca_agent::code_mode::RUN_CODE).then(|| call.arguments["safe"].as_bool()).flatten()
 }
 
-/// How the calls of this run ended, by session and call id. The session's store keeps a call's arguments and its
-/// result's text, and what [`CallFacts::keep_kept`] adds to the result at its turn's end.
+/// How the calls of this run ended, and what each was asked about, by session and call id. The session's store keeps
+/// a call's arguments and its result's text only, so a thread read back after a start says of a call only that it
+/// has a result; what it was about is kept with its result at the turn's end when its arguments alone do not say it
+/// (a browser call's page address, put in when it was asked).
+/// What [`CallFacts::keep_kept`] adds to a result at its turn's end is kept too.
 #[derive(Default)]
-struct CallFacts(Mutex<HashMap<(String, String), Fact>>);
+struct CallFacts {
+    ended: Mutex<HashMap<(String, String), Fact>>,
+    subjects: Mutex<HashMap<(String, String), String>>,
+}
 
 impl CallFacts {
     /// The most calls remembered: past it the oldest run's are forgotten with the rest.
     const MOST: usize = 4000;
 
-    fn keep(&self, session: &str, id: &str, fact: Fact) {
-        if let Ok(mut all) = self.0.lock() {
+    fn put<T>(map: &Mutex<HashMap<(String, String), T>>, session: &str, id: &str, value: T) {
+        if let Ok(mut all) = map.lock() {
             if all.len() >= Self::MOST {
                 all.clear();
             }
-            all.insert((session.to_string(), id.to_string()), fact);
+            all.insert((session.to_string(), id.to_string()), value);
         }
     }
 
+    fn keep(&self, session: &str, id: &str, fact: Fact) {
+        Self::put(&self.ended, session, id, fact);
+    }
+
     fn of(&self, session: &str, id: &str) -> Option<Fact> {
-        self.0.lock().ok().and_then(|all| all.get(&(session.to_string(), id.to_string())).copied())
+        self.ended.lock().ok().and_then(|all| all.get(&(session.to_string(), id.to_string())).copied())
+    }
+
+    fn keep_subject(&self, session: &str, id: &str, subject: &str) {
+        Self::put(&self.subjects, session, id, subject.to_string());
+    }
+
+    fn subject(&self, session: &str, id: &str) -> Option<String> {
+        self.subjects.lock().ok().and_then(|all| all.get(&(session.to_string(), id.to_string())).cloned())
+    }
+}
+
+/// A kept call as it is read with the session's tools: its name and arguments mended, and what they say it is about.
+fn read_call(call: &ca_llm::ToolCall, tools: &[ToolOf], schemas: &[(String, Value)]) -> Read {
+    match ca_agent::mend::mend(&call.name, &call.arguments, schemas) {
+        Ok(m) => {
+            let subject =
+                tools.iter().find(|(n, _, _)| *n == m.name).map(|(_, _, t)| t.subject(&m.args)).unwrap_or_default();
+            Read { name: m.name, arguments: m.args, subject }
+        }
+        Err(_) => Read {
+            name: call.name.clone(),
+            arguments: ca_agent::mend::parse_args(&call.arguments, &mut vec![]).unwrap_or(Value::Null),
+            subject: String::new(),
+        },
+    }
+}
+
+/// A kept step's calls with what each was asked about, where that is known: from its result's details in the
+/// session, else from this run; else what its arguments say stays.
+fn add_subjects(
+    calls: &mut [Value],
+    after: &[ca_session::Stored],
+    details: &HashMap<i64, Value>,
+    of_run: &dyn Fn(&str) -> Option<String>,
+) {
+    for c in calls {
+        let id = c["id"].as_str().unwrap_or("").to_string();
+        let result = after.iter().find(|m| m.message.tool_call_id.as_deref() == Some(id.as_str()));
+        let kept = result.and_then(|r| details.get(&r.seq)).and_then(|d| d["subject"].as_str().map(str::to_string));
+        if let Some(subject) = kept.or_else(|| of_run(&id)) {
+            c["subject"] = json!(subject);
+        }
+    }
+}
+
+/// The turn ended: what each of its calls was asked about is kept with its result, where its arguments alone would
+/// not say it again.
+fn keep_subjects(sh: &Shared, store: &Mutex<ca_session::Store>) {
+    let (facts, tools) = (sh.kept.of::<CallFacts>(), sh.kept.of::<Tools>().all());
+    if let Ok(store) = store.lock() {
+        keep_subjects_in(&store, &sh.session, &facts, &tools);
+    }
+}
+
+fn keep_subjects_in(store: &ca_session::Store, session: &str, facts: &CallFacts, tools: &[ToolOf]) {
+    let schemas: Vec<(String, Value)> = tools.iter().map(|(n, s, _)| (n.clone(), s.clone())).collect();
+    let Ok(page) = store.page(session, 1, None) else { return };
+    for (at, m) in page.messages.iter().enumerate() {
+        for call in &m.message.tool_calls {
+            let Some(said) = facts.subject(session, &call.id) else { continue };
+            if read_call(call, tools, &schemas).subject == said {
+                continue;
+            }
+            let result =
+                page.messages[at + 1..].iter().find(|r| r.message.tool_call_id.as_deref() == Some(call.id.as_str()));
+            if let Some(r) = result {
+                let mut fields = serde_json::Map::new();
+                fields.insert("subject".into(), json!(said));
+                let _ = store.merge_details(session, r.seq, &fields);
+            }
+        }
     }
 
     /// The turn ended: how each of its run_code calls ran (`details.safe`), and how each call that did not end well
@@ -502,11 +591,13 @@ impl Events for PageEvents {
     }
     fn tool_waiting(&mut self, call: &Call<'_>) {
         self.thought_ends(false);
+        self.said_subject(call);
         send(&self.out, said_call("tool_waiting", call));
     }
     fn tool_start(&mut self, call: &Call<'_>) {
         self.thought_ends(false);
         self.call_runs(true);
+        self.said_subject(call);
         if let Some(sh) = &self.tasks {
             crate::ide_diffs::Diffs::begin(sh, call);
         }
@@ -543,6 +634,7 @@ impl Events for PageEvents {
         let (text, cut) = shown_result(why);
         let status = if denied { "denied" } else { "failed" };
         self.keep(call.id, Fact { ok: false, ms: 0, status, safe: ran_safe_as(call) });
+        self.said_subject(call);
         let mut m = said_call("tool_end", call);
         for (key, value) in [("ok", json!(false)), ("text", json!(text)), ("cut", json!(cut)), ("ms", json!(0))] {
             m[key] = value;
@@ -666,19 +758,9 @@ fn thread_page(
     let numbers: HashMap<i64, usize> =
         session::questions_in(store, session).unwrap_or_default().into_iter().map(|(n, seq, _)| (seq, n)).collect();
     let schemas: Vec<(String, Value)> = tools.iter().map(|(n, s, _)| (n.clone(), s.clone())).collect();
-    let read = |call: &ca_llm::ToolCall| match ca_agent::mend::mend(&call.name, &call.arguments, &schemas) {
-        Ok(m) => {
-            let subject =
-                tools.iter().find(|(n, _, _)| *n == m.name).map(|(_, _, t)| t.subject(&m.args)).unwrap_or_default();
-            Read { name: m.name, arguments: m.args, subject }
-        }
-        Err(_) => Read {
-            name: call.name.clone(),
-            arguments: ca_agent::mend::parse_args(&call.arguments, &mut vec![]).unwrap_or(Value::Null),
-            subject: String::new(),
-        },
-    };
+    let read = |call: &ca_llm::ToolCall| read_call(call, tools, &schemas);
     let fact = |id: &str| facts.of(session, id);
+    let subject_of_run = |id: &str| facts.subject(session, id);
     let Ok(page) = store.page(session, PAGE_TURNS, before_turn) else { return (Vec::new(), 0, 1) };
     let from = page.messages.first().map_or(0, |m| m.seq);
     let used = store.usages(session, from).unwrap_or_default();
@@ -710,6 +792,7 @@ fn thread_page(
             if !m.message.tool_calls.is_empty() {
                 let after = &page.messages[at + 1..];
                 let mut calls = kept_calls(&m.message, after, &read, &fact, &details);
+                add_subjects(&mut calls, after, &details, &subject_of_run);
                 crate::ide_diffs::add_kept(&mut calls, after, &details, of_run);
                 v["tool_calls"] = json!(calls);
             }
@@ -965,8 +1048,10 @@ fn mode_now(sh: &Shared, out: &broadcast::Sender<String>, mode: ca_agent::Mode) 
     send(out, v);
 }
 
-/// A browser in app mode (a window of its own, its own profile), else the system's way to open an address.
-fn open(url: &str, data: &Path) -> String {
+/// A browser in app mode (a window of its own, its own profile): `browser.executable`, else the first Chrome,
+/// Chromium, Edge or Brave found (`ca_tools::browser::candidates`, the list the agent's browser and the diagrams
+/// take theirs from); else the system's way to open an address.
+fn open(url: &str, data: &Path, executable: Option<&str>) -> String {
     let profile = data.join("ide-profile");
     let app_args = |b: &str| {
         (
@@ -974,20 +1059,15 @@ fn open(url: &str, data: &Path) -> String {
             vec![format!("--app={url}"), format!("--user-data-dir={}", profile.display()), "--no-first-run".into()],
         )
     };
-    let mut tries: Vec<(String, Vec<String>)> = Vec::new();
+    let found = match executable.map(str::trim).filter(|e| !e.is_empty()) {
+        Some(e) => ca_tools::browser::find(Some(e)).into_iter().collect(),
+        None => ca_tools::browser::candidates(std::env::var_os("PATH").as_deref()),
+    };
+    let mut tries: Vec<(String, Vec<String>)> = found.iter().map(|b| app_args(&b.to_string_lossy())).collect();
     if cfg!(target_os = "macos") {
-        for b in [
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        ] {
-            if Path::new(b).exists() {
-                tries.push(app_args(b));
-            }
-        }
         tries.push(("open".into(), vec![url.into()]));
     } else if cfg!(windows) {
+        // Through the system's App Paths, which know a browser installed where it was not looked for.
         for b in ["msedge", "chrome", "brave"] {
             tries.push((
                 "cmd".into(),
@@ -996,14 +1076,6 @@ fn open(url: &str, data: &Path) -> String {
         }
         tries.push(("cmd".into(), vec!["/C".into(), "start".into(), String::new(), url.into()]));
     } else {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        for b in
-            ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"]
-        {
-            if std::env::split_paths(&path).any(|d| d.join(b).is_file()) {
-                tries.push(app_args(b));
-            }
-        }
         tries.push(("xdg-open".into(), vec![url.into()]));
     }
     for (program, args) in tries {
@@ -1413,7 +1485,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
             ui.say(&ui.dim(&format!("(the address is kept in {}; Ctrl+C stops the IDE)", f.display())));
         }
         if *open_it {
-            match open(url, &app.paths.data) {
+            match open(url, &app.paths.data, app.settings.string(&ca_settings::schema::BROWSER_EXECUTABLE).as_deref()) {
                 b if b.is_empty() => ui.say(&ui.yellow("No browser could be opened here: open the address above.")),
                 b => ui.say(&ui.dim(&format!("Opened with {b}."))),
             }
@@ -1455,10 +1527,14 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                 send(&out, json!({"type": "stop_asked"}));
                 std::thread::spawn(move || {
                     std::thread::sleep(STOP_ASKED_END);
+                    ca_tools::browser::kill_all();
                     std::process::exit(128 + first);
                 });
                 tokio::select! {
-                    again = asked.recv() => if let Some(sig) = again { std::process::exit(128 + sig) },
+                    again = asked.recv() => if let Some(sig) = again {
+                        ca_tools::browser::kill_all();
+                        std::process::exit(128 + sig)
+                    },
                     _ = tokio::time::sleep(STOP_ASKED_QUIT) => {
                         let _ = post.send(json!({"type": "quit"}));
                     }
@@ -1467,6 +1543,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                 let _ = post.send(json!({"type": "quit"}));
             }
             if let Some(sig) = asked.recv().await {
+                ca_tools::browser::kill_all();
                 std::process::exit(128 + sig);
             }
         });
@@ -1628,6 +1705,7 @@ async fn shutdown(p: &Prepared, sh: &Shared) {
     if let Some(j) = &p.agent.ctx.jobs {
         j.stop_all();
     }
+    p.agent.ctx.browser.shut().await;
     let areas = sh.clone();
     let _ = tokio::task::spawn_blocking(move || crate::ide_trust::stop_all(&areas, crate::ide_trust::Why::Quit)).await;
     // The look kept last is on disk before `bye` (one being written is waited for).
@@ -1878,6 +1956,7 @@ async fn turn(
     events.thought_ends(result.is_none());
     crate::ide_diffs::Diffs::keep(sh, &p.store);
     CallFacts::keep_kept(sh, &p.store);
+    keep_subjects(sh, &p.store);
     let took = started.elapsed();
     let done = match &result {
         Some(Ok(o)) => Some(o),
@@ -2416,6 +2495,55 @@ mod tests {
         assert_eq!(skill_of("/review the parser", "Use the skill review: follow…"), Some("review".into()));
         assert_eq!(skill_of("/explain it", "Explain this: it"), None);
         assert_eq!(skill_of("review", "Use the skill review: follow…"), None);
+    }
+
+    #[tokio::test]
+    async fn a_kept_browser_call_shows_the_address_it_was_asked_about_after_a_reload_and_a_resume() {
+        use ca_tools::browser::{Browsers, fake::Fake};
+        let fake = Fake::start().await;
+        let b = Arc::new(Browsers::at(&fake.url()));
+        ca_tools::browser::screen::person_go(&b, Some("https://example.com/cart"), None).await.expect("go");
+        // Its navigation's events read before the call is asked about.
+        fake.answer("Echo.sync", json!({}));
+        let live = b.running().await.expect("live");
+        live.cdp.call(None, "Echo.sync", json!({}), ca_tools::browser::LIMIT).await.expect("sync");
+        drop(live);
+        let tools: Vec<ToolOf> = ca_tools::browser::tools(&b, None)
+            .into_iter()
+            .map(|t| {
+                let d = t.def();
+                (d.name, d.parameters, t)
+            })
+            .collect();
+        let click = tools.iter().find(|(n, _, _)| n == "browser_click").map(|(_, _, t)| t.clone()).expect("click");
+        // Asked about as the turn asks: its page's address put in, which the model's own arguments do not hold.
+        let said = click.subject(&click.given(json!({"x": 5, "y": 5})));
+        assert_eq!(said, "https://example.com/cart");
+        let dir = tempfile::tempdir().expect("temp");
+        let store = Arc::new(Mutex::new(ca_session::Store::open(&dir.path().join("s.db")).expect("store")));
+        let session = store.lock().expect("lock").create("/w", "qwen", "ask").expect("session");
+        let mut r = crate::session::StoreRecorder { store: store.clone(), session: session.clone(), sync: None };
+        r.record(&Message::user("buy it"), true);
+        let mut answer = Message::assistant("Clicking.");
+        answer.tool_calls =
+            vec![ToolCall { id: "bc".into(), name: "browser_click".into(), arguments: r#"{"x":5,"y":5}"#.into() }];
+        r.record(&answer, false);
+        r.record(&Message::tool("bc".to_string(), "Clicked the point 5, 5."), false);
+        let subject = |facts: &CallFacts| {
+            let s = store.lock().expect("lock");
+            let (page, _, _) = thread_page(&s, &session, None, &tools, facts, &|_| None);
+            page.iter().find_map(|m| m["tool_calls"].get(0).map(|c| c["subject"].clone())).expect("the call")
+        };
+        // Read from its arguments alone, it is about no page.
+        assert_eq!(subject(&CallFacts::default()), "");
+        // A face reloaded in this run: as it was said.
+        let facts = CallFacts::default();
+        facts.keep_subject(&session, "bc", &said);
+        assert_eq!(subject(&facts), said.as_str());
+        // The turn ended and the session was resumed by another run: kept with its result.
+        keep_subjects_in(&store.lock().expect("lock"), &session, &facts, &tools);
+        assert_eq!(subject(&CallFacts::default()), said.as_str());
+        drop(fake);
     }
 
     #[test]

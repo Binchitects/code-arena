@@ -69,6 +69,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 nix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
+# The fake browser, for the Browser view's tests.
+ca-tools = { workspace = true, features = ["fake"] }
 tempfile.workspace = true
 wiremock.workspace = true
 tokio-tungstenite = "0.26"

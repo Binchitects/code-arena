@@ -16,6 +16,7 @@ mod ide_arena;
 mod ide_attach;
 mod ide_automation;
 mod ide_banners;
+mod ide_browser;
 mod ide_chat;
 mod ide_complete;
 mod ide_dap;
@@ -282,6 +283,8 @@ fn main() {
             }
         }
     });
+    // A browser the agent opened is in a process group of its own: ended here, as exit drops nothing.
+    ca_tools::browser::kill_all();
     std::process::exit(code);
 }
 
@@ -356,6 +359,7 @@ async fn chat(app: &mut app::App, opts: &session::Opts, first: Option<String>, c
     if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         anyhow::bail!("the conversation needs a terminal: with a pipe, use -p (git diff | code-arena -p -)");
     }
+    end_on_hang_up();
     let args = chat::ChatArgs {
         opts: session::Opts { interactive: true, ..opts.clone() },
         resume: resume_of(c),
@@ -364,6 +368,21 @@ async fn chat(app: &mut app::App, opts: &session::Opts, first: Option<String>, c
         web: c.web.clone(),
     };
     chat::run(app, args).await
+}
+
+/// The conversation ended by a closed terminal (a HUP) or a TERM (Ctrl+C is its own key): the browser the agent opened,
+/// in a process group of its own, is ended with it, as the end of `main` would.
+fn end_on_hang_up() {
+    #[cfg(unix)]
+    for kind in [tokio::signal::unix::SignalKind::hangup(), tokio::signal::unix::SignalKind::terminate()] {
+        let Ok(mut heard) = tokio::signal::unix::signal(kind) else { continue };
+        tokio::spawn(async move {
+            if heard.recv().await.is_some() {
+                ca_tools::browser::kill_all();
+                std::process::exit(128 + kind.as_raw_value());
+            }
+        });
+    }
 }
 
 async fn go(cli: Cli) -> anyhow::Result<i32> {

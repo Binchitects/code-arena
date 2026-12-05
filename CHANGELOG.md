@@ -124,6 +124,35 @@ Sections used:
   (`docker build -t code-arena-builder docker/builder`). By default every build stays confined and those tests say
   they skipped. Linux CI requires them: it lifts Ubuntu's AppArmor restriction on unprivileged user namespaces, and
   fails where bubblewrap still cannot make the safe sandbox.
+- **A browser of Code Arena's own for the web app being built.** When a Chrome, Chromium, Edge or Brave is
+  installed, the agent has 21 `browser_*` tools over the DevTools protocol: open (a dev server a command
+  printed, without its address), navigate, an accessibility snapshot with uids, screenshots into
+  `.code-arena/media`, click, fill, type, press, hover, wait for a text, run JavaScript, the console, the
+  requests and their bodies, emulation (viewport, colour scheme, user agent, network and CPU throttling,
+  geolocation), a performance trace said short (LCP, CLS, long tasks, the largest requests), dialogs and
+  pages. It is never the person's own Chrome: a profile of its own for each folder under the data folder,
+  signed out, headless, no sync, extensions or reports home. Looking is a reading tool (plan mode too);
+  acting asks as a command does, its subject the page's address, so `browser_*(http://localhost:*)` lets it
+  act on this machine. The IDE's **Browser** view (in the panel, dockable) shows the page as it changes and
+  sends the person's clicks, keys and addresses to it; a picture is sent only once the last was drawn, and
+  decoded off the window's thread. Settings: `browser.enabled`, `browser.executable` (also the browser the
+  IDE opens its page in, and the diagrams' Chrome), `browser.headless`, `browser.args`; turned off, a running
+  browser closes at once and the tools refuse. A call runs on the page it was asked about, at the address it was
+  asked about (put in by Code Arena, never by the model), or is refused. "Always" spares a browser tool's questions on
+  one site (scheme, host and port), and is not offered for a file or a call with no page. A file is opened and read
+  only inside the workspace's folders. The page tools take a `page` number; `back` and `forward` stay within the
+  site asked about; an action that opens a dialog says so at once. `browser_request` and `browser_network` hide what
+  is named as a sign-in: cookies, authorization and headers named as a key, a token or auth, an address's secret
+  query values and OAuth `code`, all a sent form's or JSON body's password, token and key fields hold, and an
+  answer's JSON fields named as a password, token or secret (a body with nothing hidden is shown as it came). A
+  page's console lines, addresses and bodies sent are kept to 16 KB each. A browser call's address is kept with it,
+  so a reloaded or resumed thread shows it. The browser ends with Code Arena however it ends (on Linux; a terminal
+  closed on the chat or a normal exit, elsewhere, on Windows with `taskkill /T`), and one an earlier run left on
+  the folder's profile is ended before another starts. A trace is written as it is read and
+  said from its file, at most 256 MB. On the GPU renderer the view draws each picture into one place of the
+  atlas, written over, so pictures neither push the text's glyphs out every few frames nor stop being drawn.
+  One list of where browsers are installed now serves the agent's browser, the IDE's app window and the
+  diagrams. See `docs/browser.md`.
 - `CODE_ARENA_USAGE_LOG=<path>` appends one JSON line per request the model answered: its time, model and purpose
   (`main`, `summary` or `side`), its bytes (and those of the system prompt and the tools), the prompt, cached,
   completion and thinking tokens as the provider counted them (`null` where it said none), and how it finished.

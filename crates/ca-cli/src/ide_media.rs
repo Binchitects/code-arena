@@ -69,7 +69,8 @@ impl Area for Here {
                 let path = std::env::var_os("PATH");
                 std::thread::spawn(move || {
                     let trusted = crate::ide_trust::trusted(&data, &root);
-                    send(&out, asked.drawn(&root, path.as_deref(), trusted, DRAW_TIMEOUT))
+                    let chosen = chosen_browser(&data, &root);
+                    send(&out, asked.drawn(&root, path.as_deref(), trusted, chosen.as_deref(), DRAW_TIMEOUT))
                 });
                 return true;
             }
@@ -269,9 +270,16 @@ fn mermaid_js(root: &Path, path: Option<&OsStr>, trusted: bool) -> Option<PathBu
     places.into_iter().find(|p| p.is_file() && usable(p, root, trusted))
 }
 
-/// What draws diagrams here: mermaid-cli (the project's, else on `PATH`), else a Chrome with a local mermaid.js.
-/// What is the project's own only in a trusted folder.
-fn drawer(root: &Path, path: Option<&OsStr>, trusted: bool) -> Option<Drawer> {
+/// The browser the person chose (`browser.executable`), as the session in this folder was told it (none: no session
+/// has the folder's browser, or none was chosen).
+fn chosen_browser(data: &Path, root: &Path) -> Option<String> {
+    let b = ca_tools::browser::Browsers::of_profile(&ca_tools::browser::Config::of(data, root).profile)?;
+    b.config().executable.map(|p| p.to_string_lossy().into_owned())
+}
+
+/// What draws diagrams here: mermaid-cli (the project's, else on `PATH`), else a Chrome (`browser.executable`, as the
+/// folder's session has it, when set) with a local mermaid.js. What is the project's own only in a trusted folder.
+fn drawer(root: &Path, path: Option<&OsStr>, trusted: bool, executable: Option<&str>) -> Option<Drawer> {
     let ok = |p: &Path| usable(p, root, trusted);
     let own = root.join("node_modules/.bin/mmdc");
     if own.is_file() && ok(&own) {
@@ -280,9 +288,11 @@ fn drawer(root: &Path, path: Option<&OsStr>, trusted: bool) -> Option<Drawer> {
     if let Some(mmdc) = on_path("mmdc", path, ok) {
         return Some(Drawer::Mmdc(mmdc));
     }
-    let chrome = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"]
-        .into_iter()
-        .find_map(|name| on_path(name, path, ok))?;
+    // The agent's browser's: `browser.executable` when set, else the first of those it is found among.
+    let chrome = match executable {
+        Some(e) => ca_tools::browser::find(Some(e)).filter(|c| ok(c))?,
+        None => ca_tools::browser::candidates(path).into_iter().find(|c| ok(c))?,
+    };
     Some(Drawer::Chrome { chrome, mermaid: mermaid_js(root, path, trusted)? })
 }
 
@@ -363,7 +373,14 @@ impl Asked {
     }
 
     /// The reply: the diagram drawn, or why not.
-    fn drawn(&self, root: &Path, path: Option<&OsStr>, trusted: bool, timeout: Duration) -> Value {
+    fn drawn(
+        &self,
+        root: &Path,
+        path: Option<&OsStr>,
+        trusted: bool,
+        chosen: Option<&str>,
+        timeout: Duration,
+    ) -> Value {
         let reply = |field: &str, v: Value| json!({"type": "diagram", "id": self.id, field: v});
         if self.kind != "mermaid" {
             return reply("error", json!(format!("A {} diagram is not drawn here.", self.kind)));
@@ -371,9 +388,9 @@ impl Asked {
         if self.source.trim().is_empty() || self.source.len() > MOST_SOURCE {
             return reply("error", json!("The diagram is empty, or longer than 64 KB."));
         }
-        let Some(drawer) = drawer(root, path, trusted) else {
+        let Some(drawer) = drawer(root, path, trusted, chosen) else {
             let install = "install mermaid-cli (npm install -g @mermaid-js/mermaid-cli)";
-            let why = if !trusted && drawer(root, path, true).is_some() {
+            let why = if !trusted && drawer(root, path, true, chosen).is_some() {
                 format!(
                     "This folder's own mermaid-cli or mermaid.js draws diagrams only once it is trusted; or {install}."
                 )
@@ -628,7 +645,7 @@ mod tests {
         std::fs::create_dir_all(&root).expect("dir");
         std::fs::create_dir_all(&bin).expect("dir");
         let path = bin.clone().into_os_string();
-        let found = |trusted| drawer(&root, Some(&path), trusted);
+        let found = |trusted| drawer(&root, Some(&path), trusted, None);
         assert_eq!((found(false), found(true)), (None, None));
         std::fs::write(bin.join("chromium"), "").expect("w");
         assert_eq!(found(true), None, "Chrome alone has no mermaid.js");
@@ -637,6 +654,13 @@ mod tests {
         std::fs::write(global.join("mermaid.min.js"), "").expect("w");
         let chrome = Some(Drawer::Chrome { chrome: bin.join("chromium"), mermaid: global.join("mermaid.min.js") });
         assert_eq!((&found(false), &found(true)), (&chrome, &chrome));
+        // The browser the person chose (`browser.executable`) in its place; one not here, none.
+        let other = d.path().join("other/brave");
+        std::fs::create_dir_all(d.path().join("other")).expect("dir");
+        std::fs::write(&other, "").expect("w");
+        let chosen = drawer(&root, Some(&path), false, Some(&other.to_string_lossy()));
+        assert_eq!(chosen, Some(Drawer::Chrome { chrome: other.clone(), mermaid: global.join("mermaid.min.js") }));
+        assert_eq!(drawer(&root, Some(&path), false, Some("/nowhere/chrome")), None);
         std::fs::write(bin.join("mmdc"), "").expect("w");
         let on_path = Some(Drawer::Mmdc(bin.join("mmdc")));
         assert_eq!(found(true), on_path);
@@ -660,8 +684,8 @@ mod tests {
         std::fs::create_dir_all(&js).expect("dir");
         std::fs::write(js.join("mermaid.min.js"), "").expect("w");
         let path = bin.clone().into_os_string();
-        assert_eq!((drawer(&root, Some(&path), false), mermaid_js(&root, Some(&path), false)), (None, None));
-        assert_eq!(drawer(&root, Some(&path), true), Some(Drawer::Mmdc(bin.join("mmdc"))));
+        assert_eq!((drawer(&root, Some(&path), false, None), mermaid_js(&root, Some(&path), false)), (None, None));
+        assert_eq!(drawer(&root, Some(&path), true, None), Some(Drawer::Mmdc(bin.join("mmdc"))));
         assert_eq!(mermaid_js(&root, Some(&path), true), Some(js.join("mermaid.min.js")));
         // A file by a `PATH` folder named from wherever this program started is not known to be elsewhere.
         assert!(!usable(Path::new("node_modules/.bin/mmdc"), &root, false));
@@ -678,17 +702,17 @@ mod tests {
     #[test]
     fn nothing_to_draw_with_says_so_and_what_is_not_drawn_says_why() {
         let d = tempfile::tempdir().expect("temp");
-        let got = asked("graph TD; A-->B").drawn(d.path(), None, false, DRAW_TIMEOUT);
+        let got = asked("graph TD; A-->B").drawn(d.path(), None, false, None, DRAW_TIMEOUT);
         assert_eq!((got["id"].as_str(), got["missing"].as_bool()), (Some("d1"), Some(true)), "{got}");
         assert!(got["error"].as_str().is_some_and(|e| e.contains("mermaid-cli")));
-        let got = asked("  ").drawn(d.path(), None, false, DRAW_TIMEOUT);
+        let got = asked("  ").drawn(d.path(), None, false, None, DRAW_TIMEOUT);
         assert_eq!((got["error"].is_string(), got.get("missing")), (true, None));
-        let got = Asked { kind: "plantuml".into(), ..asked("a") }.drawn(d.path(), None, false, DRAW_TIMEOUT);
+        let got = Asked { kind: "plantuml".into(), ..asked("a") }.drawn(d.path(), None, false, None, DRAW_TIMEOUT);
         assert!(got["error"].as_str().is_some_and(|e| e.contains("plantuml")), "{got}");
         // Only the folder's own would draw it: the note says it waits for the folder's trust.
         std::fs::create_dir_all(d.path().join("node_modules/.bin")).expect("dir");
         std::fs::write(d.path().join("node_modules/.bin/mmdc"), "").expect("w");
-        let got = asked("graph TD; A-->B").drawn(d.path(), None, false, DRAW_TIMEOUT);
+        let got = asked("graph TD; A-->B").drawn(d.path(), None, false, None, DRAW_TIMEOUT);
         assert_eq!(got["missing"], true, "{got}");
         assert!(got["error"].as_str().is_some_and(|e| e.contains("only once it is trusted")), "{got}");
     }
@@ -704,13 +728,13 @@ mod tests {
         let draws = r#"while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift;; -t) t=$2; shift;; -i) i=$2; shift;; esac; shift; done
 printf '<svg data-theme="%s">%s</svg>' "$t" "$(cat "$i")" > "$o""#;
         program(&bin, "mmdc", draws);
-        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), false, DRAW_TIMEOUT);
+        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), false, None, DRAW_TIMEOUT);
         assert_eq!(got["svg"], r#"<svg data-theme="dark">graph TD; A-->B</svg>"#, "{got}");
         program(&bin, "mmdc", "echo 'Error: Parse error on line 2:' >&2\necho '    at parse (x.js:1)' >&2\nexit 1");
-        let got = asked("graph TD; A-->").drawn(&root, Some(&path), false, DRAW_TIMEOUT);
+        let got = asked("graph TD; A-->").drawn(&root, Some(&path), false, None, DRAW_TIMEOUT);
         assert_eq!(got["error"], "Error: Parse error on line 2:", "{got}");
         program(&bin, "mmdc", "sleep 5");
-        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), false, Duration::from_millis(300));
+        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), false, None, Duration::from_millis(300));
         assert!(got["error"].as_str().is_some_and(|e| e.contains("longer than")), "{got}");
     }
 
@@ -773,7 +797,7 @@ printf '<html><head></head><body>SVG:PHN2Zy8+</body></html>'"#,
         );
         program(&bin, "chromium", &script);
         let path = bin.clone().into_os_string();
-        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), false, DRAW_TIMEOUT);
+        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), false, None, DRAW_TIMEOUT);
         assert_eq!(got["svg"], "<svg/>", "{got}");
         let said = std::fs::read_to_string(&args).expect("args");
         assert!(!said.contains("--allow-file-access-from-files"), "{said}");
@@ -784,7 +808,7 @@ printf '<html><head></head><body>SVG:PHN2Zy8+</body></html>'"#,
         assert!(html.contains("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none';"), "{html}");
         assert!(html.contains(r"var who = 'global', end = '<\/SCRIPT><\x21--';"), "{html}");
         // The folder's own mermaid.js once it is trusted.
-        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), true, DRAW_TIMEOUT);
+        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), true, None, DRAW_TIMEOUT);
         assert_eq!(got["svg"], "<svg/>", "{got}");
         let html = std::fs::read_to_string(&page).expect("page");
         assert!(html.contains("var who = 'own';"), "{html}");

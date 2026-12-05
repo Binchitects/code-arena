@@ -176,6 +176,35 @@ impl Drop for Pty {
     }
 }
 
+/// Makes a program started by `cmd` end when the thread that starts it does, with this process however it ends (a
+/// kill, a panic that aborts, a closed terminal), on Linux; elsewhere it does nothing. For a program in a process
+/// group of its own, which no signal to this one's group reaches (the agent's browser). The thread that starts it
+/// must live as long as it is to run: a runtime's worker, or the program's main thread.
+pub fn end_with_parent(cmd: &mut std::process::Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let parent = std::process::id();
+        // SAFETY: between fork and exec only async-signal-safe calls may run; prctl, getppid and raise are. Asked to
+        // be killed when its parent goes, the child then looks whether it went already (before the prctl), and ends
+        // itself if so.
+        #[allow(unsafe_code)]
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if u32::try_from(libc::getppid()).ok() != Some(parent) {
+                    libc::raise(libc::SIGKILL);
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
+}
+
 /// Bytes as text without cutting a character in two: what does not end a character yet is kept for the next read.
 pub fn utf8_text(carry: &mut Vec<u8>, bytes: &[u8]) -> String {
     carry.extend_from_slice(bytes);
