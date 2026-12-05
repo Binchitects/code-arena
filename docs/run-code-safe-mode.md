@@ -28,9 +28,10 @@ Safe and full runs each have their own interpreter: what one defines the other d
   folder. A folder found over 1 GiB when a call begins is emptied the same way. This is a watch, not a quota: no
   unprivileged program can set a disk quota, so a run may pass the limit by what it writes in half a second
   before it is stopped (at most 100 MiB a file), and what it maps of a deleted file without holding it open is
-  not counted (its memory limit bounds it). A process of it that hides what it holds open from Code Arena (it
-  makes itself undumpable, `prctl(PR_SET_DUMPABLE, 0)`) at two looks in a row is taken as over the limit: the
-  interpreter is stopped whole the same way.
+  not counted (its memory limit bounds it). A living process of it that hides what it holds open from Code Arena
+  (it makes itself undumpable, `prctl(PR_SET_DUMPABLE, 0)`, which the processes it starts inherit) is taken as over
+  the limit at the first look that finds it: the interpreter is stopped whole the same way. A process that is
+  ending (it has let its memory go) or a zombie hides nothing.
 - **Its plots are kept in the project, as a full run's are.** Code Arena copies each one into `.code-arena/plots`
   (also in plan mode) and the result names it there: only a PNG of at most 20 MiB that really is in the scratch
   folder, never a link out of it, nor a pipe it names (Code Arena never waits on one). The file read is the one

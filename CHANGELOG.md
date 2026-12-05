@@ -381,6 +381,9 @@ Sections used:
 - With a kept rule that keeps files from being read, "Always" is no longer offered on a safe run's question in a
   sandbox with no network: before, it covered full runs too, and an "Always" for full runs let safe runs go unasked.
 - `run_code`'s Python ends a printed line with a newline alone on Windows too, as elsewhere (before: CR LF).
+- A safe run whose undumpable process hands what it holds to a child and ends, again and again, is stopped at the
+  first look that finds one hiding; before, only one seen hiding twice in a row was, so such a chain held deleted
+  files and `memfd`s past the scratch folder's 1 GiB unseen.
 
 ## v0.8.1 (2026-12-04)
 

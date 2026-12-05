@@ -958,14 +958,16 @@ pub enum Over {
     /// its most.
     Grew(u64),
     /// One of its processes kept the watch from seeing what it holds open: it made itself undumpable
-    /// (`prctl(PR_SET_DUMPABLE, 0)`), so its open files are not Code Arena's to read.
+    /// (`prctl(PR_SET_DUMPABLE, 0)`, which the processes it starts inherit), so its open files are not Code Arena's
+    /// to read.
     Hid,
 }
 
 /// A safe interpreter's watch on its scratch folder, from its start to its end (between calls too, while threads or
 /// processes it left go on): every [`SCRATCH_EVERY`], what the folder holds and what its processes hold open of
-/// files deleted (or never named: `memfd`), added up; once past the most, or once a process of it hides what it
-/// holds open at two looks in a row, the interpreter is stopped whole. Its task ends with the interpreter.
+/// files deleted (or never named: `memfd`), added up; once past the most, or once a living process of it hides
+/// what it holds open (whichever it is: one that hands what it holds to a child and ends is no other), the
+/// interpreter is stopped whole. Its task ends with the interpreter.
 struct Watch {
     task: tokio::task::JoinHandle<()>,
     /// Why it was stopped; `None` while it is not.
@@ -987,9 +989,6 @@ impl Watch {
         let task = runtime.spawn(async move {
             let mut every = tokio::time::interval(SCRATCH_EVERY);
             every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // The threads that hid what they hold at the last look: one that still does at the next is no thread
-            // between letting its memory go and being a zombie, which hides it for a moment too.
-            let mut hiding: Vec<u32> = Vec::new();
             loop {
                 every.tick().await;
                 let (f, w) = (folder.clone(), whole.clone());
@@ -1000,11 +999,9 @@ impl Watch {
                 })
                 .await;
                 let Ok((leader, size, hidden)) = looked else { continue };
-                let hid = hidden.iter().any(|t| hiding.contains(t));
-                hiding = hidden;
                 let why = if size > most {
                     Over::Grew(size)
-                } else if hid {
+                } else if !hidden.is_empty() {
                     Over::Hid
                 } else {
                     continue;
@@ -1037,8 +1034,8 @@ struct Held {
 /// What the processes under `leader` (a safe interpreter's sandbox, children of children: what leaves its process
 /// group or is orphaned is still under it, in its own process namespace) hold open of files that no folder names any
 /// more: a file deleted while open, or a `memfd`. Each file once, by its size. A process whose open files cannot be
-/// read is looked at thread by thread: a zombie's cannot be read and hold nothing, a living one's are hidden from
-/// Code Arena (`hidden`). Linux only (nothing elsewhere).
+/// read is looked at thread by thread: an ending one's cannot be read and soon hold nothing (it has let its memory
+/// go, or is a zombie), a living one's are hidden from Code Arena (`hidden`). Linux only (nothing elsewhere).
 #[cfg(target_os = "linux")]
 fn held_deleted(leader: u32) -> Held {
     use std::io::ErrorKind;
@@ -1059,11 +1056,14 @@ fn held_deleted(leader: u32) -> Held {
         }
     };
     // A thread that has let its memory go (a zombie, or one ending): its open files cannot be read, and soon none.
+    // Its state says a zombie; one ending that is not one yet has no address space (its `stat`'s 23rd field, its
+    // size, is 0), where a living one that hides what it holds has its own.
     let ended = |task: &Path| {
-        std::fs::read_to_string(task.join("stat"))
-            .ok()
-            .and_then(|s| s.rsplit_once(')').and_then(|(_, rest)| rest.trim_start().chars().next()))
-            .is_none_or(|state| matches!(state, 'Z' | 'X' | 'x'))
+        std::fs::read_to_string(task.join("stat")).ok().is_none_or(|s| {
+            let fields: Vec<&str> = s.rsplit_once(')').map(|(_, rest)| rest.split_whitespace().collect()).unwrap_or_default();
+            let zombie = fields.first().is_none_or(|state| matches!(*state, "Z" | "X" | "x"));
+            zombie || fields.get(20).is_none_or(|size| *size == "0")
+        })
     };
     while let Some(pid) = todo.pop() {
         // A sandbox runs at most a few hundred (its process limit), and a pid is looked at once.
@@ -3213,6 +3213,9 @@ mod tests {
             "import ctypes, os\nassert ctypes.CDLL(None).prctl(4, 0) == 0\nf = open('gone', 'wb')\nf.write(b'x' * 20 * 1024 * 1024)\nf.flush()\nos.unlink('gone')\nprint('hid')",
             // A process it leaves behind.
             "import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', \"import ctypes, os, time\\nctypes.CDLL(None).prctl(4, 0)\\nf = open('gone', 'wb')\\nf.write(b'x' * 20 * 1024 * 1024)\\nf.flush()\\nos.unlink('gone')\\ntime.sleep(60)\"])\nprint('hid')",
+            // A chain of processes each of which hands what it holds to a new one and ends, so that no look sees the
+            // same one twice.
+            "import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', \"import ctypes, os, time\\nctypes.CDLL(None).prctl(4, 0)\\nfd = os.memfd_create('m')\\nos.write(fd, b'x' * 20 * 1024 * 1024)\\nfor _ in range(300):\\n    time.sleep(0.2)\\n    if os.fork():\\n        os._exit(0)\"])\nprint('hid')",
         ];
         for code in hiding {
             let mut h = home();
@@ -3236,7 +3239,8 @@ mod tests {
         }
         let mut h = home();
         let mut k = h.start();
-        let code = "import os, subprocess, time\nif os.fork() == 0:\n    os._exit(0)\nuntil = time.time() + 3\nwhile time.time() < until:\n    subprocess.run(['true'])\nprint('alive')";
+        // Eight at a time, so that the watch's looks find some ending.
+        let code = "import os, subprocess, threading, time\nif os.fork() == 0:\n    os._exit(0)\nuntil = time.time() + 3\ndef churn():\n    while time.time() < until:\n        subprocess.run(['true'])\nts = [threading.Thread(target=churn) for _ in range(8)]\nfor t in ts:\n    t.start()\nfor t in ts:\n    t.join()\nprint('alive')";
         let r = run(&mut k, code, 30).await;
         assert!(r.ok && r.output.contains("alive"), "{r:?}");
         // The zombie is left between calls, as the watch goes on looking.
