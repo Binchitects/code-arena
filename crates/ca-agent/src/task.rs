@@ -430,7 +430,7 @@ impl Tool for TaskTool {
                 tools: sub.tools.iter().map(|t| t.def().name).collect(),
                 model: sub.model.clone(),
                 edits: sub.tools.iter().any(|t| t.kind() != Kind::Read),
-                mode: sub.policy.mode,
+                mode: sub.policy.mode(),
                 stop: stop.clone(),
             }));
         }

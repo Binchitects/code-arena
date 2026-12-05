@@ -384,7 +384,7 @@ async fn pass(
         return Err("The reviewer has no tool to read the files with.".into());
     }
     crew.system = format!("{}\n\n{words}", crew.system);
-    crew.policy.mode = ca_agent::Mode::Plan;
+    crew.policy.force(ca_agent::Mode::Plan);
     crew.approver = Arc::new(ca_agent::NoAsking);
     crew.say = Arc::new(|_| {});
     let end: Arc<Mutex<Option<End>>> = Arc::default();

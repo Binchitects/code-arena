@@ -140,6 +140,8 @@ struct KeyApprover {
 #[async_trait::async_trait]
 impl Approver for KeyApprover {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
+        // Made before the answer's channel, so that it is let go after it.
+        let _taken_back = TakenBack { approver: self, why: q.withdrawn };
         let (tx, rx) = oneshot::channel();
         if let Ok(mut p) = self.pending.lock() {
             *p = Some(tx);
@@ -154,6 +156,26 @@ impl Approver for KeyApprover {
             self.ui.bold(keys)
         ));
         rx.await.ok()
+    }
+}
+
+/// A question taken back while it waited (the mode changed to one that refuses its call): the next key is not its
+/// answer, and the person is told why.
+struct TakenBack<'a> {
+    approver: &'a KeyApprover,
+    why: Option<&'a std::sync::OnceLock<String>>,
+}
+
+impl Drop for TakenBack<'_> {
+    fn drop(&mut self) {
+        let Some(why) = self.why.and_then(|w| w.get()) else { return };
+        if let Ok(mut p) = self.approver.pending.lock()
+            && p.as_ref().is_some_and(|tx| tx.is_closed())
+        {
+            p.take();
+        }
+        let ui = self.approver.ui;
+        ui::out(&format!("{}\n", ui.yellow(&format!("not asked any more: {why}"))));
     }
 }
 
@@ -234,7 +256,7 @@ fn help() -> &'static str {
 /exit                 leave (also Ctrl+D)\n\
 !command              run a command yourself; its output goes with your next message\n\
 \n\
-Keys: Tab while the model thinks skips its thinking for that turn; Enter sends; Alt+Enter (or a line ending in \\) starts a new line; ↑ ↓ bring back what you sent;\n\
+Keys: Tab while the model thinks skips its thinking for that turn; Shift+Tab while it works changes the mode (ask, auto-edit, plan) from its next call, as /mode does; Enter sends; Alt+Enter (or a line ending in \\) starts a new line; ↑ ↓ bring back what you sent;\n\
 Ctrl+C stops a turn (at the prompt it clears the line; twice on an empty one leaves); Ctrl+Z stops code-arena."
 }
 
@@ -275,7 +297,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         ca_core::VERSION,
         ui.dim(app.edition().name()),
         p.agent.model,
-        p.agent.policy.mode.name(),
+        p.agent.policy.mode().name(),
         ui.dim(&p.folder)
     ));
     if let Some(said) = &p.resumed {
@@ -413,6 +435,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         let mut typed = Editor::default();
         let jobs = p.agent.ctx.jobs.clone();
         let skip = p.agent.skip.clone();
+        let live = p.agent.policy.live().cloned();
         let result = {
             let turn = p.agent.turn(&message, &mut progress);
             tokio::pin!(turn);
@@ -420,7 +443,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 tokio::select! {
                     r = &mut turn => break Some(r),
                     Some(ev) = keys.recv() => {
-                        let mut working = Working { ui, pending: &pending, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn };
+                        let mut working = Working { ui, pending: &pending, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, mode: live.as_deref() };
                         if working.key(ev) {
                             // The turn stops, and the commands it started with no time limit; those in the background run on.
                             if let Some(j) = &jobs
@@ -503,7 +526,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                     tokio::select! {
                         said = &mut running => break Some(said),
                         Some(ev) = keys.recv() => {
-                            let mut working = Working { ui, pending: &pending, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn };
+                            let mut working = Working { ui, pending: &pending, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn, mode: live.as_deref() };
                             if working.key(ev) {
                                 break None;
                             }
@@ -563,12 +586,33 @@ struct Working<'a> {
     inbox: &'a Mutex<Vec<String>>,
     typed: &'a mut Editor,
     after_turn: &'a mut std::collections::VecDeque<String>,
+    /// The session's mode, which `/mode` and Shift+Tab change while it works.
+    mode: Option<&'a ca_agent::LiveMode>,
+}
+
+/// Shift+Tab's next mode: ask, auto-edit, plan and round again. Yolo is chosen only by name (`/mode yolo`), and
+/// Shift+Tab from it goes back to ask.
+fn cycled(mode: Mode) -> Mode {
+    match mode {
+        Mode::Ask => Mode::AutoEdit,
+        Mode::AutoEdit => Mode::Plan,
+        Mode::Plan | Mode::Yolo => Mode::Ask,
+    }
+}
+
+/// What the terminal says of a mode chosen: its name, and for yolo what it lets run.
+fn said_mode(ui: Ui, mode: Mode) {
+    ui.say(&format!("The mode is {}.", mode.name()));
+    if mode == Mode::Yolo {
+        ui.say(&ui.yellow("yolo: every command and edit runs without asking."));
+    }
 }
 
 impl Working<'_> {
-    /// A key pressed while the agent works: `true` for Ctrl+C, which stops it. Tab stops the thinking; a key answers
-    /// the question waiting; the rest is typed, and a line sent is read at the turn's next step (a command runs when
-    /// the turn ends).
+    /// A key pressed while the agent works: `true` for Ctrl+C, which stops it. Tab stops the thinking; Shift+Tab
+    /// changes the mode (in force from the next call); a key answers the question waiting; the rest is typed, and a
+    /// line sent is read at the turn's next step (`/mode` is in force at once; another command runs when the turn
+    /// ends).
     fn key(&mut self, ev: Event) -> bool {
         let ui = self.ui;
         let Event::Key(k) = ev else { return false };
@@ -577,6 +621,16 @@ impl Working<'_> {
         }
         if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
             return true;
+        }
+        // Shift+Tab: the next mode, before a waiting question could take the key as its answer. One that refuses the
+        // waiting call (plan) refuses it now; one that would run it leaves the question for the person.
+        if k.code == KeyCode::BackTab
+            && let Some(live) = self.mode
+        {
+            let next = cycled(live.get());
+            live.set(next);
+            ui.say(&ui.dim(&format!("mode: {} (from the next call)", next.name())));
+            return false;
         }
         // Tab: the model stops thinking and answers (and thinks no more this turn).
         if k.code == KeyCode::Tab && self.pending.lock().map(|g| g.is_none()).unwrap_or(true) {
@@ -609,7 +663,20 @@ impl Working<'_> {
         // Typed while it works: kept, and read at the turn's next step; a command runs when it ends.
         if let Action::Submit(text) = self.typed.key(k) {
             let t = text.trim_start();
-            if t.starts_with('/') || t.starts_with('!') {
+            if let Some(rest) = t.strip_prefix("/mode").filter(|r| r.is_empty() || r.starts_with(' '))
+                && let Some(live) = self.mode
+            {
+                match rest.trim() {
+                    "" => ui.say(&format!("The mode is {} (ask, auto-edit, plan, yolo).", live.get().name())),
+                    word => match Mode::parse(word) {
+                        Some(m) => {
+                            live.set(m);
+                            said_mode(ui, m);
+                        }
+                        None => ui.say(&ui.red("The modes are ask, auto-edit, plan and yolo.")),
+                    },
+                }
+            } else if t.starts_with('/') || t.starts_with('!') {
                 ui.say(&ui.dim(&format!("{} runs when the turn ends.", t.split_whitespace().next().unwrap_or(t))));
                 self.after_turn.push_back(text);
             } else if let Ok(mut q) = self.inbox.lock() {
@@ -895,22 +962,19 @@ pub(crate) async fn command(
         },
         "/model" => {
             p.agent.model = rest.to_string();
-            let _ = p.store.lock().map(|s| s.set_model(&p.session, rest, p.agent.policy.mode.name()));
+            let _ = p.store.lock().map(|s| s.set_model(&p.session, rest, p.agent.policy.mode().name()));
             if let Some(s) = &p.sync {
                 s.set_model(rest);
             }
             ui.say(&format!("The model is {rest}."));
         }
         "/mode" if rest.is_empty() => {
-            ui.say(&format!("The mode is {} (ask, auto-edit, plan, yolo).", p.agent.policy.mode.name()))
+            ui.say(&format!("The mode is {} (ask, auto-edit, plan, yolo).", p.agent.policy.mode().name()))
         }
         "/mode" => match Mode::parse(rest) {
             Some(m) => {
                 session::set_mode(p, m);
-                ui.say(&format!("The mode is {}.", m.name()));
-                if m == Mode::Yolo {
-                    ui.say(&ui.yellow("yolo: every command and edit runs without asking."));
-                }
+                said_mode(ui, m);
             }
             None => ui.say(&ui.red("The modes are ask, auto-edit, plan and yolo.")),
         },
@@ -928,7 +992,7 @@ pub(crate) async fn command(
             let opts = Opts {
                 cwd: Some(p.agent.ctx.workspace.cwd().to_path_buf()),
                 add_dirs: vec![],
-                mode: Some(p.agent.policy.mode.name().into()),
+                mode: Some(p.agent.policy.mode().name().into()),
                 model: Some(p.agent.model.clone()),
                 thinking: None,
                 interactive: true,
@@ -975,7 +1039,7 @@ pub(crate) async fn command(
                 let opts = Opts {
                     cwd: Some(p.agent.ctx.workspace.cwd().to_path_buf()),
                     add_dirs: vec![],
-                    mode: Some(p.agent.policy.mode.name().into()),
+                    mode: Some(p.agent.policy.mode().name().into()),
                     model: Some(p.agent.model.clone()),
                     thinking: None,
                     interactive: true,
@@ -1017,7 +1081,7 @@ pub(crate) async fn command(
             let opts = Opts {
                 cwd: Some(p.agent.ctx.workspace.cwd().to_path_buf()),
                 add_dirs: vec![],
-                mode: Some(p.agent.policy.mode.name().into()),
+                mode: Some(p.agent.policy.mode().name().into()),
                 model: Some(p.agent.model.clone()),
                 thinking: None,
                 interactive: true,
@@ -1045,7 +1109,7 @@ pub(crate) async fn command(
             let opts = Opts {
                 cwd: Some(p.agent.ctx.workspace.cwd().to_path_buf()),
                 add_dirs: vec![],
-                mode: Some(p.agent.policy.mode.name().into()),
+                mode: Some(p.agent.policy.mode().name().into()),
                 model: None,
                 thinking: None,
                 interactive: true,
@@ -1222,7 +1286,7 @@ pub(crate) async fn command(
                 }
                 // A review is said to the agent as the person's next message.
                 Ok((s, true)) => {
-                    ui.say(&ui.dim(&format!("The mode is {}.", p.agent.policy.mode.name())));
+                    ui.say(&ui.dim(&format!("The mode is {}.", p.agent.policy.mode().name())));
                     p.said_next = Some(s);
                 }
                 Err(e) => ui.say(&ui.red(&e)),
@@ -1580,7 +1644,7 @@ async fn web(rest: &str, p: &mut Prepared, app: &mut App, ui: Ui) -> anyhow::Res
         match store.by_chat(&chosen.id)? {
             Some(s) if store.summary(&s).map(|x| x.folder == p.folder).unwrap_or(false) => (s, false),
             _ => {
-                let id = store.create(&p.folder, &p.agent.model, p.agent.policy.mode.name())?;
+                let id = store.create(&p.folder, &p.agent.model, p.agent.policy.mode().name())?;
                 store.link_chat(&id, &chosen.id)?;
                 (id, true)
             }
@@ -1589,7 +1653,7 @@ async fn web(rest: &str, p: &mut Prepared, app: &mut App, ui: Ui) -> anyhow::Res
     let opts = Opts {
         cwd: Some(p.agent.ctx.workspace.cwd().to_path_buf()),
         add_dirs: vec![],
-        mode: Some(p.agent.policy.mode.name().into()),
+        mode: Some(p.agent.policy.mode().name().into()),
         model: chosen.model.clone().or_else(|| Some(p.agent.model.clone())),
         thinking: None,
         interactive: true,
@@ -1642,6 +1706,56 @@ mod tests {
         assert_eq!(answer_of(k(KeyCode::Char('a'))), Answer::Always);
         assert_eq!(answer_of(k(KeyCode::Char('x'))), Answer::No);
         assert_eq!(answer_of(k(KeyCode::Esc)), Answer::No);
+    }
+
+    #[test]
+    fn the_mode_changes_while_it_works_by_shift_tab_and_by_mode_typed_and_waits_for_nothing() {
+        let capture = Ui::capture();
+        let live = ca_agent::LiveMode::new(Mode::Ask);
+        let pending: Pending = Arc::new(Mutex::new(None));
+        let skip = ca_agent::Skip::default();
+        let inbox = Mutex::new(Vec::new());
+        let mut typed = Editor::default();
+        let mut after_turn = std::collections::VecDeque::new();
+        let mut w = Working {
+            ui: capture.ui,
+            pending: &pending,
+            skip: &skip,
+            inbox: &inbox,
+            typed: &mut typed,
+            after_turn: &mut after_turn,
+            mode: Some(&live),
+        };
+        let press = |code, m| Event::Key(KeyEvent::new(code, m));
+        // A question waits: Shift+Tab is not its answer.
+        let (tx, mut rx) = oneshot::channel();
+        *pending.lock().expect("lock") = Some(tx);
+        assert!(!w.key(press(KeyCode::BackTab, KeyModifiers::SHIFT)));
+        assert_eq!(live.get(), Mode::AutoEdit);
+        assert!(pending.lock().expect("lock").is_some(), "still waits for the person");
+        assert!(rx.try_recv().is_err());
+        pending.lock().expect("lock").take();
+        w.key(press(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert_eq!(live.get(), Mode::Plan);
+        w.key(press(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert_eq!(live.get(), Mode::Ask, "round again, past yolo");
+        // `/mode yolo` typed: in force now, not after the turn.
+        for c in "/mode yolo".chars() {
+            w.key(press(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        w.key(press(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(live.get(), Mode::Yolo);
+        w.key(press(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert_eq!(live.get(), Mode::Ask, "yolo is left by Shift+Tab, not reached by it");
+        // Another command still waits for the turn's end.
+        for c in "/model big".chars() {
+            w.key(press(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        w.key(press(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(after_turn, ["/model big"]);
+        let said = capture.lines();
+        assert!(said.iter().any(|l| l == "The mode is yolo."), "{said:?}");
+        assert!(said.iter().any(|l| l == "mode: plan (from the next call)"), "{said:?}");
     }
 
     #[test]

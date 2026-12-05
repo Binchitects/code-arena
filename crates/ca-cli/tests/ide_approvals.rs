@@ -172,3 +172,65 @@ async fn a_question_answered_no_yes_and_always() {
     assert!(!turn.iter().any(|v| v["type"] == "ask"), "asked again: {turn:?}");
     assert!(folder.path().join("after.txt").is_file());
 }
+
+/// The mode changed while a question waits, in every way a face changes it: one that would let the call run (the
+/// setting, `/mode` typed, the pill) is in force at once and leaves the card to the person; one that refuses the call
+/// (plan) takes the card back, with why, and the model is told once. The setting's file is written at the turn's end
+/// and does not take the session's mode back.
+#[tokio::test]
+async fn a_mode_changed_while_a_question_waits_holds_at_once_and_only_a_stricter_one_takes_the_card_back() {
+    let gateway = wiremock::MockServer::start().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(Model(seen.clone()))
+        .mount(&gateway)
+        .await;
+    let home = home();
+    let folder = tempfile::tempdir().expect("folder");
+    let (_child, mut page) = ide(home.path(), folder.path(), &gateway.uri()).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+
+    say(page, json!({"type": "send", "text": "write a.txt"})).await;
+    let ask = until(page, |v| v["type"] == "ask").await.pop().expect("ask");
+    let id = ask["id"].clone();
+    let status = |mode: &'static str| move |v: &Value| v["type"] == "status" && v["mode"] == mode;
+    let mut meanwhile = Vec::new();
+    say(page, json!({"type": "set_setting", "key": "agent.mode", "value": "auto-edit"})).await;
+    let told = until(page, status("auto-edit")).await;
+    assert_eq!(told.last().expect("status")["running"], true, "{told:?}");
+    meanwhile.extend(told);
+    say(page, json!({"type": "send", "text": "/mode yolo"})).await;
+    meanwhile.extend(until(page, status("yolo")).await);
+    say(page, json!({"type": "mode", "mode": "plan"})).await;
+    meanwhile.extend(until(page, |v| v["type"] == "answered").await);
+    let answered = meanwhile.last().expect("answered").clone();
+    assert_eq!((&answered["id"], &answered["answer"]), (&id, &json!("mode")), "{answered}");
+    assert!(answered["why"].as_str().is_some_and(|w| w.contains("plan mode")), "{answered}");
+    // Nothing ran while the looser modes were in force: the card waited for the person.
+    let ran = meanwhile.iter().any(|v| matches!(v["type"].as_str(), Some("tool_start" | "tool_end")));
+    assert!(!ran, "{meanwhile:?}");
+    assert!(meanwhile.iter().any(|v| v["type"] == "deferred" && v["of"] == "set_setting"), "{meanwhile:?}");
+    // The pill's and `/mode`'s waited for nothing.
+    let waited = |v: &Value| v["type"] == "deferred" && matches!(v["of"].as_str(), Some("mode" | "send"));
+    assert!(!meanwhile.iter().any(waited), "{meanwhile:?}");
+    assert!(!meanwhile.iter().any(|v| v["type"] == "queued"), "{meanwhile:?}");
+    let end = until(page, |v| v["type"] == "turn_end").await;
+    assert!(!folder.path().join("a.txt").exists());
+    assert!(result_of(&seen, "a.txt").contains("The mode changed while this call waited"));
+    let asked = seen.lock().expect("lock").last().expect("asked").to_string();
+    assert_eq!(asked.matches("the person changed the mode").count(), 1, "{asked}");
+    assert!(asked.contains("the person changed the mode to plan"), "{asked}");
+    // The setting kept at the turn's end leaves the session in the mode chosen after it.
+    let kept = if end.iter().any(|v| v["type"] == "setting_kept") {
+        end
+    } else {
+        until(page, |v| v["type"] == "setting_kept").await
+    };
+    assert_eq!(kept.last().expect("kept")["value"], "auto-edit");
+    say(page, json!({"type": "state"})).await;
+    let st = until(page, |v| v["type"] == "state").await.pop().expect("state");
+    assert_eq!(st["mode"], "plan", "{st}");
+    let settings = std::fs::read_to_string(home.path().join("config/settings.json")).expect("settings");
+    assert!(settings.contains("auto-edit"), "{settings}");
+}

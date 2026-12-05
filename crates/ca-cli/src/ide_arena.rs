@@ -324,7 +324,7 @@ async fn set_assistant(ctx: &mut Ctx<'_>, id: Option<&str>) -> Result<String, St
             let said = crate::projects::work_as(ctx.p, &sync, chosen);
             working.set(&session, Some(chosen));
             if let Ok(store) = ctx.p.store.lock() {
-                let _ = store.set_model(&ctx.p.session, &ctx.p.agent.model, ctx.p.agent.policy.mode.name());
+                let _ = store.set_model(&ctx.p.session, &ctx.p.agent.model, ctx.p.agent.policy.mode().name());
             }
             said
         }

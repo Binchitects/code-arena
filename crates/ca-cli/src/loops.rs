@@ -138,7 +138,7 @@ pub fn command(rest: &str, p: &mut Prepared, asking: Option<Asking>) -> String {
 /// the session's as it is now (`session::refresh_crew` first), and each run reads it again. Its runs ask through
 /// `asking`, or refuse what would ask.
 pub fn add(p: &mut Prepared, secs: u64, prompt: String, edits: bool, asking: Option<Asking>) -> Result<u32, String> {
-    plan_refuses(p.agent.policy.mode, edits, "a loop")?;
+    plan_refuses(p.agent.policy.mode(), edits, "a loop")?;
     let id = p.loops.iter().map(|l| l.id).max().unwrap_or(0) + 1;
     let s = Session {
         crew: p.crew.clone(),
@@ -204,7 +204,8 @@ fn start(
                     // allows now. What would ask waits for the person's answer where they can give one, and is
                     // refused where not (no command a kept rule or an "always" does not cover).
                     let Some(mut own) = s.crew.lock().ok().and_then(|c| c.clone()) else { continue };
-                    own.policy.mode = unattended(own.policy.mode, edits);
+                    let mode = unattended(own.policy.mode(), edits);
+                    own.policy.force(mode);
                     let denied = match &s.asking {
                         Some(asking) => {
                             let (approver, denied) = (asking.ask)(id);

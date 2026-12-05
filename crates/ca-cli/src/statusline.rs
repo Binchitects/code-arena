@@ -42,7 +42,7 @@ pub fn input(p: &crate::session::Prepared, app: &App, usage: &ca_llm::Usage) -> 
         "version": ca_core::VERSION,
         "output_style": {"name": style},
         "cost": {"total_input_tokens": usage.prompt, "total_output_tokens": usage.completion, "total_cached_tokens": usage.cached},
-        "mode": p.agent.policy.mode.name(),
+        "mode": p.agent.policy.mode().name(),
         "edition": app.edition().name(),
     })
 }

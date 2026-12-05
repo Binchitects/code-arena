@@ -46,7 +46,7 @@ pub const MESSAGES: &[(&str, Rule)] = &[
     ("context", Rule::Latest),
     ("model", Rule::Queue),
     ("thinking", Rule::Queue),
-    ("mode", Rule::Queue),
+    ("mode", Rule::Turn),
     ("set_setting", Rule::Queue),
     ("compact", Rule::Refuse("compact the conversation")),
     ("rewind", Rule::Refuse("go back to an earlier question")),
@@ -145,8 +145,32 @@ impl Approver for PageApprover {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
         let (id, rx) = self.asks.put(None);
         send(&self.out, ask_message(id, q));
+        let mut taken_back = TakenBack { approver: self, id, why: q.withdrawn, answered: false };
         // A turn stopped (its questions dropped) answers no.
-        Some(rx.await.unwrap_or(Answer::No))
+        let answer = rx.await.unwrap_or(Answer::No);
+        taken_back.answered = true;
+        Some(answer)
+    }
+}
+
+/// A card that waits: taken back when the mode changed to one that refuses its call (its asking dropped with why),
+/// closed in every face with that reason. A turn stopped closes its cards at its end, as before.
+struct TakenBack<'a> {
+    approver: &'a PageApprover,
+    id: u64,
+    why: Option<&'a std::sync::OnceLock<String>>,
+    answered: bool,
+}
+
+impl Drop for TakenBack<'_> {
+    fn drop(&mut self) {
+        if self.answered {
+            return;
+        }
+        if let Some(why) = self.why.and_then(|w| w.get()) {
+            self.approver.asks.forget(self.id);
+            send(&self.approver.out, json!({"type": "answered", "id": self.id, "answer": "mode", "why": why}));
+        }
     }
 }
 
@@ -660,8 +684,8 @@ pub(crate) fn state(p: &Prepared, app: &App, sh: &Shared, running: bool) -> Valu
         "branch": ca_agent::instructions::git_branch(p.agent.ctx.workspace.root()),
         "theme": theme(app),
         "model": p.agent.model,
-        "mode": p.agent.policy.mode.name(),
-        "task_modes": crate::ide_agents::modes(p.agent.policy.mode),
+        "mode": p.agent.policy.mode().name(),
+        "task_modes": crate::ide_agents::modes(p.agent.policy.mode()),
         "thinking": thinking_name(&p.agent.thinking),
         "models": sh.models.as_slice(),
         "context": context(p),
@@ -778,12 +802,33 @@ fn theme(app: &App) -> String {
 
 /// What the status line shows, without the thread (after a turn, or a change: the page keeps its thread).
 pub(crate) fn status(p: &Prepared, sh: &Shared) -> Value {
-    let mut v = json!({"type": "status", "model": p.agent.model, "mode": p.agent.policy.mode.name(),
-           "task_modes": crate::ide_agents::modes(p.agent.policy.mode),
+    let mut v = json!({"type": "status", "model": p.agent.model, "mode": p.agent.policy.mode().name(),
+           "task_modes": crate::ide_agents::modes(p.agent.policy.mode()),
            "thinking": thinking_name(&p.agent.thinking), "context": context(p), "running": false,
            "branch": ca_agent::instructions::git_branch(p.agent.ctx.workspace.root())});
     ide_ext::status(sh, Some(p), &mut v);
     v
+}
+
+/// On a `set_setting` of agent.mode kept for the turn's end: its mode was in force at once.
+const MODE_LIVE: &str = "_mode_live";
+
+/// The mode chosen while a turn runs: in force from the turn's next call, in the crew and the sub-agents at work too (a
+/// question that waits is decided again), for this session only. Every face is told by a `status` as the turn's
+/// own: what else it says is as the turn began, and the window is left out (each step says it).
+fn mode_now(sh: &Shared, out: &broadcast::Sender<String>, mode: ca_agent::Mode) {
+    if let Some(live) = &sh.mode {
+        live.set(mode);
+    }
+    if let Ok(mut c) = sh.crew.lock()
+        && let Some(c) = c.as_mut()
+    {
+        c.policy.set_mode(mode);
+    }
+    let mut v = json!({"type": "status", "model": sh.was.model, "mode": mode.name(),
+           "task_modes": crate::ide_agents::modes(mode), "thinking": sh.was.thinking, "running": true});
+    ide_ext::status(sh, None, &mut v);
+    send(out, v);
 }
 
 /// A browser in app mode (a window of its own, its own profile), else the system's way to open an address.
@@ -1059,7 +1104,7 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
             if let Some(name) = m["model"].as_str().filter(|n| !n.is_empty()) {
                 p.agent.model = name.to_string();
                 p.defaulted = false;
-                let _ = p.store.lock().map(|s| s.set_model(&p.session, name, p.agent.policy.mode.name()));
+                let _ = p.store.lock().map(|s| s.set_model(&p.session, name, p.agent.policy.mode().name()));
                 if let Some(s) = &p.sync {
                     s.set_model(name);
                 }
@@ -1085,7 +1130,14 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
                 Some("workspace") => ca_settings::Layer::Workspace,
                 _ => ca_settings::Layer::User,
             };
-            match keep_setting(app, p, key, &m["value"], layer, m["lang"].as_str()) {
+            // agent.mode set while the turn ran was in force at once, and the mode may have changed again since (the
+            // pill): writing the file now does not take the session's mode back.
+            let live = (m[MODE_LIVE] == true).then(|| p.agent.policy.mode());
+            let kept = keep_setting(app, p, key, &m["value"], layer, m["lang"].as_str());
+            if let Some(mode) = live {
+                session::set_mode(p, mode);
+            }
+            match kept {
                 Ok((file, said)) => {
                     let mut kept = json!({"type": "setting_kept", "key": key, "value": m["value"], "file": file.display().to_string()});
                     for echoed in ["lang", "where"] {
@@ -1365,6 +1417,11 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                         turn(&mut w, &mut p, app, &mut drv, &mut side, &mut sh, sent, How::Typed).await;
                     }
                 }
+                // Between turns the mode is the session's own to change (while one runs, `during` sets it live).
+                "mode" => {
+                    own_idle(&msg, &mut p, app, &sh).await;
+                    settled(&mut sh, &p, app, &drv, &side);
+                }
                 "quit" => w.quit = true,
                 // A running turn's alone: there is none.
                 "answer" | "stop" | "skip" => {}
@@ -1440,11 +1497,30 @@ async fn shutdown(p: &Prepared, sh: &Shared) {
 /// A message that came while a turn runs: answered now, kept for the turn's end or refused, by its rule.
 /// `true`: the person stopped the turn.
 fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
-    if sh.side.handle(m) || !ide_ext::meanwhile(m, &mut drv.later, &drv.out) {
+    if sh.side.handle(m) {
+        return false;
+    }
+    // agent.mode set from Settings: in force at once, as the pill's choice is; its file is written at the turn's end.
+    if ide_ext::kind(m) == "set_setting"
+        && m["key"] == ca_settings::schema::MODE.key
+        && let Some(mode) = m["value"].as_str().and_then(ca_agent::Mode::parse)
+    {
+        mode_now(sh, &drv.out, mode);
+        let mut kept = m.clone();
+        kept[MODE_LIVE] = json!(true);
+        ide_ext::meanwhile(&kept, &mut drv.later, &drv.out);
+        return false;
+    }
+    if !ide_ext::meanwhile(m, &mut drv.later, &drv.out) {
         return false;
     }
     let out = &drv.out;
     match ide_ext::kind(m) {
+        "mode" => {
+            if let Some(mode) = m["mode"].as_str().and_then(ca_agent::Mode::parse) {
+                mode_now(sh, out, mode);
+            }
+        }
         "answer" => {
             let id = m["id"].as_u64().unwrap_or(0);
             let answer = match m["answer"].as_str().unwrap_or("") {
@@ -1466,6 +1542,12 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
         // question when its own turn begins (`user{late}`).
         "send" => {
             let text = m["text"].as_str().unwrap_or("").trim().to_string();
+            // `/mode X` typed is in force at once, as the pill's choice is: it waits for no turn's end.
+            if let Some(mode) = text.strip_prefix("/mode ").map(str::trim).and_then(ca_agent::Mode::parse) {
+                mode_now(sh, out, mode);
+                send(out, json!({"type": "notice", "text": format!("The mode is {}.", mode.name())}));
+                return false;
+            }
             if !text.is_empty() {
                 let mut sent = Sent::new(m, text, true);
                 sent.later = sent.model.starts_with('/');
@@ -1596,6 +1678,11 @@ async fn turn(
             // well, so none shows it twice); the others go on with the thread they have.
             if matches!(ide_ext::kind(&m), "hello" | "state") {
                 let mut v = before.clone();
+                // The mode as it is now: it may have changed since the turn began.
+                if let Some(mode) = sh.mode.as_ref().map(|l| l.get()) {
+                    v["mode"] = json!(mode.name());
+                    v["task_modes"] = crate::ide_agents::modes(mode);
+                }
                 crate::ide_view_state::put(&sh.kept, &sh.paths.data, sh.workspace.root(), &mut v);
                 cut_shown |= show_running(&out, face, sh, &mut replay, v);
                 continue;
@@ -2035,6 +2122,7 @@ mod tests {
             risk: Some(ca_agent::Risk { destructive: 0.96, outside: 0.93, network: 0.03 }),
             timeless: true,
             background: false,
+            withdrawn: None,
         };
         let m = ask_message(4, &q);
         assert_eq!((&m["type"], &m["id"], &m["tool"]), (&json!("ask"), &json!(4), &json!("run_shell")));

@@ -167,7 +167,8 @@ function onMessage(m: any): void {
       if (asked.answered() && modeOf(m.mode)) setWorkbenchMode(modeOf(m.mode)!);
       break;
     case "status":
-      setSession({ model: m.model, mode: m.mode, running: m.running, thinking: m.thinking, context: m.context, branch: m.branch });
+      // Said while a turn runs (the mode changed), it leaves out the window and the branch: those stay as they are.
+      setSession({ model: m.model, mode: m.mode, running: m.running, thinking: m.thinking, context: "context" in m ? m.context : session.context, branch: "branch" in m ? m.branch : session.branch });
       if (detail.open) send({ type: "context" });
       break;
     case "tasks":

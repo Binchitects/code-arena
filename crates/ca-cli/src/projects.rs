@@ -47,16 +47,37 @@ fn def_of(name: &str) -> ToolDef {
     ToolDef { name: name.into(), description: description.into(), parameters }
 }
 
+/// What a call of one of the project's functions is: reading its plan only reads; adding or changing a goal or a task
+/// changes what the project's people share, so it asks as a server's tool that writes does (not in auto-edit, which
+/// spares only file edits) and is refused in plan mode.
+fn kind_of(name: &str) -> Kind {
+    if name == "project_plan" { Kind::Read } else { Kind::Shell }
+}
+
+/// What a call is about, as its question says it: the goal's or task's title (its id when it has none given), and the
+/// state or done it is given.
+fn subject_of(a: &Value) -> String {
+    let s = |k: &str| a.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
+    let what = s("title").map(str::to_string).or_else(|| s("id").map(|id| format!("#{id}"))).unwrap_or_default();
+    let mut given: Vec<&str> = s("status").into_iter().collect();
+    match a.get("done").and_then(Value::as_bool) {
+        Some(true) => given.push("done"),
+        Some(false) => given.push("not done"),
+        None => {}
+    }
+    if given.is_empty() { what } else { format!("{what} ({})", given.join(", ")) }
+}
+
 #[async_trait::async_trait]
 impl Tool for ProjectTool {
     fn def(&self) -> ToolDef {
         def_of(self.name)
     }
     fn kind(&self) -> Kind {
-        Kind::Read
+        kind_of(self.name)
     }
     fn subject(&self, a: &Value) -> String {
-        a.get("title").and_then(Value::as_str).unwrap_or_default().to_string()
+        subject_of(a)
     }
     fn group(&self) -> String {
         "Arena's project".into()
@@ -416,6 +437,36 @@ mod tests {
         fn arena_tool(&self) -> Option<String> {
             self.1.map(str::to_string)
         }
+    }
+
+    #[test]
+    fn the_projects_and_the_checklists_writes_ask_and_plan_mode_refuses_them_and_reading_does_neither() {
+        use ca_agent::policy::Policy;
+        use ca_agent::{Decision, Mode, Rules};
+        let arena = ca_arena::ArenaClient::new("http://127.0.0.1:9", None, None).expect("arena");
+        let store = Arc::new(std::sync::Mutex::new(ca_session::Store::in_memory().expect("store")));
+        let notice: ca_sync::Notice = Arc::new(|_, _| {});
+        let sync = ChatSync::new(arena, store, "s".into(), "/w".into(), None, "m".into(), notice);
+        let tool = |name| ProjectTool { sync: sync.clone(), name };
+        let tick = crate::checklist::CheckTool { sync: sync.clone() };
+        let task = json!({"id": "t7", "done": true});
+        let decide = |mode, t: &dyn Tool, args: &Value| {
+            Policy::new(mode, Rules::default()).decide(&t.def().name, t.kind(), &t.subject(args))
+        };
+        for writes in [&tool("project_goal") as &dyn Tool, &tool("project_task"), &tick] {
+            let name = writes.def().name;
+            assert_eq!(decide(Mode::Ask, writes, &task), Decision::Ask, "{name}");
+            assert_eq!(decide(Mode::AutoEdit, writes, &task), Decision::Ask, "{name}: no file edit");
+            assert!(matches!(decide(Mode::Plan, writes, &task), Decision::Refuse(_)), "{name}");
+            assert_eq!(decide(Mode::Yolo, writes, &task), Decision::Run, "{name}");
+        }
+        let plan = tool("project_plan");
+        assert_eq!(plan.kind(), Kind::Read);
+        assert_eq!(decide(Mode::Plan, &plan, &json!({})), Decision::Run, "reading the plan stays a read");
+        assert_eq!(tool("project_task").subject(&task), "#t7 (done)");
+        assert_eq!(subject_of(&json!({"title": "Ship it", "status": "doing"})), "Ship it (doing)");
+        let title = ca_agent::policy::title("project_task", tool("project_task").kind());
+        assert_eq!(title, "Allow project_task to run with these arguments?");
     }
 
     #[test]
