@@ -380,6 +380,8 @@ Sections used:
   to a quote's answer the thread moves to still keeps the person there; one already in view leaves it following.
 - A plan only read after the work no longer spares the turn its send-back; a browser screenshot is not taken for work.
 - A plan carried on in another session is offered only from that one, and a later plan done hides no unfinished one.
+- `run_steps` no longer checks or merges a worker's change once the mode was made stricter than auto-edit while it
+  worked (its step is blocked, its worktree kept), and a worker that changed nothing is not reported as merged.
 
 ## v0.8.1 (2026-12-04)
 

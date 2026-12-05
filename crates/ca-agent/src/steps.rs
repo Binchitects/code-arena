@@ -366,6 +366,12 @@ async fn worker(crew: &Crew, plan: &Plan, step: &Step, root: &Path, base: &str, 
                 String::new(),
             );
         }
+        // The session made stricter while it worked: what it left is not checked nor merged (its edits after the
+        // change were refused, so its change may be half made).
+        if let Some(why) = mode_changed(crew) {
+            keep = true;
+            return (false, format!("{why}; its worktree is kept: {}.", tree.display()), o.text);
+        }
         // Its check, once allowed, run once more on what it left: done only when it passes.
         if let Some(check) = check {
             let r = ca_tools::RunShell.run(json!({"command": check, "timeout": 600}), &ctx).await;
@@ -382,8 +388,22 @@ async fn worker(crew: &Crew, plan: &Plan, step: &Step, root: &Path, base: &str, 
                 );
             }
         }
+        // Again before the merge: its check may have run for minutes.
+        if let Some(why) = mode_changed(crew) {
+            keep = true;
+            return (false, format!("{why}; its worktree is kept: {}.", tree.display()), o.text);
+        }
         match merge(&tree, base, root, &crew.ctx).await {
-            Ok(()) => (
+            // Nothing changed: done only where its check, a command, passed on the project as it was.
+            Ok(false) => match check {
+                Some(c) => (
+                    true,
+                    format!("It changed nothing in its worktree; its check `{c}` passed, so nothing was merged."),
+                    o.text,
+                ),
+                None => (false, "It changed nothing in its worktree, so nothing was merged.".into(), o.text),
+            },
+            Ok(true) => (
                 true,
                 match (check, &step.check) {
                     (Some(c), _) => {
@@ -409,14 +429,23 @@ async fn worker(crew: &Crew, plan: &Plan, step: &Step, root: &Path, base: &str, 
     ran
 }
 
-/// The worker's change, from the basis, applied to the project (each file kept for `/rewind` first).
-async fn merge(tree: &Path, base: &str, root: &Path, ctx: &Context) -> Result<(), String> {
+/// The session's mode, not a worker's forced copy, when it no longer lets steps change files at once: why.
+fn mode_changed(crew: &Crew) -> Option<String> {
+    let mode = crew.policy.mode();
+    (!matches!(mode, Mode::AutoEdit | Mode::Yolo)).then(|| {
+        format!("The mode changed to {} while it worked: its check was not run, nor its change merged", mode.name())
+    })
+}
+
+/// The worker's change, from the basis, applied to the project (each file kept for `/rewind` first): whether there
+/// was one.
+async fn merge(tree: &Path, base: &str, root: &Path, ctx: &Context) -> Result<bool, String> {
     git(tree, &["add", "-A"], None).await?;
     let diff = git(tree, &["diff", "--cached", "--binary", base], None)
         .await
         .map_err(|e| format!("Its change could not be read: {e}"))?;
     if diff.trim().is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let names = git(tree, &["diff", "--cached", "--name-only", base], None).await.unwrap_or_default();
     for n in names.lines().filter(|l| !l.trim().is_empty()) {
@@ -424,7 +453,7 @@ async fn merge(tree: &Path, base: &str, root: &Path, ctx: &Context) -> Result<()
     }
     git(root, &["apply", "--3way", "--binary", "--whitespace=nowarn", "-"], Some(&diff))
         .await
-        .map(|_| ())
+        .map(|_| true)
         .map_err(|e| format!("Its change does not merge into the project as it is now ({e})"))
 }
 
@@ -512,6 +541,14 @@ impl Tool for RunSteps {
                 );
             }
             allowed = consent(&crew.policy, &crew.hooks, &crew.approver, &steps, &root).await;
+            // The mode changed while the person was asked: no worker starts.
+            let mode = crew.policy.mode();
+            if !matches!(mode, Mode::AutoEdit | Mode::Yolo) {
+                return Output::error(format!(
+                    "The mode changed to {} while the checks waited: steps that change files run at once only in auto-edit or yolo mode. Nothing was run.",
+                    mode.name()
+                ));
+            }
             base = match basis(&root).await {
                 Ok(b) => b,
                 Err(e) => return Output::error(e),

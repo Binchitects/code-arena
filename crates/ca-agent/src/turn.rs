@@ -3278,6 +3278,121 @@ mod tests {
         assert!(sent(&seen, 1).to_string().contains("the person changed the mode to plan"));
     }
 
+    /// Answers the sub-agents of a run_steps call by what each is asked: step 1's research says what it found; step
+    /// 2's worker writes x.txt, and the session's mode is changed to the one given as it writes its answer.
+    #[cfg(unix)]
+    struct Workers(Arc<crate::policy::LiveMode>, Mode);
+
+    #[cfg(unix)]
+    impl Respond for Workers {
+        fn respond(&self, req: &WireRequest) -> ResponseTemplate {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            let results = body["messages"].as_array().map_or(0, |m| m.iter().filter(|x| x["role"] == "tool").count());
+            let answer = if body.to_string().contains("Carry out step 1") {
+                say("Found it.", "stop")
+            } else if results == 0 {
+                call("write_file", WRITE_X)
+            } else {
+                self.0.set(self.1);
+                say("Wrote x.txt.", "stop")
+            };
+            ResponseTemplate::new(200).set_body_string(answer)
+        }
+    }
+
+    /// The agent's folder as a git repository, its files committed: the basis the workers' worktrees are made from.
+    #[cfg(unix)]
+    fn committed(dir: &std::path::Path) {
+        let steps: [&[&str]; 6] = [
+            &["init", "-q"],
+            &["config", "user.email", "t@example.com"],
+            &["config", "user.name", "T"],
+            &["config", "core.autocrlf", "false"],
+            &["add", "."],
+            &["commit", "-qm", "start"],
+        ];
+        for args in steps {
+            let o = std::process::Command::new("git").args(args).current_dir(dir).output().expect("git");
+            assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        }
+    }
+
+    /// Two steps, the second changing x.txt with a check that leaves a mark where it runs.
+    #[cfg(unix)]
+    const TWO_STEPS: &str = r#"{"title":"Two","steps":[{"title":"Read the notes"},{"title":"Write x","files":["x.txt"],"check":"touch checked"}]}"#;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_worker_whose_session_was_made_stricter_while_it_worked_is_neither_checked_nor_merged() {
+        for to in [Mode::Plan, Mode::Ask] {
+            let (server, mut a, d, _) = agent(vec![], Mode::Yolo).await;
+            let live = crate::policy::LiveMode::new(Mode::Yolo);
+            a.policy.follow(live.clone());
+            Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+                .respond_with(Workers(live, to))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            committed(d.path());
+            let planned = ca_tools::plan::PlanTool.run(serde_json::from_str(TWO_STEPS).expect("json"), &a.ctx).await;
+            assert!(!planned.is_error, "{}", planned.text);
+            let steps = crate::steps::RunSteps::new(Arc::new(std::sync::Mutex::new(Some(crew_of(&a)))));
+            let o = steps.run(serde_json::json!({"steps": [1, 2]}), &a.ctx).await;
+            assert!(!o.is_error, "{to:?}: {}", o.text);
+            let said = format!("Step 2 (Write x): blocked. The mode changed to {} while it worked", to.name());
+            assert!(o.text.contains(&said), "{to:?}: {}", o.text);
+            assert!(!d.path().join("x.txt").exists(), "{to:?}: nothing merged into the project");
+            assert_eq!(a.ctx.plan.get().steps[1].status, ca_tools::plan::BLOCKED);
+            // Its worktree is kept, with its change, and its check never ran there.
+            let list = std::process::Command::new("git")
+                .args(["worktree", "list", "--porcelain"])
+                .current_dir(d.path())
+                .output()
+                .expect("git");
+            let tree = String::from_utf8_lossy(&list.stdout)
+                .lines()
+                .filter_map(|l| l.strip_prefix("worktree "))
+                .map(std::path::PathBuf::from)
+                .find(|p| p.ends_with("step-2"))
+                .expect("its worktree kept");
+            assert!(tree.join("x.txt").exists() && !tree.join("checked").exists(), "{to:?}");
+            let _ = std::process::Command::new("git")
+                .args(["worktree", "remove", "--force", &tree.to_string_lossy()])
+                .current_dir(d.path())
+                .output();
+            let _ = tree.parent().map(std::fs::remove_dir);
+        }
+    }
+
+    /// Changes the session's mode to the one given, then says yes.
+    #[cfg(unix)]
+    struct ChangesTheModeThenYes(Arc<crate::policy::LiveMode>, Mode);
+
+    #[cfg(unix)]
+    #[async_trait::async_trait]
+    impl Approver for ChangesTheModeThenYes {
+        async fn ask(&self, _q: &Question<'_>) -> Option<Answer> {
+            self.0.set(self.1);
+            Some(Answer::Yes)
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn steps_whose_checks_were_said_yes_to_after_the_mode_changed_to_ask_do_not_start() {
+        let (_s, mut a, d, seen) = agent(vec![], Mode::AutoEdit).await;
+        let live = crate::policy::LiveMode::new(Mode::AutoEdit);
+        a.policy.follow(live.clone());
+        a.approver = Arc::new(ChangesTheModeThenYes(live, Mode::Ask));
+        committed(d.path());
+        ca_tools::plan::PlanTool.run(serde_json::from_str(TWO_STEPS).expect("json"), &a.ctx).await;
+        let steps = crate::steps::RunSteps::new(Arc::new(std::sync::Mutex::new(Some(crew_of(&a)))));
+        let o = steps.run(serde_json::json!({"steps": [1, 2]}), &a.ctx).await;
+        assert!(o.is_error && o.text.starts_with("The mode changed to ask while the checks waited"), "{}", o.text);
+        assert!(seen.lock().expect("lock").is_empty(), "no sub-agent started");
+        assert_eq!(a.ctx.plan.get().steps[1].status, ca_tools::plan::TODO);
+    }
+
     /// A plan of three steps, the first doing: what the plan tool's call makes.
     const OPEN_PLAN: &str = r#"{"title":"Tidy","steps":[{"title":"Read the notes","status":"doing"},{"title":"Write the summary"},{"title":"Check it"}]}"#;
 
