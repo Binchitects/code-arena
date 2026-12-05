@@ -387,6 +387,9 @@ Sections used:
 - The checklist is no longer reminded of where its tick is refused (plan mode, a kept rule).
 - A turn sent on after its answer (the plan's send-back, a Stop hook) keeps its two answers apart in its result.
 - A reading tool set to "ask" in Configure Tools now asks; before, it ran unasked.
+- agent.mode set in the IDE's Settings while a turn runs is refused at once where the file would refuse it, is not put
+  in force over `--mode` or `CODE_ARENA_MODE`, and set to its default (none) is in force at once too.
+- A `run_code` call read back keeps its own subject, not that of a tool its program called and was asked about.
 
 ## v0.8.1 (2026-12-04)
 

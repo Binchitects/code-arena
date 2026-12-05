@@ -273,6 +273,14 @@ impl PageEvents {
             sh.kept.of::<CallFacts>().keep_subject(&sh.session, call.id, call.subject);
         }
     }
+
+    /// The same for a question, which may be about a tool a `run_code` program called under the program's call's
+    /// id: kept only where nothing is kept for that id yet (a call asked about before it starts).
+    fn asked_subject(&self, call: &Call<'_>) {
+        if let Some(sh) = &self.tasks {
+            sh.kept.of::<CallFacts>().keep_subject_first(&sh.session, call.id, call.subject);
+        }
+    }
 }
 
 /// What a turn used as the faces show it under its answer, and as the session keeps it: the tokens read (and how
@@ -370,6 +378,15 @@ impl CallFacts {
         Self::put(&self.subjects, session, id, subject.to_string());
     }
 
+    /// As [`Self::keep_subject`], where none is kept for the call yet: a question asked under a call's id that is not
+    /// about the call itself (a tool a `run_code` program called) leaves the call's own.
+    fn keep_subject_first(&self, session: &str, id: &str, subject: &str) {
+        let kept = self.subjects.lock().is_ok_and(|all| all.contains_key(&(session.to_string(), id.to_string())));
+        if !kept {
+            self.keep_subject(session, id, subject);
+        }
+    }
+
     fn subject(&self, session: &str, id: &str) -> Option<String> {
         self.subjects.lock().ok().and_then(|all| all.get(&(session.to_string(), id.to_string())).cloned())
     }
@@ -431,7 +448,13 @@ fn add_subjects(
         let id = c["id"].as_str().unwrap_or("").to_string();
         let result = after.iter().find(|m| m.message.tool_call_id.as_deref() == Some(id.as_str()));
         let kept = result.and_then(|r| details.get(&r.seq)).and_then(|d| d["subject"].as_str().map(str::to_string));
-        if let Some(subject) = kept.or_else(|| of_run(&id)) {
+        // A run_code call's is its program, marked as it ran: one without the mark was a tool its program called
+        // (kept so before that was told apart), and the mark kept_calls put stays.
+        let its_own = |s: &String| {
+            use ca_agent::code_mode::{FULL_MARK, RUN_CODE, SAFE_MARK};
+            c["name"] != RUN_CODE || s.starts_with(SAFE_MARK) || s.starts_with(FULL_MARK)
+        };
+        if let Some(subject) = kept.filter(its_own).or_else(|| of_run(&id).filter(its_own)) {
             c["subject"] = json!(subject);
         }
     }
@@ -591,7 +614,7 @@ impl Events for PageEvents {
     }
     fn tool_waiting(&mut self, call: &Call<'_>) {
         self.thought_ends(false);
-        self.said_subject(call);
+        self.asked_subject(call);
         send(&self.out, said_call("tool_waiting", call));
     }
     fn tool_start(&mut self, call: &Call<'_>) {
@@ -1027,8 +1050,37 @@ pub(crate) fn status(p: &Prepared, sh: &Shared) -> Value {
     v
 }
 
-/// On a `set_setting` of agent.mode kept for the turn's end: its mode was in force at once.
+/// On a `set_setting` of agent.mode kept for the turn's end: the mode it put in force at once.
 const MODE_LIVE: &str = "_mode_live";
+/// And the mode in force before it, for a write that fails at the turn's end.
+const MODE_WAS: &str = "_mode_was";
+
+/// agent.mode set from Settings while a turn runs: refused as `keep_setting` would refuse it, before anything is in
+/// force (it is the person's own, for every language, one of the setting's words or none for its default). The mode
+/// to put in force at once; none where a flag or the environment sets the mode for this run, as the file's value
+/// does not change it then.
+fn mode_set_meanwhile(m: &Value, sh: &Shared) -> Result<Option<ca_agent::Mode>, String> {
+    use ca_settings::schema::MODE;
+    let key = MODE.key;
+    if let Some(why) = crate::edition::setting_locked(sh.edition, key) {
+        return Err(why);
+    }
+    if matches!(m["where"].as_str(), Some("project" | "workspace")) {
+        return Err(format!("{key} is yours alone: a project's settings cannot set it"));
+    }
+    if m["lang"].is_string() {
+        return Err(format!("{key} cannot be set for one language"));
+    }
+    let value = if m["value"].is_null() { MODE.default_value() } else { m["value"].clone() };
+    if !MODE.accepts(&value) {
+        return Err(format!("{key} does not take {value}"));
+    }
+    if matches!(sh.settings.resolve(&MODE).1, ca_settings::settings::Source::Flag | ca_settings::settings::Source::Env(_))
+    {
+        return Ok(None);
+    }
+    Ok(value.as_str().and_then(ca_agent::Mode::parse))
+}
 
 /// The mode chosen while a turn runs: in force from the turn's next call, in the crew and the sub-agents at work too (a
 /// question that waits is decided again), for this session only. Every face is told by a `status` as the turn's
@@ -1345,10 +1397,16 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
                 _ => ca_settings::Layer::User,
             };
             // agent.mode set while the turn ran was in force at once, and the mode may have changed again since (the
-            // pill): writing the file now does not take the session's mode back.
-            let live = (m[MODE_LIVE] == true).then(|| p.agent.policy.mode());
+            // pill): writing the file now does not take the session's mode back. A write that fails takes back the
+            // mode it put in force, unless another was chosen since.
+            let live = m[MODE_LIVE].as_str().map(|set| (set.to_string(), p.agent.policy.mode()));
             let kept = keep_setting(app, p, key, &m["value"], layer, m["lang"].as_str());
-            if let Some(mode) = live {
+            if let Some((set, now)) = live {
+                let was = m[MODE_WAS].as_str().and_then(ca_agent::Mode::parse);
+                let mode = match was {
+                    Some(was) if kept.is_err() && now.name() == set => was,
+                    _ => now,
+                };
                 session::set_mode(p, mode);
             }
             match kept {
@@ -1726,13 +1784,21 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
         return false;
     }
     // agent.mode set from Settings: in force at once, as the pill's choice is; its file is written at the turn's end.
-    if ide_ext::kind(m) == "set_setting"
-        && m["key"] == ca_settings::schema::MODE.key
-        && let Some(mode) = m["value"].as_str().and_then(ca_agent::Mode::parse)
-    {
-        mode_now(sh, &drv.out, mode);
+    // One the file would not take is refused now, and changes nothing.
+    if ide_ext::kind(m) == "set_setting" && m["key"] == ca_settings::schema::MODE.key {
         let mut kept = m.clone();
-        kept[MODE_LIVE] = json!(true);
+        match mode_set_meanwhile(m, sh) {
+            Err(e) => {
+                send(&drv.out, json!({"type": "setting_refused", "key": m["key"], "error": e}));
+                return false;
+            }
+            Ok(Some(mode)) => {
+                kept[MODE_WAS] = json!(sh.mode_now());
+                kept[MODE_LIVE] = json!(mode.name());
+                mode_now(sh, &drv.out, mode);
+            }
+            Ok(None) => {}
+        }
         ide_ext::meanwhile(&kept, &mut drv.later, &drv.out);
         return false;
     }
@@ -2546,6 +2612,46 @@ mod tests {
         keep_subjects_in(&store.lock().expect("lock"), &session, &facts, &tools);
         assert_eq!(subject(&CallFacts::default()), said.as_str());
         drop(fake);
+    }
+
+    #[test]
+    fn a_run_code_call_keeps_its_own_subject_when_a_tool_its_program_called_was_asked_about() {
+        use ca_agent::Recorder;
+        use ca_agent::code_mode::FULL_MARK;
+        use ca_llm::{Message, ToolCall};
+        let rc: Arc<dyn ca_tools::Tool> = Arc::new(ca_agent::code_mode::RunCode::default());
+        let d = rc.def();
+        let tools: Vec<ToolOf> = vec![(d.name, d.parameters, rc.clone())];
+        let args = r#"{"code":"import arena\narena.local.write_file(path='notes.txt', content='x')","safe":false}"#;
+        let said = rc.subject(&serde_json::from_str(args).expect("json"));
+        assert!(said.starts_with(FULL_MARK), "{said}");
+        let dir = tempfile::tempdir().expect("temp");
+        let store = Arc::new(Mutex::new(ca_session::Store::open(&dir.path().join("s.db")).expect("store")));
+        let session = store.lock().expect("lock").create("/w", "qwen", "ask").expect("session");
+        let mut r = crate::session::StoreRecorder { store: store.clone(), session: session.clone(), sync: None };
+        r.record(&Message::user("write the notes"), true);
+        let mut answer = Message::assistant("Writing.");
+        answer.tool_calls = vec![ToolCall { id: "rc".into(), name: "run_code".into(), arguments: args.into() }];
+        r.record(&answer, false);
+        r.record(&Message::tool("rc".to_string(), "Wrote notes.txt."), false);
+        let subject = |facts: &CallFacts| {
+            let s = store.lock().expect("lock");
+            let (page, _, _) = thread_page(&s, &session, None, &tools, facts, &|_| None);
+            page.iter().find_map(|m| m["tool_calls"].get(0).map(|c| c["subject"].clone())).expect("the call")
+        };
+        // As the turn tells it: the run starts, then its program's write is asked about under the run's id.
+        let facts = CallFacts::default();
+        facts.keep_subject(&session, "rc", &said);
+        facts.keep_subject_first(&session, "rc", "notes.txt");
+        assert_eq!(subject(&facts), said.as_str());
+        keep_subjects_in(&store.lock().expect("lock"), &session, &facts, &tools);
+        assert_eq!(subject(&CallFacts::default()), said.as_str());
+        // A session kept before this was told apart, with the program's tool's subject: its own is shown.
+        let stale = CallFacts::default();
+        stale.keep_subject(&session, "rc", "notes.txt");
+        keep_subjects_in(&store.lock().expect("lock"), &session, &stale, &tools);
+        assert_eq!(subject(&CallFacts::default()), said.as_str());
+        assert_eq!(subject(&stale), said.as_str());
     }
 
     #[test]
