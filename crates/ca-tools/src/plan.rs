@@ -5,6 +5,7 @@
 //! terminal, and kept in Arena with the session's chat (the Plans board). Arena's rules hold: steps count from 1, each
 //! waits only for steps the plan has, never in a circle, one doing at a time.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ca_llm::ToolDef;
@@ -14,6 +15,8 @@ use serde_json::{Map, Value, json};
 use crate::{Context, Kind, Output, Tool};
 
 pub const MOST_STEPS: usize = 200;
+/// What the plan tool's result holds of the plan at most: a longer plan is said a line a step.
+pub const RESULT_CHARS: usize = 8_000;
 const MOST_FILES: usize = 50;
 const MOST_SYMBOLS: usize = 20;
 
@@ -477,6 +480,65 @@ impl Plan {
         lines.join("\n")
     }
 
+    /// The plan as [`Plan::text`] says it, within `most` characters: a longer one a line a step (what done means
+    /// for the steps not done), the steps done by their numbers only when even that is too long, and then as many
+    /// of the steps not done as fit (the one doing first), the rest counted.
+    pub fn text_within(&self, most: usize) -> String {
+        let whole = self.text();
+        if whole.chars().count() <= most {
+            return whole;
+        }
+        let head = format!("Plan: {}", cut(&self.title.replace('\n', " "), 200));
+        let line = |s: &Step| {
+            let mut l = format!("{}. [{}] {}", s.number, s.status, cut(&s.title.replace('\n', " "), 200));
+            if s.status != DONE
+                && let Some(c) = &s.check
+            {
+                l.push_str(&format!(
+                    "\n   check: {}{}",
+                    cut(&c.replace('\n', " "), 200),
+                    s.check_result.as_ref().map(|r| format!(" ({r})")).unwrap_or_default()
+                ));
+            }
+            l
+        };
+        let foot = format!("{} of {} done.", self.done(), self.steps.len());
+        let lines: Vec<String> = self.steps.iter().map(line).collect();
+        let short = [vec![head.clone()], lines, vec![foot.clone()]].concat().join("\n");
+        if short.chars().count() <= most {
+            return short;
+        }
+        let done: Vec<String> = self.steps.iter().filter(|s| s.status == DONE).map(|s| s.number.to_string()).collect();
+        let mut parts = vec![head];
+        if !done.is_empty() {
+            parts.push(format!("Done: steps {}.", done.join(", ")));
+        }
+        // The steps not done that fit, the one doing first, kept in their order; a line counts the others.
+        let more = |n: usize| format!("+{n} more steps not done.");
+        let fixed = parts.iter().chain([&foot]).map(|p| p.chars().count() + 1).sum::<usize>();
+        let mut room = most.saturating_sub(fixed + more(self.steps.len()).chars().count() + 1);
+        let mut open: Vec<&Step> = self.steps.iter().filter(|s| s.status != DONE).collect();
+        open.sort_by_key(|s| s.status != DOING);
+        let mut kept: Vec<(u32, String)> = Vec::new();
+        for s in &open {
+            let l = line(s);
+            let n = l.chars().count() + 1;
+            if n > room {
+                break;
+            }
+            room -= n;
+            kept.push((s.number, l));
+        }
+        let left = open.len() - kept.len();
+        kept.sort_by_key(|(n, _)| *n);
+        parts.extend(kept.into_iter().map(|(_, l)| l));
+        if left > 0 {
+            parts.push(more(left));
+        }
+        parts.push(foot);
+        cut(&parts.join("\n"), most)
+    }
+
     /// Arena's shape for it (`PUT /api/code-arena/chats/{id}/plan`).
     pub fn to_arena(&self, place: &str) -> Value {
         json!({
@@ -542,13 +604,50 @@ pub type OnBegin = Arc<dyn Fn(u32) + Send + Sync>;
 /// What the session does when the plan changes: keep it, and send it to Arena.
 pub type OnChange = Arc<dyn Fn(&Plan) + Send + Sync>;
 
+/// The checklist on in the session (kept in Arena), as the session last heard of it: what the model is reminded of
+/// and the bars show, without asking Arena.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Checklist {
+    pub name: String,
+    pub items: Vec<ChecklistItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChecklistItem {
+    pub number: u32,
+    pub text: String,
+    pub done: bool,
+}
+
+impl Checklist {
+    pub fn done(&self) -> usize {
+        self.items.iter().filter(|i| i.done).count()
+    }
+
+    /// As the bars read it (`tasks{checklist}`).
+    pub fn to_json(&self) -> Value {
+        json!({
+            "name": self.name,
+            "done": self.done(),
+            "total": self.items.len(),
+            "items": self.items.iter().map(|i| json!({"number": i.number, "text": i.text, "done": i.done})).collect::<Vec<_>>(),
+        })
+    }
+}
+
 /// The session's plan, shared by the plan tool, `run_shell` (which records checks) and the session.
 #[derive(Default)]
 pub struct PlanBook {
     plan: Mutex<Plan>,
+    /// The checklist on, as last heard from Arena (none: none is on, or the session is not kept there).
+    checklist: Mutex<Option<Checklist>>,
     on_change: Mutex<Option<OnChange>>,
     /// A step began: the checkpoints keep what its writes change, for `/plan undo N`.
     on_begin: Mutex<Option<OnBegin>>,
+    /// Changes made in this session (`set`, not `load`): the plan is worked on here.
+    changes: AtomicU64,
+    /// Checks recorded: a command that is a step's check ran.
+    checks: AtomicU64,
 }
 
 impl std::fmt::Debug for PlanBook {
@@ -574,6 +673,7 @@ impl PlanBook {
         if let Ok(mut p) = self.plan.lock() {
             *p = plan.clone();
         }
+        self.changes.fetch_add(1, Ordering::Relaxed);
         if let Some(f) = self.on_begin.lock().ok().and_then(|g| g.clone()) {
             for n in begun {
                 f(n);
@@ -588,6 +688,17 @@ impl PlanBook {
     pub fn load(&self, plan: Plan) {
         if let Ok(mut p) = self.plan.lock() {
             *p = plan;
+        }
+    }
+
+    pub fn checklist(&self) -> Option<Checklist> {
+        self.checklist.lock().ok().and_then(|c| c.clone())
+    }
+
+    /// What Arena said of the checklist on (none: it is off).
+    pub fn set_checklist(&self, c: Option<Checklist>) {
+        if let Ok(mut g) = self.checklist.lock() {
+            *g = c;
         }
     }
 
@@ -607,8 +718,19 @@ impl PlanBook {
     pub fn ran(&self, command: &str, passed: bool, output: &str) {
         let at = chrono_now();
         if let Some(p) = self.get().ran(command, passed, output, &at) {
+            self.checks.fetch_add(1, Ordering::Relaxed);
             self.set(p);
         }
+    }
+
+    /// How many times the plan was changed in this session (taken from the store is not a change).
+    pub fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Relaxed)
+    }
+
+    /// How many times a step's check ran and was recorded.
+    pub fn checks(&self) -> u64 {
+        self.checks.load(Ordering::Relaxed)
     }
 }
 
@@ -659,7 +781,7 @@ impl Tool for PlanTool {
         let book = &ctx.plan;
         let empty = args.as_object().is_none_or(|o| o.is_empty());
         if empty {
-            return Output::ok(book.get().text());
+            return Output::ok(book.get().text_within(RESULT_CHARS));
         }
         let root = ctx.workspace.root().to_path_buf();
         let is_cmd = move |c: &str| is_command(c, &root);
@@ -670,7 +792,7 @@ impl Tool for PlanTool {
                     plan.review = Some(PROPOSED.into());
                 }
                 book.set(plan.clone());
-                let mut text = plan.text();
+                let mut text = plan.text_within(RESULT_CHARS);
                 if !mended.is_empty() {
                     text.push_str(&format!("\n(Read so: {}.)", mended.join("; ")));
                 }
@@ -679,7 +801,15 @@ impl Tool for PlanTool {
                 }
                 Output::ok(text)
             }
-            Err(e) => Output::error(e.0),
+            // Nothing changed: the plan as it stands goes with why, so the next call starts from it.
+            Err(e) => {
+                let now = book.get();
+                if now.is_empty() {
+                    Output::error(e.0)
+                } else {
+                    Output::error(format!("{}\n\nThe plan is as it was:\n{}", e.0, now.text_within(RESULT_CHARS)))
+                }
+            }
         }
     }
 }

@@ -413,6 +413,7 @@ impl Tool for TaskTool {
             repo_key: None,
             hooks: crew.hooks.clone(),
             attached: Default::default(),
+            by_itself: false,
             // A sub-agent calls its tools one by one: run_code is the session's.
             tool_mode: crate::code_mode::ToolMode::Direct,
             kernel: None,

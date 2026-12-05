@@ -1,16 +1,18 @@
 //! The plan's bar over the input: its title, how many of its steps are done (with a bar of the same), and "waiting
-//! for your review" while a plan proposed waits for one. A click opens it to the steps, each with its mark.
+//! for your review" while a plan proposed waits for one. A click opens it to the steps, each with its mark. With no
+//! plan of the session's own, the plan an earlier session of the folder left unfinished, Carry on with the plan (it
+//! is never carried on by itself) and Not now, which sets it aside for this session.
 
 use floem::IntoView;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
 use floem::views::{Decorators, dyn_container, dyn_stack, empty, h_stack, label, v_stack};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::icons::icon;
-use crate::plan_view::{Plan, Step, mark, state as plan};
+use crate::plan_view::{Left, Plan, Step, between_turns, mark, state as plan};
 use crate::state::{Send, Ui};
-use crate::widgets::bold;
+use crate::widgets::{bold, button};
 
 /// Whether the bar is open to the steps.
 #[derive(Clone, Copy)]
@@ -69,6 +71,45 @@ pub(super) fn view(ui: Ui) -> impl IntoView {
     v_stack((line, track, steps)).style(move |s| super::bar(t, s).apply_if(st.plan.with(Option::is_none), |s| s.hide()))
 }
 
+/// What the offer of a plan left says: "An earlier session left “Tidy”, 1 of 3 steps done."
+pub fn left_said(l: &Left) -> String {
+    format!("An earlier session left \u{201c}{}\u{201d}, {} of {} steps done.", l.title, l.done, l.total)
+}
+
+/// With no plan of the session's own: the plan an earlier session left, and Carry on with the plan.
+fn left_view(ui: Ui, send: Send) -> impl IntoView {
+    let (t, st) = (ui.colors, plan(ui));
+    // The words wrap beside the button: a narrow chat still shows which plan it is.
+    let words = label(move || st.left.with(|l| l.as_ref().map(left_said).unwrap_or_default())).style(move |s| {
+        s.font_size(12.0)
+            .color(t.get().desc)
+            .flex_grow(1.0_f32)
+            .flex_basis(0.0)
+            .min_width(0.0)
+            .line_height(1.3)
+            .text_overflow(TextOverflow::Wrap)
+    });
+    let resume = send.clone();
+    let carry = h_stack((
+        button(t, "Carry on with the plan", false, move || {
+            between_turns(ui, &resume, json!({"type": "plan_resume"}));
+        }),
+        // Answered at once, while a turn runs too: only this session's offer changes.
+        button(t, "Not now", false, move || {
+            if let Some(l) = st.left.get_untracked() {
+                send(json!({"type": "plan_left_dismiss", "session": l.session}));
+            }
+        }),
+    ))
+    .style(|s| s.flex_shrink(0.0_f32).gap(6.0));
+    h_stack((label(|| "Plan").style(move |s| bold(s).font_size(12.0).flex_shrink(0.0_f32)), words, carry)).style(
+        move |s| {
+            let hidden = st.plan.with(Option::is_some) || st.left.with(Option::is_none);
+            super::bar(t, s).gap(6.0).items_center().width_full().apply_if(hidden, |s| s.hide())
+        },
+    )
+}
+
 /// A step under the bar: its mark and its title.
 fn step(ui: Ui, s: Step) -> impl IntoView {
     let t = ui.colors;
@@ -84,6 +125,7 @@ fn step(ui: Ui, s: Step) -> impl IntoView {
 /// What it adds to the window's registries, once at start: its bar over the input.
 pub fn register(_ui: Ui, _send: &Send) {
     super::slots::add(super::slots::Slot::Bars, "plan", 10, |ui, _| view(ui).into_any());
+    super::slots::add(super::slots::Slot::Bars, "plan_left", 11, |ui, send| left_view(ui, send).into_any());
 }
 
 /// The session's message of its tasks, the plan's part taken in. Never taken away (false).
@@ -111,5 +153,11 @@ mod tests {
         assert_eq!(said(&p), " · 1 of 3 done");
         p.review = Some("proposed".into());
         assert_eq!(said(&p), " · 1 of 3 done · waiting for your review");
+    }
+
+    #[test]
+    fn a_plan_left_is_offered_with_how_far_it_got() {
+        let l = Left { session: "s1".into(), title: "Tidy".into(), done: 1, total: 3 };
+        assert_eq!(left_said(&l), "An earlier session left \u{201c}Tidy\u{201d}, 1 of 3 steps done.");
     }
 }

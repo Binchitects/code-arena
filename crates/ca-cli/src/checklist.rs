@@ -39,7 +39,7 @@ impl Tool for CheckTool {
         let done = if args.get("done").and_then(Value::as_bool) == Some(false) { "untick" } else { "tick" };
         format!("{done} item {item}")
     }
-    async fn run(&self, args: Value, _ctx: &Context) -> Output {
+    async fn run(&self, args: Value, ctx: &Context) -> Output {
         let Some(chat) = self.sync.chat_id() else {
             return Output::error("No checklist is on in this session (the person turns one on with /checklist).");
         };
@@ -47,11 +47,32 @@ impl Tool for CheckTool {
         let done = args.get("done").and_then(Value::as_bool) != Some(false);
         let note = args.get("note").and_then(Value::as_str);
         match self.sync.arena().tick(&chat, item, done, note, "model").await {
-            Ok(Some(run)) => Output::ok(run.text()),
-            Ok(None) => Output::error("No checklist is on in this session (the person turns one on with /checklist)."),
+            Ok(Some(run)) => {
+                keep(&ctx.plan, Some(&run));
+                Output::ok(run.text())
+            }
+            Ok(None) => {
+                keep(&ctx.plan, None);
+                Output::error("No checklist is on in this session (the person turns one on with /checklist).")
+            }
             Err(e) => Output::error(e.to_string()),
         }
     }
+}
+
+/// What Arena said of the checklist on, kept beside the plan: the model's reminders, its compactions and the bars
+/// read it there (none: it is off).
+pub fn keep(book: &ca_tools::plan::PlanBook, run: Option<&Run>) {
+    book.set_checklist(run.map(|r| {
+        ca_tools::plan::Checklist {
+            name: r.name.clone(),
+            items: r
+                .items
+                .iter()
+                .map(|i| ca_tools::plan::ChecklistItem { number: i.number, text: i.text.clone(), done: i.done })
+                .collect(),
+        }
+    }));
 }
 
 fn pick<'a>(lists: &'a [Checklist], which: &str) -> Option<&'a Checklist> {
@@ -100,12 +121,15 @@ pub async fn command(rest: &str, p: &mut Prepared) -> String {
                 if let Some(c) = sync.chat_id() {
                     arena.stop_checklist(&c).await.map_err(e)?;
                 }
+                keep(&p.agent.ctx.plan, None);
                 Ok("The checklist is off.".into())
             }
             w @ ("tick" | "untick") => {
                 let n: u32 = more.parse().map_err(|_| format!("/checklist {w} N: the item's number."))?;
                 let chat = sync.chat_id().ok_or("No checklist is on in this session.")?;
-                match arena.tick(&chat, n, w == "tick", None, "person").await.map_err(e)? {
+                let run = arena.tick(&chat, n, w == "tick", None, "person").await.map_err(e)?;
+                keep(&p.agent.ctx.plan, run.as_ref());
+                match run {
                     Some(r) => Ok(r.text()),
                     None => Err("No checklist is on in this session.".into()),
                 }
@@ -177,6 +201,7 @@ pub async fn turn_on(p: &mut Prepared, id: &str) -> Result<Run, String> {
         .ok_or("This session has no chat in Arena yet: say something first, then turn the checklist on.")?;
     let run: Run =
         sync.arena().start_checklist(&chat, id).await.map_err(|e| e.to_string())?.ok_or("Arena did not turn it on.")?;
+    keep(&p.agent.ctx.plan, Some(&run));
     p.agent.note(format!("(Code Arena: {INSTRUCTIONS})\n\n{}", run.text()));
     Ok(run)
 }
@@ -186,6 +211,7 @@ pub async fn remind(p: &mut Prepared) {
     let Some(sync) = p.sync.clone() else { return };
     let Some(chat) = sync.chat_id() else { return };
     if let Ok(Some(run)) = sync.arena().checklist_run(&chat).await {
+        keep(&p.agent.ctx.plan, Some(&run));
         p.agent.note(format!("(Code Arena: {INSTRUCTIONS})\n\n{}", run.text()));
     }
 }

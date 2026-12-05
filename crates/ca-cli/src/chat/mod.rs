@@ -310,6 +310,9 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             None => web(w, &mut p, app, ui).await?,
         }
     }
+    if let Some(left) = session::plan_left(&p) {
+        ui.say(&ui.yellow(&session::plan_left_line(&left)));
+    }
     ui.say(&ui.dim("/help for the commands. Ctrl+C stops a turn; Ctrl+D leaves."));
 
     let mut ended = match &p.agent.ctx.jobs {
@@ -332,14 +335,10 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
 
     loop {
         let mut carry_on = false;
-        let line = if let Some(f) = first.take().or_else(|| after_turn.pop_front()) {
-            ui.say(&format!("{PROMPT}{f}"));
-            f
-        } else if let Some(said) = p.said_next.take() {
-            // A command's words to the agent (a plan's review), as the person's next message.
-            carry_on = true;
-            ui.say(&ui.dim(&format!("{PROMPT}{said}")));
-            said
+        let line = if let Some((l, carried)) = queued(&mut first, &mut after_turn, &mut p.said_next) {
+            carry_on = carried;
+            ui.say(&if carried { ui.dim(&format!("{PROMPT}{l}")) } else { format!("{PROMPT}{l}") });
+            l
         } else if let Ok(j) = ended.try_recv() {
             carry_on = true;
             job_note(&j, ui)
@@ -436,6 +435,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         let jobs = p.agent.ctx.jobs.clone();
         let skip = p.agent.skip.clone();
         let live = p.agent.policy.live().cloned();
+        // A plan's review, a goal's next turn, a job's end: the session's own turn begins with what the plan has open.
+        p.agent.by_itself = carry_on;
         let result = {
             let turn = p.agent.turn(&message, &mut progress);
             tokio::pin!(turn);
@@ -1694,9 +1695,34 @@ fn answer_of(k: KeyEvent) -> Answer {
     }
 }
 
+/// What comes next before the person types: a line given at the start or typed while a turn ran (the person's),
+/// then a command's words to the agent, a plan's review (the session's own, `true`: its turn begins with what the
+/// plan has open).
+fn queued(
+    first: &mut Option<String>,
+    after_turn: &mut std::collections::VecDeque<String>,
+    said_next: &mut Option<String>,
+) -> Option<(String, bool)> {
+    if let Some(f) = first.take().or_else(|| after_turn.pop_front()) {
+        return Some((f, false));
+    }
+    said_next.take().map(|s| (s, true))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_persons_lines_go_first_and_only_the_sessions_own_words_are_carried() {
+        let mut first = Some("fix the parser".to_string());
+        let mut after: std::collections::VecDeque<String> = ["/plan".to_string()].into();
+        let mut said = Some("Approved: carry out the plan.".to_string());
+        assert_eq!(queued(&mut first, &mut after, &mut said), Some(("fix the parser".into(), false)));
+        assert_eq!(queued(&mut first, &mut after, &mut said), Some(("/plan".into(), false)));
+        assert_eq!(queued(&mut first, &mut after, &mut said), Some(("Approved: carry out the plan.".into(), true)));
+        assert_eq!(queued(&mut first, &mut after, &mut said), None);
+    }
 
     #[test]
     fn a_question_takes_y_a_or_no() {

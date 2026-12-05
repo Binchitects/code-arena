@@ -44,7 +44,9 @@ CREATE TABLE sessions (
   goals TEXT,
   goals_sent INTEGER NOT NULL DEFAULT 1,
   parent TEXT,
-  parent_seq INTEGER
+  parent_seq INTEGER,
+  held TEXT,
+  plan_left_off TEXT
 );
 CREATE INDEX sessions_by_folder ON sessions(folder, updated DESC);
 CREATE TABLE messages (
@@ -129,6 +131,11 @@ const ADDED: &[(&str, &str, &str)] = &[
     // found without reading every kept text. A row without them (kept before them) is never taken for another.
     ("results", "len", "INTEGER"),
     ("results", "hash", "INTEGER"),
+    // The process the session is open in (what `Store::hold` was given), so another session of the folder does not
+    // offer its plan as one left.
+    ("sessions", "held", "TEXT"),
+    // The session whose plan this one was offered and set aside (dismissed, or carried on): not offered again.
+    ("sessions", "plan_left_off", "TEXT"),
 ];
 
 /// What `add_missing` adds beside the columns: their index.
@@ -158,6 +165,21 @@ fn add_missing(db: &Connection) -> Result<()> {
     }
     db.execute_batch(ADDED_INDEXES)?;
     Ok(())
+}
+
+/// The most plans left a folder's sessions are looked through for one to offer.
+pub const PLANS_LEFT: usize = 20;
+
+/// A plan another session of the folder left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanLeft {
+    pub session: String,
+    /// When that session was last worked in (milliseconds since 1970).
+    pub updated: i64,
+    /// The plan, as the session keeps it (JSON).
+    pub plan: String,
+    /// What holds that session open (`Store::hold`), when something does or did and did not let go.
+    pub held: Option<String>,
 }
 
 /// Where a session stands with its chat in Arena.
@@ -844,16 +866,39 @@ impl Store {
         Ok(())
     }
 
-    /// The last plan another session of the folder left (with its session and when), for `/plan resume`.
-    pub fn plan_left(&self, folder: &str, except: &str) -> Result<Option<(String, i64, String)>> {
+    /// The plans other sessions of the folder left, the latest first (at most [`PLANS_LEFT`]), with what holds
+    /// each session open, for `/plan resume` and the offer of a new session.
+    pub fn plans_left(&self, folder: &str, except: &str) -> Result<Vec<PlanLeft>> {
+        let mut q = self.db.prepare(
+            "SELECT id, updated, plan, held FROM sessions WHERE folder = ?1 AND id <> ?2 AND plan IS NOT NULL ORDER BY updated DESC LIMIT ?3",
+        )?;
+        let rows = q.query_map(params![folder, except, PLANS_LEFT as i64], |r| {
+            Ok(PlanLeft { session: r.get(0)?, updated: r.get(1)?, plan: r.get(2)?, held: r.get(3)? })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// The session is open in the process `by` (none: no longer): the process lets go of any other it held.
+    pub fn hold(&self, id: &str, by: Option<&str>) -> Result<()> {
+        if let Some(b) = by {
+            self.db.execute("UPDATE sessions SET held = NULL WHERE held = ?1 AND id <> ?2", params![b, id])?;
+        }
+        self.db.execute("UPDATE sessions SET held = ?2 WHERE id = ?1", params![id, by])?;
+        Ok(())
+    }
+
+    /// The session whose plan this one set aside, offered as left.
+    pub fn plan_left_off(&self, id: &str) -> Result<Option<String>> {
         Ok(self
             .db
-            .query_row(
-                "SELECT id, updated, plan FROM sessions WHERE folder = ?1 AND id <> ?2 AND plan IS NOT NULL ORDER BY updated DESC LIMIT 1",
-                params![folder, except],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?)
+            .query_row("SELECT plan_left_off FROM sessions WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?
+            .flatten())
+    }
+
+    pub fn set_plan_left_off(&self, id: &str, from: &str) -> Result<()> {
+        self.db.execute("UPDATE sessions SET plan_left_off = ?2 WHERE id = ?1", params![id, from])?;
+        Ok(())
     }
 
     /// The session kept with this chat, if there is one.
@@ -1096,8 +1141,20 @@ mod tests {
         assert!(s.plan_unsent(&a).expect("unsent").is_some());
         s.plan_sent(&a, Some("{\"title\":\"T2\"}")).expect("sent");
         assert!(s.plan_unsent(&a).expect("unsent").is_none());
-        assert_eq!(s.plan_left("/w", &b).expect("left").map(|x| x.0), Some(a.clone()));
-        assert!(s.plan_left("/w", &a).expect("left").is_none());
+        let left = |x: &str| s.plans_left("/w", x).expect("left").into_iter().map(|l| l.session).collect::<Vec<_>>();
+        assert_eq!(left(&b), vec![a.clone()]);
+        assert!(left(&a).is_empty());
+        // Held by a process, then by the same process's next session: the first is let go.
+        let c = s.create("/w", "m", "ask").expect("c");
+        s.hold(&a, Some("p1")).expect("hold");
+        assert_eq!(s.plans_left("/w", &b).expect("left")[0].held.as_deref(), Some("p1"));
+        s.hold(&c, Some("p1")).expect("hold");
+        assert_eq!(s.plans_left("/w", &b).expect("left")[0].held, None);
+        s.hold(&c, None).expect("let go");
+        // Set aside by a session: kept with it.
+        assert_eq!(s.plan_left_off(&b).expect("off"), None);
+        s.set_plan_left_off(&b, &a).expect("off");
+        assert_eq!(s.plan_left_off(&b).expect("off"), Some(a.clone()));
     }
 
     #[test]

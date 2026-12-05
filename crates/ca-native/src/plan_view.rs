@@ -73,6 +73,8 @@ impl Plan {
 /// The plan an earlier session of this folder left unfinished.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Left {
+    /// The session that left it: what a dismissal names.
+    pub session: String,
     pub title: String,
     pub done: u64,
     pub total: u64,
@@ -122,6 +124,7 @@ pub fn plan_of(m: &Value) -> Option<Plan> {
 pub fn left_of(m: &Value) -> Option<Left> {
     let l = m["plan_left"].as_object()?;
     Some(Left {
+        session: l.get("session").and_then(Value::as_str).unwrap_or("").to_string(),
         title: l.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
         done: l.get("done").and_then(Value::as_u64).unwrap_or(0),
         total: l.get("total").and_then(Value::as_u64).unwrap_or(0),
@@ -192,7 +195,7 @@ pub fn state(ui: Ui) -> PlanState {
 }
 
 /// Sends a request that changes the plan, unless an answer is being written (then says why).
-fn between_turns(ui: Ui, send: &Send, m: Value) {
+pub(crate) fn between_turns(ui: Ui, send: &Send, m: Value) {
     if ui.running.get_untracked() {
         toast::info(ui, BUSY);
     } else {
@@ -552,7 +555,7 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             }
             false
         }
-        "plan_undo" | "plan_resume" | "plan_clear" | "plan_review" => {
+        "plan_undo" | "plan_resume" | "plan_clear" | "plan_review" | "plan_left_dismiss" => {
             match (m["text"].as_str(), m["error"].as_str()) {
                 (_, Some(e)) => {
                     toast::error(ui, e);
@@ -605,8 +608,9 @@ mod tests {
 
     #[test]
     fn the_plan_an_earlier_session_left_is_read() {
-        let m = json!({"type": "tasks", "plan": null, "plan_left": {"title": "Old", "done": 1, "total": 3}});
-        assert_eq!(left_of(&m), Some(Left { title: "Old".into(), done: 1, total: 3 }));
+        let m = json!({"type": "tasks", "plan": null,
+            "plan_left": {"session": "s1", "title": "Old", "done": 1, "total": 3}});
+        assert_eq!(left_of(&m), Some(Left { session: "s1".into(), title: "Old".into(), done: 1, total: 3 }));
         assert_eq!(left_of(&tasks()), None);
     }
 }

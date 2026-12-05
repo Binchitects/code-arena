@@ -5,6 +5,7 @@ import { createStore, produce } from "solid-js/store";
 import { type Mode as CallsMode, type Tool, callOf, modeOf as callsModeOf, storedCalls } from "./calls";
 import { Asked, type Mode, modeOf } from "./mode";
 import { listedModels } from "./models";
+import { PLAN_REPLIES, planReply } from "./replies";
 
 export type { Tool };
 
@@ -89,6 +90,10 @@ export type PlanStep = { number: number; title: string; status: string; check?: 
 export type Tasks = {
   plan?: { title: string; steps: PlanStep[]; review?: string } | null;
   goal?: { text: string; status: string; turns: number } | null;
+  /** The plan an earlier session of the folder left unfinished, while this one has none of its own. */
+  plan_left?: { session: string; title: string; done: number; total: number } | null;
+  /** The checklist on in the session's chat, as the session last heard of it. */
+  checklist?: { name: string; done: number; total: number; items: { number: number; text: string; done: boolean }[] } | null;
   waiting: number;
   jobs: { id: number; command: string; running: boolean; exit?: number | null; background: boolean; status?: string }[];
 };
@@ -186,7 +191,14 @@ function onMessage(m: any): void {
       if (detail.open) send({ type: "context" });
       break;
     case "tasks":
-      setTasks({ plan: m.plan ?? null, goal: m.goal ?? null, waiting: m.waiting ?? 0, jobs: m.jobs ?? [] });
+      setTasks({
+        plan: m.plan ?? null,
+        goal: m.goal ?? null,
+        plan_left: m.plan_left ?? null,
+        checklist: m.checklist ?? null,
+        waiting: m.waiting ?? 0,
+        jobs: m.jobs ?? [],
+      });
       break;
     case "context_detail":
       setDetail("data", m);
@@ -271,6 +283,12 @@ function onMessage(m: any): void {
     case "behind":
       send({ type: "state" });
       break;
+    default:
+      // A plan request's reply: carried on, or why not (another session's plan open, done, unreadable).
+      if ((PLAN_REPLIES as readonly string[]).includes(m.type)) {
+        const said = planReply(m);
+        if (said) setItems(produce((l) => void l.push(said)));
+      }
   }
 }
 

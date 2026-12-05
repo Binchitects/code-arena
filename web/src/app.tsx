@@ -518,9 +518,11 @@ function Thread() {
 
 const STEP_MARK: Record<string, string> = { done: "✓", doing: "◐", blocked: "✗", todo: "○" };
 
-/** Slim bars above the box while there is something to show: the plan, the goal, the jobs. */
+/** Slim bars above the box while there is something to show: the plan (or one an earlier session left), the
+ * checklist, the goal, the jobs. */
 function Bars() {
   const [planOpen, setPlanOpen] = createSignal(false);
+  const [listOpen, setListOpen] = createSignal(false);
   const done = () => tasks.plan?.steps.filter((s) => s.status === "done").length ?? 0;
   const running = () => tasks.jobs.filter((j) => j.running);
   return (
@@ -545,6 +547,54 @@ function Bars() {
                   {(s) => (
                     <li classList={{ [s.status]: true }}>
                       <span class="mark">{STEP_MARK[s.status] ?? "○"}</span> {s.title}
+                    </li>
+                  )}
+                </For>
+              </ol>
+            </Show>
+          </div>
+        )}
+      </Show>
+      <Show when={!tasks.plan && tasks.plan_left}>
+        {(l) => (
+          <div class="bar">
+            <div class="bar-line static">
+              <strong>Plan</strong>
+              <span class="muted">
+                {" "}
+                An earlier session left “{l().title}”, {l().done} of {l().total} steps done.
+              </span>
+              <span class="grow" />
+              <button class="small" disabled={session.running} onClick={() => send({ type: "plan_resume" })}>
+                Carry on with the plan
+              </button>
+              <button class="small" onClick={() => send({ type: "plan_left_dismiss", session: l().session })}>
+                Not now
+              </button>
+            </div>
+          </div>
+        )}
+      </Show>
+      <Show when={tasks.checklist}>
+        {(c) => (
+          <div class="bar">
+            <button class="bar-line" aria-expanded={listOpen()} onClick={() => setListOpen(!listOpen())}>
+              <span class="chevron">{listOpen() ? "▾" : "▸"}</span>
+              <strong>Checklist</strong> {c().name}
+              <span class="muted">
+                {" "}
+                · {c().done} of {c().total} ticked
+              </span>
+              <span class="progress" aria-hidden="true">
+                <span style={{ width: `${(100 * c().done) / Math.max(1, c().total)}%` }} />
+              </span>
+            </button>
+            <Show when={listOpen()}>
+              <ol class="steps">
+                <For each={c().items}>
+                  {(i) => (
+                    <li classList={{ done: i.done, todo: !i.done }}>
+                      <span class="mark">{i.done ? STEP_MARK.done : STEP_MARK.todo}</span> {i.text}
                     </li>
                   )}
                 </For>

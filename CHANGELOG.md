@@ -182,6 +182,31 @@ Farzan Arena 8.4.2's scope locks: a session follows the scope its chat in Arena 
   Core Intel's tools (`Core-Intel-Scope`) instead of the `coreIntel.scope` setting, which still holds for a chat that
   has none. A lock changed on the web is read as soon as Arena says the chat changed, or at the next turn while the
   session is answering.
+- The plan and the checklist keep up with the work, as qwen-code keeps its todo list. While either has items
+  open, the model is reminded of them (a short line of the open items, at most six of each, then "+N more")
+  after the tool results of every third step and at the start of a turn the session begins by itself (a goal's
+  next turn, a plan's review, a job's end). The reminder is added after what was sent, never written into it,
+  so each request still begins with the one before it; the plan and the checklist are each counted from when
+  they were last shown, so ticking the checklist does not hold off the plan's reminder. The system prompt has a
+  short Task management part. A turn that ends with steps still doing or to do is sent back once to mark what
+  was done or say what is left, never twice, when it did work the plan was not brought up to date for. Work is
+  files written or a step's check run; reading, `goal_check`, a tick and a command that is no step's check are
+  not, and a refused plan change does not count as bringing it up to date. A turn that did not change the plan
+  is sent back only when the plan was changed in this session, a step's check ran, or the files written are an
+  open step's: an old plan taken up does not send back every small edit. This is an approximation: a command
+  that changes files but is no step's check is not seen as work. The plan tool's result, a refused change's
+  too, is the whole plan, a line a step once it is long (at most 8,000 characters, then the open steps that fit,
+  the one doing first, and "+N more steps not done"). A step whose check is a command is still done only once
+  that command passed.
+- A new session in a folder where an earlier session left a plan unfinished offers it, without carrying it on
+  by itself: a line with **Carry on with the plan** and **Not now** over the input in the native window and the
+  web page, a line naming `/plan resume` in the terminal. A session open in a running process is left out, so a
+  second session beside a live one does not copy its plan; Not now, or carrying it on, sets that plan aside for
+  the session (it is not offered again after the plan is cleared; `/plan resume` still takes it). The web page
+  says whether carrying it on worked, or why not.
+- The checklist on in the session shows over the input in the native window and the web page, as the plan
+  does (how many items are ticked; a click shows them), and goes with every compaction's summary; the bars are
+  told after each `checklist_check` and `run_steps` call.
 
 ## v0.8.0 (2026-12-01)
 

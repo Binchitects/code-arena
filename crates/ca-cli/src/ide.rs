@@ -434,8 +434,10 @@ impl Events for PageEvents {
         }
         send(&self.out, m);
         // The plan, a goal's check or a job changed with it: the bars are told at once.
-        if matches!(call.name, "plan" | "goal_check" | "run_shell" | "command_output" | "stop_command")
-            && let Some(sh) = &self.tasks
+        if matches!(
+            call.name,
+            "plan" | "run_steps" | "checklist_check" | "goal_check" | "run_shell" | "command_output" | "stop_command"
+        ) && let Some(sh) = &self.tasks
         {
             send(&self.out, tasks(sh));
         }
@@ -1033,6 +1035,14 @@ enum How {
     Late,
     /// The session says it itself (`said_next`): a plan's review, a goal's next turn.
     Carried,
+}
+
+impl How {
+    /// The session's own turn (a plan's review, a goal's next turn): it begins with what the plan has open. What
+    /// the person sent, in time or late, does not.
+    fn by_itself(self) -> bool {
+        self == How::Carried
+    }
 }
 
 /// What the session runs next by itself, when nothing waits to be answered: first what the person sent too late
@@ -1667,6 +1677,8 @@ async fn turn(
     let mut events = PageEvents::new(out.clone(), Some(sh.clone()));
     let result = {
         p.agent.attached = std::mem::take(&mut sent.attached);
+        // A plan's review, a goal's next turn: the session's own turn begins with what the plan has open.
+        p.agent.by_itself = how.by_itself();
         let running = p.agent.turn(&message, &mut events);
         tokio::pin!(running);
         loop {
@@ -2203,6 +2215,7 @@ mod tests {
         assert!(inbox.lock().expect("lock").is_empty(), "taken out: the turn's first step does not read it again");
         assert!(said.is_some(), "what the session says next waits its turn");
         assert_eq!(next_turn(&mut said, &inbox), Some(("Goal (turn 2): make it pass".into(), How::Carried)));
+        assert!(How::Carried.by_itself() && !How::Late.by_itself() && !How::Typed.by_itself());
         assert_eq!(next_turn(&mut said, &inbox), None, "then the faces are listened to again");
     }
 
