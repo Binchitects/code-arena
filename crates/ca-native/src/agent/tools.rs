@@ -472,7 +472,8 @@ fn line(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
         |c: &super::diffs::Total| (c.path.clone(), c.added, c.removed),
         move |c| edit_chip(ui, chip_send.clone(), c),
     )
-    .style(|s| s.gap(4.0).flex_shrink(0.0_f32));
+    // Cut well before the line's words, which say what the calls did: its files' names, down to their counts.
+    .style(|s| s.gap(4.0).min_width(0.0).flex_shrink(16.0_f32));
     let to_commands = crate::widgets::tip::tooltip(
         terminal_icon(ui, move || {
             if let Some((p, n)) = command.get_untracked()
@@ -487,8 +488,13 @@ fn line(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
     let head = h_stack((
         dyn_container(move || shown.get().1, |o| icon(if o { "chevron-down" } else { "chevron-right" }, 16.0)),
         dyn_container(move || one.get(), |name| icon(name, 14.0)),
+        // Cut, its words keep their start ("Read 1 file, e…"): some 6 px a letter, up to 96.
         label(move || said.with(|w| w.0.clone())).style(move |s| {
-            s.text_ellipsis().min_width(0.0).flex_shrink(1.0_f32).apply_if(said.with(|w| w.0.is_empty()), |s| s.hide())
+            let least = said.with(|w| (w.0.chars().count() as f64 * 6.0).min(96.0));
+            s.text_ellipsis()
+                .min_width(least)
+                .flex_shrink(1.0_f32)
+                .apply_if(said.with(|w| w.0.is_empty()), |s| s.hide())
         }),
         // Where it stands, drawn whole (its words are cut first): words and, when it failed, an icon, never a colour
         // alone.
@@ -583,10 +589,12 @@ fn edit_chip(ui: Ui, send: Send, f: super::diffs::Total) -> impl IntoView {
     let name = f.path.rsplit('/').next().unwrap_or(&f.path).to_string();
     let (plus, minus) = super::diffs::counts(f.added, f.removed);
     let tip = format!("Compare {} ({})", calls::chip_words(&f), f.path);
+    // Cut, it keeps its icon and its counts (about 7 px a digit at its size, with its gaps, padding and border).
+    let least = 36.0 + 7.0 * (plus.chars().count() + minus.chars().count()) as f64;
     crate::widgets::tip::tooltip(
         h_stack((
             icon(if f.created { "new-file" } else { "file" }, 12.0),
-            label(move || name.clone()),
+            label(move || name.clone()).style(|s| s.text_ellipsis().min_width(0.0).flex_shrink(1.0_f32)),
             label(move || plus.clone()).style(move |s| s.color(t.get().added_fg)),
             label(move || minus.clone()).style(move |s| s.color(t.get().removed_fg)),
         ))
@@ -600,6 +608,7 @@ fn edit_chip(ui: Ui, send: Send, f: super::diffs::Total) -> impl IntoView {
             let c = t.get();
             s.gap(4.0)
                 .items_center()
+                .min_width(0.0)
                 .font_size(12.0)
                 .padding_horiz(5.0)
                 .border(1.0)
@@ -614,6 +623,7 @@ fn edit_chip(ui: Ui, send: Send, f: super::diffs::Total) -> impl IntoView {
             label(move || tip.clone())
         },
     )
+    .style(move |s| s.min_width(least).flex_shrink(1.0_f32))
 }
 
 /// A signal of the view being built (gone with it).
