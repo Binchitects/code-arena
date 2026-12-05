@@ -60,6 +60,8 @@ CREATE TABLE messages (
   details TEXT,
   usage TEXT,
   rating TEXT,
+  rating_sent TEXT,
+  rating_inherited INTEGER,
   PRIMARY KEY (session, seq)
 ) WITHOUT ROWID;
 CREATE INDEX messages_by_turn ON messages(session, turn);
@@ -136,6 +138,11 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("sessions", "held", "TEXT"),
     // The session whose plan this one was offered and set aside (dismissed, or carried on): not offered again.
     ("sessions", "plan_left_off", "TEXT"),
+    // The rating Arena has of that answer, as it was last sent (none: none there): a rating that differs is sent.
+    ("messages", "rating_sent", "TEXT"),
+    // A rating a fork took with the messages, untouched since: the session it came from has it in Arena (or sends it
+    // there), so the fork never does, even to a chat made after its own was deleted.
+    ("messages", "rating_inherited", "INTEGER"),
 ];
 
 /// What `add_missing` adds beside the columns: their index.
@@ -467,6 +474,10 @@ impl Store {
     /// A fork: a new session in the same folder with this one's messages before `before` (all of them: `None`), its
     /// summaries, results kept aside, plan and goals. It has no chat in Arena yet (its own is made when it syncs, with
     /// all of it); the session it came from stays as it was. The new id.
+    ///
+    /// The ratings it takes are shown and counted as they were, but are the session's it came from: that session
+    /// sends each to Arena (once, to its own chat), so the fork never sends them, and none shares the chat (the
+    /// person was offered to share the other one). A rating changed in the fork is the fork's, sent to its chat.
     pub fn fork(&self, id: &str, before: Option<i64>) -> Result<String> {
         let s = self.summary(id)?;
         let cut = before.unwrap_or(s.messages).clamp(0, s.messages);
@@ -476,6 +487,18 @@ impl Store {
             "INSERT INTO messages (session, seq, turn, role, body, at, details, usage, rating) SELECT ?2, seq, turn, role, body, at, details, usage, rating FROM messages WHERE session = ?1 AND seq < ?3",
             params![id, new, cut],
         )?;
+        let rated: Vec<(i64, String)> = {
+            let mut q = tx.prepare("SELECT seq, rating FROM messages WHERE session = ?1 AND rating IS NOT NULL")?;
+            q.query_map([&new], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        for (seq, rating) in rated {
+            let mut r: serde_json::Value = serde_json::from_str(&rating)?;
+            r["share"] = serde_json::Value::Bool(false);
+            tx.execute(
+                "UPDATE messages SET rating = ?3, rating_sent = ?3, rating_inherited = 1 WHERE session = ?1 AND seq = ?2",
+                params![new, seq, r.to_string()],
+            )?;
+        }
         tx.execute(
             "INSERT INTO messages_text (text, session, seq) SELECT text, ?2, seq FROM messages_text WHERE session = ?1 AND seq < ?3",
             params![id, new, cut],
@@ -502,16 +525,17 @@ impl Store {
         Ok(new)
     }
 
-    /// What the turn just ended used (`{prompt, cached, completion, ms, model, cost?}`), kept on the session's last
-    /// message when it is the model's: the answer's footer, shown again after a reload. Nothing when the last
-    /// message is another's.
-    pub fn set_usage(&self, id: &str, usage: &serde_json::Value) -> Result<()> {
-        self.db.execute(
-            "UPDATE messages SET usage = ?2 WHERE session = ?1 AND role = 'assistant'
-               AND seq = (SELECT MAX(seq) FROM messages WHERE session = ?1)",
-            params![id, usage.to_string()],
+    /// What the turn just ended used (`{prompt, cached, completion, ms, tools_ms?, wait_ms?, model, cost?}`), kept on
+    /// the model's last message after the turn's request (kept as message `request`): the answer's footer, shown
+    /// again after a reload. Whether it was kept: a turn the model said nothing in (stopped at once) has no message of
+    /// the model's to keep it on.
+    pub fn set_usage(&self, id: &str, request: i64, usage: &serde_json::Value) -> Result<bool> {
+        let changed = self.db.execute(
+            "UPDATE messages SET usage = ?3 WHERE session = ?1 AND seq = (SELECT MAX(seq) FROM messages
+               WHERE session = ?1 AND role = 'assistant' AND seq > ?2)",
+            params![id, request, usage.to_string()],
         )?;
-        Ok(())
+        Ok(changed > 0)
     }
 
     /// What the turns of messages `from` on used, by the place of the message each is kept on.
@@ -530,9 +554,11 @@ impl Store {
 
     /// The person's rating of the answer kept as message `seq` (`{up, reason?, comment?, share?}`; none: taken
     /// back), shown again after a reload. Only a message of the model's takes one.
+    /// A fork's rating changed is its own from then on.
     pub fn set_rating(&self, id: &str, seq: i64, rating: Option<&serde_json::Value>) -> Result<()> {
         self.db.execute(
-            "UPDATE messages SET rating = ?3 WHERE session = ?1 AND seq = ?2 AND role = 'assistant'",
+            "UPDATE messages SET rating = ?3, rating_inherited = CASE WHEN rating IS ?3 THEN rating_inherited END
+               WHERE session = ?1 AND seq = ?2 AND role = 'assistant'",
             params![id, seq, rating.map(|r| r.to_string())],
         )?;
         Ok(())
@@ -560,6 +586,49 @@ impl Store {
             out.insert(seq, serde_json::from_str(&rating)?);
         }
         Ok(out)
+    }
+
+    /// The ratings Arena does not have as they are now, of answers it has: each answer's place, its id in Arena and
+    /// the rating to send (none: taken back, to take back there too).
+    pub fn ratings_unsent(&self, id: &str) -> Result<Vec<(i64, String, Option<serde_json::Value>)>> {
+        let mut q = self.db.prepare(
+            "SELECT seq, arena, rating FROM messages WHERE session = ?1 AND arena IS NOT NULL
+               AND rating IS NOT rating_sent ORDER BY seq",
+        )?;
+        let rows = q.query_map(params![id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (seq, arena, rating) = row?;
+            out.push((seq, arena, rating.map(|r| serde_json::from_str(&r)).transpose()?));
+        }
+        Ok(out)
+    }
+
+    /// What Arena has now of the rating of the answer kept as message `seq`: the rating sent (none: none there). A
+    /// rating changed while it was sent differs from it, and is sent next.
+    pub fn rating_sent(&self, id: &str, seq: i64, sent: Option<&serde_json::Value>) -> Result<()> {
+        self.db.execute(
+            "UPDATE messages SET rating_sent = ?3 WHERE session = ?1 AND seq = ?2",
+            params![id, seq, sent.map(|r| r.to_string())],
+        )?;
+        Ok(())
+    }
+
+    /// How many of the session's answers were rated up, and how many down.
+    pub fn rating_counts(&self, id: &str) -> Result<(usize, usize)> {
+        let mut q = self.db.prepare("SELECT rating FROM messages WHERE session = ?1 AND rating IS NOT NULL")?;
+        let rows = q.query_map(params![id], |r| r.get::<_, String>(0))?;
+        let (mut up, mut down) = (0, 0);
+        for row in rows {
+            match serde_json::from_str::<serde_json::Value>(&row?)?["up"].as_bool() {
+                Some(true) => up += 1,
+                Some(false) => down += 1,
+                None => {}
+            }
+        }
+        Ok((up, down))
     }
 
     /// The session a fork was made from, and how many of its messages it took.
@@ -689,11 +758,13 @@ impl Store {
         Ok(())
     }
 
-    /// The chat is gone (deleted in Arena): what the session sent there is forgotten, so it goes again to a new one.
+    /// The chat is gone (deleted in Arena): what the session sent there is forgotten, so it goes again to a new one,
+    /// its ratings too (a fork's taken ratings were never sent there, and are not sent).
     pub fn forget_chat(&self, id: &str) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
         tx.execute("UPDATE sessions SET chat = NULL, chat_stamp = NULL, chat_branch = 0 WHERE id = ?1", [id])?;
         tx.execute("UPDATE messages SET arena = NULL WHERE session = ?1", [id])?;
+        tx.execute("UPDATE messages SET rating_sent = NULL WHERE session = ?1 AND rating_inherited IS NOT 1", [id])?;
         tx.execute("UPDATE compactions SET sent = 0 WHERE session = ?1", [id])?;
         tx.commit()?;
         Ok(())
@@ -979,9 +1050,110 @@ mod tests {
         s.set_rating(&id, 0, Some(&down)).expect("rate");
         assert_eq!(s.ratings(&id, 0).expect("ratings").into_iter().collect::<Vec<_>>(), [(3, down.clone())]);
         let fork = s.fork(&id, None).expect("fork");
-        assert_eq!(s.ratings(&fork, 0).expect("ratings")[&3], down);
+        let taken = serde_json::json!({"up": false, "reason": "wrong", "share": false});
+        assert_eq!(s.ratings(&fork, 0).expect("ratings")[&3], taken);
         s.set_rating(&id, 3, None).expect("take back");
         assert!(s.ratings(&id, 0).expect("ratings").is_empty());
+    }
+
+    #[test]
+    fn a_rating_that_differs_from_what_arena_has_waits_to_be_sent_and_the_counts_say_each_side() {
+        let s = Store::in_memory().expect("store");
+        let id = s.create("/w", "m", "ask").expect("create");
+        turn(&s, &id, 1);
+        turn(&s, &id, 2);
+        let (up, down) = (serde_json::json!({"up": true}), serde_json::json!({"up": false, "reason": "wrong"}));
+        s.set_rating(&id, 3, Some(&up)).expect("rate");
+        s.set_rating(&id, 7, Some(&down)).expect("rate");
+        assert_eq!(s.rating_counts(&id).expect("counts"), (1, 1));
+        // Not in Arena yet: nothing to send.
+        assert!(s.ratings_unsent(&id).expect("unsent").is_empty());
+        s.mark_sent(&id, &[(3, "a3".into())]).expect("sent");
+        assert_eq!(s.ratings_unsent(&id).expect("unsent"), [(3, "a3".to_string(), Some(up.clone()))]);
+        s.rating_sent(&id, 3, Some(&up)).expect("sent");
+        assert!(s.ratings_unsent(&id).expect("unsent").is_empty());
+        // Changed, then taken back: what Arena has differs, and taking back is sent as none.
+        s.set_rating(&id, 3, Some(&down)).expect("rate");
+        assert_eq!(s.ratings_unsent(&id).expect("unsent")[0].2, Some(down.clone()));
+        s.set_rating(&id, 3, None).expect("take back");
+        assert_eq!(s.ratings_unsent(&id).expect("unsent"), [(3, "a3".to_string(), None)]);
+        s.rating_sent(&id, 3, None).expect("sent");
+        assert!(s.ratings_unsent(&id).expect("unsent").is_empty());
+        // A rating given and taken back before it was sent is nothing to send.
+        s.mark_sent(&id, &[(7, "a7".into())]).expect("sent");
+        s.set_rating(&id, 7, None).expect("take back");
+        assert!(s.ratings_unsent(&id).expect("unsent").is_empty());
+        assert_eq!(s.rating_counts(&id).expect("counts"), (0, 0));
+    }
+
+    #[test]
+    fn a_forks_ratings_are_the_parents_never_sent_by_it_nor_shared_until_it_changes_one() {
+        let s = Store::in_memory().expect("store");
+        let id = s.create("/w", "m", "ask").expect("create");
+        turn(&s, &id, 1);
+        turn(&s, &id, 2);
+        // One rating Arena has from this session, one it does not have yet: each goes from here, and only from here.
+        let shared = serde_json::json!({"up": true, "share": true});
+        s.set_rating(&id, 3, Some(&shared)).expect("rate");
+        s.rating_sent(&id, 3, Some(&shared)).expect("sent");
+        s.set_rating(&id, 7, Some(&serde_json::json!({"up": false, "share": true}))).expect("rate");
+        let fork = s.fork(&id, None).expect("fork");
+        s.mark_sent(&fork, &[(3, "b3".into()), (7, "b7".into())]).expect("sent");
+        assert!(s.ratings_unsent(&fork).expect("unsent").is_empty(), "the fork sends none of them");
+        // Shown and counted as they were, and none shares the chat.
+        let kept = s.ratings(&fork, 0).expect("ratings");
+        assert_eq!(kept[&3], serde_json::json!({"up": true, "share": false}));
+        assert_eq!(kept[&7], serde_json::json!({"up": false, "share": false}));
+        assert_eq!(s.rating_counts(&fork).expect("counts"), (1, 1));
+        // Its chat deleted and made again: still not the fork's to send.
+        s.forget_chat(&fork).expect("forget");
+        s.mark_sent(&fork, &[(3, "c3".into()), (7, "c7".into())]).expect("sent");
+        assert!(s.ratings_unsent(&fork).expect("unsent").is_empty());
+        // Changed in the fork: the fork's own, sent to its chat as the person said it.
+        let down = serde_json::json!({"up": false, "reason": "wrong", "share": false});
+        s.set_rating(&fork, 3, Some(&down)).expect("rate");
+        assert_eq!(s.ratings_unsent(&fork).expect("unsent"), [(3, "c3".to_string(), Some(down.clone()))]);
+        s.rating_sent(&fork, 3, Some(&down)).expect("sent");
+        s.forget_chat(&fork).expect("forget");
+        s.mark_sent(&fork, &[(3, "d3".into()), (7, "d7".into())]).expect("sent");
+        assert_eq!(s.ratings_unsent(&fork).expect("unsent"), [(3, "d3".to_string(), Some(down))]);
+        assert_eq!(s.ratings_unsent(&id).expect("unsent"), [], "not in Arena from here yet");
+    }
+
+    #[test]
+    fn a_chat_deleted_in_arena_takes_its_ratings_with_it_so_they_go_again_to_the_next() {
+        let s = Store::in_memory().expect("store");
+        let id = s.create("/w", "m", "ask").expect("create");
+        turn(&s, &id, 1);
+        let up = serde_json::json!({"up": true, "share": false});
+        s.set_rating(&id, 3, Some(&up)).expect("rate");
+        s.mark_sent(&id, &[(3, "a3".into())]).expect("sent");
+        s.rating_sent(&id, 3, Some(&up)).expect("sent");
+        assert!(s.ratings_unsent(&id).expect("unsent").is_empty());
+        s.forget_chat(&id).expect("forget");
+        // Nothing to send until the answer is in the new chat, then the rating with it.
+        assert!(s.ratings_unsent(&id).expect("unsent").is_empty());
+        s.mark_sent(&id, &[(3, "n3".into())]).expect("sent");
+        assert_eq!(s.ratings_unsent(&id).expect("unsent"), [(3, "n3".to_string(), Some(up))]);
+    }
+
+    #[test]
+    fn a_turns_usage_goes_on_its_last_answer_even_before_a_result_and_none_without_an_answer() {
+        let s = Store::in_memory().expect("store");
+        let id = s.create("/w", "m", "ask").expect("create");
+        turn(&s, &id, 1);
+        // Stopped after a call: the result is the last message, the step that made the call takes the time.
+        s.append(&id, &Message::user("question 2"), true).expect("user");
+        let mut a = Message::assistant("");
+        a.tool_calls.push(ToolCall { id: "c9".into(), name: "read_file".into(), arguments: "{}".into() });
+        s.append(&id, &a, false).expect("call");
+        s.append(&id, &Message::tool("c9", "result"), false).expect("result");
+        assert!(s.set_usage(&id, 4, &serde_json::json!({"ms": 4000})).expect("usage"));
+        assert_eq!(s.usages(&id, 0).expect("usages")[&5], serde_json::json!({"ms": 4000}));
+        // Stopped before the model said anything: no answer of this turn takes it (nor the turn's before).
+        let three = s.append(&id, &Message::user("question 3"), true).expect("user");
+        assert!(!s.set_usage(&id, three, &serde_json::json!({"ms": 1000})).expect("usage"));
+        assert_eq!(s.usages(&id, 0).expect("usages").len(), 1);
     }
 
     #[test]
@@ -990,10 +1162,10 @@ mod tests {
         let id = s.create("/w", "m", "ask").expect("create");
         turn(&s, &id, 1);
         let used = serde_json::json!({"prompt": 8600, "cached": 6278, "completion": 1200, "ms": 12000, "model": "m"});
-        s.set_usage(&id, &used).expect("usage");
-        // A last message that is the person's takes none.
-        s.append(&id, &Message::user("question 2"), true).expect("user");
-        s.set_usage(&id, &serde_json::json!({"prompt": 1})).expect("usage");
+        s.set_usage(&id, 0, &used).expect("usage");
+        // A turn with no answer of the model's after its request takes none.
+        let two = s.append(&id, &Message::user("question 2"), true).expect("user");
+        s.set_usage(&id, two, &serde_json::json!({"prompt": 1})).expect("usage");
         let kept = s.usages(&id, 0).expect("usages");
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[&3], used);
@@ -1023,7 +1195,7 @@ mod tests {
             id
         };
         let s = Store::open(&path).expect("open again");
-        s.set_usage(&id, &serde_json::json!({"prompt": 5})).expect("usage");
+        s.set_usage(&id, 0, &serde_json::json!({"prompt": 5})).expect("usage");
         assert_eq!(s.usages(&id, 0).expect("usages")[&3]["prompt"], 5);
         assert_eq!(s.summary(&id).expect("summary").messages, 4);
         let _ = std::fs::remove_dir_all(&dir);

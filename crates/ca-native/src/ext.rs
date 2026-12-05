@@ -129,6 +129,7 @@ pub const MODULES: &[Module] = &[
     module!(agent::mentions),
     module!(agent::quotes),
     module!(agent::rating),
+    module!(agent::timer),
     module!(agent::ring),
     module!(agent::slash),
     module!(agent::tools_picker),

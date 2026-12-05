@@ -3,6 +3,7 @@
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { type Mode as CallsMode, type Tool, callOf, modeOf as callsModeOf, storedCalls } from "./calls";
+import { type Rating, type Usage, canRate, endLine, ratingOf, startedHere, storedEndLine } from "./answer";
 import { Asked, type Mode, modeOf } from "./mode";
 import { listedModels } from "./models";
 import { PLAN_REPLIES, planReply } from "./replies";
@@ -11,7 +12,19 @@ export type { Tool };
 
 export type Item =
   | { kind: "user"; text: string; q?: number }
-  | { kind: "assistant"; text: string; reasoning: string; tools: Tool[]; open?: boolean }
+  | {
+      kind: "assistant";
+      text: string;
+      reasoning: string;
+      tools: Tool[];
+      open?: boolean;
+      /** The question it answers (none: not known). */
+      q?: number;
+      /** What its turn used, on the turn's last answer once it ended (stopped or failed too). */
+      usage?: Usage;
+      /** The person's rating of it, on the turn's last answer. */
+      rating?: Rating;
+    }
   | { kind: "notice"; text: string }
   | { kind: "error"; text: string }
   | { kind: "queued"; text: string }
@@ -41,9 +54,24 @@ export type Session = {
   edition: string;
   version: string;
   lastTurn?: { ms: number; prompt: number; cached: number; completion: number };
+  /** When the running turn began (ms since the epoch), so a page that comes mid-turn counts from it. */
+  startedAt?: number;
+  /** Whether answers can be rated (always), and whether the chat is kept in Arena. */
+  rating: { can: boolean; arena: boolean };
 };
 
-type Stored = { role: string; text: string; tools: string[]; tool_calls?: Record<string, unknown>[]; q?: number | null };
+type Stored = {
+  role: string;
+  text: string;
+  tools: string[];
+  tool_calls?: Record<string, unknown>[];
+  q?: number | null;
+  usage?: Usage;
+  rating?: unknown;
+  /** How the turn ended, on its last message, and why when it failed. */
+  ended?: string | null;
+  error?: string | null;
+};
 
 export const [session, setSession] = createStore<Session>({
   connected: false,
@@ -58,6 +86,7 @@ export const [session, setSession] = createStore<Session>({
   terminals: false,
   edition: "",
   version: "",
+  rating: { can: false, arena: false },
 });
 
 export const [items, setItems] = createStore<Item[]>([]);
@@ -114,26 +143,65 @@ export function send(v: Record<string, unknown>): boolean {
   return true;
 }
 
-/** The answer being written: the last assistant item, made when there is none after the last message. */
-function current(list: Item[]): Extract<Item, { kind: "assistant" }> {
+type Answer = Extract<Item, { kind: "assistant" }>;
+
+/** The answer being written: the last assistant item, made when there is none after the last message (with the
+ * question it answers: the last one asked). */
+function current(list: Item[]): Answer {
   const last = list[list.length - 1];
   if (last?.kind === "assistant") return last;
-  const made: Item = { kind: "assistant", text: "", reasoning: "", tools: [] };
+  let q: number | undefined;
+  for (let i = list.length - 1; i >= 0 && q === undefined; i--) {
+    const x = list[i];
+    if (x.kind === "user") q = x.q;
+  }
+  const made: Item = { kind: "assistant", text: "", reasoning: "", tools: [], q };
   list.push(made);
-  return made as Extract<Item, { kind: "assistant" }>;
+  return made as Answer;
 }
 
-function fromStored(messages: Stored[], running = false): Item[] {
+/** The last answer of the last question (none: the model said nothing since it). */
+function lastAnswer(list: Item[]): Answer | undefined {
+  for (let i = list.length - 1; i >= 0; i--) {
+    const x = list[i];
+    if (x.kind === "user") return undefined;
+    if (x.kind === "assistant") return x;
+  }
+  return undefined;
+}
+
+/** The answer of question `q` its rating is kept on: the last of those after it. */
+function answerOf(list: Item[], q: number): Answer | undefined {
+  let found: Answer | undefined;
+  for (const x of list) if (x.kind === "assistant" && x.q === q) found = x;
+  return found;
+}
+
+/** Whether the answer at `i` is its turn's last: no other answer before the next question. */
+export function lastOfTurn(list: readonly Item[], i: number): boolean {
+  for (let j = i + 1; j < list.length; j++) {
+    if (list[j].kind === "user") return true;
+    if (list[j].kind === "assistant") return false;
+  }
+  return true;
+}
+
+export function fromStored(messages: Stored[], running = false): Item[] {
   const out: Item[] = [];
   for (const m of messages) {
     if (m.role === "user") {
-      if (m.text.startsWith("(Code Arena")) continue;
-      out.push({ kind: "user", text: m.text, q: m.q ?? undefined });
+      if (!m.text.startsWith("(Code Arena")) out.push({ kind: "user", text: m.text, q: m.q ?? undefined });
     } else if (m.role === "assistant") {
       const a = current(out);
       if (m.text) a.text += (a.text ? "\n\n" : "") + m.text;
       a.tools.push(...storedCalls(m, running));
+      if (m.usage) a.usage = m.usage;
+      const r = ratingOf(m.rating);
+      if (r) a.rating = r;
     }
+    // A turn's last message says how it ended, as its end said it when it came.
+    const line = storedEndLine(m);
+    if (line) out.push(line);
   }
   return out;
 }
@@ -165,6 +233,12 @@ function onMessage(m: any): void {
         thinking: m.thinking,
         models: m.models ?? [],
         context: m.context,
+        startedAt: m.running
+          ? m.turn_started_at !== undefined
+            ? startedHere(m.turn_started_at, m.now, Date.now())
+            : (session.startedAt ?? Date.now())
+          : undefined,
+        rating: canRate(m.rating),
       });
       setItems(fromStored(m.messages ?? [], !!m.running));
       asked.state();
@@ -208,7 +282,7 @@ function onMessage(m: any): void {
       setItems(produce((l) => void l.push({ kind: "user", text: m.text, q: m.q })));
       break;
     case "turn_start":
-      setSession("running", true);
+      setSession({ running: true, startedAt: startedHere(m.at, m.now, Date.now()) });
       break;
     case "text":
       setItems(produce((l) => void (current(l).text += m.delta)));
@@ -261,8 +335,8 @@ function onMessage(m: any): void {
     case "queued":
       setItems(produce((l) => void l.push({ kind: "queued", text: m.text })));
       break;
-    case "turn_end":
-      setSession("running", false);
+    case "turn_end": {
+      setSession({ running: false, startedAt: undefined });
       // A call not ended when its turn ended was interrupted.
       setItems(
         produce((l) => {
@@ -276,9 +350,28 @@ function onMessage(m: any): void {
           for (const x of l) if (x.kind === "ask" && !x.answer) x.answer = "gone";
         }),
       );
-      if (m.ok) setSession("lastTurn", { ms: m.ms, ...m.usage });
-      else if (m.stopped) setItems(produce((l) => void l.push({ kind: "notice", text: "Stopped." })));
-      else setItems(produce((l) => void l.push({ kind: "error", text: m.error ?? "The turn failed." })));
+      // Its time however it ended: under its last answer, else (the model said nothing) on the line saying it ended.
+      const answered = !!lastAnswer(items);
+      if (m.usage) {
+        setItems(
+          produce((l) => {
+            const a = lastAnswer(l);
+            if (a) a.usage = { model: m.model, ...m.usage };
+          }),
+        );
+        setSession("lastTurn", { ms: m.ms, ...m.usage });
+      }
+      const line = endLine(m.ok ? "ok" : m.stopped ? "stopped" : "failed", m.error, answered ? undefined : (m.usage?.ms ?? m.ms));
+      if (line) setItems(produce((l) => void l.push(line)));
+      break;
+    }
+    case "rated":
+      setItems(
+        produce((l) => {
+          const a = answerOf(l, m.q);
+          if (a) a.rating = ratingOf(m.rating) ?? (typeof m.up === "boolean" ? { up: m.up } : undefined);
+        }),
+      );
       break;
     case "behind":
       send({ type: "state" });

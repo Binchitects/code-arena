@@ -2,8 +2,10 @@
 //! its thinking, as VS Code's chat draws it: "Thinking… 12 s" open while the model thinks (its newest words in view,
 //! with a "Skip thinking" pill), folded to "Thought for 12 s" when the answer begins, "Thought process" in a thread
 //! read again.
-//! Under a finished answer's last step its footer: copy the answer, the model, how long the turn took, the tokens it
-//! read and wrote (exact in its tooltip), and its cost when known.
+//! Under a finished answer's last step its footer: copy the answer, the model, how long the turn took (in its tooltip
+//! the model's part, the calls' and the time it waited for the person), the tokens it read and wrote (exact in its
+//! tooltip), and its cost when known. A turn stopped or failed shows its time as well; one that ended in a step of
+//! calls only has the footer under that step.
 //!
 //! A turn's steps come as the session says them: words (and thinking) until `step_end`, then that step's calls; words
 //! after them begin the next step (`Ui::step`), and a `step_end` with no words before it is a step of calls only. A
@@ -115,9 +117,9 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             for answer in still_thinking(ui) {
                 answer.thought.set(Some(Thought { ms: 0, cut_short: m["ok"] != true }));
             }
-            if m["ok"] == true
-                && let Some(answer) = last_answer(ui)
-            {
+            // Its time however it ended: on its answer, else (the model said nothing) on the line saying it ended.
+            let answer = last_answer(ui);
+            if let Some(answer) = answer {
                 finished(answer, &m["usage"], m["model"].as_str());
             }
             ui.items.with_untracked(|l| {
@@ -134,7 +136,8 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 (false, true) => "stopped",
                 (false, false) => "failed",
             };
-            if let Some(line) = end_line(ended, m["error"].as_str()) {
+            let alone = m["usage"]["ms"].as_u64().or(m["ms"].as_u64()).filter(|_| answer.is_none());
+            if let Some(line) = end_line(ended, m["error"].as_str(), alone) {
                 ui.push(line);
             }
         }
@@ -144,12 +147,16 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
 }
 
 /// The line a turn that did not end well leaves under it, by how it ended as the session says it (`ended`:
-/// "stopped", "failed" with its `error`, "interrupted"): none for one that ended well, or still runs.
-pub(super) fn end_line(ended: &str, error: Option<&str>) -> Option<Kind> {
-    match ended {
-        "stopped" => Some(Kind::Notice("Stopped.".into())),
-        "failed" => Some(Kind::Error(error.unwrap_or("The turn failed.").to_string())),
-        "interrupted" => Some(Kind::Error("Interrupted: Code Arena closed before the turn ended.".into())),
+/// "stopped", "failed" with its `error`, "interrupted"): none for one that ended well, or still runs. With the time
+/// it took (`after`) when it has no answer whose footer says it.
+pub(super) fn end_line(ended: &str, error: Option<&str>, after: Option<u64>) -> Option<Kind> {
+    let error = error.unwrap_or("The turn failed.");
+    match (ended, after) {
+        ("stopped", Some(ms)) => Some(Kind::Notice(format!("Stopped after {}.", duration(ms)))),
+        ("stopped", None) => Some(Kind::Notice("Stopped.".into())),
+        ("failed", Some(ms)) => Some(Kind::Error(format!("{error} (after {})", duration(ms)))),
+        ("failed", None) => Some(Kind::Error(error.to_string())),
+        ("interrupted", _) => Some(Kind::Error("Interrupted: Code Arena closed before the turn ended.".into())),
         _ => None,
     }
 }
@@ -183,8 +190,9 @@ fn still_thinking(ui: Ui) -> Vec<Answer> {
     })
 }
 
-/// What its turn used, set on a finished answer: `{prompt, cached, completion, ms, model, cost?}` as the session
-/// says it at the turn's end and keeps it with the thread. The model, when not in it, as said beside it.
+/// What its turn used, set on a finished answer: `{prompt, cached, completion, ms, tools_ms, wait_ms, model, cost?}`
+/// as the session says it at the turn's end (however it ended) and keeps it with the thread. The model, when not in
+/// it, as said beside it.
 fn finished(answer: Answer, usage: &Value, model: Option<&str>) {
     let Some(u) = Usage::from_json(usage) else { return };
     let model = usage["model"].as_str().or(model).unwrap_or("");
@@ -208,9 +216,10 @@ pub(super) fn kept(ui: Ui, msg: &Value, running: bool) -> Item {
         }
         // What its turn used, kept on the turn's last step.
         finished(answer, &msg["usage"], None);
-        // The person's rating of it (`rating.rs`), kept on its last message.
-        if let Some(up) = msg["rating"].as_bool() {
-            answer.rating.set(Some(up));
+        // The person's rating of it (`rating.rs`), kept on its last message with what they said.
+        if let Some(r) = crate::model::Rated::from_json(&msg["rating"]) {
+            answer.rating.set(Some(r.up));
+            answer.rated.set(Some(r));
         }
     }
     item
@@ -277,6 +286,40 @@ pub fn usage_line(u: &Usage) -> String {
 pub fn usage_tip(u: &Usage) -> String {
     let cached = if u.cached > 0 { format!(", {} of them cached", thousands(u.cached)) } else { String::new() };
     format!("{} tokens in{cached}; {} tokens out", thousands(u.prompt), thousands(u.completion))
+}
+
+/// Where the turn's time went, for the footer's tooltip: "Took 1 min 5 s: 1 min of work (the model 40 s, the calls
+/// 20 s) and 5 s waiting for you". Waiting for the person is not the work's. The whole alone when its parts were not
+/// measured (a turn of the terminal's). None when no time is said.
+pub fn time_tip(u: &Usage) -> Option<String> {
+    if u.ms == 0 {
+        return None;
+    }
+    if u.tools_ms.is_none() && u.wait_ms.is_none() {
+        return Some(format!("Took {}", duration(u.ms)));
+    }
+    // Said in whole seconds that add up: the model's and the calls' make the work, the work's and the wait's the
+    // whole (the calls' as they are, the model's what is left of the work, the wait's what is left of the whole).
+    let secs = |ms: u64| ms.div_ceil(1000);
+    let wait = u.wait_ms.unwrap_or(0).min(u.ms);
+    let calls = u.tools_ms.unwrap_or(0).min(u.ms - wait);
+    let mut split = format!("the model {}", duration(secs(u.ms - wait).saturating_sub(secs(calls)) * 1000));
+    if calls > 0 {
+        split.push_str(&format!(", the calls {}", duration(calls)));
+    }
+    let waited = secs(u.ms) - secs(u.ms - wait);
+    Some(if waited > 0 {
+        let work = duration(u.ms - wait);
+        format!("Took {}: {work} of work ({split}) and {} waiting for you", duration(u.ms), duration(waited * 1000))
+    } else {
+        format!("Took {}: {split}", duration(u.ms))
+    })
+}
+
+/// The footer's tooltip: where the time went, then the tokens exactly.
+pub fn footer_tip(u: &Usage) -> String {
+    let tokens = (u.prompt + u.completion > 0).then(|| usage_tip(u));
+    time_tip(u).into_iter().chain(tokens).collect::<Vec<_>>().join("\n")
 }
 
 /// A cost: "$0.012", "$1.25".
@@ -526,9 +569,9 @@ fn tick(
     });
 }
 
-/// Under a finished answer: copy it (all its steps' words), then the model, the time, the tokens (exact in the
-/// tooltip) and the cost. Hidden until its turn has ended, and on all but its last step (the one its turn's usage is
-/// set on).
+/// Under a finished answer: copy it (all its steps' words), then the model, the time, the tokens (the time's parts
+/// and the exact tokens in the tooltip) and the cost. Hidden until its turn has ended, and on all but its last step
+/// (the one its turn's usage is set on), a step of calls only too.
 fn footer(ui: Ui, id: u64, answer: Answer) -> impl IntoView {
     let t = ui.colors;
     let Answer { text, usage, model, .. } = answer;
@@ -556,7 +599,7 @@ fn footer(ui: Ui, id: u64, answer: Answer) -> impl IntoView {
         });
     let copy = tooltip(copy, || label(|| "Copy"));
     let line = create_memo(move |_| usage.get().map(|u| model.with(|m| footer_line(m, &u))).unwrap_or_default());
-    let tip = create_memo(move |_| usage.get().map(|u| usage_tip(&u)).unwrap_or_default());
+    let tip = create_memo(move |_| usage.get().map(|u| footer_tip(&u)).unwrap_or_default());
     let words = tooltip(
         label(move || line.get()).style(|s| s.text_ellipsis().min_width(0.0).flex_shrink(1.0_f32)),
         move || label(move || tip.get()),
@@ -568,7 +611,7 @@ fn footer(ui: Ui, id: u64, answer: Answer) -> impl IntoView {
             .font_size(12.0)
             .color(t.get().desc)
             .min_width(0.0)
-            .apply_if(usage.with(Option::is_none) || text.with(|x| x.is_empty()), |s| s.hide())
+            .apply_if(usage.with(Option::is_none), |s| s.hide())
     })
 }
 
@@ -634,7 +677,14 @@ mod tests {
             (tokens(950), tokens(8_600), tokens(12_400), tokens(1_000), tokens(1_230_000)),
             ("950".into(), "8.6K".into(), "12K".into(), "1K".into(), "1.2M".into())
         );
-        let u = Usage { prompt: 8_600, cached: 6_278, completion: 1_200, ms: 12_000, cost: Some(0.012) };
+        let u = Usage {
+            prompt: 8_600,
+            cached: 6_278,
+            completion: 1_200,
+            ms: 12_000,
+            cost: Some(0.012),
+            ..Usage::default()
+        };
         assert_eq!(usage_line(&u), "8.6K in (73% cached) \u{b7} 1.2K out");
         assert_eq!(usage_tip(&u), "8,600 tokens in, 6,278 of them cached; 1,200 tokens out");
         assert_eq!(
@@ -642,11 +692,52 @@ mod tests {
             "qwen \u{b7} 12 s \u{b7} 8.6K in (73% cached) \u{b7} 1.2K out \u{b7} $0.012"
         );
         // Nothing cached, no cost, nothing read: each left out.
-        let none = Usage { prompt: 0, cached: 0, completion: 0, ms: 0, cost: None };
+        let none = Usage::default();
         assert_eq!(usage_line(&none), "0 in \u{b7} 0 out");
         assert_eq!(footer_line("", &none), "");
         assert_eq!(thousands(1_234_567), "1,234,567");
         assert_eq!(cost(1.254), "$1.25");
+        assert_eq!(footer_tip(&none), "");
+    }
+
+    #[test]
+    fn the_footers_tooltip_says_the_models_time_the_calls_and_the_wait_for_the_person_apart() {
+        let u = Usage {
+            prompt: 900,
+            completion: 40,
+            ms: 65_000,
+            tools_ms: Some(20_000),
+            wait_ms: Some(5_000),
+            ..Usage::default()
+        };
+        assert_eq!(
+            time_tip(&u).as_deref(),
+            Some("Took 1 min 5 s: 1 min 0 s of work (the model 40 s, the calls 20 s) and 5 s waiting for you")
+        );
+        assert_eq!(footer_tip(&u), format!("{}\n900 tokens in; 40 tokens out", time_tip(&u).expect("time")));
+        // The footer says the whole time, the wait in it.
+        assert_eq!(footer_line("qwen", &u), "qwen \u{b7} 1 min 5 s \u{b7} 900 in \u{b7} 40 out");
+        // The parts in whole seconds add up to the whole.
+        let waited = Usage { ms: 28_400, wait_ms: Some(27_900), ..Usage::default() };
+        assert_eq!(
+            time_tip(&waited).as_deref(),
+            Some("Took 29 s: 1 s of work (the model 1 s) and 28 s waiting for you")
+        );
+        // A call of some milliseconds is a second of the work, not one more.
+        let quick = Usage { ms: 80_000, tools_ms: Some(3), wait_ms: Some(47_000), ..Usage::default() };
+        assert_eq!(
+            time_tip(&quick).as_deref(),
+            Some("Took 1 min 20 s: 33 s of work (the model 32 s, the calls 1 s) and 47 s waiting for you")
+        );
+        // Under a second of work and a wait: the whole second is one side's, and the parts still add up.
+        let brief = Usage { ms: 900, tools_ms: Some(0), wait_ms: Some(500), ..Usage::default() };
+        assert_eq!(time_tip(&brief).as_deref(), Some("Took 1 s: the model 1 s"));
+        let alone = Usage { ms: 12_000, tools_ms: Some(0), wait_ms: Some(0), ..Usage::default() };
+        assert_eq!(footer_tip(&alone), "Took 12 s: the model 12 s");
+        assert_eq!(footer_line("", &alone), "12 s");
+        // A turn of the terminal's: its parts not measured, the whole alone.
+        assert_eq!(footer_tip(&Usage { ms: 12_000, ..Usage::default() }), "Took 12 s");
+        assert_eq!(time_tip(&Usage::default()), None);
     }
 
     /// The last answer's thinking, how long it took, and its footer's line.
@@ -738,5 +829,43 @@ mod tests {
         take(json!({"type": "turn_end", "ok": false, "error": "no"}));
         assert_eq!(last(ui).1, Some(Thought { ms: 0, cut_short: true }));
         assert_eq!(last(ui).2, "");
+    }
+
+    /// The thread's lines that are not a request nor an answer.
+    fn lines(ui: Ui) -> Vec<String> {
+        ui.items.with_untracked(|l| {
+            l.iter()
+                .filter_map(|i| match &i.kind {
+                    Kind::Notice(t) => Some(format!("notice: {t}")),
+                    Kind::Error(t) => Some(format!("error: {t}")),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn a_stopped_or_failed_turn_shows_its_time_under_its_last_step_or_on_its_end_line() {
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        // Stopped after a step of calls only: the footer under it says the time.
+        take(json!({"type": "user", "text": "hi", "q": 1}));
+        take(json!({"type": "turn_start", "at": 1}));
+        take(json!({"type": "tool_start", "id": "c1", "name": "read_file", "subject": "a.rs"}));
+        take(json!({"type": "step_end"}));
+        let used = json!({"prompt": 0, "completion": 0, "ms": 7_000, "tools_ms": 6_000, "wait_ms": 0, "model": "qwen"});
+        take(json!({"type": "turn_end", "ok": false, "stopped": true, "ms": 7_000, "usage": used}));
+        assert_eq!(last(ui).2, "qwen \u{b7} 7 s");
+        assert_eq!(lines(ui), ["notice: Stopped."]);
+        // Failed before the model said anything: the line says how long it took.
+        take(json!({"type": "user", "text": "again", "q": 2}));
+        take(json!({"type": "turn_start", "at": 2}));
+        take(json!({"type": "turn_end", "ok": false, "error": "The gateway said 500.", "ms": 3_000,
+                    "usage": {"ms": 3_000}}));
+        assert_eq!(lines(ui), ["notice: Stopped.", "error: The gateway said 500. (after 3 s)"]);
+        take(json!({"type": "user", "text": "and again", "q": 3}));
+        take(json!({"type": "turn_end", "ok": false, "stopped": true, "ms": 900}));
+        assert_eq!(lines(ui).last().map(String::as_str), Some("notice: Stopped after 1 s."));
     }
 }

@@ -75,6 +75,7 @@ async fn print_mode_reads_a_file_and_answers_in_json() {
     assert_eq!(v["is_error"], false);
     assert_eq!(v["model"], "qwen");
     assert_eq!(v["usage"]["input_tokens"], 120);
+    assert!(v["duration_ms"].as_u64().is_some(), "how long the run took: {v}");
     assert!(stderr.contains("● read_file notes.txt"), "{stderr}");
     assert!(!stderr.contains("sk-test-only") && !stdout.contains("sk-test-only"));
     // The project's folder was made, with its defaults.
@@ -1855,6 +1856,14 @@ async fn the_ide_streams_a_turn_to_its_page_and_refuses_others() {
     let end = seen.last().expect("end");
     assert_eq!((end["model"].as_str(), end["usage"]["prompt"].as_u64()), (Some("qwen"), Some(120)), "{end}");
     assert_eq!(end["usage"]["model"], "qwen");
+    // The turn's start says when it began, and its end how long it took: the model's part, the calls' and the
+    // person's (none of them here) said apart.
+    let start = seen.iter().find(|v| v["type"] == "turn_start").expect("turn_start");
+    assert!(start["at"].as_u64().is_some_and(|at| at > 1_600_000_000_000), "{start}");
+    assert_eq!((end["usage"]["tools_ms"].as_u64(), end["usage"]["wait_ms"].as_u64()), (Some(0), Some(0)), "{end}");
+    assert_eq!(end["usage"]["ms"], end["ms"], "{end}");
+    // Answers can be rated in a session kept here only: no chat to share.
+    assert_eq!(first["rating"], json!({"can": true, "arena": false}), "{first}");
     // What the page asks between turns, each answered by its kind.
     let until = async |page: &mut tokio_tungstenite::WebSocketStream<_>, kind: &str| -> Value {
         loop {
@@ -1947,17 +1956,25 @@ async fn the_ide_streams_a_turn_to_its_page_and_refuses_others() {
     assert_eq!(answer["reasoning"], "Say it kindly.", "{answer}");
     assert_eq!((answer["usage"]["prompt"].as_u64(), answer["usage"]["model"].as_str()), (Some(120), Some("qwen")));
     // The answer rated down: said back with its key, and kept on it for a reload; taken back, it has none.
-    let rate = json!({"type": "rate", "q": 1, "up": false, "reason": "wrong", "key": 7});
+    // Whole, its reason and words with it; the chat not shared, as it is kept here only.
+    let rate = json!({"type": "rate", "q": 1, "up": false, "reason": "wrong", "comment": "too short", "share": true,
+                      "key": 7});
     page.send(Message::text(rate.to_string())).await.expect("send");
     let rated = until(&mut page, "rated").await;
     assert_eq!((rated["q"].as_u64(), rated["up"].as_bool(), rated["key"].as_u64()), (Some(1), Some(false), Some(7)));
+    let whole = json!({"up": false, "reason": "wrong", "comment": "too short", "share": false});
+    assert_eq!(rated["rating"], whole, "{rated}");
     page.send(Message::text(json!({"type": "state"}).to_string())).await.expect("send");
     let st = until(&mut page, "state").await;
     let rating = st["messages"]
         .as_array()
         .and_then(|l| l.iter().rev().find(|m| m["role"] == "assistant"))
         .map(|m| m["rating"].clone());
-    assert_eq!(rating, Some(json!(false)), "{st}");
+    assert_eq!(rating, Some(whole), "{st}");
+    // The last answer, as `/rate` asks without a question's number.
+    page.send(Message::text(json!({"type": "rate", "up": true}).to_string())).await.expect("send");
+    let rated = until(&mut page, "rated").await;
+    assert_eq!((rated["q"].as_u64(), rated["up"].as_bool()), (Some(1), Some(true)), "{rated}");
     page.send(Message::text(json!({"type": "rate", "q": 1, "clear": true}).to_string())).await.expect("send");
     assert_eq!(until(&mut page, "rated").await["up"], Value::Null);
     page.send(Message::text(json!({"type": "model", "model": "qwen-large"}).to_string())).await.expect("send");

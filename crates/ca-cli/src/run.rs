@@ -352,6 +352,8 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
     let mut result;
     // Every turn's calls that could not ask (a goal run has several turns).
     let mut refused: Vec<ca_agent::Refused> = vec![];
+    // The run's time, said with what it used.
+    let began = std::time::Instant::now();
     loop {
         let started = std::time::Instant::now();
         // A goal's turn takes no more steps than its budget left. Without --goal the run works on no goal, though the
@@ -370,7 +372,11 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         let error = result.as_ref().err().map(ToString::to_string).unwrap_or_default();
         let ended = if result.is_ok() { crate::session::Ended::Ok } else { crate::session::Ended::Failed(&error) };
         if let Ok(store) = p.store.lock() {
-            crate::session::end_turn(&store, &p.session, ended);
+            // Its time and tokens kept with it, for the IDE's footer when the session is taken up there.
+            let request = crate::session::end_turn(&store, &p.session, ended);
+            let tokens = result.as_ref().map(|o| o.usage).unwrap_or_default();
+            let used = crate::session::usage_kept(&tokens, started.elapsed(), &model);
+            crate::session::keep_usage(&store, &p.session, request, &used);
         }
         // A turn that failed leaves its refusals with the agent; its sub-agents' are the crew's.
         let mut more = match &result {
@@ -428,7 +434,7 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
             if !progress.at_line_start {
                 ui::out("\n");
             }
-            ui.say(&ui.dim(&usage_line(&out)));
+            ui.say(&ui.dim(&usage_line(&out, began.elapsed())));
             say_refused(ui, &refused, p.agent.policy.mode(), &p.session);
         }
         (OutputFormat::Text, Err(e)) => {
@@ -440,7 +446,8 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
                 Ok(o) => (o.answer, false, o.usage),
                 Err(e) => (e.to_string(), true, Default::default()),
             };
-            print_result(args.output, &result, is_error, Some(&p.session), Some(&model), usage, &refused);
+            let ms = Some(began.elapsed().as_millis() as u64);
+            print_result(args.output, &result, is_error, Some(&p.session), Some(&model), usage, ms, &refused);
         }
     }
     Ok(code)
@@ -487,7 +494,9 @@ fn refused_hint(mode: ca_agent::Mode, session: &str) -> String {
     }
 }
 
-/// The run's result on stdout, as JSON: its answer (or error), its session, and the calls that wait for a decision.
+/// The run's result on stdout, as JSON: its answer (or error), its session, what it used and how long it took, and the
+/// calls that wait for a decision.
+#[allow(clippy::too_many_arguments)]
 fn print_result(
     output: OutputFormat,
     result: &str,
@@ -495,6 +504,7 @@ fn print_result(
     session: Option<&str>,
     model: Option<&str>,
     usage: ca_llm::Usage,
+    ms: Option<u64>,
     refused: &[ca_agent::Refused],
 ) {
     let waiting: Vec<serde_json::Value> =
@@ -506,6 +516,8 @@ fn print_result(
         "model": model,
         "needs_decision": waiting,
         "usage": {"input_tokens": usage.prompt, "cached_tokens": usage.cached, "output_tokens": usage.completion},
+        // How long the run took (none: it failed before its session began).
+        "duration_ms": ms,
     });
     if output == OutputFormat::StreamJson {
         body["type"] = json!("result");
@@ -517,16 +529,28 @@ fn print_result(
 /// error is the result object too, with no session, so a script reads one shape.
 pub fn print_failure(output: OutputFormat, error: &str) {
     if output != OutputFormat::Text {
-        print_result(output, error, true, None, None, Default::default(), &[]);
+        print_result(output, error, true, None, None, Default::default(), None, &[]);
     }
 }
 
-/// `12.4k in (81% cached) · 310 out · 3 requests`
-pub fn usage_line(out: &ca_agent::TurnOutcome) -> String {
+/// `12 s · 12.4k in (81% cached) · 310 out · 3 requests`: how long the turn took, and what it used.
+pub fn usage_line(out: &ca_agent::TurnOutcome, took: std::time::Duration) -> String {
     let u = out.usage;
     let cached = (u.cached * 100).checked_div(u.prompt).map(|p| format!(" ({p}% cached)")).unwrap_or_default();
     let requests = if out.steps == 1 { "request" } else { "requests" };
-    format!("{} in{cached} · {} out · {} {requests}", ui::short(u.prompt), ui::short(u.completion), out.steps)
+    format!(
+        "{} · {} in{cached} · {} out · {} {requests}",
+        took_words(took.as_millis() as u64),
+        ui::short(u.prompt),
+        ui::short(u.completion),
+        out.steps
+    )
+}
+
+/// How long, as the chat says it everywhere: "12 s", "2 min 5 s" (a part of a second is a second).
+pub fn took_words(ms: u64) -> String {
+    let s = ms.div_ceil(1000).max(u64::from(ms > 0));
+    if s < 60 { format!("{s} s") } else { format!("{} min {} s", s / 60, s % 60) }
 }
 
 #[cfg(test)]
@@ -579,6 +603,23 @@ mod tests {
         assert_eq!(first_line("echo a\necho b"), ("echo a…".to_string(), false));
         let long = "a".repeat(250);
         assert_eq!(first_line(&long), (format!("{}…", "a".repeat(200)), false));
+    }
+
+    #[test]
+    fn a_turns_line_says_how_long_it_took_before_what_it_used() {
+        let out = ca_agent::TurnOutcome {
+            usage: ca_llm::Usage { prompt: 12_400, cached: 10_044, completion: 310, ..Default::default() },
+            steps: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            usage_line(&out, std::time::Duration::from_millis(11_200)),
+            "12 s · 12.4k in (81% cached) · 310 out · 3 requests"
+        );
+        assert_eq!(
+            (took_words(0), took_words(1), took_words(65_000)),
+            ("0 s".into(), "1 s".into(), "1 min 5 s".into())
+        );
     }
 
     #[test]

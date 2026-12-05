@@ -863,14 +863,19 @@ fn jump(ui: Ui) -> impl IntoView {
     })
 }
 
-/// Under the last item while a turn runs: 'Working…', the block of words being written, 'Waiting for the model…'.
+/// Under the last item while a turn runs: 'Working… 12 s', the block of words being written, 'Waiting for the
+/// model… 12 s' (how long the turn has run, moved on by the same tick).
 fn tail(ui: Ui) -> impl IntoView {
     let (f, t) = (ui.state::<Follow>(), ui.colors);
+    let took = move || super::timer::running(ui).map(|w| format!("  {w}")).unwrap_or_default();
     let words = move || match f.phase.get() {
         Phase::Idle | Phase::Calling => String::new(),
-        Phase::Working => "Working…".into(),
+        Phase::Working => {
+            f.tick.track();
+            format!("Working…{}", took())
+        }
         Phase::Writing => if f.tick.get() % 2 == 0 { "▋" } else { " " }.into(),
-        Phase::Waiting => format!("Waiting for the model{}", ".".repeat(1 + (f.tick.get() % 3) as usize)),
+        Phase::Waiting => format!("Waiting for the model{:<3}{}", ".".repeat(1 + (f.tick.get() % 3) as usize), took()),
     };
     label(words).style(move |s| {
         let t = t.get();

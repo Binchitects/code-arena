@@ -1102,7 +1102,7 @@ fn mark_turn(store: &Store, session: &str, seq: i64, ended: &serde_json::Value) 
 }
 
 /// The session's last turn's request, when that turn is still open: its place.
-fn open_turn(store: &Store, session: &str) -> Option<i64> {
+pub(crate) fn open_turn(store: &Store, session: &str) -> Option<i64> {
     let page = store.page(session, 1, None).ok()?;
     let request = page.messages.first().filter(|m| m.message.role == ca_llm::Role::User)?.seq;
     let details = store.details(session, request).ok()?.remove(&request)?;
@@ -1111,9 +1111,9 @@ fn open_turn(store: &Store, session: &str) -> Option<i64> {
 
 /// Keeps how the session's last turn ended beside its request, when that turn is open: one that already ended (a
 /// hook blocked the next request before it was kept) or that never was (taken in from Arena) is left as it is.
-/// Whether it was open.
-pub fn end_turn(store: &Store, session: &str, ended: Ended<'_>) -> bool {
-    let Some(request) = open_turn(store, session) else { return false };
+/// The request's place when it was open (none: this turn kept no request).
+pub fn end_turn(store: &Store, session: &str, ended: Ended<'_>) -> Option<i64> {
+    let request = open_turn(store, session)?;
     let mut fields = serde_json::Map::new();
     let (word, error) = match ended {
         Ended::Ok => ("ok", None),
@@ -1123,7 +1123,29 @@ pub fn end_turn(store: &Store, session: &str, ended: Ended<'_>) -> bool {
     };
     fields.insert("ended".into(), json!(word));
     fields.insert("error".into(), error.map_or(serde_json::Value::Null, |e| json!(e)));
-    store.merge_details(session, request, &fields).is_ok()
+    store.merge_details(session, request, &fields).is_ok().then_some(request)
+}
+
+/// What the turn just ended used, its time however it ended, by its request as `end_turn` gave it: kept on its last
+/// answer, or beside its request when the model said nothing in it (stopped at once), so a thread read back shows it
+/// either way. A turn that kept no request (a hook blocked it, or it was stopped before) keeps nothing: the answer
+/// before it is another turn's.
+pub fn keep_usage(store: &Store, session: &str, request: Option<i64>, usage: &serde_json::Value) {
+    let Some(request) = request else { return };
+    if store.set_usage(session, request, usage).unwrap_or(false) {
+        return;
+    }
+    let mut fields = serde_json::Map::new();
+    fields.insert("usage".into(), usage.clone());
+    let _ = store.merge_details(session, request, &fields);
+}
+
+/// What a turn of the terminal's (or of a run) used, as the session keeps it for the IDE's footer: its tokens, its
+/// whole time and the model. The time's parts (the calls', the wait for the person) are the IDE's only: left out, the
+/// footer says the whole time alone.
+pub fn usage_kept(tokens: &ca_llm::Usage, took: std::time::Duration, model: &str) -> serde_json::Value {
+    json!({"prompt": tokens.prompt, "cached": tokens.cached, "completion": tokens.completion,
+           "ms": took.as_millis() as u64, "model": model})
 }
 
 /// Keeps each message in the session's store as it is added.
@@ -1960,6 +1982,35 @@ mod tests {
     }
 
     #[test]
+    fn a_turns_time_is_kept_on_its_answer_or_beside_its_request_and_a_turn_that_kept_no_request_keeps_none() {
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "qwen", "ask").expect("session");
+        let mut r = StoreRecorder { store: store.clone(), session: id.clone(), sync: None };
+        // A turn ends as its faces end it: how it ended, then what it used.
+        let end = |ended: Ended<'_>, usage: serde_json::Value| {
+            let s = store.lock().expect("lock");
+            let request = end_turn(&s, &id, ended);
+            keep_usage(&s, &id, request, &usage);
+        };
+        r.record(&Message::user("one"), true);
+        r.record(&Message::assistant("an answer"), false);
+        let used = json!({"prompt": 900, "completion": 40, "ms": 5000});
+        end(Ended::Ok, used.clone());
+        let usages = |s: &Arc<Mutex<Store>>| s.lock().expect("lock").usages(&id, 0).expect("usages");
+        assert_eq!(usages(&store)[&1], used);
+        // The next request a hook blocked (or a Stop during that hook): never kept, so the answer before keeps its own.
+        end(Ended::Failed("A hook blocked the message: no"), json!({"prompt": 0, "completion": 0, "ms": 3}));
+        assert_eq!(usages(&store).into_iter().collect::<Vec<_>>(), [(1, used.clone())]);
+        let details = |seq: i64| store.lock().expect("lock").details(&id, seq).expect("details");
+        assert_eq!(details(0)[&0]["usage"], serde_json::Value::Null);
+        // Stopped before the model said anything: beside its request, not on the answer before.
+        let two = r.record(&Message::user("two"), true).expect("kept");
+        end(Ended::Stopped, json!({"ms": 700}));
+        assert_eq!(usages(&store).len(), 1, "not on the turn before's answer");
+        assert_eq!(details(two)[&two]["usage"], json!({"ms": 700}));
+    }
+
+    #[test]
     fn a_turn_is_open_from_its_request_until_it_ends_and_then_ends_only_once() {
         let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
         let id = store.lock().expect("lock").create("/f", "qwen", "ask").expect("session");
@@ -1967,14 +2018,14 @@ mod tests {
         let first = r.record(&Message::user("one"), true).expect("kept");
         r.record(&Message::assistant("half"), false);
         assert_eq!(ended(&store, &id, first)["ended"], "running");
-        assert!(end_turn(&store.lock().expect("lock"), &id, Ended::Stopped));
+        assert_eq!(end_turn(&store.lock().expect("lock"), &id, Ended::Stopped), Some(first));
         assert_eq!(ended(&store, &id, first), json!({"ended": "stopped", "error": null}));
         // A next request a hook blocked was never kept: the turn before keeps how it ended.
-        assert!(!end_turn(&store.lock().expect("lock"), &id, Ended::Failed("A hook blocked the message: no")));
+        assert_eq!(end_turn(&store.lock().expect("lock"), &id, Ended::Failed("A hook blocked the message: no")), None);
         assert_eq!(ended(&store, &id, first)["ended"], "stopped");
 
         let second = r.record(&Message::user("two"), true).expect("kept");
-        assert!(end_turn(&store.lock().expect("lock"), &id, Ended::Failed("the gateway said 400")));
+        assert_eq!(end_turn(&store.lock().expect("lock"), &id, Ended::Failed("the gateway said 400")), Some(second));
         assert_eq!(ended(&store, &id, second), json!({"ended": "failed", "error": "the gateway said 400"}));
     }
 
@@ -2325,7 +2376,7 @@ mod tests {
         let s = store.lock().expect("lock");
         let id = s.create("/f", "qwen", "ask").expect("session");
         let seq = s.append(&id, &Message::user("typed in Arena"), true).expect("kept");
-        assert!(!end_turn(&s, &id, Ended::Interrupted));
+        assert_eq!(end_turn(&s, &id, Ended::Interrupted), None);
         drop(s);
         assert_eq!(ended(&store, &id, seq), serde_json::Value::Null);
     }

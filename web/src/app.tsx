@@ -3,6 +3,7 @@
 import { For, Match, Show, Suspense, Switch, createEffect, createRoot, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import { produce } from "solid-js/store";
 import { type Command, commandWords, commands, groups, lineOf, liveLine, pinned, stateOf, summary, turnCalls } from "./calls";
+import { REASONS, footerLine, footerTip, rateRequest, runningWords } from "./answer";
 import { editorStatus } from "./editor-status";
 import { allThemes, choice, custom, pickerOpen, setChoice, setPickerOpen, setPreview } from "./theme-store";
 import { BUILT_IN } from "./themes";
@@ -14,6 +15,7 @@ import {
   detail,
   items,
   jobOutput,
+  lastOfTurn,
   send,
   session,
   setCommandsOpen,
@@ -29,6 +31,121 @@ const THINKING = ["default", "off", "low", "medium", "high", "xhigh"];
 
 /** What the box holds: Edit puts a question back in it. */
 const [draft, setDraft] = createSignal("");
+
+/** Now, moved on once a second while a turn runs (nothing ticks otherwise): what its time is counted to. */
+const [now, setNow] = createSignal(Date.now());
+
+/** How long the running turn has run ("12 s"); empty when none runs. */
+const runningFor = () => (session.running && session.startedAt !== undefined ? runningWords(session.startedAt, now()) : "");
+
+/** A thumb, up or down (turned over), filled when it is the one given. */
+function Thumb(props: { up: boolean; given: boolean }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" style={{ transform: props.up ? undefined : "rotate(180deg)" }}>
+      <path
+        d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"
+        fill={props.given ? "currentColor" : "none"}
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
+/** The thumbs under a turn's last answer, and the box one opens: a reason for a down vote, some words, and whether
+ * the admins may read the chat (only when it is kept in Arena). Every session's answers can be rated. */
+function Rate(props: { item: Extract<Item, { kind: "assistant" }> }) {
+  const [side, setSide] = createSignal<boolean | undefined>(undefined);
+  const [reason, setReason] = createSignal("");
+  const [comment, setComment] = createSignal("");
+  const [share, setShare] = createSignal(false);
+  const q = () => props.item.q ?? 0;
+  const thumb = (up: boolean) => {
+    if (!q()) return;
+    if (side() === up) return void setSide(undefined);
+    if (props.item.rating?.up !== up) send(rateRequest(q(), up));
+    // The box opens with what was said with this side before.
+    const said = props.item.rating?.up === up ? props.item.rating : undefined;
+    setReason(said?.reason ?? "");
+    setComment(said?.comment ?? "");
+    setShare(!!said?.share);
+    setSide(up);
+  };
+  const go = () => {
+    send(rateRequest(q(), side()!, reason(), comment(), share(), session.rating.arena));
+    setSide(undefined);
+  };
+  const back = () => {
+    send(rateRequest(q(), null));
+    setSide(undefined);
+  };
+  return (
+    <>
+      <span class="thumbs">
+        <button
+          class="quiet small"
+          classList={{ given: props.item.rating?.up === true }}
+          aria-pressed={props.item.rating?.up === true}
+          title={props.item.rating?.up === true ? "You liked this answer: say what was good, or take it back" : "Good answer"}
+          aria-label="Good answer"
+          onClick={() => thumb(true)}
+        >
+          <Thumb up given={props.item.rating?.up === true} />
+        </button>
+        <button
+          class="quiet small"
+          classList={{ given: props.item.rating?.up === false }}
+          aria-pressed={props.item.rating?.up === false}
+          title={props.item.rating?.up === false ? "You rated this answer down: say why, or take it back" : "Bad answer"}
+          aria-label="Bad answer"
+          onClick={() => thumb(false)}
+        >
+          <Thumb up={false} given={props.item.rating?.up === false} />
+        </button>
+      </span>
+      <Show when={side() !== undefined}>
+        <div class="card rate" role="group" aria-label="Rate this answer">
+          <strong>{side() ? "What was good" : "What was wrong"}</strong>
+          <Show when={side() === false}>
+            <div class="reasons">
+              <For each={REASONS}>
+                {([value, words]) => (
+                  <button class="chip" classList={{ on: reason() === value }} onClick={() => setReason(reason() === value ? "" : value)}>
+                    {words}
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+          <input
+            placeholder="Tell more (optional)"
+            value={comment()}
+            onInput={(e) => setComment(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") go();
+              else if (e.key === "Escape") setSide(undefined);
+            }}
+          />
+          <Show
+            when={session.rating.arena}
+            fallback={<p class="muted">Kept with this session, and told to Arena once the chat is kept there.</p>}
+          >
+            <label class="share">
+              <input type="checkbox" checked={share()} onChange={(e) => setShare(e.currentTarget.checked)} />
+              Share this chat with the admins
+            </label>
+          </Show>
+          <div class="buttons">
+            <button class="quiet" onClick={back}>Take back</button>
+            <span class="grow" />
+            <button class="primary" onClick={go}>Send</button>
+          </div>
+        </div>
+      </Show>
+    </>
+  );
+}
 
 /** Tokens as people read them: 900, 18.2k, 131k. */
 export function short(n: number): string {
@@ -193,6 +310,16 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
       </Show>
       <Show when={props.item.text}>
         <Prose text={props.item.text} />
+      </Show>
+      <Show when={lastOfTurn(items, props.index) && (props.item.usage || props.item.rating || !session.running)}>
+        <div class="answer-foot">
+          <Show when={props.item.usage}>
+            {(u) => <span class="took" title={footerTip(u())}>{footerLine(u())}</span>}
+          </Show>
+          <Show when={session.rating.can && props.item.q}>
+            <Rate item={props.item} />
+          </Show>
+        </div>
       </Show>
     </div>
   );
@@ -452,7 +579,10 @@ function Status() {
           <span>{editorStatus.language}</span>
         </span>
       </Show>
-      <Show when={session.lastTurn}>
+      <Show when={runningFor()}>
+        <span class="last" title="How long this turn has run">{runningFor()}</span>
+      </Show>
+      <Show when={!session.running && session.lastTurn}>
         {(t) => (
           <span class="last">
             {(t().ms / 1000).toFixed(1)} s · {t().prompt.toLocaleString()} in
@@ -508,7 +638,7 @@ function Thread() {
         </For>
         <Show when={session.running && !items.some((x, i) => i === items.length - 1 && x.kind === "assistant" && x.text)}>
           <div class="working">
-            <span class="spinner" /> Working…
+            <span class="spinner" /> Working… <span class="took">{runningFor()}</span>
           </div>
         </Show>
       </div>
@@ -801,6 +931,13 @@ export function App() {
   const [coderShown, setCoderShown] = createSignal(false);
   createEffect(() => {
     if (coding()) setCoderShown(true);
+  });
+  // The turn's time moves on once a second while it runs, and nothing ticks between turns.
+  createEffect(() => {
+    if (!session.running) return;
+    setNow(Date.now());
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    onCleanup(() => clearInterval(tick));
   });
   // Ctrl+K then Ctrl+T, as VS Code: the colour theme picker.
   onMount(() => {

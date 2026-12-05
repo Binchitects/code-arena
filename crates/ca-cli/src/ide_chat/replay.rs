@@ -103,13 +103,18 @@ impl Kept {
     }
 
     /// The turn so far as it is said again: each message marked, and the notice that the start was dropped right
-    /// after the turn's start.
+    /// after the turn's start. The start says the driver's clock now beside when it began (`at`), so a face counts
+    /// the time since on its own clock, however far apart the two are.
     pub fn said(&self) -> Vec<Value> {
         let mut out = Vec::with_capacity(self.kept.len() + 1);
+        let now = crate::ide_jobs::now_ms();
         for (v, _) in &self.kept {
             let mut v = v.clone();
             v["replay"] = json!(true);
             let start = v["type"] == "turn_start";
+            if start {
+                v["now"] = json!(now);
+            }
             out.push(v);
             if start && self.cut {
                 out.push(json!({"type": "notice", "text": CUT, "replay": true}));
@@ -181,7 +186,7 @@ mod tests {
     fn the_turn_is_said_again_marked_with_its_words_as_one_and_a_calls_last_progress() {
         let mut k = Kept::default();
         keep(&mut k, json!({"type": "user", "text": "fix it", "q": 3}));
-        keep(&mut k, json!({"type": "turn_start"}));
+        keep(&mut k, json!({"type": "turn_start", "at": 5}));
         keep(&mut k, json!({"type": "status", "model": "m"}));
         keep(&mut k, json!({"type": "text", "delta": "Let me "}));
         keep(&mut k, json!({"type": "text", "delta": "look."}));
@@ -198,6 +203,9 @@ mod tests {
         assert_eq!(said[5]["delta"], "Found", "what was itself said again is not kept");
         assert!(said.iter().all(|v| v["replay"] == true));
         assert!(!k.cut());
+        // The start says when it began and the driver's clock as it is said again.
+        assert_eq!(said[1]["at"], 5);
+        assert!(said[1]["now"].as_u64().is_some_and(|n| n >= crate::ide_jobs::now_ms() - 60_000));
     }
 
     #[test]

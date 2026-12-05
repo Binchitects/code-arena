@@ -1,8 +1,9 @@
-//! An answer's rating, as the old Code Arena's web chat has it under an answer of a chat kept in Arena: a thumb up
-//! ("Good answer") and one down ("Bad answer"), either kept at once, filled while it is the one given. The thumb
-//! also opens a box under the answer for more: for a down vote a reason, for either some words and whether the
-//! admins may read the chat; "Send" tells it, "Take back" takes the rating away. A thumb given is shown again when
-//! the thread is read again (the driver keeps it on the answer, `rate` and `rated`).
+//! An answer's rating, as the old Code Arena's web chat has it under an answer: a thumb up ("Good answer") and one
+//! down ("Bad answer"), either kept at once, filled while it is the one given. The thumb also opens a box under the
+//! answer for more: for a down vote a reason, for either some words and, when the session is kept with a chat in
+//! Arena, whether the admins may read the chat; "Send" tells it, "Take back" takes the rating away. Every session's
+//! answers can be rated: the driver keeps the rating on the answer (`rate` and `rated`) and the sync tells Arena once
+//! the chat is kept there. A rating is shown again, with what was said with it, when the thread is read again.
 
 use floem::event::{Event, EventListener, EventPropagation};
 use floem::keyboard::{Key, NamedKey};
@@ -17,7 +18,7 @@ use serde_json::{Value, json};
 use super::slots::{self, ItemSlot};
 use crate::icons::icon;
 use crate::keymap::{Focus, TakesKeys};
-use crate::model::{Answer, Item, Kind};
+use crate::model::{Answer, Item, Kind, Rated};
 use crate::state::{Send, Ui};
 use crate::widgets::button;
 use crate::widgets::tip::tooltip;
@@ -32,15 +33,26 @@ pub const REASONS: &[(&str, &str)] = &[
     ("other", "Other"),
 ];
 
-/// Whether this session's answers can be rated (it is kept with a chat in Arena), as `state` says.
+/// Whether this session's answers can be rated, and whether it is kept with a chat in Arena (the chat may be shared
+/// with the admins only then), as `state` says.
 #[derive(Clone, Copy)]
 struct Rating {
     can: RwSignal<bool>,
+    arena: RwSignal<bool>,
 }
 
 impl crate::ext::State for Rating {
     fn new(ui: Ui) -> Self {
-        Rating { can: ui.scope.create_rw_signal(false) }
+        Rating { can: ui.scope.create_rw_signal(false), arena: ui.scope.create_rw_signal(false) }
+    }
+}
+
+/// What `state.rating` says: whether answers can be rated, and whether the chat is in Arena. A driver before
+/// `{can, arena}` said one bool for both.
+pub fn can_of(v: &Value) -> (bool, bool) {
+    match v.as_bool() {
+        Some(b) => (b, b),
+        None => (v["can"] == true, v["arena"] == true),
     }
 }
 
@@ -79,11 +91,18 @@ pub fn register(_ui: Ui, _send: &Send) {
 /// as the driver kept it (`rated`). Never taken away from the parts after it.
 pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
     match m["type"].as_str().unwrap_or("") {
-        "state" => put(ui.state::<Rating>().can, m["rating"] == true),
+        "state" => {
+            let (can, arena) = can_of(&m["rating"]);
+            let r = ui.state::<Rating>();
+            put(r.can, can);
+            put(r.arena, arena);
+        }
         "rated" => {
             let (q, up) = (m["q"].as_u64().unwrap_or(0), m["up"].as_bool());
             if let Some(a) = ui.items.with_untracked(|l| answer_of(l, q)) {
                 put(a.rating, up);
+                let said = Rated::from_json(&m["rating"]).or_else(|| up.map(|up| Rated { up, ..Rated::default() }));
+                put(a.rated, said);
             }
         }
         _ => {}
@@ -164,16 +183,16 @@ pub fn tip(up: bool, given: bool) -> &'static str {
     }
 }
 
-/// The thumbs under a finished answer, and the box one opens. Hidden while the session's answers cannot be rated
-/// and while the answer is written.
+/// The thumbs under a finished answer (one that ended in a step of calls only too), and the box one opens. Hidden
+/// while the session's answers cannot be rated and while the answer is written.
 fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
     let t = ui.colors;
     let can = ui.state::<Rating>().can;
-    let Answer { text, usage, rating, .. } = answer;
+    let Answer { text, usage, rating, rated, .. } = answer;
     // Under its turn's last step only (the thread is read last, and only when the rest holds).
     let shown = create_memo(move |_| {
         can.get()
-            && text.with(|x| !x.is_empty())
+            && (text.with(|x| !x.is_empty()) || usage.with(Option::is_some))
             && (usage.with(Option::is_some) || rating.with(Option::is_some) || !ui.running.get())
             && ui.items.with(|l| last_of_turn(l, id))
     });
@@ -203,14 +222,18 @@ fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
                     told.side.set(None);
                     return;
                 }
-                // Kept at once; what the box says is more.
+                // Kept at once; what the box says is more, and it opens with what was said with this side before.
                 if rating.get_untracked() != Some(up) {
                     rating.set(Some(up));
-                    put(told.reason, None);
-                    put(told.comment, String::new());
-                    put(told.share, false);
+                    rated.set(Some(Rated { up, ..Rated::default() }));
                     send(request(q, Some(up), None, "", false));
                 }
+                let said = rated.get_untracked().filter(|r| r.up == up).unwrap_or_default();
+                let reason =
+                    said.reason.as_deref().and_then(|r| REASONS.iter().find(|(v, _)| *v == r)).map(|(v, _)| *v);
+                put(told.reason, reason);
+                put(told.comment, said.comment);
+                put(told.share, said.share);
                 told.side.set(Some(up));
             })
             .style(move |s| {
@@ -232,7 +255,7 @@ fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
     let more = dyn_container(
         move || open.get(),
         move |side| match side {
-            Some(up) => boxed(ui, send.clone(), told, up, rating, q_of).into_any(),
+            Some(up) => boxed(ui, send.clone(), told, up, answer, q_of).into_any(),
             None => empty().into_any(),
         },
     );
@@ -241,26 +264,26 @@ fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
 
 /// The box a thumb opens: what was wrong (a reason) or good, some words, whether the admins may read the chat, and
 /// "Take back" and "Send".
-fn boxed(
-    ui: Ui,
-    send: Send,
-    told: Told,
-    up: bool,
-    rating: RwSignal<Option<bool>>,
-    q_of: impl Fn() -> u64 + Copy + 'static,
-) -> AnyView {
+fn boxed(ui: Ui, send: Send, told: Told, up: bool, answer: Answer, q_of: impl Fn() -> u64 + Copy + 'static) -> AnyView {
     let t = ui.colors;
+    let Answer { rating, rated, .. } = answer;
+    // The chat is offered to the admins only when it is kept in Arena: a vote kept here never shares it.
+    let arena = ui.state::<Rating>().arena;
     let go = {
         let send = send.clone();
         move || {
             let q = q_of();
             let words = told.comment.get_untracked();
-            send(request(q, Some(up), told.reason.get_untracked(), &words, told.share.get_untracked()));
+            let (reason, share) = (told.reason.get_untracked(), told.share.get_untracked() && arena.get_untracked());
+            let comment = words.trim().to_string();
+            rated.set(Some(Rated { up, reason: reason.filter(|_| !up).map(str::to_string), comment, share }));
+            send(request(q, Some(up), reason, &words, share));
             told.side.set(None);
         }
     };
     let back = move || {
         put(rating, None);
+        put(rated, None);
         send(request(q_of(), None, None, "", false));
         told.side.set(None);
     };
@@ -340,14 +363,16 @@ fn boxed(
     .style(|s| s.gap(2.0).min_width(0.0).flex_shrink(1.0_f32));
     let tick = h_stack((mark, said))
         .on_click_stop(move |_| share.update(|o| *o = !*o))
-        .style(|s| s.gap(8.0).items_start().cursor(CursorStyle::Pointer));
+        .style(move |s| s.gap(8.0).items_start().cursor(CursorStyle::Pointer).apply_if(!arena.get(), |s| s.hide()));
+    let here = label(|| "Kept with this session, and told to Arena once the chat is kept there.")
+        .style(move |s| s.font_size(11.0).color(t.get().desc).apply_if(arena.get(), |s| s.hide()));
     let buttons = h_stack((
         button(t, "Take back", false, back),
         empty().style(|s| s.flex_grow(1.0_f32)),
         button(t, "Send", true, go),
     ))
     .style(|s| s.items_center().width_full());
-    v_stack((title, reasons, input, tick, buttons))
+    v_stack((title, reasons, input, tick, here, buttons))
         .style(move |s| {
             let c = t.get();
             s.gap(8.0)
@@ -431,6 +456,31 @@ mod tests {
         assert!(!ui.state::<Rating>().can.get_untracked());
         take(json!({"type": "state", "messages": [], "rating": true}));
         assert!(ui.state::<Rating>().can.get_untracked());
+        // Every session's answers: one kept here only offers no share.
+        take(json!({"type": "state", "messages": [], "rating": {"can": true, "arena": false}}));
+        let r = ui.state::<Rating>();
+        assert!(r.can.get_untracked() && !r.arena.get_untracked());
+        assert_eq!(can_of(&json!({"can": true, "arena": true})), (true, true));
+        assert_eq!(can_of(&json!(null)), (false, false));
+    }
+
+    #[test]
+    fn a_rating_said_whole_is_kept_with_the_answer_for_its_box() {
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "hi", "q": 1}));
+        take(json!({"type": "text", "delta": "Hello."}));
+        take(json!({"type": "rated", "q": 1, "up": false,
+                    "rating": {"up": false, "reason": "wrong", "comment": "too short", "share": false}}));
+        let a = answer_of(&items(ui), 1).expect("the answer");
+        let said = Rated { up: false, reason: Some("wrong".into()), comment: "too short".into(), share: false };
+        assert_eq!((a.rating.get_untracked(), a.rated.get_untracked()), (Some(false), Some(said)));
+        // From a driver that says only the side.
+        take(json!({"type": "rated", "q": 1, "up": true}));
+        assert_eq!(a.rated.get_untracked(), Some(Rated { up: true, ..Rated::default() }));
+        take(json!({"type": "rated", "q": 1, "up": null, "rating": null}));
+        assert_eq!((a.rating.get_untracked(), a.rated.get_untracked()), (None, None));
     }
 
     #[test]
@@ -441,9 +491,15 @@ mod tests {
             {"role": "user", "text": "hi", "q": 1, "turn": 1},
             {"role": "assistant", "text": "", "tools": ["read_file"], "turn": 1},
             {"role": "assistant", "text": "Hello.", "turn": 1, "rating": true},
+            {"role": "user", "text": "and?", "q": 2, "turn": 2},
+            {"role": "assistant", "text": "No.", "turn": 2,
+             "rating": {"up": false, "reason": "incomplete", "comment": "why"}},
         ]);
-        ui.take(&json!({"type": "state", "messages": msgs, "rating": true}), &send);
+        ui.take(&json!({"type": "state", "messages": msgs, "rating": {"can": true, "arena": false}}), &send);
         assert_eq!(answer_of(&items(ui), 1).map(|a| a.rating.get_untracked()), Some(Some(true)));
+        let two = answer_of(&items(ui), 2).expect("the second answer");
+        let said = Rated { up: false, reason: Some("incomplete".into()), comment: "why".into(), share: false };
+        assert_eq!((two.rating.get_untracked(), two.rated.get_untracked()), (Some(false), Some(said)));
     }
 
     #[test]

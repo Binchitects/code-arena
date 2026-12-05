@@ -216,31 +216,6 @@ impl ChatSync {
         self.chat_id()
     }
 
-    /// The person's rating of the answer kept as message `seq`, told to the chat's answer in Arena (`None`: taken
-    /// back). An answer Arena does not have yet is sent first (waiting at most a few seconds). The error says why
-    /// it did not reach Arena.
-    pub async fn rate(&self, seq: i64, rating: Option<&serde_json::Value>) -> Result<(), String> {
-        if self.unsupported.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err("This Arena keeps no chats for Code Arena.".into());
-        }
-        let link = self.store.lock().ok().and_then(|s| s.chat_link(&self.session).ok()).unwrap_or_default();
-        if link.off {
-            return Err("This chat is kept here only (/sync on sends it to Arena).".into());
-        }
-        let id_of = || self.store.lock().ok().and_then(|s| s.arena_id(&self.session, seq).ok().flatten());
-        let message = match id_of() {
-            Some(m) => Some(m),
-            None => {
-                self.flush(Duration::from_secs(5)).await;
-                id_of()
-            }
-        };
-        let (Some(chat), Some(message)) = (self.chat_id(), message) else {
-            return Err("Arena does not have this answer yet.".into());
-        };
-        self.arena.rate(&chat, &message, rating).await.map_err(|e| e.to_string())
-    }
-
     /// Waits at most `limit` for what the session kept to reach Arena (a one-shot run, before it ends).
     pub async fn flush(&self, limit: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + limit;
@@ -261,7 +236,7 @@ impl ChatSync {
         }
     }
 
-    /// How many messages Arena does not have yet.
+    /// How many messages Arena does not have yet, the ratings of its answers it lacks counted with them.
     pub fn pending(&self) -> usize {
         if self.unsupported.load(std::sync::atomic::Ordering::Relaxed) {
             return 0;
@@ -274,7 +249,8 @@ impl ChatSync {
             s.plan_unsent(&self.session).ok().flatten().is_some()
                 && s.chat_link(&self.session).is_ok_and(|l| l.chat.is_some()),
         );
-        s.unsent(&self.session, BATCH).map(|v| v.len()).unwrap_or(0) + plan
+        let ratings = s.ratings_unsent(&self.session).map(|v| v.len()).unwrap_or(0);
+        s.unsent(&self.session, BATCH).map(|v| v.len()).unwrap_or(0) + plan + ratings
     }
 
     /// What the web added that this session lacks, as the last refused send said (taken by the take-in).
@@ -456,7 +432,10 @@ impl ChatSync {
                 (batch, parent, branch, messages)
             };
             if batch.is_empty() {
-                return self.push_summary(&chat).await;
+                return match self.push_summary(&chat).await {
+                    Pushed::Done => self.push_ratings(&chat).await,
+                    other => other,
+                };
             }
             match self.arena.append(&chat, parent.as_deref(), branch, &messages, None).await {
                 Ok(Append::Done(done)) => {
@@ -565,6 +544,40 @@ impl ChatSync {
             Err(e) if chats::gone(&e) => self.gone(),
             Err(e) => self.fail(e.to_string()),
         }
+    }
+
+    /// The person's ratings Arena lacks as they are now, each told to its answer there (one taken back is taken back
+    /// there), once the answers are in Arena: a rating given while the session was kept here only, or while Arena was
+    /// out of reach, goes when it is reached. Each is sent once: it is marked with what was sent, so only a rating
+    /// changed since is sent again. One Arena refuses for good (it does not know the answer, or takes no such
+    /// rating: 400, 404, 422) is said and not sent again until it changes; any other refusal (the account not allowed
+    /// now, a conflict of the moment) is tried again as a message's send is.
+    async fn push_ratings(&self, chat: &str) -> Pushed {
+        let unsent = match self.store.lock() {
+            Ok(s) => s.ratings_unsent(&self.session),
+            Err(_) => return Pushed::Off,
+        };
+        let unsent = match unsent {
+            Ok(u) => u,
+            Err(e) => return self.fail(e.to_string()),
+        };
+        for (seq, message, rating) in unsent {
+            match self.arena.rate(chat, &message, rating.as_ref()).await {
+                Ok(()) => self.reached(),
+                Err(e) if chats::gone(&e) => return self.gone(),
+                // Nothing there to take back, or a rating Arena will never take: done with all the same.
+                Err(ca_arena::ArenaError::Status { status: 400 | 404 | 422, message: why, .. }) => {
+                    if rating.is_some() {
+                        (self.notice)(true, format!("Arena did not take the rating: {why}"));
+                    }
+                }
+                Err(e) => return self.fail(e.to_string()),
+            }
+            if let Ok(s) = self.store.lock() {
+                let _ = s.rating_sent(&self.session, seq, rating.as_ref());
+            }
+        }
+        Pushed::Done
     }
 
     /// The chat was deleted on the web: this session is kept here only.

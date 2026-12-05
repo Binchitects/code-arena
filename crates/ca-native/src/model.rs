@@ -226,26 +226,58 @@ pub struct Thought {
     pub cut_short: bool,
 }
 
-/// What a turn used: the tokens read (and how many of them from the cache) and written, how long it took, and its
-/// cost when it is known.
+/// What a turn used: the tokens read (and how many of them from the cache) and written, how long it took (of which
+/// the calls ran `tools_ms` and the person was waited for `wait_ms`; the rest was the model's: none of either when
+/// the parts were not measured, as in the terminal), and its cost when it is known.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Usage {
     pub prompt: u64,
     pub cached: u64,
     pub completion: u64,
     pub ms: u64,
+    pub tools_ms: Option<u64>,
+    pub wait_ms: Option<u64>,
     pub cost: Option<f64>,
 }
 
 impl Usage {
-    /// As the session says it: `{prompt, cached, completion, ms, cost?}`; none when it says none.
+    /// As the session says it: `{prompt, cached, completion, ms, tools_ms?, wait_ms?, cost?}`; none when it says
+    /// none.
     pub fn from_json(v: &Value) -> Option<Usage> {
         v.is_object().then(|| Usage {
             prompt: v["prompt"].as_u64().unwrap_or(0),
             cached: v["cached"].as_u64().unwrap_or(0),
             completion: v["completion"].as_u64().unwrap_or(0),
             ms: v["ms"].as_u64().unwrap_or(0),
+            tools_ms: v["tools_ms"].as_u64(),
+            wait_ms: v["wait_ms"].as_u64(),
             cost: v["cost"].as_f64(),
+        })
+    }
+}
+
+/// The person's rating of an answer as the session keeps it: up or down, the reason of a down one, their words and
+/// whether the admins may read the chat.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rated {
+    pub up: bool,
+    pub reason: Option<String>,
+    pub comment: String,
+    pub share: bool,
+}
+
+impl Rated {
+    /// As the session says it: `{up, reason?, comment?, share?}`; a face before it said only `up` (a bool). None:
+    /// not rated.
+    pub fn from_json(v: &Value) -> Option<Rated> {
+        if let Some(up) = v.as_bool() {
+            return Some(Rated { up, ..Rated::default() });
+        }
+        Some(Rated {
+            up: v["up"].as_bool()?,
+            reason: v["reason"].as_str().map(str::to_string),
+            comment: v["comment"].as_str().unwrap_or("").to_string(),
+            share: v["share"] == true,
         })
     }
 }
@@ -281,6 +313,9 @@ pub struct Answer {
     pub model: RwSignal<String>,
     /// The person's rating of it: up (true), down (false), none.
     pub rating: RwSignal<Option<bool>>,
+    /// What the person said with it (the reason, their words, the share), as the session keeps it: the box opens
+    /// with them.
+    pub rated: RwSignal<Option<Rated>>,
     /// What Code Arena said while it was written (a step skipped, the context compacted), shown with it.
     pub notices: RwSignal<Vec<String>>,
     /// Its words are all said (the session said `step_end`, or it was read back): words that come after it are the
@@ -368,6 +403,7 @@ impl Kind {
             usage: scope.create_rw_signal(None),
             model: scope.create_rw_signal(String::new()),
             rating: scope.create_rw_signal(None),
+            rated: scope.create_rw_signal(None),
             notices: scope.create_rw_signal(Vec::new()),
             ended: scope.create_rw_signal(false),
         })
@@ -513,6 +549,15 @@ mod tests {
         assert_eq!(EditDiff::from_json(&json!(null)), None);
         assert_eq!(Usage::from_json(&json!(null)), None);
         let used = Usage::from_json(&json!({"prompt": 8600, "cached": 6278, "completion": 1200, "ms": 12000}));
-        assert_eq!(used, Some(Usage { prompt: 8600, cached: 6278, completion: 1200, ms: 12000, cost: None }));
+        let want = Usage { prompt: 8600, cached: 6278, completion: 1200, ms: 12000, ..Usage::default() };
+        assert_eq!(used, Some(want));
+        let split = Usage::from_json(&json!({"ms": 10_000, "tools_ms": 6_000, "wait_ms": 5_000})).expect("usage");
+        assert_eq!((split.tools_ms, split.wait_ms), (Some(6_000), Some(5_000)));
+        assert_eq!((want.tools_ms, want.wait_ms), (None, None), "not measured: none, not 0");
+        assert_eq!(Rated::from_json(&json!(true)), Some(Rated { up: true, ..Rated::default() }));
+        let down = json!({"up": false, "reason": "wrong", "comment": "too short", "share": true});
+        let whole = Rated { up: false, reason: Some("wrong".into()), comment: "too short".into(), share: true };
+        assert_eq!(Rated::from_json(&down), Some(whole));
+        assert_eq!((Rated::from_json(&json!(null)), Rated::from_json(&json!({}))), (None, None));
     }
 }

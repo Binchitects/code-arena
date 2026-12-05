@@ -44,6 +44,7 @@ pub mod slash;
 pub mod slots;
 pub mod stream;
 pub mod thread;
+pub mod timer;
 pub mod tools;
 pub mod tools_picker;
 

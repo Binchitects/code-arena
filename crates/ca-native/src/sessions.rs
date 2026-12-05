@@ -1,10 +1,11 @@
 //! The Sessions view: this folder's sessions, newest first under Today, Yesterday, Last 7 Days, Last 30 Days and
 //! Older, as VS Code's chat history lists its chats. Each row has its title (its words, how many messages and its
 //! id when the pointer rests on it), a dot on the one worked in (beating while an answer is written), a cloud when
-//! it is kept with a chat in Arena, "not sent" while Arena does not have all of it, and Fork while the pointer is
-//! over it. A click takes the session up; while an answer is written the rows are dimmed and say why instead. A
-//! box at the top searches the words of the folder's sessions (a click on a message found takes its session up).
-//! The foot says the folder, its branch and the version. Bars stand in for the rows until the list comes.
+//! it is kept with a chat in Arena, "not sent" while Arena does not have all of it, how many of its answers were
+//! rated up and down, and Fork while the pointer is over it. A click takes the session up; while an answer is
+//! written the rows are dimmed and say why instead. A box at the top searches the words of the folder's sessions (a
+//! click on a message found takes its session up). The foot says the folder, its branch and the version. Bars stand
+//! in for the rows until the list comes.
 //!
 //! New Session (the view's title, the chat's More menu, `/clear` and `/new` in the input), Fork Session and Fork
 //! from a Question… are commands. The session's side is the driver's `ide_sessions.rs`.
@@ -62,6 +63,9 @@ pub struct Session {
     pub unsent: bool,
     /// The one worked in.
     pub current: bool,
+    /// How many of its answers were rated up, and down.
+    pub up: u64,
+    pub down: u64,
 }
 
 /// A message found by the search.
@@ -90,7 +94,9 @@ impl Row {
     fn key(&self) -> String {
         match self {
             Row::Group(g) => format!("g{g}"),
-            Row::Session(s) => format!("s{}|{}|{}|{}|{}|{}", s.id, s.updated, s.title, s.current, s.chat, s.unsent),
+            Row::Session(s) => {
+                format!("s{}|{}|{}|{}|{}|{}|{}|{}", s.id, s.updated, s.title, s.current, s.chat, s.unsent, s.up, s.down)
+            }
             Row::Hit(h, _) => format!("h{}|{}", h.id, h.seq),
             Row::Note(n) => format!("n{n}"),
             Row::Bar(i) => format!("b{i}"),
@@ -114,10 +120,21 @@ pub fn title_of(s: &Session) -> String {
     if s.title.trim().is_empty() { "New Session".into() } else { s.title.clone() }
 }
 
-/// What the pointer resting on a row says: "title · N messages · id".
+/// What the pointer resting on a row says: "title · N messages · 2 rated up, 1 down · id".
 pub fn tip(s: &Session) -> String {
     let n = if s.messages == 1 { "1 message".to_string() } else { format!("{} messages", s.messages) };
-    format!("{} · {n} · {}", crate::bidi::isolate(&title_of(s)), s.id)
+    let rated = rated_words(s).map(|r| format!(" · {r}")).unwrap_or_default();
+    format!("{} · {n}{rated} · {}", crate::bidi::isolate(&title_of(s)), s.id)
+}
+
+/// How many of its answers were rated: "2 rated up, 1 down"; none when none were.
+pub fn rated_words(s: &Session) -> Option<String> {
+    match (s.up, s.down) {
+        (0, 0) => None,
+        (up, 0) => Some(format!("{up} rated up")),
+        (0, down) => Some(format!("{down} rated down")),
+        (up, down) => Some(format!("{up} rated up, {down} down")),
+    }
 }
 
 /// The sessions with their headings, in the order they came (newest first).
@@ -173,6 +190,8 @@ pub fn sessions_of(m: &Value) -> Vec<Session> {
             chat: v["chat"] == true,
             unsent: v["unsent"] == true,
             current: v["current"] == true,
+            up: v["up"].as_u64().unwrap_or(0),
+            down: v["down"].as_u64().unwrap_or(0),
         })
         .collect()
 }
@@ -388,6 +407,13 @@ fn bar_row(ui: Ui, i: usize) -> impl IntoView {
     .style(|s| s.height(22.0).width_full().items_center().padding_horiz(20.0))
 }
 
+/// How many answers were rated one way, at a row's right: its thumb and the count; nothing when none were.
+fn votes(ui: Ui, thumb: &'static str, n: u64) -> impl IntoView {
+    let t = ui.colors;
+    h_stack((icon(thumb, 12.0), label(move || n.to_string())))
+        .style(move |s| s.gap(2.0).items_center().font_size(11.0).color(t.get().desc).apply_if(n == 0, |s| s.hide()))
+}
+
 /// A small mark at a row's right: the cloud, "not sent".
 fn pill(ui: Ui, text: &'static str) -> impl IntoView {
     let t = ui.colors;
@@ -433,6 +459,8 @@ fn session_row(ui: Ui, send: Send, s: Session) -> impl IntoView {
             if is_current { s.font_bold() } else { s }
         }),
         container(pill(ui, "not sent")).style(move |s| s.apply_if(!unsent, |s| s.hide())),
+        votes(ui, "thumbsup", s.up),
+        votes(ui, "thumbsdown", s.down),
         container(icon("cloud", 14.0)).style(move |s| s.color(t.get().desc).apply_if(!chat, |s| s.hide())),
         fork,
     ))
@@ -621,7 +649,7 @@ mod tests {
     #[test]
     fn the_lists_the_session_sends_are_read_whole() {
         let m = json!({"type": "sessions", "items": [{"id": "a", "title": "t", "updated": 5, "days": 1,
-            "messages": 4, "chat": true, "unsent": true, "current": true}]});
+            "messages": 4, "chat": true, "unsent": true, "current": true, "up": 2, "down": 1}]});
         let want = Session {
             id: "a".into(),
             title: "t".into(),
@@ -631,7 +659,11 @@ mod tests {
             chat: true,
             unsent: true,
             current: true,
+            up: 2,
+            down: 1,
         };
+        assert_eq!(rated_words(&want).as_deref(), Some("2 rated up, 1 down"));
+        assert_eq!(tip(&want), "t · 4 messages · 2 rated up, 1 down · a");
         assert_eq!(sessions_of(&m), [want]);
         let f = json!({"type": "session_found", "words": "x", "items": [{"id": "a", "seq": 2, "text": "one\ntwo"}]});
         assert_eq!(hits_of(&f), [Hit { id: "a".into(), seq: 2, text: "one two".into() }]);
