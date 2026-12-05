@@ -382,6 +382,8 @@ Sections used:
 - A plan carried on in another session is offered only from that one, and a later plan done hides no unfinished one.
 - `run_steps` no longer checks or merges a worker's change once the mode was made stricter than auto-edit while it
   worked (its step is blocked, its worktree kept), and a worker that changed nothing is not reported as merged.
+- A command is decided again by a mode changed while Laya read it, and a yes given as the mode changed to plan does
+  not run the call.
 
 ## v0.8.1 (2026-12-04)
 

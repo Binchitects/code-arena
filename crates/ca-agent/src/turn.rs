@@ -1394,16 +1394,22 @@ impl Agent {
         // Watched from before it is decided, so that no change of the mode is missed while it waits.
         let changes = self.policy.live().map(|l| l.watch());
         // A hook's "allow" spares the question (not a mode's refusal); its "ask" asks whatever the mode.
-        let decision = match (self.policy.decide(said.name, kind, said.subject), permission) {
+        let decide = |policy: &Policy| match (policy.decide(said.name, kind, said.subject), permission) {
             (Decision::Ask, Some("allow")) => Decision::Run,
             (Decision::Run, Some("ask")) => Decision::Ask,
             (d, _) => d,
         };
+        let decision = decide(&self.policy);
         let forced = permission == Some("ask");
-        // Laya reads a command that is not refused; 60% or more asks whatever the mode.
+        // Laya reads a command that is not refused; 60% or more asks whatever the mode. The mode may change while
+        // it reads: the call is decided again, by the mode in force once it has.
         let risk = match decision {
             Decision::Refuse(_) => None,
             _ => self.policy.risk(said.name, said.subject).await,
+        };
+        let decision = match decision {
+            Decision::Refuse(why) => Decision::Refuse(why),
+            _ => decide(&self.policy),
         };
         let laya_asks = decision == Decision::Run && risk.is_some_and(|r| r.asks());
         let decision = policy::weigh(decision, risk.as_ref());
@@ -1492,25 +1498,37 @@ impl Agent {
         mut changes: Option<tokio::sync::watch::Receiver<crate::policy::Mode>>,
         refuses: impl Fn(&Policy) -> Option<String>,
     ) -> Result<Option<Answer>, String> {
+        let taken_back = |why: String| {
+            let why = format!("The mode changed while this call waited for the person: {why}");
+            let _ = withdrawn.set(why.clone());
+            why
+        };
         let asking = Self::ask(hooks, approver, q);
         tokio::pin!(asking);
-        loop {
-            let Some(c) = changes.as_mut() else { return Ok((&mut asking).await) };
+        let answer = loop {
+            let Some(c) = changes.as_mut() else { break (&mut asking).await };
+            // A change of the mode ready with the answer is taken first.
             tokio::select! {
-                a = &mut asking => return Ok(a),
+                biased;
                 r = c.changed() => {
                     if r.is_err() {
                         changes = None;
                         continue;
                     }
                     if let Some(why) = refuses(policy) {
-                        let why = format!("The mode changed while this call waited for the person: {why}");
-                        let _ = withdrawn.set(why.clone());
-                        return Err(why);
+                        return Err(taken_back(why));
                     }
                 }
+                a = &mut asking => break a,
             }
+        };
+        // A yes given as the mode changed to one that refuses the call does not run it (a no stands as said).
+        if matches!(answer, Some(Answer::Yes | Answer::Always))
+            && let Some(why) = refuses(policy)
+        {
+            return Err(taken_back(why));
         }
+        Ok(answer)
     }
 
     /// The person asked about a call (their Notification hooks told first).
@@ -3365,15 +3383,59 @@ mod tests {
     }
 
     /// Changes the session's mode to the one given, then says yes.
-    #[cfg(unix)]
     struct ChangesTheModeThenYes(Arc<crate::policy::LiveMode>, Mode);
 
-    #[cfg(unix)]
     #[async_trait::async_trait]
     impl Approver for ChangesTheModeThenYes {
         async fn ask(&self, _q: &Question<'_>) -> Option<Answer> {
             self.0.set(self.1);
             Some(Answer::Yes)
+        }
+    }
+
+    /// Laya that reads every command as harmless, the session's mode changed to the one given while it reads.
+    struct ChangesTheModeWhileItReads(Arc<crate::policy::LiveMode>, Mode);
+
+    #[async_trait::async_trait]
+    impl crate::policy::CommandCheck for ChangesTheModeWhileItReads {
+        async fn check(&self, _command: &str) -> Option<crate::policy::Risk> {
+            self.0.set(self.1);
+            Some(crate::policy::Risk { destructive: 0.01, outside: 0.01, network: 0.0 })
+        }
+    }
+
+    /// The result the model was given last in request `n`.
+    fn last_result(seen: &Arc<std::sync::Mutex<Vec<Value>>>, n: usize) -> String {
+        let m = sent(seen, n);
+        let r = m.as_array().and_then(|m| m.iter().rev().find(|m| m["role"] == "tool")).cloned().unwrap_or_default();
+        r["content"].as_str().unwrap_or("").to_string()
+    }
+
+    #[tokio::test]
+    async fn a_yes_given_as_the_mode_changes_to_plan_does_not_run_the_call() {
+        let (_s, mut a, d, seen) = agent(vec![call("write_file", WRITE_X), say("Not written.", "stop")], Mode::Ask).await;
+        let live = crate::policy::LiveMode::new(Mode::Ask);
+        a.policy.follow(live.clone());
+        a.approver = Arc::new(ChangesTheModeThenYes(live, Mode::Plan));
+        a.turn("write x", &mut Quiet).await.expect("turn");
+        assert!(!d.path().join("x.txt").exists());
+        let r = last_result(&seen, 1);
+        assert!(r.starts_with("The mode changed while this call waited for the person: plan mode"), "{r}");
+    }
+
+    #[tokio::test]
+    async fn a_command_is_decided_again_by_the_mode_changed_while_laya_read_it() {
+        for (to, said) in [(Mode::Plan, "plan mode:"), (Mode::Ask, "This run cannot ask, and run_shell asks in ask mode")]
+        {
+            let answers = vec![call("run_shell", r#"{"command":"echo hi > y.txt"}"#), say("Not run.", "stop")];
+            let (_s, mut a, d, seen) = agent(answers, Mode::Yolo).await;
+            let live = crate::policy::LiveMode::new(Mode::Yolo);
+            a.policy.follow(live.clone());
+            a.policy.laya = Some(crate::policy::Laya(Arc::new(ChangesTheModeWhileItReads(live, to))));
+            a.turn("make y", &mut Quiet).await.expect("turn");
+            assert!(!d.path().join("y.txt").exists(), "{to:?}");
+            let r = last_result(&seen, 1);
+            assert!(r.contains(said), "{to:?}: {r}");
         }
     }
 
