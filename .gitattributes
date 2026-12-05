@@ -1,0 +1,10 @@
+# Text is kept with LF line ends in every checkout, Windows' too: the files built in (include_str!) and the test
+# fixtures read byte for byte (a signed list of builds) are the same on every system.
+* text=auto eol=lf
+# Vendored code is kept byte for byte as it came.
+third_party/** -text
+# The update fixtures are compared with their signature byte for byte.
+crates/ca-cli/tests/fixtures/** -text
+*.png binary
+*.ttf binary
+*.sig binary
