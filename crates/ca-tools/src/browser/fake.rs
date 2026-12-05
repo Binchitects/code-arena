@@ -119,16 +119,18 @@ impl Fake {
         held(&self.state).held.insert(method.to_string());
     }
 
+    /// Its answers held back are given: the one [`Fake::answer`] set for it, else its parameters.
     pub fn release(&self, method: &str) {
-        let (waiting, clients) = {
+        let (waiting, clients, set) = {
             let mut s = held(&self.state);
             s.held.remove(method);
             let (now, later): (Vec<_>, Vec<_>) = s.waiting.drain(..).partition(|(_, _, m, _)| m == method);
             s.waiting = later;
-            (now, s.clients.clone())
+            (now, s.clients.clone(), s.answers.get(method).cloned())
         };
         for (id, session, m, params) in waiting {
-            let mut a = json!({"id": id, "result": {"echo": params, "method": m}});
+            let result = set.clone().unwrap_or_else(|| json!({"echo": params, "method": m}));
+            let mut a = json!({"id": id, "result": result});
             if let Some(s) = session {
                 a["sessionId"] = json!(s);
             }
@@ -300,6 +302,10 @@ fn answer(st: &Mutex<State>, v: &Value) -> Vec<Value> {
                         Ok(json!({"frameId": "F", "loaderId": "L"}))
                     }
                 }
+                None => Err("no page".into()),
+            },
+            "Page.getFrameTree" => match page_of(&s, &session) {
+                Some(i) => Ok(json!({"frameTree": {"frame": {"id": "F", "url": s.pages[i].url}, "childFrames": []}})),
                 None => Err("no page".into()),
             },
             "Page.getNavigationHistory" => match page_of(&s, &session) {

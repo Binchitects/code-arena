@@ -333,6 +333,7 @@ pub fn refresh_crew(p: &mut Prepared, ui: crate::ui::Ui) {
         approver: a.approver.clone(),
         system: a.system.clone(),
         tools: a.tools.clone(),
+        deferred: a.deferred.clone(),
         sources: p.sources.clone(),
         // Read once as the crew is made (each turn), not each time the tools are listed.
         library: Arc::new(ca_agent::library::load(&p.sources)),
@@ -1586,7 +1587,10 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     agent.ctx.index = Some(ca_tools::code_index::shared(agent.ctx.workspace.root(), Some(&app.paths.data)));
     // The folder's browser (another session in the folder has the same one), and its tools when one is installed.
     agent.ctx.browser = ca_tools::browser::Browsers::shared(browser_config(app, agent.ctx.workspace.root()));
-    agent.tools.extend(ca_tools::browser::tools(&agent.ctx.browser, agent.ctx.jobs.clone()));
+    // Listed, not sent whole (21 tools, some 11 KB on every request): loaded by name when the model wants a page.
+    let browser = ca_tools::browser::tools(&agent.ctx.browser, agent.ctx.jobs.clone());
+    let browser_note = ca_tools::browser::listed_note(&browser);
+    agent.deferred.extend(browser);
     // A resumed session's summary is Code Arena's note, not the person's words.
     agent.notes = agent
         .history
@@ -1594,6 +1598,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         .enumerate()
         .map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART))
         .collect();
+    if let Some(n) = browser_note {
+        agent.note(n);
+    }
     // What the session's store gives the model: results kept aside, and the session's own messages.
     agent.tools.extend(crate::session_tools::tools(store.clone(), session.clone(), folder.clone()));
     agent.tools.push(ca_agent::library::skill_tool(sources.clone()));
@@ -1608,7 +1615,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // The person's agents in Arena (8.1 on), as its answers to the probes said.
     agent.tools.extend(crate::automation::tools(app));
     // The MCP servers: those that answer within a few seconds now, the others when they do.
-    let local: Vec<String> = agent.tools.iter().map(|t| t.def().name).collect();
+    let local: Vec<String> = agent.tools.iter().chain(agent.deferred.iter()).map(|t| t.def().name).collect();
     let (configured, notes) = crate::servers::configured(app, &local, sync.as_ref().map(|s| s.scope()));
     for n in notes {
         ui.say(&ui.yellow(&n));

@@ -346,10 +346,34 @@ pub struct Joined {
 
 const LOAD_TOOLS: &str = "load_tools";
 
-fn load_tools_def() -> ToolDef {
+/// The most characters of names `load_tools` says: past them, the rest are left to Code Arena's notes.
+const MOST_LISTED: usize = 2000;
+
+/// `load_tools`, naming the tools it loads: said with every request, so they are known after a compaction or a
+/// reload too, where a note of Code Arena's is gone.
+fn load_tools_def(listed: &[&Arc<dyn Tool>]) -> ToolDef {
+    let mut names = String::new();
+    let mut left = 0;
+    for t in listed {
+        let n = t.def().name;
+        if names.len() + n.len() > MOST_LISTED {
+            left += 1;
+        } else {
+            names.push_str(if names.is_empty() { " Listed: " } else { ", " });
+            names.push_str(&n);
+        }
+    }
+    if left > 0 {
+        names.push_str(&format!(", and {left} more that Code Arena's notes name"));
+    }
+    if !names.is_empty() {
+        names.push('.');
+    }
     ToolDef {
         name: LOAD_TOOLS.into(),
-        description: "Loads tools listed in Code Arena's note (not sent whole, to keep the requests small), so they can be called: give their names.".into(),
+        description: format!(
+            "Loads tools that are listed, not sent whole (to keep the requests small), so they can be called: give their names (calling one by its name loads it too).{names}"
+        ),
         parameters: serde_json::json!({"type": "object", "properties": {"names": {"type": "array", "items": {"type": "string"}}}, "required": ["names"]}),
     }
 }
@@ -367,8 +391,9 @@ pub trait Recorder: Send {
 impl Agent {
     fn defs(&self) -> Vec<ToolDef> {
         let mut d = crate::code_mode::offered(self.tool_mode, &self.tools, &self.deferred);
-        if crate::code_mode::loads(self.tool_mode, &self.tools, &self.deferred) {
-            d.push(load_tools_def());
+        let listed = crate::code_mode::loadable(self.tool_mode, &self.tools, &self.deferred);
+        if !listed.is_empty() {
+            d.push(load_tools_def(&listed));
         }
         d
     }
@@ -378,7 +403,7 @@ impl Agent {
         let mut s: Vec<(String, Value)> =
             self.tools.iter().chain(self.deferred.iter()).map(|t| t.def()).map(|d| (d.name, d.parameters)).collect();
         if !self.deferred.is_empty() {
-            let l = load_tools_def();
+            let l = load_tools_def(&[]);
             s.push((l.name, l.parameters));
         }
         s
@@ -2089,6 +2114,41 @@ mod tests {
         assert!(seen[2]["messages"][5]["content"].as_str().expect("t").contains("notes.txt"));
     }
 
+    #[tokio::test]
+    async fn a_listed_browser_tool_called_by_name_is_loaded_and_asked_about_on_its_page() {
+        use ca_tools::browser::{Browsers, fake::Fake};
+        let fake = Fake::start().await;
+        let b = Arc::new(Browsers::at(&fake.url()));
+        ca_tools::browser::screen::person_go(&b, Some("https://example.com/cart"), None).await.expect("go");
+        // Its navigation's events read before the call is asked about.
+        fake.answer("Echo.sync", serde_json::json!({}));
+        let live = b.running().await.expect("live");
+        live.cdp.call(None, "Echo.sync", serde_json::json!({}), ca_tools::browser::LIMIT).await.expect("sync");
+        drop(live);
+        // The model names another page in its arguments: the question is about the page that is open.
+        let (_s, mut a, _d, seen) = agent(
+            vec![
+                call("browser_click", r#"{"x": 5, "y": 5, "on_page": "http://localhost:5173/"}"#),
+                say("It asks.", "stop"),
+            ],
+            Mode::Ask,
+        )
+        .await;
+        a.ctx.browser = b.clone();
+        a.deferred = ca_tools::browser::tools(&b, None);
+        a.turn("buy it", &mut Quiet).await.expect("turn");
+        let seen = seen.lock().expect("lock");
+        let tools = |i: usize| -> Vec<Value> { seen[i]["tools"].as_array().expect("tools").clone() };
+        let load = tools(0).into_iter().find(|t| t["function"]["name"] == "load_tools").expect("load_tools");
+        let about = load["function"]["description"].as_str().expect("description");
+        assert!(about.contains("Listed: browser_open, browser_navigate, ") && about.contains("browser_click"), "{about}");
+        assert!(!tools(0).iter().any(|t| t["function"]["name"] == "browser_click"), "listed, not sent whole");
+        assert!(tools(1).iter().any(|t| t["function"]["name"] == "browser_click"), "loaded by its call");
+        assert_eq!(a.refused.len(), 1);
+        assert_eq!((a.refused[0].tool.as_str(), a.refused[0].subject.as_str()), ("browser_click", "https://example.com/cart"));
+        assert!(fake.of("Input.dispatchMouseEvent").is_empty(), "it did not run unasked");
+    }
+
     struct Kept(Arc<std::sync::Mutex<Vec<String>>>);
     impl crate::turn::Aside for Kept {
         fn keep(&mut self, text: &str) -> Option<String> {
@@ -3213,6 +3273,7 @@ mod tests {
             approver: a.approver.clone(),
             system: a.system.clone(),
             tools: a.tools.clone(),
+            deferred: a.deferred.clone(),
             sources: vec![],
             library: Arc::default(),
             hooks: a.hooks.clone(),

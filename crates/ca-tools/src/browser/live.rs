@@ -119,7 +119,9 @@ async fn the_tools_drive_a_real_chrome() {
     call(&b, &ctx, "browser_type", json!({"text": " more", "uid": email})).await;
     let value = call(&b, &ctx, "browser_eval", json!({"function": "() => email.value"})).await.text;
     assert_eq!(value, "\"a@b.c more\"");
-    call(&b, &ctx, "browser_press", json!({"key": "Control+a"})).await;
+    // Select all, as this system has it.
+    let all = if cfg!(target_os = "macos") { "Meta+a" } else { "Control+a" };
+    call(&b, &ctx, "browser_press", json!({"key": all})).await;
     call(&b, &ctx, "browser_press", json!({"key": "Backspace"})).await;
     assert_eq!(call(&b, &ctx, "browser_eval", json!({"function": "() => email.value"})).await.text, "\"\"");
     // A click that opens an alert is told so at once, and the alert is answered.
@@ -210,6 +212,20 @@ async fn the_tools_drive_a_real_chrome() {
     );
     assert!(t.text.contains("First contentful paint: ") && t.text.contains("Cumulative layout shift:"), "{}", t.text);
     eprintln!("{}", t.text);
+
+    // A file page of the workspace that shows a file outside it in a frame: what shows the page refuses it.
+    let root = dir.path().canonicalize().expect("real");
+    let outside = root.parent().expect("parent").join(format!("elsewhere-{}.txt", std::process::id()));
+    std::fs::write(&outside, "not for the model").expect("write");
+    let name = outside.file_name().expect("name").to_string_lossy().into_owned();
+    std::fs::write(root.join("framed.html"), format!("<p>framed</p><iframe src=\"../{name}\"></iframe>")).expect("write");
+    let framed = url::Url::from_file_path(root.join("framed.html")).expect("url").to_string();
+    call(&b, &ctx, "browser_navigate", json!({"url": framed})).await;
+    let shot = super::tools(&b, None).into_iter().find(|t| t.def().name == "browser_screenshot").expect("tool");
+    let o = shot.run(shot.given(json!({})), &ctx).await;
+    let _ = std::fs::remove_file(&outside);
+    assert!(o.is_error && o.text.contains("outside the folders"), "{}", o.text);
+    call(&b, &ctx, "browser_navigate", json!({"url": home})).await;
 
     call(&b, &ctx, "browser_open", json!({"url": format!("{home}two"), "new_page": true})).await;
     let pages = call(&b, &ctx, "browser_pages", json!({})).await.text;

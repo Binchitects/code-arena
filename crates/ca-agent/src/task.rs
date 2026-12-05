@@ -33,6 +33,8 @@ pub struct Crew {
     pub system: String,
     /// The tools a sub-agent may have (the session's, but `task` and `plan`).
     pub tools: Vec<Arc<dyn Tool>>,
+    /// The session's tools listed, not sent whole (the browser's): a sub-agent loads them as the session's agent does.
+    pub deferred: Vec<Arc<dyn Tool>>,
     pub sources: Vec<Source>,
     /// What `sources` held when the crew was made: the sub-agents `task` lists (no disk read per definition, which
     /// is built several times a step).
@@ -362,13 +364,16 @@ impl Tool for TaskTool {
         let Ok(_slot) = self.at_once.clone().acquire_owned().await else {
             return Output::error("No sub-agent may start now.");
         };
-        let tools: Vec<Arc<dyn Tool>> = crew
-            .tools
-            .iter()
-            .filter(|t| !SUB_TOOLS_LEFT_OUT.contains(&t.def().name.as_str()))
-            .filter(|t| def.as_ref().is_none_or(|d| d.tools.is_empty() || d.tools.iter().any(|n| *n == t.def().name)))
-            .cloned()
-            .collect();
+        let its = |list: &[Arc<dyn Tool>]| -> Vec<Arc<dyn Tool>> {
+            list.iter()
+                .filter(|t| !SUB_TOOLS_LEFT_OUT.contains(&t.def().name.as_str()))
+                .filter(|t| {
+                    def.as_ref().is_none_or(|d| d.tools.is_empty() || d.tools.iter().any(|n| *n == t.def().name))
+                })
+                .cloned()
+                .collect()
+        };
+        let (tools, deferred) = (its(&crew.tools), its(&crew.deferred));
         let system = format!(
             "{}\n\n# You are a sub-agent\n\nThe session's agent handed you one task; you work on it in a context of your own and report back. Do the task, then end with your report: what you found or did, with paths and lines, and what is left. Your report is all the session's agent sees of your work.{}",
             crew.system,
@@ -392,7 +397,7 @@ impl Tool for TaskTool {
             thinking: crew.thinking.clone(),
             max_tokens: None,
             tools,
-            deferred: vec![],
+            deferred,
             joins: None,
             ctx,
             policy: crew.policy.clone(),
@@ -431,7 +436,7 @@ impl Tool for TaskTool {
                 prompt: prompt.clone(),
                 tools: sub.tools.iter().map(|t| t.def().name).collect(),
                 model: sub.model.clone(),
-                edits: sub.tools.iter().any(|t| t.kind() != Kind::Read),
+                edits: sub.tools.iter().chain(sub.deferred.iter()).any(|t| t.kind() != Kind::Read),
                 mode: sub.policy.mode(),
                 stop: stop.clone(),
             }));
@@ -606,6 +611,7 @@ mod tests {
             approver: Arc::new(crate::NoAsking),
             system: "sys".into(),
             tools: vec![],
+            deferred: vec![],
             library: Arc::new(crate::library::load(&sources)),
             sources,
             hooks: Arc::default(),

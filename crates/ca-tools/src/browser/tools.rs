@@ -91,6 +91,23 @@ pub fn tools(b: &Arc<Browsers>, jobs: Option<Arc<crate::jobs::Jobs>>) -> Vec<Arc
         .collect()
 }
 
+/// Code Arena's note that lists the browser tools for the model to load (they are not sent whole: some 11 KB on
+/// every request); none without them.
+pub fn listed_note(tools: &[Arc<dyn Tool>]) -> Option<String> {
+    if tools.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = tools.iter().map(|t| t.def().name).collect();
+    Some(format!(
+        "(Code Arena: a browser of its own is here, its tools listed, not loaded: call load_tools with the names you \
+         need, or call one by its name. browser_open opens an address (a dev server you started, a file of the \
+         workspace, any site) in a Chrome with a profile of its own that the person watches in the IDE's Browser \
+         view; browser_snapshot reads the page with the uids that browser_click, browser_fill and the others act on. \
+         They are: {}.)",
+        names.join(", ")
+    ))
+}
+
 struct BrowserTool {
     b: Arc<Browsers>,
     jobs: Option<Arc<crate::jobs::Jobs>>,
@@ -187,7 +204,7 @@ impl Tool for BrowserTool {
             ),
             Which::Press => (
                 "browser_press",
-                "Presses a key or a combination: Enter, Tab, Escape, ArrowDown, Backspace, PageDown, F5, a letter, Control+A, Shift+Tab, Meta+K.",
+                "Presses a key or a combination: Enter, Tab, Escape, ArrowDown, Backspace, PageDown, F5, a letter, Control+A, Shift+Tab, Meta+K. On macOS the shortcuts are Meta's (Meta+A selects all).",
                 schema(json!({"key": {"type": "string"}}), &["key"]),
             ),
             Which::Hover => (
@@ -390,6 +407,12 @@ pub(super) fn with_scheme(url: &str) -> String {
     if u.starts_with('/') {
         return format!("file://{u}");
     }
+    // A whole path of this system that does not begin with `/` (Windows' `C:\…`, `\\server\share\…`).
+    if std::path::Path::new(u).is_absolute()
+        && let Ok(f) = url::Url::from_file_path(u)
+    {
+        return f.to_string();
+    }
     let local =
         u.starts_with("localhost") || u.starts_with("127.") || u.starts_with("[::1]") || u.starts_with("0.0.0.0");
     format!("{}://{u}", if local { "http" } else { "https" })
@@ -492,9 +515,7 @@ async fn listening(url: &str, ctx: &Context) -> Result<(), String> {
     let host = if host == "0.0.0.0" || host == "::" { "localhost".to_string() } else { host };
     let began = std::time::Instant::now();
     loop {
-        let tried =
-            tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect((host.as_str(), port))).await;
-        if matches!(tried, Ok(Ok(_))) {
+        if answers(&host, port).await {
             return Ok(());
         }
         let starting = ctx.jobs.as_ref().is_some_and(|j| j.list().iter().any(|i| i.running));
@@ -513,6 +534,26 @@ async fn listening(url: &str, ctx: &Context) -> Result<(), String> {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+}
+
+/// Whether something listens at the host's port: every address the host names is tried at once, each for two
+/// seconds, and one that connects is enough. `localhost` is ::1 and 127.0.0.1, and a server listens on either: one
+/// after the other, a closed port on the first (Windows tries a refused connection again for two seconds) would use
+/// up the time before the second is tried.
+async fn answers(host: &str, port: u16) -> bool {
+    let Ok(addresses) = tokio::net::lookup_host((host, port)).await else { return false };
+    let mut tries = tokio::task::JoinSet::new();
+    for a in addresses {
+        tries.spawn(async move {
+            matches!(tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(a)).await, Ok(Ok(_)))
+        });
+    }
+    while let Some(tried) = tries.join_next().await {
+        if matches!(tried, Ok(true)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Waits for one of these events of the page (none came within `limit`: false).
@@ -576,7 +617,7 @@ fn where_now(b: &Browsers, page: &Page) -> String {
     let s = page.state();
     let title = if s.title.is_empty() { String::new() } else { format!(" ({:?})", s.title) };
     let errors = s.console.iter().filter(|l| l.nav == s.nav && l.level == "error").count();
-    let mut out = format!("Page {n} is at {}{title}.", s.url);
+    let mut out = format!("Page {n} is at {}{title}.", shown_url(&s.url));
     if errors > 0 {
         out.push_str(&format!(" Its console has {errors} error(s) since it loaded: browser_console shows them."));
     }
@@ -623,7 +664,7 @@ fn pages(b: &Browsers) -> String {
         .map(|p| {
             let mark = if Some(p.n) == now.current { " (current)" } else { "" };
             let title = if p.title.is_empty() { String::new() } else { format!(" {:?}", p.title) };
-            format!("{}. {}{title}{mark}", p.n, p.url)
+            format!("{}. {}{title}{mark}", p.n, shown_url(&p.url))
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -665,8 +706,16 @@ fn still_there(args: &Value, page: &Page) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "The page is at {now} now, not at {was} where this call was asked about: look at it again before acting on it."
+        "The page is at {} now, not at {} where this call was asked about: look at it again before acting on it.",
+        shown_url(&now),
+        shown_url(was)
     ))
+}
+
+/// A page's address as the tools say it: without what an address named as a secret holds (a sign-in's `code`, an
+/// `#access_token=`, a reset link's `token`), as `browser_network` shows its requests. The subject keeps it whole.
+fn shown_url(url: &str) -> String {
+    super::secrets::address(url)
 }
 
 async fn close(b: &Browsers, args: &Value) -> Result<String, String> {
@@ -695,7 +744,15 @@ async fn on_page(b: &Browsers, which: Which, args: &Value, ctx: &Context) -> Res
     }
     let l = &*live;
     let p = &*page;
-    Ok(match which {
+    // What shows the page's frames: refused while one is a file outside the workspace's folders, before and after.
+    // A web page is not looked at (the browser loads no file into one).
+    let shows = matches!(which, Which::Snapshot | Which::Screenshot | Which::WaitFor | Which::Eval | Which::Trace);
+    let file_page = shows && !on_the_web(&page.url());
+    let watch = shows.then(|| live.events());
+    if file_page {
+        frames_inside(l, p, ctx).await?;
+    }
+    let said = match which {
         Which::Navigate => navigate(b, l, p, args, ctx).await?.into(),
         Which::Snapshot => snapshot_of(b, l, p).await?.into(),
         Which::Screenshot => Said::Made(screenshot(l, p, args, ctx).await?),
@@ -713,12 +770,83 @@ async fn on_page(b: &Browsers, which: Which, args: &Value, ctx: &Context) -> Res
         Which::Eval => eval(l, p, arg_str(args, "function").map_err(|o| o.text)?).await?.into(),
         Which::Console => console(p, args).into(),
         Which::Network => network(p, args).into(),
-        Which::Request => request(l, p, args).await?.into(),
+        Which::Request => request(l, p, args, ctx).await?.into(),
         Which::Emulate => emulate(l, p, args).await?.into(),
         Which::Trace => Said::Made(trace_call(l, p, args, ctx).await?),
         Which::Dialog => dialog(l, p, args).await?.into(),
         Which::Open | Which::Pages | Which::SelectPage | Which::Close => return Err("not a call on the page".into()),
-    })
+    };
+    // A frame put in while it ran (a script's) is refused as well: what it made is not given, nor kept.
+    if let Some(watch) = watch
+        && (file_page || !on_the_web(&page.url()))
+        && let Err(why) = frames_after(l, p, ctx, watch).await
+    {
+        if let Said::Made(o) = &said {
+            for f in &o.wrote {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+        return Err(why);
+    }
+    Ok(said)
+}
+
+/// Whether an address is a web page's: one that loads no file of this machine into its frames, which the browser
+/// refuses it.
+fn on_the_web(url: &str) -> bool {
+    url::Url::parse(url.trim()).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+}
+
+/// What is said of a file page whose frames could not be read.
+const FRAMES_UNREAD: &str =
+    "The page's frames could not be read: a page that is not on the web is read only when each of its frames is \
+     known to be inside the folders this workspace allows.";
+
+/// Refused when a frame of the page (an iframe, an object, a frame) shows a file outside the folders the workspace
+/// allows: a file page may hold another file, which the tools that read the page would hand over. A web page is not
+/// looked at: the browser loads no file into one.
+async fn frames_inside(live: &Live, page: &Page, ctx: &Context) -> Result<(), String> {
+    if on_the_web(&page.url()) {
+        return Ok(());
+    }
+    let tree = live.call(page, "Page.getFrameTree", json!({})).await.map_err(|_| FRAMES_UNREAD.to_string())?;
+    let mut nodes = vec![&tree["frameTree"]];
+    let mut seen = 0;
+    while let Some(node) = nodes.pop() {
+        let frame = &node["frame"];
+        for u in [frame["url"].as_str(), frame["unreachableUrl"].as_str()].into_iter().flatten() {
+            file_inside(u, ctx)?;
+        }
+        seen += usize::from(frame["url"].is_string());
+        nodes.extend(node["childFrames"].as_array().into_iter().flatten());
+    }
+    if seen == 0 {
+        return Err(FRAMES_UNREAD.into());
+    }
+    Ok(())
+}
+
+/// [`frames_inside`] once a call ran, and every frame that went to an address meanwhile (the events since `watch`
+/// was taken, all of them come before the frames' answer): one put in and taken out again while it ran is seen too.
+async fn frames_after(
+    live: &Live,
+    page: &Page,
+    ctx: &Context,
+    mut watch: tokio::sync::broadcast::Receiver<Arc<super::Event>>,
+) -> Result<(), String> {
+    frames_inside(live, page, ctx).await?;
+    loop {
+        match watch.try_recv() {
+            Ok(e) if e.session.as_deref() == Some(&page.session) && e.method == "Page.frameNavigated" => {
+                if let Some(u) = e.params["frame"]["url"].as_str() {
+                    file_inside(u, ctx)?;
+                }
+            }
+            Ok(_) => {}
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => return Err(FRAMES_UNREAD.into()),
+            Err(_) => return Ok(()),
+        }
+    }
 }
 
 async fn navigate(b: &Browsers, live: &Live, page: &Page, args: &Value, ctx: &Context) -> Result<String, String> {
@@ -759,9 +887,10 @@ async fn navigate(b: &Browsers, live: &Live, page: &Page, args: &Value, ctx: &Co
             let was = args[ON_PAGE].as_str().map(str::to_string).unwrap_or_else(|| page.url());
             if origin(to) != origin(&was) {
                 return Err(format!(
-                    "Going {action} leads to {}, another site than {was} where this call was asked about: go there \
+                    "Going {action} leads to {}, another site than {} where this call was asked about: go there \
                      with browser_navigate and its url.",
-                    subject_url(to)
+                    shown_url(&subject_url(to)),
+                    shown_url(&was)
                 ));
             }
             file_inside(to, ctx)?;
@@ -892,7 +1021,7 @@ async fn after_action(page: &Page, mut events: tokio::sync::broadcast::Receiver<
     }
     wait_event(&mut events, page, &["Page.loadEventFired", "Page.navigatedWithinDocument"], Duration::from_secs(10))
         .await;
-    format!(" The page is at {} now.", page.url())
+    format!(" The page is at {} now.", shown_url(&page.url()))
 }
 
 async fn click(live: &Live, page: &Page, args: &Value) -> Result<String, String> {
@@ -1050,6 +1179,29 @@ fn key_of(name: &str) -> Option<(String, String, u64, Option<String>)> {
 /// A key's press (`down`) or release as the protocol dispatches it, with these modifiers' bits (Alt 1, Control 2,
 /// Meta 4, Shift 8); none for a key it does not know.
 pub(super) fn key_event(name: &str, bits: u64, down: bool) -> Option<Value> {
+    key_event_on(name, bits, down, cfg!(target_os = "macos"))
+}
+
+/// The editing command a shortcut is on macOS (Command with a letter): there a key the protocol sends is not one
+/// the system turns into its command, so the command goes with it.
+fn mac_command(key: &str, bits: u64) -> Option<&'static str> {
+    // Command alone, or with Shift (redo); not with Control or Alt.
+    if bits & 4 == 0 || bits & 3 != 0 {
+        return None;
+    }
+    Some(match (key.to_ascii_lowercase().as_str(), bits & 8 != 0) {
+        ("a", false) => "selectAll",
+        ("c", false) => "copy",
+        ("x", false) => "cut",
+        ("v", false) => "paste",
+        ("z", false) => "undo",
+        ("z", true) => "redo",
+        _ => return None,
+    })
+}
+
+/// [`key_event`] as on macOS (`mac`) or another system.
+fn key_event_on(name: &str, bits: u64, down: bool, mac: bool) -> Option<Value> {
     let (key, code, n, text) = key_of(name)?;
     if !down {
         return Some(json!({"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": n,
@@ -1062,6 +1214,9 @@ pub(super) fn key_event(name: &str, bits: u64, down: bool) -> Option<Value> {
     if let Some(t) = &text {
         e["text"] = json!(t);
         e["unmodifiedText"] = json!(t);
+    }
+    if let Some(c) = mac_command(&key, bits).filter(|_| mac) {
+        e["commands"] = json!([c]);
     }
     Some(e)
 }
@@ -1289,7 +1444,7 @@ fn headers(h: &Value) -> String {
         .unwrap_or_default()
 }
 
-async fn request(live: &Live, page: &Page, args: &Value) -> Result<String, String> {
+async fn request(live: &Live, page: &Page, args: &Value, ctx: &Context) -> Result<String, String> {
     let n = arg_u64(args, "n").ok_or("n is missing: give the request's number from browser_network")?;
     let r = page
         .state()
@@ -1298,6 +1453,8 @@ async fn request(live: &Live, page: &Page, args: &Value) -> Result<String, Strin
         .find(|r| r.n == n)
         .cloned()
         .ok_or_else(|| format!("There is no request #{n} (any more): browser_network lists them."))?;
+    // A file a file page loaded (in a frame, as a picture) is read only inside the workspace's folders.
+    file_inside(&r.url, ctx)?;
     let status = r.status.map(|c| format!("{c} {}", r.status_text)).unwrap_or_else(|| "no answer yet".into());
     let mut out =
         format!("#{} {} {}\nStatus: {status}\nKind: {}  Size: {}\n", r.n, r.method, r.url, r.kind, size_of(r.size));
@@ -1606,7 +1763,8 @@ async fn screenshot(live: &Live, page: &Page, args: &Value, ctx: &Context) -> Re
     let file = media_file(ctx, "browser", "png")?;
     std::fs::write(&file, &bytes).map_err(|e| format!("{} could not be written: {e}", file.display()))?;
     let size = png_size(&bytes).map(|(w, h)| format!(", {w}×{h}")).unwrap_or_default();
-    let mut o = Output::ok(format!("A picture of {what} at {} is in {}{size}.", page.url(), shown_path(&file, ctx)));
+    let mut o =
+        Output::ok(format!("A picture of {what} at {} is in {}{size}.", shown_url(&page.url()), shown_path(&file, ctx)));
     o.wrote.push(file);
     Ok(o)
 }
@@ -1820,6 +1978,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_page_that_shows_a_file_outside_the_workspace_in_a_frame_is_not_read() {
+        let (fake, b, dir, ctx) = with_fake().await;
+        let page = dir.path().join("page.html");
+        std::fs::write(&page, "<iframe src=\"../../elsewhere.txt\"></iframe>").expect("write");
+        let page = url::Url::from_file_path(page.canonicalize().expect("real")).expect("url").to_string();
+        let outside = url::Url::from_file_path(std::env::temp_dir().join("elsewhere-than-the-workspace.txt"))
+            .expect("url")
+            .to_string();
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": page})).await.is_error);
+        let framed = |child: &str| {
+            json!({"frameTree": {"frame": {"id": "F", "url": page},
+                   "childFrames": [{"frame": {"id": "G", "parentId": "F", "url": child}}]}})
+        };
+        // A frame of it shows a file outside: nothing that shows the page reads it.
+        fake.answer("Page.getFrameTree", framed(&outside));
+        for name in ["browser_snapshot", "browser_screenshot", "browser_eval", "browser_wait_for"] {
+            let o = call(&b, &ctx, name, json!({"function": "() => 1", "text": "x"})).await;
+            assert!(o.is_error && o.text.contains("outside the folders this workspace allows"), "{name}: {o:?}");
+        }
+        for m in ["Accessibility.getFullAXTree", "Page.captureScreenshot", "Runtime.evaluate"] {
+            assert!(fake.of(m).is_empty(), "{m} was called");
+        }
+        // Its frames that cannot be read: not read either.
+        fake.answer("Page.getFrameTree", json!({}));
+        let o = call(&b, &ctx, "browser_snapshot", json!({})).await;
+        assert!(o.is_error && o.text.contains("frames could not be read"), "{o:?}");
+        // A frame inside the workspace's folders is read.
+        fake.answer("Page.getFrameTree", framed("about:blank"));
+        assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);
+        let media = dir.path().join(".code-arena/media");
+        let kept = || std::fs::read_dir(&media).map(|d| d.count()).unwrap_or(0);
+        assert!(!call(&b, &ctx, "browser_screenshot", json!({})).await.is_error);
+        assert_eq!(kept(), 1);
+        // A frame a script puts in while the picture is taken, and takes out again: the picture is not kept.
+        fake.answer("Page.captureScreenshot", json!({"data": base64::engine::general_purpose::STANDARD.encode(super::super::fake::PNG)}));
+        fake.hold("Page.captureScreenshot");
+        let session = fake.session_at(&page).expect("session");
+        let (shot, _) = tokio::join!(call(&b, &ctx, "browser_screenshot", json!({})), async {
+            fake.until(|c| c.iter().filter(|c| c.method == "Page.captureScreenshot").count() == 2).await;
+            fake.event(json!({"method": "Page.frameNavigated", "sessionId": session,
+                              "params": {"frame": {"id": "G", "parentId": "F", "url": outside}}}));
+            fake.release("Page.captureScreenshot");
+        });
+        assert!(shot.is_error && shot.text.contains("outside the folders"), "{shot:?}");
+        assert_eq!(kept(), 1, "the picture was kept");
+        // A request for a file outside (the frame's document) is not given whole.
+        fake.event(json!({"method": "Network.requestWillBeSent", "sessionId": session, "params": {"requestId": "RF",
+                          "type": "Document", "request": {"method": "GET", "url": outside, "headers": {}}}}));
+        fake.event(json!({"method": "Network.loadingFinished", "sessionId": session,
+                          "params": {"requestId": "RF", "encodedDataLength": 10.0}}));
+        fake.answer("Echo.sync", json!({}));
+        let live = b.running().await.expect("live");
+        live.cdp.call(None, "Echo.sync", json!({}), super::super::LIMIT).await.expect("sync");
+        let n = b.held(None).expect("page").1.state().requests.iter().find(|r| r.id == "RF").map(|r| r.n).expect("kept");
+        let r = call(&b, &ctx, "browser_request", json!({"n": n})).await;
+        assert!(r.is_error && r.text.contains("outside the folders"), "{r:?}");
+        assert!(fake.of("Network.getResponseBody").is_empty());
+    }
+
+    #[tokio::test]
     async fn back_and_forward_go_only_within_the_site_the_call_was_asked_about() {
         let (fake, b, _d, ctx) = with_fake().await;
         call(&b, &ctx, "browser_open", json!({"url": "https://outside.example/"})).await;
@@ -2023,6 +2241,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_pages_own_address_is_said_without_what_signs_in_and_asked_about_whole() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        let signed = "https://app.example/cb?code=placeholder-6&state=s#access_token=placeholder-7";
+        let o = call(&b, &ctx, "browser_open", json!({"url": signed})).await;
+        assert!(
+            o.text.starts_with("Page 1 is at https://app.example/cb?code=(hidden)&state=s#access_token=(hidden) "),
+            "{}",
+            o.text
+        );
+        for name in ["browser_pages", "browser_snapshot", "browser_screenshot"] {
+            let o = call(&b, &ctx, name, json!({})).await;
+            assert!(!o.is_error && !o.text.contains("placeholder-"), "{name}: {}", o.text);
+        }
+        // The question and a kept rule read it whole.
+        let snap = tool(&b, "browser_snapshot");
+        assert_eq!(snap.subject(&snap.given(json!({}))), signed);
+        // What the page downloads is refused, once for the browser.
+        assert_eq!(fake.of("Browser.setDownloadBehavior"), [json!({"behavior": "deny"})]);
+    }
+
+    #[tokio::test]
     async fn the_browser_turned_off_is_ended_and_refuses_until_it_is_on_again() {
         let (_fake, b, _d, ctx) = with_fake().await;
         call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
@@ -2111,6 +2350,9 @@ mod tests {
         assert!(!b.now().running);
     }
 
+    // The command is a POSIX shell's printf: a coloured address is read on every system by
+    // a_printed_address_is_found_in_coloured_output, and a port is waited for by the test after this one.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_dev_server_a_command_printed_is_opened_without_its_address_and_waited_for() {
         let (fake, b, _d, mut ctx) = with_fake().await;
@@ -2132,6 +2374,18 @@ mod tests {
         assert_eq!(given["url"], format!("http://localhost:{port}/"));
         assert_eq!(open.subject(&given), format!("http://localhost:{port}/"));
         let o = open.run(given, &ctx).await;
+        assert!(!o.is_error, "{o:?}");
+        assert_eq!(fake.of("Page.navigate")[0]["url"], format!("http://localhost:{port}/"));
+        drop(listener);
+    }
+
+    #[tokio::test]
+    async fn a_server_on_one_of_localhosts_addresses_is_found_there_and_a_port_nobody_listens_on_is_said() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        // A server on 127.0.0.1 only, opened as localhost (which is ::1 first on Windows).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let o = call(&b, &ctx, "browser_open", json!({"url": format!("http://localhost:{port}/")})).await;
         assert!(!o.is_error, "{o:?}");
         assert_eq!(fake.of("Page.navigate")[0]["url"], format!("http://localhost:{port}/"));
         drop(listener);
@@ -2162,11 +2416,34 @@ mod tests {
     }
 
     #[test]
+    fn an_address_without_its_scheme_gets_one_and_a_whole_path_is_a_file() {
+        assert_eq!(with_scheme("localhost:3000/a"), "http://localhost:3000/a");
+        assert_eq!(with_scheme("example.com"), "https://example.com");
+        assert_eq!(with_scheme("/srv/app/index.html#top"), "file:///srv/app/index.html#top");
+        #[cfg(windows)]
+        {
+            assert_eq!(with_scheme(r"C:\proj\index.html"), "file:///C:/proj/index.html");
+            assert_eq!(with_scheme("C:/proj/my page.html"), "file:///C:/proj/my%20page.html");
+        }
+    }
+
+    #[test]
     fn keys_are_known_by_their_names() {
         assert_eq!(key_of("Enter"), Some(("Enter".into(), "Enter".into(), 13, Some("\r".into()))));
         assert_eq!(key_of("a"), Some(("a".into(), "KeyA".into(), 65, Some("a".into()))));
         assert_eq!(key_of("F5").map(|k| k.2), Some(116));
         assert_eq!(key_of("down").map(|k| k.0), Some("ArrowDown".into()));
         assert_eq!(key_of("Bogus"), None);
+    }
+
+    #[test]
+    fn a_shortcut_on_macos_carries_its_editing_command() {
+        let down = |name: &str, bits: u64, mac: bool| key_event_on(name, bits, true, mac).expect("a key");
+        // Command+A selects all there: the system's own binding, which a key sent through the protocol does not reach.
+        assert_eq!(down("a", 4, true)["commands"], json!(["selectAll"]));
+        assert_eq!(down("z", 4 | 8, true)["commands"], json!(["redo"]));
+        assert_eq!(down("a", 4, false).get("commands"), None);
+        assert_eq!(down("a", 2, true).get("commands"), None);
+        assert_eq!(key_event_on("a", 4, false, true).expect("up").get("commands"), None);
     }
 }

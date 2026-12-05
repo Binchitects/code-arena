@@ -379,6 +379,7 @@ mod tests {
             approver: Arc::new(ca_agent::NoAsking),
             system: "sys".into(),
             tools,
+            deferred: vec![],
             sources: vec![],
             library: Arc::default(),
             hooks: Arc::default(),

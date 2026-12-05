@@ -28,6 +28,8 @@ zip.workspace = true
 
 [dev-dependencies]
 wiremock.workspace = true
+# The fake browser, for a browser call made through the turn.
+ca-tools = { workspace = true, features = ["fake"] }
 
 [lints]
 workspace = true

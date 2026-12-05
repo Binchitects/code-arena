@@ -33,7 +33,7 @@ use tokio::sync::{broadcast, watch};
 pub use cdp::{Cdp, Event};
 pub use launch::kill_all;
 pub use page::Page;
-pub use tools::tools;
+pub use tools::{listed_note, tools};
 
 /// How long one call to the browser may take, unless it says otherwise.
 pub const LIMIT: Duration = Duration::from_secs(15);
@@ -428,6 +428,8 @@ impl Browsers {
         let reader = tokio::spawn(read_events(events, cdp.clone(), self.common.clone()));
         let made = Arc::new(Live { cdp: cdp.clone(), chrome, common: self.common.clone(), reader });
         cdp.call(None, "Target.setDiscoverTargets", json!({"discover": true}), LIMIT).await?;
+        // A page writes no file: a download would go outside the workspace (the person's own downloads folder).
+        cdp.call(None, "Browser.setDownloadBehavior", json!({"behavior": "deny"}), LIMIT).await?;
         // The page it began with (headless Chrome opens one), else a new one.
         let targets = cdp.call(None, "Target.getTargets", json!({}), LIMIT).await?;
         let first =
@@ -520,7 +522,7 @@ impl Browsers {
 
     /// Closes this page. The last one closed, the browser goes too.
     pub async fn close_page(&self, live: Arc<Live>, page: Arc<Page>) -> Result<String, String> {
-        let url = page.url();
+        let url = secrets::address(&page.url());
         let only = lock(&self.common.held).pages.len() <= 1;
         if only {
             // Let go of first, so the browser is ended (and waited for) by the shut.
