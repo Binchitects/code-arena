@@ -67,6 +67,27 @@ pub fn limit(cmd: &mut std::process::Command, limits: &Limits, processes: Option
     }
 }
 
+/// Keeps `file` open in the program `cmd` starts, at the descriptor it has here (what this process opens is closed
+/// when a program starts otherwise): how a program is handed a file by its number (bubblewrap's `--seccomp`). The
+/// file is held for as long as `cmd` is.
+#[cfg(unix)]
+pub fn keep_open(cmd: &mut std::process::Command, file: std::fs::File) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    // SAFETY: between fork and exec only async-signal-safe calls may run; fcntl is a plain system call on a
+    // descriptor the closure's own file holds open, and nothing is allocated.
+    #[allow(unsafe_code)]
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) == -1 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+}
+
 /// How many processes this person runs now: macOS counts a process limit over all of them, so a program's own is
 /// this and its own allowance together. `None` when it cannot be told.
 #[cfg(target_os = "macos")]
@@ -229,6 +250,20 @@ mod tests {
         let out = cmd.output().expect("sh");
         let text = String::from_utf8_lossy(&out.stdout);
         assert_eq!(text.lines().collect::<Vec<_>>(), ["4096", "32", "0", "held"], "{text}");
+    }
+
+    /// A file kept open is open in the program started, at its number; another is not.
+    #[test]
+    fn a_file_kept_open_is_open_in_the_program() {
+        use std::os::fd::AsRawFd;
+        let (kept, other) = (tempfile::tempfile().expect("file"), tempfile::tempfile().expect("file"));
+        let (k, o) = (kept.as_raw_fd(), other.as_raw_fd());
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", &format!("[ -e /dev/fd/{k} ] && echo kept; [ -e /dev/fd/{o} ] && echo other; true")]);
+        keep_open(&mut cmd, kept);
+        let out = cmd.output().expect("sh");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "kept");
+        drop(other);
     }
 
     /// A closed folder is opened up to its owner; a link is not followed.

@@ -1121,6 +1121,16 @@ fn new_mark() -> String {
     format!("\u{1}arena-{:016x}", hasher.finish())
 }
 
+/// A file holding a safe sandbox's seccomp filter, read from its start: no folder names it.
+#[cfg(target_os = "linux")]
+fn filter_file(bytes: &[u8]) -> std::io::Result<std::fs::File> {
+    use std::io::{Seek, Write};
+    let mut f = tempfile::tempfile()?;
+    f.write_all(bytes)?;
+    f.rewind()?;
+    Ok(f)
+}
+
 impl Kernel {
     /// The interpreter as it is started: without the keys commands never get (`HIDDEN_VARS`), as any command, as the
     /// leader of its own process group.
@@ -1158,6 +1168,14 @@ impl Kernel {
             exe.parent().and_then(Path::parent).filter(|v| v.join("pyvenv.cfg").is_file()).map(Path::to_path_buf);
         let args: Vec<String> = ["-I", "-B", "-X", "utf8", "-u", "-c", RUNNER].map(String::from).to_vec();
         let exe_s = exe.display().to_string();
+        // Its seccomp filter (System V's IPC refused): a file bubblewrap reads it from, kept open in it alone.
+        #[cfg(target_os = "linux")]
+        let filter = match ca_tools::sandbox::ipc_filter() {
+            Some(bytes) => Some(filter_file(&bytes).map_err(|e| {
+                format!("Could not make the safe sandbox's filter ({e}): nothing was run.")
+            })?),
+            None => None,
+        };
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let (program, args) = {
             let mut readable = ctx.workspace.allowed();
@@ -1167,8 +1185,13 @@ impl Kernel {
             readable.extend(interpreter_folders(&exe, s.home, &hidden));
             // Its shared memory a tmpfs of its own, held to its size by the kernel (none where it cannot be sized).
             let shm = sized.then_some(SHM_MOST);
-            ca_tools::sandbox::Safe::new(kind, s.scratch, shm, &readable, s.home, s.own, s.runtime_dir)
-                .wrap(&exe_s, &args)
+            let safe = ca_tools::sandbox::Safe::new(kind, s.scratch, shm, &readable, s.home, s.own, s.runtime_dir);
+            #[cfg(target_os = "linux")]
+            let safe = match &filter {
+                Some(f) => safe.filtered(std::os::fd::AsRawFd::as_raw_fd(f)),
+                None => safe,
+            };
+            safe.wrap(&exe_s, &args)
         };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let (program, args) = (exe_s, args);
@@ -1190,6 +1213,9 @@ impl Kernel {
             // Inside bubblewrap's own user namespace, where it counts only the run's own processes.
             cmd.env("ARENA_PROCESSES", s.limits.processes.to_string());
             ca_pty::contain::limit(cmd.as_std_mut(), s.limits, None);
+            if let Some(f) = filter {
+                ca_pty::contain::keep_open(cmd.as_std_mut(), f);
+            }
         }
         #[cfg(target_os = "macos")]
         {
@@ -3365,6 +3391,29 @@ mod tests {
             let over = stopped_for_its_folder(&mut k, 30).await;
             assert_eq!(over, Some(Over::Hid), "{code}");
             assert!(ends(&mut k).await.is_some(), "{code}: the interpreter was stopped");
+        }
+    }
+
+    /// A safe run makes no System V shared memory, message queue nor semaphore set: what they hold would outlive
+    /// every process of it, past its limits. POSIX shared memory (`/dev/shm`, a tmpfs of its own) still works.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_safe_run_makes_no_system_v_ipc() {
+        if !can_run_safe("a_safe_run_makes_no_system_v_ipc") {
+            return;
+        }
+        let mut h = home();
+        let mut k = h.start();
+        let code = "import ctypes, errno\nfrom multiprocessing import shared_memory\nlibc = ctypes.CDLL(None, use_errno=True)\nlibc.shmget.argtypes = [ctypes.c_int, ctypes.c_size_t, ctypes.c_int]\nfor name, call in [('shm', lambda: libc.shmget(0, 1 << 20, 0o1600)), ('msg', lambda: libc.msgget(0, 0o1600)), ('sem', lambda: libc.semget(0, 1, 0o1600))]:\n    r = call()\n    print(name, 'refused' if r == -1 and ctypes.get_errno() == errno.EPERM else f'made {r}')\nm = shared_memory.SharedMemory(create=True, size=1 << 20)\nm.buf[0] = 1\nprint('posix', m.buf[0])\nm.close()\nm.unlink()";
+        let r = run(&mut k, code, 30).await;
+        assert!(r.ok, "{r:?}");
+        let lines: Vec<&str> = r.output.lines().collect();
+        assert_eq!(lines, ["shm refused", "msg refused", "sem refused", "posix 1"], "{r:?}");
+        // A call of another ABI (x32's getpid) ends the process that makes it (SIGSYS).
+        if cfg!(target_arch = "x86_64") {
+            let x32 = "import subprocess, sys\nr = subprocess.run([sys.executable, '-c', 'import ctypes; ctypes.CDLL(None).syscall(0x40000027)'])\nprint('x32', r.returncode)";
+            let r = run(&mut k, x32, 30).await;
+            assert_eq!(r.output.trim(), "x32 -31", "{r:?}");
         }
     }
 

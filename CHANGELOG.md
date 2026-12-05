@@ -387,6 +387,9 @@ Sections used:
 - A safe run that closes a folder in its scratch folder (takes away the permission to list it) is stopped, as one
   past the folder's 1 GiB is: what it wrote there was not counted. Such folders are opened up again before the
   scratch folder is emptied, removed at the session's end or swept, which each failed on them, leaving them behind.
+- A safe run on Linux can no longer make System V shared memory, message queues or semaphores (a seccomp filter
+  refuses them): a segment stays in memory after every process of the run has let it go, so a run could hold the
+  machine's memory past all its limits.
 
 ## v0.8.1 (2026-12-04)
 

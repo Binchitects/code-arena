@@ -457,6 +457,9 @@ pub struct Safe {
     pub hidden: Vec<PathBuf>,
     /// The home folder, unread but for what is readable in it (macOS).
     pub home: Option<PathBuf>,
+    /// The descriptor bubblewrap reads its programs' seccomp filter from ([`ipc_filter`]), open in it; none
+    /// unfiltered.
+    pub filter: Option<i32>,
 }
 
 /// One of the safe sandbox's mounts over the system's (bubblewrap) or rules (macOS), applied shallowest first, so
@@ -488,7 +491,12 @@ impl Safe {
                 seen.push(r);
             }
         }
-        Safe { kind, scratch: real(scratch), shm, readable: seen, hidden, home: home.map(real) }
+        Safe { kind, scratch: real(scratch), shm, readable: seen, hidden, home: home.map(real), filter: None }
+    }
+
+    /// Its programs under the seccomp filter bubblewrap reads from the descriptor `fd` (open in bubblewrap).
+    pub fn filtered(self, fd: i32) -> Safe {
+        Safe { filter: Some(fd), ..self }
     }
 
     /// The readable folders and the hidden ones inside them (or `every_hidden`), shallowest first, a readable folder
@@ -563,6 +571,9 @@ impl Safe {
                 // A user namespace of its own, so that its process limit counts only its own processes.
                 a.extend(SAFE_NAMESPACES.iter().map(|n| n.to_string()));
                 a.extend(NAMESPACES.iter().map(|n| n.to_string()));
+                if let Some(fd) = self.filter {
+                    a.extend(["--seccomp".into(), fd.to_string()]);
+                }
                 a.extend([
                     "--die-with-parent".into(),
                     "--new-session".into(),
@@ -643,6 +654,57 @@ impl Safe {
         );
         s
     }
+}
+
+/// The seccomp filter of the safe sandbox's programs, a classic BPF program as bubblewrap's `--seccomp` reads it:
+/// System V's shared memory, message queues and semaphores are refused (`EPERM`). A new IPC namespace bounds none
+/// of them, and what they hold outlives the program that made it (a segment no process holds stays in memory), so
+/// no limit of a safe run's would hold it. A call of another ABI than the machine's own (x86-64's i386 and x32
+/// calls, which reach the same by other numbers; AArch64's 32-bit ones) ends the program. `None` on a machine it is
+/// not written for (but x86-64 and AArch64).
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub fn ipc_filter() -> Option<Vec<u8>> {
+    use nix::libc::{SYS_msgget, SYS_semget, SYS_shmget};
+    // BPF_LD | BPF_W | BPF_ABS, BPF_JMP | BPF_JEQ | BPF_K, BPF_JMP | BPF_JGE | BPF_K, BPF_RET | BPF_K.
+    const LOAD: u16 = 0x20;
+    const IS: u16 = 0x15;
+    const AT_LEAST: u16 = 0x35;
+    const RETURN: u16 = 0x06;
+    // SECCOMP_RET_ALLOW, SECCOMP_RET_ERRNO with EPERM, SECCOMP_RET_KILL_PROCESS.
+    const ALLOW: u32 = 0x7fff_0000;
+    const REFUSE: u32 = 0x0005_0000 | 1;
+    const END: u32 = 0x8000_0000;
+    // The x32 ABI's calls are the machine's numbers with this bit set.
+    const X32: u32 = 0x4000_0000;
+    // AUDIT_ARCH_X86_64 and AUDIT_ARCH_AARCH64: the ELF machine, 64-bit and little-endian.
+    const NATIVE: u32 = if cfg!(target_arch = "x86_64") { 0xC000_003E } else { 0xC000_00B7 };
+    let [shm, msg, sem] = [SYS_shmget, SYS_msgget, SYS_semget].map(|n| n as u32);
+    // (code, jump if true, jump if false, value): seccomp_data's `nr` is at 0, its `arch` at 4; a jump counts the
+    // instructions it passes over.
+    let program: [(u16, u8, u8, u32); 10] = [
+        (LOAD, 0, 0, 4),
+        (IS, 0, 7, NATIVE),
+        (LOAD, 0, 0, 0),
+        (AT_LEAST, 5, 0, X32),
+        (IS, 3, 0, shm),
+        (IS, 2, 0, msg),
+        (IS, 1, 0, sem),
+        (RETURN, 0, 0, ALLOW),
+        (RETURN, 0, 0, REFUSE),
+        (RETURN, 0, 0, END),
+    ];
+    let mut bytes = Vec::with_capacity(program.len() * 8);
+    for (code, yes, no, value) in program {
+        bytes.extend(code.to_ne_bytes());
+        bytes.extend([yes, no]);
+        bytes.extend(value.to_ne_bytes());
+    }
+    Some(bytes)
+}
+
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+pub fn ipc_filter() -> Option<Vec<u8>> {
+    None
 }
 
 /// The sockets bound at a path in this machine's network namespace, as `/proc/net/unix` lists them, each where it
@@ -1229,6 +1291,40 @@ mod tests {
         assert!(at(&["--remount-ro", &s(&home.join(".config"))]).is_some_and(|r| r > bound), "{a:?}");
         assert!(at(&["--remount-ro", "/"]).is_some(), "{a:?}");
         assert_eq!(a.iter().filter(|x| *x == "--").count(), 1);
+        assert!(!a.contains(&"--seccomp".to_string()), "unfiltered: {a:?}");
+        // Filtered: bubblewrap reads the filter from the descriptor named, before the program.
+        let (_, a) = safe.filtered(7).wrap("python3", &[]);
+        let at = |w: &[&str]| a.windows(w.len()).position(|x| x.iter().zip(w).all(|(a, b)| a == b));
+        assert!(at(&["--seccomp", "7"]).is_some_and(|f| at(&["--"]).is_some_and(|end| f < end)), "{a:?}");
+    }
+
+    /// The safe sandbox's filter is a program of whole instructions that checks the ABI first and refuses System
+    /// V's IPC with EPERM, where it is written for this machine.
+    #[test]
+    fn the_safe_filter_checks_the_abi_and_refuses_system_v_ipc() {
+        let Some(bytes) = ipc_filter() else {
+            assert!(!cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))));
+            return;
+        };
+        assert_eq!(bytes.len() % 8, 0);
+        let program: Vec<(u16, u8, u8, u32)> = bytes
+            .chunks(8)
+            .map(|c| {
+                let k = u32::from_ne_bytes([c[4], c[5], c[6], c[7]]);
+                (u16::from_ne_bytes([c[0], c[1]]), c[2], c[3], k)
+            })
+            .collect();
+        // Its ABI loaded and checked before anything else.
+        assert_eq!(program[0], (0x20, 0, 0, 4));
+        assert_eq!(program[1].0, 0x15);
+        // Every jump lands inside the program, and it ends on a return.
+        for (i, (code, yes, no, _)) in program.iter().enumerate() {
+            if code & 0x07 == 0x05 {
+                assert!(i + 1 + usize::from(*yes.max(no)) < program.len(), "{i}");
+            }
+        }
+        assert_eq!(program.last().map(|p| p.0), Some(0x06));
+        assert!(program.contains(&(0x06, 0, 0, 0x0005_0001)), "EPERM");
     }
 
     /// A socket bound in a readable folder is covered, as a hidden file is: a read-only mount does not keep a
@@ -1355,6 +1451,7 @@ mod tests {
             readable: vec!["/Users/me/proj".into()],
             hidden: vec!["/Users/me/.ssh".into()],
             home: Some("/Users/me".into()),
+            filter: None,
         };
         let (program, a) = safe.wrap("python3", &[]);
         assert_eq!(program, "/usr/bin/sandbox-exec");

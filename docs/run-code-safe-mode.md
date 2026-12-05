@@ -20,7 +20,9 @@ Safe and full runs each have their own interpreter: what one defines the other d
   (`HOME`), its temporary folder (`TMPDIR`) and where its plots are made.
 - **Its shared memory is its own.** On Linux `/dev/shm` is a tmpfs made anew for each interpreter, of at most
   256 MiB (the kernel holds it to that). Where bubblewrap is too old to size one (before 0.7), `/dev/shm` is an
-  empty folder it cannot write.
+  empty folder it cannot write. System V's shared memory, message queues and semaphores are refused (a seccomp
+  filter, on x86-64 and ARM64): no limit holds them, and what they hold outlives the processes that made it. A
+  call of another ABI than the machine's own (32-bit, x32) ends the process that makes it.
 - **At most 1 GiB in its scratch folder.** What the folder holds, with what the interpreter's processes hold open
   of files deleted from it (and `memfd`s), is looked at every half second for as long as the interpreter lives,
   between calls too (a thread or a process the run left goes on writing). Past 1 GiB the interpreter is stopped
@@ -111,7 +113,7 @@ kept before that was is marked `[safe]` only where its result ends as a safe run
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
-| How | bubblewrap, in its own user, network, process, IPC and UTS namespaces, making none of its own | `sandbox-exec` with a profile of its own | a Job Object |
+| How | bubblewrap, in its own user, network, process, IPC and UTS namespaces, making none of its own, with no System V IPC | `sandbox-exec` with a profile of its own | a Job Object |
 | Network | none | none | **not guarded** |
 | Writes | the scratch folder only | the scratch folder only (and `/dev/null`, `/dev/tty`) | **not guarded** |
 | Reads | the system, the project, the interpreter | everything but the home folders, other disks and the temporary folders, besides the project and the interpreter | **not guarded** |
