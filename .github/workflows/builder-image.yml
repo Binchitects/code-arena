@@ -27,7 +27,9 @@ jobs:
           docker build --build-arg RUST_IMAGE=rust:${toolchain}-slim-bookworm -t "$image:$toolchain" -t "$image:latest" docker/builder
           docker push "$image:$toolchain"
           docker push "$image:latest"
+      # Docker's seccomp and AppArmor profiles keep bubblewrap from making run_code's safe sandbox in this container,
+      # so its tests skip here (SAFE_TESTS_REQUIRED=0); the CI workflow's Linux test jobs run them for real.
       - name: The image builds and tests Code Arena
         run: |
           toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-          docker run --rm -v "$PWD":/src -w /src ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/code-arena-builder:$toolchain make ci
+          docker run --rm -e SAFE_TESTS_REQUIRED=0 -v "$PWD":/src -w /src ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/code-arena-builder:$toolchain make ci
