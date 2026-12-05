@@ -78,7 +78,7 @@ pub fn register(_ui: Ui, _send: &Send) {
                         && (answer.usage.with(Option::is_some)
                             || answer.rating.with(Option::is_some)
                             || !ui.running.get())
-                        && ui.items.with(|l| last_of_turn(l, id))
+                        && super::tools::ends(ui).with(|e| e.last.contains(&id))
                 },
                 move || thumbs(ui, send.clone(), id, answer).into_any(),
             )
@@ -132,6 +132,9 @@ pub fn question_of(items: &[Item], id: u64) -> u64 {
 }
 
 /// Whether the answer at `id` is its turn's last step (the one rated): no answer after it before the next question.
+/// The thread works it out for all its steps in one walk (`tools::Ends::last`); this is what that walk must say of
+/// each.
+#[cfg(test)]
 pub fn last_of_turn(items: &[Item], id: u64) -> bool {
     let Some(at) = items.iter().position(|i| i.id == id) else { return false };
     !items[at + 1..]
@@ -194,7 +197,7 @@ fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
         can.get()
             && (text.with(|x| !x.is_empty()) || usage.with(Option::is_some))
             && (usage.with(Option::is_some) || rating.with(Option::is_some) || !ui.running.get())
-            && ui.items.with(|l| last_of_turn(l, id))
+            && super::tools::ends(ui).with(|e| e.last.contains(&id))
     });
     // The view's own, gone with it (a turn's last step is built again when it is let go and drawn again): only
     // the view and the box in it read them.
