@@ -2210,13 +2210,13 @@ async fn what_the_ide_is_asked_while_it_answers_is_answered_kept_for_the_turns_e
         "{meanwhile:?}"
     );
     // The mode is in force at once, from the turn's next call: said as the turn's own status (the model and the
-    // thinking as the turn began), not kept for its end.
+    // thinking as last chosen, though those wait for the turn's end), not kept for its end.
     assert!(at(&meanwhile, &|v| v["type"] == "deferred" && v["of"] == "mode").is_none(), "{meanwhile:?}");
     let statuses: Vec<&Value> = meanwhile.iter().filter(|v| v["type"] == "status").collect();
     assert_eq!(statuses.len(), 1, "{meanwhile:?}");
     assert_eq!(
         (&statuses[0]["mode"], &statuses[0]["running"], &statuses[0]["model"], &statuses[0]["thinking"]),
-        (&json!("auto-edit"), &json!(true), &json!("qwen"), &json!("default")),
+        (&json!("auto-edit"), &json!(true), &json!("qwen-large"), &json!("high")),
         "{meanwhile:?}"
     );
     assert!(at(&meanwhile, &|v| v["type"] == "setting_kept").is_none(), "{meanwhile:?}");

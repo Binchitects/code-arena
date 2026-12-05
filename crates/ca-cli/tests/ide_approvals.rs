@@ -279,8 +279,12 @@ async fn a_mode_setting_the_file_would_refuse_changes_nothing_while_a_turn_runs(
         assert!(!told.iter().any(|v| v["type"] == "status" || v["type"] == "deferred"), "{m}: {told:?}");
     }
     let status = |mode: &'static str| move |v: &Value| v["type"] == "status" && v["mode"] == mode;
+    // A model chosen meanwhile waits for the turn's end; the status a mode's change sends says it, not the turn's.
+    say(page, json!({"type": "model", "model": "qwen-b"})).await;
+    until(page, |v| v["type"] == "deferred" && v["of"] == "model").await;
     say(page, json!({"type": "mode", "mode": "auto-edit"})).await;
-    until(page, status("auto-edit")).await;
+    let told = until(page, status("auto-edit")).await;
+    assert_eq!(told.last().expect("status")["model"], "qwen-b", "{told:?}");
     say(page, set(json!({"value": null}))).await;
     let told = until(page, status("ask")).await;
     assert_eq!(told.last().expect("status")["running"], true, "{told:?}");

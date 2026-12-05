@@ -248,6 +248,11 @@ impl Later {
         self.0.pop_front()
     }
 
+    /// The last one of this name that waits, if any.
+    pub fn latest(&self, name: &str) -> Option<&Value> {
+        self.0.iter().rev().find(|w| kind(w) == name)
+    }
+
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.0.len()

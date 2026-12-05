@@ -1075,8 +1075,10 @@ fn mode_set_meanwhile(m: &Value, sh: &Shared) -> Result<Option<ca_agent::Mode>, 
     if !MODE.accepts(&value) {
         return Err(format!("{key} does not take {value}"));
     }
-    if matches!(sh.settings.resolve(&MODE).1, ca_settings::settings::Source::Flag | ca_settings::settings::Source::Env(_))
-    {
+    if matches!(
+        sh.settings.resolve(&MODE).1,
+        ca_settings::settings::Source::Flag | ca_settings::settings::Source::Env(_)
+    ) {
         return Ok(None);
     }
     Ok(value.as_str().and_then(ca_agent::Mode::parse))
@@ -1084,8 +1086,9 @@ fn mode_set_meanwhile(m: &Value, sh: &Shared) -> Result<Option<ca_agent::Mode>, 
 
 /// The mode chosen while a turn runs: in force from the turn's next call, in the crew and the sub-agents at work too (a
 /// question that waits is decided again), for this session only. Every face is told by a `status` as the turn's
-/// own: what else it says is as the turn began, and the window is left out (each step says it).
-fn mode_now(sh: &Shared, out: &broadcast::Sender<String>, mode: ca_agent::Mode) {
+/// own: the model and the thinking as last chosen (one chosen meanwhile waits in `later` for the turn's end), the rest
+/// as the turn began, and the window is left out (each step says it).
+fn mode_now(sh: &Shared, out: &broadcast::Sender<String>, mode: ca_agent::Mode, later: &ide_ext::Later) {
     if let Some(live) = &sh.mode {
         live.set(mode);
     }
@@ -1094,8 +1097,12 @@ fn mode_now(sh: &Shared, out: &broadcast::Sender<String>, mode: ca_agent::Mode) 
     {
         c.policy.set_mode(mode);
     }
-    let mut v = json!({"type": "status", "model": sh.was.model, "mode": mode.name(),
-           "task_modes": crate::ide_agents::modes(mode), "thinking": sh.was.thinking, "running": true});
+    let model = later.latest("model").and_then(|m| m["model"].as_str()).filter(|n| !n.is_empty());
+    let thinking =
+        later.latest("thinking").map(|m| thinking_name(&ca_llm::Thinking::parse(m["level"].as_str().unwrap_or(""))));
+    let mut v = json!({"type": "status", "model": model.unwrap_or(&sh.was.model), "mode": mode.name(),
+           "task_modes": crate::ide_agents::modes(mode), "thinking": thinking.unwrap_or_else(|| sh.was.thinking.clone()),
+           "running": true});
     ide_ext::status(sh, None, &mut v);
     send(out, v);
 }
@@ -1795,7 +1802,7 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
             Ok(Some(mode)) => {
                 kept[MODE_WAS] = json!(sh.mode_now());
                 kept[MODE_LIVE] = json!(mode.name());
-                mode_now(sh, &drv.out, mode);
+                mode_now(sh, &drv.out, mode, &drv.later);
             }
             Ok(None) => {}
         }
@@ -1809,7 +1816,7 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
     match ide_ext::kind(m) {
         "mode" => {
             if let Some(mode) = m["mode"].as_str().and_then(ca_agent::Mode::parse) {
-                mode_now(sh, out, mode);
+                mode_now(sh, out, mode, &drv.later);
             }
         }
         "answer" => {
@@ -1835,7 +1842,7 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
             let text = m["text"].as_str().unwrap_or("").trim().to_string();
             // `/mode X` typed is in force at once, as the pill's choice is: it waits for no turn's end.
             if let Some(mode) = text.strip_prefix("/mode ").map(str::trim).and_then(ca_agent::Mode::parse) {
-                mode_now(sh, out, mode);
+                mode_now(sh, out, mode, &drv.later);
                 send(out, json!({"type": "notice", "text": format!("The mode is {}.", mode.name())}));
                 return false;
             }
