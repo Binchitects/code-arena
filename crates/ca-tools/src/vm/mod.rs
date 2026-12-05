@@ -227,6 +227,11 @@ pub fn tools() -> Vec<Arc<dyn crate::Tool>> {
     if found().is_empty() {
         return vec![];
     }
+    all()
+}
+
+/// Every VM tool, whether or not a hypervisor is here.
+pub fn all() -> Vec<Arc<dyn crate::Tool>> {
     vec![
         Arc::new(VmList),
         Arc::new(VmPower),

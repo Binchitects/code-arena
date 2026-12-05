@@ -24,7 +24,7 @@
 //! nothing in it yet) so that its model is asked with the new key: the gateway's models are asked again, and the
 //! faces get `state` and `tasks` whole, then `account`.
 
-mod providers;
+pub(crate) mod providers;
 
 use std::sync::{Mutex, PoisonError};
 

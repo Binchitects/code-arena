@@ -67,9 +67,23 @@ async fn ide(home: &Path, folder: &Path, gateway: &str) -> (Kill, Page) {
 
 /// The next message that is the one waited for; the others are passed over.
 async fn until(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
-    // The last messages passed over, said when the one waited for does not come.
+    let [v] = each(page, [&is as &dyn Fn(&Value) -> bool]).await;
+    v
+}
+
+/// The next two messages that are the ones waited for, in whichever order they come: a reply, and what the change
+/// it made leads to (a job's row as its run ends), are sent from different threads, so either may come first.
+async fn both(page: &mut Page, a: impl Fn(&Value) -> bool, b: impl Fn(&Value) -> bool) -> (Value, Value) {
+    let [x, y] = each(page, [&a as &dyn Fn(&Value) -> bool, &b]).await;
+    (x, y)
+}
+
+/// The first message each of `are` waits for, in any order; the others are passed over.
+async fn each<const N: usize>(page: &mut Page, are: [&dyn Fn(&Value) -> bool; N]) -> [Value; N] {
+    let mut found: [Option<Value>; N] = std::array::from_fn(|_| None);
+    // The last messages passed over, said when the ones waited for do not come.
     let mut seen: Vec<String> = vec![];
-    loop {
+    while found.iter().any(Option::is_none) {
         let m = tokio::time::timeout(Duration::from_secs(30), page.next())
             .await
             .unwrap_or_else(|_| panic!("in time; the last messages: {}", seen.join("\n")))
@@ -77,15 +91,18 @@ async fn until(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
             .expect("ok");
         if let Message::Text(t) = m {
             let v: Value = serde_json::from_str(t.as_str()).expect("json");
-            if is(&v) {
-                return v;
-            }
-            seen.push(t.chars().take(300).collect());
-            if seen.len() > 12 {
-                seen.remove(0);
+            match (0..N).find(|&i| found[i].is_none() && are[i](&v)) {
+                Some(i) => found[i] = Some(v),
+                None => {
+                    seen.push(t.chars().take(300).collect());
+                    if seen.len() > 12 {
+                        seen.remove(0);
+                    }
+                }
             }
         }
     }
+    found.map(|v| v.unwrap_or(Value::Null))
 }
 
 async fn say(page: &mut Page, m: Value) {
@@ -105,14 +122,23 @@ async fn job(page: &mut Page, id: &str, state: &str) -> Value {
     job_in(&v, id).unwrap_or(Value::Null)
 }
 
-/// Job `id` told waiting, with a question that names `file`: its row.
-async fn waits_on(page: &mut Page, id: &str, file: &str) -> Value {
-    let v = until(page, |v| {
+/// Whether a message tells job `id` waiting, with a question that names `file`.
+fn waiting<'a>(id: &'a str, file: &'a str) -> impl Fn(&Value) -> bool + 'a {
+    move |v| {
         job_in(v, id)
             .is_some_and(|j| j["state"] == "waiting" && j["question"].as_str().is_some_and(|q| q.contains(file)))
-    })
-    .await;
+    }
+}
+
+/// Job `id` told waiting, with a question that names `file`: its row.
+async fn waits_on(page: &mut Page, id: &str, file: &str) -> Value {
+    let v = until(page, waiting(id, file)).await;
     job_in(&v, id).unwrap_or(Value::Null)
+}
+
+/// Whether a message is the row of the person's task `own` once it reads `status`.
+fn task_is<'a>(own: &'a str, status: &'a str) -> impl Fn(&Value) -> bool + 'a {
+    move |v| v["type"] == "agent" && v["id"] == own && v["status"] == status
 }
 
 /// The number of the question job row `j` waits on.
@@ -123,6 +149,12 @@ fn ask_of(j: &Value) -> u64 {
 async fn answer(page: &mut Page, id: &str, ask: u64, said: &str) -> Value {
     say(page, json!({"type": "job_answer", "id": id, "ask": ask, "answer": said})).await;
     until(page, |v| v["type"] == "job_answer" && v["id"] == id).await
+}
+
+/// An answer's reply, and the message `then` waits for that the answer leads to, whichever comes first.
+async fn answer_then(page: &mut Page, id: &str, ask: u64, said: &str, then: impl Fn(&Value) -> bool) -> (Value, Value) {
+    say(page, json!({"type": "job_answer", "id": id, "ask": ask, "answer": said})).await;
+    both(page, |v| v["type"] == "job_answer" && v["id"] == id, then).await
 }
 
 /// What the person's last message in a request said.
@@ -223,9 +255,9 @@ async fn a_task_in_ask_mode_waits_on_its_row_and_yes_lets_one_call_run_and_no_fa
     assert!(unnamed["error"].is_string(), "{unnamed}");
 
     // Yes: that edit lands, and the next call waits again.
-    let yes = answer(page, &id, first, "yes").await;
+    let (yes, j) = answer_then(page, &id, first, "yes", waiting(&id, "more.txt")).await;
     assert_eq!(yes["text"], "Allowed once: Allow write_file to change this file? notes.txt", "{yes}");
-    let j = waits_on(page, &id, "more.txt").await;
+    let j = job_in(&j, &id).unwrap_or(Value::Null);
     assert_eq!(std::fs::read_to_string(root.join("notes.txt")).expect("landed"), "hi\n");
     assert!(!root.join("more.txt").exists(), "a yes allows one call only");
     let second = ask_of(&j);
@@ -239,12 +271,11 @@ async fn a_task_in_ask_mode_waits_on_its_row_and_yes_lets_one_call_run_and_no_fa
     assert!(!root.join("more.txt").exists(), "a late yes allows nothing");
 
     // No: the job fails with the reason, and the call does not run.
-    let no = answer(page, &id, second, "no").await;
+    let (no, failed) = answer_then(page, &id, second, "no", task_is(&own, "failed")).await;
     assert_eq!(
         no["text"], "Not allowed: Allow write_file to change this file? more.txt. Its run ends there, as failed.",
         "{no}"
     );
-    let failed = until(page, |v| v["type"] == "agent" && v["id"] == own.as_str() && v["status"] == "failed").await;
     assert_eq!(failed["now"], "", "{failed}");
     let j = job(page, &id, "failed").await;
     assert_eq!(j["state"], "failed", "{j}");
@@ -259,9 +290,9 @@ async fn a_task_in_ask_mode_waits_on_its_row_and_yes_lets_one_call_run_and_no_fa
     let id = format!("sub-agent:{session}/{own}");
     let held = ask_of(&waits_on(page, &id, "held.txt").await);
     say(page, json!({"type": "job_stop", "id": id})).await;
-    let stopped = until(page, |v| v["type"] == "job_stop" && v["id"] == id.as_str()).await;
+    let (stopped, _) =
+        both(page, |v| v["type"] == "job_stop" && v["id"] == id.as_str(), task_is(&own, "stopped")).await;
     assert_eq!(stopped["error"], Value::Null, "{stopped}");
-    until(page, |v| v["type"] == "agent" && v["id"] == own.as_str() && v["status"] == "stopped").await;
     let j = job(page, &id, "stopped").await;
     assert_eq!((&j["state"], &j["question"]), (&json!("stopped"), &Value::Null), "{j}");
     assert!(!root.join("held.txt").exists());
@@ -281,22 +312,21 @@ async fn a_task_in_ask_mode_waits_on_its_row_and_yes_lets_one_call_run_and_no_fa
     // (its next run works in it), not as the session was when the loop began.
     say(page, json!({"type": "mode", "mode": "auto-edit"})).await;
     until(page, |v| v["type"] == "status" && v["mode"] == "auto-edit").await;
-    let yes = answer(page, &id, ask_of(&j), "yes").await;
-    assert_eq!(yes["text"], "Allowed once: Allow write_file to change this file? log.txt", "{yes}");
     // Its run began in ask mode, so the next edit asks too.
-    let j = waits_on(page, &id, "log2.txt").await;
+    let (yes, j) = answer_then(page, &id, ask_of(&j), "yes", waiting(&id, "log2.txt")).await;
+    assert_eq!(yes["text"], "Allowed once: Allow write_file to change this file? log.txt", "{yes}");
+    let j = job_in(&j, &id).unwrap_or(Value::Null);
     assert_eq!(j["scope"]["mode"], "auto-edit", "told as the driver has it now: {j}");
     assert_eq!(std::fs::read_to_string(root.join("log.txt")).expect("landed"), "hi\n");
-    let no = answer(page, &id, ask_of(&j), "no").await;
+    // The row is told the run failed once it is counted, with no question left on it.
+    let (no, j) = answer_then(page, &id, ask_of(&j), "no", |v| {
+        job_in(v, &id).is_some_and(|j| j["result"].as_str().is_some_and(|r| r.contains("the last failed")))
+    })
+    .await;
     assert_eq!(
         no["text"], "Not allowed: Allow write_file to change this file? log2.txt. Its run ends there, as failed.",
         "{no}"
     );
-    // The row is told the run failed once it is counted, with no question left on it.
-    let j = until(page, |v| {
-        job_in(v, &id).is_some_and(|j| j["result"].as_str().is_some_and(|r| r.contains("the last failed")))
-    })
-    .await;
     let j = job_in(&j, &id).unwrap_or(Value::Null);
     assert_eq!((&j["state"], &j["question"], &j["ask"]), (&json!("running"), &Value::Null, &Value::Null), "{j}");
     assert!(!root.join("log2.txt").exists());
@@ -306,22 +336,26 @@ async fn a_task_in_ask_mode_waits_on_its_row_and_yes_lets_one_call_run_and_no_fa
     let own = task(page, "run then write", "auto-edit").await;
     let id = format!("sub-agent:{session}/{own}");
     // Its row's `now` is one line, as every `now` is; the job's question has the command whole.
-    let row = until(page, |v| {
-        v["type"] == "agent" && v["id"] == own.as_str() && v["now"].as_str().is_some_and(|n| n.starts_with("Waits"))
-    })
+    let (row, j) = both(
+        page,
+        |v| {
+            v["type"] == "agent" && v["id"] == own.as_str() && v["now"].as_str().is_some_and(|n| n.starts_with("Waits"))
+        },
+        waiting(&id, "touch ran.txt\ntrue"),
+    )
     .await;
     let now = row["now"].as_str().unwrap_or("");
     assert!(!now.contains('\n') && now.chars().count() <= 120 && now.contains("touch ran.txt"), "{row}");
-    let j = until(page, |v| {
-        job_in(v, &id).is_some_and(|j| {
-            j["state"] == "waiting" && j["question"].as_str().is_some_and(|q| q.contains("touch ran.txt\ntrue"))
-        })
-    })
-    .await;
     let j = job_in(&j, &id).unwrap_or(Value::Null);
-    answer(page, &id, ask_of(&j), "no").await;
-    until(page, |v| v["type"] == "agent" && v["id"] == own.as_str() && v["status"] == "failed").await;
-    let j = until(page, |v| job_in(v, &id).is_some_and(|j| j["state"] == "failed")).await;
+    say(page, json!({"type": "job_answer", "id": id, "ask": ask_of(&j), "answer": "no"})).await;
+    // The reply, the task's row as it fails and the jobs list told as it ends, in whichever order they come.
+    let [_, _, j] = each(
+        page,
+        [&|v: &Value| v["type"] == "job_answer" && v["id"] == id.as_str(), &task_is(&own, "failed"), &|v: &Value| {
+            job_in(v, &id).is_some_and(|j| j["state"] == "failed")
+        }],
+    )
+    .await;
     let j = job_in(&j, &id).unwrap_or(Value::Null);
     assert_eq!(j["question"], Value::Null, "{j}");
     assert!(!root.join("ran.txt").exists(), "the command said no to did not run");

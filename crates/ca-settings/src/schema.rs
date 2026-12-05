@@ -192,16 +192,6 @@ pub static CONTEXT: Setting = Setting {
     section: "Agent",
 };
 
-pub static MAX_STEPS: Setting = Setting {
-    key: "agent.maxSteps",
-    kind: Kind::Integer { min: 1, max: 100_000 },
-    default: "200",
-    description: "The most requests to the model one turn makes before it stops and says so.",
-    scope: Scope::User,
-    env: None,
-    section: "Agent",
-};
-
 pub static SHELL: Setting = Setting {
     key: "tools.shell",
     kind: Kind::String,
@@ -528,7 +518,6 @@ pub static ALL: &[&Setting] = &[
     &MODE,
     &THINKING,
     &CONTEXT,
-    &MAX_STEPS,
     &COMPACT_AT,
     &COMPACT_TARGET,
     &SHELL,

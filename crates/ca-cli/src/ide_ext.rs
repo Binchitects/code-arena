@@ -61,7 +61,9 @@
 //! answered between turns, and after every turn, the loop runs what `said_next` holds as the next turn (a plan's
 //! review, a goal's next turn, a job that ended), with `user{carried: true}`. A turn the person stopped, or one
 //! that failed, ends the chain (`said_next` is dropped after the areas' `after_turn`). After a turn the order is:
-//! `turn_end`, each area's `after_turn`, `status`; then what waited for the turn ([Q]) in the order asked; then a
+//! the goal's check while a goal is worked on (the turn's last part: the faces are read as while it ran, so Stop,
+//! `quit`, the goal's Pause or Cancel and the check's own sub-agent Stop reach it; what it said is in
+//! [`TurnEnd::goal`]), `turn_end`, each area's `after_turn`, `status`; then what waited for the turn ([Q]) in the order asked; then a
 //! message the person sent too late for the turn to read (it runs as a turn of its own, begun with
 //! `user{late: true}`: the faces showed it as `queued` when it was sent, and a face that keeps that bubble may put
 //! the question in its place); then `said_next`.
@@ -131,6 +133,7 @@ pub const TAKEN: &[&str] = &[
     "tool_waiting",
     "tool_progress",
     "step_end",
+    "steps_compacted",
     "ask",
     "answered",
     "queued",
@@ -552,6 +555,8 @@ pub struct TurnEnd {
     pub took: std::time::Duration,
     /// The session started it itself (`said_next`), not the person.
     pub carried: bool,
+    /// What the goal's check said after it (empty: nothing); `None`: no goal was worked on.
+    pub goal: Option<String>,
 }
 
 /// One area of the IDE in the driver. Every function has a default that does nothing: an area overrides what it

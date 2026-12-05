@@ -22,10 +22,10 @@ use ca_llm::ToolDef;
 use ca_workspace::Workspace;
 use serde_json::Value;
 
-pub use files::{EditFile, ListDir, ReadFile, WriteFile};
+pub use files::{EditFile, ListDir, ReadFile, WriteFile, lines_within, numbered_line};
 pub use git::Git;
 pub use search::{Glob, Grep};
-pub use shell::{CommandOutput, HIDDEN_VARS, RunShell, StopCommand, shell_for};
+pub use shell::{CommandOutput, EXIT_CODE, HIDDEN_VARS, JOB, RunShell, StopCommand, shell_for};
 
 /// How a tool's calls ask the person, as the mode says for its kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,14 +45,18 @@ pub struct Output {
     pub is_error: bool,
     /// The files it wrote, for the turn's list and its checkpoint.
     pub wrote: Vec<PathBuf>,
+    /// All it gave, when the model reads only part of it (a command's output past the result budget, `text` cut in
+    /// the middle past what a command shows): kept aside whole by the turn, whose view of it lists the lines it leaves
+    /// out that look like errors. Only the turn's store takes it; what is shown and the hooks get `text`.
+    pub whole: Option<String>,
 }
 
 impl Output {
     pub fn ok(text: impl Into<String>) -> Self {
-        Self { text: text.into(), is_error: false, wrote: vec![] }
+        Self { text: text.into(), is_error: false, wrote: vec![], whole: None }
     }
     pub fn error(text: impl Into<String>) -> Self {
-        Self { text: text.into(), is_error: true, wrote: vec![] }
+        Self { text: text.into(), is_error: true, wrote: vec![], whole: None }
     }
 }
 
@@ -96,10 +100,16 @@ impl Owner {
     }
 }
 
+/// What the model reads of one tool result at most, in characters: past it, the turn keeps the result aside and the
+/// model reads its start and its end. A read gives as many whole lines as fit in it.
+pub const RESULT_CHARS: usize = 16_000;
+
 /// What every call runs with.
 #[derive(Debug, Clone)]
 pub struct Context {
     pub workspace: Arc<Workspace>,
+    /// What the model reads of one result at most, in characters ([`RESULT_CHARS`]).
+    pub result_chars: usize,
     /// `tools.shell`, when set.
     pub shell: Option<String>,
     pub shell_timeout: Duration,
@@ -135,6 +145,7 @@ impl Context {
     pub fn new(workspace: Arc<Workspace>, shell: Option<String>, shell_timeout: Duration) -> Self {
         Context {
             workspace,
+            result_chars: RESULT_CHARS,
             shell,
             shell_timeout,
             checkpoints: Arc::new(checkpoints::Checkpoints::default()),

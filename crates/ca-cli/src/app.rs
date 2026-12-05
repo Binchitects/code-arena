@@ -69,6 +69,17 @@ impl App {
     /// The models: Arena's gateway (managed, with the person's providers beside it) or the providers alone
     /// (standalone).
     pub fn gateway(&self) -> anyhow::Result<ca_llm::Gateway> {
+        let mut g = self.arena_or_providers()?;
+        g.usage_log = self.usage_log();
+        Ok(g)
+    }
+
+    /// Where each request's counts are appended (`CODE_ARENA_USAGE_LOG`), when it is set.
+    pub fn usage_log(&self) -> Option<std::path::PathBuf> {
+        self.settings.env().get(ca_settings::env::USAGE_LOG).filter(|p| !p.is_empty()).map(std::path::PathBuf::from)
+    }
+
+    fn arena_or_providers(&self) -> anyhow::Result<ca_llm::Gateway> {
         match self.edition() {
             ca_settings::Edition::Standalone => return Ok(ca_llm::Gateway::standalone(self.providers(), self.ca())?),
             ca_settings::Edition::None => bail!(
@@ -85,5 +96,36 @@ impl App {
         let mut g = ca_llm::Gateway::new(&gw, key, self.ca())?;
         g.set_providers(self.providers());
         Ok(g)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_usage_log_is_named_by_its_variable_read_with_the_others() {
+        let dir = tempfile::tempdir().expect("temp");
+        let log = dir.path().join("usage.jsonl");
+        let app = |env: Env| {
+            let mut connection = Connection::default();
+            connection.providers.insert(
+                "gpu".into(),
+                ca_settings::connection::ProviderEntry { url: Some("http://gpu:8000".into()), ..Default::default() },
+            );
+            App {
+                paths: Paths::resolve(Some(dir.path().to_path_buf()), None, None),
+                settings: Settings::defaults(env),
+                connection,
+                ui: Ui::new(false, true),
+                home: None,
+            }
+        };
+        let named = app(Env::from_pairs([(ca_settings::env::USAGE_LOG, log.to_str().expect("path"))]));
+        assert_eq!(named.gateway().expect("gateway").usage_log, Some(log.clone()));
+        assert_eq!(app(Env::from_pairs([(ca_settings::env::USAGE_LOG, "")])).gateway().expect("g").usage_log, None);
+        assert_eq!(app(Env::default()).gateway().expect("g").usage_log, None);
+        // Taken from the process with the others Code Arena reads.
+        assert!(ca_settings::env::CONNECTION_VARS.iter().any(|(n, _)| *n == ca_settings::env::USAGE_LOG));
     }
 }

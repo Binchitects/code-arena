@@ -8,7 +8,8 @@
 //! Messages:
 //! - `goal_set{text, check: {kind: command | condition, text} | null, budget: {steps, minutes, tokens, until_met},
 //!   after}` [Q]: answered by `goal_set{said | error}` (with the face's `id`). The goal is worked on at once, or waits
-//!   its turn behind the one worked on. No check: the agent writes one down first.
+//!   its turn behind the one worked on. No check: the agent writes one down first. Only the limits sent count (each
+//!   may be null or left out); with none, or `until_met`, it is worked on until it is met.
 //! - `goal_pause`, `goal_resume`, `goal_cancel`, `goal_next` (the first waiting started), `goal_drop{place}` (from 1)
 //!   [T]: answered by a message of the same name with `said` or `error` (and `place`).
 //! - `loops` [T]: answered by `loops{items: [{id, every, every_words, prompt, edits, runs, skipped, last}]}` (`last`:
@@ -161,14 +162,15 @@ impl Area for Here {
         sent.done = true;
     }
 
-    /// The goal's check after the turn, and its next turn while it is worked on.
+    /// What the goal's check said after the turn (the driver runs it, reading the faces meanwhile: `check_goal`),
+    /// and the goal's next turn while it is worked on.
     async fn after_turn(ctx: &mut Ctx<'_>, end: &TurnEnd) {
-        if !ctx.p.goals.get().working() {
-            return;
-        }
+        let Some(said) = &end.goal else { return };
         let out = ctx.sh.out.clone();
-        let next = crate::goals::after_turn(ctx.p, end.outcome.as_ref(), end.took, &|s| say(&out, &s)).await;
-        if let Some(next) = next
+        if !said.is_empty() {
+            say(&out, said);
+        }
+        if let Some(next) = ctx.p.goals.get().prompt()
             && ctx.p.said_next.is_none()
         {
             ctx.p.said_next = Some(next);
@@ -211,7 +213,7 @@ fn goal_json(g: &Goal) -> Value {
         "text": g.text, "status": g.status, "turns": g.turns,
         "check": g.check.as_ref().map(|c| json!({"kind": c.kind, "text": c.text, "by": c.by})),
         "budget": {"steps": g.budget.steps, "minutes": g.budget.minutes, "tokens": g.budget.tokens,
-                   "until_met": g.budget.until_met},
+                   "until_met": g.budget.unlimited()},
         "steps": g.steps, "tokens": g.tokens, "ms": g.ms, "passed": g.passed, "said": g.said, "outcome": g.outcome,
     })
 }
@@ -240,24 +242,32 @@ pub fn goal_of(m: &Value) -> Result<Goal, String> {
         }
     };
     let b = &m["budget"];
-    let d = Budget::default();
-    let budget = Budget {
-        steps: b["steps"].as_u64().unwrap_or(d.steps),
-        minutes: b["minutes"].as_u64().unwrap_or(d.minutes),
-        tokens: b["tokens"].as_u64().unwrap_or(d.tokens),
+    // A limit left out or null is none; one sent as anything but a whole number is refused, not read as none.
+    let limit = |k: &str| match &b[k] {
+        Value::Null => Ok(None),
+        v => v.as_u64().map(Some).ok_or_else(|| "The budget is out of bounds.".to_string()),
+    };
+    let mut budget = Budget {
+        steps: limit("steps")?,
+        minutes: limit("minutes")?,
+        tokens: limit("tokens")?,
         until_met: b["until_met"].as_bool().unwrap_or(false),
     };
+    // No limit sent: until it is met.
+    budget.until_met |= budget.unlimited();
     if !in_bounds(&budget) {
         return Err("The budget is out of bounds.".into());
     }
     Ok(Goal::new(text, check, budget))
 }
 
-/// Whether a budget is one a goal may have: steps 1 to 100,000, minutes 1 to 43,200, tokens 10,000 or more (any,
-/// until it is met).
+/// Whether a budget is one a goal may have: each limit set within its bounds, steps 1 to 100,000, minutes 1 to 43,200,
+/// tokens 10,000 or more (any, until it is met).
 pub fn in_bounds(b: &Budget) -> bool {
     b.until_met
-        || (1..=MOST_STEPS).contains(&b.steps) && (1..=MOST_MINUTES).contains(&b.minutes) && b.tokens >= FEWEST_TOKENS
+        || b.steps.is_none_or(|s| (1..=MOST_STEPS).contains(&s))
+            && b.minutes.is_none_or(|m| (1..=MOST_MINUTES).contains(&m))
+            && b.tokens.is_none_or(|t| t >= FEWEST_TOKENS)
 }
 
 /// What a `loop_add` asks for: how often (seconds), the prompt and whether it may change files; or what is wrong.
@@ -377,14 +387,27 @@ mod tests {
         .expect("as written");
         assert_eq!(
             (g.text.as_str(), g.check.expect("as written").by.as_str(), g.budget.steps, g.budget.until_met),
-            ("fix it", "person", 5, false)
+            ("fix it", "person", Some(5), false)
         );
+        // Only the limits sent count; none sent is until it is met.
+        let g = goal_of(&json!({"text": "x", "budget": {"steps": 7}})).expect("as written");
+        assert_eq!(
+            (g.budget.steps, g.budget.minutes, g.budget.tokens, g.budget.until_met),
+            (Some(7), None, None, false)
+        );
+        let g = goal_of(&json!({"text": "x", "budget": {"steps": null, "until_met": false}})).expect("as written");
+        assert!(g.budget.until_met, "no limit is until it is met");
         let g = goal_of(&json!({"text": "x", "check": null, "budget": {"until_met": true, "steps": 0}}))
             .expect("as written");
         assert!(g.check.is_none() && g.budget.until_met, "until_met is read as the plan names it");
         assert_eq!(goal_of(&json!({"text": "x"})).expect("as written").budget, Budget::default());
+        assert!(Budget::default().until_met, "a goal is until it is met unless a limit is set");
         let out = |b: Value| goal_of(&json!({"text": "x", "budget": b})).expect_err("refused");
         assert_eq!(out(json!({"steps": 0})), "The budget is out of bounds.");
+        for wrong in [json!("200"), json!(1.5), json!(-1), json!(true)] {
+            assert_eq!(out(json!({"steps": wrong})), "The budget is out of bounds.", "not a whole number: {wrong}");
+            assert_eq!(out(json!({"tokens": wrong, "until_met": true})), "The budget is out of bounds.");
+        }
         assert_eq!(out(json!({"steps": 100_001})), "The budget is out of bounds.");
         assert_eq!(out(json!({"minutes": 43_201})), "The budget is out of bounds.");
         assert_eq!(out(json!({"tokens": 9_999})), "The budget is out of bounds.");

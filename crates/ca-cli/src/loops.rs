@@ -280,9 +280,19 @@ mod tests {
     struct Script(Vec<String>, AtomicUsize);
 
     impl Respond for Script {
+        /// Past its last answer it refuses every request, saying so: a run never goes on by itself.
         fn respond(&self, _: &Request) -> ResponseTemplate {
-            let i = self.1.fetch_add(1, Ordering::SeqCst).min(self.0.len() - 1);
-            ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(&self.0[i])
+            let i = self.1.fetch_add(1, Ordering::SeqCst);
+            match self.0.get(i) {
+                Some(body) => {
+                    ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(body)
+                }
+                None => ResponseTemplate::new(400).set_body_json(json!({"error": {"message": format!(
+                    "The test's script has no answer for request {} (it has {}).",
+                    i + 1,
+                    self.0.len()
+                )}})),
+            }
         }
     }
 
@@ -369,8 +379,8 @@ mod tests {
             system: "sys".into(),
             tools,
             sources: vec![],
+            library: Arc::default(),
             hooks: Arc::default(),
-            max_steps: 20,
             window: ca_agent::Window::default(),
             say: Arc::new(|_| {}),
             watch: None,

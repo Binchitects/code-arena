@@ -301,6 +301,16 @@ pub fn turn_span(marks: &[Mark], at: usize) -> Option<std::ops::Range<usize>> {
     (last == at).then_some(start..end)
 }
 
+/// Whether the answer at `id` is the last of its turn ([`crate::model::turn_of`]: a message read meanwhile is within
+/// it), of a turn that is over: not the last one while a turn runs (`busy`).
+fn last_answer(items: &[Item], id: u64, busy: bool) -> bool {
+    let Some(at) = items.iter().position(|i| i.id == id) else { return false };
+    let turn = crate::model::turn_of(items, at);
+    matches!(items[at].kind, Kind::Assistant(_))
+        && !items[at + 1..turn.end].iter().any(|i| matches!(i.kind, Kind::Assistant(_)))
+        && (!busy || turn.end < items.len())
+}
+
 /// Under a turn's last answer, once the turn is over: the files its edits changed.
 fn changed(ui: Ui, send: Send, item: &Item) -> AnyView {
     if !matches!(item.kind, Kind::Assistant(_)) {
@@ -314,7 +324,7 @@ fn changed(ui: Ui, send: Send, item: &Item) -> AnyView {
         let busy = running.get();
         items.with(|l| {
             let mark = |i: &Item| match i.kind {
-                Kind::User(_) => Mark::Request,
+                _ if i.begins_turn() => Mark::Request,
                 Kind::Assistant(_) => Mark::Answer,
                 _ => Mark::Other,
             };
@@ -421,7 +431,15 @@ fn open_compare(ui: Ui, send: &Send, path: &str, first: usize) {
 
 /// What it adds to the window's registries, once at start: "N files changed" under an answer.
 pub fn register(_ui: Ui, _send: &Send) {
-    slots::add_item(ItemSlot::AnswerFoot, "files-changed", 10, |ui, send, item| changed(ui, send, item));
+    // Built under a turn's last answer only, once that turn is over (the running turn's steps build none).
+    slots::add_item(ItemSlot::AnswerFoot, "files-changed", 10, |ui, send, item| {
+        let (id, item) = (item.id, item.clone());
+        let running = ui.running;
+        slots::when(
+            move || ui.items.with(|l| last_answer(l, id, running.get())),
+            move || changed(ui, send.clone(), &item),
+        )
+    });
 }
 
 /// The session's messages are read by the calls' cards (`tools.rs`), whose calls carry their diffs: none is
@@ -507,6 +525,46 @@ mod tests {
         assert_eq!(turn_span(&marks, 6), Some(5..7));
         assert_eq!(turn_span(&marks, 2), None);
         assert_eq!(turn_span(&[A], 0), Some(0..1));
+    }
+
+    #[test]
+    fn the_files_a_turn_changed_are_built_under_its_last_answer_once_it_is_over() {
+        let ui = Ui::new();
+        let item = |id: u64, kind: Kind| Item { id, kind };
+        let l = vec![
+            item(1, Kind::User(crate::model::Question::of("go"))),
+            item(2, Kind::assistant(ui.scope)),
+            item(3, Kind::Notice("Retrying.".into())),
+            item(4, Kind::assistant(ui.scope)),
+            item(5, Kind::User(crate::model::Question::of("more"))),
+            item(6, Kind::assistant(ui.scope)),
+        ];
+        assert!(!last_answer(&l, 2, false) && last_answer(&l, 4, false) && last_answer(&l, 6, false));
+        // While a turn runs, its last answer builds none yet; an earlier turn's keeps its own.
+        assert!(last_answer(&l, 4, true) && !last_answer(&l, 6, true));
+        assert!(!last_answer(&l, 3, false) && !last_answer(&l, 1, false) && !last_answer(&l, 999, false));
+        // A message read while it worked is within the turn: its files are under the step after it, not before.
+        let mut read = crate::model::Question::of("and the tests");
+        read.taken_in = true;
+        let l = vec![
+            item(1, Kind::User(crate::model::Question::of("go"))),
+            item(2, Kind::assistant(ui.scope)),
+            item(3, Kind::User(read)),
+            item(4, Kind::assistant(ui.scope)),
+        ];
+        assert!(!last_answer(&l, 2, false) && last_answer(&l, 4, false));
+        assert!(!last_answer(&l, 2, true), "the turn runs on after the message it read");
+        // A note of Code Arena's that is a turn's request (a loop's report) begins a turn: the turn before keeps its
+        // own files.
+        let mut report = crate::model::Question::of("(Code Arena: loop 2's run 1 (tests) reports:\nall pass)");
+        report.note = true;
+        let l = vec![
+            item(1, Kind::User(crate::model::Question::of("go"))),
+            item(2, Kind::assistant(ui.scope)),
+            item(3, Kind::User(report)),
+            item(4, Kind::assistant(ui.scope)),
+        ];
+        assert!(last_answer(&l, 2, false) && last_answer(&l, 4, false));
     }
 
     #[test]

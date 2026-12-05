@@ -133,7 +133,8 @@ pub fn register(_ui: Ui, _send: &Send) {
 /// answer it is from.
 fn quote(ui: Ui, at: u64, text: String) -> impl IntoView {
     let t = ui.colors;
-    let all = ui.scope.create_rw_signal(false);
+    // The view's own, gone with it (a request is built again each time it is let go and drawn again).
+    let all = floem::reactive::create_rw_signal(false);
     let short = two_lines(&text);
     let long = short != text;
     let words = text.clone();
@@ -286,6 +287,8 @@ fn go_to_quote(ui: Ui, at: u64, quote: &str) {
     exec_after(Duration::from_millis(1200), move |_| {
         if f.get_untracked() == Some(answer) {
             f.set(None);
+            // Brought into view by now, moved up to or not: the next move up is the person's.
+            super::thread::gone_to(ui);
         }
     });
 }

@@ -1,8 +1,8 @@
 //! The goal's form, as the old Code Arena's: "Work toward a goal" (or "Add a goal after this one" while one is worked
 //! on): what the goal is (at most 4,000 characters), how it is checked (a command succeeds, a condition holds, or
-//! the agent writes it down first), and its budget (until it is met, or steps 1 to 100,000, minutes 1 to 43,200 and
-//! tokens 10,000 or more; 200, 60 and 5,000,000 at first). Start (Add) sends `goal_set`; the bar (`goal_bar.rs`)
-//! says the rest.
+//! the agent writes it down first), and its budget (until it is met at first; else the limits typed, of steps 1 to
+//! 100,000, minutes 1 to 43,200 and tokens 10,000 or more, a field left empty being no limit). Start (Add) sends
+//! `goal_set`; the bar (`goal_bar.rs`) says the rest.
 
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate};
 use floem::views::{Decorators, container, h_stack, label, v_stack};
@@ -53,10 +53,10 @@ impl Default for Fields {
             choice: Choice::Command,
             command: String::new(),
             condition: String::new(),
-            until_met: false,
-            steps: "200".into(),
-            minutes: "60".into(),
-            tokens: "5,000,000".into(),
+            until_met: true,
+            steps: String::new(),
+            minutes: String::new(),
+            tokens: String::new(),
         }
     }
 }
@@ -67,16 +67,30 @@ fn number(s: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+/// A limit as typed: none when the field is empty, else a number within `bounds` (`Err`: it is not).
+fn limit(s: &str, bounds: impl std::ops::RangeBounds<u64>) -> Result<Option<u64>, ()> {
+    if s.trim().is_empty() {
+        return Ok(None);
+    }
+    number(s).filter(|n| bounds.contains(n)).map(Some).ok_or(())
+}
+
+/// The limits a budget has: steps, minutes, tokens (each none: no limit of it).
+type Limits = (Option<u64>, Option<u64>, Option<u64>);
+
 impl Fields {
     /// Whether the budget is one a goal may have.
     pub fn in_bounds(&self) -> bool {
         self.until_met || self.budget().is_some()
     }
 
-    /// Steps, minutes and tokens, when each is a number within its bounds.
-    fn budget(&self) -> Option<(u64, u64, u64)> {
-        let (s, m, t) = (number(&self.steps)?, number(&self.minutes)?, number(&self.tokens)?);
-        ((1..=100_000).contains(&s) && (1..=43_200).contains(&m) && t >= 10_000).then_some((s, m, t))
+    /// Steps, minutes and tokens, each when it is typed, when each typed is a number within its bounds.
+    fn budget(&self) -> Option<Limits> {
+        Some((
+            limit(&self.steps, 1..=100_000).ok()?,
+            limit(&self.minutes, 1..=43_200).ok()?,
+            limit(&self.tokens, 10_000..).ok()?,
+        ))
     }
 
     /// The `goal_set` it sends, or what keeps it from being sent.
@@ -102,9 +116,12 @@ impl Fields {
                 json!({"kind": kind, "text": words})
             }
         };
-        let (steps, minutes, tokens) = self.budget().unwrap_or((200, 60, 5_000_000));
+        // Until it is met: no limit goes, whatever the fields hold; nor does one when none is typed.
+        let (steps, minutes, tokens) =
+            if self.until_met { (None, None, None) } else { self.budget().unwrap_or_default() };
+        let until_met = steps.is_none() && minutes.is_none() && tokens.is_none();
         Ok(json!({"type": "goal_set", "text": text, "check": check, "after": after,
-                  "budget": {"steps": steps, "minutes": minutes, "tokens": tokens, "until_met": self.until_met}}))
+                  "budget": {"steps": steps, "minutes": minutes, "tokens": tokens, "until_met": until_met}}))
     }
 }
 
@@ -237,9 +254,9 @@ fn host(ui: Ui, send: Send) -> AnyView {
     .style(|s| s.gap(8.0).width_full())
     .into_any();
     let numbers = h_stack((
-        f.named(ui, "Steps (1 to 100,000)", f.input(ui, st.steps, "200", enter())),
-        f.named(ui, "Minutes (1 to 43,200)", f.input(ui, st.minutes, "60", enter())),
-        f.named(ui, "Tokens (from 10,000)", f.input(ui, st.tokens, "5,000,000", enter())),
+        f.named(ui, "Steps (1 to 100,000)", f.input(ui, st.steps, "No limit", enter())),
+        f.named(ui, "Minutes (1 to 43,200)", f.input(ui, st.minutes, "No limit", enter())),
+        f.named(ui, "Tokens (from 10,000)", f.input(ui, st.tokens, "No limit", enter())),
     ))
     .style(move |s| s.gap(8.0).width_full().apply_if(st.until_met.get(), |s| s.hide()));
     let out = label(|| "The budget is out of bounds.")
@@ -278,8 +295,8 @@ fn host(ui: Ui, send: Send) -> AnyView {
                  every one is met."
                     .into()
             } else {
-                "The agent keeps working, turn after turn, until the check passes or the budget is spent, then says \
-                 how it checked."
+                "The agent keeps working, turn after turn, until the check passes (or a limit you gave is spent), \
+                 then says how it checked."
                     .into()
             }
         },
@@ -307,7 +324,21 @@ mod tests {
         let m = f.message(false).expect("as written");
         assert_eq!(m["text"], "fix it");
         assert_eq!(m["check"], json!({"kind": "command", "text": "cargo test"}));
-        assert_eq!(m["budget"], json!({"steps": 200, "minutes": 60, "tokens": 5_000_000, "until_met": false}));
+        assert_eq!(
+            m["budget"],
+            json!({"steps": null, "minutes": null, "tokens": null, "until_met": true}),
+            "until it is met at first"
+        );
+        // Only the limits typed go.
+        (f.until_met, f.steps, f.minutes, f.tokens) = (false, "200".into(), String::new(), "5,000,000".into());
+        assert_eq!(
+            f.message(false).expect("as written")["budget"],
+            json!({"steps": 200, "minutes": null, "tokens": 5_000_000, "until_met": false})
+        );
+        // None typed: until it is met all the same.
+        (f.steps, f.tokens) = (String::new(), " ".into());
+        assert_eq!(f.message(false).expect("as written")["budget"]["until_met"], true);
+        f.until_met = true;
         f.choice = Choice::Agent;
         assert_eq!(f.message(true).expect("as written")["check"], Value::Null);
         assert_eq!(f.message(true).expect("as written")["after"], true);
@@ -320,19 +351,22 @@ mod tests {
 
     #[test]
     fn a_budget_out_of_bounds_is_said_and_until_met_has_none() {
-        let mut f = Fields { text: "x".into(), choice: Choice::Agent, ..Fields::default() };
+        let mut f = Fields { text: "x".into(), choice: Choice::Agent, until_met: false, ..Fields::default() };
         for (steps, minutes, tokens) in [
             ("0", "60", "10000"),
             ("100001", "60", "10000"),
             ("1", "43201", "10000"),
             ("1", "1", "9,999"),
             ("ten", "1", "10000"),
+            ("0", "", ""),
+            ("", "", "9,999"),
         ] {
             (f.steps, f.minutes, f.tokens) = (steps.into(), minutes.into(), tokens.into());
             assert_eq!(f.message(false), Err(Wrong::Bounds), "{steps} {minutes} {tokens}");
         }
         f.until_met = true;
         assert!(f.message(false).is_ok(), "no budget: until it is met");
+        assert_eq!(f.message(false).expect("as written")["budget"]["steps"], Value::Null, "what is typed does not go");
         f.until_met = false;
         (f.steps, f.minutes, f.tokens) = ("100_000".into(), "43 200".into(), "10,000".into());
         assert_eq!(f.message(false).expect("as written")["budget"]["steps"], 100_000);

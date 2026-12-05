@@ -1,6 +1,6 @@
 //! Goal mode: the agent works turn after turn until a goal is met as its check says (a command's exit code, or a
-//! condition a fresh sub-agent reads), within the budget the person set (steps, minutes, tokens; or until met); then it
-//! says how it checked. The person pauses, resumes or cancels it; more goals wait their turn. Kept with the session and
+//! condition a fresh sub-agent reads), within the budget the person set (steps, minutes, tokens, each only when they
+//! set it; with none, until it is met); then it says how it checked. The person pauses, resumes or cancels it; more goals wait their turn. Kept with the session and
 //! sent to Arena with the chat.
 
 use std::sync::{Arc, Mutex};
@@ -45,19 +45,63 @@ impl Check {
     }
 }
 
+/// The limits the person set a goal: each only when they set it (none: no limit of that kind). Without any, or with
+/// `until_met`, the goal is worked on until it is met.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Budget {
-    pub steps: u64,
-    pub minutes: u64,
-    pub tokens: u64,
+    #[serde(default)]
+    pub steps: Option<u64>,
+    #[serde(default)]
+    pub minutes: Option<u64>,
+    #[serde(default)]
+    pub tokens: Option<u64>,
+    /// No budget, whatever the limits say.
     #[serde(default)]
     pub until_met: bool,
 }
 
 impl Default for Budget {
+    /// Until it is met: a limit is the person's own, set only when they give it.
     fn default() -> Self {
-        Budget { steps: 200, minutes: 60, tokens: 5_000_000, until_met: false }
+        Budget { steps: None, minutes: None, tokens: None, until_met: true }
+    }
+}
+
+impl Budget {
+    /// No limit at all: the goal is worked on until it is met.
+    pub fn unlimited(&self) -> bool {
+        self.until_met || (self.steps.is_none() && self.minutes.is_none() && self.tokens.is_none())
+    }
+
+    /// Each limit set, as words, with what is left of it after `spent` (steps, ms, tokens).
+    fn left(&self, spent: (u64, u64, u64)) -> Vec<String> {
+        let mut v = Vec::new();
+        if let Some(s) = self.steps {
+            v.push(format!("{} steps", s.saturating_sub(spent.0)));
+        }
+        if let Some(m) = self.minutes {
+            v.push(format!("{} minutes", m.saturating_sub(spent.1 / 60_000)));
+        }
+        if let Some(t) = self.tokens {
+            v.push(format!("{}k tokens", t.saturating_sub(spent.2) / 1000));
+        }
+        v
+    }
+
+    /// Each limit set, as words.
+    fn limits(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if let Some(s) = self.steps {
+            v.push(format!("{s} steps"));
+        }
+        if let Some(m) = self.minutes {
+            v.push(format!("{m} min"));
+        }
+        if let Some(t) = self.tokens {
+            v.push(format!("{}k tokens", t / 1000));
+        }
+        v
     }
 }
 
@@ -117,34 +161,49 @@ impl Goal {
         )
     }
 
+    /// The outcome of a goal the person cancelled: what it spent, as it stands (said again when a turn of its is
+    /// counted after the person cancelled it, as one that ran meanwhile is).
+    pub fn cancelled(&self) -> String {
+        format!("Cancelled by the person after {}.", self.usage())
+    }
+
     /// What of the budget is spent, when some of it is.
     pub fn spent(&self) -> Option<String> {
+        let b = &self.budget;
+        if b.until_met {
+            return None;
+        }
+        if let Some(s) = b.steps.filter(|s| self.steps >= *s) {
+            Some(format!("its {s} steps are used"))
+        } else if let Some(m) = b.minutes.filter(|m| self.ms / 60_000 >= *m) {
+            Some(format!("its {m} minutes are used"))
+        } else {
+            b.tokens.filter(|t| self.tokens >= *t).map(|t| format!("its {}k tokens are used", t / 1000))
+        }
+    }
+
+    /// Steps the next turn may take, within the budget (none: no limit of steps).
+    pub fn steps_left(&self) -> Option<u64> {
         if self.budget.until_met {
             return None;
         }
-        let b = &self.budget;
-        if self.steps >= b.steps {
-            Some(format!("its {} steps are used", b.steps))
-        } else if self.ms / 60_000 >= b.minutes {
-            Some(format!("its {} minutes are used", b.minutes))
-        } else if self.tokens >= b.tokens {
-            Some(format!("its {}k tokens are used", b.tokens / 1000))
-        } else {
-            None
-        }
+        self.budget.steps.map(|s| s.saturating_sub(self.steps))
     }
 
-    /// Steps the next turn may take, within the budget.
-    pub fn steps_left(&self) -> Option<u64> {
-        (!self.budget.until_met).then(|| self.budget.steps.saturating_sub(self.steps))
-    }
-
-    /// Arena's shape for it (`PUT /api/code-arena/chats/{id}/goal`).
+    /// Arena's shape for it (`PUT /api/code-arena/chats/{id}/goal`). Arena keeps a budget of all three limits, each
+    /// one or more, or none: a goal with fewer limits set is sent with none (Arena would refuse a null limit).
     pub fn to_arena(&self) -> Value {
+        let b = &self.budget;
+        let budget = match (b.until_met, b.steps, b.minutes, b.tokens) {
+            (false, Some(steps), Some(minutes), Some(tokens)) => {
+                json!({"steps": steps, "minutes": minutes, "tokens": tokens})
+            }
+            _ => Value::Null,
+        };
         json!({
             "text": self.text,
             "check": self.check.as_ref().map(|c| json!({"kind": c.kind, "text": c.text, "by": c.by})),
-            "budget": {"steps": self.budget.steps, "minutes": self.budget.minutes, "tokens": self.budget.tokens},
+            "budget": budget,
             "status": self.status, "turns": self.turns, "steps": self.steps, "tokens": self.tokens, "ms": self.ms,
             "passed": self.passed, "said": self.said, "outcome": self.outcome,
         })
@@ -201,15 +260,10 @@ impl Goals {
     /// The message the next goal turn starts with (`None`: no goal is worked on).
     pub fn prompt(&self) -> Option<String> {
         let g = self.current.as_ref().filter(|g| g.status == WORKING)?;
-        let budget = if g.budget.until_met {
+        let budget = if g.budget.unlimited() {
             "No budget: work until it is met, as long as it takes (a long session: keep notes in files and commit as you go).".to_string()
         } else {
-            format!(
-                "Budget left: {} steps, {} minutes, {}k tokens.",
-                g.budget.steps.saturating_sub(g.steps),
-                g.budget.minutes.saturating_sub(g.ms / 60_000),
-                g.budget.tokens.saturating_sub(g.tokens) / 1000
-            )
+            format!("Budget left: {}.", g.budget.left((g.steps, g.ms, g.tokens)).join(", "))
         };
         let after = match self.next.len() {
             0 => String::new(),
@@ -259,10 +313,10 @@ impl Goals {
         lines.push(format!(
             "  spent: {}{}",
             g.usage(),
-            if g.budget.until_met {
+            if g.budget.unlimited() {
                 " (no budget: until met)".to_string()
             } else {
-                format!(" of {} steps, {} min, {}k tokens", g.budget.steps, g.budget.minutes, g.budget.tokens / 1000)
+                format!(" of {}", g.budget.limits().join(", "))
             }
         ));
         if let Some(o) = &g.outcome {
@@ -285,6 +339,8 @@ pub type OnChange = Arc<dyn Fn(&Goals) + Send + Sync>;
 pub struct GoalBook {
     goals: Mutex<Goals>,
     on_change: Mutex<Option<OnChange>>,
+    /// The goal worked on when the turn running began (`None`: none was): its spend is counted on that goal.
+    turn_of: Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for GoalBook {
@@ -308,6 +364,32 @@ impl GoalBook {
         if let Ok(mut c) = self.on_change.lock() {
             *c = Some(f);
         }
+    }
+
+    /// A turn begins: it is the goal's worked on now, if any, whatever the person does with that goal while it runs.
+    pub fn turn_begins(&self) {
+        let text = self.get().current.filter(|g| g.status == WORKING).map(|g| g.text);
+        *self.turn_of.lock().unwrap_or_else(|e| e.into_inner()) = text;
+    }
+
+    /// The turn that began last ended, having spent `spent`: the goal to check after it (`None`: none is worked on
+    /// now). The goal the turn began on, paused or cancelled by the person while it ran (the goal bar answers at
+    /// once), is not checked, but the turn's spend is counted on it all the same, as when it is paused or cancelled
+    /// while its check runs. A turn that began while no goal was worked on is no goal's.
+    pub fn turn_ends(&self, spent: TurnSpent) -> Option<String> {
+        let began = self.turn_of.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(g) = self.get().current.filter(|g| g.status == WORKING) {
+            return Some(g.text);
+        }
+        let began = began?;
+        self.change(|g| {
+            if let Some(c) =
+                g.current.as_mut().filter(|c| c.text == began && (c.status == PAUSED || c.status == CANCELLED))
+            {
+                spent.count(c);
+            }
+        });
+        None
     }
 
     /// Changes them, and tells the session (kept, sent to Arena).
@@ -342,15 +424,40 @@ pub struct TurnSpent {
     pub stopped: bool,
 }
 
+impl TurnSpent {
+    /// What the turn spent, added to its goal's. A goal cancelled meanwhile says its spend with this turn.
+    fn count(&self, g: &mut Goal) {
+        g.turns += 1;
+        g.steps += self.steps;
+        g.tokens += self.tokens;
+        g.ms += self.ms;
+        if g.status == CANCELLED {
+            g.outcome = Some(g.cancelled());
+        }
+    }
+}
+
+/// A goal turn's check that did not run to its end: the person stopped it, or quit. The turn's spend is counted on the
+/// goal `text` names, and a goal still worked on is paused, as a turn stopped pauses it (one the person paused,
+/// cancelled or set aside meanwhile stays as they left it). What to tell the person.
+pub fn check_stopped(book: &GoalBook, spent: TurnSpent, text: &str) -> String {
+    book.change(|g| {
+        let Some(c) = g.current.as_mut().filter(|c| c.text == text) else { return String::new() };
+        spent.count(c);
+        if c.status != WORKING {
+            return String::new();
+        }
+        c.status = PAUSED.into();
+        format!("The goal's check was stopped: the goal is paused ({}). /goal resume carries it on.", c.usage())
+    })
+}
+
 /// A goal turn ended: what it spent is counted, the check is run, and the goal is met, carries on, or stops (its budget,
 /// no progress, the person). What to tell the person.
 pub async fn after_turn(book: &GoalBook, spent: TurnSpent, checker: &dyn Checker) -> String {
     let Some(goal) = book.get().current.filter(|g| g.status == WORKING) else { return String::new() };
     let mut goal = goal;
-    goal.turns += 1;
-    goal.steps += spent.steps;
-    goal.tokens += spent.tokens;
-    goal.ms += spent.ms;
+    spent.count(&mut goal);
     if spent.stopped {
         goal.status = PAUSED.into();
         let said = format!("Stopped: the goal is paused ({}). /goal resume carries it on.", goal.usage());
@@ -377,6 +484,13 @@ pub async fn after_turn(book: &GoalBook, spent: TurnSpent, checker: &dyn Checker
     let one_line =
         |s: &str| s.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(300).collect::<String>();
     book.change(|g| {
+        // Paused, cancelled or set aside while the check ran: the person's word stands, the turn's spend is counted.
+        if !g.current.as_ref().is_some_and(|c| c.status == WORKING && c.text == goal.text) {
+            if let Some(c) = g.current.as_mut().filter(|c| c.text == goal.text) {
+                spent.count(c);
+            }
+            return String::new();
+        }
         g.current = Some(goal.clone());
         if passed {
             let how = if check.kind == "command" {
@@ -479,6 +593,177 @@ mod tests {
         TurnSpent { steps: 3, tokens: 1000, ms: 1000, tool_calls: tools, stopped: false }
     }
 
+    #[test]
+    fn a_goal_is_until_met_unless_the_person_sets_a_limit_and_only_that_limit_counts() {
+        let g = Goal::new("x", None, Budget::default());
+        assert!(g.budget.unlimited() && g.steps_left().is_none());
+        let steps_only = Budget { steps: Some(4), until_met: false, ..Budget::default() };
+        let mut g = Goal::new("y", None, steps_only);
+        g.ms = 1_000 * 60_000;
+        g.tokens = 1_000_000_000;
+        assert_eq!((g.spent(), g.steps_left()), (None, Some(4)), "no limit of minutes or tokens was set");
+        assert!(
+            Goals { current: Some(g.clone()), next: vec![] }
+                .prompt()
+                .expect("prompt")
+                .contains("Budget left: 4 steps.")
+        );
+        g.steps = 4;
+        assert_eq!(g.spent().as_deref(), Some("its 4 steps are used"));
+        assert_eq!(g.steps_left(), Some(0));
+        let mut kept = Goal::new("z", None, Budget { steps: Some(4), until_met: true, ..Budget::default() });
+        kept.steps = 10;
+        assert!(kept.spent().is_none(), "until it is met wins over a limit");
+    }
+
+    #[test]
+    fn arena_is_sent_a_budget_only_when_every_limit_is_set() {
+        let all = Budget { steps: Some(5), minutes: Some(10), tokens: Some(20_000), until_met: false };
+        assert_eq!(
+            Goal::new("x", None, all.clone()).to_arena()["budget"],
+            json!({"steps": 5, "minutes": 10, "tokens": 20_000})
+        );
+        let some = Budget { steps: Some(5), until_met: false, ..Budget::default() };
+        for b in [Budget::default(), some, Budget { until_met: true, ..all }] {
+            assert_eq!(Goal::new("x", None, b).to_arena()["budget"], Value::Null, "no null limit reaches Arena");
+        }
+    }
+
+    /// Stops the goal's check: the person pauses or cancels the goal while it runs.
+    struct Meanwhile(Arc<GoalBook>, fn(&mut Goals));
+    #[async_trait::async_trait]
+    impl Checker for Meanwhile {
+        async fn command(&self, _t: &str) -> (bool, String) {
+            self.0.change(self.1);
+            (false, "Exit code 1.".into())
+        }
+        async fn condition(&self, t: &str) -> (bool, String) {
+            self.command(t).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_goal_paused_or_cancelled_while_its_check_runs_stays_so_its_turn_counted() {
+        let cmd = Check { kind: "command".into(), text: "false".into(), by: "person".into() };
+        let pause: fn(&mut Goals) = |g| g.current.as_mut().expect("goal").status = PAUSED.into();
+        let cancel: fn(&mut Goals) = |g| g.current.as_mut().expect("goal").status = CANCELLED.into();
+        for (change, status) in [(pause, PAUSED), (cancel, CANCELLED)] {
+            let book = Arc::new(GoalBook::default());
+            book.change(|g| g.set(Goal::new("x", Some(cmd.clone()), Budget::default()))).expect("set");
+            let said = after_turn(&book, spent(1), &Meanwhile(book.clone(), change)).await;
+            let g = book.get().current.expect("goal");
+            assert_eq!((said.as_str(), g.status.as_str(), g.turns, g.steps), ("", status, 1, 3));
+        }
+    }
+
+    #[test]
+    fn a_turn_whose_goal_was_paused_or_cancelled_while_it_ran_is_counted_on_it_and_not_checked() {
+        let pause: fn(&mut Goals) = |g| g.current.as_mut().expect("goal").status = PAUSED.into();
+        let cancel: fn(&mut Goals) = |g| {
+            let c = g.current.as_mut().expect("goal");
+            c.status = CANCELLED.into();
+            c.outcome = Some(c.cancelled());
+        };
+        for (change, status) in [(pause, PAUSED), (cancel, CANCELLED)] {
+            let book = GoalBook::default();
+            book.change(|g| g.set(Goal::new("x", None, Budget::default()))).expect("set");
+            book.turn_begins();
+            book.change(change);
+            assert_eq!(book.turn_ends(spent(1)), None, "not checked");
+            let g = book.get().current.expect("goal");
+            assert_eq!((g.status.as_str(), g.turns, g.steps, g.tokens), (status, 1, 3, 1000));
+            // Counted once: the next turn's end puts nothing more on it.
+            assert_eq!(book.turn_ends(spent(1)), None);
+            assert_eq!(book.get().current.expect("goal").turns, 1);
+        }
+        // The cancelled goal's outcome says the turn it was cancelled in.
+        let book = GoalBook::default();
+        book.change(|g| g.set(Goal::new("x", None, Budget::default()))).expect("set");
+        book.turn_begins();
+        book.change(cancel);
+        book.turn_ends(spent(1));
+        assert_eq!(
+            book.get().current.expect("goal").outcome.as_deref(),
+            Some("Cancelled by the person after 1 turn, 3 steps, 0 min, 1k tokens.")
+        );
+    }
+
+    #[test]
+    fn a_turn_begun_while_the_goal_was_paused_is_not_the_goals() {
+        let book = GoalBook::default();
+        book.change(|g| g.set(Goal::new("x", None, Budget::default()))).expect("set");
+        book.change(|g| g.current.as_mut().expect("goal").status = PAUSED.into());
+        book.turn_begins();
+        assert_eq!(book.turn_ends(spent(1)), None);
+        assert_eq!(book.get().current.expect("goal").turns, 0, "the person's own message, the goal paused");
+        // Resumed while it ran: the goal is checked after it, as before.
+        book.turn_begins();
+        book.change(|g| g.current.as_mut().expect("goal").status = WORKING.into());
+        assert_eq!(book.turn_ends(spent(1)).as_deref(), Some("x"));
+        // Worked on as it began and as it ends: checked.
+        book.turn_begins();
+        assert_eq!(book.turn_ends(spent(1)).as_deref(), Some("x"));
+    }
+
+    #[tokio::test]
+    async fn a_goal_cancelled_while_its_check_runs_says_its_spend_with_that_turn() {
+        let cmd = Check { kind: "command".into(), text: "false".into(), by: "person".into() };
+        let cancel: fn(&mut Goals) = |g| {
+            let c = g.current.as_mut().expect("goal");
+            c.status = CANCELLED.into();
+            c.outcome = Some(c.cancelled());
+        };
+        let book = Arc::new(GoalBook::default());
+        book.change(|g| g.set(Goal::new("x", Some(cmd), Budget::default()))).expect("set");
+        after_turn(&book, spent(1), &Meanwhile(book.clone(), cancel)).await;
+        let g = book.get().current.expect("goal");
+        assert_eq!(g.turns, 1);
+        assert_eq!(g.outcome.as_deref(), Some("Cancelled by the person after 1 turn, 3 steps, 0 min, 1k tokens."));
+        // Stopped instead: the same.
+        let book = GoalBook::default();
+        book.change(|g| g.set(Goal::new("y", None, Budget::default()))).expect("set");
+        book.change(cancel);
+        check_stopped(&book, spent(1), "y");
+        assert!(book.get().current.expect("goal").outcome.expect("outcome").contains("after 1 turn,"));
+    }
+
+    /// A check that never ends.
+    struct Endless;
+    #[async_trait::async_trait]
+    impl Checker for Endless {
+        async fn command(&self, _t: &str) -> (bool, String) {
+            std::future::pending().await
+        }
+        async fn condition(&self, _t: &str) -> (bool, String) {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_check_stopped_counts_the_turn_once_and_pauses_the_goal() {
+        let book = GoalBook::default();
+        let when = Check { kind: "condition".into(), text: "it holds".into(), by: "person".into() };
+        book.change(|g| g.set(Goal::new("x", Some(when), Budget::default()))).expect("set");
+        {
+            let check = after_turn(&book, spent(1), &Endless);
+            tokio::pin!(check);
+            tokio::select! {
+                biased;
+                _ = &mut check => panic!("the check never ends"),
+                () = std::future::ready(()) => {}
+            }
+            // Dropped here, as Ctrl+C or the IDE's Stop drops it.
+        }
+        assert_eq!(book.get().current.expect("goal").turns, 0, "nothing is written before the check ends");
+        let said = check_stopped(&book, spent(1), "x");
+        let g = book.get().current.expect("goal");
+        assert_eq!((g.status.as_str(), g.turns, g.steps, g.tokens), (PAUSED, 1, 3, 1000));
+        assert!(said.contains("paused") && said.contains("1 turn, 3 steps"), "{said}");
+        // Another goal by then: nothing of this turn is put on it.
+        assert_eq!(check_stopped(&book, spent(1), "y"), "");
+        assert_eq!(book.get().current.expect("goal").turns, 1);
+    }
+
     #[tokio::test]
     async fn worked_on_until_its_check_passes_then_the_next_starts() {
         let book = GoalBook::default();
@@ -521,7 +806,7 @@ mod tests {
         assert!(after_turn(&book, spent(1), &checker).await.contains("did not write down"));
 
         let book = GoalBook::default();
-        let small = Budget { steps: 4, ..Budget::default() };
+        let small = Budget { steps: Some(4), until_met: false, ..Budget::default() };
         book.change(|g| g.set(Goal::new("y", Some(cmd.clone()), small))).expect("set");
         assert!(after_turn(&book, spent(1), &checker).await.contains("not met yet"));
         assert!(after_turn(&book, spent(1), &checker).await.contains("its 4 steps are used"));

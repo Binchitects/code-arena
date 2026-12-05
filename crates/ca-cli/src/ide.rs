@@ -189,7 +189,7 @@ struct PageEvents {
     out: broadcast::Sender<String>,
     /// The session's handles, for the bars (none while the conversation is compacted: nothing of theirs changes).
     tasks: Option<Shared>,
-    /// Since when the model thinks (none: it does not now), and how long it thought before in this turn.
+    /// Since when the model thinks (none: it does not now), and how long it thought before in this step.
     thinking: Option<std::time::Instant>,
     thought_ms: u64,
     /// How full the window is after the step that ends next: said with its `step_end`.
@@ -202,7 +202,8 @@ impl PageEvents {
     }
 
     /// The model's thinking gave way (to its words, a call, the step's or the turn's end): the faces are told how
-    /// long it thought in this turn in all, and whether it was cut short (Skip thinking, or the turn stopped).
+    /// long it thought in this step in all (each step has its own thinking block), and whether it was cut short (Skip
+    /// thinking, or the turn stopped).
     fn thought_ends(&mut self, stopped: bool) {
         if let Some(since) = self.thinking.take() {
             self.thought_ms += since.elapsed().as_millis() as u64;
@@ -419,8 +420,13 @@ impl Events for PageEvents {
     fn step_window(&mut self, used: u64, size: u64, compact_at: Option<u64>) {
         self.window = Some(json!({"used": used, "size": size, "compact_at": compact_at}));
     }
+    fn steps_compacted(&mut self, summary: &str, steps: usize) {
+        send(&self.out, json!({"type": "steps_compacted", "summary": summary, "steps": steps}));
+    }
     fn step_end(&mut self) {
         self.thought_ends(false);
+        // The next step thinks from nothing: its block says its own time, not the turn's.
+        self.thought_ms = 0;
         let mut v = json!({"type": "step_end"});
         if let Some(w) = self.window.take() {
             v["context"] = w;
@@ -1551,10 +1557,8 @@ async fn turn(
     ide_ext::before_turn(&mut Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh }, &message)
         .await;
     session::begin_turn(p, ui, &message).await;
-    // A turn the session carries on keeps the steps its goal's budget left it.
-    if how != How::Carried {
-        p.agent.max_steps = p.max_steps;
-    }
+    // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
+    crate::goals::budget_turn(p);
     session::before_message(p, &message).await;
     // The session as the turn begins: what answers meanwhile reads this.
     *sh = Shared::of(p, app, drv, side);
@@ -1591,17 +1595,9 @@ async fn turn(
             // asked (every face, at the driver's own ask) draws its thread again from them (one that saw the turn as
             // well, so none shows it twice); the others go on with the thread they have.
             if matches!(ide_ext::kind(&m), "hello" | "state") {
-                replay.drain();
                 let mut v = before.clone();
                 crate::ide_view_state::put(&sh.kept, &sh.paths.data, sh.workspace.root(), &mut v);
-                ide_ext::send_to(&out, face, v);
-                for said in replay.kept.said() {
-                    ide_ext::send_to(&out, face, said);
-                }
-                // What waits now: the turn so far says what was sent, not what was changed or taken back since.
-                crate::ide_chat::queue::said(sh, None);
-                ide_ext::send_to(&out, face, tasks(sh));
-                cut_shown |= replay.kept.cut();
+                cut_shown |= show_running(&out, face, sh, &mut replay, v);
                 continue;
             }
             // The IDE ends: the turn is stopped as Stop stops it, and no other begins.
@@ -1640,10 +1636,25 @@ async fn turn(
     }
     events.thought_ends(result.is_none());
     crate::ide_diffs::Diffs::keep(sh, &p.store);
-    send(&out, tasks(sh));
     let took = started.elapsed();
+    let done = match &result {
+        Some(Ok(o)) => Some(o),
+        _ => None,
+    };
+    // The goal's check after the turn, while a goal is worked on. The turn's spend is counted on a goal the person
+    // paused or cancelled while it ran, before the bars are told.
+    let check = crate::goals::GoalCheck::of(p, done, took);
+    send(&out, tasks(sh));
     let ms = took.as_millis() as u64;
-    let mut end = TurnEnd { message, outcome: None, stopped: false, error: None, took, carried: how == How::Carried };
+    let mut end =
+        TurnEnd { message, outcome: None, stopped: false, error: None, took, carried: how == How::Carried, goal: None };
+    // The goal's check is the turn's last part: the faces see it running, and Stop reaches it. The turn's changes are
+    // committed before it (`git.autoCommit`), as in the terminal.
+    if done.is_some() && check.is_some() {
+        let mut ctx = Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh };
+        crate::ide_chat::builtins::commit_turn(&mut ctx, done).await;
+    }
+    end.goal = check_goal(w, p, app, drv, sh, check, &mut end.stopped, &mut cut_shown).await;
     match result {
         Some(Ok(o)) => {
             let used = usage(&o.usage, ms, &model);
@@ -1682,6 +1693,115 @@ async fn turn(
     if cut_shown {
         send(&out, state(p, app, sh, false));
     }
+}
+
+/// What a face that comes while the turn runs (`hello`, or `state` asked again) is sent, to it alone (every face, at
+/// the driver's own ask): `thread`, the thread as it stands (`state{running: true}`), then what `replay` kept since it
+/// listened, said again, then what waits and the bars. Whether some of what was kept was dropped (the whole thread is
+/// sent again once the turn ends).
+fn show_running(
+    out: &broadcast::Sender<String>,
+    face: Option<u64>,
+    sh: &Shared,
+    replay: &mut Replay,
+    thread: Value,
+) -> bool {
+    replay.drain();
+    ide_ext::send_to(out, face, thread);
+    for said in replay.kept.said() {
+        ide_ext::send_to(out, face, said);
+    }
+    // What waits now: the turn so far says what was sent, not what was changed or taken back since.
+    crate::ide_chat::queue::said(sh, None);
+    ide_ext::send_to(out, face, tasks(sh));
+    replay.kept.cut()
+}
+
+/// The goal's check after a turn, while a goal is worked on, before `turn_end` (the faces show the turn running) and
+/// with the faces read as the turn reads them: Stop and `quit` (or the faces gone) stop it, the turn's spend counted
+/// and the goal paused (`stopped` set: the chain ends, as after a turn stopped); the goal's Pause or Cancel (answered
+/// at once, as while the turn ran) ends it, the turn counted and the goal left as the person left it; an answer
+/// reaches the question its sub-agent asks, and the sub-agent's own Stop reaches it. A face that comes meanwhile is
+/// shown the thread, then what the check said since it began (a question its sub-agent waits on among it);
+/// `cut_shown` is set when some of that was dropped. What it said (`None`: no goal was worked on).
+///
+/// The turn's changes are committed before it (`git.autoCommit`, or only proposed with `git.autoCommit.review`), as in
+/// the terminal, and the faces are not read while that runs (its grouping is a model call): what they say then waits,
+/// and is read here. A Stop pressed meanwhile stops the check once the commit is made; the commit itself is not cut
+/// short, as `git apply --cached` and `git commit` cut apart would leave the index half staged.
+#[allow(clippy::too_many_arguments)]
+async fn check_goal(
+    w: &mut Wires,
+    p: &mut Prepared,
+    app: &App,
+    drv: &mut Driver,
+    sh: &Shared,
+    check: Option<crate::goals::GoalCheck>,
+    stopped: &mut bool,
+    cut_shown: &mut bool,
+) -> Option<String> {
+    let check = check?;
+    let out = drv.out.clone();
+    // Listened to before the check says anything.
+    let mut replay = Replay::new(&out);
+    let checked = {
+        let running = check.run();
+        tokio::pin!(running);
+        loop {
+            let (face, m) = tokio::select! {
+                said = &mut running => break Some(Some(said)),
+                m = w.from_page.recv() => match m {
+                    Some((f, m)) if !ide_ext::kind(&m).starts_with('_') => (Some(f), m),
+                    Some(_) => continue,
+                    None => {
+                        w.quit = true;
+                        break None;
+                    }
+                },
+                Some(m) = w.own.recv() => (None, m),
+                () = replay.next(), if !replay.closed => continue,
+                Some(_) = w.jobs.ends.recv() => {
+                    send(&out, tasks(sh));
+                    continue;
+                }
+            };
+            // The turn is kept: a face that comes now is shown the thread as it is, the turn still running, and what
+            // the check said since.
+            if matches!(ide_ext::kind(&m), "hello" | "state") {
+                *cut_shown |= show_running(&out, face, sh, &mut replay, state(p, app, sh, true));
+                continue;
+            }
+            if ide_ext::kind(&m) == "quit" {
+                w.quit = true;
+                break None;
+            }
+            if during(&m, sh, drv, &w.pending) {
+                break None;
+            }
+            // Paused, cancelled or set aside meanwhile: the check has nothing left to decide.
+            if check.moot() {
+                break Some(None);
+            }
+        }
+    };
+    // A question its sub-agent asked is let go with it.
+    w.pending.end_turn();
+    Some(match checked {
+        Some(Some(said)) => said,
+        // The turn's spend is counted all the same; the goal stays as the person left it.
+        Some(None) => check.stopped(),
+        // The person's Stop, like a turn's, ends the chain and stops the commands with no time limit the turn (its
+        // check among it) started.
+        None => {
+            *stopped = true;
+            if let Some(j) = &p.agent.ctx.jobs
+                && let Some(t) = j.current_turn()
+            {
+                j.stop_turn(t);
+            }
+            check.stopped()
+        }
+    })
 }
 
 /// Keeps with the request the turn wrote at `at` what it was sent with (the areas' fields) and the words as typed,
@@ -1731,6 +1851,84 @@ mod tests {
             Some("Run it? sub-agent:s1/yours-1")
         );
         assert_eq!(task_rx.try_recv(), Ok(Answer::Yes));
+    }
+
+    #[test]
+    fn a_long_turns_own_compaction_is_marked_in_its_page_between_the_two_steps_it_falls_between() {
+        use ca_agent::Recorder;
+        use ca_llm::{Message, ToolCall};
+        let dir = tempfile::tempdir().expect("temp");
+        let store = Arc::new(Mutex::new(ca_session::Store::open(&dir.path().join("s.db")).expect("store")));
+        let session = store.lock().expect("lock").create("/w", "qwen", "yolo").expect("session");
+        let mut r = crate::session::StoreRecorder { store: store.clone(), session: session.clone(), sync: None };
+        // A turn of three steps as the agent keeps it: each an answer with its call, then the call's result.
+        r.record(&Message::user("longturn"), true);
+        let step = |r: &mut crate::session::StoreRecorder, s: usize| {
+            let id = format!("lt-{s}");
+            let mut answer = Message::assistant(format!("Step {s}."));
+            answer.tool_calls = vec![ToolCall { id: id.clone(), name: "run_shell".into(), arguments: "{}".into() }];
+            r.record(&answer, false);
+            r.record(&Message::tool(id, "ok"), false);
+        };
+        (1..=3).for_each(|s| step(&mut r, s));
+        // Its first two steps summarized, the last kept as it was (its answer and its result): as the agent says it,
+        // the compaction covers through the second step's result, a call's message within the turn.
+        r.compacted("So far: steps 1 and 2.", 2);
+        step(&mut r, 4);
+        r.record(&Message::assistant("Step 5."), false);
+        let s = store.lock().expect("lock");
+        let (page, _, _) = thread_page(&s, &session, None, &[], &CallFacts::default(), &|_| None);
+        let shape: Vec<String> = page
+            .iter()
+            .map(|m| match m["role"].as_str() {
+                Some("mark") => format!("mark after {}", m["after_q"]),
+                Some(role) => format!("{role} {}", m["text"].as_str().unwrap_or("")),
+                None => "?".into(),
+            })
+            .collect();
+        let want = [
+            "user longturn",
+            "assistant Step 1.",
+            "tool ok",
+            "assistant Step 2.",
+            "tool ok",
+            "mark after 1",
+            "assistant Step 3.",
+            "tool ok",
+            "assistant Step 4.",
+            "tool ok",
+            "assistant Step 5.",
+        ];
+        assert_eq!(shape, want);
+        // What it covers is marked so, the turn's question with it; nothing after the mark is.
+        let mark = shape.iter().position(|m| m.starts_with("mark")).expect("a mark");
+        assert!(page[..mark].iter().all(|m| m["covered"] == true));
+        assert!(page[mark + 1..].iter().all(|m| m["covered"].is_null()));
+    }
+
+    #[test]
+    fn each_step_is_told_how_long_it_thought_itself_not_the_turn_so_far() {
+        use std::time::{Duration, Instant};
+        let (out, mut rx) = broadcast::channel(16);
+        let mut ev = PageEvents::new(out, None);
+        let mut thought = |ev: &mut PageEvents, ago: u64, then: &dyn Fn(&mut PageEvents)| {
+            ev.thinking = Some(Instant::now() - Duration::from_millis(ago));
+            then(ev);
+            loop {
+                let v: Value = serde_json::from_str(&rx.try_recv().expect("a message")).expect("json");
+                if v["type"] == "thought" {
+                    return v["ms"].as_u64().expect("ms");
+                }
+            }
+        };
+        // The first step thinks 3 s, then writes; thinking again in the same step goes on from there.
+        let first = thought(&mut ev, 3_000, &|ev| ev.text("Looking."));
+        assert!((3_000..4_000).contains(&first), "{first}");
+        let again = thought(&mut ev, 1_000, &|ev| ev.step_end());
+        assert!((4_000..5_000).contains(&again), "{again}: the step's thinking in all");
+        // The next step thinks 1 s: told 1 s, not the turn's 5 s.
+        let second = thought(&mut ev, 1_000, &|ev| ev.text("Done."));
+        assert!((1_000..2_000).contains(&second), "{second}");
     }
 
     #[test]
@@ -1873,6 +2071,7 @@ mod tests {
             error: error.map(str::to_string),
             took: std::time::Duration::from_secs(1),
             carried: true,
+            goal: None,
         };
         let next = || Some("Goal (turn 3): make it pass".to_string());
         let mut said = next();

@@ -271,8 +271,9 @@ default, for every project or this one; the project's own tools and MCP servers 
 beside a thinking still going makes the model answer at once (the rest of the turn does not think). A sub-agent the \
 agent starts is one line in the thread (what it is for, where it stands, its time and tokens): it opens in \
 **Tasks**, the network icon at the top, with each sub-agent's own steps. **Goal**, the target, sets a goal the agent \
-works toward turn after turn until its check passes or its budget is spent, or with **Until it is met** with no limit \
-at all; another goal set meanwhile waits its turn, and each starts when the one before is met, so a long session \
+works toward turn after turn until its check passes. It is worked on until it is met (**Until it is met**, as the form \
+starts); untick it and give a limit of steps, minutes or tokens, and only the limits given end it when spent. Another \
+goal set meanwhile waits its turn, and each starts when the one before is met, so a long session \
 carries on until every goal is met (its bar above the box pauses, resumes or cancels it, lists the goals waiting and \
 drops one; /goal, /goal next and /goal drop N in the box too). **Loops** (/loop, or the command palette) run a prompt \
 as a background agent every so often while the session is open, each run a task in **Tasks**. Each tool the agent \

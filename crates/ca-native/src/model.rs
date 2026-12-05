@@ -250,8 +250,10 @@ impl Usage {
     }
 }
 
-/// An answer: each of its parts a signal, so a part that changes (a word streamed, a call ended) draws that part
-/// again and nothing else.
+/// A step of an answer: the model's words for it, then the calls it made. A turn's answer is its steps, each an item
+/// of the thread, so the thread draws, weighs and lets go of a long turn a step at a time; what is the turn's own
+/// (its footer, its rating, the files it changed) goes under its last step. Each of its parts a signal, so a part
+/// that changes (a word streamed, a call ended) draws that part again and nothing else.
 #[derive(Clone, Copy)]
 pub struct Answer {
     /// Its words (streamed), its calls, and whether its calls are shown.
@@ -272,12 +274,36 @@ pub struct Answer {
     pub rating: RwSignal<Option<bool>>,
     /// What Code Arena said while it was written (a step skipped, the context compacted), shown with it.
     pub notices: RwSignal<Vec<String>>,
+    /// Its words are all said (the session said `step_end`, or it was read back): words that come after it are the
+    /// next step's, its calls still come to it.
+    pub ended: RwSignal<bool>,
 }
 
 #[derive(Clone)]
 pub struct Item {
     pub id: u64,
     pub kind: Kind,
+}
+
+impl Item {
+    /// Whether it begins a turn: a request that is not one read at a step of the running turn (taken in). A note of
+    /// Code Arena's that is a turn's request (a goal's next turn, a loop's report) begins one too. A turn's steps, its
+    /// footer's Copy and the files it changed are counted between two of these. (The rating is kept by the person's
+    /// question, so it counts from the person's own requests: `rating.rs`.)
+    pub fn begins_turn(&self) -> bool {
+        matches!(&self.kind, Kind::User(q) if !q.taken_in)
+    }
+}
+
+/// The items of the turn that item `n` is in: from after the request that began it (or from the first item) up to
+/// the next request that begins one (or the end). A request that begins a turn is in none: its range is empty.
+pub fn turn_of(items: &[Item], n: usize) -> std::ops::Range<usize> {
+    if items.get(n).is_none_or(Item::begins_turn) {
+        return n..n;
+    }
+    let start = items[..n].iter().rposition(Item::begins_turn).map_or(0, |s| s + 1);
+    let end = items[n..].iter().position(Item::begins_turn).map_or(items.len(), |e| n + e);
+    start..end
 }
 
 #[derive(Clone)]
@@ -324,6 +350,7 @@ impl Kind {
             model: scope.create_rw_signal(String::new()),
             rating: scope.create_rw_signal(None),
             notices: scope.create_rw_signal(Vec::new()),
+            ended: scope.create_rw_signal(false),
         })
     }
 

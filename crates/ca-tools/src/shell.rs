@@ -10,11 +10,67 @@ use tokio::io::AsyncReadExt;
 use crate::text::cut_middle;
 use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 
-/// What the model reads of an output; the middle of a longer one is cut.
+/// What the model reads of an output; the middle of a longer one is cut (the whole goes aside with the result).
 const SHOWN: usize = 30_000;
-/// What is kept of an output at most, while it runs.
-const KEPT: usize = 64 * 1024 * 1024;
+/// What is kept of an output's start, and of its end, while it runs: the bytes between them are only counted. All
+/// that is kept goes aside whole with the result (the session's store): 512 KiB of a command's output at most (some
+/// thousands of lines at each end, for `read_result`), as text up to three times that when it is not UTF-8 (each
+/// byte that does not read is kept as U+FFFD). The store keeps every one for the session's life, and a fork copies
+/// them all.
+const HEAD_BYTES: usize = 256 * 1024;
+const TAIL_BYTES: usize = 256 * 1024;
 const MOST_SECONDS: u64 = 600;
+
+/// How a command's result begins, before its exit code (`Exit code 3`): the faces read it, so it stays as it is.
+pub const EXIT_CODE: &str = "Exit code ";
+/// How what is said of a command run as a job begins, before its number (`Job 2 runs …`): the faces read it too.
+pub const JOB: &str = "Job ";
+
+/// A command's output as it comes: its start, its end so far, and how many bytes went between them.
+#[derive(Default)]
+struct Captured {
+    head: Vec<u8>,
+    tail: std::collections::VecDeque<u8>,
+    skipped: u64,
+}
+
+impl Captured {
+    fn push(&mut self, mut bytes: &[u8]) {
+        let room = HEAD_BYTES.saturating_sub(self.head.len()).min(bytes.len());
+        self.head.extend_from_slice(&bytes[..room]);
+        bytes = &bytes[room..];
+        self.tail.extend(bytes);
+        if self.tail.len() > TAIL_BYTES {
+            let over = self.tail.len() - TAIL_BYTES;
+            self.tail.drain(..over);
+            self.skipped += over as u64;
+        }
+    }
+
+    /// What was kept, as text: its start and its end, and how much went between them (all of it as one text when
+    /// nothing went, so a character across the start's end stays whole).
+    fn text(&self) -> String {
+        let (a, b) = self.tail.as_slices();
+        if self.skipped == 0 {
+            return String::from_utf8_lossy(&[&self.head[..], a, b].concat()).into_owned();
+        }
+        let mut s = String::from_utf8_lossy(&self.head).into_owned();
+        s.push_str(&format!("\n… {} bytes of output not kept here …\n", self.skipped));
+        s.push_str(&String::from_utf8_lossy(&[a, b].concat()));
+        s
+    }
+}
+
+/// The line a command's result begins with: how it ended.
+fn exit_head(code: Option<i32>) -> String {
+    match code {
+        Some(c) => match signal_words(c) {
+            Some(w) => format!("{EXIT_CODE}{c}: {w}"),
+            None => format!("{EXIT_CODE}{c}"),
+        },
+        None => "Ended by a signal".to_string(),
+    }
+}
 
 /// The variables a command never gets: the person's keys, Arena's and every provider's it knows by name
 /// (`ca_llm::providers::KNOWN`), stay Code Arena's.
@@ -148,61 +204,66 @@ impl Tool for RunShell {
         let group = Group(child.id());
         let mut out = child.stdout.take();
         let mut err = child.stderr.take();
-        // stdout and stderr together, in the order they come (as a terminal shows them, near enough).
+        // stdout and stderr together, in the order they come (as a terminal shows them, near enough). Kept outside
+        // the time limit's future, so a command stopped at its limit still gives what it wrote.
+        let mut captured = Captured::default();
         let read_all = async {
-            let mut buf = Vec::new();
             let (mut a, mut b) = (vec![0u8; 8192], vec![0u8; 8192]);
             let (mut a_open, mut b_open) = (out.is_some(), err.is_some());
             while a_open || b_open {
                 tokio::select! {
                     n = async { match out.as_mut() { Some(o) => o.read(&mut a).await, None => Ok(0) } }, if a_open => {
-                        match n { Ok(0) | Err(_) => a_open = false, Ok(n) => if buf.len() < KEPT { buf.extend_from_slice(&a[..n]) } }
+                        match n { Ok(0) | Err(_) => a_open = false, Ok(n) => captured.push(&a[..n]) }
                     }
                     n = async { match err.as_mut() { Some(e) => e.read(&mut b).await, None => Ok(0) } }, if b_open => {
-                        match n { Ok(0) | Err(_) => b_open = false, Ok(n) => if buf.len() < KEPT { buf.extend_from_slice(&b[..n]) } }
+                        match n { Ok(0) | Err(_) => b_open = false, Ok(n) => captured.push(&b[..n]) }
                     }
                 }
             }
-            buf
         };
-        let (bytes, status, timed_out) = match tokio::time::timeout(limit, async {
-            let bytes = read_all.await;
-            let status = child.wait().await;
-            (bytes, status)
+        let (status, timed_out) = match tokio::time::timeout(limit, async {
+            read_all.await;
+            child.wait().await
         })
         .await
         {
-            Ok((bytes, status)) => {
+            Ok(status) => {
                 group.ended();
-                (bytes, status.ok(), false)
+                (status.ok(), false)
             }
             Err(_) => {
                 drop(group);
-                (Vec::new(), None, true)
+                (None, true)
             }
         };
-        let text = String::from_utf8_lossy(&bytes);
-        let shown = cut_middle(text.trim_end(), SHOWN);
+        let text = captured.text();
+        let text = text.trim_end();
+        let shown = cut_middle(text, SHOWN);
+        // Cut here (by its count, as `cut_middle` decides, never by a length the cut text may have by chance), or
+        // past what the model reads of one result with its head: the whole goes aside with the result, and the
+        // model's view of it, of the whole, lists the lines it leaves out that look like errors.
+        let n = text.chars().count();
+        let whole = |head: &str| {
+            (n > SHOWN || head.chars().count() + 1 + n > ctx.result_chars).then(|| format!("{head}\n{text}"))
+        };
         if timed_out {
-            return Output::error(format!(
-                "Stopped after {} s (its limit). Give a longer timeout (at most 600), or run it in parts.\n{shown}",
+            let head = format!(
+                "Stopped after {} s (its limit). Give a longer timeout (at most 600), or run it in parts.",
                 limit.as_secs()
-            ));
+            );
+            let mut o = Output::error(format!("{head}\n{shown}"));
+            o.whole = whole(&head);
+            return o;
         }
         let code = status.and_then(|s| s.code());
-        let head = match code {
-            Some(0) => "Exit code 0".to_string(),
-            Some(c) => match signal_words(c) {
-                Some(w) => format!("Exit code {c}: {w}"),
-                None => format!("Exit code {c}"),
-            },
-            None => "Ended by a signal".to_string(),
-        };
+        let head = exit_head(code);
         let body = if shown.is_empty() { "(no output)".to_string() } else { shown };
         // A step's check, when it is one: the plan records how it went.
         ctx.plan.ran(&command, code == Some(0), &body);
         let o = format!("{head}\n{body}");
-        if code == Some(0) { Output::ok(o) } else { Output::error(o) }
+        let mut o = if code == Some(0) { Output::ok(o) } else { Output::error(o) };
+        o.whole = whole(&head);
+        o
     }
 }
 
@@ -226,10 +287,10 @@ async fn start_job(command: &str, background: bool, ctx: &Context) -> Output {
         let out = jobs.output(id, 4_000).unwrap_or_default();
         let state = match jobs.info(id) {
             Some(i) if ended => format!(
-                "Job {id} ended already, with exit code {}.",
+                "{JOB}{id} ended already, with exit code {}.",
                 i.exit.map(|c| c.to_string()).unwrap_or_else(|| "none".into())
             ),
-            _ => format!("Job {id} runs in the background until stopped (stop_command with job {id})."),
+            _ => format!("{JOB}{id} runs in the background until stopped (stop_command with job {id})."),
         };
         return Output::ok(format!(
             "{state} Its first output:\n{}",
@@ -237,7 +298,7 @@ async fn start_job(command: &str, background: bool, ctx: &Context) -> Output {
         ));
     }
     Output::ok(format!(
-        "Job {id} runs with no time limit. You are told when it ends, with its exit code and the end of its output, and carry on then; meanwhile go on with other work, or end your answer. command_output with job {id} reads its latest output."
+        "{JOB}{id} runs with no time limit. You are told when it ends, with its exit code and the end of its output, and carry on then; meanwhile go on with other work, or end your answer. command_output with job {id} reads its latest output."
     ))
 }
 
@@ -271,7 +332,7 @@ impl Tool for CommandOutput {
             format!("ended, exit code {}", i.exit.map(|c| c.to_string()).unwrap_or_else(|| "none (stopped)".into()))
         };
         Output::ok(format!(
-            "Job {id} ({}): {state}.\n{}",
+            "{JOB}{id} ({}): {state}.\n{}",
             i.command,
             cut_middle(jobs.output(id, 30_000).unwrap_or_default().trim_end(), SHOWN)
         ))
@@ -299,9 +360,9 @@ impl Tool for StopCommand {
         let Some(jobs) = &ctx.jobs else { return Output::error("No command runs with no time limit in this run.") };
         let id = arg_u64(&args, "job").unwrap_or(0) as u32;
         if jobs.stop(id) {
-            Output::ok(format!("Job {id} was stopped."))
+            Output::ok(format!("{JOB}{id} was stopped."))
         } else {
-            Output::error(format!("Job {id} is not running."))
+            Output::error(format!("{JOB}{id} is not running."))
         }
     }
 }
@@ -334,10 +395,137 @@ fn every_providers_key_is_hidden_from_commands() {
     assert!(HIDDEN_VARS.contains(&"ARENA_API_KEY"));
 }
 
+/// The faces read how a command ended and what a job is from these words: they stay exactly so.
+#[cfg(test)]
+#[test]
+fn the_words_the_faces_read_stay_as_they_are() {
+    assert_eq!(EXIT_CODE, "Exit code ");
+    assert_eq!(JOB, "Job ");
+    assert_eq!(exit_head(Some(0)), "Exit code 0");
+    assert_eq!(exit_head(Some(3)), "Exit code 3");
+    assert_eq!(exit_head(Some(137)), "Exit code 137: killed (SIGKILL), often for running out of memory");
+    assert_eq!(exit_head(None), "Ended by a signal");
+}
+
+#[cfg(test)]
+#[test]
+fn an_output_is_kept_by_its_start_and_its_end_within_bounds() {
+    let mut c = Captured::default();
+    c.push(b"first\n");
+    assert_eq!(c.text(), "first\n");
+    let mut line = vec![b'x'; 1023];
+    line.push(b'\n');
+    for _ in 0..6 * 1024 {
+        c.push(&line);
+    }
+    c.push(b"last\n");
+    assert_eq!(c.head.len(), HEAD_BYTES);
+    assert_eq!(c.tail.len(), TAIL_BYTES);
+    let skipped = 6 + 6 * 1024 * 1024 + 5 - HEAD_BYTES - TAIL_BYTES;
+    assert_eq!(c.skipped, skipped as u64);
+    let t = c.text();
+    assert!(t.starts_with("first\nxxx") && t.ends_with("x\nlast\n"));
+    assert!(t.contains(&format!("\n… {skipped} bytes of output not kept here …\n")));
+    // Nothing left out: a character across the start's end is read whole.
+    let mut c = Captured::default();
+    c.push(&vec![b'a'; HEAD_BYTES - 1]);
+    c.push("é!".as_bytes());
+    assert!(c.text().ends_with("aé!") && !c.text().contains('\u{FFFD}'));
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::testing::context;
+
+    #[tokio::test]
+    async fn a_long_output_keeps_its_end_and_goes_aside_whole_while_the_model_reads_part() {
+        let (_d, ctx) = context();
+        let o = RunShell.run(json!({"command": "seq 1 3000000"}), &ctx).await;
+        assert!(o.text.starts_with("Exit code 0\n1\n2\n") && o.text.ends_with("\n3000000"), "the last line kept");
+        assert!(o.text.chars().count() <= SHOWN + 200, "{}", o.text.chars().count());
+        let whole = o.whole.expect("kept whole apart");
+        assert!(whole.starts_with("Exit code 0\n1\n2\n") && whole.ends_with("\n2999999\n3000000"));
+        assert!(whole.len() <= HEAD_BYTES + TAIL_BYTES + 200, "bounded: {}", whole.len());
+        assert!(whole.contains(" bytes of output not kept here …\n"));
+        // Under the bound, all of it: the middle the model's part leaves out.
+        let o = RunShell.run(json!({"command": "seq 1 20000"}), &ctx).await;
+        let whole = o.whole.expect("kept whole apart");
+        assert!(whole.contains("\n10000\n") && !o.text.contains("\n10000\n"));
+        assert_eq!(
+            whole,
+            format!("Exit code 0\n{}", (1..=20000).map(|i| i.to_string()).collect::<Vec<_>>().join("\n"))
+        );
+        // A short one is only its text.
+        assert_eq!(RunShell.run(json!({"command": "echo hi"}), &ctx).await.whole, None);
+    }
+
+    #[tokio::test]
+    async fn an_output_past_the_result_budget_goes_aside_whole_whatever_its_cut_texts_length() {
+        let (d, ctx) = context();
+        // Between the result budget and what a command shows: shown whole, and kept whole for its view's error list.
+        let o = RunShell.run(json!({"command": "seq 1 4000"}), &ctx).await;
+        assert!(o.text.chars().count() > ctx.result_chars && o.text.chars().count() < SHOWN);
+        assert_eq!(o.whole.as_deref(), Some(o.text.as_str()));
+        // Within the budget by its own text, past it with its head: kept whole too, as the turn counts it.
+        let mut small = ctx.clone();
+        small.result_chars = 100;
+        let o = RunShell.run(json!({"command": "printf '%095d' 0"}), &small).await;
+        assert_eq!(o.text.chars().count(), "Exit code 0\n".len() + 95);
+        assert_eq!(o.whole.as_deref(), Some(o.text.as_str()));
+        let o = RunShell.run(json!({"command": "printf '%088d' 0"}), &small).await;
+        assert_eq!((o.text.chars().count(), o.whole), (100, None), "within it, with its head");
+        // Past what a command shows, an output whose cut text has its own length by chance (its middle all lines
+        // that look like errors) is still cut, and kept whole.
+        let errors = vec![format!("error: {}", "x".repeat(283)); 20].join("\n");
+        let text = (0..1_500)
+            .find_map(|filler| {
+                let t = format!("{}\n{}\n{errors}\n{}", "a".repeat(12_000), "y".repeat(filler), "b".repeat(12_000));
+                (t.len() > SHOWN && cut_middle(&t, SHOWN).len() == t.len()).then_some(t)
+            })
+            .expect("an output whose cut text is as long as it");
+        std::fs::write(d.path().join("out.txt"), &text).expect("write");
+        let o = RunShell.run(json!({"command": "cat out.txt"}), &ctx).await;
+        assert_ne!(o.text, format!("Exit code 0\n{text}"), "cut");
+        assert_eq!(o.whole, Some(format!("Exit code 0\n{text}")));
+    }
+
+    #[tokio::test]
+    async fn a_command_stopped_at_its_limit_gives_what_it_wrote() {
+        let (_d, ctx) = context();
+        let o = RunShell.run(json!({"command": "seq 1 50000; sleep 30", "timeout": 3}), &ctx).await;
+        assert!(o.is_error);
+        assert!(o.text.starts_with("Stopped after 3 s (its limit)"), "{}", &o.text[..100]);
+        assert!(
+            o.text.contains("\n1\n2\n") && o.text.ends_with("\n50000"),
+            "its last lines: {}",
+            &o.text[o.text.len() - 50..]
+        );
+        let whole = o.whole.expect("kept whole apart");
+        assert!(whole.starts_with("Stopped after 3 s") && whole.contains("\n25000\n") && whole.ends_with("\n50000"));
+    }
+
+    #[tokio::test]
+    async fn the_jobs_words_stay_as_they_are() {
+        let (_d, mut ctx) = context();
+        ctx.jobs = Some(std::sync::Arc::default());
+        let o = RunShell.run(json!({"command": "echo hi", "no_time_limit": true}), &ctx).await;
+        assert_eq!(
+            o.text,
+            "Job 1 runs with no time limit. You are told when it ends, with its exit code and the end of its output, and carry on then; meanwhile go on with other work, or end your answer. command_output with job 1 reads its latest output."
+        );
+        let o = CommandOutput.run(json!({"job": 1, "wait": true}), &ctx).await;
+        assert_eq!(o.text, "Job 1 (echo hi): ended, exit code 0.\nhi");
+        assert_eq!(StopCommand.run(json!({"job": 1}), &ctx).await.text, "Job 1 is not running.");
+        let o = RunShell.run(json!({"command": "echo up", "background": true}), &ctx).await;
+        assert_eq!(o.text, "Job 2 ended already, with exit code 0. Its first output:\nup");
+        let o = RunShell.run(json!({"command": "sleep 30", "background": true}), &ctx).await;
+        assert_eq!(
+            o.text,
+            "Job 3 runs in the background until stopped (stop_command with job 3). Its first output:\n(none yet)"
+        );
+        assert_eq!(StopCommand.run(json!({"job": 3}), &ctx).await.text, "Job 3 was stopped.");
+    }
 
     #[tokio::test]
     async fn output_and_exit_code() {

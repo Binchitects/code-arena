@@ -16,12 +16,120 @@ Sections used:
 
 ## Unreleased
 
+### :boom: Breaking changes & Deprecations
+
+- **`agent.maxSteps` is gone.** A turn no longer stops after a number of requests to the model: it runs until
+  the model gives its answer or the person stops it (Stop, Ctrl+C). An `agent.maxSteps` left in a settings file
+  is no setting any more: it stays in the file, is listed apart with the other keys Code Arena does not know,
+  and changes nothing.
+- **Goals are worked on until they are met unless a limit is set.** A goal set with `/goal`, `--goal`, the
+  IDE or the native window's form has no budget by default. A limit applies only when the person gives it
+  (`--steps`, `--minutes`, `--tokens`, or the form's fields with "Until it is met" unticked), and only the
+  limits given count. Such a goal reaches Arena with no budget, as does one with fewer than all three limits:
+  Arena keeps all three or none, and would refuse a limit sent empty.
+- **Unattended work is unbounded.** A `-p` run, a loop's run and a sub-agent (the goal's condition check
+  among them) now run until the model ends or they are stopped, so unattended work can spend without limit.
+  A goal's `--steps` bound the session's own turns only (`-p --goal "… --steps N"` ends a turn that runs on
+  at its steps left): the sub-agents those turns start and the goal's condition check are not counted in them
+  and have no bound. A loop's run takes no goal: `/loop stop N` ends it. Each of these ends when the model ends
+  it, or by a signal to the run, `/loop stop`, or the sub-agent's Stop in Tasks. A goal's `--minutes` and
+  `--tokens` are checked between turns only: they end the goal after a turn, not a turn that never ends. A
+  `-p` run without `--goal` that takes up a session whose goal is still worked on does not work on that goal
+  and is not held to its steps.
+
+### :sparkles: New features & Enhancements
+
+- `CODE_ARENA_USAGE_LOG=<path>` appends one JSON line per request the model answered: its time, model and purpose
+  (`main`, `summary` or `side`), its bytes (and those of the system prompt and the tools), the prompt, cached,
+  completion and thinking tokens as the provider counted them (`null` where it said none), and how it finished.
+  It never holds what was said or a key. A usage that gives its cached tokens as `prompt_cache_hit_tokens` (as
+  DeepSeek's is said to) is read too.
+- A provider of one's own on DashScope (its regional hosts, Model Studio's `*.maas.aliyuncs.com` and QwenCloud's
+  MaaS hosts) is asked with DashScope's cache header and its `cache_control` marks on the last part of the system
+  message and, in a streamed request, of the last message, as qwen-code sets them (but an empty text, left
+  unmarked). `api.openai.com` is asked with a `prompt_cache_key` made from the session (sub-agents' requests carry
+  their session's). A provider's `"cache": "dashscope" | "openai-key" | "none"` in `credentials.json` says which
+  for any address; another word leaves the provider out until it is logged in to again, which drops the word.
+  Neither has been tried against the real provider yet.
+- A model that makes the same calls with the same results four steps in a row is told once to try another
+  way or say what blocks it. The turn goes on: this is a note, not a limit.
+- A goal's check after a turn can be stopped. In the terminal Ctrl+C stops it as it stops a turn: the turn is
+  counted and the goal paused, and the commands with no time limit it started stop. In the IDE the check is
+  the turn's last part, after the turn's changes are committed, or proposed with `git.autoCommit.review`
+  (`git.autoCommit`), as in the terminal: the faces show the turn running until it ends (`turn_end` comes after
+  it), and Stop stops it the same way. The goal bar's **Pause** or **Cancel** ends it, the turn counted and the
+  goal left as the person left it; quitting ends it; the check's sub-agent can be stopped in **Tasks** and its
+  questions answered; a face that connects meanwhile is shown the thread and what the check said since it
+  began, a question its sub-agent waits on among it. What the faces say while the turn's changes are committed
+  is read once the commit is made (a Stop then stops the check), so that no commit is cut half made. Before,
+  nothing the faces said reached the IDE until the check ended.
+- The native window draws a turn a step at a time: each step is the model's words, then the calls it made under
+  them, where before all of a turn's calls came above all of its words. A turn of hundreds of steps keeps views
+  for its newest steps only while it is followed, as it runs and once read back, and never lets go of the step
+  being written or of a question or call that waits for the person; **Show earlier (N more steps)**, or reading
+  back up to the top, draws the earlier ones again. The turn's own parts (its footer and Copy, its rating, the
+  files it changed) stay under its last step, and Copy All gives its steps as one answer. A long turn that
+  summarizes its own earlier steps shows the **Chat compacted** mark between the two steps it falls between, live
+  as when the session is read back.
+- `read_file` gives as many whole lines as fit in one result (16,000 characters), from its offset or from line 1,
+  then `… lines A-B of T shown; read on with offset B+1.`; `read_result` does the same with `from`, cuts a line
+  past 2,000 characters as `read_file` does, and gives what `find` finds within the same size, then how many more
+  lines hold it and the `from` to look on with. Before, a range past that size reached the model as its first 80
+  and last 40 lines with a gap between, and a big file read without a range as its first 30 lines. A range that
+  fits is given as before, and a program that `run_code` runs still reads all of a range it asks for. A
+  `PostToolUse` hook's words follow a result and no longer count toward its size, so they never turn a read that
+  fits into its start and its end. They reach the model whole within what the result leaves of its size (a type
+  check's 20 errors after an edit are read whole, as before), or within 4,000 characters after a result that
+  fills it; past that the model reads their start, their end and the lines between that look like errors, and
+  `read_result` reads them by the handle named after them (all of them up to 524,288 characters, else their start
+  and their end). A sub-agent, which keeps nothing aside, reads them cut at the result's size.
+- The system prompt goes from what changes least to what changes most: who Code Arena is and how it works, the
+  instructions files, the skills' list, what it remembers, then `<environment>` (system, folder, branch, date,
+  mode) last. A new day or another branch now leaves all before it as the model's engine cached it; before, the
+  environment came before the skills and the memory, and a change there made them new too.
+- The `task` tool's list of sub-agents is read once when the session's crew is made (each turn), not from disk
+  each time the tools are listed, several times a step.
+
 ### :bug: Bugs fixed
 
 - **Security advisories in two libraries** (GitHub's Dependabot): the zip library is 9 (GHSA-m665-v7pm-7grj critical,
   GHSA-q7v9-x93c-xqv3, GHSA-8hxf-qr8p-62x4), and the IDE's editor takes DOMPurify 3.5.1 (GHSA-hrxw-jjj6-2g2j,
   GHSA-qm7q-q8h9-jg8q). With zip 9, a skill import or a `.vsix` with an entry whose name zip cannot read as text is
   refused whole, with that said, where the entry was taken before.
+- A goal's step limit now holds from its first turn, and for the person's own messages while it is worked
+  on. A turn that reaches it ends well, with its steps counted, and the goal ends on its budget; before, the
+  turn failed and the goal was paused as if stopped, its steps not counted, and `-p` exited 1.
+- A long turn no longer ends on its second refusal by the window, its ninth answer cut at the output limit
+  in all, or a call cut off in the same place as one cut several steps before: each of these now holds only in
+  a row.
+- Compacting a long turn's own steps keeps the working plan with the summary, and keeps the summary with the
+  session, so a session taken up again reads it instead of the whole turn. When the window refuses a request
+  in a later turn, the earlier turns are summarized first, so what is kept reads on from a summary of all
+  before the turn; the session's kept summary carries the person's message (its first 8,000 characters, not
+  its images) and the summary before it, not the plan of that time.
+- A turn whose goal the person paused or cancelled while it ran (the goal bar answers at once) is counted on
+  that goal, as one whose check is stopped is; before, its steps, tokens and time were left out. A goal
+  cancelled while its turn or its check runs says what it spent with that turn; before, its outcome said a
+  turn fewer than the goal had.
+- A session taken up again after a long turn's steps were summarized, and compacted again (`/compact`) before
+  the person says anything more, keeps the summary it starts with whole in the next one, with the steps after
+  it; before, that summary was cut at 8,000 characters as if it were the person's message, and what was cut
+  (the steps' summary at its end) was lost the next time the session was taken up.
+- A goal set in the IDE with a limit that is not a whole number (`"200"`, `1.5`, `-1`) is refused ("The budget
+  is out of bounds."); before, the default limit was taken in its place.
+- The native window's thread no longer stops following a turn by itself when what it shows gets shorter at its
+  end (a call begins, two ended calls fold into one line). It was taken for the person scrolling up, so new steps
+  went unseen and the thread was not trimmed at the turn's end.
+- A big result the model has used is condensed, or cleared later to make room, under the handle it was kept
+  whole by when it came (`r1`), so `read_result` still reads all of it; before, each pass kept what the model
+  read of it under a new handle, and the rest could be read only by running the call again. A condensed
+  result's lines go by the numbers the whole result has them at (past a view's gap too), lines numbered already
+  (`read_file`) are not numbered twice, and the same text kept again keeps its handle.
+- A command stopped at its time limit gives what it wrote until then; before, the model was told only that it
+  was stopped. A command's output is kept by its first 256 KiB and its last 256 KiB while it runs (before: its
+  first 64 MiB, so a longer output lost its end, where errors are), and one past 30,000 characters is kept aside
+  whole: `read_result` reads all of it, not only the part cut in the middle. The model's view of a command's
+  output past one result (16,000 characters) lists the lines it leaves out that look like errors.
 
 ## v0.8.1 (2026-12-04)
 

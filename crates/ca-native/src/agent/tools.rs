@@ -62,18 +62,18 @@ pub(super) fn list(ui: Ui, send: Send, tools: RwSignal<Vec<Tool>>) -> impl IntoV
     .style(|s| s.flex_col().gap(6.0).width_full().min_width(0.0))
 }
 
-/// A count that moves while one of the calls runs, and stands still otherwise. Its signals are the window's, as
-/// are the calls', so a timer still pending after the answer is gone finds them.
+/// A count that moves while one of the calls runs, and stands still otherwise. Its signals are the view's, gone with
+/// it (a step is built again each time it is let go and drawn again): a timer still pending then finds them gone and
+/// stops.
 fn clock(ui: Ui, tools: RwSignal<Vec<Tool>>) -> RwSignal<u64> {
-    let tick = ui.scope.create_rw_signal(0u64);
-    let generation = ui.scope.create_rw_signal(0u64);
+    let tick = create_rw_signal_here(0u64);
+    let generation = create_rw_signal_here(0u64);
     let busy = move || {
         ui.running.get_untracked() && tools.with_untracked(|ts| ts.iter().any(|t| t.began.is_some() && !t.done))
     };
     fn go(ui: Ui, tick: RwSignal<u64>, generation: RwSignal<u64>, g: u64, busy: impl Fn() -> bool + Copy + 'static) {
         crate::anim::after(ui, 1, move || {
-            if generation.get_untracked() == g && busy() {
-                tick.update(|n| *n += 1);
+            if generation.try_get_untracked() == Some(g) && busy() && tick.try_update(|n| *n += 1).is_some() {
                 go(ui, tick, generation, g, busy);
             }
         });
@@ -506,16 +506,9 @@ fn change(ui: Ui, id: &str, f: impl FnOnce(&mut Tool)) -> bool {
     true
 }
 
-/// A call that is new to the answer being written, put in it. The words said before it end their paragraph, so the
-/// words after it start a new one, as the answer read back from the session shows them.
+/// A call that is new to the step its calls come to, put in it (under the step's words; the words after its calls
+/// are the next step's).
 fn add(answer: &Answer, tool: Tool) {
-    if answer.text.with_untracked(|t| !t.is_empty() && !t.ends_with("\n\n")) {
-        answer.text.update(|t| {
-            let words = t.trim_end_matches('\n').len();
-            t.truncate(words);
-            t.push_str("\n\n");
-        });
-    }
     answer.tools.update(|t| t.push(tool));
 }
 
@@ -717,17 +710,35 @@ mod tests {
     }
 
     #[test]
-    fn the_words_after_a_call_start_a_paragraph_of_their_own() {
+    fn a_steps_calls_go_under_its_words_and_the_words_after_them_are_the_next_steps() {
         let ui = Ui::new();
         let send: Send = std::rc::Rc::new(|_| {});
-        let words = |d: &str| super::super::answer::take(ui, &json!({"type": "text", "delta": d}), &send);
-        words("I'll look first.");
-        take(ui, &json!({"type": "tool_start", "id": "c1", "name": "run_shell", "subject": "ls"}), &send);
-        take(ui, &json!({"type": "tool_end", "id": "c1", "name": "run_shell", "ok": true, "text": "a"}), &send);
-        words("Done.");
-        take(ui, &json!({"type": "tool_start", "id": "c2", "name": "grep", "subject": "x"}), &send);
-        let Kind::Assistant(answer) = ui.current().kind else { panic!("an answer") };
-        assert_eq!(answer.text.get_untracked(), "I'll look first.\n\nDone.\n\n");
-        assert_eq!(answer.tools.with_untracked(|t| t.len()), 2, "both calls in the one answer, still folded together");
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "go", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "text", "delta": "I'll look first."}));
+        take(json!({"type": "step_end"}));
+        take(json!({"type": "tool_start", "id": "c1", "name": "run_shell", "subject": "ls"}));
+        take(json!({"type": "tool_end", "id": "c1", "name": "run_shell", "ok": true, "text": "a"}));
+        take(json!({"type": "text", "delta": "Done."}));
+        take(json!({"type": "step_end"}));
+        take(json!({"type": "tool_start", "id": "c2", "name": "grep", "subject": "x"}));
+        // A step that says no words: its calls are a step of their own all the same.
+        take(json!({"type": "tool_end", "id": "c2", "name": "grep", "ok": true, "text": "b"}));
+        take(json!({"type": "step_end"}));
+        take(json!({"type": "tool_start", "id": "c3", "name": "read_file", "subject": "a.rs"}));
+        let steps: Vec<(String, Vec<String>)> = ui.items.with_untracked(|l| {
+            l.iter()
+                .filter_map(|i| match &i.kind {
+                    Kind::Assistant(a) => Some((
+                        a.text.get_untracked(),
+                        a.tools.with_untracked(|t| t.iter().map(|t| t.id.clone()).collect()),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        });
+        let step = |words: &str, calls: &[&str]| (words.to_string(), calls.iter().map(|c| c.to_string()).collect());
+        assert_eq!(steps, [step("I'll look first.", &["c1"]), step("Done.", &["c2"]), step("", &["c3"])]);
     }
 }

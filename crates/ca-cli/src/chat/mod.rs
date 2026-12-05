@@ -224,7 +224,8 @@ fn help() -> &'static str {
 /arena-agents [run N] your agents in Arena (Agent Studio); run one, told when it ends\n\
 /arena-tasks [run N|runs N] your scheduled tasks in Arena; run one now, or its last runs\n\
 /goal [TEXT | pause | resume | cancel | drop N]  goal mode: the agent works until TEXT is met; --check CMD or --when
-                      CONDITION says how it is checked; --steps N --minutes N --tokens N or --until-met its budget\n\
+                      CONDITION says how it is checked; until met unless --steps N --minutes N --tokens N give limits
+                      (only those given count; --until-met drops them)\n\
 /commit [yes|no]      commits of the working tree's changes, grouped and written by the model; yes makes them\n\
 /loop [EVERY [--edits] PROMPT | stop N]  run PROMPT every 30m (2h, 1d) as a background sub-agent while the session is open\n\
 /hooks [trust]        the hooks that run; trust runs the project's own\n\
@@ -402,10 +403,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         let auto_commit = app.settings.bool(&ca_settings::schema::AUTO_COMMIT);
         let dirty_before = if auto_commit { crate::commit::dirty(&p).await } else { vec![] };
         session::begin_turn(&mut p, ui, &message).await;
-        // A turn of the person's own takes the settings' steps; a goal turn may take fewer (its budget).
-        if !carry_on {
-            p.agent.max_steps = p.max_steps;
-        }
+        // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
+        crate::goals::budget_turn(&mut p);
         session::before_message(&mut p, &message).await;
         let started = Instant::now();
         let mut progress = Progress::new(ui, true);
@@ -421,9 +420,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 tokio::select! {
                     r = &mut turn => break Some(r),
                     Some(ev) = keys.recv() => {
-                        let Event::Key(k) = ev else { continue };
-                        if k.kind != KeyEventKind::Press { continue; }
-                        if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+                        let mut working = Working { ui, pending: &pending, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn };
+                        if working.key(ev) {
                             // The turn stops, and the commands it started with no time limit; those in the background run on.
                             if let Some(j) = &jobs
                                 && let Some(t) = j.current_turn()
@@ -433,37 +431,6 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                                 }
                             }
                             break None;
-                        }
-                        // Tab: the model stops thinking and answers (and thinks no more this turn).
-                        if k.code == KeyCode::Tab && pending.lock().map(|g| g.is_none()).unwrap_or(true) {
-                            skip.ask();
-                            continue;
-                        }
-                        let waiting = pending.lock().ok().and_then(|mut g| g.take());
-                        if let Some(tx) = waiting {
-                            let answer = answer_of(k);
-                            ui::out(&format!("{}\n", match answer { Answer::Yes => "yes", Answer::Always => "always, for this session", Answer::No => "no" }));
-                            let _ = tx.send(answer);
-                            continue;
-                        }
-                        // ↑ with nothing typed: the last line sent meanwhile, taken back before the model reads it.
-                        if k.code == KeyCode::Up && typed.text().is_empty() {
-                            let back = inbox.lock().ok().and_then(|mut q| q.pop());
-                            if let Some(t) = back {
-                                ui.say(&ui.dim(&format!("Took back \"{t}\": it waits at the prompt.")));
-                                typed.set(&t);
-                            }
-                            continue;
-                        }
-                        // Typed while it works: kept, and read at the turn's next step; a command runs when it ends.
-                        if let Action::Submit(text) = typed.key(k) {
-                            let t = text.trim_start();
-                            if t.starts_with('/') || t.starts_with('!') {
-                                ui.say(&ui.dim(&format!("{} runs when the turn ends.", t.split_whitespace().next().unwrap_or(t))));
-                                after_turn.push_back(text);
-                            } else if let Ok(mut q) = inbox.lock() {
-                                q.push(text);
-                            }
                         }
                     }
                 }
@@ -526,11 +493,45 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             }
         }
         session::keep_window(app, &p);
-        // Goal mode: the check runs, and the next goal turn starts by itself while the goal is worked on.
-        if let Some(next) =
-            crate::goals::after_turn(&mut p, outcome.as_ref(), started.elapsed(), &|s| ui.say(&ui.yellow(&s))).await
-        {
-            p.said_next = Some(next);
+        // Goal mode: the check runs, and the next goal turn starts by itself while the goal is worked on. Ctrl+C stops
+        // the check as it stops a turn: the goal is paused.
+        if let Some(check) = crate::goals::GoalCheck::of(&mut p, outcome.as_ref(), started.elapsed()) {
+            let checked = {
+                let running = check.run();
+                tokio::pin!(running);
+                loop {
+                    tokio::select! {
+                        said = &mut running => break Some(said),
+                        Some(ev) = keys.recv() => {
+                            let mut working = Working { ui, pending: &pending, skip: &skip, inbox: &inbox, typed: &mut typed, after_turn: &mut after_turn };
+                            if working.key(ev) {
+                                break None;
+                            }
+                        }
+                    }
+                }
+            };
+            let said = checked.unwrap_or_else(|| {
+                // A question its sub-agent asked is let go with it, and the commands it started with no time limit
+                // stop, as a turn's do.
+                if let Ok(mut g) = pending.lock() {
+                    g.take();
+                }
+                if let Some(j) = &jobs
+                    && let Some(t) = j.current_turn()
+                {
+                    for id in j.stop_turn(t) {
+                        ui.say(&ui.dim(&format!("Stopped job {id}.")));
+                    }
+                }
+                check.stopped()
+            });
+            if !said.is_empty() {
+                ui.say(&ui.yellow(&said));
+            }
+            if let Some(next) = p.goals.get().prompt() {
+                p.said_next = Some(next);
+            }
         }
         // A line typed as the turn ended waits in the prompt.
         let left: Vec<String> = inbox.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
@@ -552,6 +553,71 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         s.flush(Duration::from_secs(5)).await;
     }
     Ok(0)
+}
+
+/// What a key pressed while the agent works (a turn, or the goal's check after it) reaches.
+struct Working<'a> {
+    ui: Ui,
+    pending: &'a Pending,
+    skip: &'a ca_agent::Skip,
+    inbox: &'a Mutex<Vec<String>>,
+    typed: &'a mut Editor,
+    after_turn: &'a mut std::collections::VecDeque<String>,
+}
+
+impl Working<'_> {
+    /// A key pressed while the agent works: `true` for Ctrl+C, which stops it. Tab stops the thinking; a key answers
+    /// the question waiting; the rest is typed, and a line sent is read at the turn's next step (a command runs when
+    /// the turn ends).
+    fn key(&mut self, ev: Event) -> bool {
+        let ui = self.ui;
+        let Event::Key(k) = ev else { return false };
+        if k.kind != KeyEventKind::Press {
+            return false;
+        }
+        if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+            return true;
+        }
+        // Tab: the model stops thinking and answers (and thinks no more this turn).
+        if k.code == KeyCode::Tab && self.pending.lock().map(|g| g.is_none()).unwrap_or(true) {
+            self.skip.ask();
+            return false;
+        }
+        let waiting = self.pending.lock().ok().and_then(|mut g| g.take());
+        if let Some(tx) = waiting {
+            let answer = answer_of(k);
+            ui::out(&format!(
+                "{}\n",
+                match answer {
+                    Answer::Yes => "yes",
+                    Answer::Always => "always, for this session",
+                    Answer::No => "no",
+                }
+            ));
+            let _ = tx.send(answer);
+            return false;
+        }
+        // ↑ with nothing typed: the last line sent meanwhile, taken back before the model reads it.
+        if k.code == KeyCode::Up && self.typed.text().is_empty() {
+            let back = self.inbox.lock().ok().and_then(|mut q| q.pop());
+            if let Some(t) = back {
+                ui.say(&ui.dim(&format!("Took back \"{t}\": it waits at the prompt.")));
+                self.typed.set(&t);
+            }
+            return false;
+        }
+        // Typed while it works: kept, and read at the turn's next step; a command runs when it ends.
+        if let Action::Submit(text) = self.typed.key(k) {
+            let t = text.trim_start();
+            if t.starts_with('/') || t.starts_with('!') {
+                ui.say(&ui.dim(&format!("{} runs when the turn ends.", t.split_whitespace().next().unwrap_or(t))));
+                self.after_turn.push_back(text);
+            } else if let Ok(mut q) = self.inbox.lock() {
+                q.push(text);
+            }
+        }
+        false
+    }
 }
 
 /// Reads keys until a line is sent; `None` to leave.

@@ -19,8 +19,11 @@ thiserror.workspace = true
 tokio.workspace = true
 # A picture in a message, as text.
 base64 = "0.22"
+# A chat's cache key, hashed (OpenAI's prompt_cache_key).
+sha2 = "0.10"
 
 [dev-dependencies]
+tempfile.workspace = true
 wiremock.workspace = true
 
 [lints]

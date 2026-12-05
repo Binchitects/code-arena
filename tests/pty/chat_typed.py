@@ -5,6 +5,7 @@ model), and ↑ takes back a line sent meanwhile, which then waits at the prompt
 Run: python3 tests/pty/chat_typed.py target/debug/code-arena. Exit code 0 when it holds.
 """
 import http.server, json, os, pty, re, select, sys, tempfile, threading, time
+import ptyrun
 binary = sys.argv[1]
 seen = []
 first_started = threading.Event()
@@ -33,6 +34,7 @@ pid, fd = pty.fork()
 if pid == 0:
     os.chdir(work); os.execve(binary, [binary, "chat"], env)
 buf = b""
+ptyrun.watch(pid, fd, lambda: buf)
 def read_until(pat, t=10):
     global buf
     end = time.time() + t
@@ -40,8 +42,11 @@ def read_until(pat, t=10):
     while time.time() < end:
         r, _, _ = select.select([fd], [], [], 0.1)
         if r:
-            try: buf += os.read(fd, 4096)
+            try: chunk = os.read(fd, 4096)
             except OSError: break
+            # Its terminal closed (macOS reads nothing then, where Linux raises EIO).
+            if not chunk: break
+            buf += chunk
             if re.search(pat, buf): return True
     return False
 assert read_until(rb"Ctrl\+D leaves"), buf
@@ -60,9 +65,10 @@ assert len(seen) == 1, seen
 assert "/cost" not in json.dumps(seen[0]) and "second thoughts" not in json.dumps(seen[0])
 # The line taken back waits at the prompt: Enter sends it.
 os.write(fd, b"\r")
-assert read_until(rb"Answer 2\."), buf
+assert read_until(rb"Answer 2\.[\s\S]*" + ptyrun.TURN_ENDED), buf
 assert "second thoughts" in json.dumps(seen[1]["messages"][-1]), seen[1]["messages"][-1]
 os.write(fd, b"\x04")
-_, status = os.waitpid(pid, 0)
+status, more = ptyrun.finish(pid, fd, buf)
+buf += more
 assert status == 0, status
 print("exit status:", status, "| requests:", len(seen))

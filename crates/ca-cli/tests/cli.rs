@@ -20,9 +20,19 @@ fn code_arena(home: &std::path::Path) -> Command {
 struct Script(Vec<String>, AtomicUsize);
 
 impl Respond for Script {
+    /// Past its last answer it refuses every request, saying so: a run never goes on by itself.
     fn respond(&self, _r: &Request) -> ResponseTemplate {
-        let i = self.1.fetch_add(1, Ordering::SeqCst).min(self.0.len() - 1);
-        ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(self.0[i].clone())
+        let i = self.1.fetch_add(1, Ordering::SeqCst);
+        match self.0.get(i) {
+            Some(body) => ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(body.clone()),
+            None => ResponseTemplate::new(400).set_body_json(json!({"error": {"message": format!(
+                "The test's script has no answer for request {} (it has {}).",
+                i + 1,
+                self.0.len()
+            )}})),
+        }
     }
 }
 
@@ -252,10 +262,11 @@ async fn the_persons_own_mcp_server_answers_a_call() {
         fn respond(&self, r: &Request) -> ResponseTemplate {
             let mut s = self.0.lock().expect("lock");
             s.push(serde_json::from_slice(&r.body).expect("json"));
-            let i = (s.len() - 1).min(self.1.len() - 1);
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(self.1[i].clone())
+            let Some(body) = self.1.get(s.len() - 1) else {
+                return ResponseTemplate::new(400)
+                    .set_body_json(json!({"error": {"message": "The test's script has no more answers."}}));
+            };
+            ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(body.clone())
         }
     }
     Mock::given(path("/v1/chat/completions"))
@@ -354,10 +365,11 @@ async fn the_agents_commands_run_in_the_sandbox() {
         fn respond(&self, r: &Request) -> ResponseTemplate {
             let mut s = self.0.lock().expect("lock");
             s.push(serde_json::from_slice(&r.body).expect("json"));
-            let i = (s.len() - 1).min(1);
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(self.1[i].clone())
+            let Some(body) = self.1.get(s.len() - 1) else {
+                return ResponseTemplate::new(400)
+                    .set_body_json(json!({"error": {"message": "The test's script has no more answers."}}));
+            };
+            ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(body.clone())
         }
     }
     Mock::given(path("/v1/chat/completions")).respond_with(Two(seen.clone(), vec![call, answer])).mount(&gateway).await;
@@ -1071,6 +1083,61 @@ async fn a_task_goes_to_a_sub_agent_that_reports_back() {
     assert!(!tools.contains(&"task") && !tools.contains(&"plan"), "{tools:?}");
     assert!(sub["messages"].to_string().contains("Review a.txt for bugs."));
     assert!(!sub["messages"].to_string().contains("have it reviewed"), "it does not see the conversation");
+}
+
+#[tokio::test]
+async fn a_standalone_sessions_requests_and_its_sub_agents_are_keyed_for_the_providers_cache() {
+    let provider = MockServer::start().await;
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    struct Model(std::sync::Arc<std::sync::Mutex<Vec<Value>>>);
+    impl Respond for Model {
+        fn respond(&self, r: &Request) -> ResponseTemplate {
+            let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+            self.0.lock().expect("heard").push(body.clone());
+            let text = body["messages"].to_string();
+            let ev = if text.contains("# You are a sub-agent") {
+                json!({"choices": [{"delta": {"content": "No bugs found in a.txt."}, "finish_reason": "stop"}]})
+            } else if text.contains("No bugs found") {
+                json!({"choices": [{"delta": {"content": "The reviewer found nothing."}, "finish_reason": "stop"}]})
+            } else {
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "t1", "function": {"name": "task", "arguments": "{\"description\":\"review a.txt\",\"prompt\":\"Review a.txt for bugs.\",\"agent\":\"reviewer\"}"}}]}, "finish_reason": "tool_calls"}]})
+            };
+            ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(sse(ev))
+        }
+    }
+    Mock::given(path("/v1/chat/completions")).respond_with(Model(heard.clone())).mount(&provider).await;
+    let home = tempfile::tempdir().expect("home");
+    std::fs::create_dir_all(home.path().join("config")).expect("config");
+    // A provider at an address no hint is known by, its cache said in the file.
+    std::fs::write(
+        home.path().join("config/credentials.json"),
+        json!({"providers": {"gpu": {"url": provider.uri(), "models": ["qwen3-coder"], "cache": "openai-key"}}})
+            .to_string(),
+    )
+    .expect("credentials");
+    let project = tempfile::tempdir().expect("project");
+    std::fs::create_dir(project.path().join(".git")).expect("a repository");
+    std::fs::write(project.path().join("a.txt"), "x\n").expect("w");
+    let out = code_arena(home.path())
+        .args(["-p", "have it reviewed", "--output", "json", "-C"])
+        .arg(project.path())
+        .output()
+        .expect("runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    let v: Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(v["result"], "The reviewer found nothing.", "{stderr}");
+    let session = v["session"].as_str().expect("the session");
+    let key = ca_llm::providers::cache_key(&format!("session:{session}"));
+    let heard = heard.lock().expect("heard");
+    assert!(heard.len() >= 3, "the turn, its sub-agent and the answer: {}", heard.len());
+    let sub = heard.iter().filter(|b| b["messages"].to_string().contains("# You are a sub-agent")).count();
+    assert_eq!(sub, 1, "the sub-agent asked");
+    for b in heard.iter() {
+        assert_eq!(b["prompt_cache_key"], key, "every request of the session, its sub-agent's too");
+        assert!(!b.to_string().contains(session), "the session's id itself is not sent");
+    }
 }
 
 #[tokio::test]
@@ -1927,9 +1994,11 @@ impl Respond for HeldFirst {
             // Let go after a while whatever happens, so a test that fails does not hang.
             drop(told.wait_timeout_while(waiting, std::time::Duration::from_secs(15), |go| !*go));
         }
-        ResponseTemplate::new(200)
-            .insert_header("content-type", "text/event-stream")
-            .set_body_string(self.0[n.min(self.0.len() - 1)].clone())
+        let Some(body) = self.0.get(n) else {
+            return ResponseTemplate::new(400)
+                .set_body_json(json!({"error": {"message": "The test's script has no more answers."}}));
+        };
+        ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(body.clone())
     }
 }
 
@@ -2199,7 +2268,11 @@ async fn a_plan_proposed_in_the_ide_is_reviewed_and_the_review_runs_as_the_next_
     let plan = json!({"title": "Greet", "steps": [{"title": "Write the greeting"}, {"title": "Print it"}]});
     let gateway = MockServer::start().await;
     Mock::given(path("/v1/chat/completions"))
-        .respond_with(Script(vec![call("c1", "plan", plan), said("The plan is ready.")], AtomicUsize::new(0)))
+        .respond_with(Script(
+            // The plan, the answer, the second reading of the plan, then the turn that carries it out.
+            vec![call("c1", "plan", plan), said("The plan is ready."), said("The plan holds."), said("Greeted.")],
+            AtomicUsize::new(0),
+        ))
         .mount(&gateway)
         .await;
     let home = tempfile::tempdir().expect("home");
@@ -2287,6 +2360,7 @@ async fn a_plan_proposed_in_the_ide_is_reviewed_and_the_review_runs_as_the_next_
     assert!(status < user, "{next:?}");
     assert_eq!(next[user]["carried"], true, "{next:?}");
     assert!(next[user]["text"].as_str().is_some_and(|t| t.starts_with("I approve the plan.")), "{next:?}");
+    assert_eq!(next.last().expect("turn_end")["ok"], true, "{next:?}");
     let approved = at(&|v| v["type"] == "tasks" && v["plan"]["review"] == "approved").expect("the plan approved");
     assert!(approved < user, "{next:?}");
     // Cleared: no plan, and the plan this session left is not offered back to it.
@@ -2306,7 +2380,8 @@ async fn a_goal_set_in_the_ide_is_worked_on_until_its_check_passes_and_loops_are
     let said = |text: &str| sse(json!({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}));
     let gateway = MockServer::start().await;
     Mock::given(path("/v1/chat/completions"))
-        .respond_with(Script(vec![said("Done.")], AtomicUsize::new(0)))
+        // The goal's turn, then the loop's run.
+        .respond_with(Script(vec![said("Done."), said("The notes are fine.")], AtomicUsize::new(0)))
         .mount(&gateway)
         .await;
     let home = tempfile::tempdir().expect("home");
@@ -2421,7 +2496,12 @@ async fn what_the_ide_is_sent_is_kept_for_the_folder_and_listed_newest_first_wit
     let hold = Hold::default();
     Mock::given(path("/v1/chat/completions"))
         .respond_with(HeldFirst(
-            vec![said("The first answer."), said("The second answer.")],
+            vec![
+                said("The first answer."),
+                said("The second answer."),
+                said("The third answer."),
+                said("The fourth answer."),
+            ],
             AtomicUsize::new(0),
             hold.clone(),
         ))
@@ -2844,7 +2924,8 @@ async fn the_chats_own_commands_answer_in_the_ides_thread_and_the_status_line_fo
     let said = |text: &str| sse(json!({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}));
     let gateway = MockServer::start().await;
     Mock::given(path("/v1/chat/completions"))
-        .respond_with(Script(vec![said("Done.")], AtomicUsize::new(0)))
+        // The turn, then the summary /compact asks for.
+        .respond_with(Script(vec![said("Done."), said("## Goal\nsay hello")], AtomicUsize::new(0)))
         .mount(&gateway)
         .await;
     let home = tempfile::tempdir().expect("home");

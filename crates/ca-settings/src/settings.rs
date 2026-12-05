@@ -391,16 +391,16 @@ mod tests {
         let f = d.path().join("settings.json");
         std::fs::write(
             &f,
-            "{\n  // mine\n  \"agent.mode\": \"ask\",\n  \"hooks\": {\n    \"Stop\": [{\"hooks\": [{\"command\": \"echo } done\"}]}]\n  },\n  \"agent.maxSteps\": 40 // enough\n}\n",
+            "{\n  // mine\n  \"agent.mode\": \"ask\",\n  \"hooks\": {\n    \"Stop\": [{\"hooks\": [{\"command\": \"echo } done\"}]}]\n  },\n  \"agent.context\": 40 // enough\n}\n",
         )
         .expect("w");
         keep(&f, "hooks", &serde_json::json!({})).expect("keep");
         let t = std::fs::read_to_string(&f).expect("r");
-        assert!(t.contains("\"hooks\": {},\n  \"agent.maxSteps\": 40"), "{t}");
+        assert!(t.contains("\"hooks\": {},\n  \"agent.context\": 40"), "{t}");
         assert!(serde_json::from_str::<Value>(&strip(&t)).is_ok(), "{t}");
-        forget(&f, "agent.maxSteps").expect("forget");
+        forget(&f, "agent.context").expect("forget");
         let t = std::fs::read_to_string(&f).expect("r");
-        assert!(!t.contains("maxSteps") && t.contains("\"hooks\": {}\n}"), "the comma before goes too: {t}");
+        assert!(!t.contains("agent.context") && t.contains("\"hooks\": {}\n}"), "the comma before goes too: {t}");
         assert!(t.contains("// mine"), "comments stay: {t}");
         forget(&f, "agent.mode").expect("forget");
         forget(&f, "not.there").expect("nothing");
@@ -529,6 +529,16 @@ mod tests {
         let s = s.again(&u, Some(&p));
         assert_eq!(s.resolve(&MODE), (json!("plan"), Source::Flag));
         assert_eq!((s.ide("editor.tabSize", None), s.ide("editor.tabSize", Some("python"))), (json!(2), json!(2)));
+    }
+
+    #[test]
+    fn a_leftover_agent_max_steps_is_no_setting_and_is_left_in_the_file_and_listed_apart() {
+        let (_d, u, p, _w) = project(r#"{"agent.maxSteps": 40, "agent.mode": "auto-edit"}"#, "", "");
+        let s = Settings::load(&u, Some(&p), Env::default());
+        assert_eq!(s.unknown(Layer::User), ["agent.maxSteps"]);
+        assert!(s.problems.is_empty(), "no error, no warning: {:?}", s.problems);
+        assert_eq!(s.resolve(&MODE).0, json!("auto-edit"), "the file's other settings are taken");
+        assert!(std::fs::read_to_string(&u).expect("read").contains("agent.maxSteps"), "left as it was");
     }
 
     #[test]

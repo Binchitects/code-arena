@@ -361,14 +361,48 @@ impl Ui {
         self.items.update(|l| l.push(Item { id, kind }));
     }
 
-    /// The answer being written: the last item when it is one, else a new one.
+    /// The turn's last step, which its calls and Code Arena's notices come to: the last answer after the last
+    /// request (an agent's question or a message waiting may come after it), else a new one.
     pub(crate) fn current(&self) -> Item {
-        if let Some(last) = self.items.with_untracked(|l| l.last().cloned())
-            && matches!(last.kind, Kind::Assistant(_))
-        {
-            return last;
+        self.last_step().unwrap_or_else(|| self.new_step(false))
+    }
+
+    /// The step being written: the turn's last while its words are not all said, else a new one (the words after a
+    /// step's calls are the next step's).
+    pub(crate) fn step(&self) -> Item {
+        match self.last_step() {
+            Some(i) if matches!(&i.kind, Kind::Assistant(a) if !a.ended.get_untracked()) => i,
+            _ => self.new_step(false),
         }
+    }
+
+    /// The model said all its words for a step (`step_end`, before the step's calls run): the step being written
+    /// ends; a step that said no words is one of its own, for its calls.
+    pub(crate) fn end_step(&self) {
+        match self.last_step().map(|i| i.kind) {
+            Some(Kind::Assistant(a)) if !a.ended.get_untracked() => a.ended.set(true),
+            _ => {
+                self.new_step(true);
+            }
+        }
+    }
+
+    /// The last answer since the last request: found from the end, past the items that are neither.
+    pub(crate) fn last_step(&self) -> Option<Item> {
+        self.items.with_untracked(|l| {
+            l.iter()
+                .rev()
+                .find(|i| matches!(i.kind, Kind::User(_) | Kind::Assistant(_)))
+                .filter(|i| matches!(i.kind, Kind::Assistant(_)))
+                .cloned()
+        })
+    }
+
+    fn new_step(&self, ended: bool) -> Item {
         let item = Item { id: self.id(), kind: Kind::assistant(self.scope) };
+        if let Kind::Assistant(a) = &item.kind {
+            a.ended.set(ended);
+        }
         self.items.update(|l| l.push(item.clone()));
         item
     }

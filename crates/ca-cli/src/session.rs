@@ -77,8 +77,6 @@ pub struct Prepared {
     pub crew: Arc<Mutex<Option<ca_agent::task::Crew>>>,
     /// The session's goals (goal mode).
     pub goals: Arc<ca_agent::goal::GoalBook>,
-    /// The steps a turn may take, as the settings say (a goal turn takes fewer when its budget says so).
-    pub max_steps: usize,
     pub ui: crate::ui::Ui,
     /// Commits the model proposed, waiting for `/commit yes`.
     pub pending_commits: Option<crate::commit::Pending>,
@@ -336,8 +334,9 @@ pub fn refresh_crew(p: &mut Prepared, ui: crate::ui::Ui) {
         system: a.system.clone(),
         tools: a.tools.clone(),
         sources: p.sources.clone(),
+        // Read once as the crew is made (each turn), not each time the tools are listed.
+        library: Arc::new(ca_agent::library::load(&p.sources)),
         hooks: a.hooks.clone(),
-        max_steps: a.max_steps,
         window: a.window.clone(),
         say: Arc::new(move |line| ui.say(&ui.dim(&line))),
         watch,
@@ -820,11 +819,8 @@ pub fn reload_history(p: &mut Prepared) {
     let Ok(store) = p.store.lock() else { return };
     let Ok((history, _)) = model_history(&store, &p.session) else { return };
     drop(store);
-    p.agent.notes = history
-        .iter()
-        .enumerate()
-        .map(|(i, m)| i == 0 && m.content.starts_with("(Code Arena: the earlier part"))
-        .collect();
+    p.agent.notes =
+        history.iter().enumerate().map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART)).collect();
     p.agent.history = history;
 }
 
@@ -1121,6 +1117,9 @@ impl ca_agent::Aside for StoreRecorder {
     fn keep(&mut self, text: &str) -> Option<String> {
         self.store.lock().ok()?.keep_result(&self.session, text).ok()
     }
+    fn kept_len(&self, handle: &str) -> Option<usize> {
+        self.store.lock().ok()?.result_len(&self.session, handle).ok()?
+    }
 }
 
 pub fn open_store(app: &App) -> anyhow::Result<Store> {
@@ -1135,7 +1134,8 @@ pub fn model_history(store: &Store, id: &str) -> anyhow::Result<(Vec<Message>, S
     let said = match (&view.summary, view.through) {
         (Some(s), Some(t)) => {
             history.push(Message::user(format!(
-                "(Code Arena: the earlier part of this conversation, messages 1 to {}, is summarized here; every message is kept.)\n\n{s}",
+                "{}, messages 1 to {}, is summarized here; every message is kept.)\n\n{s}",
+                ca_agent::EARLIER_PART,
                 t + 1
             )));
             format!("{total} messages (compacted: the model reads a summary of the first {})", t + 1)
@@ -1273,6 +1273,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // When it compacts: as the person set it here, else as their Arena account says (Your account → Chat).
     let (window, window_said) = window_for(app, &gateway, &model, &listed, account.compact_at);
     let session = if session.is_empty() { store.create(&folder, &model, mode.name())? } else { session };
+    // A provider's prompt cache is keyed by the session (the sub-agents' requests, through its gateway, too).
+    gateway.session = Some(session.clone());
     store.set_model(&session, &model, mode.name())?;
     let store = Arc::new(Mutex::new(store));
     let notices: Notices = Arc::new(Mutex::new(Vec::new()));
@@ -1339,7 +1341,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         ),
         policy: Policy::new(mode, Rules::from_setting(&app.settings.value(&schema::PERMISSIONS))),
         approver,
-        max_steps: app.settings.integer(&schema::MAX_STEPS).max(1) as usize,
+        step_budget: None,
         system: {
             let style_name = app.settings.string(&schema::OUTPUT_STYLE).unwrap_or_else(|| "default".into());
             let style = ca_agent::output_style::find(&sources, &style_name);
@@ -1348,13 +1350,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
                     "There is no output style {style_name:?}: the default is used (/output-style lists them)."
                 )));
             }
-            let mut s = instructions::system_prompt(&env, &read, style.as_ref());
-            if let Some(n) = library.skills_note() {
-                s.push('\n');
-                s.push_str(&n);
-            }
-            s.push_str(&remembered);
-            s
+            instructions::system_prompt(&env, &read, style.as_ref(), library.skills_note().as_deref(), &remembered)
         },
         history,
         recorder: Some(Box::new(StoreRecorder { store: store.clone(), session: session.clone(), sync: sync.clone() })),
@@ -1436,7 +1432,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         .history
         .iter()
         .enumerate()
-        .map(|(i, m)| i == 0 && m.content.starts_with("(Code Arena: the earlier part"))
+        .map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART))
         .collect();
     // What the session's store gives the model: results kept aside, and the session's own messages.
     agent.tools.extend(crate::session_tools::tools(store.clone(), session.clone(), folder.clone()));
@@ -1476,7 +1472,6 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // Goal mode: the session's goals, kept and sent to Arena; goal_check for the agent.
     let goals = crate::goals::book(&store, &session, sync.clone());
     agent.tools.push(Arc::new(ca_agent::goal::GoalCheckTool { book: goals.clone() }));
-    let max_steps = agent.max_steps;
     // Sub-agents: the task tool, starting from the session as it is at each turn.
     let crew: Arc<Mutex<Option<ca_agent::task::Crew>>> = Arc::new(Mutex::new(None));
     agent.tools.push(Arc::new(ca_agent::task::TaskTool::new(crew.clone())));
@@ -1508,7 +1503,6 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         nudge: false,
         crew,
         goals,
-        max_steps,
         ui,
         pending_commits: None,
         loops: vec![],
@@ -1637,11 +1631,8 @@ pub fn rewind_to(p: &mut Prepared, n: usize, code: bool, chat: bool) -> anyhow::
         store.truncate(&p.session, seq)?;
         let (history, _) = model_history(&store, &p.session)?;
         drop(store);
-        p.agent.notes = history
-            .iter()
-            .enumerate()
-            .map(|(i, m)| i == 0 && m.content.starts_with("(Code Arena: the earlier part"))
-            .collect();
+        p.agent.notes =
+            history.iter().enumerate().map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART)).collect();
         p.agent.history = history;
     }
     Ok(out)
@@ -1841,6 +1832,346 @@ mod tests {
         let second = r.record(&Message::user("two"), true).expect("kept");
         assert!(end_turn(&store.lock().expect("lock"), &id, Ended::Failed("the gateway said 400")));
         assert_eq!(ended(&store, &id, second), json!({"ended": "failed", "error": "the gateway said 400"}));
+    }
+
+    /// A model that reads the notes four times, then answers; asked for a summary (no tools to call), it gives one.
+    struct ReadsFourTimes(std::sync::atomic::AtomicUsize);
+    impl wiremock::Respond for ReadsFourTimes {
+        fn respond(&self, r: &wiremock::Request) -> wiremock::ResponseTemplate {
+            use std::sync::atomic::Ordering;
+            let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
+            let ev = if body["tool_choice"] == "none" {
+                json!({"choices": [{"delta": {"content": "Read notes.txt again and again: it says 42."}, "finish_reason": "stop"}]})
+            } else if self.0.fetch_add(1, Ordering::SeqCst) < 4 {
+                let n = self.0.load(Ordering::SeqCst);
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": format!("c{n}"), "function": {"name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}}]}, "finish_reason": "tool_calls"}]})
+            } else {
+                json!({"choices": [{"delta": {"content": "It is 42."}, "finish_reason": "stop"}]})
+            };
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("data: {ev}\n\ndata: [DONE]\n\n"))
+        }
+    }
+
+    /// An agent whose steps are kept in `store` as session `id`, asking the model at `gateway`, in `dir`.
+    fn kept_agent(
+        gateway: &str,
+        store: &Arc<Mutex<Store>>,
+        id: &str,
+        dir: &std::path::Path,
+        window: ca_agent::Window,
+    ) -> Agent {
+        let ws = Workspace::open(dir, &[]).expect("ws");
+        Agent {
+            gateway: ca_llm::Gateway::new(gateway, ca_core::Secret::new("sk-test"), None).expect("gateway"),
+            model: "m".into(),
+            thinking: Thinking::Default,
+            max_tokens: None,
+            tools: ca_tools::builtin(),
+            deferred: vec![],
+            joins: None,
+            ctx: Context::new(Arc::new(ws), None, Duration::from_secs(30)),
+            policy: Policy::new(Mode::Ask, Rules::default()),
+            approver: Arc::new(ca_agent::NoAsking),
+            step_budget: None,
+            system: "sys".into(),
+            history: vec![],
+            recorder: Some(Box::new(StoreRecorder { store: store.clone(), session: id.to_string(), sync: None })),
+            inbox: None,
+            window,
+            aside: None,
+            notes: vec![],
+            streamed: Default::default(),
+            tags: vec![],
+            skip: Arc::default(),
+            second_reading: false,
+            repo_key: None,
+            hooks: Arc::default(),
+            attached: Default::default(),
+            tool_mode: ca_agent::code_mode::ToolMode::Direct,
+            kernel: None,
+            refused: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_compacted_while_it_ran_is_read_back_from_its_summary_with_its_question() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(ReadsFourTimes(Default::default()))
+            .mount(&server)
+            .await;
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        let dir = tempfile::tempdir().expect("temp");
+        std::fs::write(dir.path().join("notes.txt"), "the answer is 42\n".repeat(150)).expect("notes");
+        let window = ca_agent::Window::new(Some(3_000), Some(200), Some(80), 25);
+        let mut agent = kept_agent(&server.uri(), &store, &id, dir.path(), window);
+        let out = agent.turn("what do the notes say?", &mut Quiet).await.expect("turn");
+        assert_eq!(out.answer, "It is 42.");
+        let s = store.lock().expect("lock");
+        let total = s.summary(&id).expect("summary").messages;
+        let (history, said) = model_history(&s, &id).expect("history");
+        // Taken up again, the session reads the summary in place of the turn's earlier steps, the question in it.
+        assert!(said.contains("compacted"), "{said}");
+        let first = &history[0].content;
+        assert!(first.starts_with(ca_agent::EARLIER_PART), "{first}");
+        assert!(first.contains("what do the notes say?") && first.contains("it says 42"), "{first}");
+        assert!((history.len() as i64) < total, "not the whole turn: {} of {total}", history.len());
+        assert_eq!(history.last().map(|m| m.content.as_str()), Some("It is 42."));
+    }
+
+    #[tokio::test]
+    async fn a_turn_compacted_again_once_read_back_keeps_its_question_and_its_first_summary() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(ReadsFourTimes(Default::default()))
+            .mount(&server)
+            .await;
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        let dir = tempfile::tempdir().expect("temp");
+        std::fs::write(dir.path().join("notes.txt"), "the answer is 42\n".repeat(300)).expect("notes");
+        // A question just short of the most a kept summary carries of it, so that the summary is past that.
+        let mut question = String::from("what do the notes say? ");
+        while question.len() < 7_990 {
+            question.push_str("Read them closely. ");
+        }
+        question.truncate(7_990);
+        let window = ca_agent::Window::new(Some(8_000), Some(200), Some(80), 25);
+        let mut agent = kept_agent(&server.uri(), &store, &id, dir.path(), window.clone());
+        assert_eq!(agent.turn(&question, &mut Quiet).await.expect("turn").answer, "It is 42.");
+        let read_back = || {
+            let s = store.lock().expect("lock");
+            model_history(&s, &id).expect("history").0
+        };
+        let history = read_back();
+        let first = history[0].content.clone();
+        assert!(first.contains("again and again") && first.chars().count() > 8_000, "{first}");
+        assert!(history.iter().all(|m| m.role != ca_llm::Role::User || m.content.starts_with(ca_agent::EARLIER_PART)));
+
+        // Taken up again, no message of the person's in it, and compacted (`/compact`): the summary it starts with is
+        // carried whole into the next, with the steps after it.
+        let later = wiremock::MockServer::start().await;
+        let says = json!({"choices": [{"delta": {"content": "Read notes.txt once more: still 42."}, "finish_reason": "stop"}]});
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(format!("data: {says}\n\ndata: [DONE]\n\n")),
+            )
+            .mount(&later)
+            .await;
+        let mut agent = kept_agent(&later.uri(), &store, &id, dir.path(), window);
+        agent.notes =
+            history.iter().enumerate().map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART)).collect();
+        agent.history = history;
+        let summary = agent.compact(&mut Quiet, true).await.expect("compacted");
+        assert_eq!(summary.as_deref(), Some("Read notes.txt once more: still 42."));
+        let history = read_back();
+        let first = &history[0].content;
+        assert!(first.contains("what do the notes say? Read them closely."), "the question: {first}");
+        assert!(first.contains("again and again: it says 42."), "the first summary: {first}");
+        assert!(first.contains("once more: still 42."), "the second: {first}");
+        assert!(!first.contains("(Cut here"), "{first}");
+        every_result_after_its_call(&history);
+        assert_eq!(history.last().map(|m| m.content.as_str()), Some("It is 42."));
+    }
+
+    /// A session's first turn says hello; in the second the model reads the notes twice, the window refuses the next
+    /// request, and it reads once more and answers. A summary asked of it says what it was given.
+    struct RefusedInTheSecondTurn(std::sync::atomic::AtomicUsize);
+    impl wiremock::Respond for RefusedInTheSecondTurn {
+        fn respond(&self, r: &wiremock::Request) -> wiremock::ResponseTemplate {
+            use std::sync::atomic::Ordering;
+            let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
+            let read = |n: usize| json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": format!("c{n}"), "function": {"name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}}]}, "finish_reason": "tool_calls"}]});
+            let says = |t: &str| json!({"choices": [{"delta": {"content": t}, "finish_reason": "stop"}]});
+            let ev = if body["tool_choice"] == "none" {
+                if body["messages"].to_string().contains("notes.txt") {
+                    says("Read notes.txt: it says 42.")
+                } else {
+                    says("They said hi.")
+                }
+            } else {
+                match self.0.fetch_add(1, Ordering::SeqCst) {
+                    0 => says("Hello."),
+                    n @ (1 | 2 | 4) => read(n),
+                    3 => {
+                        return wiremock::ResponseTemplate::new(400)
+                            .set_body_json(json!({"error": {"message": "The prompt is too long for this model."}}));
+                    }
+                    _ => says("It is 42."),
+                }
+            };
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("data: {ev}\n\ndata: [DONE]\n\n"))
+        }
+    }
+
+    /// What a session taken up again reads holds no result without its call before it.
+    fn every_result_after_its_call(history: &[Message]) {
+        for (i, m) in history.iter().enumerate() {
+            if m.role == ca_llm::Role::Tool {
+                let id = m.tool_call_id.as_deref().unwrap_or("");
+                assert!(
+                    history[..i].iter().any(|a| a.tool_calls.iter().any(|c| c.id == id)),
+                    "message {i}, a result of {id}, has no call before it: {history:#?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_window_refusal_in_a_later_turn_keeps_a_summary_the_session_reads_back_whole() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(RefusedInTheSecondTurn(Default::default()))
+            .mount(&server)
+            .await;
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        let dir = tempfile::tempdir().expect("temp");
+        std::fs::write(dir.path().join("notes.txt"), "the answer is 42\n".repeat(300)).expect("notes");
+        // Room enough that only the refusal compacts; a small target, so the turn's own steps are summarized.
+        let window = ca_agent::Window::new(Some(20_000), Some(200), Some(95), 5);
+        let mut agent = kept_agent(&server.uri(), &store, &id, dir.path(), window);
+        agent.turn("hi", &mut Quiet).await.expect("turn 1");
+        let out = agent.turn("what do the notes say?", &mut Quiet).await.expect("turn 2");
+        assert_eq!(out.answer, "It is 42.");
+        let read_back = || {
+            let s = store.lock().expect("lock");
+            model_history(&s, &id).expect("history").0
+        };
+        // The earlier turn and the steps before the refusal, summarized together with the question.
+        let history = read_back();
+        let first = &history[0].content;
+        assert!(first.starts_with(ca_agent::EARLIER_PART), "{first}");
+        assert!(
+            first.contains("They said hi.") && first.contains("what do the notes say?") && first.contains("it says 42"),
+            "{first}"
+        );
+        assert_eq!(history[1].role, ca_llm::Role::Assistant, "it reads on from a step's call: {history:#?}");
+        every_result_after_its_call(&history);
+        assert_eq!(history.last().map(|m| m.content.as_str()), Some("It is 42."));
+        // Compacted again (`/compact`): what is kept still reads on from the question's summary.
+        agent.compact(&mut Quiet, false).await.expect("compacted");
+        let history = read_back();
+        let first = &history[0].content;
+        assert!(first.contains("what do the notes say?"), "{first}");
+        every_result_after_its_call(&history);
+        assert_eq!(history.last().map(|m| m.content.as_str()), Some("It is 42."));
+    }
+
+    /// Events nobody watches.
+    struct Quiet;
+    impl ca_agent::Events for Quiet {}
+
+    /// A tool whose result is too big for the window: lines that each look like an error.
+    struct BigOutput;
+    const BIG_OUTPUT: usize = 400;
+    fn big_output() -> String {
+        (1..=BIG_OUTPUT).map(|i| format!("line {i}: error {}\n", "x".repeat(90))).collect()
+    }
+    #[async_trait::async_trait]
+    impl ca_tools::Tool for BigOutput {
+        fn def(&self) -> ca_llm::ToolDef {
+            ca_llm::ToolDef {
+                name: "big_output".into(),
+                description: "A big output.".into(),
+                parameters: json!({"type": "object"}),
+            }
+        }
+        fn kind(&self) -> ca_tools::Kind {
+            ca_tools::Kind::Read
+        }
+        fn subject(&self, _args: &serde_json::Value) -> String {
+            String::new()
+        }
+        async fn run(&self, _args: serde_json::Value, _ctx: &Context) -> ca_tools::Output {
+            ca_tools::Output::ok(big_output())
+        }
+    }
+
+    /// A model that answers each request with the next of its steps (a call, or words), keeping what it was asked.
+    struct Steps(Vec<serde_json::Value>, std::sync::atomic::AtomicUsize, Arc<Mutex<Vec<serde_json::Value>>>);
+    impl wiremock::Respond for Steps {
+        fn respond(&self, r: &wiremock::Request) -> wiremock::ResponseTemplate {
+            let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
+            self.2.lock().expect("lock").push(body);
+            let n = self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let ev = match &self.0[n.min(self.0.len() - 1)] {
+                serde_json::Value::String(words) => {
+                    json!({"choices": [{"delta": {"content": words}, "finish_reason": "stop"}]})
+                }
+                call => {
+                    json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": format!("c{n}"), "function": {"name": call["name"], "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]})
+                }
+            };
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("data: {ev}\n\ndata: [DONE]\n\n"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_big_result_condensed_then_cleared_keeps_the_one_handle_that_holds_it_whole() {
+        let server = wiremock::MockServer::start().await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let steps = vec![
+            json!({"name": "big_output"}),
+            json!({"name": "list_dir"}),
+            json!({"name": "list_dir"}),
+            json!("Done."),
+            json!("Two."),
+            json!("Three."),
+        ];
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(Steps(steps, Default::default(), seen.clone()))
+            .mount(&server)
+            .await;
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        let dir = tempfile::tempdir().expect("temp");
+        let mut agent = kept_agent(
+            &server.uri(),
+            &store,
+            &id,
+            dir.path(),
+            ca_agent::Window::new(Some(131_072), Some(256), Some(80), 25),
+        );
+        agent.aside = Some(Box::new(StoreRecorder { store: store.clone(), session: id.clone(), sync: None }));
+        agent.tools.push(Arc::new(BigOutput));
+        agent.turn("one", &mut Quiet).await.expect("turn 1");
+        agent.turn("two", &mut Quiet).await.expect("turn 2");
+        // The next request just past where it compacts: clearing the first turn's results makes room enough.
+        let used = agent.context_used();
+        agent.window = ca_agent::Window::new(Some((used - 500) * 100 / 80), Some(256), Some(80), 25);
+        agent.turn("three", &mut Quiet).await.expect("turn 3");
+
+        let seen = seen.lock().expect("lock");
+        assert_eq!(seen.len(), 6, "no summary was asked");
+        let big = |req: &serde_json::Value| req["messages"][3]["content"].as_str().expect("result").to_string();
+        assert!(big(&seen[1]).contains("It is kept as r1: read_result"), "kept whole as it came");
+        let used = big(&seen[3]);
+        assert!(
+            used.starts_with("(Summarised")
+                && used
+                    .contains("\n(It is kept whole as r1: read_result {\"id\":\"r1\"} reads it again; its lines 81-")
+                && used.ends_with("{\"id\":\"r1\",\"find\":\"text\"} gives the lines that hold some text.)"),
+            "{used}"
+        );
+        assert!(
+            used.contains(&format!("  {BIG_OUTPUT}: line {BIG_OUTPUT}: error")),
+            "the whole result's numbers: {used}"
+        );
+        let gone = big(&seen[5]);
+        assert!(gone.starts_with("(Cleared") && gone.contains(" is kept as r1. "), "{gone}");
+        let s = store.lock().expect("lock");
+        assert_eq!(s.result(&id, "r1").expect("r1").as_deref(), Some(big_output().as_str()), "r1 holds it whole");
+        assert_eq!(s.result(&id, "r2").expect("r2"), None, "nothing kept twice");
     }
 
     #[test]

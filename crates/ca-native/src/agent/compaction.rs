@@ -9,7 +9,9 @@
 //!
 //! The session says `compacting` before and `compacted{summary, through_q}` after (`nothing` or `error` when it did
 //! not); each page of the thread has its messages `covered` and the mark `{role: 'mark', type: 'compaction',
-//! after_q, summary}`.
+//! after_q, summary}`. A long turn that summarized its own earlier steps and kept that with the session says
+//! `steps_compacted{summary, steps}`: the mark goes before its last `steps` steps, where the thread read back has it,
+//! and the turn's question is covered as an earlier one is.
 
 use floem::IntoView;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith};
@@ -100,6 +102,26 @@ fn said_by_us(text: &str) -> bool {
 /// end.
 pub fn place(items: &[Item], through_q: u64) -> usize {
     items.iter().position(|i| matches!(&i.kind, Kind::User(q) if q.q > through_q)).unwrap_or(items.len())
+}
+
+/// Where the mark of a compaction of the running turn's steps goes: before the `steps`-th of its steps from the end
+/// (none: the turn has fewer steps than that). A message read meanwhile is within the turn
+/// ([`crate::model::turn_of`]).
+pub fn before_steps(items: &[Item], steps: usize) -> Option<usize> {
+    let mut seen = 0;
+    for (n, i) in items.iter().enumerate().rev() {
+        match &i.kind {
+            _ if i.begins_turn() => return None,
+            Kind::Assistant(_) => {
+                seen += 1;
+                if seen == steps {
+                    return Some(n);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The mark of a kept page of the thread, as an item.
@@ -230,6 +252,26 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             } else {
                 let why = m["error"].as_str().unwrap_or("no answer");
                 toast::error(ui, &format!("The model gave no summary ({why}): the conversation is as it was."));
+            }
+        }
+        "steps_compacted" => {
+            let steps = m["steps"].as_u64().unwrap_or(0) as usize;
+            let found = ui.items.with_untracked(|l| {
+                let at = before_steps(l, steps)?;
+                Some((at, super::rating::question_of(l, l[at].id)))
+            });
+            if let Some((at, q)) = found {
+                let mark =
+                    Item { id: ui.id(), kind: Kind::compaction(ui.scope, q, m["summary"].as_str().unwrap_or("")) };
+                ui.items.update(|l| {
+                    // Only the latest is drawn: the one before goes (and the place with it, when it was before).
+                    let gone = l[..at].iter().filter(|i| matches!(i.kind, Kind::Compaction { .. })).count();
+                    l.retain(|i| !matches!(i.kind, Kind::Compaction { .. }));
+                    l.insert(at - gone, mark);
+                });
+                if q > st.through_q.get_untracked() {
+                    st.through_q.set(q);
+                }
             }
         }
         "refused" if m["of"] == "compact" => change(st.busy, false),

@@ -52,6 +52,9 @@ pub struct ProviderEntry {
     pub models: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<u64>,
+    /// The cache hint its requests carry (`dashscope`, `openai-key` or `none`), when not the one its host implies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<String>,
     /// Its key came from the environment for this run: never written to the file.
     #[serde(skip)]
     pub key_from_env: bool,
@@ -75,6 +78,9 @@ impl ProviderEntry {
         }
         if let Some(c) = self.context {
             o.insert("context".into(), serde_json::json!(c));
+        }
+        if let Some(c) = &self.cache {
+            o.insert("cache".into(), serde_json::json!(c));
         }
         serde_json::Value::Object(o)
     }

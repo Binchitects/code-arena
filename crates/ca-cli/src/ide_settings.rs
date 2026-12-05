@@ -633,7 +633,7 @@ mod tests {
             r#"{
                 "editor.fontSize": 15,
                 "editor.tabSize": "wide",
-                "agent.maxSteps": 40,
+                "agent.context": 40,
                 "[python]": {"editor.tabSize": 2},
                 "mcpServers": {"mine": {"command": "serve", "env": {"TOKEN": "not-a-real-one"}}},
                 "files.associations": {"*.inc": "php"}
@@ -651,7 +651,7 @@ mod tests {
         assert_eq!(values["editor.fontSize"], 16);
         assert_eq!(values["editor.wordWrap"], "on");
         assert_eq!(values["editor.minimap.enabled"], true);
-        assert_eq!((values["agent.maxSteps"].as_i64(), values["agent.mode"].as_str()), (Some(40), Some("plan")));
+        assert_eq!((values["agent.context"].as_i64(), values["agent.mode"].as_str()), (Some(40), Some("plan")));
         for s in ide_schema::ALL {
             assert!(values.get(s.key).is_some(), "{} has no value", s.key);
         }
@@ -664,7 +664,7 @@ mod tests {
         // Where each one that is not its default comes from.
         assert_eq!(sources["editor.fontSize"], files.project.display().to_string());
         assert_eq!(sources["editor.wordWrap"], files.workspace.display().to_string());
-        assert_eq!(sources["agent.maxSteps"], files.user.display().to_string());
+        assert_eq!(sources["agent.context"], files.user.display().to_string());
         assert_eq!(sources["mcpServers"], files.user.display().to_string());
         assert_eq!(sources["agent.mode"], "env:CODE_ARENA_MODE");
         assert!(sources.get("editor.tabSize").is_none() && sources.get("editor.minimap.enabled").is_none());

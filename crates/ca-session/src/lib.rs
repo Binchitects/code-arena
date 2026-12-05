@@ -74,8 +74,11 @@ CREATE TABLE results (
   session TEXT NOT NULL,
   id TEXT NOT NULL,
   text TEXT NOT NULL,
+  len INTEGER,
+  hash INTEGER,
   PRIMARY KEY (session, id)
 ) WITHOUT ROWID;
+CREATE INDEX results_by_text ON results(session, len, hash);
 CREATE TABLE drafts (
   session TEXT PRIMARY KEY,
   content TEXT NOT NULL,
@@ -122,7 +125,25 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("messages", "usage", "TEXT"),
     // The person's rating of an answer, on its last message: `{up, reason?, comment?, share?}`.
     ("messages", "rating", "TEXT"),
+    // A result kept aside: its text's length in bytes and its hash (`text_hash`), so the same text kept again is
+    // found without reading every kept text. A row without them (kept before them) is never taken for another.
+    ("results", "len", "INTEGER"),
+    ("results", "hash", "INTEGER"),
 ];
+
+/// What `add_missing` adds beside the columns: their index.
+const ADDED_INDEXES: &str = "CREATE INDEX IF NOT EXISTS results_by_text ON results(session, len, hash);";
+
+/// A text's hash as the store keeps it (FNV-1a, 64 bits, its bits as SQLite's signed integer): the same in every
+/// build, since the store keeps it.
+fn text_hash(text: &str) -> i64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h as i64
+}
 
 /// Adds to the store the columns of `ADDED` it lacks.
 fn add_missing(db: &Connection) -> Result<()> {
@@ -135,6 +156,7 @@ fn add_missing(db: &Connection) -> Result<()> {
             db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
         }
     }
+    db.execute_batch(ADDED_INDEXES)?;
     Ok(())
 }
 
@@ -441,7 +463,7 @@ impl Store {
             params![id, new, cut],
         )?;
         tx.execute(
-            "INSERT INTO results (session, id, text) SELECT ?2, id, text FROM results WHERE session = ?1",
+            "INSERT INTO results (session, id, text, len, hash) SELECT ?2, id, text, len, hash FROM results WHERE session = ?1",
             params![id, new],
         )?;
         let turns: i64 =
@@ -553,12 +575,40 @@ impl Store {
         Ok(())
     }
 
-    /// A tool result kept aside (`r1`, `r2`…), for `read_result`.
+    /// A tool result kept aside (`r1`, `r2`…), for `read_result`. The same text kept again keeps its name, so a pass
+    /// over the session again stores nothing twice: it is found by its length and its hash, and only a text of both
+    /// is read to be compared.
     pub fn keep_result(&self, id: &str, text: &str) -> Result<String> {
+        let (len, hash) = (text.len() as i64, text_hash(text));
+        let mut same =
+            self.db.prepare_cached("SELECT id, text FROM results WHERE session = ?1 AND len = ?2 AND hash = ?3")?;
+        let mut rows = same.query(params![id, len, hash])?;
+        while let Some(r) = rows.next()? {
+            if r.get_ref(1)?.as_str().is_ok_and(|t| t == text) {
+                return Ok(r.get(0)?);
+            }
+        }
         let n: i64 = self.db.query_row("SELECT COUNT(*) FROM results WHERE session = ?1", [id], |r| r.get(0))?;
         let rid = format!("r{}", n + 1);
-        self.db.execute("INSERT INTO results (session, id, text) VALUES (?1, ?2, ?3)", params![id, rid, text])?;
+        self.db.execute(
+            "INSERT INTO results (session, id, text, len, hash) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, rid, text, len, hash],
+        )?;
         Ok(rid)
+    }
+
+    /// The length in bytes of the result kept as `rid`, when the session keeps one by that name: what tells a handle
+    /// a result names from one it only quotes.
+    pub fn result_len(&self, id: &str, rid: &str) -> Result<Option<usize>> {
+        let n: Option<i64> = self
+            .db
+            .query_row(
+                "SELECT COALESCE(len, length(CAST(text AS BLOB))) FROM results WHERE session = ?1 AND id = ?2",
+                params![id, rid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(n.map(|n| n as usize))
     }
 
     pub fn result(&self, id: &str, rid: &str) -> Result<Option<String>> {
@@ -988,6 +1038,10 @@ mod tests {
 
         let r = s.keep_result(&id, "a long output").expect("keep");
         assert_eq!(r, "r1");
+        // The same text kept again keeps its name; another text gets the next.
+        assert_eq!(s.keep_result(&id, "a long output").expect("again"), "r1");
+        assert_eq!(s.keep_result(&id, "a long outpuT").expect("other"), "r2");
+        assert_eq!(s.keep_result(&id, "a long output").expect("still"), "r1");
         assert_eq!(s.result(&id, "r1").expect("read").as_deref(), Some("a long output"));
 
         s.draft(&id, "half an ans", "").expect("draft");
@@ -1044,6 +1098,58 @@ mod tests {
         assert!(s.plan_unsent(&a).expect("unsent").is_none());
         assert_eq!(s.plan_left("/w", &b).expect("left").map(|x| x.0), Some(a.clone()));
         assert!(s.plan_left("/w", &a).expect("left").is_none());
+    }
+
+    #[test]
+    fn a_text_kept_again_is_found_by_its_length_and_hash_whatever_its_bits() {
+        let s = Store::in_memory().expect("store");
+        let id = s.create("/w", "m", "ask").expect("create");
+        // Enough texts that some hashes have their top bit set (a negative number as SQLite keeps it).
+        let texts: Vec<String> = (0..64).map(|i| format!("é {i} — ünïcode\n{}", "x".repeat(i))).collect();
+        assert!(texts.iter().any(|t| text_hash(t) < 0) && texts.iter().any(|t| text_hash(t) >= 0));
+        for (i, t) in texts.iter().enumerate() {
+            assert_eq!(s.keep_result(&id, t).expect("keep"), format!("r{}", i + 1));
+        }
+        for (i, t) in texts.iter().enumerate() {
+            let r = format!("r{}", i + 1);
+            assert_eq!(s.keep_result(&id, t).expect("again"), r, "the same name");
+            assert_eq!(s.result_len(&id, &r).expect("len"), Some(t.len()), "bytes, not characters");
+        }
+        assert_eq!(s.result_len(&id, "r65").expect("none"), None);
+        assert_eq!(s.result_len("other", "r1").expect("another session's"), None);
+        // Another session keeps its own.
+        let other = s.create("/w", "m", "ask").expect("create");
+        assert_eq!(s.keep_result(&other, &texts[3]).expect("keep"), "r1");
+        // A fork keeps them by their names, found again.
+        let f = s.fork(&id, None).expect("fork");
+        assert_eq!(s.keep_result(&f, &texts[9]).expect("forked"), "r10");
+    }
+
+    #[test]
+    fn a_store_whose_results_came_before_their_hashes_keeps_them_and_finds_its_new_ones() {
+        let d = tempfile::tempdir().expect("temp");
+        let path = d.path().join("sessions.db");
+        {
+            // Schema 5 as it was before results kept their length and hash.
+            let db = Connection::open(&path).expect("open");
+            let before = CREATE
+                .replace("  len INTEGER,\n  hash INTEGER,\n", "")
+                .replace("CREATE INDEX results_by_text ON results(session, len, hash);\n", "");
+            assert!(!before.contains("hash"));
+            db.execute_batch(&before).expect("v5");
+            db.pragma_update(None, "user_version", SCHEMA).expect("version");
+            db.execute("INSERT INTO results (session, id, text) VALUES ('s1', 'r1', 'old é')", []).expect("old");
+        }
+        let s = Store::open(&path).expect("open");
+        assert_eq!(s.result("s1", "r1").expect("read").as_deref(), Some("old é"));
+        assert_eq!(s.result_len("s1", "r1").expect("len"), Some("old é".len()));
+        // Kept before its hash: not found by it, so kept anew under the next name.
+        assert_eq!(s.keep_result("s1", "old é").expect("keep"), "r2");
+        assert_eq!(s.keep_result("s1", "old é").expect("again"), "r2");
+        let indexed: i64 =
+            s.db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'results_by_text'", [], |r| r.get(0))
+                .expect("index");
+        assert_eq!(indexed, 1);
     }
 
     #[test]

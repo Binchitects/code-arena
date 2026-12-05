@@ -56,8 +56,21 @@ struct Told {
 
 /// What it adds to the window's registries, once at start: the thumbs under an answer.
 pub fn register(_ui: Ui, _send: &Send) {
+    // Built only where answers can be rated, under a turn's last step.
     slots::add_item(ItemSlot::AnswerFoot, "rating", 30, |ui, send, item| match &item.kind {
-        Kind::Assistant(answer) => thumbs(ui, send, item.id, *answer).into_any(),
+        Kind::Assistant(answer) => {
+            let (id, answer, can) = (item.id, *answer, ui.state::<Rating>().can);
+            slots::when(
+                move || {
+                    can.get()
+                        && (answer.usage.with(Option::is_some)
+                            || answer.rating.with(Option::is_some)
+                            || !ui.running.get())
+                        && ui.items.with(|l| last_of_turn(l, id))
+                },
+                move || thumbs(ui, send.clone(), id, answer).into_any(),
+            )
+        }
         _ => empty().into_any(),
     });
 }
@@ -97,6 +110,15 @@ pub fn question_of(items: &[Item], id: u64) -> u64 {
             _ => None,
         })
         .unwrap_or(0)
+}
+
+/// Whether the answer at `id` is its turn's last step (the one rated): no answer after it before the next question.
+pub fn last_of_turn(items: &[Item], id: u64) -> bool {
+    let Some(at) = items.iter().position(|i| i.id == id) else { return false };
+    !items[at + 1..]
+        .iter()
+        .take_while(|i| !matches!(&i.kind, Kind::User(q) if !q.taken_in && !q.note))
+        .any(|i| matches!(i.kind, Kind::Assistant(_)))
 }
 
 /// The answer of question `q` the driver keeps its rating on: the last of the answers after it.
@@ -148,16 +170,20 @@ fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
     let t = ui.colors;
     let can = ui.state::<Rating>().can;
     let Answer { text, usage, rating, .. } = answer;
+    // Under its turn's last step only (the thread is read last, and only when the rest holds).
     let shown = create_memo(move |_| {
         can.get()
             && text.with(|x| !x.is_empty())
             && (usage.with(Option::is_some) || rating.with(Option::is_some) || !ui.running.get())
+            && ui.items.with(|l| last_of_turn(l, id))
     });
+    // The view's own, gone with it (a turn's last step is built again when it is let go and drawn again): only
+    // the view and the box in it read them.
     let told = Told {
-        side: ui.scope.create_rw_signal(None),
-        reason: ui.scope.create_rw_signal(None),
-        comment: ui.scope.create_rw_signal(String::new()),
-        share: ui.scope.create_rw_signal(false),
+        side: floem::reactive::create_rw_signal(None),
+        reason: floem::reactive::create_rw_signal(None),
+        comment: floem::reactive::create_rw_signal(String::new()),
+        share: floem::reactive::create_rw_signal(false),
     };
     let q_of = move || ui.items.with_untracked(|l| question_of(l, id));
     let thumb = |up: bool| {
@@ -362,6 +388,32 @@ mod tests {
         assert_eq!(answers, [1, 2]);
         assert!(answer_of(&l, 2).is_some_and(|a| a.text.get_untracked() == "They pass."));
         assert!(answer_of(&l, 3).is_none() && answer_of(&l, 0).is_none());
+    }
+
+    #[test]
+    fn only_a_turns_last_step_is_rated_though_a_message_read_meanwhile_comes_between_its_steps() {
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "hi", "q": 1}));
+        take(json!({"type": "text", "delta": "Looking."}));
+        take(json!({"type": "queued", "id": "w1", "text": "and the tests"}));
+        take(json!({"type": "step_end"}));
+        take(json!({"type": "took_in", "id": "w1", "q": 1, "text": "and the tests"}));
+        take(json!({"type": "text", "delta": "Done."}));
+        take(json!({"type": "user", "text": "thanks", "q": 2}));
+        take(json!({"type": "text", "delta": "Welcome."}));
+        let l = items(ui);
+        let steps: Vec<(String, bool)> = l
+            .iter()
+            .filter_map(|i| match &i.kind {
+                Kind::Assistant(a) => Some((a.text.get_untracked(), last_of_turn(&l, i.id))),
+                _ => None,
+            })
+            .collect();
+        let step = |w: &str, last| (w.to_string(), last);
+        assert_eq!(steps, [step("Looking.", false), step("Done.", true), step("Welcome.", true)]);
+        assert!(!last_of_turn(&l, 999), "no such item");
     }
 
     #[test]

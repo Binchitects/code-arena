@@ -22,6 +22,7 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
     ("XDG_DATA_HOME", "where data goes on Linux, as the system says"),
     ("XDG_RUNTIME_DIR", "where the person's sockets are (Podman's, Docker's), kept out of the sandbox"),
     ("NO_COLOR", "no colours in the terminal"),
+    (USAGE_LOG, "a file each request's counts are appended to, a JSON line each (never its words, never a key)"),
     ("ANTHROPIC_API_KEY", "Anthropic's key, for the provider anthropic; never printed"),
     ("OPENAI_API_KEY", "OpenAI's key, for the provider openai; never printed"),
     ("DEEPSEEK_API_KEY", "DeepSeek's key, for the provider deepseek; never printed"),
@@ -29,6 +30,9 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
     ("MISTRAL_API_KEY", "Mistral's key, for the provider mistral; never printed"),
     ("OLLAMA_API_KEY", "a key for an Ollama that asks for one (most do not)"),
 ];
+
+/// The variable that names the usage log.
+pub const USAGE_LOG: &str = "CODE_ARENA_USAGE_LOG";
 
 /// The providers known by name and the variable that holds each one's key (the same as `ca_llm::providers::KNOWN`).
 pub const PROVIDER_KEYS: &[(&str, &str)] = &[

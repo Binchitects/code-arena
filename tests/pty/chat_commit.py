@@ -5,6 +5,7 @@ propose_commits), they are shown, and /commit yes makes them, each with only its
 Run: python3 tests/pty/chat_commit.py target/debug/code-arena. Exit code 0 when it holds.
 """
 import http.server, json, os, pty, re, select, subprocess, sys, tempfile, threading, time
+import ptyrun
 binary = sys.argv[1]
 seen = []
 class H(http.server.BaseHTTPRequestHandler):
@@ -39,6 +40,7 @@ pid, fd = pty.fork()
 if pid == 0:
     os.chdir(work); os.execve(binary, [binary, "chat"], env)
 buf = b""
+ptyrun.watch(pid, fd, lambda: buf)
 def read_until(pat, t=15):
     global buf
     end = time.time() + t
@@ -46,8 +48,11 @@ def read_until(pat, t=15):
     while time.time() < end:
         r, _, _ = select.select([fd], [], [], 0.1)
         if r:
-            try: buf += os.read(fd, 4096)
+            try: chunk = os.read(fd, 4096)
             except OSError: break
+            # Its terminal closed (macOS reads nothing then, where Linux raises EIO).
+            if not chunk: break
+            buf += chunk
             if re.search(pat, buf): return True
     return False
 assert read_until(rb"Ctrl\+D leaves"), buf
@@ -59,7 +64,8 @@ assert git("log", "--format=%s").split("\n")[0] == "start"
 os.write(fd, b"/commit yes\r")
 assert read_until(rb"[0-9a-f]{7} feat: b, a new file"), buf
 os.write(fd, b"\x04")
-_, status = os.waitpid(pid, 0)
+status, more = ptyrun.finish(pid, fd, buf)
+buf += more
 log = git("log", "--format=%s", "-3").split("\n")
 assert log[:3] == ["feat: b, a new file", "fix: a says two", "start"], log
 assert "a.txt" in git("show", "--name-only", "--format=", "HEAD~1") and "b.txt" not in git("show", "--name-only", "--format=", "HEAD~1")
