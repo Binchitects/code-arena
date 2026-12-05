@@ -199,17 +199,22 @@ impl Drop for Job {
 mod tests {
     use super::*;
 
-    /// The limits hold in the program started, and it cannot raise them again.
+    /// The limits hold in the program started, and it cannot raise them again. The file size is told by writing
+    /// past it: `ulimit -f` counts blocks of 512 bytes in one shell and of 1024 in another (macOS's `sh`).
     #[test]
     fn a_limited_program_has_its_limits() {
+        let dir = tempfile::tempdir().expect("dir");
         let limits = Limits { file_size: 4096, open_files: 32, ..Limits::default() };
         let mut cmd = std::process::Command::new("sh");
-        cmd.args(["-c", "ulimit -f; ulimit -n; ulimit -c; ulimit -n 64 2>/dev/null && echo raised || echo held"]);
+        cmd.current_dir(dir.path()).args([
+            "-c",
+            "(dd if=/dev/zero of=big bs=1024 count=8) 2>/dev/null; wc -c < big | tr -d ' '; ulimit -n; ulimit -c; \
+             ulimit -n 64 2>/dev/null && echo raised || echo held",
+        ]);
         limit(&mut cmd, &limits, None);
         let out = cmd.output().expect("sh");
         let text = String::from_utf8_lossy(&out.stdout);
-        // ulimit -f counts blocks of 512 bytes.
-        assert_eq!(text.lines().collect::<Vec<_>>(), ["8", "32", "0", "held"], "{text}");
+        assert_eq!(text.lines().collect::<Vec<_>>(), ["4096", "32", "0", "held"], "{text}");
     }
 
     /// A file named by a contained program is opened only where it is a regular file: a pipe is refused at once
