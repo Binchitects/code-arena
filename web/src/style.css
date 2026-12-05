@@ -192,7 +192,72 @@ pre {
   margin: 6px 0;
 }
 
-.tools li.failed .tool-name {
+.tools li.failed .tool-name,
+.tool-head.failed .tool-name,
+.tool-head.failed .mark {
+  color: var(--danger);
+}
+
+/* The call that runs, said live in its line; the failures pinned under a closed line. */
+.tools-line .live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 6px;
+}
+
+.tools.pinned {
+  margin-top: 0;
+}
+
+.tool-head .mark {
+  width: 12px;
+  text-align: center;
+}
+
+.hidden-calls {
+  font-size: 12px;
+  margin: 4px 0;
+}
+
+button.link {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+/* The Commands list over the box. */
+.commands {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+.commands .command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  background: none;
+  padding: 3px 0;
+  color: inherit;
+  text-align: left;
+}
+
+.commands .command .subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.commands li.failed .mark {
   color: var(--danger);
 }
 

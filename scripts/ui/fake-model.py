@@ -12,17 +12,23 @@
 # "kebab test" adds a test to the heck crate's src/kebab.rs and "misspell" breaks its build (scripts/ui/journey.sh),
 # "slow edit" writes for 8 seconds, then edits src/main.rs as "edit" does,
 # "build" runs a command with no time limit (some seconds of output; its end is answered with a line),
+# "fail" runs a command that fails (exit code 3), "mixed" is a turn of six steps, some of calls only (a read, a
+# search, two commands, the second failing, an edit and a check),
 # "persian" answers in right-to-left and mixed text,
 # "think" thinks for some seconds before it answers (with its usage), "long code" answers a block of 300 lines,
+# "halfway" is a turn whose second and third steps are calls only (a file written, then a 60 s command, there to
+# be stopped: a turn stopped in a step of calls only),
 # "longturn N" (scripts/ui/perf.sh longturn) is one turn of N steps: each a paragraph and one call (run_shell of
-# echo or ls, read_file, a small write_file in turn), the last step its answer,
+# echo or ls, read_file, a small write_file in turn), the last step its answer; "longturn N calls" the same with a
+# paragraph only every tenth step (the others calls only, so they join the line of the step before them),
 # anything else streams a Markdown answer with a code block. A tool's
 # result is answered with a short line, so each turn ends.
 #
-# A long turn's steps are counted in the calls' ids (lt-STEP-N), so a compaction of the turn's earlier steps does not
-# lose the count. Each request of it is logged as a JSON line in /tmp/longturn.jsonl (when it came, when the answer
-# began and ended, the request's bytes and messages); while /tmp/longturn.hold holds a step's number, the request for
-# that step waits (its number written to /tmp/longturn.held) until the file says another or is gone.
+# A long turn's steps are counted in the calls' ids (lt-STEP-N, lc-STEP-N for "calls"), so a compaction of the
+# turn's earlier steps does not lose the count. Each request of it is logged as a JSON line in /tmp/longturn.jsonl
+# (when it came, when the answer began and ended, the request's bytes and messages); while /tmp/longturn.hold holds a
+# step's number, the request for that step waits (its number written to /tmp/longturn.held) until the file says
+# another or is gone.
 import http.server
 import json
 import sys
@@ -36,6 +42,19 @@ LT_LOG, LT_HOLD, LT_HELD = "/tmp/longturn.jsonl", "/tmp/longturn.hold", "/tmp/lo
 LT_WORDS = ("Next I check what the last call showed against what the task asks, so that the change stays small and "
             "each file keeps its own shape. The output looked as expected, nothing failed, and the folder still holds "
             "the same files as before. I will look once more before I change anything else in it.")
+
+
+# "mixed": a turn of steps with words and steps of calls only (whose calls join the line before them), a failing
+# command among them: each step's words (empty: none), its tool and its arguments.
+MIXED = [
+    ("I'll read the cart first.", "read_file", {"path": "src/main.rs"}),
+    ("", "grep", {"pattern": "fn", "path": "src"}),
+    ("", "run_shell", {"command": "ls src"}),
+    ("", "run_shell", {"command": "echo 'test cart::total ... FAILED' >&2; exit 101"}),
+    ("The test fails; I'll change the greeting and check again.", "edit_file",
+     {"path": "src/main.rs", "old_string": "\"hello\"", "new_string": "\"hello, cart\""}),
+    ("", "run_shell", {"command": "echo checked"}),
+]
 
 
 def lt_hold(step):
@@ -53,12 +72,23 @@ def lt_hold(step):
     return True
 
 
-def lt_step(step, total):
-    """A long turn's step: its paragraph, then its call (or, the last step, its answer)."""
+# "halfway": a step with words and a read, then two of calls only: a file written and a command to stop.
+HALFWAY = [
+    ("I'll read the cart, then note what I find.", "read_file", {"path": "src/main.rs"}),
+    ("", "write_file", {"path": "notes/halfway.md", "content": "# Halfway\n\nThe cart was read.\n"}),
+    ("", "run_shell", {"command": "sleep 60; echo slept"}),
+]
+
+
+def lt_step(step, total, calls=False):
+    """A long turn's step: its paragraph, then its call (or, the last step, its answer). With `calls`, only every
+    tenth step has a paragraph."""
     if step >= total:
         return f"All {total} steps are done: the folder was listed, src/main.rs read and steps.md written.", None
     words = LT_WORDS[: 200 + (step * 37) % 200]
     words = f"Step {step}. " + words[: words.rfind(" ")] + "."
+    if calls and step % 10 != 1:
+        words = ""
     kind = step % 3
     if kind == 1:
         cmd = "ls -la" if step % 2 == 0 else f"echo step {step}"
@@ -187,21 +217,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         system = json.dumps(body["messages"][:1])
         lt = None
         if last["role"] == "user" and text.startswith("longturn"):
-            lt = (1, int((text.split() + ["300"])[1]))
-        elif last["role"] == "tool" and (last.get("tool_call_id") or "").startswith("lt-"):
-            _, k, total = last["tool_call_id"].split("-")
-            lt = (int(k) + 1, int(total))
+            lt = (1, int((text.split() + ["300"])[1]), "lc" if "calls" in text.split()[2:] else "lt")
+        elif last["role"] == "tool" and (last.get("tool_call_id") or "")[:3] in ("lt-", "lc-"):
+            kind, k, total = last["tool_call_id"].split("-")
+            lt = (int(k) + 1, int(total), kind)
         if lt:
-            step, total = lt
+            step, total, kind = lt
             came = time.time()
             lt_hold(step)
             began = time.time()
-            words, tool = lt_step(step, total)
-            for word in words.split(" "):
+            words, tool = lt_step(step, total, kind == "lc")
+            for word in words.split(" ") if words else []:
                 ev({"content": word + " "})
                 time.sleep(0.004)
             if tool:
-                ev({"tool_calls": [{"index": 0, "id": f"lt-{step}-{total}", "function": {
+                ev({"tool_calls": [{"index": 0, "id": f"{kind}-{step}-{total}", "function": {
                     "name": tool[0], "arguments": json.dumps(tool[1])}}]}, "tool_calls")
             else:
                 ev({}, "stop")
@@ -237,6 +267,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 ev({"content": word + " "})
                 time.sleep(0.2)
             ev({}, "stop")
+        elif last["role"] == "tool" and (last.get("tool_call_id") or "")[:3] in ("mx-", "hw-"):
+            # "mixed", "halfway": the next of its steps, each call's id its step's number.
+            kind, k = last["tool_call_id"].split("-")
+            script = MIXED if kind == "mx" else HALFWAY
+            step = int(k) + 1
+            if step < len(script):
+                words, name, args = script[step]
+                if words:
+                    ev({"content": words})
+                ev({"tool_calls": [{"index": 0, "id": f"{kind}-{step}", "function": {"name": name, "arguments": json.dumps(args)}}]}, "tool_calls")
+            else:
+                ev({"content": "The cart's total is fixed; one check failed, and it is said above." if kind == "mx" else "Noted."})
+                ev({}, "stop")
         elif last["role"] == "tool" or text.startswith("(Code Arena: the person changed the mode"):
             ev({"content": "Done."})
             ev({}, "stop")
@@ -249,6 +292,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 ev({"content": f"Reading the code, part {i}. "})
                 time.sleep(1)
             call("edit_file", {"path": "src/main.rs", "old_string": "\"hello\"", "new_string": "\"hello, world\""})
+        elif "halfway" in text:
+            words, name, args = HALFWAY[0]
+            ev({"content": words})
+            ev({"tool_calls": [{"index": 0, "id": "hw-0", "function": {"name": name, "arguments": json.dumps(args)}}]}, "tool_calls")
+        elif "mixed" in text:
+            words, name, args = MIXED[0]
+            ev({"content": words})
+            ev({"tool_calls": [{"index": 0, "id": "mx-0", "function": {"name": name, "arguments": json.dumps(args)}}]}, "tool_calls")
+        elif "fail" in text:
+            ev({"content": "Running the check."})
+            call("run_shell", {"command": "echo checking; echo 'error: the total is off by one' >&2; exit 3"})
         elif "slowly" in text:
             # Lines that come over a while, as a long run's: its output grows while it is watched.
             for i in range(1, 41):

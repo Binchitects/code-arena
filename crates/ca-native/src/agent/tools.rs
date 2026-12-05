@@ -1,21 +1,33 @@
-//! An answer's calls, each a card that opens, as VS Code's chat draws a tool's run: its tool's icon, its title and
-//! main argument, and where it stands ("Waiting for you", "Running" with its seconds and a bar, "Not allowed",
-//! "Failed", "Interrupted", or its count and time). Opened, it says what it was asked with and what it gave. Ended calls
-//! in a row fold into one line ("Used 5 tools · read_file ×3, grep, run_shell"), and a read or an edit has a chip of
-//! its file under it. What each says is worked out in `calls.rs`.
+//! A step's calls, as `codeArena.chat.toolCalls` says (`calls::Mode`). Collapsed (the default), they are one line
+//! under the step's words: what they did in the web's words ("Ran 3 commands, read 4 files, edited cart.rs · 1
+//! failed"), or one call's own line ("Ran cargo test · exit 1 · 12.4s"), the call that runs live ("Running cargo
+//! test · 12s"), a chip for each file its edits changed (it opens the compare) and a terminal icon to the Commands
+//! list of the Tasks view; under it the calls that failed or were not allowed, pinned as their heads. Steps of calls
+//! only right after it join it, so a run of them is one line. Opened (a click, Enter or Space), the line shows each
+//! call's card. Expanded, the lines are open; hidden, none is drawn but the failures, and a line under the turn opens
+//! the Commands list. A call that waits for the person is drawn by itself, under its question, in every mode.
+//!
+//! A card is drawn as VS Code's chat draws a tool's run: its tool's icon, its title and main argument, and where it
+//! stands ("Waiting for you", "Running" with its seconds and a bar, "Not allowed", "Failed", "Interrupted", or its
+//! count and time). Opened, it says what it was asked with and what it gave; a read or an edit has a chip of its file
+//! under it, an edit its diff. What is open is kept in the step's signals (`Answer::open`, `Answer::cards`), so it is
+//! as it was left when the step is let go and drawn again. What each says is worked out in `calls.rs`.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use floem::AnyView;
 use floem::IntoView;
 use floem::reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
-use floem::views::{Decorators, dyn_container, dyn_stack, empty, h_stack, label, v_stack, v_stack_from_iter};
+use floem::views::{
+    Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, v_stack, v_stack_from_iter,
+};
 use serde_json::Value;
 
-use super::calls::{self, Chip, Group, Shown, State};
+use super::calls::{self, Chip, Group, Mode, Shown, State};
 use crate::icons::icon;
-use crate::model::{Answer, Kind, Progress, Tool};
+use crate::model::{Answer, Item, Kind, Progress, Tool};
 use crate::state::{Send, Ui};
 use crate::widgets::{MONO_FONT, bold, caps};
 
@@ -25,25 +37,143 @@ const BAR_AFTER: Duration = Duration::from_millis(1500);
 /// The most lines of a result's places or rows drawn.
 const MOST_ROWS: usize = 200;
 
-/// An answer's calls: their groups, each a card or a folded line.
-pub(super) fn list(ui: Ui, send: Send, tools: RwSignal<Vec<Tool>>) -> impl IntoView {
-    let running = ui.running;
-    let groups = create_memo(move |_| tools.with(|ts| calls::groups(ts, running.get())));
-    let tick = clock(ui, tools);
+/// Expand Tool Calls, Collapse Tool Calls: the chat's lines of calls all opened or all closed, until the setting
+/// changes.
+pub const EXPAND: &str = "codeArena.chat.expandToolCalls";
+pub const COLLAPSE: &str = "codeArena.chat.collapseToolCalls";
+
+/// How the chat shows its calls in a window: `codeArena.chat.toolCalls`, or what Expand or Collapse Tool Calls chose
+/// since that setting was last what it is.
+#[derive(Clone, Copy)]
+pub(crate) struct Showing {
+    setting: Memo<Value>,
+    chosen: RwSignal<Option<(Mode, Value)>>,
+    mode: Memo<Mode>,
+}
+
+impl crate::ext::State for Showing {
+    fn new(ui: Ui) -> Showing {
+        let setting = crate::settings::memo(ui, "codeArena.chat.toolCalls", || None);
+        let chosen = ui.scope.create_rw_signal(None::<(Mode, Value)>);
+        let mode = ui.scope.create_memo(move |_| {
+            let now = setting.get();
+            match chosen.get() {
+                Some((m, at)) if at == now => m,
+                _ => Mode::of(&now),
+            }
+        });
+        Showing { setting, chosen, mode }
+    }
+}
+
+/// How the chat shows its calls now (followed).
+pub(crate) fn mode(ui: Ui) -> Memo<Mode> {
+    ui.state::<Showing>().mode
+}
+
+/// The steps of the thread's turns that have something under them, worked out once in a walk of the thread as it
+/// changes, not by each step drawn (each would walk it): `under`, those with what is under a turn (its last step once
+/// it is over, as `diffs::last_answer` and `rating::last_of_turn` say); `feet`, each turn's last step drawn as a step
+/// of its own (no step after it but those that join a line), which has the hidden line under it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Ends {
+    pub under: std::collections::HashSet<u64>,
+    pub feet: std::collections::HashSet<u64>,
+}
+
+impl Ends {
+    /// Of the thread's items, while a turn runs (`busy`) or not. Each step's `follows` is followed.
+    pub fn of(items: &[Item], busy: bool) -> Ends {
+        let mut ends = Ends::default();
+        // Walked from the end: whether a step (of each kind) was seen since the turn's end, and whether the turn
+        // walked is the last (it runs while `busy`).
+        let (mut answer, mut rated, mut lead, mut last_turn) = (false, false, false, true);
+        for i in items.iter().rev() {
+            if i.begins_turn() {
+                (answer, lead, last_turn) = (false, false, false);
+            }
+            if matches!(&i.kind, Kind::User(q) if !q.taken_in && !q.note) {
+                rated = false;
+            }
+            let Kind::Assistant(a) = &i.kind else { continue };
+            if (!answer && (!busy || !last_turn)) || (!busy && !rated) {
+                ends.under.insert(i.id);
+            }
+            if !lead && !a.follows.get() {
+                ends.feet.insert(i.id);
+                lead = true;
+            }
+            (answer, rated) = (true, true);
+        }
+        ends
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Thread {
+    ends: Memo<Ends>,
+}
+
+impl crate::ext::State for Thread {
+    fn new(ui: Ui) -> Thread {
+        Thread { ends: ui.scope.create_memo(move |_| ui.items.with(|l| Ends::of(l, ui.running.get()))) }
+    }
+}
+
+/// The thread's `Ends`, followed.
+pub(super) fn ends(ui: Ui) -> Memo<Ends> {
+    ui.state::<Thread>().ends
+}
+
+/// Expand or Collapse Tool Calls: the mode chosen until the setting changes, and every line of the thread as it says
+/// (what the person opened or closed is forgotten).
+pub(crate) fn choose(ui: Ui, m: Mode) {
+    let s = ui.state::<Showing>();
+    s.chosen.set(Some((m, s.setting.get_untracked())));
+    ui.items.with_untracked(|l| {
+        for i in l {
+            if let Kind::Assistant(a) = &i.kind
+                && a.open.with_untracked(Option::is_some)
+            {
+                a.open.set(None);
+            }
+        }
+    });
+}
+
+/// A step's calls: its line (none when its calls join the line of the step before it), each call that waits by
+/// itself, its sub-agents' lines.
+pub(super) fn list(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
+    let (running, mode) = (ui.running, mode(ui));
+    let tools = answer.tools;
+    let groups = create_memo(move |_| {
+        let joins = answer.follows.get();
+        tools.with(|ts| calls::groups(ts, running.get(), joins))
+    });
+    // A waiting call's card has no clock: it does not run.
+    let still = create_rw_signal_here(0u64);
+    // Hidden, a sub-agent's line or crew is not drawn either (the Tasks view lists them) unless one of its calls failed,
+    // was not allowed or waits, or the step was shown in chat (`calls::group_shown`).
+    let hidden = move |g: Group| {
+        create_memo(move |_| !tools.with(|ts| calls::group_shown(ts, g, running.get(), mode.get(), answer.open.get())))
+    };
     dyn_stack(
         move || groups.get(),
         |g: &Group| match g {
-            Group::One(n) => (*n, 0u8),
-            Group::Fold { start, .. } => (*start, 1),
+            Group::Line => (usize::MAX, 3u8),
+            Group::One(n) => (*n, 0),
             Group::Crew { start, .. } => (*start, 2),
         },
         move |g| match g {
+            Group::Line => line(ui, send.clone(), answer).into_any(),
             // A sub-agent's call is a line of its own, that opens it in the Tasks view.
             Group::One(n) if tools.with_untracked(|ts| ts.get(n).is_some_and(|t| t.name == "task")) => {
-                crate::tasks_panel::line(ui, send.clone(), tools, n).into_any()
+                let hidden = hidden(g);
+                container(crate::tasks_panel::line(ui, send.clone(), tools, n))
+                    .style(move |s| s.width_full().min_width(0.0).apply_if(hidden.get(), |s| s.hide()))
+                    .into_any()
             }
-            Group::One(n) => card(ui, send.clone(), tools, n, tick).into_any(),
-            Group::Fold { start, .. } => fold(ui, send.clone(), tools, groups, start, tick).into_any(),
+            Group::One(n) => card(ui, send.clone(), tools, n, still, answer.cards).into_any(),
             Group::Crew { start, .. } => {
                 let len = create_memo(move |_| {
                     groups.with(|gs| {
@@ -55,31 +185,164 @@ pub(super) fn list(ui: Ui, send: Send, tools: RwSignal<Vec<Tool>>) -> impl IntoV
                             .unwrap_or(0)
                     })
                 });
-                crate::tasks_panel::crew(ui, send.clone(), tools, start, len).into_any()
+                let hidden = create_memo(move |_| {
+                    let g = Group::Crew { start, len: len.get() };
+                    !tools.with(|ts| calls::group_shown(ts, g, running.get(), mode.get(), answer.open.get()))
+                });
+                container(crate::tasks_panel::crew(ui, send.clone(), tools, start, len))
+                    .style(move |s| s.width_full().min_width(0.0).apply_if(hidden.get(), |s| s.hide()))
+                    .into_any()
             }
         },
     )
     .style(|s| s.flex_col().gap(6.0).width_full().min_width(0.0))
 }
 
-/// A count that moves while one of the calls runs, and stands still otherwise. Its signals are the view's, gone with
-/// it (a step is built again each time it is let go and drawn again): a timer still pending then finds them gone and
-/// stops.
-fn clock(ui: Ui, tools: RwSignal<Vec<Tool>>) -> RwSignal<u64> {
+/// Whether a step's calls draw anything: none when it made none, or all of them are in the line of the step it
+/// joins; or (hidden) its line shows nothing and pins nothing, its sub-agents' lines are not drawn and nothing waits.
+pub(super) fn draws(ui: Ui, answer: Answer) -> bool {
+    let (running, mode, open) = (ui.running.get(), mode(ui).get(), answer.open.get());
+    let joins = answer.follows.get();
+    answer.tools.with(|ts| {
+        calls::groups(ts, running, joins).into_iter().any(|g| {
+            // A line's calls' states, of its own calls and those that join it, read only when it is not drawn
+            // itself (hidden): what it pins then.
+            let mut line = Vec::new();
+            if g == Group::Line && !calls::shows(mode, open).0 {
+                let mut of = |ts: &[Tool]| {
+                    line.extend(ts.iter().filter(|t| calls::in_line(t, running)).map(|t| calls::state(t, running)))
+                };
+                of(ts);
+                answer.joined.with(|j| j.iter().for_each(|a| a.tools.with(|ts| of(ts))));
+            }
+            calls::group_draws(ts, g, &line, running, mode, open)
+        })
+    })
+}
+
+/// Whether an item of the thread is drawn at all: every one but a step whose calls are all in the line of the step
+/// before it, that says nothing itself and draws no call by itself (its views would be an empty row and a gap). The
+/// agent's question (an approval) and a call that waits are always drawn, in every mode. A step that joins a line
+/// and is its turn's last, once the turn is over, is drawn too: what is under a turn (the files it changed, its
+/// rating) is under it.
+pub(super) fn drawn(ui: Ui, item: &Item) -> bool {
+    let Kind::Assistant(a) = &item.kind else { return true };
+    // Read first: a step that joins none (any step being written) reads nothing more, so its words streamed are not
+    // followed here.
+    if !a.follows.get() {
+        return true;
+    }
+    let says = a.text.with(|t| !t.trim().is_empty())
+        || a.reasoning.with(|r| !r.is_empty())
+        || a.notices.with(|n| !n.is_empty())
+        || a.usage.with(Option::is_some);
+    if says || draws(ui, *a) {
+        return true;
+    }
+    ends(ui).with(|e| e.under.contains(&item.id))
+}
+
+/// Whether a step says anything of its own (words, thinking): one that says nothing may join the line of the step
+/// before it. Only what the session keeps of a step counts (a notice over it is not kept), so a turn's lines are the
+/// same as it streams and read back.
+fn says(a: &Answer) -> bool {
+    a.text.with_untracked(|t| !t.trim().is_empty()) || a.reasoning.with_untracked(|r| !r.is_empty())
+}
+
+/// Whether an item is one the session does not keep in the thread it gives back (the agent's question, a notice of
+/// its own, a request waiting to be sent): a line goes on past it, as it would read back, where it is not there.
+fn passed_over(i: &Item) -> bool {
+    matches!(i.kind, Kind::Ask { .. } | Kind::Notice(_) | Kind::Queued { .. })
+}
+
+/// The step whose line the calls of a step that says nothing at `at` would join: the step before it (past what the
+/// session does not keep) when that one made calls, or the step it joins.
+pub(super) fn lead_before(items: &[Item], at: usize) -> Option<usize> {
+    let mut lead = items[..at].iter().rposition(|i| !passed_over(i))?;
+    loop {
+        let Kind::Assistant(b) = &items[lead].kind else { return None };
+        if b.tools.with_untracked(Vec::is_empty) {
+            return None;
+        }
+        if !b.follows.get_untracked() {
+            return Some(lead);
+        }
+        lead = items[..lead].iter().rposition(|i| !passed_over(i))?;
+    }
+}
+
+/// The lines of the whole thread worked out again (`calls::leads`), after it was made again or had earlier turns put
+/// before it: each step that joins the line before it is marked so, and each line's leader told the steps that join
+/// it. Set only where it changes.
+pub(super) fn join_all(items: &[Item]) {
+    let shapes: Vec<calls::Shape> = items
+        .iter()
+        .map(|i| match &i.kind {
+            Kind::Assistant(a) => calls::Shape {
+                step: true,
+                says: says(a),
+                calls: a.tools.with_untracked(|t| !t.is_empty()),
+                passed: false,
+            },
+            _ => calls::Shape { passed: passed_over(i), ..calls::Shape::default() },
+        })
+        .collect();
+    let leads = calls::leads(&shapes);
+    let mut joined: Vec<Vec<Answer>> = vec![Vec::new(); items.len()];
+    for (n, lead) in leads.iter().enumerate() {
+        if let (Some(l), Kind::Assistant(a)) = (lead, &items[n].kind) {
+            joined[*l].push(*a);
+        }
+    }
+    for (n, i) in items.iter().enumerate() {
+        if let Kind::Assistant(a) = &i.kind {
+            if a.follows.get_untracked() != leads[n].is_some() {
+                a.follows.set(leads[n].is_some());
+            }
+            if a.joined.with_untracked(|j| *j != joined[n]) {
+                a.joined.set(std::mem::take(&mut joined[n]));
+            }
+        }
+    }
+}
+
+/// A step's first call came: when the step says nothing and the step before it (past the agent's question or a
+/// notice: `lead_before`) made calls, its calls join that step's line (or the line that one joins).
+fn join(ui: Ui, answer: Answer) {
+    if says(&answer) {
+        return;
+    }
+    let lead = ui.items.with_untracked(|l| {
+        let at = l.iter().rposition(|i| matches!(&i.kind, Kind::Assistant(a) if *a == answer))?;
+        match &l[lead_before(l, at)?].kind {
+            Kind::Assistant(b) => Some(*b),
+            _ => None,
+        }
+    });
+    if let Some(lead) = lead {
+        answer.follows.set(true);
+        lead.joined.update(|j| j.push(answer));
+    }
+}
+
+/// A count that moves while one of the line's calls runs, and stands still otherwise. Its signals are the view's,
+/// gone with it (a step is built again each time it is let go and drawn again): a timer still pending then finds them
+/// gone and stops.
+fn clock(ui: Ui, busy: Memo<bool>) -> RwSignal<u64> {
     let tick = create_rw_signal_here(0u64);
     let generation = create_rw_signal_here(0u64);
-    let busy = move || {
-        ui.running.get_untracked() && tools.with_untracked(|ts| ts.iter().any(|t| t.began.is_some() && !t.done))
-    };
-    fn go(ui: Ui, tick: RwSignal<u64>, generation: RwSignal<u64>, g: u64, busy: impl Fn() -> bool + Copy + 'static) {
+    fn go(ui: Ui, tick: RwSignal<u64>, generation: RwSignal<u64>, g: u64, busy: Memo<bool>) {
         crate::anim::after(ui, 1, move || {
-            if generation.try_get_untracked() == Some(g) && busy() && tick.try_update(|n| *n += 1).is_some() {
+            if generation.try_get_untracked() == Some(g)
+                && busy.try_get_untracked() == Some(true)
+                && tick.try_update(|n| *n += 1).is_some()
+            {
                 go(ui, tick, generation, g, busy);
             }
         });
     }
     create_effect(move |was: Option<bool>| {
-        let now = ui.running.get() && tools.with(|ts| ts.iter().any(|t| t.began.is_some() && !t.done));
+        let now = busy.get();
         if now && was != Some(true) {
             generation.update(|g| *g += 1);
             go(ui, tick, generation, generation.get_untracked(), busy);
@@ -89,54 +352,278 @@ fn clock(ui: Ui, tools: RwSignal<Vec<Tool>>) -> RwSignal<u64> {
     tick
 }
 
-/// A folded run of ended calls: its line, and its cards when opened.
-fn fold(
-    ui: Ui,
-    send: Send,
-    tools: RwSignal<Vec<Tool>>,
-    groups: Memo<Vec<Group>>,
-    start: usize,
-    tick: RwSignal<u64>,
-) -> impl IntoView {
-    let t = ui.colors;
-    let open = create_rw_signal_here(false);
-    let len = create_memo(move |_| {
-        groups.with(|gs| {
-            gs.iter()
-                .find_map(|g| match g {
-                    Group::Fold { start: s, len } if *s == start => Some(*len),
-                    _ => None,
-                })
-                .unwrap_or(0)
+/// A step's line of calls (and those of the steps that join it): its words, the call running live, its chips and the
+/// terminal icon; under it, while closed, the calls pinned, and while open every call's card.
+///
+/// It keeps where each of its calls is and the little it says of it (`calls::Fact`), not the calls: a call that
+/// changes is not copied with all the others, and only the call that runs is read again at the clock's ticks.
+fn line(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
+    let (t, running, mode) = (ui.colors, ui.running, mode(ui));
+    let parts = create_memo(move |_| {
+        let mut all = vec![answer];
+        answer.joined.with(|j| all.extend_from_slice(j));
+        all
+    });
+    // The line's calls: where each is (its step's place in `parts`, its place there), and what the line says of it.
+    let facts = create_memo(move |_| {
+        let r = running.get();
+        let (mut keys, mut facts): (Vec<(usize, usize)>, Vec<calls::Fact>) = (Vec::new(), Vec::new());
+        parts.with(|ps| {
+            for (p, a) in ps.iter().enumerate() {
+                a.tools.with(|ts| {
+                    for (n, c) in ts.iter().enumerate().filter(|(_, c)| calls::in_line(c, r)) {
+                        keys.push((p, n));
+                        facts.push(calls::Fact::of(c, r));
+                    }
+                });
+            }
+        });
+        (keys, facts)
+    });
+    let busy = create_memo(move |_| facts.with(|(_, fs)| fs.iter().any(|f| f.state == State::Running)));
+    let tick = clock(ui, busy);
+    // What it did and where it stands: worked out again as its calls change, not at the clock's ticks.
+    let said = create_memo(move |_| {
+        facts.with(|(ks, fs)| match ks.as_slice() {
+            [k] => read(parts, *k, |c| calls::said_of(fs, Some(c))).unwrap_or_default(),
+            _ => calls::said_of(fs, None),
         })
     });
-    let line = create_memo(move |_| {
-        let n = len.get();
-        tools.with(|ts| ts.get(start..start + n).map(calls::fold_line).unwrap_or_default())
+    // The call that runs, live ("Running cargo test · 12s"): it alone is read at each tick.
+    let live = create_memo(move |_| {
+        let first = facts.with(|(ks, fs)| fs.iter().position(|f| f.state == State::Running).map(|i| ks[i]))?;
+        tick.with(|_| ());
+        read(parts, first, |c| {
+            let secs = c.began.map_or(0, |b| b.elapsed().as_secs());
+            facts.with_untracked(|(_, fs)| calls::live_of(fs, Some(c), secs))
+        })
+        .flatten()
     });
-    let failed = create_memo(move |_| {
-        let n = len.get();
-        tools.with(|ts| ts.iter().skip(start).take(n).any(|t| t.done && !t.ok))
+    let shown = create_memo(move |_| calls::shows(mode.get(), answer.open.get()));
+    // A line of one call that failed says so itself ("Ran make · exit 2"): its card is pinned only while the line is
+    // not drawn (hidden).
+    let pins = create_memo(move |_| {
+        let drawn = shown.get().0;
+        facts.with(|(ks, fs)| {
+            let states: Vec<State> = fs.iter().map(|f| f.state).collect();
+            calls::pinned_of(&states, drawn).into_iter().map(|i| ks[i]).collect::<Vec<_>>()
+        })
     });
-    v_stack((
-        h_stack((
-            dyn_container(move || open.get(), |o| icon(if o { "chevron-down" } else { "chevron-right" }, 16.0)),
-            icon("tools", 14.0),
-            label(move || line.get()).style(|s| s.text_ellipsis().min_width(0.0)),
-            icon("error", 14.0).style(move |s| s.color(t.get().error).apply_if(!failed.get(), |s| s.hide())),
-        ))
-        .on_click_stop(move |_| open.update(|o| *o = !*o))
-        .style(move |s| {
-            s.gap(6.0).items_center().color(t.get().desc).cursor(CursorStyle::Pointer).selectable(false).min_width(0.0)
+    // The edits that went well, and the files they changed (their diffs come with their ends).
+    let edits = create_memo(move |_| {
+        facts.with(|(ks, fs)| {
+            ks.iter()
+                .zip(fs)
+                .filter(|(_, f)| f.state == State::Done && matches!(f.name.as_str(), "edit_file" | "write_file"))
+                .map(|(k, _)| *k)
+                .collect::<Vec<_>>()
+        })
+    });
+    let chips = create_memo(move |_| {
+        edits.with(|es| {
+            let diffs: Vec<std::rc::Rc<crate::model::EditDiff>> = es
+                .iter()
+                .filter_map(|k| {
+                    let a = parts.with_untracked(|ps| ps.get(k.0).copied())?;
+                    a.tools.with_untracked(|ts| ts.get(k.1).and_then(|c| c.diff.clone()))
+                })
+                .collect();
+            super::diffs::totals_of(diffs.iter().map(|d| &**d))
+        })
+    });
+    // The icon: the tool's for one call, else a line's; and the first command, for the terminal icon.
+    let one = create_memo(move |_| {
+        facts.with(|(_, fs)| if let [f] = fs.as_slice() { calls::icon_of(&f.name) } else { "tools" })
+    });
+    let command = create_memo(move |_| {
+        facts.with(|(ks, fs)| {
+            ks.iter().zip(fs).find(|(_, f)| matches!(f.name.as_str(), "run_shell" | "run_steps")).map(|(k, _)| *k)
+        })
+    });
+    // Failed: a call of the line failed or was not allowed (one interrupted is only counted in its words).
+    let failed = create_memo(move |_| facts.with(|(_, fs)| fs.iter().any(|f| calls::pins(f.state))));
+    let toggle = move || {
+        let (_, open) = shown.get_untracked();
+        answer.open.set(Some(!open));
+    };
+    let live_view = dyn_container(
+        move || live.with(Option::is_some),
+        move |on| {
+            if !on {
+                return empty().into_any();
+            }
+            h_stack((
+                crate::widgets::spin::spinner(
+                    14.0,
+                    move || (!crate::accessibility::still(ui)).then(|| tick.get()),
+                    move || t.get().icon,
+                ),
+                label(move || live.get().unwrap_or_default())
+                    .style(|s| s.text_ellipsis().min_width(0.0).flex_shrink(1.0_f32)),
+            ))
+            .style(|s| s.gap(4.0).items_center().min_width(0.0).flex_shrink(1.0_f32))
+            .into_any()
+        },
+    )
+    .style(|s| s.min_width(0.0).flex_shrink(1.0_f32));
+    let chip_send = send.clone();
+    let chip_row = dyn_stack(
+        move || chips.get(),
+        |c: &super::diffs::Total| (c.path.clone(), c.added, c.removed),
+        move |c| edit_chip(ui, chip_send.clone(), c),
+    )
+    // Cut well before the line's words, which say what the calls did: its files' names, down to their counts.
+    .style(|s| s.gap(4.0).min_width(0.0).flex_shrink(16.0_f32));
+    let to_commands = crate::widgets::tip::tooltip(
+        terminal_icon(ui, move || {
+            if let Some((p, n)) = command.get_untracked()
+                && let Some(a) = parts.with_untracked(|ps| ps.get(p).copied())
+            {
+                super::activity::show(ui, a, n);
+            }
         }),
-        dyn_stack(
-            move || if open.get() { (start..start + len.get()).collect::<Vec<_>>() } else { vec![] },
-            |n: &usize| *n,
-            move |n| card(ui, send.clone(), tools, n, tick),
-        )
-        .style(|s| s.flex_col().gap(6.0).padding_left(20.0).width_full().min_width(0.0)),
+        || label(|| "Show in Commands"),
+    )
+    .style(move |s| s.apply_if(command.with(Option::is_none), |s| s.hide()));
+    let head = h_stack((
+        dyn_container(move || shown.get().1, |o| icon(if o { "chevron-down" } else { "chevron-right" }, 16.0)),
+        dyn_container(move || one.get(), |name| icon(name, 14.0)),
+        // Cut, its words keep their start ("Read 1 file, e…"): some 6 px a letter, up to 96.
+        label(move || said.with(|w| w.0.clone())).style(move |s| {
+            let least = said.with(|w| (w.0.chars().count() as f64 * 6.0).min(96.0));
+            s.text_ellipsis()
+                .min_width(least)
+                .flex_shrink(1.0_f32)
+                .apply_if(said.with(|w| w.0.is_empty()), |s| s.hide())
+        }),
+        // Where it stands, drawn whole (its words are cut first): words and, when it failed, an icon, never a colour
+        // alone.
+        h_stack((
+            icon("error", 14.0).style(move |s| s.color(t.get().error).apply_if(!failed.get(), |s| s.hide())),
+            label(move || said.with(|w| if failed.get() { w.1.clone() } else { format!("\u{b7} {}", w.1) })),
+        ))
+        .style(move |s| {
+            s.gap(4.0).items_center().flex_shrink(0.0_f32).apply_if(said.with(|w| w.1.is_empty()), |s| s.hide())
+        }),
+        live_view,
+        chip_row,
+        empty().style(|s| s.flex_grow(1.0_f32)),
+        to_commands,
     ))
-    .style(|s| s.gap(6.0).width_full().min_width(0.0))
+    // Reached by the keys: Enter and Space are its click (Floem gives a focused view's click those keys).
+    .keyboard_navigable()
+    .class(crate::accessibility::FocusRow)
+    .on_click_stop(move |_| toggle())
+    .style(move |s| {
+        let c = t.get();
+        s.gap(6.0)
+            .items_center()
+            .min_height(22.0)
+            .padding_horiz(4.0)
+            .border_radius(4.0)
+            .width_full()
+            .min_width(0.0)
+            .color(c.desc)
+            .cursor(CursorStyle::Pointer)
+            .selectable(false)
+            .hover(|s| s.background(c.list_hover))
+            .apply_if(!shown.get().0, |s| s.hide())
+    });
+    // While open, every call's card; else those pinned. Built only for what is shown.
+    // A card is of the step at its place in the line when it is drawn: one made again there is another's card.
+    let body = dyn_stack(
+        move || {
+            let (drawn, open) = shown.get();
+            if drawn && open { facts.with(|(ks, _)| ks.clone()) } else { pins.get() }
+        },
+        |k: &(usize, usize)| *k,
+        move |(p, n)| {
+            let at = create_memo(move |_| parts.with(|ps| ps.get(p).copied()));
+            let send = send.clone();
+            dyn_container(
+                move || at.get(),
+                move |a| match a {
+                    Some(a) => card(ui, send.clone(), a.tools, n, tick, a.cards).into_any(),
+                    None => empty().into_any(),
+                },
+            )
+            .style(|s| s.width_full().min_width(0.0))
+        },
+    )
+    .style(move |s| {
+        s.flex_col().gap(6.0).padding_left(if shown.get().0 { 20.0 } else { 0.0 }).width_full().min_width(0.0)
+    });
+    v_stack((head, body)).style(|s| s.gap(6.0).width_full().min_width(0.0))
+}
+
+/// What `f` says of the call at `(p, n)` of a line's `parts` (tracked: that step's calls alone), none when it is gone.
+fn read<R>(parts: Memo<Vec<Answer>>, (p, n): (usize, usize), f: impl FnOnce(&Tool) -> R) -> Option<R> {
+    let a = parts.with_untracked(|ps| ps.get(p).copied())?;
+    a.tools.with(|ts| ts.get(n).map(f))
+}
+
+/// The terminal icon of a line or a command's card, to its row in the Commands list: reached by the keys as a row is
+/// (Enter and Space are its click), its ring the rows'.
+fn terminal_icon(ui: Ui, on: impl Fn() + 'static) -> impl IntoView {
+    let t = ui.colors;
+    container(icon("terminal", 16.0))
+        .keyboard_navigable()
+        .class(crate::accessibility::FocusRow)
+        .on_click_stop(move |_| on())
+        .style(move |s| {
+            let c = t.get();
+            s.width(22.0)
+                .height(22.0)
+                .items_center()
+                .justify_center()
+                .border_radius(5.0)
+                .color(c.icon)
+                .cursor(CursorStyle::Pointer)
+                .hover(|s| s.background(c.toolbar_hover))
+        })
+}
+
+/// A chip of a file a line's edits changed: its name and "+N −M"; it opens the agent's compare of it.
+fn edit_chip(ui: Ui, send: Send, f: super::diffs::Total) -> impl IntoView {
+    let t = ui.colors;
+    let name = f.path.rsplit('/').next().unwrap_or(&f.path).to_string();
+    let (plus, minus) = super::diffs::counts(f.added, f.removed);
+    let tip = format!("Compare {} ({})", calls::chip_words(&f), f.path);
+    // Cut, it keeps its icon and its counts (about 7 px a digit at its size, with its gaps, padding and border).
+    let least = 36.0 + 7.0 * (plus.chars().count() + minus.chars().count()) as f64;
+    crate::widgets::tip::tooltip(
+        h_stack((
+            icon(if f.created { "new-file" } else { "file" }, 12.0),
+            label(move || name.clone()).style(|s| s.text_ellipsis().min_width(0.0).flex_shrink(1.0_f32)),
+            label(move || plus.clone()).style(move |s| s.color(t.get().added_fg)),
+            label(move || minus.clone()).style(move |s| s.color(t.get().removed_fg)),
+        ))
+        .keyboard_navigable()
+        .class(crate::accessibility::FocusRow)
+        .on_click_stop({
+            let path = f.path.clone();
+            move |_| super::diffs::open_compare(ui, &send, &path, f.first)
+        })
+        .style(move |s| {
+            let c = t.get();
+            s.gap(4.0)
+                .items_center()
+                .min_width(0.0)
+                .font_size(12.0)
+                .padding_horiz(5.0)
+                .border(1.0)
+                .border_color(c.widget_border)
+                .border_radius(4.0)
+                .color(c.link)
+                .cursor(CursorStyle::Pointer)
+                .hover(|s| s.background(c.list_hover))
+        }),
+        move || {
+            let tip = tip.clone();
+            label(move || tip.clone())
+        },
+    )
+    .style(move |s| s.min_width(least).flex_shrink(1.0_f32))
 }
 
 /// A signal of the view being built (gone with it).
@@ -144,14 +631,21 @@ fn create_rw_signal_here<T: 'static>(v: T) -> RwSignal<T> {
     floem::reactive::create_rw_signal(v)
 }
 
-/// One call's card: its head, its bar while it runs, what it was asked with and gave when opened, and its file's
-/// chip under it.
-fn card(ui: Ui, send: Send, tools: RwSignal<Vec<Tool>>, n: usize, tick: RwSignal<u64>) -> impl IntoView {
+/// One call's card: its head, its bar while it runs, what it was asked with and gave when opened (its place in
+/// `opened`, its step's), and its file's chip under it.
+fn card(
+    ui: Ui,
+    send: Send,
+    tools: RwSignal<Vec<Tool>>,
+    n: usize,
+    tick: RwSignal<u64>,
+    opened: RwSignal<BTreeSet<usize>>,
+) -> impl IntoView {
     let t = ui.colors;
     let running = ui.running;
     let me = create_memo(move |_| tools.with(|ts| ts.get(n).cloned().unwrap_or_default()));
     let st = create_memo(move |_| me.with(|m| calls::state(m, running.get())));
-    let open = create_rw_signal_here(false);
+    let open = create_memo(move |_| opened.with(|o| o.contains(&n)));
     let shown = create_memo(move |_| open.get() || (st.get() == State::Waiting && me.with(calls::opens_while_waiting)));
     let elapsed = move || me.with(|m| m.began.map(|b| b.elapsed()).unwrap_or_default());
     let status = create_memo(move |_| {
@@ -162,6 +656,29 @@ fn card(ui: Ui, send: Send, tools: RwSignal<Vec<Tool>>, n: usize, tick: RwSignal
         me.with(|m| calls::status(m, s, elapsed().as_secs()))
     });
     let title = create_memo(move |_| me.with(|m| (m.name.clone(), calls::main_argument(m))));
+    let command = create_memo(move |_| me.with(|m| matches!(m.name.as_str(), "run_shell" | "run_steps")));
+    let toggle = move || {
+        opened.update(|o| {
+            if !o.remove(&n) {
+                o.insert(n);
+            }
+        })
+    };
+    let to_commands = crate::widgets::tip::tooltip(
+        terminal_icon(ui, move || {
+            let step = ui.items.with_untracked(|l| {
+                l.iter().find_map(|i| match &i.kind {
+                    Kind::Assistant(a) if a.tools == tools => Some(*a),
+                    _ => None,
+                })
+            });
+            if let Some(a) = step {
+                super::activity::show(ui, a, n);
+            }
+        }),
+        || label(|| "Show in Commands"),
+    )
+    .style(move |s| s.apply_if(!command.get(), |s| s.hide()));
     let head = h_stack((
         dyn_container(move || shown.get(), |o| icon(if o { "chevron-down" } else { "chevron-right" }, 16.0)),
         dyn_container(move || me.with(|m| calls::icon_of(&m.name)), |name| icon(name, 14.0)),
@@ -172,8 +689,11 @@ fn card(ui: Ui, send: Send, tools: RwSignal<Vec<Tool>>, n: usize, tick: RwSignal
         empty().style(|s| s.flex_grow(1.0_f32)),
         label(move || status.get()).style(|s| s.flex_shrink(0.0_f32).font_size(12.0)),
         state_icon(ui, st, tick),
+        to_commands,
     ))
-    .on_click_stop(move |_| open.update(|o| *o = !*o))
+    .keyboard_navigable()
+    .class(crate::accessibility::FocusRow)
+    .on_click_stop(move |_| toggle())
     .style(move |s| {
         let c = t.get();
         s.gap(6.0)
@@ -481,7 +1001,94 @@ fn rows(ui: Ui, table: calls::Table) -> impl IntoView {
 }
 
 /// What it adds to the window's registries, once at start.
-pub fn register(_ui: Ui, _send: &Send) {}
+pub fn register(_ui: Ui, _send: &Send) {
+    use crate::commands::{self, command};
+    commands::add(command(EXPAND, "Chat", "Expand Tool Calls", |ui, _| choose(ui, Mode::Expanded)));
+    commands::add(command(COLLAPSE, "Chat", "Collapse Tool Calls", |ui, _| choose(ui, Mode::Collapsed)));
+    // Hidden, the line under a turn whose calls are not drawn: how many it made, and Show (the Commands list).
+    super::slots::add_item(super::slots::ItemSlot::AnswerFoot, "hidden-calls", 5, |ui, send, item| {
+        let id = item.id;
+        let mode = mode(ui);
+        super::slots::when(
+            move || mode.get() == Mode::Hidden && ends(ui).with(|e| e.feet.contains(&id)),
+            move || hidden_line(ui, send.clone(), id).into_any(),
+        )
+    });
+}
+
+/// Under the last step of a turn whose calls are hidden: "12 tool calls · Show", the call that runs said live, and
+/// Show opens the Commands list. Hidden while the turn made none.
+fn hidden_line(ui: Ui, send: Send, id: u64) -> impl IntoView {
+    let (t, running) = (ui.colors, ui.running);
+    // The turn's steps: the calls of those whose calls all ended (but its last, which may make more) counted once as
+    // the thread changes; the others followed, so a call's event reads only the steps it may change.
+    let turn = create_memo(move |_| {
+        ui.items.with(|l| {
+            let Some(at) = l.iter().position(|i| i.id == id) else { return (0, Vec::new()) };
+            let steps: Vec<Answer> = l[crate::model::turn_of(l, at)]
+                .iter()
+                .filter_map(|i| match &i.kind {
+                    Kind::Assistant(a) => Some(*a),
+                    _ => None,
+                })
+                .collect();
+            let last = steps.len().saturating_sub(1);
+            let (mut ended, mut open) = (0, Vec::new());
+            for (n, a) in steps.into_iter().enumerate() {
+                match a.tools.with_untracked(|ts| (n < last && ts.iter().all(|c| c.done)).then_some(ts.len())) {
+                    Some(k) => ended += k,
+                    None => open.push(a),
+                }
+            }
+            (ended, open)
+        })
+    });
+    let words = create_memo(move |_| {
+        let r = running.get();
+        turn.with(|(ended, open)| {
+            let (mut n, mut live) = (*ended, None);
+            for a in open {
+                a.tools.with(|ts| {
+                    n += ts.len();
+                    if live.is_none() {
+                        live = ts.iter().find(|c| calls::state(c, r) == State::Running).map(|c| calls::live(c, 0));
+                    }
+                });
+            }
+            (n, live)
+        })
+    });
+    let show = label(|| "Show")
+        .keyboard_navigable()
+        .class(crate::accessibility::FocusRow)
+        .on_click_stop(move |_| {
+            crate::commands::run(ui, &send, super::activity::SHOW);
+        })
+        .style(move |s| {
+            let c = t.get();
+            s.color(c.link).cursor(CursorStyle::Pointer).hover(|s| s.color(c.link_active))
+        });
+    h_stack((
+        icon("tools", 14.0),
+        label(move || {
+            let (n, live) = words.get();
+            match live {
+                Some(l) => format!("{} \u{b7} {l}", calls::hidden_line(n)),
+                None => calls::hidden_line(n),
+            }
+        }),
+        label(|| "\u{b7}"),
+        show,
+    ))
+    .style(move |s| {
+        s.gap(6.0)
+            .items_center()
+            .margin_top(6.0)
+            .font_size(12.0)
+            .color(t.get().desc)
+            .apply_if(words.with(|w| w.0 == 0), |s| s.hide())
+    })
+}
 
 /// The call of an id, changed where it is: in the answer being written, or in one before the agent's question
 /// that it waited on; false when there is none of it.
@@ -508,8 +1115,12 @@ fn change(ui: Ui, id: &str, f: impl FnOnce(&mut Tool)) -> bool {
 
 /// A call that is new to the step its calls come to, put in it (under the step's words; the words after its calls
 /// are the next step's).
-fn add(answer: &Answer, tool: Tool) {
+fn add(ui: Ui, answer: &Answer, tool: Tool) {
+    let first = answer.tools.with_untracked(Vec::is_empty);
     answer.tools.update(|t| t.push(tool));
+    if first {
+        join(ui, *answer);
+    }
 }
 
 /// The session's messages that are a call's (waiting, begun, going, ended), taken in. Never taken away from the
@@ -523,7 +1134,7 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             {
                 let waiting =
                     Tool { status: "waiting".into(), ok: true, text: String::new(), ..Tool::from_json(m, false) };
-                add(&answer, waiting);
+                add(ui, &answer, waiting);
             }
         }
         "tool_start" => {
@@ -541,7 +1152,7 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             });
             if !found && let Kind::Assistant(answer) = ui.current().kind {
                 let started = Tool { ok: true, text: String::new(), status: "running".into(), began, ..said };
-                add(&answer, started);
+                add(ui, &answer, started);
             }
         }
         "tool_progress" => {
@@ -572,7 +1183,7 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
                 if answer.tools.with_untracked(|ts| ts.iter().any(same)) {
                     answer.tools.update(|ts| ts.iter_mut().rev().find(|t| same(t)).into_iter().for_each(end));
                 } else {
-                    add(&answer, ended.clone());
+                    add(ui, &answer, ended.clone());
                 }
             }
         }
@@ -740,5 +1351,314 @@ mod tests {
         });
         let step = |words: &str, calls: &[&str]| (words.to_string(), calls.iter().map(|c| c.to_string()).collect());
         assert_eq!(steps, [step("I'll look first.", &["c1"]), step("Done.", &["c2"]), step("", &["c3"])]);
+    }
+
+    /// The thread's steps, each as its calls' ids, whether it joins the line before it, and the steps that join its.
+    fn lines(ui: Ui) -> Vec<(Vec<String>, bool, usize)> {
+        ui.items.with_untracked(|l| {
+            l.iter()
+                .filter_map(|i| match &i.kind {
+                    Kind::Assistant(a) => Some((
+                        a.tools.with_untracked(|t| t.iter().map(|t| t.id.clone()).collect()),
+                        a.follows.get_untracked(),
+                        a.joined.with_untracked(Vec::len),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn steps_of_calls_only_join_the_line_before_them_as_they_come_and_read_back() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "go", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "text", "delta": "I'll look first."}));
+        take(json!({"type": "step_end"}));
+        let call = |id: &str| {
+            take(json!({"type": "tool_start", "id": id, "name": "grep", "subject": "x"}));
+            take(json!({"type": "tool_end", "id": id, "name": "grep", "ok": true, "text": "a"}));
+        };
+        call("c1");
+        take(json!({"type": "step_end"}));
+        call("c2");
+        take(json!({"type": "step_end"}));
+        call("c3");
+        // Words again: a line of their own.
+        take(json!({"type": "text", "delta": "Then this."}));
+        take(json!({"type": "step_end"}));
+        call("c4");
+        let ids = |c: &[&str]| c.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        let live =
+            vec![(ids(&["c1"]), false, 2), (ids(&["c2"]), true, 0), (ids(&["c3"]), true, 0), (ids(&["c4"]), false, 0)];
+        assert_eq!(lines(ui), live);
+        // The steps that join a line are drawn in it, and take no room of their own (no gap).
+        let follower =
+            ui.items.with_untracked(|l| l.iter().filter(|i| matches!(i.kind, Kind::Assistant(_))).nth(1).cloned());
+        assert!(!drawn(ui, &follower.expect("a step")));
+        // Read back from the session: the same lines.
+        let kept = |text: &str, id: &str| json!({"role": "assistant", "text": text, "tool_calls": [{"id": id, "name": "grep", "done": true, "ok": true}]});
+        take(json!({"type": "state", "messages": [
+            {"role": "user", "text": "go", "q": 1},
+            kept("I'll look first.", "c1"), kept("", "c2"), kept("", "c3"), kept("Then this.", "c4"),
+        ]}));
+        assert_eq!(lines(ui), live);
+        // A request between two steps begins a turn: a step of calls only after it leads its own line.
+        take(json!({"type": "state", "messages": [
+            {"role": "user", "text": "go", "q": 1}, kept("I'll look first.", "c1"),
+            {"role": "user", "text": "more", "q": 2}, kept("", "c2"),
+        ]}));
+        assert_eq!(lines(ui), [(ids(&["c1"]), false, 0), (ids(&["c2"]), false, 0)]);
+    }
+
+    #[test]
+    fn a_lines_open_state_is_the_steps_own_through_its_calls_grouped_again_and_a_mode_chosen() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        ui.push(Kind::assistant(ui.scope));
+        let said = |v: Value| take(ui, &v, &send);
+        said(json!({"type": "tool_start", "id": "c1", "name": "run_shell", "subject": "ls"}));
+        let Kind::Assistant(answer) = ui.current().kind else { panic!("an answer") };
+        // Opened by the person, its first card too.
+        answer.open.set(Some(true));
+        answer.cards.update(|c| {
+            c.insert(0);
+        });
+        // Its calls change, and are grouped again (one waits by itself, then runs in the line): what was opened is
+        // the step's, not a view's, so a view made again for it (re-keyed, let go and drawn again) shows the same.
+        said(json!({"type": "tool_end", "id": "c1", "name": "run_shell", "ok": false, "text": "Exit code 1\n"}));
+        said(json!({"type": "tool_waiting", "id": "c2", "name": "run_shell", "subject": "rm x"}));
+        assert_eq!(calls::groups(&answer.tools.get_untracked(), true, false), [Group::Line, Group::One(1)]);
+        said(json!({"type": "tool_start", "id": "c2", "name": "run_shell", "subject": "rm x"}));
+        assert_eq!(calls::groups(&answer.tools.get_untracked(), true, false), [Group::Line]);
+        assert_eq!((answer.open.get_untracked(), answer.cards.get_untracked().contains(&0)), (Some(true), true));
+        assert_eq!(calls::shows(mode(ui).get_untracked(), answer.open.get_untracked()), (true, true));
+        // Collapse Tool Calls: the lines as the mode says, what was chosen forgotten; the setting is collapsed still.
+        choose(ui, Mode::Expanded);
+        assert_eq!((mode(ui).get_untracked(), answer.open.get_untracked()), (Mode::Expanded, None));
+        choose(ui, Mode::Collapsed);
+        assert_eq!(calls::shows(mode(ui).get_untracked(), answer.open.get_untracked()), (true, false));
+    }
+
+    #[test]
+    fn an_approval_and_a_call_waiting_for_it_are_drawn_in_every_mode() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "go", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "text", "delta": "Cleaning."}));
+        take(json!({"type": "step_end"}));
+        take(json!({"type": "tool_start", "id": "c1", "name": "run_shell", "subject": "ls"}));
+        take(json!({"type": "tool_end", "id": "c1", "name": "run_shell", "ok": true, "text": "Exit code 0\n"}));
+        take(json!({"type": "step_end"}));
+        // A step of calls only, its call waiting for the person, who is asked.
+        take(json!({"type": "tool_waiting", "id": "c2", "name": "run_shell", "subject": "rm -rf build"}));
+        take(json!({"type": "ask", "id": 7, "tool": "run_shell", "subject": "rm -rf build", "question": "Run this?"}));
+        for m in [Mode::Collapsed, Mode::Expanded, Mode::Hidden] {
+            choose(ui, m);
+            let all = ui.items.get_untracked();
+            let ask = all.iter().find(|i| matches!(i.kind, Kind::Ask { .. })).expect("the question");
+            assert!(drawn(ui, ask), "the question is drawn ({m:?})");
+            let Some(Item { kind: Kind::Assistant(waits), .. }) =
+                all.iter().rev().find(|i| matches!(i.kind, Kind::Assistant(_))).cloned()
+            else {
+                panic!("a step")
+            };
+            let item = all.iter().find(|i| matches!(&i.kind, Kind::Assistant(a) if *a == waits)).expect("its item");
+            assert!(drawn(ui, item) && draws(ui, waits), "the call that waits is drawn ({m:?})");
+            assert_eq!(
+                calls::groups(&waits.tools.get_untracked(), true, waits.follows.get_untracked()),
+                [Group::One(0)]
+            );
+        }
+        // Hidden, the first step's line draws nothing (nothing failed), and its step draws no calls.
+        let first = ui.items.with_untracked(|l| {
+            l.iter().find_map(|i| match i.kind {
+                Kind::Assistant(a) => Some(a),
+                _ => None,
+            })
+        });
+        assert!(!draws(ui, first.expect("a step")));
+    }
+
+    /// The thread's step at its `n`-th answer.
+    fn nth_step(ui: Ui, n: usize) -> Item {
+        ui.items
+            .with_untracked(|l| l.iter().filter(|i| matches!(i.kind, Kind::Assistant(_))).nth(n).cloned())
+            .expect("a step")
+    }
+
+    #[test]
+    fn a_turn_stopped_in_a_step_of_calls_only_has_what_is_under_a_turn_under_that_step_live_and_read_back() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "go", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "text", "delta": "Reading the cart."}));
+        take(json!({"type": "step_end"}));
+        take(json!({"type": "tool_start", "id": "c1", "name": "read_file", "subject": "cart.rs"}));
+        take(json!({"type": "tool_end", "id": "c1", "name": "read_file", "ok": true, "text": "a"}));
+        take(json!({"type": "step_end"}));
+        // A step of calls only: an edit, then a command the person stops.
+        take(json!({"type": "tool_start", "id": "c2", "name": "edit_file", "subject": "cart.rs"}));
+        take(json!({"type": "tool_end", "id": "c2", "name": "edit_file", "ok": true, "text": "Edited."}));
+        take(json!({"type": "tool_start", "id": "c3", "name": "run_shell", "subject": "cargo test"}));
+        let follower = nth_step(ui, 1);
+        let Kind::Assistant(a) = &follower.kind else { panic!("a step") };
+        assert!(a.follows.get_untracked(), "its calls join the line before it");
+        assert!(!drawn(ui, &follower), "while the turn runs it takes no room");
+        take(json!({"type": "turn_end", "ok": false, "stopped": true}));
+        // Over (not well: no usage is set), the files it changed and its rating are under it, so it is drawn.
+        let at = |ui: Ui| {
+            let f = nth_step(ui, 1);
+            let l = ui.items.get_untracked();
+            (
+                drawn(ui, &f),
+                super::super::diffs::last_answer(&l, f.id, false),
+                super::super::rating::last_of_turn(&l, f.id),
+            )
+        };
+        assert_eq!(at(ui), (true, true, true));
+        // Read back after a restart: the same.
+        let kept = |text: &str, id: &str, name: &str| json!({"role": "assistant", "text": text, "tool_calls": [{"id": id, "name": name, "done": true, "ok": true}]});
+        let mut last = kept("", "c2", "edit_file");
+        last["ended"] = json!("stopped");
+        take(json!({"type": "state", "messages": [
+            {"role": "user", "text": "go", "q": 1}, kept("Reading the cart.", "c1", "read_file"), last,
+        ]}));
+        assert!(matches!(&nth_step(ui, 1).kind, Kind::Assistant(a) if a.follows.get_untracked()));
+        assert_eq!(at(ui), (true, true, true));
+    }
+
+    #[test]
+    fn hidden_a_step_draws_a_sub_agents_line_only_when_it_failed_was_not_allowed_or_waits() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "go", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "text", "delta": "Asking a helper."}));
+        take(json!({"type": "step_end"}));
+        take(json!({"type": "tool_start", "id": "c1", "name": "read_file", "subject": "a.rs"}));
+        take(json!({"type": "tool_end", "id": "c1", "name": "read_file", "ok": true, "text": "a"}));
+        take(json!({"type": "step_end"}));
+        // A step of calls only whose one call is a sub-agent's.
+        take(json!({"type": "tool_start", "id": "t1", "name": "task", "subject": "survey"}));
+        choose(ui, Mode::Hidden);
+        let follower = nth_step(ui, 1);
+        let Kind::Assistant(a) = follower.kind.clone() else { panic!("a step") };
+        let set = |status: &str, done: bool, ok: bool| {
+            a.tools.update(|ts| {
+                ts[0].status = status.into();
+                ts[0].done = done;
+                ts[0].ok = ok;
+            })
+        };
+        for (status, done, ok, shown) in [
+            ("running", false, true, false),
+            ("done", true, true, false),
+            ("skipped", true, false, false),
+            ("failed", true, false, true),
+            ("denied", true, false, true),
+            ("waiting", false, true, true),
+        ] {
+            set(status, done, ok);
+            // What the step draws is what it shows: no empty room for a line that is not drawn.
+            assert_eq!((draws(ui, a), drawn(ui, &follower)), (shown, shown), "{status}");
+        }
+        // Collapsed, a sub-agent's line is drawn whatever it did.
+        set("done", true, true);
+        choose(ui, Mode::Collapsed);
+        assert!(draws(ui, a) && drawn(ui, &follower));
+    }
+
+    #[test]
+    fn a_turns_lines_are_the_same_live_and_read_back_with_an_approval_and_a_notice_in_it() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "go", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "text", "delta": "Cleaning."}));
+        take(json!({"type": "step_end"}));
+        take(json!({"type": "tool_start", "id": "c1", "name": "run_shell", "subject": "ls"}));
+        take(json!({"type": "tool_end", "id": "c1", "name": "run_shell", "ok": true, "text": "Exit code 0\n"}));
+        take(json!({"type": "step_end"}));
+        // A step of calls only, its call asked about and allowed.
+        take(json!({"type": "tool_waiting", "id": "c2", "name": "run_shell", "subject": "rm -rf build"}));
+        take(json!({"type": "ask", "id": 7, "tool": "run_shell", "subject": "rm -rf build", "question": "Run this?"}));
+        take(json!({"type": "tool_start", "id": "c2", "name": "run_shell", "subject": "rm -rf build"}));
+        take(json!({"type": "tool_end", "id": "c2", "name": "run_shell", "ok": true, "text": "Exit code 0\n"}));
+        take(json!({"type": "step_end"}));
+        // A notice between two steps, then a step of calls only after the question and the notice.
+        take(json!({"type": "notice", "text": "The context was compacted."}));
+        take(json!({"type": "tool_start", "id": "c3", "name": "grep", "subject": "x"}));
+        take(json!({"type": "tool_end", "id": "c3", "name": "grep", "ok": true, "text": "a"}));
+        take(json!({"type": "turn_end", "ok": true}));
+        let ids = |c: &[&str]| c.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        let live = lines(ui);
+        assert!(ui.items.with_untracked(|l| l.iter().any(|i| matches!(i.kind, Kind::Ask { .. }))));
+        assert_eq!(live, [(ids(&["c1"]), false, 2), (ids(&["c2"]), true, 0), (ids(&["c3"]), true, 0)]);
+        // Read back (the question and the notice are not kept): the same lines.
+        let kept = |text: &str, id: &str| json!({"role": "assistant", "text": text, "tool_calls": [{"id": id, "name": "run_shell", "done": true, "ok": true}]});
+        take(json!({"type": "state", "messages": [
+            {"role": "user", "text": "go", "q": 1}, kept("Cleaning.", "c1"), kept("", "c2"), kept("", "c3"),
+        ]}));
+        assert_eq!(lines(ui), live);
+    }
+
+    /// `Ends` worked out in one walk says what each step's own walk said: its turn's last step once it is over
+    /// (`diffs::last_answer`, `rating::last_of_turn`), and its turn's last step drawn as a step of its own.
+    #[test]
+    fn the_ends_of_the_threads_turns_are_what_each_steps_walk_would_say() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        let check = |busy: bool| {
+            let ends = ui.items.with_untracked(|l| Ends::of(l, busy));
+            ui.items.with_untracked(|l| {
+                for (at, i) in l.iter().enumerate() {
+                    let Kind::Assistant(a) = &i.kind else { continue };
+                    let under = super::super::diffs::last_answer(l, i.id, busy)
+                        || (!busy && super::super::rating::last_of_turn(l, i.id));
+                    assert_eq!(ends.under.contains(&i.id), under, "under {at} (busy {busy})");
+                    let lead = |i: &Item| matches!(&i.kind, Kind::Assistant(a) if !a.follows.get_untracked());
+                    let foot =
+                        !a.follows.get_untracked() && !l[at + 1..crate::model::turn_of(l, at).end].iter().any(lead);
+                    assert_eq!(ends.feet.contains(&i.id), foot, "foot {at}");
+                }
+            });
+            ends
+        };
+        let turn = |q: u64, last: &str| {
+            take(json!({"type": "user", "text": "go", "q": q}));
+            take(json!({"type": "turn_start"}));
+            take(json!({"type": "text", "delta": "Reading."}));
+            take(json!({"type": "step_end"}));
+            take(json!({"type": "tool_start", "id": format!("{q}a"), "name": "read_file", "subject": "a.rs"}));
+            take(json!({"type": "tool_end", "id": format!("{q}a"), "name": "read_file", "ok": true, "text": "a"}));
+            take(json!({"type": "step_end"}));
+            take(json!({"type": "tool_start", "id": format!("{q}b"), "name": "grep", "subject": "x"}));
+            take(json!({"type": "tool_end", "id": format!("{q}b"), "name": "grep", "ok": true, "text": "a"}));
+            take(json!({"type": "step_end"}));
+            if !last.is_empty() {
+                take(json!({"type": "text", "delta": last}));
+            }
+        };
+        turn(1, "");
+        take(json!({"type": "turn_end", "ok": true}));
+        let ended = check(false);
+        assert_eq!((ended.under.len(), ended.feet.len()), (1, 1), "the calls-only step, and the step it joins");
+        turn(2, "Done.");
+        check(true);
+        take(json!({"type": "turn_end", "ok": true}));
+        assert_eq!(check(false).under.len(), 2);
+        take(json!({"type": "user", "text": "next", "q": 3}));
+        check(true);
     }
 }

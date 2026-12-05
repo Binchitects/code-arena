@@ -1,6 +1,6 @@
 //! The Agent view, drawn as VS Code's chat view: the requests in bubbles on the right, the answers in full width
-//! with their calls as cards that open, the agent's questions as cards, and the input box at the bottom with its
-//! toolbar (the mode, the model and the thinking, each a picker; send or stop).
+//! with each step's calls as a line that opens to their cards, the agent's questions as cards, and the input box at
+//! the bottom with its toolbar (the mode, the model and the thinking, each a picker; send or stop).
 //!
 //! Each file here is one part of the view. What a part draws in another's place (a chip in the box, a footer under
 //! an answer, a bar over the box) it adds to that place (`slots.rs`), and does not edit the other's file. The
@@ -17,6 +17,7 @@ use crate::state::{Send, Ui};
 use crate::widgets::Theme;
 
 pub mod actions;
+pub mod activity;
 pub mod answer;
 pub mod ask;
 pub mod attach;

@@ -1,6 +1,9 @@
-//! What a call's card says, worked out from the call alone: where it stands, its icon, its main argument, the
-//! line its run of calls folds into, the chip of the file it read or changed, and how its arguments and its result
-//! are shown. The views are in `tools.rs`.
+//! What a call's card says, worked out from the call alone: where it stands, its icon, its main argument, the chip
+//! of the file it read or changed, and how its arguments and its result are shown. And what a step's line of calls
+//! says (`codeArena.chat.toolCalls`: collapsed, expanded or hidden): its words in the web's ("Ran 3 commands, read 4
+//! files, edited cart.rs · 1 failed"), one call's own line ("Ran cargo test · exit 1 · 12.4s"), the one running live,
+//! the failures pinned under it, a chip for each file its edits changed, and which steps of calls only join the line
+//! before them. The views are in `tools.rs`.
 
 use serde_json::Value;
 
@@ -89,7 +92,10 @@ pub fn status(t: &Tool, state: State, secs: u64) -> String {
             _ => "Running".into(),
         },
         State::Denied => "Not allowed".into(),
-        State::Failed => "Failed".into(),
+        State::Failed => match super::activity::exit_of(&t.text).filter(|_| t.name == "run_shell") {
+            Some(code) => format!("Exit code {code}"),
+            None => "Failed".into(),
+        },
         State::Interrupted => "Interrupted".into(),
         State::Done => {
             let parts: Vec<String> = count(t).into_iter().chain((t.ms > 0).then(|| took(t.ms))).collect();
@@ -136,63 +142,349 @@ pub fn main_argument(t: &Tool) -> String {
         .unwrap_or_default()
 }
 
-/// A part of an answer's calls as drawn: one call's card, a run of calls folded into one line, or a run of `task`
-/// calls under their line.
+/// How the chat shows the calls, as `codeArena.chat.toolCalls` says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// A step's calls as one line, its failures pinned under it; opened, their cards.
+    #[default]
+    Collapsed,
+    /// Each call's card, open to its head.
+    Expanded,
+    /// None but the call that waits for the person and those that failed; a line under the turn opens the Commands
+    /// list.
+    Hidden,
+}
+
+impl Mode {
+    /// The setting's word ("collapsed" for any other).
+    pub fn of(v: &Value) -> Mode {
+        match v.as_str() {
+            Some("expanded") => Mode::Expanded,
+            Some("hidden") => Mode::Hidden,
+            _ => Mode::Collapsed,
+        }
+    }
+}
+
+/// Whether a call is one of its step's line: all but one that waits for the person (drawn by itself, under the
+/// question it asks) and a sub-agent's (a line of its own that opens it in the Tasks view).
+pub fn in_line(t: &Tool, running: bool) -> bool {
+    t.name != "task" && state(t, running) != State::Waiting
+}
+
+/// A part of a step's calls as drawn: its line (its calls, and those of the steps that join it), a call that waits
+/// by itself, or a run of `task` calls (one, or two or more under their line).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
+    Line,
     One(usize),
-    /// The calls from `start`, `len` of them.
-    Fold {
-        start: usize,
-        len: usize,
-    },
-    /// Two or more `task` calls in a row, from `start`.
+    /// `task` calls in a row, from `start`.
     Crew {
         start: usize,
         len: usize,
     },
 }
 
-/// An answer's calls in groups: two or more ended calls in a row (a task's excepted, which has a card of its own,
-/// and an edit with its diff, shown under it) fold into a line; a call that waits or runs is drawn by itself; two or
-/// more `task` calls in a row are one group.
-pub fn groups(tools: &[Tool], running: bool) -> Vec<Group> {
-    let folds = |t: &Tool| {
-        t.name != "task" && !(t.ok && t.diff.is_some()) && !matches!(state(t, running), State::Waiting | State::Running)
-    };
+/// A step's calls in groups: its line once, where its first call of it is; each call that waits by itself; each
+/// run of `task` calls. A step whose calls join another's line (`joins`) has no line of its own.
+pub fn groups(tools: &[Tool], running: bool, joins: bool) -> Vec<Group> {
     let mut out = Vec::new();
+    let mut line = joins;
     let mut i = 0;
     while i < tools.len() {
-        let tasks = tools[i..].iter().take_while(|t| t.name == "task").count();
-        if tasks >= 2 {
-            out.push(Group::Crew { start: i, len: tasks });
-            i += tasks;
+        if tools[i].name == "task" {
+            let len = tools[i..].iter().take_while(|t| t.name == "task").count();
+            out.push(if len == 1 { Group::One(i) } else { Group::Crew { start: i, len } });
+            i += len;
             continue;
         }
-        let len = tools[i..].iter().take_while(|t| folds(t)).count();
-        if len >= 2 {
-            out.push(Group::Fold { start: i, len });
-            i += len;
-        } else {
+        if !in_line(&tools[i], running) {
             out.push(Group::One(i));
-            i += 1;
+        } else if !line {
+            out.push(Group::Line);
+            line = true;
         }
+        i += 1;
     }
     out
 }
 
-/// A folded run's line: "Used 5 tools · read_file ×3, grep, run_shell", its tools in the order first used.
-pub fn fold_line(tools: &[Tool]) -> String {
-    let mut names: Vec<(&str, usize)> = Vec::new();
-    for t in tools {
-        match names.iter_mut().find(|(n, _)| *n == t.name) {
-            Some((_, c)) => *c += 1,
-            None => names.push((&t.name, 1)),
+/// What a line shows in a mode, the person's choice (`open`; none: the mode's) first: whether it is drawn, and
+/// whether open to its calls' cards. Hidden, a line is drawn only once the person opened it (Show in chat).
+pub fn shows(mode: Mode, open: Option<bool>) -> (bool, bool) {
+    match mode {
+        Mode::Collapsed => (true, open.unwrap_or(false)),
+        Mode::Expanded => (true, open.unwrap_or(true)),
+        Mode::Hidden => (open == Some(true), open == Some(true)),
+    }
+}
+
+/// Whether a group drawn by itself (`Group::One`, `Group::Crew`) is drawn: a call that waits always; a sub-agent's
+/// line or crew always but hidden, where only one with a call that failed, was not allowed or waits is (as a line's
+/// pinned calls; one interrupted is not), unless the step was shown in chat (`open`).
+pub fn group_shown(tools: &[Tool], g: Group, running: bool, mode: Mode, open: Option<bool>) -> bool {
+    let calls = match g {
+        Group::Line => return shows(mode, open).0,
+        Group::One(n) => tools.get(n..=n),
+        Group::Crew { start, len } => tools.get(start..start + len),
+    };
+    let Some(calls) = calls else { return false };
+    if calls.iter().all(|t| t.name != "task") || shows(mode, open).0 {
+        return true;
+    }
+    calls.iter().any(|t| matches!(state(t, running), State::Failed | State::Denied | State::Waiting))
+}
+
+/// Whether a group of a step's calls draws anything in a mode, as its view draws it: a line its head (`shows`) or
+/// the calls pinned under it (`pinned_of`, of `line`: the states of its calls and of those of the steps that join
+/// it); a group drawn by itself as `group_shown` says. The one decision a step's views and `tools::draws` take.
+pub fn group_draws(tools: &[Tool], g: Group, line: &[State], running: bool, mode: Mode, open: Option<bool>) -> bool {
+    match g {
+        Group::Line => {
+            let drawn = shows(mode, open).0;
+            drawn || !pinned_of(line, drawn).is_empty()
+        }
+        g => group_shown(tools, g, running, mode, open),
+    }
+}
+
+/// The calls of a line that are pinned under it while it is closed (or hidden): those that failed or were not
+/// allowed, by their place in `calls`. Those interrupted are counted in its words, not pinned (a stopped turn would
+/// pin many). (A line's view works it out from its calls' states: `pinned_of`.)
+#[cfg(test)]
+pub fn pinned(calls: &[&Tool], running: bool) -> Vec<usize> {
+    pinned_of(&calls.iter().map(|t| state(t, running)).collect::<Vec<_>>(), false)
+}
+
+/// Whether a call that stands so is pinned under its line: it failed or was not allowed.
+pub fn pins(s: State) -> bool {
+    matches!(s, State::Failed | State::Denied)
+}
+
+/// The calls pinned under a line as it is shown (`drawn`: the line itself is drawn): those `pinned` says, but none
+/// under a drawn line of one call, which says itself where that call stands ("Ran make · exit 2").
+#[cfg(test)]
+pub fn pinned_under(calls: &[&Tool], running: bool, drawn: bool) -> Vec<usize> {
+    pinned_of(&calls.iter().map(|t| state(t, running)).collect::<Vec<_>>(), drawn)
+}
+
+/// `pinned_under`, of the calls' states.
+pub fn pinned_of(states: &[State], drawn: bool) -> Vec<usize> {
+    if drawn && states.len() == 1 {
+        return Vec::new();
+    }
+    states.iter().enumerate().filter(|(_, s)| pins(**s)).map(|(n, _)| n).collect()
+}
+
+/// What a tool's call is said to have done, to be doing and to do: "Ran", "Running", "Run" (none: its name is said).
+fn verbs(name: &str) -> Option<[&'static str; 3]> {
+    Some(match name {
+        "run_shell" | "run_steps" => ["Ran", "Running", "Run"],
+        "read_file" => ["Read", "Reading", "Read"],
+        "edit_file" => ["Edited", "Editing", "Edit"],
+        "write_file" => ["Wrote", "Writing", "Write"],
+        "grep" | "glob" | "code_search" | "search_sessions" | "session_search" => ["Searched", "Searching", "Search"],
+        "list_dir" => ["Listed", "Listing", "List"],
+        _ => return None,
+    })
+}
+
+/// A call's verb and main argument: "Ran cargo test" (`form`: 0 done, 1 doing, 2 to do).
+fn said(t: &Tool, form: usize) -> String {
+    let arg = main_argument(t);
+    let verb = match verbs(&t.name) {
+        Some(v) => v[form].to_string(),
+        None if form == 1 => format!("Running {}", t.name),
+        None => t.name.clone(),
+    };
+    if arg.is_empty() { verb } else { format!("{verb} {arg}") }
+}
+
+/// A call that runs, as its line says it: "Running cargo test · 12s" (`secs`: how long it has run), "Running
+/// run_steps · 2 of 5 done".
+pub fn live(t: &Tool, secs: u64) -> String {
+    let how = match &t.progress {
+        Some(p) if p.total > 0 => format!(" · {} of {} done", p.done, p.total),
+        _ if secs > 0 => format!(" · {secs}s"),
+        _ => String::new(),
+    };
+    said(t, 1) + &how
+}
+
+/// One call as its line says it, in two parts: what it did, its verb and main argument ("Ran cargo test", "Read
+/// src/a.rs", "Run make"), and where it stands ("exit 1 · 12.4s", "42 lines · 1.4s", "Not allowed"; empty: nothing
+/// to say), which a line draws whole however narrow it is (what it did is cut first). `secs`: how long a running call
+/// has run.
+pub fn line_parts(t: &Tool, state: State, secs: u64) -> (String, String) {
+    let took = (t.ms > 0).then(|| took(t.ms));
+    let (said, how): (String, Vec<String>) = match state {
+        State::Running | State::Waiting => return (live(t, secs), String::new()),
+        State::Done => (said(t, 0), vec![status(t, State::Done, 0)]),
+        State::Failed => {
+            let exit = if t.name == "run_shell" { super::activity::exit_of(&t.text) } else { None };
+            let why = exit.map_or_else(|| "Failed".to_string(), |c| format!("exit {c}"));
+            (said(t, 0), [Some(why), took].into_iter().flatten().collect())
+        }
+        State::Denied => (said(t, 2), vec!["Not allowed".into()]),
+        State::Interrupted => (said(t, 2), vec!["Interrupted".into()]),
+    };
+    (said, how.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} "))
+}
+
+/// A line's words, as both faces say them: its calls counted by what they did, in the order first done ("Ran 3
+/// commands, read 4 files, edited cart.rs"), or one call's own ("Ran cargo test"); after them how many failed, were
+/// not allowed or were interrupted ("1 failed"), or where one call stands ("exit 1 · 12.4s"); and the call that runs
+/// now, live ("Running cargo test · 12s"). (A line's view keeps its parts apart, worked out from its calls' facts:
+/// `said_of`, `live_of`.)
+#[cfg(test)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub text: String,
+    pub tail: String,
+    pub live: Option<String>,
+}
+
+/// What kind of call a line counts a tool's as: 0 a read, 1 a search, 2 a command, 3 an edit, 4 another.
+fn kind(name: &str) -> usize {
+    match name {
+        "read_file" => 0,
+        "grep" | "glob" | "list_dir" | "code_search" | "search_sessions" | "session_search" => 1,
+        "run_shell" | "run_steps" => 2,
+        "edit_file" | "write_file" => 3,
+        _ => 4,
+    }
+}
+
+/// What a line needs of one of its calls to say it, small (no result, no arguments): what it is, where it stands and,
+/// for an edit, its file's name. A line keeps these, not its calls, so it is worked out again as one of them changes
+/// without copying the others' results.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fact {
+    pub name: String,
+    pub state: State,
+    /// An edit's file's name (empty: none).
+    pub edited: String,
+}
+
+impl Fact {
+    pub fn of(t: &Tool, running: bool) -> Fact {
+        let edited = if kind(&t.name) == 3 {
+            let path = t.arguments["path"].as_str().unwrap_or(&t.subject);
+            path.rsplit('/').next().unwrap_or(path).to_string()
+        } else {
+            String::new()
+        };
+        Fact { name: t.name.clone(), state: state(t, running), edited }
+    }
+}
+
+/// The words of a line of `calls`; `secs` is how long the first that runs has run.
+#[cfg(test)]
+pub fn summary(calls: &[&Tool], running: bool, secs: u64) -> Summary {
+    let facts: Vec<Fact> = calls.iter().map(|t| Fact::of(t, running)).collect();
+    let (text, tail) = said_of(&facts, calls.first().copied());
+    let first = facts.iter().position(|f| f.state == State::Running).map(|n| calls[n]);
+    Summary { text, tail, live: live_of(&facts, first, secs) }
+}
+
+/// The call that runs, as its line says it live ("Running cargo test · 12s · 2 running"), of the line's `facts` and
+/// the first of them that runs (`first`); none while none runs.
+pub fn live_of(facts: &[Fact], first: Option<&Tool>, secs: u64) -> Option<String> {
+    let runs = facts.iter().filter(|f| f.state == State::Running).count();
+    let more = if runs > 1 { format!(" \u{b7} {runs} running") } else { String::new() };
+    first.filter(|_| runs > 0).map(|t| live(t, secs) + &more)
+}
+
+/// A line's words and where it stands (`Summary::text`, `Summary::tail`), of its calls' `facts`; `one` is the call of
+/// a line of one (its own line says it whole), else unread.
+pub fn said_of(facts: &[Fact], one: Option<&Tool>) -> (String, String) {
+    if let ([f], Some(t)) = (facts, one) {
+        if f.state == State::Running {
+            return (String::new(), String::new());
+        }
+        return line_parts(t, f.state, 0);
+    }
+    // Each kind of call once, in the order first done: its count, or for edits the files' names.
+    let mut order: Vec<usize> = Vec::new();
+    let mut counts = [0usize; 5];
+    let mut edited: Vec<&str> = Vec::new();
+    for f in facts {
+        let k = kind(&f.name);
+        if !order.contains(&k) {
+            order.push(k);
+        }
+        counts[k] += 1;
+        if k == 3 && !edited.contains(&f.edited.as_str()) {
+            edited.push(&f.edited);
         }
     }
-    let listed: Vec<String> =
-        names.iter().map(|(n, c)| if *c > 1 { format!("{n} ×{c}") } else { n.to_string() }).collect();
-    format!("Used {} tool{} · {}", tools.len(), if tools.len() == 1 { "" } else { "s" }, listed.join(", "))
+    let many = |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
+    let parts: Vec<String> = order
+        .iter()
+        .map(|&k| match k {
+            0 => format!("read {}", many(counts[0], "file", "files")),
+            1 => format!("searched {}", many(counts[1], "time", "times")),
+            2 => format!("ran {}", many(counts[2], "command", "commands")),
+            3 if edited.len() > 2 => format!("edited {} files", edited.len()),
+            3 => format!("edited {}", edited.join(", ")),
+            _ => many(counts[4], "other call", "other calls"),
+        })
+        .collect();
+    let joined = parts.join(", ");
+    let mut chars = joined.chars();
+    let text = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
+    let n = |s: State| facts.iter().filter(|f| f.state == s).count();
+    let counted =
+        [(n(State::Failed), "failed"), (n(State::Denied), "not allowed"), (n(State::Interrupted), "interrupted")];
+    let tail =
+        counted.iter().filter(|(c, _)| *c > 0).map(|(c, w)| format!("{c} {w}")).collect::<Vec<_>>().join(" \u{b7} ");
+    (text, tail)
+}
+
+/// The files a line's edits changed, a chip each ("cart.rs +4 −1"), in the order first edited.
+#[cfg(test)]
+pub fn chips(calls: &[&Tool]) -> Vec<super::diffs::Total> {
+    super::diffs::totals(calls.iter().copied())
+}
+
+/// A chip's words: the file's name and its lines added and removed.
+pub fn chip_words(t: &super::diffs::Total) -> String {
+    let (plus, minus) = super::diffs::counts(t.added, t.removed);
+    format!("{} {plus} {minus}", t.path.rsplit('/').next().unwrap_or(&t.path))
+}
+
+/// "3 tool calls", for the line under a turn whose calls are hidden.
+pub fn hidden_line(n: usize) -> String {
+    if n == 1 { "1 tool call".into() } else { format!("{n} tool calls") }
+}
+
+/// What an item of the thread is, to the line its calls are in: a step (an answer), whether it says something of
+/// its own (words or thinking), whether it made calls, and whether it is passed over (the agent's question, a notice
+/// of its own: the session does not keep them in the thread it gives back, so a line goes on past them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shape {
+    pub step: bool,
+    pub says: bool,
+    pub calls: bool,
+    pub passed: bool,
+}
+
+/// For each item, the item whose line its calls join (none: it leads a line of its own, or makes none): a step that
+/// says nothing and made calls, right after a step that made calls (nothing between them but what is passed over:
+/// no request or compaction), joins that step's line, and so a run of such steps is one line.
+pub fn leads(shapes: &[Shape]) -> Vec<Option<usize>> {
+    let mut out: Vec<Option<usize>> = Vec::with_capacity(shapes.len());
+    let mut before: Option<usize> = None;
+    for (n, s) in shapes.iter().enumerate() {
+        out.push(match before {
+            Some(b) if s.step && !s.says && s.calls && shapes[b].step && shapes[b].calls => Some(out[b].unwrap_or(b)),
+            _ => None,
+        });
+        if !s.passed {
+            before = Some(n);
+        }
+    }
+    out
 }
 
 /// The file a call read or changed and its lines, for the chip under it: `src/a.ts:12-14` (the path, then the
@@ -486,6 +778,8 @@ mod tests {
         assert_eq!(status(&denied, state(&denied, true), 0), "Not allowed");
         let failed = Tool { done: true, status: "failed".into(), ..Tool::default() };
         assert_eq!(status(&failed, state(&failed, true), 0), "Failed");
+        let command = Tool { name: "run_shell".into(), text: "Exit code 2\nboom".into(), ..failed };
+        assert_eq!(status(&command, State::Failed, 0), "Exit code 2", "a command says the code it ended with");
         let read = Tool {
             text: "     1\ta\n     2\tb\n… 3 more lines: read on with offset 3.".into(),
             ms: 1400,
@@ -496,23 +790,265 @@ mod tests {
         assert_eq!((took(320), took(61_000)), ("320 ms".to_string(), "1m 1s".to_string()));
     }
 
+    fn ended(name: &str, subject: &str) -> Tool {
+        Tool { subject: subject.into(), ..call(name, json!({})) }
+    }
+
     #[test]
-    fn ended_calls_in_a_row_fold_into_a_line_but_a_task_or_one_still_running_has_its_card() {
+    fn a_steps_calls_are_one_line_and_one_that_waits_or_a_task_is_drawn_by_itself() {
         let mut tools: Vec<Tool> =
             ["read_file", "read_file", "grep", "read_file", "run_shell"].iter().map(|n| call(n, json!({}))).collect();
-        assert_eq!(groups(&tools, false), [Group::Fold { start: 0, len: 5 }]);
-        assert_eq!(fold_line(&tools), "Used 5 tools · read_file ×3, grep, run_shell");
-        tools[2].name = "task".into();
+        assert_eq!(groups(&tools, false, false), [Group::Line]);
+        // A call that runs stays in the line (it says so, live), so the line is not split and made again as calls end.
         tools[4].done = false;
-        assert_eq!(
-            groups(&tools, true),
-            [Group::Fold { start: 0, len: 2 }, Group::One(2), Group::One(3), Group::One(4)]
-        );
+        assert_eq!(groups(&tools, true, false), [Group::Line]);
+        // One that waits for the person is drawn by itself, in every mode; a sub-agent's has its own line.
+        tools[4].status = "waiting".into();
+        tools[2].name = "task".into();
+        assert_eq!(groups(&tools, true, false), [Group::Line, Group::One(2), Group::One(4)]);
         tools[3].name = "task".into();
+        assert_eq!(groups(&tools, true, false), [Group::Line, Group::Crew { start: 2, len: 2 }, Group::One(4)]);
+        // A step whose calls join the line before it has no line of its own, and still draws the call that waits.
+        assert_eq!(groups(&tools, true, true), [Group::Crew { start: 2, len: 2 }, Group::One(4)]);
+        // Its turn ended: the call that waited was interrupted, and is one of the line.
+        assert_eq!(groups(&tools, false, false), [Group::Line, Group::Crew { start: 2, len: 2 }]);
+    }
+
+    #[test]
+    fn a_line_says_its_calls_in_the_webs_words_with_those_that_failed_and_the_one_running() {
+        let mut calls = vec![
+            ended("run_shell", "cargo build"),
+            ended("read_file", "a.rs"),
+            ended("read_file", "b.rs"),
+            ended("run_shell", "cargo test"),
+            Tool { arguments: json!({"path": "src/cart.rs"}), ..ended("edit_file", "src/cart.rs") },
+            ended("grep", "total"),
+            ended("plan", "A plan"),
+        ];
+        let all = |c: &[Tool]| summary(&c.iter().collect::<Vec<_>>(), true, 12);
+        let s = all(&calls);
+        assert_eq!(s.text, "Ran 2 commands, read 2 files, edited cart.rs, searched 1 time, 1 other call");
+        assert_eq!((s.tail.as_str(), s.live), ("", None));
+        calls[3] =
+            Tool { ok: false, status: "failed".into(), text: "Exit code 101\nfailed".into(), ..calls[3].clone() };
+        calls.push(Tool { status: "denied".into(), ok: false, ..ended("run_shell", "rm -rf /") });
+        calls.push(Tool { done: true, ok: false, status: "skipped".into(), ..ended("read_file", "c.rs") });
+        assert_eq!(all(&calls).tail, "1 failed · 1 not allowed · 1 interrupted");
+        // Three files edited or more: counted.
+        calls.extend(["x.rs", "y.rs"].map(|p| Tool { arguments: json!({"path": p}), ..ended("write_file", p) }));
+        assert!(all(&calls).text.contains("edited 3 files"), "{}", all(&calls).text);
+        // A call running: the line says it live, how long it has run, and how many run.
+        calls[0].done = false;
+        assert_eq!(all(&calls).live.as_deref(), Some("Running cargo build · 12s"));
+        calls[1].done = false;
+        assert_eq!(all(&calls).live.as_deref(), Some("Running cargo build · 12s · 2 running"));
+        // The turn ended: they were interrupted, nothing is live.
+        let after = summary(&calls.iter().collect::<Vec<_>>(), false, 0);
+        assert_eq!((after.live, after.tail.as_str()), (None, "1 failed · 1 not allowed · 3 interrupted"));
+    }
+
+    #[test]
+    fn one_call_reads_as_its_own_line() {
+        // What it did, then where it stands (drawn whole, what it did cut first), as one in the web's words.
+        let one = |t: Tool, running: bool| {
+            let s = summary(&[&t], running, 12);
+            assert_eq!(line_parts(&t, state(&t, running), 12), (s.text.clone(), s.tail.clone()));
+            let whole = if s.tail.is_empty() { s.text.clone() } else { format!("{} · {}", s.text, s.tail) };
+            Summary { text: whole, ..s }
+        };
+        let mut test = Tool { ms: 12_400, ..ended("run_shell", "cargo test") };
+        assert_eq!(summary(&[&test], false, 0).tail, "12.4s");
+        assert_eq!(one(test.clone(), false).text, "Ran cargo test · 12.4s");
+        test.ok = false;
+        test.text = "Exit code 1\nthread 'a' panicked".into();
+        assert_eq!(one(test.clone(), false).text, "Ran cargo test · exit 1 · 12.4s");
+        test.text = "Stopped after 600 s (its limit).".into();
+        assert_eq!(one(test.clone(), false).text, "Ran cargo test · Failed · 12.4s");
+        let read = Tool { text: "     1\ta\n     2\tb\n".into(), ms: 1400, ..ended("read_file", "src/a.rs") };
+        assert_eq!(one(read, false).text, "Read src/a.rs · 2 lines · 1.4s");
+        let denied = Tool { status: "denied".into(), ok: false, ..ended("run_shell", "make") };
+        assert_eq!(one(denied, false).text, "Run make · Not allowed");
+        let running = Tool { done: false, ..ended("run_shell", "cargo test") };
         assert_eq!(
-            groups(&tools, true),
-            [Group::Fold { start: 0, len: 2 }, Group::Crew { start: 2, len: 2 }, Group::One(4)]
+            summary(&[&running], true, 12),
+            Summary { live: Some("Running cargo test · 12s".into()), ..Summary::default() }
         );
+        assert_eq!(one(running, false).text, "Run cargo test · Interrupted");
+        assert_eq!(one(ended("plan", "A plan"), false).text, "plan A plan");
+        assert_eq!((hidden_line(1), hidden_line(3)), ("1 tool call".to_string(), "3 tool calls".to_string()));
+    }
+
+    #[test]
+    fn failed_and_denied_calls_are_pinned_and_interrupted_ones_are_only_counted() {
+        let calls = [
+            ended("read_file", "a.rs"),
+            Tool { ok: false, status: "failed".into(), ..ended("run_shell", "make") },
+            Tool { ok: false, status: "denied".into(), ..ended("run_shell", "rm x") },
+            Tool { ok: false, status: "skipped".into(), ..ended("run_shell", "sleep 9") },
+            Tool { done: false, ..ended("run_shell", "cargo test") },
+        ];
+        let all: Vec<&Tool> = calls.iter().collect();
+        assert_eq!(pinned(&all, true), [1, 2]);
+        // The call still running when the turn stopped was interrupted: counted, not pinned.
+        assert_eq!(pinned(&all, false), [1, 2]);
+        assert_eq!(pinned_under(&all, false, true), [1, 2], "a line of many, drawn");
+        // A line of one failed call says so itself while drawn; hidden, its card is pinned.
+        let one = [&calls[1]];
+        assert_eq!((pinned_under(&one, false, true), pinned_under(&one, false, false)), (vec![], vec![0]));
+    }
+
+    #[test]
+    fn a_line_shows_by_the_mode_and_the_persons_choice_and_a_call_that_waits_shows_in_every_mode() {
+        assert_eq!(Mode::of(&json!("hidden")), Mode::Hidden);
+        assert_eq!(Mode::of(&json!("expanded")), Mode::Expanded);
+        assert_eq!((Mode::of(&json!("folded")), Mode::of(&Value::Null)), (Mode::Collapsed, Mode::Collapsed));
+        assert_eq!(shows(Mode::Collapsed, None), (true, false));
+        assert_eq!(shows(Mode::Collapsed, Some(true)), (true, true));
+        assert_eq!(shows(Mode::Expanded, None), (true, true));
+        assert_eq!(shows(Mode::Expanded, Some(false)), (true, false));
+        assert_eq!(shows(Mode::Hidden, None), (false, false));
+        assert_eq!(shows(Mode::Hidden, Some(true)), (true, true), "shown in chat from the Commands list");
+        // Hidden or not, a call that waits for the person is a group of its own, never in a line.
+        let waiting = Tool { status: "waiting".into(), ..ended("run_shell", "rm -rf build") };
+        let step = [ended("read_file", "a.rs"), Tool { done: false, ..waiting }];
+        assert_eq!(groups(&step, true, false), [Group::Line, Group::One(1)]);
+        assert!(!in_line(&step[1], true));
+    }
+
+    #[test]
+    fn hidden_a_sub_agents_line_is_drawn_only_when_a_call_of_it_failed_was_not_allowed_or_waits() {
+        let task = |status: &str, done: bool, ok: bool| Tool { status: status.into(), done, ok, ..ended("task", "x") };
+        let cases = [
+            ("done", task("done", true, true), false),
+            ("running", task("running", false, true), false),
+            ("interrupted", task("skipped", true, false), false),
+            ("failed", task("failed", true, false), true),
+            ("denied", task("denied", true, false), true),
+            ("waiting", task("waiting", false, true), true),
+        ];
+        for (what, t, shown) in cases {
+            let one = [ended("read_file", "a.rs"), t.clone()];
+            assert_eq!(group_shown(&one, Group::One(1), true, Mode::Hidden, None), shown, "one {what}");
+            let crew = [task("done", true, true), t];
+            assert_eq!(group_shown(&crew, Group::Crew { start: 0, len: 2 }, true, Mode::Hidden, None), shown, "{what}");
+            // Drawn in the other modes, and once the step was shown in chat.
+            for (m, open) in [(Mode::Collapsed, None), (Mode::Expanded, None), (Mode::Hidden, Some(true))] {
+                assert!(group_shown(&one, Group::One(1), true, m, open), "one {what} {m:?}");
+                assert!(group_shown(&crew, Group::Crew { start: 0, len: 2 }, true, m, open), "{what} {m:?}");
+            }
+        }
+        // A call that waits (not a sub-agent's) is drawn in every mode.
+        let waits = [Tool { status: "waiting".into(), done: false, ..ended("run_shell", "rm x") }];
+        assert!(group_shown(&waits, Group::One(0), true, Mode::Hidden, None));
+    }
+
+    /// Whether a step of one call draws anything, decided as its views decide it (`group_draws` for each group).
+    fn step_draws(t: &Tool, mode: Mode, open: Option<bool>) -> bool {
+        let tools = std::slice::from_ref(t);
+        let line: Vec<State> = tools.iter().filter(|t| in_line(t, true)).map(|t| state(t, true)).collect();
+        groups(tools, true, false).into_iter().any(|g| group_draws(tools, g, &line, true, mode, open))
+    }
+
+    #[test]
+    fn what_a_step_draws_in_each_mode_by_where_its_call_stands_for_a_sub_agent_and_any_other_call() {
+        let with = |name: &str, status: &str, done: bool, ok: bool| Tool {
+            status: status.into(),
+            done,
+            ok,
+            ..ended(name, "x")
+        };
+        // Where it stands, and whether it is drawn hidden: a call that waits, failed or was not allowed always is.
+        let states = [
+            ("waiting", false, true, true),
+            ("failed", true, false, true),
+            ("denied", true, false, true),
+            ("skipped", true, false, false),
+            ("running", false, true, false),
+            ("done", true, true, false),
+        ];
+        for name in ["task", "run_shell"] {
+            for (status, done, ok, hidden) in states {
+                let t = with(name, status, done, ok);
+                assert_eq!(step_draws(&t, Mode::Hidden, None), hidden, "{name} {status} hidden");
+                assert!(step_draws(&t, Mode::Hidden, Some(true)), "{name} {status} hidden, shown in chat");
+                for m in [Mode::Collapsed, Mode::Expanded] {
+                    for open in [None, Some(false), Some(true)] {
+                        assert!(step_draws(&t, m, open), "{name} {status} {m:?} {open:?}");
+                    }
+                }
+            }
+        }
+        // A line closed hidden draws its failed call pinned; drawn, a line of one call says it itself.
+        let failed = [with("run_shell", "failed", true, false)];
+        assert_eq!(pinned_of(&[State::Failed], false), [0]);
+        assert!(group_draws(&failed, Group::Line, &[State::Failed], true, Mode::Hidden, None));
+        assert!(pinned_of(&[State::Failed], true).is_empty());
+    }
+
+    #[test]
+    fn a_lines_facts_say_it_as_its_calls_do() {
+        let calls = [
+            ended("run_shell", "make"),
+            Tool { arguments: json!({"path": "src/cart.rs"}), ..ended("edit_file", "src/cart.rs") },
+            Tool { ok: false, status: "failed".into(), ..ended("run_shell", "make test") },
+            Tool { done: false, ..ended("run_shell", "cargo test") },
+        ];
+        let facts: Vec<Fact> = calls.iter().map(|t| Fact::of(t, true)).collect();
+        assert_eq!(facts[1].edited, "cart.rs");
+        let s = summary(&calls.iter().collect::<Vec<_>>(), true, 3);
+        assert_eq!(said_of(&facts, None), (s.text, s.tail));
+        assert_eq!(live_of(&facts, Some(&calls[3]), 3), s.live);
+        assert_eq!(s.live.as_deref(), Some("Running cargo test · 3s"));
+        assert_eq!(pinned_of(&facts.iter().map(|f| f.state).collect::<Vec<_>>(), true), [2]);
+        assert_eq!(live_of(&facts[..3], Some(&calls[0]), 3), None, "none runs");
+    }
+
+    #[test]
+    fn steps_of_calls_only_join_the_line_before_them() {
+        let step = |says: bool, calls: bool| Shape { step: true, says, calls, passed: false };
+        let other = Shape::default();
+        let ask = Shape { passed: true, ..Shape::default() };
+        // A request, a step with words and calls, two steps of calls only, a step with words, a compaction, a step
+        // of calls only after it, a step of calls only after a step that made none, then a step of calls, the agent's
+        // question and a step of calls only.
+        let shapes = [
+            other,
+            step(true, true),
+            step(false, true),
+            step(false, true),
+            step(true, true),
+            other,
+            step(false, true),
+            step(true, false),
+            step(false, true),
+            step(false, false),
+            step(true, true),
+            ask,
+            step(false, true),
+        ];
+        assert_eq!(
+            leads(&shapes),
+            [None, None, Some(1), Some(1), None, None, None, None, None, None, None, None, Some(10)],
+            "a run of calls-only steps is one line; a request, a compaction or a step with no calls ends it, the \
+             question (not kept in the thread read back) does not"
+        );
+        // A turn's first step that says nothing has no line before it.
+        assert_eq!(leads(&[step(false, true), step(false, true)]), [None, Some(0)]);
+    }
+
+    #[test]
+    fn a_line_has_a_chip_for_each_file_its_edits_changed() {
+        let diff = |path: &str, added, removed| {
+            Some(std::rc::Rc::new(crate::model::EditDiff { path: path.into(), added, removed, ..Default::default() }))
+        };
+        let calls = [
+            Tool { diff: diff("src/cart.rs", 3, 1), ..ended("edit_file", "src/cart.rs") },
+            ended("read_file", "src/a.rs"),
+            Tool { diff: diff("src/cart.rs", 1, 0), ..ended("edit_file", "src/cart.rs") },
+            Tool { diff: diff("b.rs", 2, 2), ok: false, ..ended("edit_file", "b.rs") },
+        ];
+        let words: Vec<String> = chips(&calls.iter().collect::<Vec<_>>()).iter().map(chip_words).collect();
+        assert_eq!(words, ["cart.rs +4 \u{2212}1"], "one per file, a failed edit's none");
     }
 
     #[test]

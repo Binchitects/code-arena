@@ -214,21 +214,27 @@ fn starts(items: &[Item], end: usize) -> Vec<usize> {
     items[..end].iter().enumerate().filter(|(n, i)| *n == 0 || i.begins_turn()).map(|(n, _)| n).collect()
 }
 
+/// Whether an item begins a step of the thread: a request, or an answer's step, but one whose calls are in the line of
+/// the step before it (`Answer::follows`), which goes with that step, so a line is never cut from the step it is in.
+fn begins_step(i: &Item) -> bool {
+    match &i.kind {
+        Kind::User(_) => true,
+        Kind::Assistant(a) => !a.follows.get_untracked(),
+        _ => false,
+    }
+}
+
 /// Where the thread's steps begin before `end`: at its first item, at each request and at each answer (a step of
 /// its turn: its words, then its calls). What comes between them (a notice, the agent's question, a compaction's
-/// mark) goes with the step before it. The thread is drawn, weighed and let go of by these.
+/// mark, a step of calls only whose calls join the line before it) goes with the step before it. The thread is
+/// drawn, weighed and let go of by these.
 fn steps(items: &[Item], end: usize) -> Vec<usize> {
-    items[..end]
-        .iter()
-        .enumerate()
-        .filter(|(n, i)| *n == 0 || matches!(i.kind, Kind::User(_) | Kind::Assistant(_)))
-        .map(|(n, _)| n)
-        .collect()
+    items[..end].iter().enumerate().filter(|(n, i)| *n == 0 || begins_step(i)).map(|(n, _)| n).collect()
 }
 
 /// Where the step that item `n` is part of begins.
 fn step_at(items: &[Item], n: usize) -> usize {
-    items[..=n].iter().rposition(|i| matches!(i.kind, Kind::User(_) | Kind::Assistant(_))).unwrap_or(0)
+    items[..=n].iter().rposition(begins_step).unwrap_or(0)
 }
 
 /// The first of the last whole steps before `end` that weigh at most `most` together (one step at least).
@@ -289,7 +295,7 @@ pub fn kept_steps(items: &[Item], at: usize) -> i64 {
         return 0;
     }
     let turn = turn_of(items, at);
-    items[turn.start..at].iter().filter(|i| matches!(i.kind, Kind::Assistant(_))).count() as i64
+    items[turn.start..at].iter().filter(|i| matches!(i.kind, Kind::Assistant(_)) && begins_step(i)).count() as i64
 }
 
 /// What names the `at`-th item as the first drawn.
@@ -988,7 +994,14 @@ fn item(ui: Ui, i: Item, send: Send) -> impl IntoView {
         }
         Kind::Assistant(answer) => {
             let own = super::question::flashable(ui, i.id, super::answer::view(ui, answer, send.clone()).into_any());
-            around_item(ui, &send, ItemSlot::AnswerTop, with_menu(ui, i.id, own), ItemSlot::AnswerFoot, &i)
+            let all = around_item(ui, &send, ItemSlot::AnswerTop, with_menu(ui, i.id, own), ItemSlot::AnswerFoot, &i);
+            // A step whose calls are all in the line of the step before it, and that says nothing, takes no room (but
+            // the last of a turn that is over, which has what is under a turn under it).
+            let me = i.clone();
+            let drawn = floem::reactive::create_memo(move |_| super::tools::drawn(ui, &me));
+            floem::views::container(all)
+                .style(move |s| s.width_full().min_width(0.0).apply_if(!drawn.get(), |s| s.hide()))
+                .into_any()
         }
         Kind::Compaction { .. } => super::compaction::view(ui, send, &i),
         Kind::Notice(text) => label(move || text.clone())
@@ -1119,6 +1132,9 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
                     older.append(l);
                     *l = older;
                 });
+                // The lines worked out over the whole thread: a step of calls only first in what was drawn joins the
+                // line of the older page's last step as it would have, read whole.
+                ui.items.with_untracked(|l| super::tools::join_all(l));
             }
         }
         _ => {}
@@ -1313,6 +1329,79 @@ mod tests {
         assert_eq!(drawn_at(&one, Some(5)), 4);
         assert_eq!(drawn_at(&one, Some(99)), 0, "an item gone: all are drawn");
         assert_eq!(trimmed(&[], 0, DRAWN_MOST), 0);
+    }
+
+    #[test]
+    fn a_line_of_calls_is_never_cut_from_the_step_it_is_drawn_in_when_steps_are_let_go_or_drawn_again() {
+        let ui = Ui::new();
+        let step = |words: &str, output: usize| {
+            let item = Item { id: ui.id(), kind: Kind::assistant(ui.scope) };
+            if let Kind::Assistant(a) = &item.kind {
+                a.text.set(words.into());
+                a.tools.set(vec![crate::model::Tool {
+                    name: "run_shell".into(),
+                    done: true,
+                    ok: true,
+                    text: "x".repeat(output),
+                    ..Default::default()
+                }]);
+            }
+            item
+        };
+        // A step with words, then six of calls only (each 4 KB of output): one line, drawn in the first.
+        let mut l =
+            vec![Item { id: ui.id(), kind: Kind::User(crate::model::Question::of("go")) }, step("Looking.", 4096)];
+        l.extend((0..6).map(|_| step("", 4096)));
+        l.push(step("Done.", 10));
+        super::super::tools::join_all(&l);
+        assert_eq!(steps(&l, l.len()), [0, 1, 8], "the steps that join a line go with the step it is in");
+        assert_eq!((step_at(&l, 5), kept_steps(&l, 8)), (1, 1));
+        // Let go down to 10 KB: the line's step is let go whole, never from within the line.
+        let at = trimmed(&l, 0, 10 * 1024);
+        assert!(at == 1 || at == 8, "drawn from {at}");
+        assert_eq!(revealed(&l, 8, 10 * 1024), 1, "drawn again whole");
+    }
+
+    #[test]
+    fn a_steps_lines_open_state_is_as_it_was_left_once_the_step_is_let_go_and_drawn_again() {
+        use std::rc::Rc;
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        let drawn = || ui.items.with_untracked(|l| l[drawn_at(l, f.from.get_untracked())..].len());
+        let l = turns(ui, 6, 20 * 1024);
+        // The first turn's answer: its line opened by the person, its second card too.
+        let Kind::Assistant(first) = l[1].kind else { panic!("an answer") };
+        first.tools.set(vec![
+            crate::model::Tool {
+                name: "run_shell".into(),
+                done: true,
+                ok: true,
+                ..Default::default()
+            };
+            2
+        ]);
+        first.open.set(Some(true));
+        first.cards.update(|c| {
+            c.insert(1);
+        });
+        ui.items.set(l);
+        // Read at its end: the turn ends and its oldest steps are let go (their views gone), then drawn again.
+        change(f.stick, true);
+        f.content.set(90000.0);
+        crate::ext::taken(ui, &json!({"type": "turn_end", "ok": true}), &send);
+        assert_eq!(drawn(), 4, "the first turn let go");
+        change(f.stick, false);
+        f.above.set(None);
+        show_earlier(ui, &send);
+        f.above.set(None);
+        show_earlier(ui, &send);
+        assert_eq!(drawn(), 12, "drawn again");
+        assert_eq!(
+            (first.open.get_untracked(), first.cards.get_untracked().into_iter().collect::<Vec<_>>()),
+            (Some(true), vec![1])
+        );
     }
 
     #[test]
@@ -2401,5 +2490,33 @@ mod tests {
         assert!(!f.stick.get_untracked());
         take(json!({"type": "state", "session": "s1", "messages": []}));
         assert!(f.stick.get_untracked());
+    }
+
+    /// A step of calls only first in what was read back joins the line of the last step of an older page put before
+    /// it, as it would were the thread read whole.
+    #[test]
+    fn a_step_of_calls_only_first_in_the_thread_joins_the_line_of_an_older_pages_last_step() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let kept = |text: &str, id: &str| json!({"role": "assistant", "text": text, "tool_calls": [{"id": id, "name": "grep", "done": true, "ok": true}]});
+        ui.take(&json!({"type": "state", "messages": [kept("", "c2")], "earlier": 1, "first_turn": 2}), &send);
+        let steps = || -> Vec<crate::model::Answer> {
+            ui.items.with_untracked(|l| {
+                l.iter()
+                    .filter_map(|i| match &i.kind {
+                        Kind::Assistant(a) => Some(*a),
+                        _ => None,
+                    })
+                    .collect()
+            })
+        };
+        assert!(!steps()[0].follows.get_untracked(), "alone, it leads its line");
+        ui.state::<Follow>().asked.set(Some(2));
+        let page = json!({"type": "older", "before_turn": 2, "earlier": 0, "first_turn": 1,
+            "messages": [{"role": "user", "text": "go", "q": 1}, kept("Looking.", "c1")]});
+        ui.take(&page, &send);
+        let [lead, follower] = steps()[..] else { panic!("two steps: {}", steps().len()) };
+        assert!(follower.follows.get_untracked() && !lead.follows.get_untracked());
+        assert!(lead.joined.get_untracked() == [follower], "its leader is told of it");
     }
 }

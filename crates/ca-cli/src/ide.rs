@@ -324,6 +324,17 @@ struct Read {
     subject: String,
 }
 
+/// Whether a `run_shell` command ended well, as its result's head says (`ca_tools::shell`): "Exit code 0" did,
+/// another code, a signal or its time limit did not; none for a result with no such head (a job started, which ran
+/// well as a call).
+fn shell_ended_well(content: &str) -> Option<bool> {
+    let head = content.lines().next().unwrap_or("");
+    if let Some(code) = head.strip_prefix(ca_tools::EXIT_CODE) {
+        return Some(code.split(':').next().map(str::trim) == Some("0"));
+    }
+    (head == "Ended by a signal" || head.starts_with("Stopped after ")).then_some(false)
+}
+
 /// The calls of a kept answer's step, as the faces show them: each with what it was asked with, its result's start
 /// (the message after it that answers its id) and, for a call of this run, how it ended.
 fn kept_calls(
@@ -366,6 +377,12 @@ fn kept_calls(
                     // Its turn was stopped, or Code Arena closed, before it ended: not a call that ran well.
                     v["ok"] = json!(false);
                     v["status"] = json!("skipped");
+                } else if name == "run_shell"
+                    && let Some(ok) = shell_ended_well(&r.content)
+                {
+                    // A command read back after a restart: how it ended is the head its result begins with.
+                    v["ok"] = json!(ok);
+                    v["status"] = json!(if ok { "done" } else { "failed" });
                 }
             }
             v
@@ -2100,6 +2117,45 @@ mod tests {
             (&calls[3]["done"], &calls[3]["ok"], &calls[3]["status"]),
             (&json!(true), &json!(false), &json!("skipped"))
         );
+    }
+
+    #[test]
+    fn a_command_read_back_with_no_fact_of_this_run_says_how_it_ended_by_its_results_head() {
+        let message = |v: Value| -> ca_llm::Message { serde_json::from_value(v).expect("a message") };
+        let stored = |m: ca_llm::Message| ca_session::Stored { seq: 0, turn: 1, message: m };
+        let step = message(json!({"role": "assistant", "tool_calls": [
+            {"id": "a", "name": "run_shell", "arguments": "{\"command\":\"cargo test\"}"},
+            {"id": "b", "name": "run_shell", "arguments": "{\"command\":\"ls\"}"},
+            {"id": "c", "name": "run_shell", "arguments": "{\"command\":\"sleep 900\"}"},
+            {"id": "d", "name": "run_shell", "arguments": "{\"command\":\"make\",\"no_time_limit\":true}"},
+            {"id": "e", "name": "read_file", "arguments": "{\"path\":\"Exit code 1\"}"},
+        ]}));
+        let result =
+            |id: &str, content: &str| stored(message(json!({"role": "tool", "tool_call_id": id, "content": content})));
+        let after = [
+            result("a", "Exit code 101\nerror: test failed"),
+            result("b", "Exit code 0\nsrc"),
+            result("c", "Stopped after 600 s (its limit). Give a longer timeout (at most 600), or run it in parts.\n"),
+            result(
+                "d",
+                "Job 3 runs with no time limit. You are told when it ends, with its exit code and the end of its output.",
+            ),
+            result("e", "Exit code 1\n(a file's first line)"),
+        ];
+        let read = |c: &ca_llm::ToolCall| Read {
+            name: c.name.clone(),
+            arguments: serde_json::from_str(&c.arguments).unwrap_or(Value::Null),
+            subject: "s".into(),
+        };
+        let calls = kept_calls(&step, &after, &read, &|_| None);
+        let ended = |n: usize| (calls[n]["ok"].clone(), calls[n]["status"].clone());
+        assert_eq!(ended(0), (json!(false), json!("failed")), "a failed command stays failed after a restart");
+        assert_eq!(ended(1), (json!(true), json!("done")));
+        assert_eq!(ended(2), (json!(false), json!("failed")), "stopped at its time limit");
+        // A job started ran well as a call; a read whose file says the words is no command.
+        assert!(calls[3].get("ok").is_none() && calls[4].get("ok").is_none());
+        assert_eq!(shell_ended_well("Exit code 137: killed by SIGKILL\n"), Some(false));
+        assert_eq!(shell_ended_well("Ended by a signal\n(no output)"), Some(false));
     }
 
     #[test]

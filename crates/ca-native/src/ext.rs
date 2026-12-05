@@ -120,6 +120,7 @@ pub const MODULES: &[Module] = &[
     // The parts to come: each file is there already, with functions that do nothing until its part is written.
     module!(accessibility),
     module!(accounts),
+    module!(agent::activity),
     module!(agent::actions),
     module!(agent::attach),
     module!(agent::compaction),

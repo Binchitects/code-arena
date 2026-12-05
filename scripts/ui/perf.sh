@@ -21,7 +21,8 @@
 # the end of the memory part; PERF_REPS (5) how many tries each time is the median of. Each measurement waits for the
 # machine's load to be under PERF_LOAD (20) first. `all` runs every part (about an hour); the parts after the first
 # four are the long-session and large-input checks, each run in a fresh container. PERF_HELD_KEYS (3) is how many
-# keys are timed in each place each time the long turn is looked at.
+# keys are timed in each place each time the long turn is looked at. PERF_SHAPE=calls makes the long turn's steps
+# calls only but every tenth ("longturn N calls"), so its calls are drawn as few long lines.
 #
 # What each metric is:
 #   startup.first_frame_ms     process start (the pid file's time, written just before the exec) to the first
@@ -1649,8 +1650,13 @@ if mode == "longturn":
     move(*REST)
     time.sleep(0.5)
     idle_buttons = watch(BUTTONS_R, 0.6)
+    calls_only = os.environ.get("PERF_SHAPE") == "calls"
     WL = (f"one turn of {total} steps (\"longturn {total}\": each a paragraph of 230 to 300 bytes and a call: run_shell "
           "of echo or ls, read_file, a small write_file, in turn; the last step the answer), the thread followed")
+    if calls_only:
+        WL = WL.replace(f"longturn {total}\": each a paragraph of 230 to 300 bytes and a call",
+                        f"longturn {total} calls\": a call each, a paragraph of 230 to 300 bytes only every tenth step "
+                        "(the steps between of calls only, joining its line)")
     rss_at, cpu_at, done = {}, {}, threading.Event()
 
     def sampler():
@@ -1665,7 +1671,7 @@ if mode == "longturn":
     res = {"total": total, "rss_start": status(pid), "cpu_start": cpu_s(pid)}
     lt_hold(51)
     t_sent = time.time()
-    send(f"longturn {total}")
+    send(f"longturn {total}" + (" calls" if calls_only else ""))
     move(*REST)
     threading.Thread(target=sampler, daemon=True).start()
 
@@ -1792,7 +1798,7 @@ if mode == "longturn-resumed":
 sys.exit(f"no mode {mode}")
 PY
 
-run() { $u sh "PERF_REPS=$reps PERF_HELD_KEYS=${PERF_HELD_KEYS:-3} PERF_RENDERER=$renderer PERF_MEMORY=$UI_MEMORY python3 /src/$py $*"; }
+run() { $u sh "PERF_REPS=$reps PERF_HELD_KEYS=${PERF_HELD_KEYS:-3} PERF_SHAPE=${PERF_SHAPE:-} PERF_RENDERER=$renderer PERF_MEMORY=$UI_MEMORY python3 /src/$py $*"; }
 
 # Helpers run inside the container: the gateway's port taken from the fake model and never answered, and a 4 MiB
 # Rust file for the typing check.

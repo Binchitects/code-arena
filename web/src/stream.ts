@@ -2,14 +2,15 @@
 // one JSON message at a time; the thread is a store, so a streamed token changes one text node.
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
+import { type Mode as CallsMode, type Tool, callOf, modeOf as callsModeOf, storedCalls } from "./calls";
 import { Asked, type Mode, modeOf } from "./mode";
 import { listedModels } from "./models";
 
-export type Tool = { name: string; subject: string; done: boolean; ok?: boolean; text?: string; cut?: boolean };
+export type { Tool };
 
 export type Item =
   | { kind: "user"; text: string; q?: number }
-  | { kind: "assistant"; text: string; reasoning: string; tools: Tool[]; open: boolean }
+  | { kind: "assistant"; text: string; reasoning: string; tools: Tool[]; open?: boolean }
   | { kind: "notice"; text: string }
   | { kind: "error"; text: string }
   | { kind: "queued"; text: string }
@@ -41,7 +42,7 @@ export type Session = {
   lastTurn?: { ms: number; prompt: number; cached: number; completion: number };
 };
 
-type Stored = { role: string; text: string; tools: string[]; q?: number | null };
+type Stored = { role: string; text: string; tools: string[]; tool_calls?: Record<string, unknown>[]; q?: number | null };
 
 export const [session, setSession] = createStore<Session>({
   connected: false,
@@ -59,6 +60,13 @@ export const [session, setSession] = createStore<Session>({
 });
 
 export const [items, setItems] = createStore<Item[]>([]);
+
+/** How the chat shows its calls, as `codeArena.chat.toolCalls` says (the session's `settings` message); collapsed
+ * until it says. */
+export const [toolCalls, setToolCalls] = createSignal<CallsMode>("collapsed");
+
+/** Whether the Commands list over the box is open. */
+export const [commandsOpen, setCommandsOpen] = createSignal(false);
 
 /** Workflow or Coding mode, as the session keeps it for the folder: none until its first `state` says. */
 export const [workbenchMode, setWorkbenchMode] = createSignal<Mode | undefined>(undefined);
@@ -82,11 +90,14 @@ export type Tasks = {
   plan?: { title: string; steps: PlanStep[]; review?: string } | null;
   goal?: { text: string; status: string; turns: number } | null;
   waiting: number;
-  jobs: { id: number; command: string; running: boolean; exit?: number | null; background: boolean }[];
+  jobs: { id: number; command: string; running: boolean; exit?: number | null; background: boolean; status?: string }[];
 };
 
 /** What the session works through: its plan, its goal and its jobs, as Code Arena last said. */
 export const [tasks, setTasks] = createStore<Tasks>({ waiting: 0, jobs: [] });
+
+/** The end of a job's output (its last 200 lines), by its id, as the session said it when asked (`job_output`). */
+export const [jobOutput, setJobOutput] = createStore<Record<string, string>>({});
 
 let socket: WebSocket | undefined;
 let wait = 500;
@@ -102,12 +113,12 @@ export function send(v: Record<string, unknown>): boolean {
 function current(list: Item[]): Extract<Item, { kind: "assistant" }> {
   const last = list[list.length - 1];
   if (last?.kind === "assistant") return last;
-  const made: Item = { kind: "assistant", text: "", reasoning: "", tools: [], open: false };
+  const made: Item = { kind: "assistant", text: "", reasoning: "", tools: [] };
   list.push(made);
   return made as Extract<Item, { kind: "assistant" }>;
 }
 
-function fromStored(messages: Stored[]): Item[] {
+function fromStored(messages: Stored[], running = false): Item[] {
   const out: Item[] = [];
   for (const m of messages) {
     if (m.role === "user") {
@@ -116,7 +127,7 @@ function fromStored(messages: Stored[]): Item[] {
     } else if (m.role === "assistant") {
       const a = current(out);
       if (m.text) a.text += (a.text ? "\n\n" : "") + m.text;
-      for (const t of m.tools) a.tools.push({ name: t, subject: "", done: true, ok: true });
+      a.tools.push(...storedCalls(m, running));
     }
   }
   return out;
@@ -150,13 +161,16 @@ function onMessage(m: any): void {
         models: m.models ?? [],
         context: m.context,
       });
-      setItems(fromStored(m.messages ?? []));
+      setItems(fromStored(m.messages ?? [], !!m.running));
       asked.state();
       setWorkbenchMode(modeOf(m.workbench_mode) ?? "coding");
       if (m.view_state_problem && !lookTold) {
         lookTold = true;
         setItems(produce((l) => void l.push({ kind: "notice", text: m.view_state_problem })));
       }
+      break;
+    case "settings":
+      setToolCalls(callsModeOf(m.values?.["codeArena.chat.toolCalls"]));
       break;
     case "settings_changed": {
       const listed = listedModels(m);
@@ -190,18 +204,31 @@ function onMessage(m: any): void {
     case "reasoning":
       setItems(produce((l) => void (current(l).reasoning += m.delta)));
       break;
+    case "tool_waiting":
     case "tool_start":
-      setItems(produce((l) => void current(l).tools.push({ name: m.name, subject: m.subject, done: false })));
+      setItems(
+        produce((l) => {
+          const status = m.type === "tool_waiting" ? "waiting" : "running";
+          const began = status === "running" ? performance.now() : undefined;
+          // A start is of the call that waited (by its id, or its name and subject); a wait with an id, of its own.
+          const t = m.type === "tool_start" || m.id ? callOf(answers(l), m, false) : undefined;
+          if (t) Object.assign(t, { status, began, subject: m.subject || t.subject, arguments: m.arguments ?? t.arguments });
+          else current(l).tools.push({ id: m.id, name: m.name, subject: m.subject ?? "", arguments: m.arguments, done: false, status, began });
+        }),
+      );
       break;
     case "tool_end":
       setItems(
         produce((l) => {
-          const a = current(l);
-          const t = [...a.tools].reverse().find((x) => !x.done && x.name === m.name && x.subject === m.subject);
-          if (t) Object.assign(t, { done: true, ok: m.ok, text: m.text, cut: m.cut });
-          else a.tools.push({ name: m.name, subject: m.subject, done: true, ok: m.ok, text: m.text, cut: m.cut });
+          const ended = { done: true, ok: m.ok, text: m.text, cut: m.cut, status: m.status, ms: m.ms };
+          const t = callOf(answers(l), m, true);
+          if (t) Object.assign(t, ended);
+          else current(l).tools.push({ id: m.id, name: m.name, subject: m.subject ?? "", arguments: m.arguments, ...ended });
         }),
       );
+      break;
+    case "job_output":
+      setJobOutput(String(m.id), m.text ?? "");
       break;
     case "notice":
       // The engine's own word for a message sent meanwhile: the page shows that message already.
@@ -224,6 +251,13 @@ function onMessage(m: any): void {
       break;
     case "turn_end":
       setSession("running", false);
+      // A call not ended when its turn ended was interrupted.
+      setItems(
+        produce((l) => {
+          for (const x of l)
+            if (x.kind === "assistant") for (const t of x.tools) if (!t.done) Object.assign(t, { done: true, ok: false, status: "skipped" });
+        }),
+      );
       // A question the turn no longer waits on (it was stopped, or ended): its card says so.
       setItems(
         produce((l) => {
@@ -240,11 +274,21 @@ function onMessage(m: any): void {
   }
 }
 
+/** The calls of the thread's answers, the one being written last (none when the last item is not an answer). */
+function answers(list: Item[]): Tool[][] {
+  const out = list.flatMap((x) => (x.kind === "assistant" ? [x.tools] : []));
+  if (list[list.length - 1]?.kind !== "assistant") out.push([]);
+  return out;
+}
+
 export function connect(): void {
   socket = new WebSocket(`ws://${location.host}/ws`);
   socket.onopen = () => {
     wait = 500;
     setSession("connected", true);
+    // What the settings say (how the chat shows its calls), told again whenever they change.
+    send({ type: "settings" });
+
   };
   socket.onmessage = (e) => {
     try {

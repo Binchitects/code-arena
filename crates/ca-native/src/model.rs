@@ -256,10 +256,19 @@ impl Usage {
 /// that changes (a word streamed, a call ended) draws that part again and nothing else.
 #[derive(Clone, Copy)]
 pub struct Answer {
-    /// Its words (streamed), its calls, and whether its calls are shown.
+    /// Its words (streamed) and its calls.
     pub text: RwSignal<String>,
     pub tools: RwSignal<Vec<Tool>>,
-    pub open: RwSignal<bool>,
+    /// Whether its calls' line is open, as the person chose (none: as `codeArena.chat.toolCalls` says), and the
+    /// calls whose cards are open (by their place in `tools`): kept here, not in the views, so a step let go and
+    /// drawn again, or its calls grouped again, shows them as they were left.
+    pub open: RwSignal<Option<bool>>,
+    pub cards: RwSignal<std::collections::BTreeSet<usize>>,
+    /// A step of calls only (no words, no thinking) right after another step's calls: its calls are drawn in that
+    /// step's line, and it draws nothing of its own. The steps whose calls join this one's line, in order (`joined`),
+    /// are kept on the step that leads them.
+    pub follows: RwSignal<bool>,
+    pub joined: RwSignal<Vec<Answer>>,
     /// The question it answers, by its number (0: not known).
     pub q: RwSignal<u64>,
     /// The model's thinking, as it comes.
@@ -277,6 +286,13 @@ pub struct Answer {
     /// Its words are all said (the session said `step_end`, or it was read back): words that come after it are the
     /// next step's, its calls still come to it.
     pub ended: RwSignal<bool>,
+}
+
+/// A step is the same step as another by its signals (its words' signal is its own).
+impl PartialEq for Answer {
+    fn eq(&self, other: &Answer) -> bool {
+        self.text == other.text
+    }
 }
 
 #[derive(Clone)]
@@ -342,7 +358,10 @@ impl Kind {
         Kind::Assistant(Answer {
             text: scope.create_rw_signal(String::new()),
             tools: scope.create_rw_signal(Vec::new()),
-            open: scope.create_rw_signal(false),
+            open: scope.create_rw_signal(None),
+            cards: scope.create_rw_signal(std::collections::BTreeSet::new()),
+            follows: scope.create_rw_signal(false),
+            joined: scope.create_rw_signal(Vec::new()),
             q: scope.create_rw_signal(0),
             reasoning: scope.create_rw_signal(String::new()),
             thought: scope.create_rw_signal(None),
