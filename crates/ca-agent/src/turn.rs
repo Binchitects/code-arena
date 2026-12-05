@@ -301,6 +301,9 @@ pub struct Agent {
     pub skip: Arc<Skip>,
     /// A proposed plan is read again with fresh eyes before the person's review (`plan.secondReading`).
     pub second_reading: bool,
+    /// The turn said that nothing older could be summarized: said once a turn, not before each request while what
+    /// is kept, or the system prompt and the tools alone, stay past the threshold.
+    pub nothing_older_said: bool,
     /// The repository's key (`host/group/name`), for Core Intel's impact of a plan's symbols.
     pub repo_key: Option<String>,
     /// The person's hooks (and a project's they trusted).
@@ -434,6 +437,7 @@ impl Agent {
         // Taken first: files of a message a hook blocks do not go with the next one.
         let attached = std::mem::take(&mut self.attached);
         self.streamed = Streamed::default();
+        self.nothing_older_said = false;
         let said = self.hooks.run("UserPromptSubmit", "", serde_json::json!({"prompt": text})).await;
         for n in &said.notes {
             events.notice(n);
@@ -903,7 +907,10 @@ impl Agent {
         }
         match self.compact(events, force).await {
             Ok(Some(_)) => {}
-            Ok(None) => events.notice("Nothing older to summarize: the turn goes on as it is."),
+            Ok(None) if force || !std::mem::replace(&mut self.nothing_older_said, true) => {
+                events.notice("Nothing older to summarize: the turn goes on as it is.")
+            }
+            Ok(None) => {}
             Err(e) => events.notice(&format!("The conversation could not be summarized ({e}): it goes on as it is.")),
         }
     }
@@ -977,7 +984,11 @@ impl Agent {
             let from = (0..self.history.len()).rev().find(|&i| self.is_persons(i)).unwrap_or(0);
             return Ok(self.compact_steps(events, from, budget_chars).await?.or(earlier));
         }
-        if kept_from == 0 {
+        // Only Code Arena's notes before what is kept (an earlier summary, at the most): nothing older to summarize
+        // at the threshold, which what is kept, or the system prompt and the tools, keep passing. When the window
+        // refused a request, the earlier summary is summarized shorter still.
+        let only_notes = (0..kept_from).all(|i| self.notes.get(i).copied().unwrap_or(false));
+        if kept_from == 0 || only_notes && !force {
             return Ok(None);
         }
         self.summarize(events, kept_from, force).await
@@ -1844,7 +1855,12 @@ mod tests {
             model: "m".into(),
             thinking: Thinking::Default,
             max_tokens: None,
-            tools: ca_tools::builtin(),
+            // The same tools on every machine: the VM tools come only where a hypervisor is installed, and what a
+            // small window compacts depends on what the tools' definitions take.
+            tools: {
+                let vm: Vec<String> = ca_tools::vm::all().iter().map(|t| t.def().name).collect();
+                ca_tools::builtin().into_iter().filter(|t| !vm.contains(&t.def().name)).collect()
+            },
             ctx: Context::new(Arc::new(ws), None, Duration::from_secs(30)),
             policy: Policy::new(mode, Rules::default()),
             approver: Arc::new(NoAsking),
@@ -1862,6 +1878,7 @@ mod tests {
             tags: vec![],
             skip: Arc::default(),
             second_reading: false,
+            nothing_older_said: false,
             repo_key: None,
             hooks: Arc::default(),
             attached: Default::default(),
@@ -2762,6 +2779,47 @@ mod tests {
         let after = &a.history[mark + 1..mark + 1 + *messages];
         assert_eq!(after.iter().filter(|m| m.role == ca_llm::Role::Assistant).count(), *steps);
         assert_eq!((*steps, *messages), (1, 2));
+    }
+
+    #[tokio::test]
+    async fn an_earlier_summary_alone_before_the_persons_message_is_not_summarized_again() {
+        struct Said(Vec<String>);
+        impl Events for Said {
+            fn notice(&mut self, t: &str) {
+                self.0.push(t.to_string());
+            }
+        }
+        // Past the threshold by the system prompt and the tools alone, then by them with the person's long message:
+        // either way only the earlier summary is older than what is kept.
+        for alone in [true, false] {
+            let answers = vec![call("read_file", r#"{"path": "notes.txt"}"#), say("It is 42.", "stop")];
+            let (_s, mut a, _d, seen) = agent(answers, Mode::Ask).await;
+            // A window whose threshold (80%, at 3.5 characters a token) is some 2,000 characters past the tools'
+            // definitions, and whose target (25%) holds the person's long message.
+            let tools = context::request_chars("", &[], &a.defs());
+            a.window = Window::new(Some(((tools + 2_000) as f64 / 2.8).ceil() as u64), Some(200), Some(80), 25);
+            let threshold = (a.window.threshold() as f64 * a.window.chars_per_token) as usize;
+            let (system, asked) = if alone {
+                (threshold, "what do the notes say?".to_string())
+            } else {
+                (threshold - tools - 1_000, format!("what do the notes say? {}", "x".repeat(1_500)))
+            };
+            a.system = "s".repeat(system);
+            let earlier = format!("{EARLIER_PART}, messages 1 to 4, is summarized here; every message is kept.)\n\nThey said hi.");
+            a.note(earlier.clone());
+            let done = Arc::new(std::sync::Mutex::new(vec![]));
+            a.recorder = Some(Box::new(Compactions(done.clone())));
+            let mut said = Said(vec![]);
+            let out = a.turn(&asked, &mut said).await.expect("turn");
+            assert_eq!(out.answer, "It is 42.", "alone: {alone}");
+            let seen = seen.lock().expect("seen");
+            assert_eq!(seen.len(), 2, "no summary was asked: {alone}");
+            assert!(seen.iter().all(|b| b["tool_choice"] != "none"), "alone: {alone}");
+            assert!(seen.iter().all(|b| b["messages"][1]["content"] == earlier.as_str()), "the summary as it was");
+            assert!(done.lock().expect("lock").is_empty(), "the session keeps its summary: {alone}");
+            let nothing = said.0.iter().filter(|n| n.starts_with("Nothing older to summarize")).count();
+            assert_eq!(nothing, 1, "said once in the turn, not before each request: {:?}", said.0);
+        }
     }
 
     #[tokio::test]

@@ -378,6 +378,11 @@ Sections used:
   to its end and follows on, or, read back, to where it was read, however late what is above it is laid out. A box
   that takes the keys while no turn runs (an Edit box under a long answer) stays seen until the thread grows. Going
   to a quote's answer the thread moves to still keeps the person there; one already in view leaves it following.
+- Windows: the VM tools are offered only where Hyper-V's PowerShell module is installed, not on every Windows.
+- A conversation that begins from an earlier summary no longer has that summary summarized again before each
+  request while the system prompt and tools, or what is kept, pass the threshold; that nothing older can be
+  summarized is said once a turn.
+- Windows builds carry the built-in skills, templates and themes with LF line ends, as the other systems' do.
 
 ## v0.8.1 (2026-12-04)
 

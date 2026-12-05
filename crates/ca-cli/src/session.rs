@@ -1516,6 +1516,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         tags: vec![],
         skip: Arc::default(),
         second_reading: app.settings.bool(&schema::PLAN_SECOND_READING),
+        nothing_older_said: false,
         hooks: {
             let (h, said) = load_hooks(app, &ws_root, std::path::Path::new(&folder), &session);
             for s in said {
@@ -2142,6 +2143,7 @@ mod tests {
             tags: vec![],
             skip: Arc::default(),
             second_reading: false,
+            nothing_older_said: false,
             repo_key: None,
             hooks: Arc::default(),
             attached: Default::default(),

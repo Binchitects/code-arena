@@ -410,6 +410,7 @@ impl Tool for TaskTool {
             tags: vec![],
             skip: Arc::default(),
             second_reading: false,
+            nothing_older_said: false,
             repo_key: None,
             hooks: crew.hooks.clone(),
             attached: Default::default(),
