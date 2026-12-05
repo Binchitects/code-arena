@@ -124,7 +124,7 @@ async fn the_ide_says_its_settings_again_when_one_is_kept_or_a_file_changes_and_
     assert_eq!(s["sources"]["editor.tabSize"], config.join("settings.json").display().to_string());
     assert_eq!(s["problems"], json!([]));
     let workspace = s["files"]["workspace"].as_str().expect("its path").to_string();
-    assert!(workspace.ends_with(".vscode/settings.json"), "{workspace}");
+    assert!(Path::new(&workspace).ends_with(Path::new(".vscode").join("settings.json")), "{workspace}");
 
     // The project's file as VS Code keeps it is made when asked for, once.
     say(page, json!({"type": "workspace_settings"})).await;

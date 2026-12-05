@@ -1811,6 +1811,24 @@ mod tests {
         vec![(p.to_path_buf(), String::new())]
     }
 
+    /// A folder opened so that its times can be set: Windows opens a folder only with backup semantics, and
+    /// sets its times with the right to write its attributes.
+    fn folder(p: &Path) -> std::fs::File {
+        #[cfg(windows)]
+        let f = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            std::fs::OpenOptions::new()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(p)
+        };
+        #[cfg(not(windows))]
+        let f = std::fs::File::open(p);
+        f.expect("dir")
+    }
+
     #[test]
     fn a_folder_added_to_the_workspace_is_named_by_its_whole_path_and_searched_too() {
         let (d, s, _rx) = side();
@@ -1819,13 +1837,15 @@ mod tests {
         std::fs::write(other.path().join("lib/a.rs"), "fn main() {}\n").expect("w");
         let lib = std::fs::canonicalize(other.path().join("lib")).expect("canon");
         let whole = lib.to_string_lossy().to_string();
+        // As the page names it: with slashes, Windows' too.
+        let page = whole.replace('\\', "/");
         assert!(s.real(&format!("{whole}/a.rs")).is_err(), "not before it is added");
         s.workspace().add_folder(&lib).expect("added");
         assert_eq!(s.real(&format!("{whole}/a.rs")).expect("in"), lib.join("a.rs"));
         let listed = s.ls(&whole);
-        assert_eq!(listed["path"], whole.as_str());
+        assert_eq!(listed["path"], page.as_str());
         assert_eq!(listed["entries"].as_array().map(Vec::len), Some(1), "git's folder is not listed");
-        assert_eq!(s.shown(&lib.join("a.rs")), format!("{whole}/a.rs"));
+        assert_eq!(s.shown(&lib.join("a.rs")), format!("{page}/a.rs"));
         // The added folder's own top is no entry: it is not made, moved or deleted from the window.
         assert!(s.entry(&whole).is_err());
         assert!(s.entry(&format!("{whole}/.git/HEAD")).is_err());
@@ -1834,13 +1854,13 @@ mod tests {
         assert!(s.real(&d.path().parent().expect("up").to_string_lossy()).is_err());
         assert!(s.real("src/main.rs").is_ok());
         let found = files(&s.roots());
-        assert_eq!(found["paths"], json!(["blob.bin", "src/main.rs", format!("{whole}/a.rs")]));
+        assert_eq!(found["paths"], json!(["blob.bin", "src/main.rs", format!("{page}/a.rs")]));
         let mut a = Ask { query: "main".into(), ..Ask::default() };
         a.include = "*.rs".into();
         let hits = search(&s.roots(), &a);
         let paths: Vec<&str> =
             hits["hits"].as_array().into_iter().flatten().filter_map(|h| h["path"].as_str()).collect();
-        assert_eq!(paths, ["src/main.rs", &format!("{whole}/a.rs")]);
+        assert_eq!(paths, ["src/main.rs", &format!("{page}/a.rs")]);
         assert!(s.workspace().remove_folder(&lib));
         assert!(s.real(&format!("{whole}/a.rs")).is_err());
     }
@@ -2143,7 +2163,7 @@ mod tests {
         std::fs::write(d.path().join("src/new.rs"), "").expect("w");
         let dir_later = std::fs::metadata(d.path().join("src")).expect("m").modified().expect("t")
             + std::time::Duration::from_secs(5);
-        std::fs::File::open(d.path().join("src")).expect("dir").set_modified(dir_later).expect("touch dir");
+        folder(&d.path().join("src")).set_modified(dir_later).expect("touch dir");
         s.look();
         let got = drain(&mut rx);
         assert!(got.iter().any(|v| v["type"] == "stats" && v["items"][0]["path"] == "src/main.rs"), "{got:?}");

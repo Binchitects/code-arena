@@ -715,6 +715,13 @@ mod tests {
         }
         k.interrupt(&kernels, &out);
         let got = replies(&mut rx, "c").await;
+        if cfg!(not(unix)) {
+            // No signal reaches a cell there: an interrupt restarts the kernel.
+            assert!(got.iter().any(|v| v["output"]["text"] == "The kernel was restarted.\n"), "{got:?}");
+            assert_eq!(got.last().expect("done")["ok"], false);
+            assert!(kernels.get("n.ipynb").is_none());
+            return;
+        }
         let error = got.iter().find(|v| v["output"]["ename"] == "KeyboardInterrupt").expect("interrupted");
         // The kernel's signal handler, where it is raised, is not one of the cell's frames.
         assert!(!error["output"]["traceback"].to_string().contains("<string>"), "{error}");

@@ -1753,6 +1753,8 @@ mod tests {
             &["config", "user.name", "Test"],
             &["config", "user.email", "test@example.com"],
             &["config", "commit.gpgsign", "false"],
+            // Files are written back as they were kept, whatever the machine's git turns line ends into.
+            &["config", "core.autocrlf", "false"],
         ] {
             git(d.path(), args, None).expect("git");
         }

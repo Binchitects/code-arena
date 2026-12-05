@@ -531,7 +531,8 @@ mod tests {
         );
         let npm = json!({"type": "pwa-node", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev"]});
         assert_eq!(line(npm), "npm run dev");
-        assert_eq!(line(json!({"type": "debugpy", "module": "app", "args": ["-v"]})), "python3 -m app -v");
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        assert_eq!(line(json!({"type": "debugpy", "module": "app", "args": ["-v"]})), format!("{python} -m app -v"));
         assert_eq!(
             line(json!({"type": "python", "program": "/w/a.py", "python": ["/usr/bin/python3", "-X", "dev"],
                 "pythonArgs": ["-O"]})),
@@ -547,7 +548,9 @@ mod tests {
             "cargo run --bin=x -- y"
         );
         assert_eq!(line(json!({"type": "lldb", "cargo": {}})), "cargo run");
-        assert_eq!(line(json!({"type": "cppdbg", "program": "build/app"})), "/w/build/app");
+        // A program with a folder is under the cwd, joined as the system joins paths.
+        let under = Path::new("/w").join("build/app").display().to_string();
+        assert_eq!(line(json!({"type": "cppdbg", "program": "build/app"})), under);
         assert_eq!(line(json!({"type": "gdb", "target": "/w/a.out"})), "/w/a.out");
     }
 
@@ -558,7 +561,7 @@ mod tests {
         std::fs::create_dir_all(root.join("sub")).expect("sub");
         std::fs::write(root.join("sub/tool"), "").expect("tool");
         let p = run(json!({"type": "cppdbg", "program": "tool", "cwd": "sub"}), root).expect("runs");
-        assert_eq!((p.program, p.cwd), (root.join("sub/tool").display().to_string(), root.join("sub")));
+        assert_eq!((p.program, p.cwd), (root.join("sub").join("tool").display().to_string(), root.join("sub")));
         // One not in the cwd is the PATH's.
         assert_eq!(run(json!({"type": "cppdbg", "program": "ls"}), root).expect("runs").program, "ls");
         // A Go package's folder runs from there, as go run .

@@ -549,9 +549,12 @@ mod tests {
     async fn a_run_reads_its_output_and_says_why_when_it_reads_none() {
         let dir = tempfile::tempdir().expect("dir");
         std::fs::write(dir.path().join("a.c"), "").expect("file");
-        let ran = checked(dir.path(), "printf 'a.c:1:2: error: boom\\n' >&2; exit 1".into(), |_| {}).await;
+        // A check runs in the system's shell: sh, or cmd on Windows.
+        let sh = |unix: &str, windows: &str| if cfg!(unix) { unix } else { windows }.to_string();
+        let boom = sh("printf 'a.c:1:2: error: boom\\n' >&2; exit 1", ">&2 echo a.c:1:2: error: boom& exit 1");
+        let ran = checked(dir.path(), boom, |_| {}).await;
         assert_eq!((ran.exit, ran.items.len(), ran.unparsed.as_str()), (Some(1), 1, ""));
-        let ran = checked(dir.path(), "echo nothing to read; exit 3".into(), |_| {}).await;
+        let ran = checked(dir.path(), sh("echo nothing to read; exit 3", "echo nothing to read& exit 3"), |_| {}).await;
         assert_eq!((ran.exit, ran.items.len(), ran.unparsed.as_str()), (Some(3), 0, "nothing to read"));
         let ran = checked(dir.path(), "echo fine".into(), |_| {}).await;
         assert_eq!((ran.exit, ran.unparsed.as_str()), (Some(0), ""));

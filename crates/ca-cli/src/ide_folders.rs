@@ -596,10 +596,12 @@ mod tests {
 
     #[test]
     fn a_workspace_is_saved_in_a_whole_path_with_its_own_ending() {
-        let home = Path::new("/home/me");
-        assert_eq!(workspace_path("~/w/team", Some(home)).expect("ok"), Path::new("/home/me/w/team.code-workspace"));
-        assert_eq!(workspace_path("/x/a.code-workspace", None).expect("ok"), Path::new("/x/a.code-workspace"));
-        assert!(workspace_path("rel", None).is_err());
+        // A whole path as the system writes one: Windows' begin with a drive.
+        let whole = |p: &str| PathBuf::from(if cfg!(windows) { format!("C:{p}") } else { p.to_string() });
+        let home = whole("/home/me");
+        assert_eq!(workspace_path("~/w/team", Some(&home)).expect("ok"), whole("/home/me/w/team.code-workspace"));
+        let named = whole("/x/a.code-workspace");
+        assert_eq!(workspace_path(&named.to_string_lossy(), None).expect("ok"), named);        assert!(workspace_path("rel", None).is_err());
         assert!(workspace_path(" ", None).is_err());
     }
 
