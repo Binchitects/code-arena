@@ -3449,7 +3449,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_yes_given_as_the_mode_changes_to_plan_does_not_run_the_call() {
-        let (_s, mut a, d, seen) = agent(vec![call("write_file", WRITE_X), say("Not written.", "stop")], Mode::Ask).await;
+        let (_s, mut a, d, seen) =
+            agent(vec![call("write_file", WRITE_X), say("Not written.", "stop")], Mode::Ask).await;
         let live = crate::policy::LiveMode::new(Mode::Ask);
         a.policy.follow(live.clone());
         a.approver = Arc::new(ChangesTheModeThenYes(live, Mode::Plan));
@@ -3461,7 +3462,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_command_is_decided_again_by_the_mode_changed_while_laya_read_it() {
-        for (to, said) in [(Mode::Plan, "plan mode:"), (Mode::Ask, "This run cannot ask, and run_shell asks in ask mode")]
+        for (to, said) in
+            [(Mode::Plan, "plan mode:"), (Mode::Ask, "This run cannot ask, and run_shell asks in ask mode")]
         {
             let answers = vec![call("run_shell", r#"{"command":"echo hi > y.txt"}"#), say("Not run.", "stop")];
             let (_s, mut a, d, seen) = agent(answers, Mode::Yolo).await;
