@@ -470,6 +470,8 @@ impl Agent {
             }
         }
         let mut out = TurnOutcome::default();
+        // An answer ended and the model was sent on: the next one is a paragraph of its own in the turn's answer.
+        let mut apart = false;
         // Each of these holds only in a row: a step that went well clears it, so a long turn never runs out of them.
         // Answers cut at the output limit, carried on since the last step with tool calls.
         let mut carried = 0;
@@ -673,7 +675,7 @@ impl Agent {
                     ));
                 }
                 // Every third step, what the plan has open goes after the results (appended: what was sent stays).
-                if let Some(r) = keep.due(&self.ctx.plan.get(), self.ctx.plan.checklist().as_ref()) {
+                if let Some(r) = keep.due(&self.ctx.plan.get(), self.checklist_to_keep().as_ref()) {
                     self.note(r);
                 }
                 continue;
@@ -685,12 +687,13 @@ impl Agent {
                     "(Your answer was cut off. Carry on exactly where it stopped, without repeating what you said.)"
                         .into(),
                 );
-                out.answer.push_str(&words);
+                answer_on(&mut out.answer, &words, &mut apart);
                 continue;
             }
-            out.answer.push_str(&words);
+            answer_on(&mut out.answer, &words, &mut apart);
             // A plan proposed in this turn: grounded in Core Intel, and read again before the person's review.
             if self.read_plan_again(&plan_at_start, events).await {
+                apart = true;
                 continue;
             }
             // Steps left open, the plan not brought up to date after the turn's work: sent back once to do so.
@@ -698,6 +701,7 @@ impl Agent {
                 events
                     .notice("The plan has steps left open: the model is asked to bring it up to date before it ends.");
                 self.note(n);
+                apart = true;
                 continue;
             }
             // A Stop hook may send the model on (three times at most a turn).
@@ -715,6 +719,7 @@ impl Agent {
                     stops_blocked += 1;
                     events.notice(&format!("A Stop hook sends the model on: {why}"));
                     self.note(format!("(Code Arena: a hook of the person's says the work is not done: {why})"));
+                    apart = true;
                     continue;
                 }
             }
@@ -1067,7 +1072,19 @@ impl Agent {
 
     /// What the plan and the checklist have open, said short; none when nothing is.
     fn plan_reminder(&self) -> Option<String> {
-        crate::keep_plan::reminder(Some(&self.ctx.plan.get()), self.ctx.plan.checklist().as_ref())
+        crate::keep_plan::reminder(Some(&self.ctx.plan.get()), self.checklist_to_keep().as_ref())
+    }
+
+    /// The checklist on, to be reminded of: none where its tick would be refused (plan mode, a kept rule), since a
+    /// reminder to keep it current would only bring a refusal. One that would ask is kept: the person may say yes.
+    fn checklist_to_keep(&self) -> Option<ca_tools::plan::Checklist> {
+        let list = self.ctx.plan.checklist()?;
+        let tick = self.tools.iter().chain(self.deferred.iter()).find(|t| t.def().name == "checklist_check");
+        let (kind, subject) = tick.map_or((Kind::Shell, String::new()), |t| (t.kind(), t.subject(&Value::Null)));
+        match self.policy.decide("checklist_check", kind, &subject) {
+            Decision::Refuse(_) => None,
+            _ => Some(list),
+        }
     }
 
     /// The steps of the turn running, after the person's message at `from`, summarized but the last ones (within
@@ -1229,14 +1246,21 @@ impl Agent {
                 i += 1;
                 continue;
             }
-            // A run of reading calls, together.
+            // A run of reading calls, together. One the person said to ask about (Configure Tools) goes on its own,
+            // asked as a call that changes something is.
             let mut reads: Vec<(usize, Mended, Arc<dyn Tool>)> = Vec::new();
             let mut j = i;
             while j < calls.len() {
                 let Ok(m) = mend::mend(&calls[j].name, &calls[j].arguments, &schemas) else { break };
                 self.load(&m.name);
                 match self.tool(&m.name) {
-                    Some(t) if t.kind() == Kind::Read => reads.push((j, m, t)),
+                    Some(t)
+                        if t.kind() == Kind::Read
+                            && self.policy.decide(&m.name, Kind::Read, &t.subject(&t.given(m.args.clone())))
+                                != Decision::Ask =>
+                    {
+                        reads.push((j, m, t))
+                    }
                     _ => break,
                 }
                 j += 1;
@@ -1797,6 +1821,18 @@ fn fallback_summary(older: &[Message], notes: &[bool]) -> String {
         s.push_str(&format!("\n## The last answer\n{}\n", last.content.chars().take(1500).collect::<String>()));
     }
     s
+}
+
+/// The turn's answer goes on with `words`: where an answer ended before them (`apart`: the model was sent on), as a
+/// paragraph of its own; an answer cut at the output limit goes on where it stopped.
+fn answer_on(answer: &mut String, words: &str, apart: &mut bool) {
+    if *apart && !words.trim().is_empty() {
+        if !answer.trim().is_empty() {
+            answer.push_str("\n\n");
+        }
+        *apart = false;
+    }
+    answer.push_str(words);
 }
 
 #[cfg(test)]
@@ -3524,12 +3560,43 @@ mod tests {
         let seen = seen.lock().expect("lock").clone();
         assert_eq!(seen.len(), 5, "sent back once, never again");
         assert!(last_text(&seen[3]).contains("make the plan match the work"), "{}", last_text(&seen[3]));
-        assert!(out.answer.ends_with("which I could not run here."), "{}", out.answer);
+        assert_eq!(out.answer, "Written.\n\nStep 1 waits for cargo test, which I could not run here.");
         let p = a.ctx.plan.get();
         assert!(ca_tools::plan::is_command("./check.sh", a.ctx.workspace.root()));
         assert_eq!(p.steps[0].status, "doing", "the check, never run, still holds the step: {p:?}");
         assert!(last_text(&seen[4]).contains("Step 1 is done only once its check passed"), "{}", last_text(&seen[4]));
         assert!(last_text(&seen[4]).contains("The plan is as it was:\nPlan: Tidy"), "{}", last_text(&seen[4]));
+    }
+
+    #[tokio::test]
+    async fn a_reading_tool_the_person_said_to_ask_about_asks() {
+        let answers = vec![call("read_file", r#"{"path":"notes.txt"}"#), say("Not read.", "stop")];
+        let (_s, mut a, _d, seen) = agent(answers, Mode::Yolo).await;
+        a.policy.approvals.insert("read_file".into(), crate::tool_settings::Approval::Ask);
+        let out = a.turn("read the notes", &mut Quiet).await.expect("turn");
+        let r = last_result(&seen, 1);
+        assert!(r.starts_with("This run cannot ask, and read_file asks"), "{r}");
+        assert!(!r.contains("42"), "{r}");
+        assert_eq!(out.refused.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_checklist_whose_tick_the_mode_refuses_is_not_reminded_of() {
+        for (mode, reminded) in [(Mode::Plan, false), (Mode::Ask, true)] {
+            let read = |n: usize| call("grep", &format!(r#"{{"pattern": "answer{n}"}}"#));
+            let mut answers: Vec<String> = (1..=4).map(read).collect();
+            answers.push(say("Read.", "stop"));
+            let (_s, mut a, _d, seen) = agent(answers, mode).await;
+            a.ctx.plan.set_checklist(Some(ca_tools::plan::Checklist {
+                name: "Before a merge".into(),
+                items: vec![ca_tools::plan::ChecklistItem { number: 1, text: "the tests pass".into(), done: false }],
+            }));
+            a.by_itself = true;
+            a.turn("look around", &mut Quiet).await.expect("turn");
+            let seen = seen.lock().expect("lock").clone();
+            let said = seen.iter().any(|r| r.to_string().contains(crate::keep_plan::LIST_REMINDER));
+            assert_eq!(said, reminded, "{mode:?}");
+        }
     }
 
     #[tokio::test]

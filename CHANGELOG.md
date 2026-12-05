@@ -384,6 +384,9 @@ Sections used:
   worked (its step is blocked, its worktree kept), and a worker that changed nothing is not reported as merged.
 - A command is decided again by a mode changed while Laya read it, and a yes given as the mode changed to plan does
   not run the call.
+- The checklist is no longer reminded of where its tick is refused (plan mode, a kept rule).
+- A turn sent on after its answer (the plan's send-back, a Stop hook) keeps its two answers apart in its result.
+- A reading tool set to "ask" in Configure Tools now asks; before, it ran unasked.
 
 ## v0.8.1 (2026-12-04)
 
