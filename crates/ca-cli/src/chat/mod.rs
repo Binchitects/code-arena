@@ -455,9 +455,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             Some(Err(_)) => session::Ended::Failed(&error),
             None => session::Ended::Stopped,
         };
-        if let Ok(store) = p.store.lock() {
-            session::end_turn(&store, &p.session, ended);
-        }
+        // Its request (none: never kept, as a hook blocked it): what it used is kept by it.
+        let request = p.store.lock().ok().and_then(|store| session::end_turn(&store, &p.session, ended));
         let took = started.elapsed();
         let tokens = outcome.as_ref().map(|o| o.usage).unwrap_or_default();
         match result {
@@ -489,11 +488,10 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
                 ui.say(&ui.dim(&format!("After {}.", crate::run::took_words(took.as_millis() as u64))));
             }
         }
-        // Its time and tokens kept with it, for the IDE's footer when the session is taken up there.
-        let used = serde_json::json!({"prompt": tokens.prompt, "cached": tokens.cached, "completion": tokens.completion,
-                                      "ms": took.as_millis() as u64, "model": p.agent.model});
+        // Its time and tokens kept with it, for the IDE's footer when the session is taken up there (the time's parts
+        // are not measured here: the footer says the whole only).
         if let Ok(store) = p.store.lock() {
-            session::keep_usage(&store, &p.session, &used);
+            session::keep_usage(&store, &p.session, request, &session::usage_kept(&tokens, took, &p.agent.model));
         }
         if let Some(s) = &p.sync {
             s.end_turn_soon();

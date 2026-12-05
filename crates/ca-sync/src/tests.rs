@@ -754,6 +754,104 @@ async fn a_rating_taken_back_before_it_was_sent_is_not_sent_and_one_arena_refuse
 }
 
 #[tokio::test]
+async fn a_rating_refused_while_the_account_may_not_is_sent_again_and_not_lost() {
+    let (server, _) = arena().await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    let (sync, _) = sync(&server, &store, &id);
+    assert_eq!(sync.push().await, Pushed::Done);
+    let up = json!({"up": true});
+    for status in [403, 409] {
+        Mock::given(method("PUT"))
+            .and(path(feedback(&id, 3)))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({"status": "no", "error": "Not now."})))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("PUT"))
+        .and(path(feedback(&id, 3)))
+        .and(wiremock::matchers::body_json(&up))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"up": true})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    store.lock().expect("store").set_rating(&id, 3, Some(&up)).expect("rate");
+    for _ in 0..2 {
+        assert!(matches!(sync.push().await, Pushed::Retry(_)), "refused for now: tried again later");
+        assert_eq!(sync.pending(), 1, "the rating waits");
+    }
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(sync.pending(), 0);
+}
+
+/// Arena's chats: each made is a new one (`chat-1`, then `chat-2`).
+struct NewChats(std::sync::atomic::AtomicUsize);
+
+impl Respond for NewChats {
+    fn respond(&self, _: &Request) -> ResponseTemplate {
+        let n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        ResponseTemplate::new(200).set_body_json(json!({"id": format!("chat-{n}"), "created": true}))
+    }
+}
+
+#[tokio::test]
+async fn a_rating_arena_had_goes_again_to_the_chat_made_after_its_chat_was_deleted() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats"))
+        .respond_with(NewChats(Default::default()))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    // The first chat takes the session, then is deleted on the web; the second takes it again.
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/messages"))
+        .respond_with(Takes(Arc::clone(&seen)))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/messages"))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json!({"status": "gone", "error": "That chat is not there."})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-2/messages"))
+        .respond_with(Takes(Arc::clone(&seen)))
+        .mount(&server)
+        .await;
+    let up = json!({"up": true, "share": false});
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    for chat in ["chat-1", "chat-2"] {
+        Mock::given(method("PUT"))
+            .and(path(format!("/api/code-arena/chats/{chat}/messages/a{id}:3/feedback")))
+            .and(wiremock::matchers::body_json(&up))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .named(chat)
+            .mount(&server)
+            .await;
+    }
+    let (sync, said) = sync(&server, &store, &id);
+    store.lock().expect("store").set_rating(&id, 3, Some(&up)).expect("rate");
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(sync.pending(), 0, "the answer and its rating are in the first chat");
+    store.lock().expect("store").append(&id, &Message::user("and the lexer?"), true).expect("user");
+    assert_eq!(sync.push().await, Pushed::Off);
+    assert!(said.lock().expect("said").iter().any(|w| w.contains("deleted")));
+    // `/sync on`: a new chat, all of the session again, its rating with it.
+    sync.set_on(true);
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(sync.pending(), 0);
+}
+
+#[tokio::test]
 async fn where_it_stands_is_said_without_taking_what_waits() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

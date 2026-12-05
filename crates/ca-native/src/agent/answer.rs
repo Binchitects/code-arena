@@ -286,24 +286,28 @@ pub fn usage_tip(u: &Usage) -> String {
 }
 
 /// Where the turn's time went, for the footer's tooltip: "Took 1 min 5 s: 1 min of work (the model 40 s, the calls
-/// 20 s) and 5 s waiting for you". Waiting for the person is not the work's. None when no time is said.
+/// 20 s) and 5 s waiting for you". Waiting for the person is not the work's. The whole alone when its parts were not
+/// measured (a turn of the terminal's). None when no time is said.
 pub fn time_tip(u: &Usage) -> Option<String> {
     if u.ms == 0 {
         return None;
     }
+    if u.tools_ms.is_none() && u.wait_ms.is_none() {
+        return Some(format!("Took {}", duration(u.ms)));
+    }
     // Said in whole seconds that add up: the model's and the calls' make the work, the work's and the wait's the
-    // whole (the calls' as they are, the model's what is left of the work).
+    // whole (the calls' as they are, the model's what is left of the work, the wait's what is left of the whole).
     let secs = |ms: u64| ms.div_ceil(1000);
-    let wait = u.wait_ms.min(u.ms);
-    let calls = u.tools_ms.min(u.ms - wait);
+    let wait = u.wait_ms.unwrap_or(0).min(u.ms);
+    let calls = u.tools_ms.unwrap_or(0).min(u.ms - wait);
     let mut split = format!("the model {}", duration(secs(u.ms - wait).saturating_sub(secs(calls)) * 1000));
     if calls > 0 {
         split.push_str(&format!(", the calls {}", duration(calls)));
     }
-    Some(if wait > 0 {
-        let waited = (secs(u.ms) - secs(u.ms - wait).min(secs(u.ms))).max(1) * 1000;
+    let waited = secs(u.ms) - secs(u.ms - wait);
+    Some(if waited > 0 {
         let work = duration(u.ms - wait);
-        format!("Took {}: {work} of work ({split}) and {} waiting for you", duration(u.ms), duration(waited))
+        format!("Took {}: {work} of work ({split}) and {} waiting for you", duration(u.ms), duration(waited * 1000))
     } else {
         format!("Took {}: {split}", duration(u.ms))
     })
@@ -695,7 +699,14 @@ mod tests {
 
     #[test]
     fn the_footers_tooltip_says_the_models_time_the_calls_and_the_wait_for_the_person_apart() {
-        let u = Usage { prompt: 900, completion: 40, ms: 65_000, tools_ms: 20_000, wait_ms: 5_000, ..Usage::default() };
+        let u = Usage {
+            prompt: 900,
+            completion: 40,
+            ms: 65_000,
+            tools_ms: Some(20_000),
+            wait_ms: Some(5_000),
+            ..Usage::default()
+        };
         assert_eq!(
             time_tip(&u).as_deref(),
             Some("Took 1 min 5 s: 1 min 0 s of work (the model 40 s, the calls 20 s) and 5 s waiting for you")
@@ -704,20 +715,25 @@ mod tests {
         // The footer says the whole time, the wait in it.
         assert_eq!(footer_line("qwen", &u), "qwen \u{b7} 1 min 5 s \u{b7} 900 in \u{b7} 40 out");
         // The parts in whole seconds add up to the whole.
-        let waited = Usage { ms: 28_400, wait_ms: 27_900, ..Usage::default() };
+        let waited = Usage { ms: 28_400, wait_ms: Some(27_900), ..Usage::default() };
         assert_eq!(
             time_tip(&waited).as_deref(),
             Some("Took 29 s: 1 s of work (the model 1 s) and 28 s waiting for you")
         );
         // A call of some milliseconds is a second of the work, not one more.
-        let quick = Usage { ms: 80_000, tools_ms: 3, wait_ms: 47_000, ..Usage::default() };
+        let quick = Usage { ms: 80_000, tools_ms: Some(3), wait_ms: Some(47_000), ..Usage::default() };
         assert_eq!(
             time_tip(&quick).as_deref(),
             Some("Took 1 min 20 s: 33 s of work (the model 32 s, the calls 1 s) and 47 s waiting for you")
         );
-        let alone = Usage { ms: 12_000, ..Usage::default() };
+        // Under a second of work and a wait: the whole second is one side's, and the parts still add up.
+        let brief = Usage { ms: 900, tools_ms: Some(0), wait_ms: Some(500), ..Usage::default() };
+        assert_eq!(time_tip(&brief).as_deref(), Some("Took 1 s: the model 1 s"));
+        let alone = Usage { ms: 12_000, tools_ms: Some(0), wait_ms: Some(0), ..Usage::default() };
         assert_eq!(footer_tip(&alone), "Took 12 s: the model 12 s");
         assert_eq!(footer_line("", &alone), "12 s");
+        // A turn of the terminal's: its parts not measured, the whole alone.
+        assert_eq!(footer_tip(&Usage { ms: 12_000, ..Usage::default() }), "Took 12 s");
         assert_eq!(time_tip(&Usage::default()), None);
     }
 

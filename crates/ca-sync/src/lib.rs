@@ -530,7 +530,8 @@ impl ChatSync {
     /// there), once the answers are in Arena: a rating given while the session was kept here only, or while Arena was
     /// out of reach, goes when it is reached. Each is sent once: it is marked with what was sent, so only a rating
     /// changed since is sent again. One Arena refuses for good (it does not know the answer, or takes no such
-    /// rating) is said and not sent again until it changes.
+    /// rating: 400, 404, 422) is said and not sent again until it changes; any other refusal (the account not allowed
+    /// now, a conflict of the moment) is tried again as a message's send is.
     async fn push_ratings(&self, chat: &str) -> Pushed {
         let unsent = match self.store.lock() {
             Ok(s) => s.ratings_unsent(&self.session),
@@ -545,15 +546,10 @@ impl ChatSync {
                 Ok(()) => self.reached(),
                 Err(e) if chats::gone(&e) => return self.gone(),
                 // Nothing there to take back, or a rating Arena will never take: done with all the same.
-                Err(ca_arena::ArenaError::Status { status: s @ 400..=499, message: why, .. })
-                    if s != 408 && s != 429 =>
-                {
+                Err(ca_arena::ArenaError::Status { status: 400 | 404 | 422, message: why, .. }) => {
                     if rating.is_some() {
                         (self.notice)(true, format!("Arena did not take the rating: {why}"));
                     }
-                }
-                Err(ca_arena::ArenaError::Refused(why)) => {
-                    (self.notice)(true, format!("Arena did not take the rating: {why}"));
                 }
                 Err(e) => return self.fail(e.to_string()),
             }

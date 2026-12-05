@@ -2,7 +2,7 @@
 // one JSON message at a time; the thread is a store, so a streamed token changes one text node.
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
-import { type Rating, type Usage, canRate, duration, ratingOf } from "./answer";
+import { type Rating, type Usage, canRate, endLine, ratingOf, startedHere, storedEndLine } from "./answer";
 import { Asked, type Mode, modeOf } from "./mode";
 import { listedModels } from "./models";
 
@@ -58,7 +58,17 @@ export type Session = {
   rating: { can: boolean; arena: boolean };
 };
 
-type Stored = { role: string; text: string; tools: string[]; q?: number | null; usage?: Usage; rating?: unknown };
+type Stored = {
+  role: string;
+  text: string;
+  tools: string[];
+  q?: number | null;
+  usage?: Usage;
+  rating?: unknown;
+  /** How the turn ended, on its last message, and why when it failed. */
+  ended?: string | null;
+  error?: string | null;
+};
 
 export const [session, setSession] = createStore<Session>({
   connected: false,
@@ -163,8 +173,7 @@ export function fromStored(messages: Stored[]): Item[] {
   const out: Item[] = [];
   for (const m of messages) {
     if (m.role === "user") {
-      if (m.text.startsWith("(Code Arena")) continue;
-      out.push({ kind: "user", text: m.text, q: m.q ?? undefined });
+      if (!m.text.startsWith("(Code Arena")) out.push({ kind: "user", text: m.text, q: m.q ?? undefined });
     } else if (m.role === "assistant") {
       const a = current(out);
       if (m.text) a.text += (a.text ? "\n\n" : "") + m.text;
@@ -173,6 +182,9 @@ export function fromStored(messages: Stored[]): Item[] {
       const r = ratingOf(m.rating);
       if (r) a.rating = r;
     }
+    // A turn's last message says how it ended, as its end said it when it came.
+    const line = storedEndLine(m);
+    if (line) out.push(line);
   }
   return out;
 }
@@ -204,7 +216,11 @@ function onMessage(m: any): void {
         thinking: m.thinking,
         models: m.models ?? [],
         context: m.context,
-        startedAt: m.running ? (m.turn_started_at ?? session.startedAt ?? Date.now()) : undefined,
+        startedAt: m.running
+          ? m.turn_started_at !== undefined
+            ? startedHere(m.turn_started_at, m.now, Date.now())
+            : (session.startedAt ?? Date.now())
+          : undefined,
         rating: canRate(m.rating),
       });
       setItems(fromStored(m.messages ?? []));
@@ -238,7 +254,7 @@ function onMessage(m: any): void {
       setItems(produce((l) => void l.push({ kind: "user", text: m.text, q: m.q })));
       break;
     case "turn_start":
-      setSession({ running: true, startedAt: m.at ?? Date.now() });
+      setSession({ running: true, startedAt: startedHere(m.at, m.now, Date.now()) });
       break;
     case "text":
       setItems(produce((l) => void (current(l).text += m.delta)));
@@ -297,13 +313,8 @@ function onMessage(m: any): void {
         );
         setSession("lastTurn", { ms: m.ms, ...m.usage });
       }
-      const after = !answered && (m.usage?.ms ?? m.ms) ? ` after ${duration(m.usage?.ms ?? m.ms)}` : "";
-      if (m.ok) break;
-      if (m.stopped) setItems(produce((l) => void l.push({ kind: "notice", text: `Stopped${after}.` })));
-      else {
-        const said = (m.error ?? "The turn failed.") + (after ? ` (${after.trim()})` : "");
-        setItems(produce((l) => void l.push({ kind: "error", text: said })));
-      }
+      const line = endLine(m.ok ? "ok" : m.stopped ? "stopped" : "failed", m.error, answered ? undefined : (m.usage?.ms ?? m.ms));
+      if (line) setItems(produce((l) => void l.push(line)));
       break;
     }
     case "rated":

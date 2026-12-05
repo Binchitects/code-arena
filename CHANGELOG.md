@@ -41,21 +41,28 @@ Sections used:
 
 - **How long an answer took, where it is shown.** While a turn runs, the native window's line under the thread
   ("Working… 12 s", "Waiting for the model… 12 s"), its status bar and the web page count its time from when it
-  began, a window opened mid-turn too (`turn_start{at}`, `state.turn_started_at`). Its end says the whole time in
+  began, a window opened mid-turn too (`turn_start{at}`, `state.turn_started_at`, each with the session's clock
+  `now` when said again, so a face on a machine whose clock is off counts on its own). Its end says the whole time in
   the answer's footer, and in the footer's tooltip how it went: the model's part, the calls' (those that ran at
-  once counted once) and the time it waited for you, which is not counted as work. A stopped or failed turn shows
-  its time as well (on its "Stopped after 3 s." line when the model said nothing), a turn that ended in a step of
-  calls only keeps its footer, and the time is kept with the session, so a thread read again shows the same. The
-  web page has the same footer under an answer, and the terminal says the time with the tokens at a turn's end
-  (and after a stop or a failure).
+  once counted once) and the time it waited for your answer to the turn's own questions (a background
+  sub-agent's question is not), which is not counted as work. A stopped or failed turn shows its time as well (on
+  its "Stopped after 3 s." line when the model said nothing), a turn that ended in a step of calls only keeps its
+  footer, and the time is kept with the session, so a thread read again shows the same, on the web page too. A
+  turn a hook blocked keeps nothing, so the answer before keeps its own. The web page has the same footer under an
+  answer, and the terminal says the time with the tokens at a turn's end (and after a stop or a failure); its turns
+  and `run`'s keep their whole time, which the IDE's footer says alone.
 - **Thumbs on every answer.** An answer can be rated up or down in every session, kept here only or not: in the
   native window, on the web page, and with `/rate up|down [REASON] [words]` (`/rate clear` takes it back) in the
   terminal and the IDE's box. The rating is kept with the session whole (the side, the reason, the words, whether
   the chat is shared) and comes back with the thread. Arena is told it by the sync once the chat is kept there:
   a rating given while it was kept here only, while sync was off or while Arena was out of reach is sent then,
   each change once (one taken back is taken back there), and one changed while it was on its way is sent again.
-  The chat is offered to the admins only when it is kept in Arena. The Sessions view counts each session's
-  answers rated up and down.
+  One Arena refuses for now (the account not allowed, a conflict) is tried again; one it will never take (400, 404,
+  422) is said and left. A chat deleted in Arena takes its ratings with it: the next chat `/sync on` makes is sent
+  them again. A fork shows the ratings it took, but they are the session's it came from, which sends each to Arena
+  once: the fork sends only those it changes, and none it took shares the chat. The running turn has no answer to
+  rate yet. The chat is offered to the admins only when it is kept in Arena. The Sessions view counts each
+  session's answers rated up and down.
 - `CODE_ARENA_USAGE_LOG=<path>` appends one JSON line per request the model answered: its time, model and purpose
   (`main`, `summary` or `side`), its bytes (and those of the system prompt and the tools), the prompt, cached,
   completion and thinking tokens as the provider counted them (`null` where it said none), and how it finished.

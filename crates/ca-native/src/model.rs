@@ -227,16 +227,16 @@ pub struct Thought {
 }
 
 /// What a turn used: the tokens read (and how many of them from the cache) and written, how long it took (of which
-/// the calls ran `tools_ms` and the person was waited for `wait_ms`; the rest was the model's), and its cost when it
-/// is known.
+/// the calls ran `tools_ms` and the person was waited for `wait_ms`; the rest was the model's: none of either when
+/// the parts were not measured, as in the terminal), and its cost when it is known.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Usage {
     pub prompt: u64,
     pub cached: u64,
     pub completion: u64,
     pub ms: u64,
-    pub tools_ms: u64,
-    pub wait_ms: u64,
+    pub tools_ms: Option<u64>,
+    pub wait_ms: Option<u64>,
     pub cost: Option<f64>,
 }
 
@@ -249,8 +249,8 @@ impl Usage {
             cached: v["cached"].as_u64().unwrap_or(0),
             completion: v["completion"].as_u64().unwrap_or(0),
             ms: v["ms"].as_u64().unwrap_or(0),
-            tools_ms: v["tools_ms"].as_u64().unwrap_or(0),
-            wait_ms: v["wait_ms"].as_u64().unwrap_or(0),
+            tools_ms: v["tools_ms"].as_u64(),
+            wait_ms: v["wait_ms"].as_u64(),
             cost: v["cost"].as_f64(),
         })
     }
@@ -533,7 +533,8 @@ mod tests {
         let want = Usage { prompt: 8600, cached: 6278, completion: 1200, ms: 12000, ..Usage::default() };
         assert_eq!(used, Some(want));
         let split = Usage::from_json(&json!({"ms": 10_000, "tools_ms": 6_000, "wait_ms": 5_000})).expect("usage");
-        assert_eq!((split.tools_ms, split.wait_ms), (6_000, 5_000));
+        assert_eq!((split.tools_ms, split.wait_ms), (Some(6_000), Some(5_000)));
+        assert_eq!((want.tools_ms, want.wait_ms), (None, None), "not measured: none, not 0");
         assert_eq!(Rated::from_json(&json!(true)), Some(Rated { up: true, ..Rated::default() }));
         let down = json!({"up": false, "reason": "wrong", "comment": "too short", "share": true});
         let whole = Rated { up: false, reason: Some("wrong".into()), comment: "too short".into(), share: true };

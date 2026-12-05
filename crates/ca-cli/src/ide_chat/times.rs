@@ -1,10 +1,29 @@
 //! How a turn's time went, for its footer: each moment of it is the person's while one of the turn's questions waits
 //! for them, else the calls' while one runs, else the model's. A question asked within a call (a sub-agent's, code
 //! mode's) is the person's time, and calls that run at once count once. The driver's clock is told of each, as they
-//! happen: the turn's start and end, a call's start and end, a question put and answered.
+//! happen: the turn's start and end, a call's start and end, a question put and answered. Only the turn's own
+//! questions count: a background sub-agent's (its tasks and loops share the session's approver) waits while the turn
+//! goes on working.
 
+use std::future::Future;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+tokio::task_local! {
+    /// Set while the running turn's own work runs: its steps, its calls and the sub-agents they wait on, its goal's
+    /// check. Work apart (a background sub-agent, a loop) runs in tasks of its own, without it.
+    static OWN: ();
+}
+
+/// `work`, run as the running turn's own: a question asked within it is the turn's.
+pub(crate) fn own<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    OWN.scope((), work)
+}
+
+/// Whether what runs now is the running turn's own work (else: work apart, whose questions are not the turn's).
+pub(crate) fn turns_own() -> bool {
+    OWN.try_with(|_| ()).is_ok()
+}
 
 /// The running turn's clock, shared by the turn's events and its questions.
 #[derive(Default)]
@@ -118,5 +137,17 @@ mod tests {
         times.call(at(14), false);
         assert_eq!(times.end(at(20)), Times::default());
         assert_eq!(times.began_at(), None, "no turn runs");
+    }
+
+    #[tokio::test]
+    async fn only_the_turns_own_work_asks_its_questions_not_work_apart_it_started() {
+        assert!(!turns_own());
+        let apart = own(async {
+            assert!(turns_own(), "the turn's steps and calls");
+            // A background sub-agent: a task of its own.
+            tokio::spawn(async { turns_own() })
+        })
+        .await;
+        assert!(!apart.await.expect("task"));
     }
 }

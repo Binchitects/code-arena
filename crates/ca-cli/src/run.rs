@@ -372,7 +372,11 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         let error = result.as_ref().err().map(ToString::to_string).unwrap_or_default();
         let ended = if result.is_ok() { crate::session::Ended::Ok } else { crate::session::Ended::Failed(&error) };
         if let Ok(store) = p.store.lock() {
-            crate::session::end_turn(&store, &p.session, ended);
+            // Its time and tokens kept with it, for the IDE's footer when the session is taken up there.
+            let request = crate::session::end_turn(&store, &p.session, ended);
+            let tokens = result.as_ref().map(|o| o.usage).unwrap_or_default();
+            let used = crate::session::usage_kept(&tokens, started.elapsed(), &model);
+            crate::session::keep_usage(&store, &p.session, request, &used);
         }
         // A turn that failed leaves its refusals with the agent; its sub-agents' are the crew's.
         let mut more = match &result {

@@ -147,11 +147,17 @@ struct PageApprover {
 impl Approver for PageApprover {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
         let (id, rx) = self.asks.put(None);
-        self.times.ask(std::time::Instant::now(), true);
+        // The running turn's own question (not a background sub-agent's): its time is the person's.
+        let turns = crate::ide_chat::times::turns_own();
+        if turns {
+            self.times.ask(std::time::Instant::now(), true);
+        }
         send(&self.out, ask_message(id, q));
         // A turn stopped (its questions dropped) answers no.
         let answer = rx.await.unwrap_or(Answer::No);
-        self.times.ask(std::time::Instant::now(), false);
+        if turns {
+            self.times.ask(std::time::Instant::now(), false);
+        }
         Some(answer)
     }
 }
@@ -713,9 +719,11 @@ pub(crate) fn state(p: &Prepared, app: &App, sh: &Shared, running: bool) -> Valu
         "earlier": earlier,
         "first_turn": first_turn,
     });
-    // When the running turn began, so a face that comes while it runs counts its time from there.
+    // When the running turn began, so a face that comes while it runs counts its time from there, and the driver's
+    // clock now (`now`), so the face counts the time since on its own clock.
     if running && let Some(at) = sh.kept.of::<TurnTimes>().began_at() {
         v["turn_started_at"] = json!(at);
+        v["now"] = json!(crate::ide_jobs::now_ms());
     }
     crate::ide_view_state::put(&sh.kept, &app.paths.data, p.agent.ctx.workspace.root(), &mut v);
     ide_ext::state(sh, Some(p), &mut v);
@@ -1612,7 +1620,7 @@ async fn turn(
     let mut events = PageEvents::new(out.clone(), Some(sh.clone()));
     let result = {
         p.agent.attached = std::mem::take(&mut sent.attached);
-        let running = p.agent.turn(&message, &mut events);
+        let running = crate::ide_chat::times::own(p.agent.turn(&message, &mut events));
         tokio::pin!(running);
         loop {
             // Which face said it (none: the driver's own).
@@ -1675,9 +1683,8 @@ async fn turn(
         None if w.quit => session::Ended::Interrupted,
         None => session::Ended::Stopped,
     };
-    if let Ok(store) = p.store.lock() {
-        session::end_turn(&store, &p.session, ended);
-    }
+    // Its request (none: never kept, as a hook blocked it): what it used is kept by it.
+    let request = p.store.lock().ok().and_then(|store| session::end_turn(&store, &p.session, ended));
     events.thought_ends(result.is_none());
     crate::ide_diffs::Diffs::keep(sh, &p.store);
     let took = started.elapsed();
@@ -1709,7 +1716,7 @@ async fn turn(
     };
     let used = usage(&tokens, ms, &spent, &model);
     if let Ok(store) = p.store.lock() {
-        session::keep_usage(&store, &p.session, &used);
+        session::keep_usage(&store, &p.session, request, &used);
     }
     match result {
         Some(Ok(o)) => {
@@ -1765,6 +1772,11 @@ fn show_running(
     thread: Value,
 ) -> bool {
     replay.drain();
+    let mut thread = thread;
+    // The thread was taken as the turn began: the driver's clock is said as it is now.
+    if thread.get("turn_started_at").is_some() {
+        thread["now"] = json!(crate::ide_jobs::now_ms());
+    }
     ide_ext::send_to(out, face, thread);
     for said in replay.kept.said() {
         ide_ext::send_to(out, face, said);
@@ -1803,7 +1815,7 @@ async fn check_goal(
     // Listened to before the check says anything.
     let mut replay = Replay::new(&out);
     let checked = {
-        let running = check.run();
+        let running = crate::ide_chat::times::own(check.run());
         tokio::pin!(running);
         loop {
             let (face, m) = tokio::select! {

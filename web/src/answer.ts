@@ -33,6 +33,14 @@ export function duration(ms: number): string {
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
 }
 
+/** When the running turn began on this page's clock (`here`, its now): as long before it as the session's clock
+ * says the turn began (`at`) before its own now (`now`); either not said, just now. A page on another machine, whose
+ * clock is off, still counts right. */
+export function startedHere(at: unknown, now: unknown, here: number): number {
+  const since = typeof at === "number" && typeof now === "number" ? Math.max(0, now - at) : 0;
+  return here - since;
+}
+
 /** How long a running turn has run, as it ticks: whole seconds gone by. */
 export function runningWords(began: number, now: number): string {
   const s = Math.floor(Math.max(0, now - began) / 1000);
@@ -62,20 +70,47 @@ export function footerLine(u: Usage): string {
 }
 
 /** Where the time went: "Took 1 min 5 s: 1 min 0 s of work (the model 40 s, the calls 20 s) and 5 s waiting for
- * you". Waiting for the person is not the work's. Empty when no time is said. */
+ * you". Waiting for the person is not the work's. The whole alone when its parts were not measured (a turn of the
+ * terminal's). Empty when no time is said. */
 export function timeTip(u: Usage): string {
   const ms = u.ms ?? 0;
   if (!ms) return "";
+  if (u.tools_ms === undefined && u.wait_ms === undefined) return `Took ${duration(ms)}`;
   // Said in whole seconds that add up: the model's and the calls' make the work, the work's and the wait's the whole
-  // (the calls' as they are, the model's what is left of the work).
+  // (the calls' as they are, the model's what is left of the work, the wait's what is left of the whole).
   const secs = (v: number) => Math.ceil(v / 1000);
   const wait = Math.min(u.wait_ms ?? 0, ms);
   const tools = Math.min(u.tools_ms ?? 0, ms - wait);
   let split = `the model ${duration(Math.max(0, secs(ms - wait) - secs(tools)) * 1000)}`;
   if (tools > 0) split += `, the calls ${duration(tools)}`;
-  const waited = Math.max(1, secs(ms) - Math.min(secs(ms - wait), secs(ms))) * 1000;
-  if (wait > 0) return `Took ${duration(ms)}: ${duration(ms - wait)} of work (${split}) and ${duration(waited)} waiting for you`;
+  const waited = secs(ms) - secs(ms - wait);
+  if (waited > 0) return `Took ${duration(ms)}: ${duration(ms - wait)} of work (${split}) and ${duration(waited * 1000)} waiting for you`;
   return `Took ${duration(ms)}: ${split}`;
+}
+
+/** The line a turn that did not end well leaves under it, by how it ended as the session says it (`ended`:
+ * "stopped", "failed" with its `error`, "interrupted"): none for one that ended well, or still runs. With the time it
+ * took (`after`) when it has no answer whose footer says it. The same live (`turn_end`) and read back. */
+export function endLine(ended: string, error?: string | null, after?: number): { kind: "notice" | "error"; text: string } | undefined {
+  const took = after ? duration(after) : "";
+  switch (ended) {
+    case "stopped":
+      return { kind: "notice", text: took ? `Stopped after ${took}.` : "Stopped." };
+    case "failed": {
+      const said = error ?? "The turn failed.";
+      return { kind: "error", text: took ? `${said} (after ${took})` : said };
+    }
+    case "interrupted":
+      return { kind: "error", text: "Interrupted: Code Arena closed before the turn ended." };
+    default:
+      return undefined;
+  }
+}
+
+/** The end line a message read back says (the session keeps how a turn ended on its last message), with the turn's
+ * time when the model said nothing in it (kept on that message then). */
+export function storedEndLine(m: { role: string; ended?: string | null; error?: string | null; usage?: Usage }) {
+  return endLine(m.ended ?? "", m.error, m.role !== "assistant" ? m.usage?.ms : undefined);
 }
 
 /** The footer's tooltip: where the time went, then the tokens exactly. */

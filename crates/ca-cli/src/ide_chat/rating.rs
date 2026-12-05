@@ -2,7 +2,7 @@
 //!
 //! - `rate{q, up, reason?, comment?, share?}` or `rate{q, clear: true}` → `rated{q, up, rating}` (`up` and `rating`
 //!   null: taken back, or nothing to rate), with the request's `key`; `q` left out (`/rate`) is the last question
-//!   answered. The rating is kept on the last message of question `q`'s answer (shown again in `state`'s messages as
+//!   answered, the running turn's never (it has no answer yet). The rating is kept on the last message of question `q`'s answer (shown again in `state`'s messages as
 //!   `rating`, whole), in every session, kept in Arena or not. The session's chat in Arena is told it by the sync's
 //!   own sending: at once when the chat is kept there, else once it is (`/sync on`, a sign-in), each change once.
 //! - `state.rating`: `{can, arena}`: answers can be rated (always), and whether the session is kept with a chat in
@@ -44,12 +44,22 @@ pub fn asked(sh: &Shared, m: &Value) -> bool {
 }
 
 /// Keeps `rating` (none: taken back) on the answer of question `q`, the last question answered when `q` is 0: the
-/// question's number, none when there is no such answer.
+/// question's number, none when there is no such answer. The running turn has no answer yet (what it wrote so far is
+/// not its last step), whether it is a question's or a job's end's.
 pub fn keep(store: &ca_session::Store, session: &str, q: usize, rating: Option<&Value>) -> Option<usize> {
     let questions = questions_in(store, session).ok()?;
+    let running = crate::session::open_turn(store, session);
     let answer_of = |at: usize| {
+        let from = questions[at].1;
+        if running.is_some_and(|r| from >= r) {
+            return None;
+        }
         let next = questions.get(at + 1).map(|(_, seq, _)| *seq);
-        store.last_answer(session, questions[at].1, next).ok().flatten()
+        let to = match (next, running) {
+            (Some(n), Some(r)) => Some(n.min(r)),
+            (n, r) => n.or(r),
+        };
+        store.last_answer(session, from, to).ok().flatten()
     };
     let (at, seq) = match q {
         0 => (0..questions.len()).rev().find_map(|at| Some((at, answer_of(at)?)))?,
@@ -190,5 +200,40 @@ mod tests {
         assert_eq!(store.rating_counts(&id).expect("counts"), (2, 0));
         assert_eq!(keep(&store, &id, 2, None), Some(2));
         assert_eq!(store.rating_counts(&id).expect("counts"), (1, 0));
+    }
+
+    #[test]
+    fn the_running_turn_has_no_answer_to_rate_yet() {
+        let store = ca_session::Store::in_memory().expect("store");
+        let id = store.create("/w", "m", "ask").expect("create");
+        let running = |seq: i64| {
+            let mut fields = serde_json::Map::new();
+            fields.insert("ended".into(), json!("running"));
+            store.merge_details(&id, seq, &fields).expect("open");
+        };
+        store.append(&id, &ca_llm::Message::user("question 1"), true).expect("user");
+        store.append(&id, &ca_llm::Message::assistant("answer 1"), false).expect("answer");
+        // Question 2 runs, a step of it written: not rated, the last ended one is.
+        let two = store.append(&id, &ca_llm::Message::user("question 2"), true).expect("user");
+        running(two);
+        store.append(&id, &ca_llm::Message::assistant("a first step"), false).expect("step");
+        let up = json!({"up": true});
+        let rated = || {
+            let mut at: Vec<i64> = store.ratings(&id, 0).expect("ratings").into_keys().collect();
+            at.sort_unstable();
+            at
+        };
+        assert_eq!(keep(&store, &id, 0, Some(&up)), Some(1));
+        assert_eq!(keep(&store, &id, 2, Some(&up)), None, "no answer yet");
+        assert_eq!(rated(), [1]);
+        // A job's end runs a turn of its own (no question): question 2's answer is what came before it.
+        let mut fields = serde_json::Map::new();
+        fields.insert("ended".into(), json!("ok"));
+        store.merge_details(&id, two, &fields).expect("ended");
+        let job = store.append(&id, &ca_llm::Message::user("(Code Arena: job 1 ended)"), true).expect("job");
+        running(job);
+        store.append(&id, &ca_llm::Message::assistant("the job's step"), false).expect("step");
+        assert_eq!(keep(&store, &id, 0, Some(&up)), Some(2));
+        assert_eq!(rated(), [1, 3]);
     }
 }
