@@ -280,14 +280,14 @@ fn flash(ui: Ui) -> RwSignal<Option<u64>> {
 /// Brings the answer a request's quote is from into view, and flashes it for a moment.
 fn go_to_quote(ui: Ui, at: u64, quote: &str) {
     let Some(answer) = ui.items.with_untracked(|l| quoted_answer(l, at, quote)) else { return };
-    // An answer of a turn kept but no longer drawn is drawn again first.
+    // An answer of a turn kept but no longer drawn is drawn again first; one the thread pans to is not left for the end.
     super::thread::draw_item(ui, answer);
     let f = flash(ui);
     f.set(Some(answer));
     exec_after(Duration::from_millis(1200), move |_| {
+        // Panned to by now, or in view: the thread's next move is no longer that (unless another was gone to since).
         if f.get_untracked() == Some(answer) {
             f.set(None);
-            // Brought into view by now, moved up to or not: the next move up is the person's.
             super::thread::gone_to(ui);
         }
     });

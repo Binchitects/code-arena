@@ -62,5 +62,14 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   next message came; that timer came due while the slice was laid out, and the message's call came before the
   frame, so slice after slice was laid out with no frame painted and no key typed meanwhile drawn (a long answer
   streamed held a key for its whole length, about 90 ms; a terminal's output as it began, 120-180 ms).
+- `src/views/scroll.rs`: `Scroll::on_scroll_by(moved)`, told of each move of the viewport with whether the person
+  made it (their wheel or touchpad, the scroll bar dragged or its track pressed) or the app did (a scroll to, a view
+  panned to as it takes the keys, a clamp to a new size: everything else). Floem told only where the viewport went,
+  and a press on the scroll bar is not passed on to the app, so the chat's thread took every move up for the person
+  reading back and stopped following its end: when an Edit box in it took the keys, when it was clamped to a height
+  told late, when its scroll view was built again at its top (its dock group showing another view and it again).
+  Only the wheel and the scroll bar are marked the person's: a key or a selection dragged past an edge that comes to
+  scroll a view must move it within `by_person`, or it is told as the app's (and a followed thread goes back to its
+  end). `src/views/scroll.rs`'s tests pin which moves are told as whose.
 
 Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the same.
