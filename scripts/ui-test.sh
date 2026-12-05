@@ -21,7 +21,8 @@
 # by default), so a build to measure stays apart from the debug build; UI_MEMORY (6g, say) is a limit on the
 # container's memory, swap included, so a window that grows without end is killed (the container's memory.events
 # says so) instead of taking the machine's memory; UI_PROJECT=heck (at start) opens a real crate, heck, instead of the
-# small project (scripts/ui/journey.sh).
+# small project (scripts/ui/journey.sh); UI_IMAGE names another image than code-arena-gui, and UI_SANDBOX=1 (at
+# start) lets bubblewrap make its sandbox in the container, for run_code's safe runs (see scripts/in-builder.sh).
 #
 # To see that a change left the window as it was: scripts/ui/tour.sh takes a picture at each step of a fixed tour
 # (run it on the build before the change and on the one after), and scripts/ui/compare.py compares two tours.
@@ -72,7 +73,9 @@ case $cmd in
   start)
     docker rm -f "$name" >/dev/null 2>&1 || true
     docker run -d --name "$name" ${UI_MEMORY:+--memory "$UI_MEMORY" --memory-swap "$UI_MEMORY"} \
-      ${UI_PROJECT:+-e UI_PROJECT="$UI_PROJECT"} -u "$(id -u):$(id -g)" -v "$(pwd)":/src -w /src code-arena-gui sh /src/scripts/ui/run-in.sh >/dev/null
+      ${UI_PROJECT:+-e UI_PROJECT="$UI_PROJECT"} \
+      ${UI_SANDBOX:+--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined} \
+      -u "$(id -u):$(id -g)" -v "$(pwd)":/src -w /src "${UI_IMAGE:-code-arena-gui}" sh /src/scripts/ui/run-in.sh >/dev/null
     # The setup (scripts/ui/run-in.sh) may fail and the container stop: its output is said, not waited on for ever.
     until inside 'test -e /tmp/ready' 2>/dev/null; do
       if [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" != true ]; then

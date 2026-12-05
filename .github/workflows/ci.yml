@@ -83,6 +83,22 @@ jobs:
       - name: bubblewrap, for the sandbox's tests
         if: startsWith(matrix.name, 'linux-')
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      # run_code's safe-mode tests must run: Ubuntu 24.04's AppArmor refuses unprivileged user namespaces, which the
+      # safe sandbox needs (its own user and network ones), so that is lifted first. The probe makes the sandbox as
+      # the safe one is made (crates/ca-tools/src/sandbox.rs find_safe); where it cannot, the job fails rather than
+      # letting the tests skip.
+      - name: run_code's safe-mode tests must run
+        if: startsWith(matrix.name, 'linux-')
+        shell: bash
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          if ! bwrap --ro-bind / / --dev /dev --proc /proc --size 65536 --perms 0700 --tmpfs /dev/shm --unshare-net --unshare-user --disable-userns --assert-userns-disabled --unshare-pid --unshare-ipc --unshare-uts -- true; then
+            echo "::error::bubblewrap cannot make run_code's safe sandbox on this runner"
+            exit 1
+          fi
+          echo "SAFE_TESTS_REQUIRED=1" >> "$GITHUB_ENV"
       - run: cargo test --workspace --locked --no-fail-fast
       - name: The program runs
         shell: bash

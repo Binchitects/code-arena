@@ -363,6 +363,15 @@ fn merge_project(setting: &Setting, user: Option<Value>, project: Value) -> Valu
         }
         return Value::Array(names);
     }
+    if schema::CODE_LIMITS.iter().any(|l| l.key == setting.key) {
+        // A safe run's limit: a project may lower it, never raise it.
+        let held = user.and_then(|u| u.as_i64()).or_else(|| setting.default_value().as_i64());
+        return match (held, project.as_i64()) {
+            (Some(h), Some(p)) => Value::from(h.min(p)),
+            (Some(h), None) => Value::from(h),
+            _ => project,
+        };
+    }
     if setting.key == schema::TOOL_SETTINGS.key {
         // Read level by level, the project's only for what it may say (ca_agent::tool_settings).
         return user.unwrap_or_else(|| setting.default_value());
@@ -414,7 +423,10 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n")
     }
-    use crate::schema::{MODE, PERMISSIONS, SHELL_TIMEOUT};
+    use crate::schema::{
+        CODE_CPU_SECONDS, CODE_FILE_MB, CODE_MEMORY_MB, CODE_OPEN_FILES, CODE_PROCESSES, CODE_SAFE, MODE, PERMISSIONS,
+        SHELL_TIMEOUT,
+    };
     use serde_json::json;
 
     fn files(user: &str, project: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
@@ -454,6 +466,25 @@ mod tests {
         );
         let s = Settings::load(&u, Some(&p), Env::default());
         assert_eq!(s.value(&PERMISSIONS), json!({"allow": ["run_shell(npm test*)"], "deny": ["read_file(.env*)"]}));
+    }
+
+    /// A safe run's limits are only ever lowered: past their default by nobody, and by a project only below the
+    /// person's. Whether runs are safe is the person's own.
+    #[test]
+    fn a_safe_runs_limits_are_only_lowered() {
+        let (_d, u, p) = files(
+            r#"{"tools.codeMemoryMb": 512, "tools.codeCpuSeconds": 5000, "tools.codeProcesses": 32}"#,
+            r#"{"tools.codeMemoryMb": 1024, "tools.codeCpuSeconds": 30, "tools.codeOpenFiles": 64, "tools.codeSafe": false}"#,
+        );
+        let s = Settings::load(&u, Some(&p), Env::default());
+        assert_eq!(s.integer(&CODE_MEMORY_MB), 512, "the project cannot raise the person's");
+        assert_eq!(s.integer(&CODE_CPU_SECONDS), 30, "past the default the person's is refused; the project lowers");
+        assert_eq!(s.integer(&CODE_PROCESSES), 32);
+        assert_eq!(s.integer(&CODE_OPEN_FILES), 64, "a project lowers the default");
+        assert_eq!(s.integer(&CODE_FILE_MB), 100);
+        assert!(s.bool(&CODE_SAFE), "a project cannot turn safe mode off");
+        assert!(s.problems.iter().any(|p| p.key == "tools.codeSafe"), "{:?}", s.problems);
+        assert!(s.problems.iter().any(|p| p.key == "tools.codeCpuSeconds"), "{:?}", s.problems);
     }
 
     #[test]

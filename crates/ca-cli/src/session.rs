@@ -428,7 +428,38 @@ pub fn settings_changed(
     if let Some(s) = sandbox_changed(p, app, before) {
         said.push(s);
     }
+    // Whether runs are safe holds from the next call, their limits from the next safe interpreter.
+    safe_code(&mut p.agent, app);
     (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// `run_code`'s safe mode as the settings say: whether a call is safe unless it asks to be full (the person's own
+/// setting), its limits (each only ever lowered, by any layer: see the settings' merge), what its sandbox hides
+/// besides the secrets it knows (Code Arena's own folders and the person's runtime folder), and where its scratch
+/// folder is made.
+pub fn safe_code(agent: &mut Agent, app: &App) {
+    let s = &app.settings;
+    let d = ca_pty::contain::Limits::default();
+    let at_most = |set: &ca_settings::schema::Setting, unit: u64, most: u64| {
+        (u64::try_from(s.integer(set)).unwrap_or(1).max(1).saturating_mul(unit)).min(most)
+    };
+    let mib = 1024 * 1024;
+    agent.safe_code.default.store(s.bool(&schema::CODE_SAFE), std::sync::atomic::Ordering::Relaxed);
+    let limits = ca_pty::contain::Limits {
+        memory: at_most(&schema::CODE_MEMORY_MB, mib, d.memory),
+        cpu_seconds: at_most(&schema::CODE_CPU_SECONDS, 1, d.cpu_seconds),
+        file_size: at_most(&schema::CODE_FILE_MB, mib, d.file_size),
+        processes: at_most(&schema::CODE_PROCESSES, 1, d.processes),
+        open_files: at_most(&schema::CODE_OPEN_FILES, 1, d.open_files),
+    };
+    if let Ok(mut l) = agent.safe_code.limits.write() {
+        *l = limits;
+    }
+    agent.safe_code.home = dirs::home_dir();
+    agent.safe_code.own = vec![app.paths.config.clone(), app.paths.data.clone()];
+    // On disk, in Code Arena's own folder (hidden from the runs but for their own scratch folder).
+    agent.safe_code.place = Some(app.paths.data.join("safe"));
+    agent.safe_code.runtime_dir = s.env().get("XDG_RUNTIME_DIR").map(PathBuf::from);
 }
 
 /// The deny rules a project's file took away between the settings `before` and `now` held for the running session,
@@ -1472,6 +1503,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         by_itself: false,
         tool_mode: tool_mode(&app.settings),
         kernel: None,
+        safe_code: Default::default(),
         refused: vec![],
     };
     // The session's mode is live: changed while a turn runs (the IDE's pill, the terminal's /mode and Shift+Tab), it
@@ -1576,7 +1608,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let crew: Arc<Mutex<Option<ca_agent::task::Crew>>> = Arc::new(Mutex::new(None));
     agent.tools.push(Arc::new(ca_agent::task::TaskTool::new(crew.clone())));
     agent.tools.push(Arc::new(ca_agent::steps::RunSteps::new(crew.clone())));
-    agent.tools.push(Arc::new(ca_agent::code_mode::RunCode));
+    safe_code(&mut agent, app);
+    agent.tools.push(Arc::new(agent.safe_code.tool()));
     for line in crate::servers::describe(&servers) {
         if !line.contains("connected,") {
             ui.say(&ui.dim(&line));
@@ -2087,6 +2120,7 @@ mod tests {
             by_itself: false,
             tool_mode: ca_agent::code_mode::ToolMode::Direct,
             kernel: None,
+            safe_code: Default::default(),
             refused: vec![],
         }
     }

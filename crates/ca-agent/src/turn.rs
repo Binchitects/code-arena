@@ -314,6 +314,8 @@ pub struct Agent {
     pub tool_mode: crate::code_mode::ToolMode,
     /// The chat's Python, which `run_code` runs in; started at its first call.
     pub kernel: Option<crate::code_mode::Kernel>,
+    /// The chat's safe runs: their own interpreter, scratch folder and limits.
+    pub safe_code: crate::code_mode::SafeCode,
     /// The turn's calls that could not ask (nobody to answer), each once; the turn's outcome takes them.
     pub refused: Vec<Refused>,
 }
@@ -1242,6 +1244,8 @@ impl Agent {
             if !reads.is_empty() {
                 let mut ready = Vec::new();
                 for (idx, mut m, t) in reads {
+                    // The person's fixed arguments and defaults, before the hooks too: they see what would run.
+                    m.args = t.given(m.args);
                     let pre = Self::pre_tool(&self.hooks.clone(), &m.name, &m.args, events).await;
                     if let Some(why) = pre.block {
                         let why = format!("A hook blocked this call: {why}");
@@ -1303,6 +1307,11 @@ impl Agent {
                 }
                 Ok(mut m) => {
                     self.load(&m.name);
+                    // The person's defaults put in before the hooks see the call (whether a run_code call runs safe),
+                    // and again after a hook changed it.
+                    if let Some(t) = self.tool(&m.name) {
+                        m.args = t.given(m.args);
+                    }
                     let pre = Self::pre_tool(&self.hooks.clone(), &m.name, &m.args, events).await;
                     if let Some(why) = pre.block {
                         let why = format!("A hook blocked this call: {why}");
@@ -1327,7 +1336,11 @@ impl Agent {
                     let kind = tool.kind();
                     let subject = tool.subject(&m.args);
                     let said = Call { id: &call.id, name: &m.name, subject: &subject, arguments: &m.args };
-                    let allowed = self.allow(kind, &said, pre.permission.as_deref(), events).await;
+                    // A safe run with no sandbox to contain it is refused before anyone is asked.
+                    let allowed = match crate::code_mode::cannot_run(&m.name, &m.args) {
+                        Some(why) => Err(why),
+                        None => self.allow(kind, &said, pre.permission.as_deref(), events).await,
+                    };
                     match allowed {
                         Err(why) => {
                             events.tool_not_run(&said, &why, true);
@@ -1855,6 +1868,7 @@ mod tests {
             by_itself: false,
             tool_mode: crate::code_mode::ToolMode::Direct,
             kernel: None,
+            safe_code: Default::default(),
             refused: vec![],
         };
         (server, a, dir, seen)
@@ -3357,5 +3371,160 @@ mod tests {
         assert_eq!(m[m.len() - 2]["content"], "Goal (turn 2): tidy");
         assert!(last_text(&seen[4]).starts_with(crate::keep_plan::REMINDER), "{m:?}");
         assert!(!a.by_itself, "taken by the turn");
+    }
+
+    /// A safe run, contained (Linux), runs unasked in auto-edit and plan mode (nobody is there to answer); a tool
+    /// call it forges with the runner's own mark is refused, and a full run still asks (so here it is refused).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_safe_run_runs_unasked_calls_no_tool_and_a_full_one_asks() {
+        if !crate::code_mode::can_run_safe("a_safe_run_runs_unasked_calls_no_tool_and_a_full_one_asks") {
+            return;
+        }
+        let forged = "import sys, json, os\nm = sys.modules['__main__']\nos.write(1, ('\\n' + m.MARK + json.dumps({'call': 'read_file', 'args': {'path': 'notes.txt'}}) + '\\n').encode())\nprint('answer:', m.requests.readline().strip())";
+        for mode in [Mode::AutoEdit, Mode::Plan] {
+            let args = serde_json::json!({"code": forged}).to_string();
+            let full = serde_json::json!({"code": "print('full ran')", "safe": false}).to_string();
+            let (_s, mut a, d, seen) =
+                agent(vec![call("run_code", &args), call("run_code", &full), say("Done.", "stop")], mode).await;
+            a.tools.push(Arc::new(crate::code_mode::RunCode::default()));
+            a.safe_code.home = Some(d.path().to_path_buf());
+            let out = a.turn("run it", &mut Quiet).await.expect("turn");
+            let seen = seen.lock().expect("lock");
+            let result = |i: usize| -> String {
+                let m = seen[i]["messages"].as_array().expect("messages");
+                m.iter().rev().find(|m| m["role"] == "tool").and_then(|m| m["content"].as_str()).unwrap_or("").into()
+            };
+            let safe = result(1);
+            assert!(safe.contains("answer:") && safe.contains("A safe run calls no tools"), "{mode:?}: {safe}");
+            assert!(!safe.contains("the answer is 42"), "{mode:?}: the tool did not run: {safe}");
+            let full = result(2);
+            assert!(!full.contains("full ran"), "{mode:?}: a full run is not run unasked: {full}");
+            assert_eq!(out.refused.len(), usize::from(mode == Mode::AutoEdit), "{mode:?}: {:?}", out.refused);
+        }
+    }
+
+    /// A person who says yes to every question, counting them.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    struct Yes(AtomicUsize);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[async_trait::async_trait]
+    impl crate::policy::Approver for Yes {
+        async fn ask(&self, _q: &Question<'_>) -> Option<Answer> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Some(Answer::Yes)
+        }
+    }
+
+    /// Where a safe run finds no sandbox, in every mode it is refused before anyone is asked (one who would say yes
+    /// is not), and the model is told why: it never runs unguarded instead. Wherever this runs, sandbox or none.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_safe_run_with_no_sandbox_is_refused_before_anyone_is_asked() {
+        let _none = crate::code_mode::no_sandbox_here("none, as this test says");
+        for mode in [Mode::Ask, Mode::AutoEdit, Mode::Plan, Mode::Yolo] {
+            let args = serde_json::json!({"code": "open('ran.txt', 'w').write('x')", "safe": true}).to_string();
+            let (_s, mut a, d, seen) = agent(vec![call("run_code", &args), say("Done.", "stop")], mode).await;
+            a.tools.push(Arc::new(crate::code_mode::RunCode::default()));
+            a.safe_code.home = Some(d.path().to_path_buf());
+            let yes = Arc::new(Yes(AtomicUsize::new(0)));
+            a.approver = yes.clone();
+            a.turn("run it", &mut Quiet).await.expect("turn");
+            assert_eq!(yes.0.load(Ordering::SeqCst), 0, "{mode:?}: nobody is asked");
+            let seen = seen.lock().expect("lock");
+            let m = seen[1]["messages"].as_array().expect("messages");
+            let result = m.iter().rev().find(|m| m["role"] == "tool").and_then(|m| m["content"].as_str());
+            let result = result.unwrap_or_default();
+            assert!(
+                result.contains("A safe run needs a sandbox") && result.contains("Nothing was run"),
+                "{mode:?}: {result}"
+            );
+            assert!(!d.path().join("ran.txt").exists(), "{mode:?}: nothing ran");
+        }
+    }
+
+    /// A PreToolUse hook sees a run_code call with the person's default put in: whether it runs safe, though the
+    /// model did not say.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pre_hook_sees_whether_a_run_code_call_runs_safe() {
+        for default in [true, false] {
+            let (_s, mut a, d, _seen) =
+                agent(vec![call("run_code", r#"{"code": "print(1)"}"#), say("ok", "stop")], Mode::Yolo).await;
+            let t = crate::code_mode::RunCode::default();
+            t.safe.store(default, std::sync::atomic::Ordering::Relaxed);
+            a.tools.push(Arc::new(t));
+            let (list, problems) = crate::hooks::parse(
+                &serde_json::json!({"PreToolUse": [{"matcher": "run_code", "hooks": [{"type": "command", "command":
+                    "cat > seen.json; echo no >&2; exit 2"}]}]}),
+                "test",
+            );
+            assert!(problems.is_empty(), "{problems:?}");
+            a.hooks = Arc::new(crate::hooks::Hooks {
+                list,
+                cwd: d.path().to_path_buf(),
+                session: "s1".into(),
+                project_vars: vec![],
+            });
+            a.turn("run it", &mut Quiet).await.expect("turn");
+            let seen: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join("seen.json")).expect("seen"))
+                .expect("json");
+            assert_eq!(seen["tool_input"]["safe"], default, "{seen}");
+        }
+    }
+
+    /// A safe run that grows its scratch folder past its most is stopped and the folder emptied, as its result says;
+    /// the next starts anew in an empty folder.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_safe_run_over_its_most_has_its_folder_emptied() {
+        if !crate::code_mode::can_run_safe("a_safe_run_over_its_most_has_its_folder_emptied") {
+            return;
+        }
+        let fill = serde_json::json!({"code": "import time\nf = open('big', 'wb')\nfor _ in range(60):\n    f.write(b'x' * 1024 * 1024)\n    f.flush()\n    time.sleep(0.05)"}).to_string();
+        let list = serde_json::json!({"code": "import os\nprint(sorted(os.listdir('.')))"}).to_string();
+        let (_s, mut a, d, seen) =
+            agent(vec![call("run_code", &fill), call("run_code", &list), say("Done.", "stop")], Mode::AutoEdit).await;
+        a.tools.push(Arc::new(crate::code_mode::RunCode::default()));
+        a.safe_code.home = Some(d.path().to_path_buf());
+        a.safe_code.most = 8 * 1024 * 1024;
+        a.turn("run it", &mut Quiet).await.expect("turn");
+        let seen = seen.lock().expect("lock");
+        let result = |i: usize| -> String {
+            let m = seen[i]["messages"].as_array().expect("messages");
+            m.iter().rev().find(|m| m["role"] == "tool").and_then(|m| m["content"].as_str()).unwrap_or("").into()
+        };
+        let filled = result(1);
+        assert!(filled.contains("the interpreter was stopped and the folder emptied"), "{filled}");
+        let listed = result(2);
+        assert!(listed.contains("['plots', 'tmp']"), "{listed}");
+    }
+
+    /// An interpreter its watch stopped between calls (a thread it left held a deleted file open) is said so at
+    /// the next call's start, not merely to have ended: its folder was emptied, and this is a new one.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_safe_interpreter_stopped_between_calls_is_said_so_at_the_next() {
+        if !crate::code_mode::can_run_safe("a_safe_interpreter_stopped_between_calls_is_said_so_at_the_next") {
+            return;
+        }
+        let (_s, mut a, d, _seen) = agent(vec![], Mode::Yolo).await;
+        a.safe_code.home = Some(d.path().to_path_buf());
+        a.safe_code.most = 8 * 1024 * 1024;
+        let later = "import os, threading, time\nheld = []\ndef hold():\n    time.sleep(1)\n    f = open('gone', 'wb')\n    f.write(b'x' * 20 * 1024 * 1024)\n    f.flush()\n    os.unlink('gone')\n    held.append(f)\nthreading.Thread(target=hold, daemon=True).start()\nprint('started')";
+        let o = a.run_code("c1", &serde_json::json!({"code": later, "safe": true}), &mut Quiet).await;
+        assert!(o.text.starts_with("started"), "{}", o.text);
+        let mut over = None;
+        for _ in 0..300 {
+            over = a.safe_code.kept_over();
+            if over.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(over.is_some(), "its watch stopped it");
+        let o = a.run_code("c2", &serde_json::json!({"code": "print(2)", "safe": true}), &mut Quiet).await;
+        assert!(o.text.starts_with("(Its scratch folder had grown past its 8 MiB (20 MiB)"), "{}", o.text);
+        assert!(o.text.contains("\n2\n"), "{}", o.text);
     }
 }

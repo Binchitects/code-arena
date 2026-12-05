@@ -1277,17 +1277,22 @@ mod tests {
 
     #[test]
     fn the_form_and_the_detail_name_the_mode_a_task_works_in_with_what_it_lets_run() {
-        assert_eq!(mode_said("auto-edit"), "mode auto-edit (file edits run without asking; commands ask)");
+        let (auto, plan) = if cfg!(target_os = "linux") {
+            (
+                "file edits and safe Python run without asking; commands ask",
+                "read-only and safe Python; no edits, no commands",
+            )
+        } else {
+            ("file edits run without asking; commands ask", "read-only: no edits, no commands")
+        };
+        assert_eq!(mode_said("auto-edit"), format!("mode auto-edit ({auto})"));
         assert_eq!(mode_said(""), "");
         assert_eq!(pencil_tip("ask"), "May change files, in mode ask (edits and commands ask first)");
         assert_eq!(pencil_tip(""), "May change files");
         // A yolo session's task that may change files works in auto-edit, and says so; one reading only, in plan.
         let modes = ("plan".to_string(), "auto-edit".to_string());
-        assert_eq!(
-            form_mode_line(&modes, true),
-            "It works in mode auto-edit (file edits run without asking; commands ask)."
-        );
-        assert_eq!(form_mode_line(&modes, false), "It works in mode plan (read-only: no edits, no commands).");
+        assert_eq!(form_mode_line(&modes, true), format!("It works in mode auto-edit ({auto})."));
+        assert_eq!(form_mode_line(&modes, false), format!("It works in mode plan ({plan})."));
         assert_eq!(form_mode_line(&Default::default(), true), "", "nothing said before the session tells it");
         assert_eq!(
             [ago(59_000), ago(300_000), ago(7_200_000), ago(200_000_000)],

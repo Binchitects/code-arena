@@ -77,11 +77,26 @@ const FIRST_MESSAGES: [(&str, &str); 3] = [
     ("diff", "Review the uncommitted changes (git diff) and point out problems."),
 ];
 
-/// The modes the session takes, each with what it lets run without asking.
+/// The modes the session takes, each with what it lets run without asking (a safe Python run is contained on Linux
+/// only: see the mode picker's).
 const MODES: [(&str, &str); 4] = [
     ("ask", "edits and commands ask first"),
-    ("auto-edit", "file edits run without asking; commands ask"),
-    ("plan", "read-only: no edits, no commands"),
+    (
+        "auto-edit",
+        if cfg!(target_os = "linux") {
+            "file edits and safe Python run without asking; commands ask"
+        } else {
+            "file edits run without asking; commands ask"
+        },
+    ),
+    (
+        "plan",
+        if cfg!(target_os = "linux") {
+            "read-only and safe Python; no edits, no commands"
+        } else {
+            "read-only: no edits, no commands"
+        },
+    ),
     ("yolo", "nothing asks: edits and commands run at once"),
 ];
 

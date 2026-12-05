@@ -18,6 +18,17 @@ Sections used:
 
 ### :boom: Breaking changes & Deprecations
 
+- **`run_code` runs safe unless a call says `safe: false`.** A program that wrote the project, reached the
+  network or called tools through `import arena` now needs a full run, which asks first; `tools.codeSafe: false`
+  makes full runs the default again. Its subject, which the question shows and kept rules match, begins with
+  `[safe] ` or `[full] `; a rule's pattern is matched against the program alone and against what follows the mark
+  too, so `run_code(import os*)` and `run_code((fresh)*)` still hold. A pattern that begins with a mark
+  (`run_code([safe] *)`) is matched against the subject whole, so an allow rule for safe runs never passes a full
+  run whose program begins `[safe] `; one that is only a mark's start (`run_code([f*)`) is the program's, and
+  passes no program that begins with a mark itself. PreToolUse hooks see `safe` in `tool_input` as the call runs (the person's
+  default put in), as they see every tool's defaults now. Safe and full runs each have their own
+  interpreter. Every run's interpreter is now the leader of its own process group, stopped whole on its time
+  limit, Stop and the session's end.
 - **`agent.maxSteps` is gone.** A turn no longer stops after a number of requests to the model: it runs until
   the model gives its answer or the person stops it (Stop, Ctrl+C). An `agent.maxSteps` left in a settings file
   is no setting any more: it stays in the file, is listed apart with the other keys Code Arena does not know,
@@ -107,6 +118,12 @@ Sections used:
   once: the fork sends only those it changes, and none it took shares the chat. The running turn has no answer to
   rate yet. The chat is offered to the admins only when it is kept in Arena. The Sessions view counts each
   session's answers rated up and down.
+- **`BUILDER_SANDBOX=1 scripts/in-builder.sh` runs run_code's safe-mode tests, and fails where they cannot run.**
+  Only then does it lift Docker's seccomp and AppArmor profiles and its masked /proc, so that bubblewrap can make
+  its sandbox, and set `SAFE_TESTS_REQUIRED=1`; the builder image needs bubblewrap and python3 for it
+  (`docker build -t code-arena-builder docker/builder`). By default every build stays confined and those tests say
+  they skipped. Linux CI requires them: it lifts Ubuntu's AppArmor restriction on unprivileged user namespaces, and
+  fails where bubblewrap still cannot make the safe sandbox.
 - `CODE_ARENA_USAGE_LOG=<path>` appends one JSON line per request the model answered: its time, model and purpose
   (`main`, `summary` or `side`), its bytes (and those of the system prompt and the tools), the prompt, cached,
   completion and thinking tokens as the provider counted them (`null` where it said none), and how it finished.
@@ -119,6 +136,35 @@ Sections used:
   their session's). A provider's `"cache": "dashscope" | "openai-key" | "none"` in `credentials.json` says which
   for any address; another word leaves the provider out until it is logged in to again, which drops the word.
   Neither has been tried against the real provider yet.
+- **`run_code` has a safe mode, and it is the default** (`tools.codeSafe`). A safe run reaches no network,
+  writes only in the session's scratch folder (on disk in Code Arena's data folder, at most 1 GiB with what its
+  processes hold open of deleted files: watched while its interpreter lives, between calls too, and an interpreter
+  that grows it past that is stopped and the folder emptied; a folder a killed session left is removed at the next
+  session's first safe run) and its own shared memory (a tmpfs of at most 256 MiB on Linux), reads the project read-only and the interpreter's own files but none of the
+  person's secrets (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.cache`, `~/.qwen`, keyrings, browsers' profiles, Code
+  Arena's own folders and more), gets no variable that looks like a key, has no `import arena`, and is held to
+  1 GiB of address space and 120 s of CPU for each process, files of 100 MiB, 64 processes and 256 open files
+  (`tools.codeMemoryMb` and the others only lower them, a project's settings never raise them, and the tool's
+  description names those in force). What the project's virtual environment names (`pyvenv.cfg`'s `home`, its
+  `python`'s link) is read only where it is a real Python installation away from the secrets. Its plots are
+  copied into `.code-arena/plots`, as a full run's are kept: only regular files that are PNGs in its scratch
+  folder, never a pipe it names (which is not waited on) nor a file reached through a link, each file once, at
+  most 20 of them and 100 MiB a run, 500 MiB a session, and never written through a `.code-arena` or `plots` that is a link. What
+  a run prints on one line is read in pieces of 1 MiB, so a line that never ends costs Code Arena no more memory
+  than that. On its time limit,
+  Stop and the session's end it is stopped with all it started. On Linux it runs in bubblewrap (0.8 or newer),
+  where its programs make no user namespace of their own, a Unix socket in a folder it reads is covered when its
+  interpreter starts, and a process that hides what it holds open (undumpable) stops the interpreter; there it
+  is contained, so **Always** is offered for it, auto-edit mode runs it without asking and plan mode runs it;
+  where bubblewrap is missing a safe run is refused, with how to install it, before the person is asked (the
+  next safe run looks again, so installing it needs no restart). Where a
+  kept rule denies reading or listing files (`read_file(.env*)`, `grep`, `glob`, `list_dir`, the code tools) or
+  any command of `run_shell` or `git`, a safe run asks instead, since it reads the whole project. A call read back after a start is marked `[safe]` or
+  `[full]` as it ran, refused or denied calls too.
+  On macOS it runs in `sandbox-exec`, whose profile has not been tried against attacks (`open` and `osascript`
+  can start programs outside it), and on Windows it is only held to a Job Object's limits, not isolated: there it
+  asks as a full run does. The model asks for a full run with `safe: false`, which asks as before.
+  docs/run-code-safe-mode.md says what it guards on each system and what it does not.
 - A model that makes the same calls with the same results four steps in a row is told once to try another
   way or say what blocks it. The turn goes on: this is a note, not a limit.
 - A goal's check after a turn can be stopped. In the terminal Ctrl+C stops it as it stops a turn: the turn is
@@ -183,6 +229,10 @@ Sections used:
 - An HTTP MCP session that ends while a call's stream is being resumed loses that call's answer and says so; the
   call is not sent again (it may have done its work), and the next one begins a new session.
 
+- **A call that was refused, denied or failed reads back so.** A thread read back after a start drew such a call
+  (one plan mode or a kept rule refused, a safe run with no sandbox, a tool that failed) as done, with a check:
+  only the person's "no" and calls that never ended kept their status. Each call's status is now kept with its
+  result when its turn ends, for every tool.
 - A goal's step limit now holds from its first turn, and for the person's own messages while it is worked
   on. A turn that reaches it ends well, with its steps counted, and the goal ends on its budget; before, the
   turn failed and the goal was paused as if stopped, its steps not counted, and `-p` exited 1.

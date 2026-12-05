@@ -30,11 +30,27 @@ use crate::widgets::toast;
 const MENU_WIDTH: f64 = 160.0;
 const MENU_MOST: f64 = 460.0;
 
-/// The modes the session takes (what runs without asking), and how much it may think, when a session says none.
+/// The modes the session takes (what runs without asking), and how much it may think, when a session says none. A
+/// safe Python run (run_code) is contained on Linux only: there it runs unasked in auto-edit mode and runs in plan
+/// mode.
 const MODES: &[(&str, &str)] = &[
     ("ask", "Edits and commands ask first"),
-    ("auto-edit", "File edits run without asking; commands ask"),
-    ("plan", "Read-only: no edits, no commands"),
+    (
+        "auto-edit",
+        if cfg!(target_os = "linux") {
+            "File edits and safe Python run without asking; commands ask"
+        } else {
+            "File edits run without asking; commands ask"
+        },
+    ),
+    (
+        "plan",
+        if cfg!(target_os = "linux") {
+            "Read-only and safe Python; no edits, no commands"
+        } else {
+            "Read-only: no edits, no commands"
+        },
+    ),
     ("yolo", "Nothing asks: edits and commands run at once"),
 ];
 pub(super) const THINKING: &[&str] = &["default", "off", "low", "medium", "high", "xhigh"];

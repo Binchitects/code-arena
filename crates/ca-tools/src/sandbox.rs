@@ -350,48 +350,425 @@ fn runtime_folder(given: Option<&Path>, base: &Path) -> Option<PathBuf> {
     }
 }
 
+/// What a safe run cannot see under the home folder besides [`SECRETS`]: every program's settings, state and caches
+/// (keys and tokens are kept there: Hugging Face's in `~/.cache`), keyrings, browsers' profiles and the Mac's own
+/// stores.
+const SAFE_HIDDEN: &[&str] = &[
+    ".config",
+    ".cache",
+    ".qwen",
+    ".local/share",
+    ".local/state",
+    ".pki",
+    ".var/app",
+    "snap",
+    "Library/Keychains",
+    "Library/Application Support",
+    "Library/Caches",
+    "Library/Cookies",
+    "Library/Containers",
+    "Library/Group Containers",
+    "Library/Mail",
+    "Library/Messages",
+    "Library/Safari",
+];
+
+/// Where Python installers keep the Pythons they install, and Poetry its environments, under the home folder: an
+/// interpreter there may be read by a safe run though its store lies in a hidden folder (`~/.local/share`,
+/// `~/.cache`). Nothing else in a hidden folder ever is.
+const PYTHON_STORES: &[&str] = &[
+    ".local/share/uv/python",
+    ".local/share/pyenv/versions",
+    ".local/share/mise/installs",
+    ".local/share/rtx/installs",
+    ".local/share/virtualenvs",
+    ".cache/pypoetry/virtualenvs",
+    "Library/Caches/pypoetry/virtualenvs",
+    ".pyenv/versions",
+    ".asdf/installs",
+];
+
+/// The system's own folders a safe run reads in bubblewrap (each that is there; a link, as the link): the programs,
+/// their libraries and settings, and what is installed beside them.
+const SYSTEM: &[&str] = &["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/opt", "/nix"];
+
+/// What a safe run never reads: what holds secrets under `home` ([`SECRETS`] and the folders of every program's
+/// settings and state), Code Arena's own folders (`own`), the person's runtime folder and the container engines'
+/// sockets. Each where it really is.
+pub fn safe_hidden(home: Option<&Path>, own: &[PathBuf], runtime_dir: Option<&Path>) -> Vec<PathBuf> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut hidden: Vec<PathBuf> = own.iter().map(|p| real(p)).collect();
+    if let Some(h) = home {
+        hidden.extend(SECRETS.iter().chain(SAFE_HIDDEN).map(|s| real(&h.join(s))));
+        hidden.extend(home_json(h).iter().map(|p| real(p)));
+    }
+    hidden.extend(SOCKETS.iter().map(|s| real(Path::new(s))));
+    if let Some(r) = runtime_folder(runtime_dir, Path::new("/run/user")) {
+        hidden.push(real(&r));
+    }
+    // A device is never hidden (a history linked to /dev/null).
+    hidden.retain(|h| !h.starts_with("/dev"));
+    let mut once: Vec<PathBuf> = Vec::new();
+    for h in hidden {
+        if !once.contains(&h) {
+            once.push(h);
+        }
+    }
+    once
+}
+
+/// Whether `folder` (where it really is) may be read by a safe run as its interpreter's own: a real Python
+/// installation (`bin/python…` and `lib/python…` in it), not the home folder nor one that holds it, and neither
+/// holding nor equal to what is `hidden`, nor inside it but in one of the [`PYTHON_STORES`]. It is what a project's
+/// file (`pyvenv.cfg`) or link (`.venv/bin/python`) names, so it is taken on no one's word.
+pub fn python_folder(folder: &Path, home: Option<&Path>, hidden: &[PathBuf]) -> bool {
+    let has = |sub: &str, prefix: &str| {
+        std::fs::read_dir(folder.join(sub))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(prefix))
+    };
+    let installed = folder.is_absolute() && folder.parent().is_some() && has("bin", "python") && has("lib", "python");
+    let stores: Vec<PathBuf> = home.map(|h| PYTHON_STORES.iter().map(|s| h.join(s)).collect()).unwrap_or_default();
+    let in_store = |h: &Path| stores.iter().any(|s| folder.starts_with(s) && s != folder && s.starts_with(h));
+    installed
+        && home.is_none_or(|h| !h.starts_with(folder))
+        && hidden.iter().all(|h| !h.starts_with(folder) && (!folder.starts_with(h) || in_store(h)))
+}
+
+/// The sandbox of `run_code`'s safe mode, stricter than [`Sandbox`]: its programs reach no network, write only in
+/// their scratch folder, and read only the system's folders, the project and the interpreter's own: never the home
+/// folder but those, and never what holds secrets, even inside them. On macOS they read all but the home folders,
+/// other disks and the temporary folders, besides those.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Safe {
+    pub kind: Kind,
+    /// The one folder its programs may write: their working folder, home and temporary folder.
+    pub scratch: PathBuf,
+    /// Their shared memory (`/dev/shm` in bubblewrap): a tmpfs of its own of at most this many bytes, made anew for
+    /// each sandbox (the kernel holds it to its size); `None`, where bubblewrap cannot size one, an empty read-only
+    /// folder.
+    pub shm: Option<u64>,
+    /// What they may read besides the system: the project's folders and the interpreter's.
+    pub readable: Vec<PathBuf>,
+    /// What they never read, even inside what is readable; a readable folder inside one of these is read all the
+    /// same, and what is hidden inside that stays hidden.
+    pub hidden: Vec<PathBuf>,
+    /// The home folder, unread but for what is readable in it (macOS).
+    pub home: Option<PathBuf>,
+}
+
+/// One of the safe sandbox's mounts over the system's (bubblewrap) or rules (macOS), applied shallowest first, so
+/// that a deeper one wins: what is hidden inside a readable folder, and a readable folder inside what is hidden.
+enum Over<'a> {
+    Read(&'a Path),
+    Hide(&'a Path),
+}
+
+impl Safe {
+    /// The safe sandbox writing in `scratch` (and its shared memory, a tmpfs of `shm` bytes), reading `readable` (each where it
+    /// really is, but one that is hidden), hiding [`safe_hidden`]'s.
+    pub fn new(
+        kind: Kind,
+        scratch: &Path,
+        shm: Option<u64>,
+        readable: &[PathBuf],
+        home: Option<&Path>,
+        own: &[PathBuf],
+        runtime_dir: Option<&Path>,
+    ) -> Safe {
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let hidden = safe_hidden(home, own, runtime_dir);
+        let mut seen: Vec<PathBuf> = Vec::new();
+        for r in readable {
+            let r = real(r);
+            // What is hidden stays hidden: never read because something readable is it.
+            if !seen.contains(&r) && !hidden.contains(&r) {
+                seen.push(r);
+            }
+        }
+        Safe { kind, scratch: real(scratch), shm, readable: seen, hidden, home: home.map(real) }
+    }
+
+    /// The readable folders and the hidden ones inside them (or `every_hidden`), shallowest first, a readable folder
+    /// before what hides at the same depth.
+    fn overs<'a>(&'a self, readable: &[&'a PathBuf], every_hidden: bool) -> Vec<Over<'a>> {
+        let mut overs: Vec<(usize, u8, Over)> = Vec::new();
+        for r in readable {
+            overs.push((r.components().count(), 0, Over::Read(r.as_path())));
+        }
+        for h in self.hidden.iter().filter(|h| every_hidden || readable.iter().any(|r| h.starts_with(r))) {
+            overs.push((h.components().count(), 1, Over::Hide(h)));
+        }
+        overs.sort_by_key(|(depth, kind, _)| (*depth, *kind));
+        overs.into_iter().map(|(_, _, o)| o).collect()
+    }
+
+    /// `program args…` as the safe sandbox runs it, in its scratch folder. Bubblewrap's own folders are made
+    /// read-only once they are set up (its root, `/dev`, `/tmp`, what hides): the temporary folder its programs
+    /// use is the scratch's `tmp` (`TMPDIR`), on disk; their shared memory a tmpfs of its own, held to its size.
+    pub fn wrap(&self, program: &str, args: &[String]) -> (String, Vec<String>) {
+        let s = |p: &Path| p.display().to_string();
+        let scratch = s(&self.scratch);
+        match &self.kind {
+            Kind::Bubblewrap(bwrap) => {
+                let mut a: Vec<String> = Vec::new();
+                for d in SYSTEM {
+                    let p = Path::new(d);
+                    match std::fs::read_link(p) {
+                        Ok(to) => a.extend(["--symlink".into(), s(&to), d.to_string()]),
+                        Err(_) if p.is_dir() => a.extend(["--ro-bind".into(), d.to_string(), d.to_string()]),
+                        Err(_) => {}
+                    }
+                }
+                for own in ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"] {
+                    a.push(own.into());
+                }
+                match self.shm {
+                    Some(most) => a.extend(
+                        ["--size", &most.to_string(), "--perms", "0700", "--tmpfs", "/dev/shm"].map(String::from),
+                    ),
+                    None => a.extend(["--perms".into(), "0700".into(), "--dir".into(), "/dev/shm".into()]),
+                }
+                let readable: Vec<&PathBuf> = self
+                    .readable
+                    .iter()
+                    .filter(|r| r.exists() && !r.starts_with("/dev") && !r.starts_with("/proc"))
+                    .collect();
+                // Made read-only once all is mounted: a readable folder inside one is mounted in it first.
+                let mut hiding: Vec<String> = Vec::new();
+                for over in self.overs(&readable, false) {
+                    match over {
+                        Over::Read(r) => a.extend(["--ro-bind".into(), s(r), s(r)]),
+                        Over::Hide(h) if h.is_dir() => {
+                            a.extend(["--tmpfs".into(), s(h)]);
+                            hiding.push(s(h));
+                        }
+                        Over::Hide(h) if h.exists() || std::fs::symlink_metadata(h).is_ok() => {
+                            a.extend(["--ro-bind".into(), "/dev/null".into(), s(h)]);
+                        }
+                        Over::Hide(_) => {}
+                    }
+                }
+                // A socket it would see: a read-only mount does not keep a program from connecting to it.
+                for sock in self.seen_sockets(&readable, &bound_sockets()) {
+                    a.extend(["--ro-bind".into(), "/dev/null".into(), s(&sock)]);
+                }
+                // Last, so that nothing hides it (it may be made in Code Arena's own folder, which is hidden).
+                a.extend(["--bind".into(), scratch.clone(), scratch.clone()]);
+                for ro in hiding.iter().map(String::as_str).chain(["/tmp", "/dev", "/"]) {
+                    a.extend(["--remount-ro".into(), ro.into()]);
+                }
+                // A user namespace of its own, so that its process limit counts only its own processes.
+                a.extend(SAFE_NAMESPACES.iter().map(|n| n.to_string()));
+                a.extend(NAMESPACES.iter().map(|n| n.to_string()));
+                a.extend([
+                    "--die-with-parent".into(),
+                    "--new-session".into(),
+                    "--chdir".into(),
+                    scratch,
+                    "--".into(),
+                    program.into(),
+                ]);
+                a.extend(args.iter().cloned());
+                (bwrap.display().to_string(), a)
+            }
+            Kind::SandboxExec => {
+                let mut a = vec!["-p".to_string(), self.profile(), program.to_string()];
+                a.extend(args.iter().cloned());
+                ("/usr/bin/sandbox-exec".into(), a)
+            }
+        }
+    }
+
+    /// Of the sockets bound at a path (`bound`, where each really is), those a program in the sandbox would see: in
+    /// the system's folders or a readable one, and not in what is hidden deeper, nor in its scratch folder (its
+    /// own).
+    fn seen_sockets(&self, readable: &[&PathBuf], bound: &[PathBuf]) -> Vec<PathBuf> {
+        let depth = |p: &Path| p.components().count();
+        let system: Vec<PathBuf> =
+            SYSTEM.iter().map(Path::new).filter(|p| std::fs::read_link(p).is_err()).map(Path::to_path_buf).collect();
+        bound
+            .iter()
+            .filter(|sock| {
+                let read = readable.iter().map(|r| r.as_path()).chain(system.iter().map(PathBuf::as_path));
+                let read = read.filter(|r| sock.starts_with(r)).map(depth).max();
+                let hid = self.hidden.iter().filter(|h| sock.starts_with(h)).map(|h| depth(h)).max();
+                !sock.starts_with(&self.scratch) && read.is_some_and(|r| hid.is_none_or(|h| r > h))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// macOS's profile for it (the last rule that matches decides): no network, writes only in the scratch folder;
+    /// no reading the home folders, other disks or the temporary folders but what is readable, nor what holds
+    /// secrets (but a readable folder inside it); and not the keychain's and the clipboard's services.
+    fn profile(&self) -> String {
+        let q = |p: &Path| format!("\"{}\"", p.display().to_string().replace('\\', "\\\\").replace('"', "\\\""));
+        let mut s = String::from("(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n");
+        s.push_str(
+            "(allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (regex #\"^/dev/fd/\"))\n",
+        );
+        let mut unread: Vec<PathBuf> =
+            ["/Users", "/Volumes", "/private/tmp", "/private/var/folders"].iter().map(PathBuf::from).collect();
+        unread.extend(self.home.iter().cloned());
+        for u in &unread {
+            s.push_str(&format!("(deny file-read* (subpath {}))\n", q(u)));
+        }
+        let readable: Vec<&PathBuf> = self.readable.iter().collect();
+        for over in self.overs(&readable, true) {
+            match over {
+                Over::Read(r) => s.push_str(&format!("(allow file-read* (subpath {}))\n", q(r))),
+                Over::Hide(h) => s.push_str(&format!("(deny file-read* file-write* (subpath {}))\n", q(h))),
+            }
+        }
+        // A readable folder's path is walked: its folders' own entries (not what else they hold) may be read.
+        let mut ancestors: Vec<PathBuf> = Vec::new();
+        for r in self.readable.iter().chain(std::iter::once(&self.scratch)) {
+            for a in r.ancestors().skip(1) {
+                if !ancestors.iter().any(|x| x == a) {
+                    ancestors.push(a.to_path_buf());
+                }
+            }
+        }
+        for a in &ancestors {
+            s.push_str(&format!("(allow file-read-metadata (literal {}))\n", q(a)));
+        }
+        // Last, so that nothing hides it (it may be made in Code Arena's own folder, which is hidden).
+        s.push_str(&format!("(allow file-read* file-write* (subpath {}))\n", q(&self.scratch)));
+        s.push_str(
+            "(deny mach-lookup (global-name \"com.apple.SecurityServer\") (global-name \"com.apple.securityd\") \
+             (global-name \"com.apple.secd\") (global-name \"com.apple.pboard\"))\n",
+        );
+        s
+    }
+}
+
+/// The sockets bound at a path in this machine's network namespace, as `/proc/net/unix` lists them, each where it
+/// really is: a safe run must not connect to one it sees (a project's own Docker or dev server's, a tool's). One bound
+/// after its sandbox is made, or in another network namespace (a container's), is not among them.
+#[cfg(target_os = "linux")]
+fn bound_sockets() -> Vec<PathBuf> {
+    use std::os::unix::fs::FileTypeExt;
+    let Ok(text) = std::fs::read_to_string("/proc/net/unix") else { return Vec::new() };
+    let mut found: Vec<PathBuf> = Vec::new();
+    for line in text.lines().skip(1) {
+        // Num RefCount Protocol Flags Type St Inode, then the path where there is one (`@…` is an abstract name).
+        let mut rest = line;
+        for _ in 0..7 {
+            rest = rest.trim_start();
+            rest = &rest[rest.find(' ').unwrap_or(rest.len())..];
+        }
+        let path = rest.trim_start();
+        if !path.starts_with('/') {
+            continue;
+        }
+        let Ok(real) = std::fs::canonicalize(path) else { continue };
+        if std::fs::metadata(&real).is_ok_and(|m| m.file_type().is_socket()) {
+            found.push(real);
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bound_sockets() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// This machine's sandbox program, if it can make `run_code`'s safe sandbox here: bubblewrap with every namespace
+/// [`Safe::wrap`] gives it, its own user and network ones too (Ubuntu's AppArmor may refuse an unprivileged user
+/// namespace where [`find`]'s pass), keeping its programs from making user namespaces of their own
+/// (`--disable-userns`, bubblewrap 0.8 on: in one, a program could mount a tmpfs, memory no limit of a safe run's
+/// holds), and whether it can size a tmpfs (`--size`, bubblewrap 0.7 on: else a safe run's shared memory is not
+/// writable). Found once a run; where it cannot be made it is looked for again at the next safe run, so that
+/// installing bubblewrap or allowing user namespaces needs no restart. `Err` says why not.
+pub fn find_safe() -> Result<(Kind, bool), String> {
+    static FOUND: OnceLock<(Kind, bool)> = OnceLock::new();
+    if let Some(found) = FOUND.get() {
+        return Ok(found.clone());
+    }
+    let kind = match find() {
+        Ok(kind) => kind,
+        // Found once a run where it can be made; looked for again here where it could not.
+        Err(_) => find_now()?,
+    };
+    let Kind::Bubblewrap(bwrap) = &kind else { return Ok(FOUND.get_or_init(|| (kind, false)).clone()) };
+    let probe = |sized: bool, contained: bool| {
+        let mut c = std::process::Command::new(bwrap);
+        c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
+        if sized {
+            c.args(["--size", "65536", "--perms", "0700", "--tmpfs", "/dev/shm"]);
+        }
+        c.args(if contained { SAFE_NAMESPACES } else { &SAFE_NAMESPACES[..2] })
+            .args(NAMESPACES)
+            .args(["--", "true"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if !probe(false, true) {
+        return Err(if probe(false, false) {
+            "bubblewrap is too old to keep a sandbox's programs from making user namespaces of their own (--disable-userns needs bubblewrap 0.8 or newer)".into()
+        } else {
+            "bubblewrap cannot make a sandbox with its own user and network namespaces here (unprivileged user namespaces are not allowed: some containers, and Ubuntu's AppArmor where kernel.apparmor_restrict_unprivileged_userns is 1)".into()
+        });
+    }
+    let sized = probe(true, true);
+    Ok(FOUND.get_or_init(|| (kind, sized)).clone())
+}
+
+/// The namespaces the safe sandbox has besides [`NAMESPACES`]: no network, and a user of its own (so that its
+/// process limit counts only its own processes), in which its programs make no other (bubblewrap fails to start
+/// where it cannot keep them from it).
+const SAFE_NAMESPACES: &[&str] = &["--unshare-net", "--unshare-user", "--disable-userns", "--assert-userns-disabled"];
+
 /// This machine's sandbox program, if it can make a sandbox here (bubblewrap needs user namespaces, which some
 /// containers do not allow): found once a run. `Err` says why not.
 pub fn find() -> Result<Kind, String> {
     static FOUND: OnceLock<Result<Kind, String>> = OnceLock::new();
-    FOUND
-        .get_or_init(|| {
-            if cfg!(target_os = "macos") {
-                return if Path::new("/usr/bin/sandbox-exec").exists() {
-                    Ok(Kind::SandboxExec)
-                } else {
-                    Err("sandbox-exec is not on this Mac".into())
-                };
-            }
-            if cfg!(windows) {
-                return Err("Windows has no sandbox Code Arena can use".into());
-            }
-            let Some(bwrap) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .filter(|d| d.is_absolute())
-                .map(|d| d.join("bwrap"))
-                .find(|p| p.is_file())
-            else {
-                return Err("bubblewrap (bwrap) is not installed: apt install bubblewrap".into());
-            };
-            // With the namespaces every command gets: a system that refuses one has no sandbox, rather than every
-            // command failing.
-            let ok = std::process::Command::new(&bwrap)
-                .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
-                .args(NAMESPACES)
-                .args(["--", "true"])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if ok {
-                Ok(Kind::Bubblewrap(bwrap))
-            } else {
-                Err("bubblewrap cannot make a sandbox here (user namespaces are not allowed, as in some containers)"
-                    .into())
-            }
-        })
-        .clone()
+    FOUND.get_or_init(find_now).clone()
+}
+
+/// This machine's sandbox program, looked for now (see [`find`]).
+fn find_now() -> Result<Kind, String> {
+    if cfg!(target_os = "macos") {
+        return if Path::new("/usr/bin/sandbox-exec").exists() {
+            Ok(Kind::SandboxExec)
+        } else {
+            Err("sandbox-exec is not on this Mac".into())
+        };
+    }
+    if cfg!(windows) {
+        return Err("Windows has no sandbox Code Arena can use".into());
+    }
+    let Some(bwrap) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join("bwrap"))
+        .find(|p| p.is_file())
+    else {
+        return Err("bubblewrap (bwrap) is not installed: apt install bubblewrap".into());
+    };
+    // With the namespaces every command gets: a system that refuses one has no sandbox, rather than every
+    // command failing.
+    let ok = std::process::Command::new(&bwrap)
+        .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
+        .args(NAMESPACES)
+        .args(["--", "true"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        Ok(Kind::Bubblewrap(bwrap))
+    } else {
+        Err("bubblewrap cannot make a sandbox here (user namespaces are not allowed, as in some containers)".into())
+    }
 }
 
 #[cfg(test)]
@@ -806,5 +1183,197 @@ mod tests {
             assert!(said.contains("?? made"), "{said}");
             assert_eq!(std::fs::read_to_string(tree.join("made")).expect("made"), "x\n");
         }
+    }
+
+    /// The safe sandbox in bubblewrap: no network, its scratch folder and its shared memory (kept outside it) the
+    /// only ones bound writable, the project read-only, the home's secrets hidden inside it, and the scratch folder
+    /// bound after what hides, which is made read-only last.
+    #[cfg(unix)]
+    #[test]
+    fn the_safe_sandbox_has_no_network_and_writes_only_its_scratch() {
+        let d = tempfile::tempdir().expect("temp");
+        let home = std::fs::canonicalize(d.path()).expect("canon");
+        for s in [".ssh", ".config/app", "proj", ".qwen"] {
+            std::fs::create_dir_all(home.join(s)).expect("mkdir");
+        }
+        let scratch = home.join(".config/app/safe/run/work");
+        std::fs::create_dir_all(&scratch).expect("mkdir");
+        let own = home.join(".config/app");
+        let safe = Safe::new(
+            Kind::Bubblewrap("/usr/bin/bwrap".into()),
+            &scratch,
+            Some(1 << 20),
+            std::slice::from_ref(&home),
+            Some(&home),
+            std::slice::from_ref(&own),
+            None,
+        );
+        let (program, a) = safe.wrap("python3", &["-c".into(), "pass".into()]);
+        assert_eq!(program, "/usr/bin/bwrap");
+        let at = |w: &[&str]| a.windows(w.len()).position(|x| x.iter().zip(w).all(|(a, b)| a == b));
+        let s = |p: &Path| p.display().to_string();
+        for n in ["--unshare-net", "--unshare-user", "--disable-userns", "--assert-userns-disabled"] {
+            assert!(a.contains(&n.to_string()), "{n}: {a:?}");
+        }
+        let writable: Vec<&String> = a.windows(2).filter(|w| w[0] == "--bind").map(|w| &w[1]).collect();
+        assert_eq!(writable, [&s(&scratch)], "{a:?}");
+        assert!(at(&["--size", "1048576", "--perms", "0700", "--tmpfs", "/dev/shm"]).is_some(), "{a:?}");
+        assert!(at(&["--ro-bind", &s(&home), &s(&home)]).is_some(), "{a:?}");
+        for hidden in [".ssh", ".qwen", ".config"] {
+            assert!(at(&["--tmpfs", &s(&home.join(hidden))]).is_some(), "{hidden}: {a:?}");
+        }
+        let hides = at(&["--tmpfs", &s(&home.join(".config"))]).expect("hidden");
+        let bound = at(&["--bind", &s(&scratch), &s(&scratch)]).expect("bound");
+        assert!(bound > hides, "{a:?}");
+        // Made read-only after the scratch folder is mounted in it.
+        assert!(at(&["--remount-ro", &s(&home.join(".config"))]).is_some_and(|r| r > bound), "{a:?}");
+        assert!(at(&["--remount-ro", "/"]).is_some(), "{a:?}");
+        assert_eq!(a.iter().filter(|x| *x == "--").count(), 1);
+    }
+
+    /// A socket bound in a readable folder is covered, as a hidden file is: a read-only mount does not keep a
+    /// program from connecting to it. One in what is hidden, or in the scratch folder, is not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_socket_the_safe_sandbox_would_see_is_covered() {
+        let d = tempfile::tempdir().expect("temp");
+        let home = std::fs::canonicalize(d.path()).expect("canon");
+        for s in ["proj/run", ".ssh", "arena/safe/work"] {
+            std::fs::create_dir_all(home.join(s)).expect("mkdir");
+        }
+        let (seen, hidden, own) =
+            (home.join("proj/run/dev.sock"), home.join(".ssh/agent.sock"), home.join("arena/safe/work/own.sock"));
+        let _listening: Vec<std::os::unix::net::UnixListener> =
+            [&seen, &hidden, &own].iter().map(|p| std::os::unix::net::UnixListener::bind(p).expect("bind")).collect();
+        assert!(bound_sockets().contains(&seen), "/proc/net/unix lists it");
+        let safe = Safe::new(
+            Kind::Bubblewrap("/usr/bin/bwrap".into()),
+            &home.join("arena/safe/work"),
+            None,
+            &[home.join("proj"), home.clone()],
+            Some(&home),
+            &[home.join("arena")],
+            None,
+        );
+        let (_, a) = safe.wrap("python3", &[]);
+        let covers = |p: &Path| {
+            let w = ["--ro-bind".to_string(), "/dev/null".into(), p.display().to_string()];
+            a.windows(3).any(|x| x == w)
+        };
+        assert!(covers(&seen), "{a:?}");
+        assert!(!covers(&hidden) && !covers(&own), "{a:?}");
+        let covered = a.windows(3).position(|x| x[2] == seen.display().to_string()).expect("covered");
+        let read = a.windows(3).position(|x| x[0] == "--ro-bind" && x[2] == home.join("proj").display().to_string());
+        assert!(read.is_some_and(|r| r < covered), "after the folder it is in is mounted: {a:?}");
+    }
+
+    /// What is hidden stays hidden: a readable folder that is a hidden one is not read, and one inside a hidden
+    /// folder (a Python in uv's store) is mounted after what hides it, while the rest of that folder, and what is
+    /// hidden inside the readable one, stay hidden.
+    #[cfg(unix)]
+    #[test]
+    fn a_readable_folder_never_unhides_what_holds_it() {
+        let d = tempfile::tempdir().expect("temp");
+        let home = std::fs::canonicalize(d.path()).expect("canon");
+        let uv = home.join(".local/share/uv/python/cpython-3.12");
+        for s in [".ssh", ".local/share/keyrings", "proj"] {
+            std::fs::create_dir_all(home.join(s)).expect("mkdir");
+        }
+        std::fs::create_dir_all(uv.join("lib/python3.12")).expect("mkdir");
+        std::fs::create_dir_all(uv.join("bin")).expect("mkdir");
+        std::fs::write(uv.join("bin/python3"), "").expect("write");
+        let scratch = home.join("scratch");
+        std::fs::create_dir_all(&scratch).expect("mkdir");
+        let readable = [home.clone(), home.join(".ssh"), uv.clone()];
+        let kind = Kind::Bubblewrap("/usr/bin/bwrap".into());
+        let safe = Safe::new(kind, &scratch, None, &readable, Some(&home), &[], None);
+        assert!(safe.hidden.contains(&home.join(".ssh")) && safe.hidden.contains(&home.join(".local/share")));
+        assert!(!safe.readable.contains(&home.join(".ssh")), "a hidden folder is not read: {:?}", safe.readable);
+        let (_, a) = safe.wrap("python3", &[]);
+        let at = |w: &[&str]| a.windows(w.len()).position(|x| x.iter().zip(w).all(|(a, b)| a == b));
+        let s = |p: &Path| p.display().to_string();
+        let share = at(&["--tmpfs", &s(&home.join(".local/share"))]).expect("hidden");
+        let read = at(&["--ro-bind", &s(&uv), &s(&uv)]).expect("read");
+        assert!(read > share, "{a:?}");
+        assert!(at(&["--tmpfs", &s(&home.join(".ssh"))]).is_some(), "{a:?}");
+        // macOS: the same, by the rules' order.
+        let mac = Safe { kind: Kind::SandboxExec, ..safe };
+        let p = &mac.wrap("python3", &[]).1[1];
+        let order = |l: &str| p.find(l).unwrap_or_else(|| panic!("{l}: {p}"));
+        let deny = |f: &Path| format!("(deny file-read* file-write* (subpath \"{}\"))", f.display());
+        let allow = |f: &Path| format!("(allow file-read* (subpath \"{}\"))", f.display());
+        assert!(order(&deny(&home.join(".local/share"))) < order(&allow(&uv)), "{p}");
+        assert!(order(&allow(&home)) < order(&deny(&home.join(".ssh"))), "{p}");
+        assert!(!p.contains(&allow(&home.join(".ssh"))), "{p}");
+    }
+
+    /// An interpreter's folder is read only when it is a real Python installation that neither is, holds nor lies in
+    /// what is hidden (but in a known store of Pythons), and neither is nor holds the home folder.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_real_python_outside_the_secrets_is_an_interpreters_folder() {
+        let d = tempfile::tempdir().expect("temp");
+        let home = std::fs::canonicalize(d.path()).expect("canon");
+        let python = |f: &Path| {
+            std::fs::create_dir_all(f.join("bin")).expect("mkdir");
+            std::fs::create_dir_all(f.join("lib/python3.12")).expect("mkdir");
+            std::fs::write(f.join("bin/python3"), "").expect("write");
+        };
+        let (uv, pyenv, in_ssh, fake) = (
+            home.join(".local/share/uv/python/cpython-3.12"),
+            home.join(".pyenv/versions/3.12.0"),
+            home.join(".ssh/py"),
+            home.join("tools"),
+        );
+        let (poetry, in_cache) = (home.join(".cache/pypoetry/virtualenvs/proj-x1-py3.12"), home.join(".cache/py"));
+        for f in [&uv, &pyenv, &in_ssh, &home, &home.join(".local/share"), &poetry, &in_cache] {
+            python(f);
+        }
+        std::fs::create_dir_all(&fake).expect("mkdir");
+        std::fs::create_dir_all(home.join(".ssh")).expect("mkdir");
+        let hidden = safe_hidden(Some(&home), &[home.join(".config/arena")], None);
+        let ok = |f: &Path| python_folder(f, Some(&home), &hidden);
+        assert!(ok(&uv) && ok(&pyenv), "a Python in its store");
+        assert!(ok(&poetry), "a Poetry environment, though ~/.cache is hidden");
+        assert!(!ok(&in_cache), "anything else in ~/.cache, though it looks like a Python");
+        assert!(!ok(&in_ssh), "inside a secret");
+        assert!(!ok(&home.join(".ssh")), "a secret itself");
+        assert!(!ok(&home), "the home folder, which holds the secrets");
+        assert!(!ok(&home.join(".local/share")), "a hidden folder, though it looks like a Python");
+        assert!(!ok(&home.join(".local/share/uv/python")), "a store itself, not one Python in it");
+        assert!(!ok(&fake), "no Python in it");
+        assert!(!ok(Path::new("relative/py")), "not where it really is");
+    }
+    /// macOS's safe profile: no network, writes only in the scratch folder (not the temporary folders), the home
+    /// folder unread but for what is readable, the secrets denied after what allows, and the scratch folder last.
+    #[test]
+    fn the_safe_profile_denies_the_network_and_writes_outside_scratch() {
+        let safe = Safe {
+            kind: Kind::SandboxExec,
+            scratch: "/private/var/folders/x/scratch".into(),
+            shm: None,
+            readable: vec!["/Users/me/proj".into()],
+            hidden: vec!["/Users/me/.ssh".into()],
+            home: Some("/Users/me".into()),
+        };
+        let (program, a) = safe.wrap("python3", &[]);
+        assert_eq!(program, "/usr/bin/sandbox-exec");
+        let p = &a[1];
+        assert!(p.contains("(deny network*)") && p.contains("(deny file-write*)\n"), "{p}");
+        let writes: Vec<&str> = p.lines().filter(|l| l.starts_with("(allow") && l.contains("file-write*")).collect();
+        assert_eq!(writes.len(), 2, "{p}");
+        assert!(writes[0].contains("/dev/null") && !writes[0].contains("subpath"), "{p}");
+        assert_eq!(writes[1], "(allow file-read* file-write* (subpath \"/private/var/folders/x/scratch\"))", "{p}");
+        let order = |l: &str| p.find(l).unwrap_or_else(|| panic!("{l}: {p}"));
+        // The scratch folder last of what allows or denies files: nothing hidden covers it.
+        assert!(order(writes[1]) > order("(deny file-read* file-write* (subpath \"/Users/me/.ssh\"))"), "{p}");
+        assert!(
+            order("(deny file-read* (subpath \"/Users/me\"))")
+                < order("(allow file-read* (subpath \"/Users/me/proj\"))")
+        );
+        assert!(
+            order("(allow file-read* (subpath \"/Users/me/proj\"))")
+                < order("(deny file-read* file-write* (subpath \"/Users/me/.ssh\"))")
+        );
     }
 }

@@ -128,6 +128,11 @@ impl Rule {
             return false;
         }
         let Some(p) = &self.pattern else { return true };
+        if tool == crate::code_mode::RUN_CODE {
+            return [subject, crate::code_mode::without_mark(subject), crate::code_mode::code_of(subject)]
+                .iter()
+                .any(|s| wildcard(p, s));
+        }
         if tool != "run_shell" {
             return wildcard(p, subject);
         }
@@ -148,6 +153,19 @@ impl Rule {
             return false;
         }
         let Some(p) = &self.pattern else { return true };
+        if tool == crate::code_mode::RUN_CODE {
+            use crate::code_mode::{MarkLed, begins_with_a_mark, code_of, mark_led, without_mark};
+            // A pattern written for the mark is matched against the subject whole: a full run whose program begins
+            // `[safe] ` (valid Python) is `[full] [safe] …`, which `run_code([safe] *)` never passes. One that is only
+            // a mark's start (`[f*`) is the program's, as it was before runs had a mark, and passes no program that
+            // itself begins with a mark: there it could be read as the mark's.
+            let program = [without_mark(subject), code_of(subject)];
+            return match mark_led(p) {
+                MarkLed::Whole => wildcard(p, subject),
+                MarkLed::Partly => !begins_with_a_mark(code_of(subject)) && program.iter().any(|s| wildcard(p, s)),
+                MarkLed::No => program.iter().any(|s| wildcard(p, s)),
+            };
+        }
         if tool != "run_shell" {
             return wildcard(p, subject);
         }
@@ -518,7 +536,21 @@ enum Said {
     Took(bool),
 }
 
+/// The tools that read the project's files, list them or read their code, and those whose commands can (`run_shell`,
+/// `git`): a deny rule on one makes a safe run ask. Any rule on a command tool counts, whatever its pattern: a safe
+/// run's program may read what `cat .env` or `git show` would, and which rules keep files from being read cannot be
+/// told from a pattern.
+const READS: &[&str] =
+    &["read_file", "grep", "glob", "list_dir", "code_search", "code_outline", "code_symbol", "run_shell", "git"];
+
 impl Rules {
+    /// Whether a deny rule may keep the project's files, their names or their code from being read
+    /// (`read_file(.env*)`, `grep`, `glob`, `list_dir`, the code tools, and any rule on `run_shell` or `git`): what a
+    /// safe run, which reads and lists the whole project, would pass by.
+    pub fn denies_reads(&self) -> bool {
+        self.deny.iter().any(|r| READS.iter().any(|t| wildcard(&r.tool, t)))
+    }
+
     /// A rule that refuses, for this session.
     pub fn deny(&mut self, rule: &str) {
         self.say(rule, Said::Put(false));
@@ -811,9 +843,14 @@ pub struct Policy {
     /// How each tool's calls ask, as the person set it in Configure Tools: "ask" asks every call in every mode,
     /// "allow" runs a call that changes something unasked (Laya still makes a risky command ask).
     pub approvals: crate::tool_settings::Approvals,
-    /// The session's code runs in a sandbox with no network: only then can `run_code` be said "always" to, since
-    /// each of its programs is new code.
+    /// The session's code runs in a sandbox with no network: only then can a full `run_code` be said "always" to,
+    /// since each of its programs is new code.
     contained: bool,
+    /// A safe `run_code` is contained here (Linux: in bubblewrap, or not run at all where there is none; not macOS,
+    /// whose `sandbox-exec` profile has not been tried against attacks, nor Windows, whose safe runs are only
+    /// limited). Then it reaches no network and writes nothing but its scratch folder, so it may be said "always"
+    /// to, runs unasked in auto-edit mode, and runs in plan mode.
+    safe_contained: bool,
 }
 
 impl Policy {
@@ -828,6 +865,7 @@ impl Policy {
             laya: None,
             approvals: Default::default(),
             contained: false,
+            safe_contained: cfg!(target_os = "linux"),
         }
     }
 
@@ -875,6 +913,16 @@ impl Policy {
         self.prompted
     }
 
+    /// Whether this call is a safe `run_code` that is contained here: its subject says it is safe (a full run's
+    /// always says it is full, so no program can pass for a safe one), on a system where safe runs are contained,
+    /// and no kept rule keeps files from being read (a safe run reads the whole project: it asks then).
+    fn safe(&self, tool: &str, subject: &str) -> bool {
+        self.safe_contained
+            && tool == crate::code_mode::RUN_CODE
+            && subject.starts_with(crate::code_mode::SAFE_MARK)
+            && !self.rules.denies_reads()
+    }
+
     /// Whether code runs contained, from the sandbox its commands run in: only one with no network is.
     pub fn contain(&mut self, sandbox: Option<&ca_tools::sandbox::Sandbox>) {
         self.contained = sandbox.is_some_and(|s| !s.network);
@@ -897,7 +945,9 @@ impl Policy {
             ));
         }
         let mode = self.mode();
-        if mode == Mode::Plan && kind != Kind::Read {
+        let safe = self.safe(tool, subject);
+        // A safe run changes nothing a plan would: it writes only its scratch folder, and reaches no network.
+        if mode == Mode::Plan && kind != Kind::Read && !safe {
             return Decision::Refuse(
                 "plan mode: nothing is changed until the plan is approved. Investigate, then propose the plan".into(),
             );
@@ -921,6 +971,7 @@ impl Policy {
         }
         match (mode, kind) {
             (Mode::AutoEdit, Kind::Edit) => Decision::Run,
+            (Mode::AutoEdit | Mode::Plan, _) if safe => Decision::Run,
             _ => Decision::Ask,
         }
     }
@@ -937,8 +988,8 @@ impl Policy {
 
     /// What "always" would spare the person, in the words of the question: "Always for this session: no more
     /// questions about file edits."; `None` for a call that asks every time: stopping a command, a command that is
-    /// not one plain part (a chain, a substitution, a redirect, `sh -c`), and `run_code` outside a sandbox with
-    /// no network.
+    /// not one plain part (a chain, a substitution, a redirect, `sh -c`), and a full `run_code` outside a sandbox
+    /// with no network (a safe one where safe runs are not contained).
     pub fn always_text(&self, tool: &str, kind: Kind, subject: &str) -> Option<String> {
         self.always_key(tool, kind, subject)?;
         let what = match kind {
@@ -951,6 +1002,7 @@ impl Policy {
                 };
                 format!("for commands that start with \"{}\"{how}", first_words(subject))
             }
+            _ if self.safe(tool, subject) => format!("for {tool} in safe mode"),
             _ => format!("for {tool}"),
         };
         Some(format!("Always for this session: no more questions {what}."))
@@ -968,6 +1020,8 @@ impl Policy {
                     format!("run_shell:{how}{}", first_words(subject))
                 })
             }
+            // Safe runs apart: an "always" for them never covers a full run.
+            ("run_code", _) if self.safe(tool, subject) => Some("run_code:safe".into()),
             ("run_code", _) if !self.contained => None,
             _ => Some(tool.to_string()),
         }
@@ -1363,6 +1417,165 @@ mod tests {
         // A copy that runs outside the sandbox does not take the "always" with it.
         p.contained = false;
         assert_eq!(p.decide("run_code", Kind::Shell, "import os"), Decision::Ask);
+    }
+
+    /// A safe run is contained where it runs in its own sandbox: it asks in ask mode with "always" offered, runs in
+    /// auto-edit and plan mode; a full run asks as before and is refused in plan mode, and an "always" for safe runs
+    /// never covers a full one. A deny rule, Configure Tools' "ask" and yolo are as for any call; where safe runs are
+    /// not contained (Windows) they are as full ones.
+    #[test]
+    fn a_safe_run_is_contained_and_a_full_one_is_not() {
+        let (safe, full) = ("[safe] print(1)", "[full] print(1)");
+        let mut p = Policy::new(Mode::Ask, Rules::default());
+        p.safe_contained = true;
+        assert_eq!(p.decide("run_code", Kind::Shell, safe), Decision::Ask);
+        assert_eq!(
+            p.always_text("run_code", Kind::Shell, safe).as_deref(),
+            Some("Always for this session: no more questions for run_code in safe mode.")
+        );
+        assert_eq!(p.always_text("run_code", Kind::Shell, full), None, "a full run outside a closed sandbox");
+        p.remember("run_code", Kind::Shell, safe);
+        assert_eq!(p.decide("run_code", Kind::Shell, "[safe] import os"), Decision::Run);
+        assert_eq!(p.decide("run_code", Kind::Shell, "[full] import os"), Decision::Ask, "always for safe only");
+        // A full run whose code looks like a safe one's subject is still full.
+        assert_eq!(p.decide("run_code", Kind::Shell, "[full] [safe] import os"), Decision::Ask);
+        assert_eq!(p.decide("run_code", Kind::Shell, "import os"), Decision::Ask, "no mark: full");
+        // Even in a closed sandbox, an "always" for full runs is kept apart from safe ones'.
+        let mut c = Policy::new(Mode::Ask, Rules::default());
+        c.contained = true;
+        c.remember("run_code", Kind::Shell, full);
+        assert_eq!(c.decide("run_code", Kind::Shell, "[full] x"), Decision::Run);
+        assert_eq!(c.decide("run_code", Kind::Shell, "[safe] x"), Decision::Ask);
+
+        let mut auto = Policy::new(Mode::AutoEdit, Rules::default());
+        auto.safe_contained = true;
+        assert_eq!(auto.decide("run_code", Kind::Shell, safe), Decision::Run);
+        assert_eq!(auto.decide("run_code", Kind::Shell, full), Decision::Ask);
+        let mut plan = Policy::new(Mode::Plan, Rules::default());
+        plan.safe_contained = true;
+        assert_eq!(plan.decide("run_code", Kind::Shell, safe), Decision::Run);
+        assert!(matches!(plan.decide("run_code", Kind::Shell, full), Decision::Refuse(_)));
+        let mut yolo = Policy::new(Mode::Yolo, Rules::default());
+        yolo.safe_contained = true;
+        assert_eq!(yolo.decide("run_code", Kind::Shell, full), Decision::Run, "yolo as before");
+
+        // What the person kept still wins: a deny rule, and Configure Tools' "ask".
+        let mut denied = Policy::new(Mode::AutoEdit, Rules::from_setting(&json!({"deny": ["run_code"]})));
+        denied.safe_contained = true;
+        assert!(matches!(denied.decide("run_code", Kind::Shell, safe), Decision::Refuse(_)));
+        let mut asked = Policy::new(Mode::AutoEdit, Rules::default());
+        asked.safe_contained = true;
+        asked.approvals.insert("run_code".into(), crate::tool_settings::Approval::Ask);
+        assert_eq!(asked.decide("run_code", Kind::Shell, safe), Decision::Ask);
+        // A kept rule's pattern holds for the program, whatever its mark; and the mark itself can be matched.
+        let mut ruled = Policy::new(
+            Mode::Ask,
+            Rules::from_setting(&json!({"deny": ["run_code(import os*)"], "allow": ["run_code(print(*)"]})),
+        );
+        ruled.safe_contained = true;
+        for subject in ["[safe] import os; os.remove('x')", "[full] import os", "[safe] (fresh) import os"] {
+            assert!(matches!(ruled.decide("run_code", Kind::Shell, subject), Decision::Refuse(_)), "{subject}");
+        }
+        assert_eq!(ruled.decide("run_code", Kind::Shell, "[full] print(2)"), Decision::Run);
+        let only_safe = Policy::new(Mode::Ask, Rules::from_setting(&json!({"deny": ["run_code([full]*)"]})));
+        assert!(matches!(only_safe.decide("run_code", Kind::Shell, full), Decision::Refuse(_)));
+        assert_eq!(only_safe.decide("run_code", Kind::Shell, safe), Decision::Ask);
+        // A rule written for what follows the mark: `(fresh) ` and the program.
+        let fresh = Policy::new(Mode::Ask, Rules::from_setting(&json!({"deny": ["run_code((fresh)*)"]})));
+        for subject in ["[safe] (fresh) print(1)", "[full] (fresh) print(1)", "(fresh) print(1)"] {
+            assert!(matches!(fresh.decide("run_code", Kind::Shell, subject), Decision::Refuse(_)), "{subject}");
+        }
+        assert_eq!(fresh.decide("run_code", Kind::Shell, safe), Decision::Ask);
+
+        // An allow rule written for safe runs never passes a full run whose program begins as a safe run's subject
+        // (`[safe] if 0 else 0` is valid Python), however the mark is spelled.
+        for allow in ["run_code([safe] *)", "run_code([safe]*)", "run_code([s*)", "run_code((fresh) [safe] *)"] {
+            let mut p = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": [allow]})));
+            p.safe_contained = true;
+            for subject in ["[full] [safe] if 0 else 0\nprint(1)", "[full] (fresh) [safe] if 0 else 0"] {
+                assert_eq!(p.decide("run_code", Kind::Shell, subject), Decision::Ask, "{allow}: {subject}");
+            }
+        }
+        // A pattern that is only a mark's start is the program's: it passes no full run whose program it does not
+        // match, nor one whose program begins with a mark, and still the programs it was written for.
+        for allow in ["run_code([f*)", "run_code([*)", "run_code([fu*)", "run_code((fresh) [*)", "run_code([s*)"] {
+            let mut p = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": [allow]})));
+            p.safe_contained = true;
+            for subject in [
+                "[full] import os",
+                "[full] (fresh) import os",
+                "[safe] import os",
+                "[full] [full] import os",
+                "[full] (fresh) [full] import os",
+                "[full] [safe]import os",
+            ] {
+                assert_eq!(p.decide("run_code", Kind::Shell, subject), Decision::Ask, "{allow}: {subject}");
+            }
+        }
+        let listed_f = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["run_code([f*)"]})));
+        assert_eq!(listed_f.decide("run_code", Kind::Shell, "[full] [f(x) for x in y]"), Decision::Run);
+        let any_list = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["run_code([*)"]})));
+        for subject in ["[full] [x for x in y]", "[safe] [x for x in y]", "[full] (fresh) [x for x in y]"] {
+            assert_eq!(any_list.decide("run_code", Kind::Shell, subject), Decision::Run, "{subject}");
+        }
+        let fresh_list = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["run_code((fresh) [*)"]})));
+        for subject in ["[full] (fresh) [x for x in y]", "[safe] (fresh) [x for x in y]"] {
+            assert_eq!(fresh_list.decide("run_code", Kind::Shell, subject), Decision::Run, "{subject}");
+        }
+        assert_eq!(fresh_list.decide("run_code", Kind::Shell, "[full] [x for x in y]"), Decision::Ask);
+        let allowed = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["run_code([safe] *)"]})));
+        assert_eq!(allowed.decide("run_code", Kind::Shell, "[safe] print(1)"), Decision::Run);
+        // A rule for the program still holds for safe and full runs alike, and one for `[`-led code is the program's.
+        let listed = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["run_code([x for*)"]})));
+        for subject in ["[safe] [x for x in y]", "[full] [x for x in y]", "[full] (fresh) [x for x in y]"] {
+            assert_eq!(listed.decide("run_code", Kind::Shell, subject), Decision::Run, "{subject}");
+        }
+
+        // A kept rule that keeps files from being read makes a safe run, which reads the whole project, ask: it is
+        // not run unasked, "always" is not offered, and plan mode refuses it.
+        for deny in [
+            "read_file(.env*)",
+            "read_file",
+            "grep(*secret*)",
+            "glob(*.pem)",
+            "list_dir",
+            "code_*",
+            "run_shell(cat .env*)",
+            "run_shell",
+            "git(show*)",
+            "git(push*)",
+            "*",
+        ] {
+            let rules = || Rules::from_setting(&json!({"deny": [deny]}));
+            let mut auto = Policy::new(Mode::AutoEdit, rules());
+            auto.safe_contained = true;
+            let expected = if deny == "*" { "refused" } else { "asked" };
+            let d = auto.decide("run_code", Kind::Shell, safe);
+            assert_eq!(if d == Decision::Ask { "asked" } else { "refused" }, expected, "{deny}: {d:?}");
+            assert_eq!(auto.always_text("run_code", Kind::Shell, safe), None, "{deny}");
+            let mut plan = Policy::new(Mode::Plan, rules());
+            plan.safe_contained = true;
+            assert!(matches!(plan.decide("run_code", Kind::Shell, safe), Decision::Refuse(_)), "{deny}");
+        }
+        let mut other = Policy::new(Mode::AutoEdit, Rules::from_setting(&json!({"deny": ["write_file(x)"]})));
+        other.safe_contained = true;
+        assert_eq!(other.decide("run_code", Kind::Shell, safe), Decision::Run, "a rule on writes only");
+        let mut web =
+            Policy::new(Mode::AutoEdit, Rules::from_setting(&json!({"deny": ["web_fetch", "run_code([full]*)"]})));
+        web.safe_contained = true;
+        assert_eq!(web.decide("run_code", Kind::Shell, safe), Decision::Run, "rules that read no project file");
+
+        // Where safe runs are not contained (macOS, Windows), they are as full ones.
+        for mode in [Mode::Ask, Mode::AutoEdit] {
+            let mut w = Policy::new(mode, Rules::default());
+            w.safe_contained = false;
+            assert_eq!(w.decide("run_code", Kind::Shell, safe), Decision::Ask, "{mode:?}");
+            assert_eq!(w.always_text("run_code", Kind::Shell, safe), None);
+        }
+        let mut w = Policy::new(Mode::Plan, Rules::default());
+        w.safe_contained = false;
+        assert!(matches!(w.decide("run_code", Kind::Shell, safe), Decision::Refuse(_)));
+        assert_eq!(Policy::new(Mode::Ask, Rules::default()).safe_contained, cfg!(target_os = "linux"));
     }
 
     #[test]

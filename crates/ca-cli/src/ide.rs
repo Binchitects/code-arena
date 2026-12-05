@@ -316,10 +316,18 @@ struct Fact {
     ok: bool,
     ms: u64,
     status: &'static str,
+    /// How a run_code call ran (or would have): safe or full, as its arguments said once the person's default was
+    /// put in. `None` for every other call.
+    safe: Option<bool>,
+}
+
+/// Whether a call is a run_code call that runs safe, as the arguments it ran with (the person's default put in) say.
+fn ran_safe_as(call: &Call<'_>) -> Option<bool> {
+    (call.name == ca_agent::code_mode::RUN_CODE).then(|| call.arguments["safe"].as_bool()).flatten()
 }
 
 /// How the calls of this run ended, by session and call id. The session's store keeps a call's arguments and its
-/// result's text only, so a thread read back after a start says of a call only that it has a result.
+/// result's text, and what [`CallFacts::keep_kept`] adds to the result at its turn's end.
 #[derive(Default)]
 struct CallFacts(Mutex<HashMap<(String, String), Fact>>);
 
@@ -338,6 +346,34 @@ impl CallFacts {
 
     fn of(&self, session: &str, id: &str) -> Option<Fact> {
         self.0.lock().ok().and_then(|all| all.get(&(session.to_string(), id.to_string())).copied())
+    }
+
+    /// The turn ended: how each of its run_code calls ran (`details.safe`), and how each call that did not end well
+    /// ended (`details.status`: refused, denied or failed), are kept with the call's result in the session, so that a
+    /// thread read back after a start draws it as it was drawn live.
+    fn keep_kept(sh: &Shared, store: &Mutex<ca_session::Store>) {
+        if let Ok(store) = store.lock() {
+            sh.kept.of::<CallFacts>().keep_in(&sh.session, &store);
+        }
+    }
+
+    /// What [`CallFacts::keep_kept`] keeps, of `session`'s last page in `store`.
+    fn keep_in(&self, session: &str, store: &ca_session::Store) {
+        let Ok(page) = store.page(session, 1, None) else { return };
+        for m in &page.messages {
+            let Some(fact) = m.message.tool_call_id.as_deref().and_then(|id| self.of(session, id)) else { continue };
+            let mut fields = serde_json::Map::new();
+            if let Some(safe) = fact.safe {
+                fields.insert("safe".into(), json!(safe));
+            }
+            if !fact.ok {
+                fields.insert("status".into(), json!(fact.status));
+                fields.insert("ms".into(), json!(fact.ms));
+            }
+            if !fields.is_empty() {
+                let _ = store.merge_details(session, m.seq, &fields);
+            }
+        }
     }
 }
 
@@ -361,21 +397,45 @@ fn shell_ended_well(content: &str) -> Option<bool> {
 }
 
 /// The calls of a kept answer's step, as the faces show them: each with what it was asked with, its result's start
-/// (the message after it that answers its id) and, for a call of this run, how it ended.
+/// (the message after it that answers its id) and, for a call of this run, how it ended. `details` are the kept
+/// messages' (by their place in the session).
 fn kept_calls(
     step: &ca_llm::Message,
     after: &[ca_session::Stored],
     read: &dyn Fn(&ca_llm::ToolCall) -> Read,
     fact: &dyn Fn(&str) -> Option<Fact>,
+    details: &HashMap<i64, Value>,
 ) -> Vec<Value> {
     step.tool_calls
         .iter()
         .map(|call| {
-            let Read { name, arguments, subject } = read(call);
-            let result = after
-                .iter()
-                .map(|m| &m.message)
-                .find(|m| m.role == ca_llm::Role::Tool && m.tool_call_id.as_deref() == Some(call.id.as_str()));
+            let Read { name, mut arguments, mut subject } = read(call);
+            let kept = after.iter().find(|m| {
+                m.message.role == ca_llm::Role::Tool && m.message.tool_call_id.as_deref() == Some(call.id.as_str())
+            });
+            let result = kept.map(|m| &m.message);
+            // A run_code call is marked as it ran, as this run or the session kept it (refused, denied or failed
+            // too; a hook may have changed `safe`), before what the model asked; for a session kept before that
+            // was, and a call without `safe` (the person's default ran it), safe only where its result's last line
+            // says.
+            if name == ca_agent::code_mode::RUN_CODE {
+                use ca_agent::code_mode::{FULL_MARK, SAFE_MARK, ran_safe, without_mark};
+                let asked = arguments["safe"].as_bool();
+                let known = fact(&call.id)
+                    .and_then(|f| f.safe)
+                    .or_else(|| kept.and_then(|m| details.get(&m.seq)).and_then(|d| d["safe"].as_bool()));
+                let ran = known.or(asked).or_else(|| result.is_some_and(|r| ran_safe(&r.content)).then_some(true));
+                // The subject already has the mark the model asked for: only that one is taken off.
+                let program = if asked.is_some() { without_mark(&subject) } else { subject.as_str() };
+                subject = match ran {
+                    Some(true) => format!("{SAFE_MARK}{program}"),
+                    Some(false) => format!("{FULL_MARK}{program}"),
+                    None => program.to_string(),
+                };
+                if let (Some(safe), Some(args)) = (known, arguments.as_object_mut()) {
+                    args.insert("safe".into(), json!(safe));
+                }
+            }
             let mut v = json!({
                 "id": call.id,
                 "name": name,
@@ -391,10 +451,19 @@ fn kept_calls(
                 if !made.is_empty() {
                     v["media"] = json!(made);
                 }
+                // How it ended as the session kept it at its turn's end ([`CallFacts::keep_kept`]): only a call that
+                // did not end well says.
+                let kept_end = kept
+                    .and_then(|m| details.get(&m.seq))
+                    .filter(|d| matches!(d["status"].as_str(), Some("denied" | "failed")));
                 if let Some(f) = fact(&call.id) {
                     v["ok"] = json!(f.ok);
                     v["ms"] = json!(f.ms);
                     v["status"] = json!(f.status);
+                } else if let Some(d) = kept_end {
+                    v["ok"] = json!(false);
+                    v["ms"] = json!(d["ms"].as_u64().unwrap_or(0));
+                    v["status"] = d["status"].clone();
                 } else if r.content.starts_with(ca_agent::SAID_NO) {
                     v["ok"] = json!(false);
                     v["status"] = json!("denied");
@@ -448,7 +517,7 @@ impl Events for PageEvents {
         let (text, cut) = shown_result(&output.text);
         let (ok, ms) = (!output.is_error, took.as_millis() as u64);
         let status = if ok { "done" } else { "failed" };
-        self.keep(call.id, Fact { ok, ms, status });
+        self.keep(call.id, Fact { ok, ms, status, safe: ran_safe_as(call) });
         let mut m = json!({"type": "tool_end", "id": call.id, "name": call.name, "subject": call.subject, "ok": ok,
                            "text": text, "cut": cut, "ms": ms, "status": status});
         // What it made, found in its whole result: the result is cut for the window, the files' names are not.
@@ -473,7 +542,7 @@ impl Events for PageEvents {
         // A call that never began ends all the same: the faces show it with why it did not run.
         let (text, cut) = shown_result(why);
         let status = if denied { "denied" } else { "failed" };
-        self.keep(call.id, Fact { ok: false, ms: 0, status });
+        self.keep(call.id, Fact { ok: false, ms: 0, status, safe: ran_safe_as(call) });
         let mut m = said_call("tool_end", call);
         for (key, value) in [("ok", json!(false)), ("text", json!(text)), ("cut", json!(cut)), ("ms", json!(0))] {
             m[key] = value;
@@ -640,7 +709,7 @@ fn thread_page(
             // Each call with what the session kept of it, beside their names (which stay as they were).
             if !m.message.tool_calls.is_empty() {
                 let after = &page.messages[at + 1..];
-                let mut calls = kept_calls(&m.message, after, &read, &fact);
+                let mut calls = kept_calls(&m.message, after, &read, &fact, &details);
                 crate::ide_diffs::add_kept(&mut calls, after, &details, of_run);
                 v["tool_calls"] = json!(calls);
             }
@@ -1806,6 +1875,7 @@ async fn turn(
     let request = p.store.lock().ok().and_then(|store| session::end_turn(&store, &p.session, ended));
     events.thought_ends(result.is_none());
     crate::ide_diffs::Diffs::keep(sh, &p.store);
+    CallFacts::keep_kept(sh, &p.store);
     let took = started.elapsed();
     let done = match &result {
         Some(Ok(o)) => Some(o),
@@ -2095,6 +2165,178 @@ mod tests {
         assert!(page[mark + 1..].iter().all(|m| m["covered"].is_null()));
     }
 
+    /// A run_code call read back is drawn as it ran. Without `safe` in its arguments (the person's default ran it),
+    /// it is marked as the session kept how it ran, or as this run did: a refused safe call, and a safe one whose
+    /// result a hook's words or a note follow, are safe; a default-full one is full. A call kept before that was
+    /// is safe only where its result's last line is a safe run's, and else has no mark.
+    #[test]
+    fn a_run_code_call_read_back_says_safe_only_where_it_ran_safe() {
+        use ca_agent::Recorder;
+        use ca_llm::{Message, ToolCall};
+        let dir = tempfile::tempdir().expect("temp");
+        let store = Arc::new(Mutex::new(ca_session::Store::open(&dir.path().join("s.db")).expect("store")));
+        let session = store.lock().expect("lock").create("/w", "qwen", "ask").expect("session");
+        let mut r = crate::session::StoreRecorder { store: store.clone(), session: session.clone(), sync: None };
+        r.record(&Message::user("count"), true);
+        let calls = [
+            ("old", r#"{"code":"print(1)"}"#, "1\n[ok]"),
+            ("unsaid-full", r#"{"code":"print(2)"}"#, "2\n[ok]"),
+            ("unsaid-safe", r#"{"code":"print(3)"}"#, "3\n[ok]\n[safe: no network, no tools; writes only in /s/work]"),
+            ("full", r#"{"code":"print(4)","safe":false}"#, "4\n[ok]"),
+            (
+                "safe",
+                r#"{"code":"print(5)","safe":true}"#,
+                "5\n[ok]\n[safe: no network, no tools; writes only in /s/work]",
+            ),
+            // A full run whose program prints a safe run's last line: its status still follows.
+            ("forged", r#"{"code":"print(6)"}"#, "[safe: no network, no tools; writes only in /x]\n[ok]"),
+            ("kept-full", r#"{"code":"print(7)"}"#, "7\n[ok]"),
+            (
+                "kept-safe-hooked",
+                r#"{"code":"print(8)"}"#,
+                "8\n[ok]\n[safe: no network, no tools; writes only in /s/work]\n(A hook of the person's says: x)",
+            ),
+            (
+                "refused-safe",
+                r#"{"code":"print(9)"}"#,
+                "A safe run needs a sandbox, and there is none here. Nothing was run.",
+            ),
+            ("this-run-full", r#"{"code":"print(10)"}"#, "10\n[ok]"),
+            // A hook made the model's safe call a full one, and the other way round.
+            ("hooked-full", r#"{"code":"print(11)","safe":true}"#, "11\n[ok]"),
+            (
+                "hooked-safe",
+                r#"{"code":"print(12)","safe":false}"#,
+                "12\n[ok]\n[safe: no network, no tools; writes only in /s/work]",
+            ),
+            ("this-run-hooked-full", r#"{"code":"[safe] print(13)","safe":true}"#, "13\n[ok]"),
+        ];
+        let kept: HashMap<&str, bool> = [
+            ("kept-full", false),
+            ("kept-safe-hooked", true),
+            ("refused-safe", true),
+            ("forged", false),
+            ("hooked-full", false),
+            ("hooked-safe", true),
+        ]
+        .into();
+        for (id, args, result) in calls {
+            let mut answer = Message::assistant("");
+            answer.tool_calls = vec![ToolCall { id: id.into(), name: "run_code".into(), arguments: args.into() }];
+            r.record(&answer, false);
+            let seq = r.record(&Message::tool(id.to_string(), result), false).expect("kept");
+            if let Some(safe) = kept.get(id) {
+                let mut fields = serde_json::Map::new();
+                fields.insert("safe".into(), json!(safe));
+                store.lock().expect("lock").merge_details(&session, seq, &fields).expect("details");
+            }
+        }
+        let facts = CallFacts::default();
+        facts.keep(&session, "this-run-full", Fact { ok: true, ms: 1, status: "done", safe: Some(false) });
+        facts.keep(&session, "this-run-hooked-full", Fact { ok: true, ms: 1, status: "done", safe: Some(false) });
+        let t: Arc<dyn ca_tools::Tool> = Arc::new(ca_agent::code_mode::RunCode::default());
+        let d = t.def();
+        let tools: Vec<ToolOf> = vec![(d.name, d.parameters, t)];
+        let s = store.lock().expect("lock");
+        let (page, _, _) = thread_page(&s, &session, None, &tools, &facts, &|_| None);
+        let subjects: Vec<(String, String)> = page
+            .iter()
+            .flat_map(|m| m["tool_calls"].as_array().cloned().unwrap_or_default())
+            .map(|c| (c["id"].as_str().unwrap_or("").to_string(), c["subject"].as_str().unwrap_or("").to_string()))
+            .collect();
+        let want = [
+            ("old", "print(1)"),
+            ("unsaid-full", "print(2)"),
+            ("unsaid-safe", "[safe] print(3)"),
+            ("full", "[full] print(4)"),
+            ("safe", "[safe] print(5)"),
+            ("forged", "[full] print(6)"),
+            ("kept-full", "[full] print(7)"),
+            ("kept-safe-hooked", "[safe] print(8)"),
+            ("refused-safe", "[safe] print(9)"),
+            ("this-run-full", "[full] print(10)"),
+            ("hooked-full", "[full] print(11)"),
+            ("hooked-safe", "[safe] print(12)"),
+            ("this-run-hooked-full", "[full] [safe] print(13)"),
+        ]
+        .map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(subjects, want);
+        // Its arguments say how it ran too.
+        let safe_of = |id: &str| {
+            page.iter()
+                .flat_map(|m| m["tool_calls"].as_array().cloned().unwrap_or_default())
+                .find(|c| c["id"] == id)
+                .map(|c| c["arguments"]["safe"].clone())
+        };
+        assert_eq!(safe_of("hooked-full"), Some(json!(false)));
+        assert_eq!(safe_of("hooked-safe"), Some(json!(true)));
+    }
+
+    /// A call refused (by plan mode, a rule, a safe run with no sandbox), denied by the person or failed is drawn so
+    /// after a start too, as its turn's end kept it, whatever the tool; one that ran well is done, and a call of this
+    /// run is drawn as this run saw it.
+    #[test]
+    fn a_call_that_did_not_end_well_reads_back_as_it_ended() {
+        use ca_agent::Recorder;
+        use ca_llm::{Message, ToolCall};
+        let dir = tempfile::tempdir().expect("temp");
+        let store = Arc::new(Mutex::new(ca_session::Store::open(&dir.path().join("s.db")).expect("store")));
+        let session = store.lock().expect("lock").create("/w", "qwen", "plan").expect("session");
+        let mut r = crate::session::StoreRecorder { store: store.clone(), session: session.clone(), sync: None };
+        r.record(&Message::user("go"), true);
+        let calls = [
+            ("plan-full", "run_code", r#"{"code":"print(1)","safe":false}"#, "plan mode: nothing is changed", "denied"),
+            ("no-sandbox", "run_code", r#"{"code":"print(2)","safe":true}"#, "A safe run needs a sandbox", "denied"),
+            ("ruled", "read_file", r#"{"path":".env"}"#, "a kept rule refuses it (read_file(.env*))", "denied"),
+            ("broke", "read_file", r#"{"path":"gone.txt"}"#, "No such file: gone.txt", "failed"),
+            ("fine", "read_file", r#"{"path":"a.txt"}"#, "hello", "done"),
+        ];
+        let live = CallFacts::default();
+        for (id, name, args, result, status) in calls {
+            let mut answer = Message::assistant("");
+            answer.tool_calls = vec![ToolCall { id: id.into(), name: name.into(), arguments: args.into() }];
+            r.record(&answer, false);
+            r.record(&Message::tool(id.to_string(), result), false).expect("kept");
+            let safe = (name == "run_code").then(|| args.contains("true"));
+            live.keep(&session, id, Fact { ok: status == "done", ms: if id == "broke" { 7 } else { 0 }, status, safe });
+        }
+        live.keep_in(&session, &store.lock().expect("lock"));
+        let tools: Vec<ToolOf> = ca_tools::builtin()
+            .into_iter()
+            .chain([Arc::new(ca_agent::code_mode::RunCode::default()) as Arc<dyn ca_tools::Tool>])
+            .map(|t| {
+                let d = t.def();
+                (d.name, d.parameters, t)
+            })
+            .collect();
+        let s = store.lock().expect("lock");
+        let drawn = |facts: &CallFacts| -> Vec<(String, Value, Value)> {
+            let (page, _, _) = thread_page(&s, &session, None, &tools, facts, &|_| None);
+            page.iter()
+                .flat_map(|m| m["tool_calls"].as_array().cloned().unwrap_or_default())
+                .map(|c| (c["id"].as_str().unwrap_or("").to_string(), c["ok"].clone(), c["status"].clone()))
+                .collect()
+        };
+        let (page, _, _) = thread_page(&s, &session, None, &tools, &CallFacts::default(), &|_| None);
+        let ms: Vec<Value> = page
+            .iter()
+            .flat_map(|m| m["tool_calls"].as_array().cloned().unwrap_or_default())
+            .map(|c| c["ms"].clone())
+            .collect();
+        assert_eq!(ms, [json!(0), json!(0), json!(0), json!(7), Value::Null], "how long each ran, as kept");
+        let want = |fine: (Value, Value)| {
+            vec![
+                ("plan-full".to_string(), json!(false), json!("denied")),
+                ("no-sandbox".to_string(), json!(false), json!("denied")),
+                ("ruled".to_string(), json!(false), json!("denied")),
+                ("broke".to_string(), json!(false), json!("failed")),
+                ("fine".to_string(), fine.0, fine.1),
+            ]
+        };
+        assert_eq!(drawn(&CallFacts::default()), want((Value::Null, Value::Null)), "after a start");
+        assert_eq!(drawn(&live), want((json!(true), json!("done"))), "as this run saw them");
+    }
+
     #[test]
     fn each_step_is_told_how_long_it_thought_itself_not_the_turn_so_far() {
         use std::time::{Duration, Instant};
@@ -2196,8 +2438,8 @@ mod tests {
             arguments: serde_json::from_str(&c.arguments).unwrap_or(Value::Null),
             subject: "s".into(),
         };
-        let fact = |id: &str| (id == "a").then_some(Fact { ok: true, ms: 12, status: "done" });
-        let calls = kept_calls(&step, &after, &read, &fact);
+        let fact = |id: &str| (id == "a").then_some(Fact { ok: true, ms: 12, status: "done", safe: None });
+        let calls = kept_calls(&step, &after, &read, &fact, &HashMap::new());
         assert_eq!(calls[0]["arguments"]["path"], "src/a.rs");
         assert_eq!((&calls[0]["done"], &calls[0]["cut"], &calls[0]["ms"]), (&json!(true), &json!(true), &json!(12)));
         assert_eq!(calls[0]["text"].as_str().map(|t| t.chars().count()), Some(SHOWN_RESULT));

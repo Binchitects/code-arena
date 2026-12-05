@@ -417,6 +417,7 @@ impl Tool for TaskTool {
             // A sub-agent calls its tools one by one: run_code is the session's.
             tool_mode: crate::code_mode::ToolMode::Direct,
             kernel: None,
+            safe_code: Default::default(),
             refused: vec![],
         };
         (crew.say)(format!("  ↳ {name} starts: {description}"));

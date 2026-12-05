@@ -8,7 +8,8 @@
 # "edit" edits src/main.rs, "run" runs `ls -la`, "plan" makes a plan, "ask" runs a command that needs an approval
 # in ask mode, "guest" runs `uname -a` in the VM test-vm (vm_run: a fake VBoxManage on PATH has it ask the sign-in),
 # "picture" runs a command that makes a picture in .code-arena/media/,
-# "python" runs a run_code program that lists the folder through `import arena` and sums,
+# "python" runs a full run_code program that lists the folder through `import arena` and sums, "safe python" a safe
+# one that sums, writes its scratch folder and is refused the network,
 # "kebab test" adds a test to the heck crate's src/kebab.rs and "misspell" breaks its build (scripts/ui/journey.sh),
 # "slow edit" writes for 8 seconds, then edits src/main.rs as "edit" does,
 # "build" runs a command with no time limit (some seconds of output; its end is answered with a line),
@@ -323,10 +324,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ev({"content": "Changing the call."})
             call("edit_file", {"path": "src/kebab.rs", "old_string": "AsKebabCase(self).to_string()",
                                "new_string": "AsKebabCase(self).to_strin()"})
+        elif "safe python" in text:
+            # A safe run (the default): it computes and writes its scratch folder, and reaches no network.
+            ev({"content": "I'll count it in Python, safely."})
+            code = ("import os, socket\nprint(sum(range(10)))\ntry:\n    socket.create_connection(('127.0.0.1', 18733), 2)\n"
+                    "    print('network: reached')\nexcept OSError:\n    print('network: refused')\n"
+                    "open('out.txt', 'w').write('kept')\nprint('wrote', os.path.join(os.getcwd(), 'out.txt'))")
+            call("run_code", {"code": code})
         elif "python" in text:
+            # A full run: it calls the session's tools through `import arena`.
             ev({"content": "I'll count it in Python."})
             code = "import arena\nfiles = arena.local.list_dir(path='.')\nprint(str(files)[:120])\nsum(range(10))"
-            call("run_code", {"code": code})
+            call("run_code", {"code": code, "safe": False})
         elif "long code" in text:
             # A code block of 300 numbered lines, every tenth one long enough to wrap.
             rows = [f"let line_{n} = {n};" + (" // a line long enough to wrap" * 6 if n % 10 == 0 else "") for n in range(1, 301)]
