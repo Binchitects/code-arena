@@ -378,6 +378,8 @@ Sections used:
   to its end and follows on, or, read back, to where it was read, however late what is above it is laid out. A box
   that takes the keys while no turn runs (an Edit box under a long answer) stays seen until the thread grows. Going
   to a quote's answer the thread moves to still keeps the person there; one already in view leaves it following.
+- With a kept rule that keeps files from being read, "Always" is no longer offered on a safe run's question in a
+  sandbox with no network: before, it covered full runs too, and an "Always" for full runs let safe runs go unasked.
 
 ## v0.8.1 (2026-12-04)
 

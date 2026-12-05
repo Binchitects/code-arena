@@ -988,8 +988,9 @@ impl Policy {
 
     /// What "always" would spare the person, in the words of the question: "Always for this session: no more
     /// questions about file edits."; `None` for a call that asks every time: stopping a command, a command that is
-    /// not one plain part (a chain, a substitution, a redirect, `sh -c`), and a full `run_code` outside a sandbox
-    /// with no network (a safe one where safe runs are not contained).
+    /// not one plain part (a chain, a substitution, a redirect, `sh -c`), a full `run_code` outside a sandbox with
+    /// no network (a safe one where safe runs are not contained), and a safe one while a kept rule keeps files from
+    /// being read.
     pub fn always_text(&self, tool: &str, kind: Kind, subject: &str) -> Option<String> {
         self.always_key(tool, kind, subject)?;
         let what = match kind {
@@ -1023,8 +1024,11 @@ impl Policy {
                     format!("run_shell:{how}{}", first_words(subject))
                 })
             }
-            // Safe runs apart: an "always" for them never covers a full run.
+            // Safe runs apart where they are contained: an "always" for them never covers a full run.
             ("run_code", _) if self.safe(tool, subject) => Some("run_code:safe".into()),
+            // A safe run that a rule keeping files from being read makes ask has no "always", in a closed sandbox
+            // too: none it was given covers a full run, nor one a full run was given it.
+            ("run_code", _) if subject.starts_with(crate::code_mode::SAFE_MARK) && self.rules.denies_reads() => None,
             ("run_code", _) if !self.contained => None,
             // A browser call by its site, as its question is per address: none for what is no web address.
             _ if tool.starts_with("browser_") => ca_tools::browser::site(subject).map(|s| format!("{tool}:{s}")),
@@ -1470,7 +1474,7 @@ mod tests {
     /// A safe run is contained where it runs in its own sandbox: it asks in ask mode with "always" offered, runs in
     /// auto-edit and plan mode; a full run asks as before and is refused in plan mode, and an "always" for safe runs
     /// never covers a full one. A deny rule, Configure Tools' "ask" and yolo are as for any call; where safe runs are
-    /// not contained (Windows) they are as full ones.
+    /// not contained (macOS, Windows) they are as full ones.
     #[test]
     fn a_safe_run_is_contained_and_a_full_one_is_not() {
         let (safe, full) = ("[safe] print(1)", "[full] print(1)");
@@ -1491,9 +1495,21 @@ mod tests {
         // Even in a closed sandbox, an "always" for full runs is kept apart from safe ones'.
         let mut c = Policy::new(Mode::Ask, Rules::default());
         c.contained = true;
+        c.safe_contained = true;
         c.remember("run_code", Kind::Shell, full);
         assert_eq!(c.decide("run_code", Kind::Shell, "[full] x"), Decision::Run);
         assert_eq!(c.decide("run_code", Kind::Shell, "[safe] x"), Decision::Ask);
+        // Where safe runs are not contained, a safe run in a closed sandbox is as a full one: one "always" for both,
+        // which its question says.
+        let mut shared = Policy::new(Mode::Ask, Rules::default());
+        shared.contained = true;
+        shared.safe_contained = false;
+        assert_eq!(
+            shared.always_text("run_code", Kind::Shell, safe).as_deref(),
+            Some("Always for this session: no more questions for run_code.")
+        );
+        shared.remember("run_code", Kind::Shell, full);
+        assert_eq!(shared.decide("run_code", Kind::Shell, "[safe] x"), Decision::Run);
 
         let mut auto = Policy::new(Mode::AutoEdit, Rules::default());
         auto.safe_contained = true;
@@ -1604,6 +1620,22 @@ mod tests {
             let mut plan = Policy::new(Mode::Plan, rules());
             plan.safe_contained = true;
             assert!(matches!(plan.decide("run_code", Kind::Shell, safe), Decision::Refuse(_)), "{deny}");
+            // In a closed sandbox too, where full runs may be "always": neither covers the other.
+            for mode in [Mode::Ask, Mode::AutoEdit] {
+                let mut c = Policy::new(mode, rules());
+                (c.safe_contained, c.contained) = (true, true);
+                assert_eq!(c.always_text("run_code", Kind::Shell, safe), None, "{deny}");
+                if deny == "*" {
+                    continue;
+                }
+                c.remember("run_code", Kind::Shell, safe);
+                assert_eq!(c.decide("run_code", Kind::Shell, full), Decision::Ask, "{deny}: safe's always, a full run");
+                let mut c = Policy::new(mode, rules());
+                (c.safe_contained, c.contained) = (true, true);
+                c.remember("run_code", Kind::Shell, full);
+                assert_eq!(c.decide("run_code", Kind::Shell, full), Decision::Run, "{deny}");
+                assert_eq!(c.decide("run_code", Kind::Shell, safe), Decision::Ask, "{deny}: full's always, a safe run");
+            }
         }
         let mut other = Policy::new(Mode::AutoEdit, Rules::from_setting(&json!({"deny": ["write_file(x)"]})));
         other.safe_contained = true;
