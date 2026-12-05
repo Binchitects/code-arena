@@ -2135,8 +2135,13 @@ mod tests {
         assert!(!o.is_error, "{o:?}");
         assert_eq!(fake.of("Page.navigate")[0]["url"], format!("http://localhost:{port}/"));
         drop(listener);
+        // A port bound but not listened on: refused, and held, so no other test's server takes it meanwhile.
+        let held = tokio::net::TcpSocket::new_v4().expect("socket");
+        held.bind("127.0.0.1:0".parse().expect("addr")).expect("bind");
+        let port = held.local_addr().expect("addr").port();
         let shut = call(&b, &ctx, "browser_open", json!({"url": format!("http://127.0.0.1:{port}/")})).await;
         assert!(shut.is_error && shut.text.contains(&format!("Nothing listens at 127.0.0.1:{port}")), "{shut:?}");
+        drop(held);
     }
 
     #[test]

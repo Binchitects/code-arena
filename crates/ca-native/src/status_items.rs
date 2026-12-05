@@ -77,7 +77,7 @@ fn last_turn_line(u: &Usage) -> String {
     parts.join(" \u{b7} ")
 }
 
-/// The last turn's tooltip, exact: "The last turn. Took 12 s: the model 12 s\n8,600 tokens in, …; 1,200 tokens out".
+/// The last turn's tooltip, exact: "The last turn. Took 12 s: the model 8 s, the calls 4 s\n8,600 tokens in, …".
 fn last_turn_tip(u: &Usage) -> String {
     format!("The last turn. {}", footer_tip(u))
 }
@@ -408,7 +408,12 @@ mod tests {
         assert_eq!(last_turn_line(&usage(900, 0, 40, 0)), "900 in \u{b7} 40 out");
         assert_eq!(
             last_turn_tip(&usage(8600, 6278, 1200, 12_000)),
-            "The last turn. Took 12 s: the model 12 s\n8,600 tokens in, 6,278 of them cached; 1,200 tokens out"
+            "The last turn. Took 12 s\n8,600 tokens in, 6,278 of them cached; 1,200 tokens out"
+        );
+        let parts = Usage { tools_ms: Some(4_000), wait_ms: Some(0), ..usage(8600, 6278, 1200, 12_000) };
+        assert_eq!(
+            last_turn_tip(&parts),
+            "The last turn. Took 12 s: the model 8 s, the calls 4 s\n8,600 tokens in, 6,278 of them cached; 1,200 tokens out"
         );
         assert_eq!(running_tip("1 min 5 s"), "This turn has run 1 min 5 s");
     }
