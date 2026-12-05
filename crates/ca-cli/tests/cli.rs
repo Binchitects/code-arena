@@ -1282,6 +1282,10 @@ async fn steps_run_at_once_a_worker_in_its_own_worktree_merged_back() {
     git(&["init", "-q"]);
     git(&["config", "user.email", "t@example.com"]);
     git(&["config", "user.name", "T"]);
+    // The worker's change is merged as git checks a file out in this repository: where git turns line ends into
+    // CRLF (Windows' git, by its own config), so would the merge. The file's bytes are this test's, so this repository
+    // keeps them as they are.
+    git(&["config", "core.autocrlf", "false"]);
     std::fs::write(project.path().join("README.md"), "Make b.txt.\n").expect("w");
     git(&["add", "."]);
     git(&["commit", "-qm", "start"]);
