@@ -5,6 +5,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -35,9 +36,20 @@ pub struct StdioTransport {
     /// Lines for the writing task.
     out: mpsc::UnboundedSender<Vec<u8>>,
     waiting: Waiting,
+    /// The server is gone (its stdout ended, or its stdin broke): nothing sent reaches it any more.
+    ended: Arc<AtomicBool>,
     stderr: Arc<Mutex<VecDeque<String>>>,
     hub: Arc<Hub>,
     _child: Option<tokio::process::Child>,
+}
+
+/// The server is gone: said first, then every call waiting let go (its answer never comes). A call that begins
+/// waiting after this sees it said.
+fn end(ended: &AtomicBool, waiting: &Waiting) {
+    ended.store(true, Ordering::SeqCst);
+    if let Ok(mut m) = waiting.lock() {
+        m.clear();
+    }
 }
 
 /// A message as a line.
@@ -93,16 +105,20 @@ impl StdioTransport {
         mut writer: impl AsyncWrite + Unpin + Send + 'static,
     ) -> Self {
         let (out, mut lines_out) = mpsc::unbounded_channel::<Vec<u8>>();
+        let waiting: Waiting = Arc::new(Mutex::new(HashMap::new()));
+        let ended = Arc::new(AtomicBool::new(false));
+        let (w, e) = (waiting.clone(), ended.clone());
         tokio::spawn(async move {
             while let Some(l) = lines_out.recv().await {
                 if writer.write_all(&l).await.is_err() || writer.flush().await.is_err() {
+                    // A pipe that broke: every call waiting hears the server is gone, and every one after it.
+                    end(&e, &w);
                     break;
                 }
             }
         });
-        let waiting: Waiting = Arc::new(Mutex::new(HashMap::new()));
         let hub = Arc::new(Hub::default());
-        let (w, h, answers) = (waiting.clone(), hub.clone(), out.clone());
+        let (w, e, h, answers) = (waiting.clone(), ended.clone(), hub.clone(), out.clone());
         tokio::spawn(async move {
             let mut lines = BufReader::new(reader).lines();
             while let Ok(Some(text)) = lines.next_line().await {
@@ -138,15 +154,24 @@ impl StdioTransport {
                     }
                 }
             }
-            // The server ended: every call still waiting hears it.
-            if let Ok(mut m) = w.lock() {
-                m.clear();
-            }
+            // The server ended: every call still waiting hears it, and every one after it.
+            end(&e, &w);
         });
-        Self { name: name.to_string(), out, waiting, stderr: Arc::new(Mutex::new(VecDeque::new())), hub, _child: None }
+        Self {
+            name: name.to_string(),
+            out,
+            waiting,
+            ended,
+            stderr: Arc::new(Mutex::new(VecDeque::new())),
+            hub,
+            _child: None,
+        }
     }
 
     fn write(&self, message: &Value) -> Result<(), McpError> {
+        if self.ended.load(Ordering::SeqCst) {
+            return Err(self.ended());
+        }
         self.out.send(line(message)).map_err(|_| self.ended())
     }
 
@@ -175,6 +200,7 @@ impl Transport for StdioTransport {
         if let Ok(mut m) = self.waiting.lock() {
             m.insert(id, (tx, ptx));
         }
+        // Checked once waiting: a server that ended before is said now, one that ends after lets this call go.
         if let Err(e) = self.write(message) {
             if let Ok(mut m) = self.waiting.lock() {
                 m.remove(&id);

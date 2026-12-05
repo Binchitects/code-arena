@@ -1,7 +1,7 @@
 //! The stdio client against a fake server in this process (its streams a pipe in memory), and a child process.
 
 use super::*;
-use crate::{Client, LATEST};
+use crate::{Client, DEADLINE, LATEST};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
@@ -204,6 +204,23 @@ done
     }
 
     #[tokio::test]
+    async fn a_child_that_ended_between_calls_fails_the_next_at_once() {
+        // It answers one call, then ends.
+        let once = SERVER.replace("\"echoed\"}]}}\\n' \"$id\" ;;", "\"echoed\"}]}}\\n' \"$id\"; exit 0 ;;");
+        assert_ne!(once, SERVER);
+        let spec = StdioSpec { name: "once".into(), command: "sh".into(), args: vec!["-c".into(), once], ..Default::default() };
+        let mut c = Client::stdio(spec).await.expect("start");
+        c.initialize().await.expect("init");
+        assert_eq!(c.call_tool("echo", json!({}), DEADLINE, &mut |_| {}).await.expect("call").text, "echoed");
+        // It has ended by the next call: nothing waited when its end was heard.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut quiet = |_: &Report| {};
+        let call = c.call_tool("echo", json!({}), DEADLINE, &mut quiet);
+        let e = tokio::time::timeout(Duration::from_secs(5), call).await.expect("at once").expect_err("ended");
+        assert!(e.gone(), "{e}");
+    }
+
+    #[tokio::test]
     async fn a_server_that_ends_is_said() {
         let spec = StdioSpec {
             name: "gone".into(),
@@ -215,4 +232,37 @@ done
         let e = c.initialize().await.expect_err("ended");
         assert!(e.gone(), "{e}");
     }
+}
+
+#[tokio::test]
+async fn a_server_that_ended_between_calls_fails_the_next_at_once() {
+    let (mut c, mut f) = pair();
+    let (r, ()) = tokio::join!(c.initialize(), f.begin(LATEST, json!({})));
+    r.expect("init");
+    // The server ends while nothing waits: its reader hears the end before the next call is made.
+    drop(f);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut quiet = |_: &Report| {};
+    let call = c.call_tool("x", json!({}), DEADLINE, &mut quiet);
+    let e = tokio::time::timeout(Duration::from_secs(2), call).await.expect("at once").expect_err("ended");
+    assert!(e.gone(), "{e}");
+    // And so does a notification, and every call after it.
+    let e = tokio::time::timeout(Duration::from_secs(2), c.list_tools()).await.expect("at once").expect_err("ended");
+    assert!(e.gone(), "{e}");
+}
+
+#[tokio::test]
+async fn a_pipe_that_breaks_under_a_waiting_call_ends_it() {
+    // The writer fails on a pipe whose reader stays open: the waiting call hears it from the writer, not the reader.
+    let (client_end, server_end) = tokio::io::duplex(64 * 1024);
+    let (cr, _cw) = tokio::io::split(client_end);
+    let (_sr, sw) = tokio::io::split(server_end);
+    let (dead, gone) = tokio::io::duplex(16);
+    drop(gone);
+    let mut t = StdioTransport::over("fake", cr, dead);
+    let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}});
+    let r = tokio::time::timeout(Duration::from_secs(2), t.request(1, &msg, DEADLINE, &mut |_| {})).await;
+    let e = r.expect("at once").expect_err("ended");
+    assert!(e.gone(), "{e}");
+    drop(sw);
 }
