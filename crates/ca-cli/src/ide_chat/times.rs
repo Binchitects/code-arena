@@ -142,10 +142,10 @@ mod tests {
     #[tokio::test]
     async fn only_the_turns_own_work_asks_its_questions_not_work_apart_it_started() {
         assert!(!turns_own());
-        let apart = own(async {
+        let (apart,) = own(async {
             assert!(turns_own(), "the turn's steps and calls");
-            // A background sub-agent: a task of its own.
-            tokio::spawn(async { turns_own() })
+            // A background sub-agent: a task of its own (its handle held, to be awaited outside the turn).
+            (tokio::spawn(async { turns_own() }),)
         })
         .await;
         assert!(!apart.await.expect("task"));

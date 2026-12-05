@@ -208,7 +208,12 @@ done
         // It answers one call, then ends.
         let once = SERVER.replace("\"echoed\"}]}}\\n' \"$id\" ;;", "\"echoed\"}]}}\\n' \"$id\"; exit 0 ;;");
         assert_ne!(once, SERVER);
-        let spec = StdioSpec { name: "once".into(), command: "sh".into(), args: vec!["-c".into(), once], ..Default::default() };
+        let spec = StdioSpec {
+            name: "once".into(),
+            command: "sh".into(),
+            args: vec!["-c".into(), once],
+            ..Default::default()
+        };
         let mut c = Client::stdio(spec).await.expect("start");
         c.initialize().await.expect("init");
         assert_eq!(c.call_tool("echo", json!({}), DEADLINE, &mut |_| {}).await.expect("call").text, "echoed");

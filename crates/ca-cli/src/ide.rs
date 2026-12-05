@@ -373,6 +373,34 @@ impl CallFacts {
     fn subject(&self, session: &str, id: &str) -> Option<String> {
         self.subjects.lock().ok().and_then(|all| all.get(&(session.to_string(), id.to_string())).cloned())
     }
+
+    /// The turn ended: how each of its run_code calls ran (`details.safe`), and how each call that did not end well
+    /// ended (`details.status`: refused, denied or failed), are kept with the call's result in the session, so that a
+    /// thread read back after a start draws it as it was drawn live.
+    fn keep_kept(sh: &Shared, store: &Mutex<ca_session::Store>) {
+        if let Ok(store) = store.lock() {
+            sh.kept.of::<CallFacts>().keep_in(&sh.session, &store);
+        }
+    }
+
+    /// What [`CallFacts::keep_kept`] keeps, of `session`'s last page in `store`.
+    fn keep_in(&self, session: &str, store: &ca_session::Store) {
+        let Ok(page) = store.page(session, 1, None) else { return };
+        for m in &page.messages {
+            let Some(fact) = m.message.tool_call_id.as_deref().and_then(|id| self.of(session, id)) else { continue };
+            let mut fields = serde_json::Map::new();
+            if let Some(safe) = fact.safe {
+                fields.insert("safe".into(), json!(safe));
+            }
+            if !fact.ok {
+                fields.insert("status".into(), json!(fact.status));
+                fields.insert("ms".into(), json!(fact.ms));
+            }
+            if !fields.is_empty() {
+                let _ = store.merge_details(session, m.seq, &fields);
+            }
+        }
+    }
 }
 
 /// A kept call as it is read with the session's tools: its name and arguments mended, and what they say it is about.
@@ -433,34 +461,6 @@ fn keep_subjects_in(store: &ca_session::Store, session: &str, facts: &CallFacts,
                 let mut fields = serde_json::Map::new();
                 fields.insert("subject".into(), json!(said));
                 let _ = store.merge_details(session, r.seq, &fields);
-            }
-        }
-    }
-
-    /// The turn ended: how each of its run_code calls ran (`details.safe`), and how each call that did not end well
-    /// ended (`details.status`: refused, denied or failed), are kept with the call's result in the session, so that a
-    /// thread read back after a start draws it as it was drawn live.
-    fn keep_kept(sh: &Shared, store: &Mutex<ca_session::Store>) {
-        if let Ok(store) = store.lock() {
-            sh.kept.of::<CallFacts>().keep_in(&sh.session, &store);
-        }
-    }
-
-    /// What [`CallFacts::keep_kept`] keeps, of `session`'s last page in `store`.
-    fn keep_in(&self, session: &str, store: &ca_session::Store) {
-        let Ok(page) = store.page(session, 1, None) else { return };
-        for m in &page.messages {
-            let Some(fact) = m.message.tool_call_id.as_deref().and_then(|id| self.of(session, id)) else { continue };
-            let mut fields = serde_json::Map::new();
-            if let Some(safe) = fact.safe {
-                fields.insert("safe".into(), json!(safe));
-            }
-            if !fact.ok {
-                fields.insert("status".into(), json!(fact.status));
-                fields.insert("ms".into(), json!(fact.ms));
-            }
-            if !fields.is_empty() {
-                let _ = store.merge_details(session, m.seq, &fields);
             }
         }
     }
@@ -2499,6 +2499,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_kept_browser_call_shows_the_address_it_was_asked_about_after_a_reload_and_a_resume() {
+        use ca_agent::Recorder;
+        use ca_llm::{Message, ToolCall};
         use ca_tools::browser::{Browsers, fake::Fake};
         let fake = Fake::start().await;
         let b = Arc::new(Browsers::at(&fake.url()));
@@ -2615,7 +2617,7 @@ mod tests {
             arguments: serde_json::from_str(&c.arguments).unwrap_or(Value::Null),
             subject: "s".into(),
         };
-        let calls = kept_calls(&step, &after, &read, &|_| None);
+        let calls = kept_calls(&step, &after, &read, &|_| None, &HashMap::new());
         let ended = |n: usize| (calls[n]["ok"].clone(), calls[n]["status"].clone());
         assert_eq!(ended(0), (json!(false), json!("failed")), "a failed command stays failed after a restart");
         assert_eq!(ended(1), (json!(true), json!("done")));

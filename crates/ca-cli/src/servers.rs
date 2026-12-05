@@ -256,8 +256,13 @@ fn keyring_key(server: &'static str) -> FindKey {
 /// The Context7 preset at `url`: its key from the environment when given, else from `find_key` when it connects;
 /// with none, no `Authorization` is sent at all (Context7 serves anyone, at a lower rate).
 fn context7(url: &str, key: Option<Secret>, find_key: Option<FindKey>, ca: Option<PathBuf>) -> Server {
-    let mut s =
-        Server::new("context7", "Context7", Spec::Http { url: url.into(), key, headers: vec![], live: None, ca }, true, false);
+    let mut s = Server::new(
+        "context7",
+        "Context7",
+        Spec::Http { url: url.into(), key, headers: vec![], live: None, ca },
+        true,
+        false,
+    );
     s.reads = CONTEXT7_READS;
     s.hint = Some(CONTEXT7_HINT);
     s.find_key = find_key;

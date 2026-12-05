@@ -172,6 +172,7 @@ impl HttpTransport {
             url: url.to_string(),
             key,
             headers,
+            live,
             http: ca_net::client(ca)?,
             session: Mutex::new(None),
             version: Mutex::new(None),

@@ -155,26 +155,17 @@ export function short(n: number): string {
 }
 
 /** The clock of the calls that run: their seconds, said live. It moves while a turn runs. */
-const [now, setNow] = createSignal(performance.now());
+const [callsNow, setCallsNow] = createSignal(performance.now());
 let ticking: ReturnType<typeof setInterval> | undefined;
 createRoot(() =>
   createEffect(() => {
-    if (session.running && !ticking) ticking = setInterval(() => setNow(performance.now()), 1000);
+    if (session.running && !ticking) ticking = setInterval(() => setCallsNow(performance.now()), 1000);
     if (!session.running && ticking) {
       clearInterval(ticking);
       ticking = undefined;
     }
   }),
 );
-
-/** Whether the answer at `index` is its turn's last: no answer after it before the next request. */
-function lastOfTurn(index: number): boolean {
-  for (const x of items.slice(index + 1)) {
-    if (x.kind === "user") return true;
-    if (x.kind === "assistant") return false;
-  }
-  return true;
-}
 
 /** One call as its line under the answer: its name, its subject, and where it stands in words. */
 function CallHead(props: { tool: Tool; running: boolean }) {
@@ -267,7 +258,7 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
         >
           <span class="chevron">{open() ? "▾" : "▸"}</span>
           {summary(line(), turn())}
-          <Show when={liveLine(line(), turn(), now())}>
+          <Show when={liveLine(line(), turn(), callsNow())}>
             {(l) => (
               <span class="live" role="status">
                 <span class="spinner" aria-hidden="true" /> {l()}
@@ -300,7 +291,7 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
           <For each={parts().alone.map((i) => props.item.tools[i])}>{(t) => <li><CallHead tool={t} running={turn()} /></li>}</For>
         </ul>
       </Show>
-      <Show when={toolCalls() === "hidden" && props.item.open !== true && lastOfTurn(props.index) && turnCalls(items, props.index)}>
+      <Show when={toolCalls() === "hidden" && props.item.open !== true && lastOfTurn(items, props.index) && turnCalls(items, props.index)}>
         <div class="muted hidden-calls">
           {turnCalls(items, props.index) === 1 ? "1 tool call" : `${turnCalls(items, props.index)} tool calls`} ·{" "}
           <button class="link" onClick={() => setCommandsOpen(true)}>

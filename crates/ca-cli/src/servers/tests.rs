@@ -72,7 +72,13 @@ async fn fake(
 }
 
 fn http(name: &str, url: &str) -> Server {
-    Server::new(name, name, Spec::Http { url: url.into(), key: None, headers: vec![], ca: None }, true, false)
+    Server::new(
+        name,
+        name,
+        Spec::Http { url: url.into(), key: None, headers: vec![], live: None, ca: None },
+        true,
+        false,
+    )
 }
 
 /// Connects the servers as a session does, waiting for each.

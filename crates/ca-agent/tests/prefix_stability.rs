@@ -372,6 +372,7 @@ async fn a_plans_reminders_only_add_to_what_was_sent() {
         by_itself: false,
         tool_mode: ca_agent::code_mode::ToolMode::Direct,
         kernel: None,
+        safe_code: Default::default(),
         refused: vec![],
     };
     agent.turn("Read the code and plan it.", &mut Quiet).await.expect("the first turn ends");
