@@ -685,7 +685,7 @@ fn locked(edition: ca_settings::Edition) -> Value {
 /// and whether it was sent while an answer was written and read at its next step (a request that is not the first
 /// of its turn).
 fn question_details(v: &mut Value, first: bool, details: Option<&Value>) {
-    let note = is_note(v["text"].as_str().unwrap_or(""));
+    let note = session::is_note(v["text"].as_str().unwrap_or(""));
     if let Some(o) = details.and_then(Value::as_object) {
         for (k, f) in o {
             if !matches!(k.as_str(), "role" | "text" | "turn" | "q" | "tools") {
@@ -698,11 +698,6 @@ fn question_details(v: &mut Value, first: bool, details: Option<&Value>) {
     } else if !first {
         v["taken_in"] = json!(true);
     }
-}
-
-/// A request that is a note of Code Arena's own (a goal's next turn, a loop's report), not the person's words.
-fn is_note(text: &str) -> bool {
-    text.starts_with("(Code Arena")
 }
 
 /// The skill a request ran: its name, when what the model was sent is a skill's instructions for `/NAME`.
@@ -755,8 +750,8 @@ fn thread_page(
     facts: &CallFacts,
     of_run: &dyn Fn(&str) -> Option<Value>,
 ) -> (Vec<Value>, i64, i64) {
-    let numbers: HashMap<i64, usize> =
-        session::questions_in(store, session).unwrap_or_default().into_iter().map(|(n, seq, _)| (seq, n)).collect();
+    let questions = session::questions_in(store, session).unwrap_or_default();
+    let numbers: HashMap<i64, usize> = questions.iter().map(|(n, seq, _)| (*seq, *n)).collect();
     let schemas: Vec<(String, Value)> = tools.iter().map(|(n, s, _)| (n.clone(), s.clone())).collect();
     let read = |call: &ca_llm::ToolCall| read_call(call, tools, &schemas);
     let fact = |id: &str| facts.of(session, id);
@@ -799,6 +794,10 @@ fn thread_page(
             if m.message.role == ca_llm::Role::User {
                 let first = at == 0 || page.messages[at - 1].turn != m.turn;
                 question_details(&mut v, first, details.get(&m.seq));
+                // A note's turn is part of the answer of the question before it (0: before the first).
+                if v["note"] == true {
+                    v["within"] = json!(questions.partition_point(|(_, seq, _)| *seq < m.seq));
+                }
             }
             (m.seq, v)
         })
@@ -1829,13 +1828,17 @@ async fn turn(
     } else {
         sent.model.clone()
     };
-    let q = session::questions(p).map(|qs| qs.len() + 1).unwrap_or(0);
+    // The question's number; a note's turn (as the session keeps its words) is no question, but part of the answer
+    // of the last one (`within`, 0: before the first).
+    let asked = session::questions(p).map(|qs| qs.len()).unwrap_or(0);
+    let note = session::is_note(&message);
+    let q = if note { None } else { Some(asked + 1) };
     if how == How::Typed
         && let Some(skill) = skill_of(&sent.model, &message)
     {
         sent.fields.insert("skill".into(), json!(skill));
     }
-    if is_note(&sent.shown) {
+    if note {
         sent.fields.insert("note".into(), json!(true));
     }
     // A face that comes while the turn runs is shown the thread before it, then the turn so far said again: both
@@ -1849,11 +1852,12 @@ async fn turn(
         // it they would write this answer on as the end of the last one.
         How::Late => sent.with_fields(json!({"type": "user", "text": sent.shown, "q": q, "late": true})),
     };
-    if sent.fields.contains_key("note") {
+    if note {
         user["note"] = json!(true);
+        user["within"] = json!(asked);
     }
     send(&out, user);
-    crate::ide_chat::queue::turn_begins(sh, q);
+    crate::ide_chat::queue::turn_begins(sh, q.unwrap_or(asked));
     // A call the last turn left open (Code Arena closed during it) gets its result first, so the request is kept
     // where it is counted to be.
     p.agent.close_open_calls();
@@ -2488,6 +2492,37 @@ mod tests {
         let mut v = json!({"role": "user", "text": "(Code Arena: loop 2's run 1 (x) reports:\nok)", "turn": 2});
         question_details(&mut v, false, None);
         assert_eq!((v["note"].clone(), v.get("taken_in")), (json!(true), None));
+    }
+
+    #[test]
+    fn a_notes_turn_is_no_question_but_says_the_question_it_is_part_of() {
+        let s = ca_session::Store::in_memory().expect("store");
+        let id = s.create("/w", "m", "ask").expect("create");
+        for (text, first) in [
+            ("(Code Arena) Goal: make it pass", true),
+            ("a step", false),
+            ("question 1", true),
+            ("answer 1", false),
+            ("(Code Arena: job 1 `make` ended. The end of its output:)", true),
+            ("the job's step", false),
+        ] {
+            let m = if first { ca_llm::Message::user(text) } else { ca_llm::Message::assistant(text) };
+            s.append(&id, &m, first).expect("kept");
+        }
+        let (page, _, _) = thread_page(&s, &id, None, &[], &CallFacts::default(), &|_| None);
+        let users: Vec<(Value, Value, Value)> = page
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .map(|m| (m["q"].clone(), m["note"].clone(), m["within"].clone()))
+            .collect();
+        assert_eq!(
+            users,
+            [
+                (Value::Null, json!(true), json!(0)),
+                (json!(1), Value::Null, Value::Null),
+                (Value::Null, json!(true), json!(1)),
+            ]
+        );
     }
 
     #[test]

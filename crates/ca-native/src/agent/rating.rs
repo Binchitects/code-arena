@@ -4,6 +4,8 @@
 //! Arena, whether the admins may read the chat; "Send" tells it, "Take back" takes the rating away. Every session's
 //! answers can be rated: the driver keeps the rating on the answer (`rate` and `rated`) and the sync tells Arena once
 //! the chat is kept there. A rating is shown again, with what was said with it, when the thread is read again.
+//! The turns a note of Code Arena's starts (a job's end, a goal's next turn) are part of the answer of the question
+//! before them, which has one rating, on its last step: an earlier step that holds it shows it until it is moved.
 
 use floem::event::{Event, EventListener, EventPropagation};
 use floem::keyboard::{Key, NamedKey};
@@ -75,10 +77,9 @@ pub fn register(_ui: Ui, _send: &Send) {
             slots::when(
                 move || {
                     can.get()
-                        && (answer.usage.with(Option::is_some)
-                            || answer.rating.with(Option::is_some)
-                            || !ui.running.get())
-                        && ui.items.with(|l| last_of_turn(l, id))
+                        && (answer.rating.with(Option::is_some)
+                            || ((answer.usage.with(Option::is_some) || !ui.running.get())
+                                && ui.items.with(|l| last_of_turn(l, id))))
                 },
                 move || thumbs(ui, send.clone(), id, answer).into_any(),
             )
@@ -98,8 +99,15 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             put(r.arena, arena);
         }
         "rated" => {
-            let (q, up) = (m["q"].as_u64().unwrap_or(0), m["up"].as_bool());
-            if let Some(a) = ui.items.with_untracked(|l| answer_of(l, q)) {
+            let (Some(q), up) = (m["q"].as_u64(), m["up"].as_bool()) else { return false };
+            let mut all = ui.items.with_untracked(|l| answers_of(l, q));
+            let last = all.pop();
+            // The question's one rating is on its last step: an earlier one that held it lets it go.
+            for (_, a) in all {
+                put(a.rating, None);
+                put(a.rated, None);
+            }
+            if let Some((_, a)) = last {
                 put(a.rating, up);
                 let said = Rated::from_json(&m["rating"]).or_else(|| up.map(|up| Rated { up, ..Rated::default() }));
                 put(a.rated, said);
@@ -117,18 +125,23 @@ fn put<T: PartialEq + 'static>(s: RwSignal<T>, v: T) {
     }
 }
 
-/// The number of the question an item of the thread answers: the person's request before it (0: none known). A
-/// message read at a step of the answer (taken in) or a note of Code Arena's is no question of its own.
-pub fn question_of(items: &[Item], id: u64) -> u64 {
-    let Some(at) = items.iter().position(|i| i.id == id) else { return 0 };
-    items[..at]
-        .iter()
-        .rev()
-        .find_map(|i| match &i.kind {
-            Kind::User(q) if !q.taken_in && !q.note => Some(q.q),
-            _ => None,
-        })
-        .unwrap_or(0)
+/// The number of the question an item of the thread answers: the person's request before it, or the question a
+/// note's turn before it is part of (0: the answer before the first question; none: not known). A message read at a
+/// step of the answer (taken in) is no question of its own.
+pub fn question_of(items: &[Item], id: u64) -> Option<u64> {
+    let at = items.iter().position(|i| i.id == id)?;
+    items[..at].iter().rev().find_map(|i| match &i.kind {
+        Kind::User(q) if !q.taken_in => Some(asked(q)),
+        _ => None,
+    })?
+}
+
+/// The question a request begins the answer of (none: not numbered).
+fn asked(q: &crate::model::Question) -> Option<u64> {
+    match q.note {
+        true => Some(q.within),
+        false => Some(q.q).filter(|q| *q > 0),
+    }
 }
 
 /// Whether the answer at `id` is its turn's last step (the one rated): no answer after it before the next question.
@@ -142,12 +155,17 @@ pub fn last_of_turn(items: &[Item], id: u64) -> bool {
 
 /// The answer of question `q` the driver keeps its rating on: the last of the answers after it.
 fn answer_of(items: &[Item], q: u64) -> Option<Answer> {
-    let mut now = 0;
-    let mut found = None;
+    answers_of(items, q).pop().map(|(_, a)| a)
+}
+
+/// The steps of question `q`'s answer (each with its item's id), the turns of notes that are part of it with them.
+fn answers_of(items: &[Item], q: u64) -> Vec<(u64, Answer)> {
+    let mut now = None;
+    let mut found = Vec::new();
     for i in items {
         match &i.kind {
-            Kind::User(x) if !x.taken_in && !x.note => now = x.q,
-            Kind::Assistant(a) if q > 0 && now == q => found = Some(*a),
+            Kind::User(x) if !x.taken_in => now = asked(x),
+            Kind::Assistant(a) if now == Some(q) => found.push((i.id, *a)),
             _ => {}
         }
     }
@@ -193,8 +211,8 @@ fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
     let shown = create_memo(move |_| {
         can.get()
             && (text.with(|x| !x.is_empty()) || usage.with(Option::is_some))
-            && (usage.with(Option::is_some) || rating.with(Option::is_some) || !ui.running.get())
-            && ui.items.with(|l| last_of_turn(l, id))
+            && (rating.with(Option::is_some)
+                || ((usage.with(Option::is_some) || !ui.running.get()) && ui.items.with(|l| last_of_turn(l, id))))
     });
     // The view's own, gone with it (a turn's last step is built again when it is let go and drawn again): only
     // the view and the box in it read them.
@@ -214,10 +232,7 @@ fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
         };
         let b = container(dyn_container(move || given.get(), move |g| icon(if g { name.1 } else { name.0 }, 14.0)))
             .on_click_stop(move |_| {
-                let q = q_of();
-                if q == 0 {
-                    return;
-                }
+                let Some(q) = q_of() else { return };
                 if told.side.get_untracked() == Some(up) {
                     told.side.set(None);
                     return;
@@ -264,7 +279,14 @@ fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
 
 /// The box a thumb opens: what was wrong (a reason) or good, some words, whether the admins may read the chat, and
 /// "Take back" and "Send".
-fn boxed(ui: Ui, send: Send, told: Told, up: bool, answer: Answer, q_of: impl Fn() -> u64 + Copy + 'static) -> AnyView {
+fn boxed(
+    ui: Ui,
+    send: Send,
+    told: Told,
+    up: bool,
+    answer: Answer,
+    q_of: impl Fn() -> Option<u64> + Copy + 'static,
+) -> AnyView {
     let t = ui.colors;
     let Answer { rating, rated, .. } = answer;
     // The chat is offered to the admins only when it is kept in Arena: a vote kept here never shares it.
@@ -272,7 +294,7 @@ fn boxed(ui: Ui, send: Send, told: Told, up: bool, answer: Answer, q_of: impl Fn
     let go = {
         let send = send.clone();
         move || {
-            let q = q_of();
+            let Some(q) = q_of() else { return };
             let words = told.comment.get_untracked();
             let (reason, share) = (told.reason.get_untracked(), told.share.get_untracked() && arena.get_untracked());
             let comment = words.trim().to_string();
@@ -282,9 +304,10 @@ fn boxed(ui: Ui, send: Send, told: Told, up: bool, answer: Answer, q_of: impl Fn
         }
     };
     let back = move || {
+        let Some(q) = q_of() else { return };
         put(rating, None);
         put(rated, None);
-        send(request(q_of(), None, None, "", false));
+        send(request(q, None, None, "", false));
         told.side.set(None);
     };
     let title = label(move || if up { "What was good" } else { "What was wrong" })
@@ -409,7 +432,7 @@ mod tests {
         take(json!({"type": "text", "delta": "They pass."}));
         let l = items(ui);
         let answers: Vec<u64> =
-            l.iter().filter(|i| matches!(i.kind, Kind::Assistant(_))).map(|i| question_of(&l, i.id)).collect();
+            l.iter().filter(|i| matches!(i.kind, Kind::Assistant(_))).filter_map(|i| question_of(&l, i.id)).collect();
         assert_eq!(answers, [1, 2]);
         assert!(answer_of(&l, 2).is_some_and(|a| a.text.get_untracked() == "They pass."));
         assert!(answer_of(&l, 3).is_none() && answer_of(&l, 0).is_none());
@@ -439,6 +462,54 @@ mod tests {
         let step = |w: &str, last| (w.to_string(), last);
         assert_eq!(steps, [step("Looking.", false), step("Done.", true), step("Welcome.", true)]);
         assert!(!last_of_turn(&l, 999), "no such item");
+    }
+
+    #[test]
+    fn a_goals_turn_is_part_of_the_answer_of_the_question_before_it_live_and_read_again() {
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "hi", "q": 1}));
+        take(json!({"type": "text", "delta": "Hello."}));
+        take(json!({"type": "turn_end"}));
+        take(json!({"type": "user", "text": "(Code Arena) Goal: x", "note": true, "within": 1, "carried": true}));
+        take(json!({"type": "text", "delta": "Working on it."}));
+        let l = items(ui);
+        let ids: Vec<u64> = l.iter().filter(|i| matches!(i.kind, Kind::Assistant(_))).map(|i| i.id).collect();
+        let (first, goal) = (ids[0], ids[1]);
+        // The thumbs are under the goal's step, and say question 1, whose answer it is now.
+        assert_eq!((question_of(&l, first), question_of(&l, goal)), (Some(1), Some(1)));
+        assert!(!last_of_turn(&l, first) && last_of_turn(&l, goal));
+        assert!(answer_of(&l, 1).is_some_and(|a| a.text.get_untracked() == "Working on it."));
+        // The rating the step before held (read again so) goes to the last, as the driver keeps it.
+        let answer = |id: u64| match l.iter().find(|i| i.id == id).map(|i| &i.kind) {
+            Some(Kind::Assistant(a)) => *a,
+            _ => panic!("no answer {id}"),
+        };
+        answer(first).rating.set(Some(true));
+        take(json!({"type": "rated", "q": 1, "up": false}));
+        assert_eq!((answer(first).rating.get_untracked(), answer(goal).rating.get_untracked()), (None, Some(false)));
+        // A reply that says no question changes nothing.
+        take(json!({"type": "rated", "up": null}));
+        assert_eq!(answer(goal).rating.get_untracked(), Some(false));
+        // Read again from a page that begins in a goal's turns, and in a session of a goal only.
+        let msgs = json!([
+            {"role": "user", "text": "(Code Arena) Goal (turn 9): x", "note": true, "within": 4, "turn": 40},
+            {"role": "assistant", "text": "Still on it.", "turn": 40},
+        ]);
+        ui.take(&json!({"type": "state", "messages": msgs, "rating": {"can": true, "arena": false}}), &send);
+        let l = items(ui);
+        let step = l.iter().find(|i| matches!(i.kind, Kind::Assistant(_))).map(|i| i.id).expect("the step");
+        assert_eq!(question_of(&l, step), Some(4));
+        let msgs = json!([
+            {"role": "user", "text": "(Code Arena) Goal: x", "note": true, "within": 0, "turn": 1},
+            {"role": "assistant", "text": "Done.", "turn": 1},
+        ]);
+        ui.take(&json!({"type": "state", "messages": msgs, "rating": {"can": true, "arena": false}}), &send);
+        let l = items(ui);
+        let step = l.iter().find(|i| matches!(i.kind, Kind::Assistant(_))).map(|i| i.id).expect("the step");
+        assert_eq!(question_of(&l, step), Some(0), "the answer before the first question");
+        assert!(answer_of(&l, 0).is_some());
     }
 
     #[test]

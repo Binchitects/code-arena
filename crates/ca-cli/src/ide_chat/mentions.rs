@@ -90,7 +90,8 @@ pub fn asked(sh: &Shared, m: &Value) -> bool {
 /// A turn begins with this message: what its mentions send with it is named for the question's chips, off the
 /// driver's loop. The question's number is the one its `user` said.
 pub async fn before_turn(ctx: &mut Ctx<'_>, message: &str) {
-    if ca_agent::mentions::find(message).is_empty() {
+    // A note's turn is no question: it has no chips of its own.
+    if ca_agent::mentions::find(message).is_empty() || crate::session::is_note(message) {
         return;
     }
     let q = crate::session::questions(ctx.p).map(|qs| qs.len() + 1).unwrap_or(0);

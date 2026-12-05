@@ -616,6 +616,32 @@ impl Store {
         Ok(())
     }
 
+    /// The person's rating of the answer kept as message `seq` (none: taken back), the only one of the messages from
+    /// `from` to before `to` (none: to the end): any other there is taken back (an earlier last step of the same
+    /// question's answer, before a job's end or a goal's turn went on from it). What Arena has of each stays, so the
+    /// sync takes back there what is taken back here.
+    pub fn set_rating_alone(
+        &self,
+        id: &str,
+        seq: i64,
+        (from, to): (i64, Option<i64>),
+        rating: Option<&serde_json::Value>,
+    ) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE messages SET rating = NULL, rating_inherited = NULL
+               WHERE session = ?1 AND seq >= ?2 AND seq < ?3 AND seq != ?4 AND rating IS NOT NULL",
+            params![id, from, to.unwrap_or(i64::MAX), seq],
+        )?;
+        tx.execute(
+            "UPDATE messages SET rating = ?3, rating_inherited = CASE WHEN rating IS ?3 THEN rating_inherited END
+               WHERE session = ?1 AND seq = ?2 AND role = 'assistant'",
+            params![id, seq, rating.map(|r| r.to_string())],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The model's last message from `from` to before `to` (none: to the end): where the answer to a question
     /// begun at `from` is kept, its rating with it.
     pub fn last_answer(&self, id: &str, from: i64, to: Option<i64>) -> Result<Option<i64>> {

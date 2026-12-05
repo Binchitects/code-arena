@@ -81,6 +81,8 @@ pub struct Question {
     pub carried: bool,
     /// A note of Code Arena's own, not the person's words.
     pub note: bool,
+    /// A note's: the number of the question whose answer its turn is part of (0: the answer before the first).
+    pub within: u64,
     /// The skill it ran (empty: none).
     pub skill: String,
     pub attachments: Vec<Attachment>,
@@ -105,6 +107,7 @@ impl Question {
             late: v["late"] == true,
             carried: v["carried"] == true,
             note: v["note"] == true,
+            within: v["within"].as_u64().unwrap_or(0),
             skill: text_of(v, "skill"),
             attachments: list("attachments").iter().map(Attachment::from_json).collect(),
         }

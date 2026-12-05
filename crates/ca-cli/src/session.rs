@@ -1743,6 +1743,12 @@ pub fn questions(p: &Prepared) -> anyhow::Result<Vec<(usize, i64, String)>> {
     questions_in(&store, &p.session)
 }
 
+/// A request that is a note of Code Arena's own (a job's end, a goal's next turn), not the person's words: a turn it
+/// starts is no question of the person's, but part of the answer of the question before it.
+pub fn is_note(text: &str) -> bool {
+    text.starts_with("(Code Arena")
+}
+
 /// The questions of a session in a store already held: see [`questions`].
 pub fn questions_in(store: &Store, session: &str) -> anyhow::Result<Vec<(usize, i64, String)>> {
     let turns = store.summary(session)?.turns;
@@ -1752,8 +1758,7 @@ pub fn questions_in(store: &Store, session: &str) -> anyhow::Result<Vec<(usize, 
     for m in page.messages {
         if m.turn != last_turn {
             last_turn = m.turn;
-            // A turn a job's end started is no question of the person's.
-            if m.message.content.starts_with("(Code Arena: job ") {
+            if is_note(&m.message.content) {
                 continue;
             }
             out.push((

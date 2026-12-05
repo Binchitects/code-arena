@@ -258,7 +258,7 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             let steps = m["steps"].as_u64().unwrap_or(0) as usize;
             let found = ui.items.with_untracked(|l| {
                 let at = before_steps(l, steps)?;
-                Some((at, super::rating::question_of(l, l[at].id)))
+                Some((at, super::rating::question_of(l, l[at].id).unwrap_or(0)))
             });
             if let Some((at, q)) = found {
                 let mark =

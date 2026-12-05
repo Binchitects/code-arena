@@ -382,6 +382,14 @@ Sections used:
   admins as they were in the session it came from; and two windows started at once after an upgrade both open.
 - A rating Arena keeps refusing is no longer sent forever: it no longer holds back the ratings after it, nor says
   in the thread at every message that the chat is not kept up and then reached again.
+- A thumb under the answer of a goal's turn or of a job's end rates that answer, in the window and on the web page;
+  before, the driver rated the answer of the question before it, and in a session of a goal alone the thumbs did
+  nothing. A question's answer, with the turns that go on from it, holds one rating: given again after a job's end
+  went on, the earlier vote is taken back, here and in Arena, and a step that holds one shows its thumbs.
+- The web page read again shows a turn a job's end or a goal began as its own, with its own time and rating; before,
+  it was joined to the answer before it, whose footer and rating it took.
+- The rating box offers to share the chat with the admins only while the session's chat is kept in Arena; an Arena
+  that keeps no chats of Code Arena's no longer has it offered, nor kept with the rating.
 
 ## v0.8.1 (2026-12-04)
 
