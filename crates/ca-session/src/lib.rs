@@ -159,18 +159,70 @@ fn text_hash(text: &str) -> i64 {
     h as i64
 }
 
-/// Adds to the store the columns of `ADDED` it lacks.
-fn add_missing(db: &Connection) -> Result<()> {
-    for (table, column, decl) in ADDED {
+/// The columns of `ADDED` the store lacks.
+fn missing(db: &Connection) -> Result<Vec<&'static (&'static str, &'static str, &'static str)>> {
+    let mut out = Vec::new();
+    for added in ADDED {
+        let (table, column, _) = added;
         let has: i64 =
             db.query_row("SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2", params![table, column], |r| {
                 r.get(0)
             })?;
         if has == 0 {
-            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
+            out.push(added);
         }
     }
-    db.execute_batch(ADDED_INDEXES)?;
+    Ok(out)
+}
+
+/// Adds to the store the columns of `ADDED` it lacks, in one write transaction with the look for them: two processes
+/// opening the store at once add each column once, the second finding it there.
+fn add_missing(db: &mut Connection) -> Result<()> {
+    if missing(db)?.is_empty() {
+        db.execute_batch(ADDED_INDEXES)?;
+        return Ok(());
+    }
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    for (table, column, decl) in missing(&tx)? {
+        tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
+        if *column == "rating_inherited" {
+            forks_keep_their_parents_ratings(&tx)?;
+        }
+    }
+    tx.execute_batch(ADDED_INDEXES)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// A fork made before ratings were sent by the sync holds its parent's ratings as they were then, shared or not, and
+/// none marked as sent: each is marked as Arena having it (the parent sends it, or it was sent to the fork's chat when
+/// it was given there), and one the parent has as it is, or whose parent message is gone, is the parent's (inherited)
+/// and shares no chat, as a fork made now takes it.
+fn forks_keep_their_parents_ratings(db: &Connection) -> Result<()> {
+    let rows: Vec<(String, i64, String, Option<String>)> = {
+        let mut q = db.prepare(
+            "SELECT m.session, m.seq, m.rating, p.rating FROM messages m
+               JOIN sessions s ON s.id = m.session
+               LEFT JOIN messages p ON p.session = s.parent AND p.seq = m.seq
+             WHERE s.parent IS NOT NULL AND m.seq < s.parent_seq AND m.rating IS NOT NULL",
+        )?;
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?
+    };
+    for (session, seq, rating, parents) in rows {
+        let inherited = parents.is_none_or(|p| p == rating);
+        let kept = match serde_json::from_str::<serde_json::Value>(&rating) {
+            Ok(mut r) if inherited && r.is_object() => {
+                r["share"] = serde_json::Value::Bool(false);
+                r.to_string()
+            }
+            _ => rating,
+        };
+        db.execute(
+            "UPDATE messages SET rating = ?3, rating_sent = ?3, rating_inherited = CASE WHEN ?4 THEN 1 END
+               WHERE session = ?1 AND seq = ?2",
+            params![session, seq, kept, inherited],
+        )?;
+    }
     Ok(())
 }
 
@@ -262,7 +314,7 @@ impl Store {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let db = Connection::open(path)?;
+        let mut db = Connection::open(path)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "foreign_keys", "ON")?;
@@ -290,7 +342,7 @@ impl Store {
                 .map_err(|e| SessionError::Sql(rusqlite::Error::InvalidPath(aside.join(e.to_string()))))?;
             return Self::open(path);
         }
-        add_missing(&db)?;
+        add_missing(&mut db)?;
         Ok(Self { db })
     }
 
@@ -1118,6 +1170,49 @@ mod tests {
         s.mark_sent(&fork, &[(3, "d3".into()), (7, "d7".into())]).expect("sent");
         assert_eq!(s.ratings_unsent(&fork).expect("unsent"), [(3, "d3".to_string(), Some(down))]);
         assert_eq!(s.ratings_unsent(&id).expect("unsent"), [], "not in Arena from here yet");
+    }
+
+    #[test]
+    fn a_fork_made_before_ratings_were_synced_sends_none_it_took_and_shares_no_chat_after_the_upgrade() {
+        let mut s = Store::in_memory().expect("store");
+        let id = s.create("/w", "m", "ask").expect("create");
+        for n in 1..=3 {
+            turn(&s, &id, n);
+        }
+        let shared = serde_json::json!({"up": true, "share": true});
+        for seq in [3, 7, 11] {
+            s.set_rating(&id, seq, Some(&shared)).expect("rate");
+        }
+        // As a fork was made before: the ratings copied as they were, none marked.
+        let fork = s.fork(&id, None).expect("fork");
+        s.db.execute(
+            "UPDATE messages SET rating = (SELECT p.rating FROM messages p WHERE p.session = ?2 AND p.seq = messages.seq),
+               rating_sent = NULL, rating_inherited = NULL WHERE session = ?1",
+            params![fork, id],
+        )
+        .expect("as before");
+        // Changed in the fork then (sent to its chat when it was given), and the parent's last answer gone since.
+        let changed = serde_json::json!({"up": false, "share": true});
+        s.db.execute("UPDATE messages SET rating = ?2 WHERE session = ?1 AND seq = 7", params![fork, changed.to_string()])
+            .expect("changed");
+        s.truncate(&id, 8).expect("parent rewound");
+        s.db.execute_batch("ALTER TABLE messages DROP COLUMN rating_inherited; ALTER TABLE messages DROP COLUMN rating_sent;")
+            .expect("the store before");
+        s.mark_sent(&fork, &[(3, "f3".into()), (7, "f7".into()), (11, "f11".into())]).expect("sent");
+        s.mark_sent(&id, &[(3, "p3".into()), (7, "p7".into())]).expect("sent");
+        add_missing(&mut s.db).expect("upgrade");
+        assert_eq!(s.ratings_unsent(&fork).expect("unsent"), [], "the fork sends none it took");
+        let kept = s.ratings(&fork, 0).expect("ratings");
+        assert_eq!(kept[&3], serde_json::json!({"up": true, "share": false}));
+        assert_eq!(kept[&7], changed, "the fork's own, as it was given");
+        assert_eq!(kept[&11], serde_json::json!({"up": true, "share": false}), "its parent's gone: the parent's still");
+        // The parent's own go from the parent, as before.
+        assert_eq!(s.ratings_unsent(&id).expect("unsent").len(), 2);
+        // Changed in the fork after the upgrade: its own, sent to its chat; opened again, it stays so.
+        let down = serde_json::json!({"up": false, "share": false});
+        s.set_rating(&fork, 3, Some(&down)).expect("rate");
+        add_missing(&mut s.db).expect("opened again");
+        assert_eq!(s.ratings_unsent(&fork).expect("unsent"), [(3, "f3".to_string(), Some(down))]);
     }
 
     #[test]

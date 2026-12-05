@@ -378,6 +378,8 @@ Sections used:
   to its end and follows on, or, read back, to where it was read, however late what is above it is laid out. A box
   that takes the keys while no turn runs (an Edit box under a long answer) stays seen until the thread grows. Going
   to a quote's answer the thread moves to still keeps the person there; one already in view leaves it following.
+- A fork made before this version no longer sends the ratings it took to its own chat in Arena, shared with the
+  admins as they were in the session it came from; and two windows started at once after an upgrade both open.
 
 ## v0.8.1 (2026-12-04)
 
