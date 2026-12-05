@@ -26,6 +26,9 @@ pub use watch::News;
 pub const BATCH: usize = 200;
 /// The longest wait between tries while Arena cannot be reached.
 const RETRY_AT_MOST: Duration = Duration::from_secs(10);
+/// How many times a rating Arena refuses (its account not allowed, a conflict, its own error) is sent before it is
+/// left for this run.
+const RATING_TRIES: u32 = 5;
 
 /// What the session tells the person: a line, and whether it is a problem.
 pub type Notice = Arc<dyn Fn(bool, String) + Send + Sync>;
@@ -46,6 +49,16 @@ struct State {
     sent: usize,
     /// Sends that failed (Arena out of reach): a flush gives up at the first.
     failed: usize,
+    /// The ratings Arena refused, by their answer's place and the rating as kept: how many times each was.
+    rating_refused: std::collections::HashMap<(i64, Option<String>), u32>,
+}
+
+impl State {
+    /// Whether this rating of the answer at `seq` was refused as often as it is sent: left until it changes, or the
+    /// next run.
+    fn rating_left(&self, seq: i64, rating: Option<&serde_json::Value>) -> bool {
+        self.rating_refused.get(&(seq, rating.map(|r| r.to_string()))).is_some_and(|n| *n >= RATING_TRIES)
+    }
 }
 
 pub struct ChatSync {
@@ -249,7 +262,11 @@ impl ChatSync {
             s.plan_unsent(&self.session).ok().flatten().is_some()
                 && s.chat_link(&self.session).is_ok_and(|l| l.chat.is_some()),
         );
-        let ratings = s.ratings_unsent(&self.session).map(|v| v.len()).unwrap_or(0);
+        let unsent = s.ratings_unsent(&self.session).unwrap_or_default();
+        let ratings = match self.state.lock() {
+            Ok(st) => unsent.iter().filter(|(seq, _, r)| !st.rating_left(*seq, r.as_ref())).count(),
+            Err(_) => unsent.len(),
+        };
         s.unsent(&self.session, BATCH).map(|v| v.len()).unwrap_or(0) + plan + ratings
     }
 
@@ -551,7 +568,9 @@ impl ChatSync {
     /// out of reach, goes when it is reached. Each is sent once: it is marked with what was sent, so only a rating
     /// changed since is sent again. One Arena refuses for good (it does not know the answer, or takes no such
     /// rating: 400, 404, 422) is said and not sent again until it changes; any other refusal (the account not allowed
-    /// now, a conflict of the moment) is tried again as a message's send is.
+    /// now, a conflict of the moment, Arena's own error) is tried again a few times, the ratings after it sent
+    /// meanwhile, then said once and left until it changes or the next run. A refused rating is no trouble of the
+    /// chat's: the chat is kept up all the same. Arena out of reach is.
     async fn push_ratings(&self, chat: &str) -> Pushed {
         let unsent = match self.store.lock() {
             Ok(s) => s.ratings_unsent(&self.session),
@@ -561,7 +580,11 @@ impl ChatSync {
             Ok(u) => u,
             Err(e) => return self.fail(e.to_string()),
         };
+        let mut again = false;
         for (seq, message, rating) in unsent {
+            if self.state.lock().is_ok_and(|st| st.rating_left(seq, rating.as_ref())) {
+                continue;
+            }
             match self.arena.rate(chat, &message, rating.as_ref()).await {
                 Ok(()) => self.reached(),
                 Err(e) if chats::gone(&e) => return self.gone(),
@@ -571,13 +594,30 @@ impl ChatSync {
                         (self.notice)(true, format!("Arena did not take the rating: {why}"));
                     }
                 }
+                Err(e @ (ca_arena::ArenaError::Refused(_) | ca_arena::ArenaError::Status { .. })) => {
+                    let tries = self
+                        .state
+                        .lock()
+                        .map(|mut st| {
+                            let n = st.rating_refused.entry((seq, rating.as_ref().map(|r| r.to_string()))).or_default();
+                            *n += 1;
+                            *n
+                        })
+                        .unwrap_or(RATING_TRIES);
+                    if tries < RATING_TRIES {
+                        again = true;
+                    } else if rating.is_some() {
+                        (self.notice)(true, format!("Arena did not take the rating: {e}"));
+                    }
+                    continue;
+                }
                 Err(e) => return self.fail(e.to_string()),
             }
             if let Ok(s) = self.store.lock() {
                 let _ = s.rating_sent(&self.session, seq, rating.as_ref());
             }
         }
-        Pushed::Done
+        if again { Pushed::Retry(Duration::from_secs(1)) } else { Pushed::Done }
     }
 
     /// The chat was deleted on the web: this session is kept here only.

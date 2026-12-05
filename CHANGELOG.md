@@ -112,8 +112,8 @@ Sections used:
   the chat is shared) and comes back with the thread. Arena is told it by the sync once the chat is kept there:
   a rating given while it was kept here only, while sync was off or while Arena was out of reach is sent then,
   each change once (one taken back is taken back there), and one changed while it was on its way is sent again.
-  One Arena refuses for now (the account not allowed, a conflict) is tried again; one it will never take (400, 404,
-  422) is said and left. A chat deleted in Arena takes its ratings with it: the next chat `/sync on` makes is sent
+  One Arena refuses for now (the account not allowed, a conflict) is tried a few times, the others sent meanwhile,
+  then said and left until it changes; one it will never take (400, 404, 422) is said and left. A chat deleted in Arena takes its ratings with it: the next chat `/sync on` makes is sent
   them again. A fork shows the ratings it took, but they are the session's it came from, which sends each to Arena
   once: the fork sends only those it changes, and none it took shares the chat. The running turn has no answer to
   rate yet. The chat is offered to the admins only when it is kept in Arena. The Sessions view counts each
@@ -380,6 +380,8 @@ Sections used:
   to a quote's answer the thread moves to still keeps the person there; one already in view leaves it following.
 - A fork made before this version no longer sends the ratings it took to its own chat in Arena, shared with the
   admins as they were in the session it came from; and two windows started at once after an upgrade both open.
+- A rating Arena keeps refusing is no longer sent forever: it no longer holds back the ratings after it, nor says
+  in the thread at every message that the chat is not kept up and then reached again.
 
 ## v0.8.1 (2026-12-04)
 

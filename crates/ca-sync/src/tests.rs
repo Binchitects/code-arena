@@ -821,6 +821,50 @@ async fn a_rating_refused_while_the_account_may_not_is_sent_again_and_not_lost()
     assert_eq!(sync.pending(), 0);
 }
 
+#[tokio::test]
+async fn a_rating_arena_keeps_refusing_is_tried_a_few_times_said_once_and_holds_back_neither_the_chat_nor_others() {
+    let (server, _) = arena().await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    {
+        let s = store.lock().expect("store");
+        s.append(&id, &Message::user("and the tests?"), true).expect("u");
+        s.append(&id, &Message::assistant("They pass."), false).expect("answer");
+    }
+    let (sync, said) = sync(&server, &store, &id);
+    assert_eq!(sync.push().await, Pushed::Done);
+    Mock::given(method("PUT"))
+        .and(path(feedback(&id, 3)))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({"status": "no", "error": "Not for you."})))
+        .expect(u64::from(RATING_TRIES))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(feedback(&id, 5)))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"up": true})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    {
+        let s = store.lock().expect("store");
+        s.set_rating(&id, 3, Some(&json!({"up": false}))).expect("rate");
+        s.set_rating(&id, 5, Some(&json!({"up": true}))).expect("rate");
+    }
+    for _ in 1..RATING_TRIES {
+        assert!(matches!(sync.push().await, Pushed::Retry(_)), "refused for now: tried again later");
+        assert!(sync.trouble().is_none(), "the chat is kept up all the same");
+    }
+    assert_eq!(sync.pending(), 1, "the other answer's rating went meanwhile");
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(sync.pending(), 0, "left until it changes");
+    // Later messages go as before, the refused rating not tried again and nothing said of the chat.
+    store.lock().expect("store").append(&id, &Message::user("thanks"), true).expect("u");
+    assert_eq!(sync.push().await, Pushed::Done);
+    let said = said.lock().expect("said").clone();
+    assert_eq!(said.iter().filter(|w| w.contains("did not take the rating: Not for you.")).count(), 1, "{said:?}");
+    assert!(!said.iter().any(|w| w.contains("not kept up") || w.contains("reached again")), "{said:?}");
+}
+
 /// Arena's chats: each made is a new one (`chat-1`, then `chat-2`).
 struct NewChats(std::sync::atomic::AtomicUsize);
 
