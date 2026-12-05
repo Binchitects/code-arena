@@ -1022,6 +1022,10 @@ pub(crate) async fn command(
             *p = session::prepare(app, &opts, approver, Resume::New).await?;
             p.agent.inbox = inbox;
             ui.say(&ui.dim(&format!("A new session: {}.", p.session)));
+            // The session left is no longer held here: a plan it left unfinished is offered, as at the start.
+            if let Some(left) = session::plan_left(p) {
+                ui.say(&ui.yellow(&session::plan_left_line(&left)));
+            }
         }
         "/output-style" => {
             let root = p.agent.ctx.workspace.root().to_path_buf();
