@@ -15,7 +15,7 @@ mod tools;
 pub mod vbox;
 pub mod vmware;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use login::{Ask, Asker, Guest, Login, Signed};
@@ -74,13 +74,24 @@ impl Hypervisor {
         !matches!(self, Hypervisor::Libvirt)
     }
 
-    /// Whether it is here: its program on PATH (Hyper-V only on Windows).
+    /// Whether it is here: its program on PATH; Hyper-V only on Windows, and only with its PowerShell module.
     pub fn here(self) -> bool {
-        if self == Hypervisor::HyperV && !cfg!(windows) {
-            return false;
+        match self {
+            Hypervisor::HyperV if !cfg!(windows) => false,
+            Hypervisor::HyperV => {
+                let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).map(PathBuf::from);
+                hyperv_here(crate::shell::which(self.program()), root.as_deref())
+            }
+            _ => crate::shell::which(self.program()),
         }
-        crate::shell::which(self.program())
     }
+}
+
+/// Whether Hyper-V can be driven: PowerShell is on every Windows, so Hyper-V is here only when PowerShell has its
+/// module (`Get-VM` and the rest), under the system's folder (`root`, %SystemRoot%).
+fn hyperv_here(powershell: bool, root: Option<&Path>) -> bool {
+    let module = |r: &Path| r.join("System32").join("WindowsPowerShell").join("v1.0").join("Modules").join("Hyper-V");
+    powershell && root.is_some_and(|r| module(r).is_dir())
 }
 
 /// The hypervisors on this machine, in the order a machine's name is looked for in them.
@@ -258,6 +269,21 @@ mod tests {
         assert!(pick(None, "x", &[]).is_err_and(|e| e.contains("No hypervisor")));
         assert_eq!(Hypervisor::of("kvm"), Some(Hypervisor::Libvirt));
         assert_eq!(Hypervisor::of("Hyper-V"), Some(Hypervisor::HyperV));
+    }
+
+    #[test]
+    fn hyper_v_is_here_only_with_its_powershell_module() {
+        let root = tempfile::tempdir().expect("temp");
+        // PowerShell alone is every Windows.
+        assert!(!hyperv_here(true, Some(root.path())));
+        assert!(!hyperv_here(true, None));
+        let module = root.path().join("System32/WindowsPowerShell/v1.0/Modules/Hyper-V");
+        std::fs::create_dir_all(module).expect("module");
+        assert!(hyperv_here(true, Some(root.path())));
+        assert!(!hyperv_here(false, Some(root.path())));
+        if !cfg!(windows) {
+            assert!(!Hypervisor::HyperV.here());
+        }
     }
 
     #[test]
