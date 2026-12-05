@@ -879,12 +879,15 @@ impl Policy {
         }
     }
 
-    /// The session's mode changed: the live one too, which its copies and a running turn read at their next call.
+    /// The session's mode changed: the live one too, which its copies and a running turn read at their next call. A
+    /// copy with a mode forced on it is only made stricter, and leaves the session's alone.
     pub fn set_mode(&mut self, mode: Mode) {
+        if self.forced {
+            self.mode = self.mode.stricter(mode);
+            return;
+        }
         self.mode = mode;
-        if !self.forced
-            && let Some(l) = &self.live
-        {
+        if let Some(l) = &self.live {
             l.set(mode);
         }
     }
@@ -1090,6 +1093,11 @@ mod tests {
         worker.set_mode(Mode::Yolo);
         assert_eq!((session.mode(), worker.mode()), (Mode::Plan, Mode::Plan));
         assert_eq!((session.prompted(), worker.prompted()), (Mode::Ask, Mode::AutoEdit));
+        // Nor does it loosen its own forced mode, with the session in yolo.
+        session.set_mode(Mode::Yolo);
+        assert_eq!((session.mode(), worker.mode()), (Mode::Yolo, Mode::AutoEdit));
+        worker.set_mode(Mode::Plan);
+        assert_eq!((session.mode(), worker.mode()), (Mode::Yolo, Mode::Plan), "made stricter");
         assert_eq!(Mode::Ask.stricter(Mode::Yolo), Mode::Ask);
         assert_eq!(Mode::AutoEdit.stricter(Mode::Plan), Mode::Plan);
     }
