@@ -15,6 +15,7 @@ const PAGE: &str = r#"<!doctype html><html><head><meta name="viewport" content="
 <h1>Welcome</h1>
 <label>Email <input id="email"></label>
 <button id="go" onclick="document.getElementById('out').textContent = 'Hi ' + email.value; console.error('signed up ' + email.value); fetch('/api?x=1').then(r => r.text()).then(t => api.textContent = 'api ' + t)">Sign up</button>
+<button id="warn" onclick="alert('Saved')">Warn</button>
 <p id="out"></p>
 <p id="api"></p>
 <a href="/two">Two</a>
@@ -121,6 +122,11 @@ async fn the_tools_drive_a_real_chrome() {
     call(&b, &ctx, "browser_press", json!({"key": "Control+a"})).await;
     call(&b, &ctx, "browser_press", json!({"key": "Backspace"})).await;
     assert_eq!(call(&b, &ctx, "browser_eval", json!({"function": "() => email.value"})).await.text, "\"\"");
+    // A click that opens an alert is told so at once, and the alert is answered.
+    let warned = call(&b, &ctx, "browser_click", json!({"uid": uid(&snap, "button \"Warn\"")})).await;
+    assert!(warned.text.contains("A alert dialog waits: \"Saved\""), "{}", warned.text);
+    call(&b, &ctx, "browser_dialog", json!({"accept": true})).await;
+    assert_eq!(call(&b, &ctx, "browser_eval", json!({"function": "() => 1 + 1"})).await.text, "2");
     let shot = call(&b, &ctx, "browser_screenshot", json!({})).await;
     let png = std::fs::read(&shot.wrote[0]).expect("png");
     assert_eq!(&png[1..4], b"PNG");

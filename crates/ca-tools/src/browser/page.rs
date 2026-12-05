@@ -9,6 +9,13 @@ use serde_json::Value;
 
 /// The most console lines and requests a page keeps: the oldest go first.
 pub const MOST_KEPT: usize = 1000;
+/// The most characters a console line, a request's address or what it sent is kept with (its middle cut out), so
+/// what a page keeps is bounded by size too.
+pub const MOST_TEXT: usize = 16 * 1024;
+
+fn kept(text: String) -> String {
+    if text.len() <= MOST_TEXT { text } else { crate::text::cut_middle(&text, MOST_TEXT) }
+}
 
 /// A console line, an error thrown, or what the browser logged.
 #[derive(Debug, Clone, PartialEq)]
@@ -87,7 +94,7 @@ pub struct State {
 impl State {
     pub fn said(&mut self, level: &str, text: String, at: String) {
         self.lines += 1;
-        let line = Line { n: self.lines, level: level.to_string(), text, at, nav: self.nav };
+        let line = Line { n: self.lines, level: level.to_string(), text: kept(text), at: kept(at), nav: self.nav };
         self.console.push_back(line);
         while self.console.len() > MOST_KEPT {
             self.console.pop_front();
@@ -160,11 +167,14 @@ impl State {
                     n: self.asked,
                     id,
                     method: r["method"].as_str().unwrap_or("GET").to_string(),
-                    url: r["url"].as_str().unwrap_or("").to_string(),
+                    // Its secrets hidden as it is taken in, before it is cut (a cut JSON body no longer reads).
+                    url: kept(super::secrets::address(r["url"].as_str().unwrap_or(""))),
                     kind: p["type"].as_str().unwrap_or("Other").to_string(),
                     nav: self.nav,
                     request_headers: r["headers"].clone(),
-                    post: r["postData"].as_str().map(str::to_string),
+                    post: r["postData"]
+                        .as_str()
+                        .map(|b| kept(super::secrets::body(b, &super::secrets::content_type(&r["headers"])))),
                     ..Request::default()
                 });
                 while self.requests.len() > MOST_KEPT {
@@ -303,5 +313,20 @@ mod tests {
         }
         assert_eq!(s.console.len(), MOST_KEPT);
         assert_eq!(s.console.front().map(|l| l.text.as_str()), Some("5"));
+        // And by size: a long line, address or body is kept cut, a body's secret hidden before it is.
+        s.said("log", "x".repeat(10 * MOST_TEXT), String::new());
+        assert!(s.console.back().is_some_and(|l| l.text.chars().count() <= MOST_TEXT + 64));
+        let sent = format!(r#"{{"password": "placeholder-r", "blob": "{}"}}"#, "y".repeat(4 * MOST_TEXT));
+        s.take(
+            "Network.requestWillBeSent",
+            &json!({"requestId": "9", "type": "Fetch", "request": {"method": "POST",
+                    "url": format!("http://localhost:3000/api?token=placeholder-s&q={}", "z".repeat(2 * MOST_TEXT)),
+                    "headers": {"Content-Type": "application/json"}, "postData": sent}}),
+        );
+        let r = s.requests.back().expect("kept");
+        let post = r.post.as_deref().unwrap_or("");
+        assert!(post.chars().count() <= MOST_TEXT + 64 && post.contains("(hidden)"), "{}", &post[..80]);
+        assert!(r.url.chars().count() <= MOST_TEXT + 64 && r.url.contains("token=(hidden)"));
+        assert!(!post.contains("placeholder-") && !r.url.contains("placeholder-"));
     }
 }

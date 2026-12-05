@@ -53,11 +53,17 @@ Sections used:
   decoded off the window's thread. Settings: `browser.enabled`, `browser.executable` (also the browser the
   IDE opens its page in, and the diagrams' Chrome), `browser.headless`, `browser.args`; turned off, a running
   browser closes at once and the tools refuse. A call runs on the page it was asked about, at the address it was
-  asked about (put in by Code Arena, never by the model), or is refused. `browser_request` hides what signs in:
-  cookies, authorization, API keys and tokens, a sent form's or JSON body's password, token and key fields, and
-  an answer's JSON fields named as a password, token or secret (a body with nothing hidden is shown as it came). The
-  browser ends with Code Arena however it ends (on Linux; a terminal closed on the chat, elsewhere), and one an
-  earlier run left on the folder's profile is ended before another starts. A trace is written as it is read and
+  asked about (put in by Code Arena, never by the model), or is refused. "Always" spares a browser tool's questions on
+  one site (scheme, host and port), and is not offered for a file or a call with no page. A file is opened and read
+  only inside the workspace's folders. The page tools take a `page` number; `back` and `forward` stay within the
+  site asked about; an action that opens a dialog says so at once. `browser_request` and `browser_network` hide what
+  is named as a sign-in: cookies, authorization and headers named as a key, a token or auth, an address's secret
+  query values and OAuth `code`, all a sent form's or JSON body's password, token and key fields hold, and an
+  answer's JSON fields named as a password, token or secret (a body with nothing hidden is shown as it came). A
+  page's console lines, addresses and bodies sent are kept to 16 KB each. A browser call's address is kept with it,
+  so a reloaded or resumed thread shows it. The browser ends with Code Arena however it ends (on Linux; a terminal
+  closed on the chat or a normal exit, elsewhere, on Windows with `taskkill /T`), and one an earlier run left on
+  the folder's profile is ended before another starts. A trace is written as it is read and
   said from its file, at most 256 MB. On the GPU renderer the view draws each picture into one place of the
   atlas, written over, so pictures neither push the text's glyphs out every few frames nor stop being drawn.
   One list of where browsers are installed now serves the agent's browser, the IDE's app window and the

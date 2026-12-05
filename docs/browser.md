@@ -24,10 +24,23 @@ call is asked about, never taken from the model: the call runs on that page (whi
 refused if that page closed or went to another address before it ran. An address's user part (`http://localhost:1@evil.example/`) is not
 its host: the subject is the host the browser goes to.
 
+"Always" on a browser call's question spares that tool's questions on that site (its scheme, host and port) only, for
+the session: `browser_click` allowed on `http://localhost:5173` still asks on another port or another site. It is not
+offered for a file, an address that does not read, or a call with no page.
+
+The page tools take a `page` (its number in `browser_pages`) and act on the current page without one. A reading call
+in the same answer as `browser_select_page`, after it, was given its page already: give it the `page` instead.
+`back` and `forward` go only within the site the call was asked about; another site is gone to by its url, which is
+asked about by that.
+
+A file (`file://`, a path, `view-source:` of one) is opened only inside the folders the workspace allows, as
+`read_file` reads them; a page that a link or a script took to a file outside them is not read, only left. An action
+that opens an alert, a confirm or a prompt says so at once, and `browser_dialog` answers it.
+
 | tool | kind | what it does |
 |---|---|---|
 | `browser_open {url?, new_page?}` | acts | Opens an address (and starts the browser). Without a url, the newest local address a command printed (a dev server started with `run_shell` in the background) is opened; a local address is waited for while a command still starts it. |
-| `browser_navigate {url \| action, ignore_cache?}` | acts | Goes to an address, `back`, `forward` or `reload`, and waits for the load. |
+| `browser_navigate {url \| action, ignore_cache?}` | acts | Goes to an address, `back`, `forward` (within the site) or `reload`, and waits for the load. |
 | `browser_snapshot` | looks | The page's accessibility tree, a line a node, each with a uid (`uid=e3 button "Sign up"`). uids end when the page goes elsewhere. |
 | `browser_screenshot {full_page?, uid?}` | looks | A PNG of the viewport, the whole page or one element, saved in `.code-arena/media` (the IDE shows it). |
 | `browser_click {uid \| x, y, double?, button?}` | acts | Clicks as the mouse does; says where the page went if it went elsewhere. |
@@ -38,7 +51,7 @@ its host: the subject is the host the browser goes to.
 | `browser_wait_for {text, timeout_ms?}` | looks | Waits for a text on the page (10 s unless said, 60 s at most). |
 | `browser_eval {function}` | acts | Runs JavaScript (a function called and awaited, or an expression) and gives its result as JSON. |
 | `browser_console {level?, all?, last?}` | looks | What the page logged and threw, and what the browser said of it, since it last loaded. |
-| `browser_network {filter?, kind?, failed?, all?}`, `browser_request {n}` | looks | The page's requests, then one whole: headers both ways, what was sent, the response's body. What signs in is hidden (its name kept): the values of Cookie, Set-Cookie, Authorization, API key and token headers, the password, token and key fields of a form or a JSON body sent, and an answer's JSON fields named as a password, token or secret (a body with nothing hidden is as it came), so a sign-in you typed in the Browser view does not reach the model. |
+| `browser_network {filter?, kind?, failed?, all?}`, `browser_request {n}` | looks | The page's requests, then one whole: headers both ways, what was sent, the response's body. What is named as a sign-in is hidden (its name kept): the values of Cookie, Set-Cookie, Authorization and of headers with a part named as a key, a token or auth (`X-Api-Key`, `X-Auth`); the query parameters of an address named as a password, token or key, and an OAuth `code`; whatever the password, token and key fields of a form or a JSON body sent hold; and an answer's JSON fields named as a password, token or secret (a body with nothing hidden is as it came). It is hidden by its name: a secret under a name none of these says is shown to the model. |
 | `browser_emulate {viewport?, color_scheme?, user_agent?, network?, cpu?, geolocation?}` | acts | Another device or conditions: a viewport or `reset`, light or dark, a user agent, `offline` to `fast-4g`, a CPU so many times slower, a place. |
 | `browser_trace {action}` | looks | Starts or stops a performance trace. Stopped, it is saved in `.code-arena/media` (DevTools' Performance panel opens it) and said short: largest and first contentful paint, layout shift, long tasks, the largest requests. It is written as the browser gives it and said from its file, never held whole; past 256 MB it is cut there. |
 | `browser_dialog {accept, text?}` | acts | Answers the alert, confirm, prompt or leave-the-page dialog the page waits on. |
@@ -46,7 +59,8 @@ its host: the subject is the host the browser goes to.
 | `browser_close {page?}` | acts | Closes a page; closing the last closes the browser. |
 
 What a call gives back is bounded like the other tools' (40,000 characters at most); the console and the requests
-kept for a page are bounded too.
+kept for a page are bounded too: 1,000 of each, a line, an address or a body sent kept to 16 KB (its middle cut out,
+its secrets hidden before).
 
 Pictures go to you, in the chat and in `.code-arena/media`. They do not go to the model yet: it reads the page
 through `browser_snapshot`, `browser_eval` and the console.
@@ -90,6 +104,7 @@ is turned off).
 
 The browser is in a process group of its own, so its helpers end with it. It ends when Code Arena does: on a normal
 exit, Ctrl+C or a closed terminal; on Linux also when Code Arena is killed or crashes (it is asked to be killed when
-its parent goes). The profile's `code-arena-owner` file names the Code Arena and the Chrome running on it: a Chrome
+its parent goes). On Windows a normal exit ends it with its helpers (`taskkill /T`); one left by a Code Arena that was
+killed is ended at the next start, as below (its command line read with PowerShell). The profile's `code-arena-owner` file names the Code Arena and the Chrome running on it: a Chrome
 left there by a Code Arena that is gone is ended before another starts, and one another running Code Arena has is
 said and left alone.

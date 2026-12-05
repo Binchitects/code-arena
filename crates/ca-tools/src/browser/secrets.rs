@@ -1,11 +1,12 @@
-//! What `browser_request` shows of a request without its secrets: the values of the headers that carry a sign-in
-//! (Cookie, Set-Cookie, Authorization, Proxy-Authorization, an API key or a token), and the fields of a form or a
-//! JSON body sent named as a password, a token or a key, are hidden; their names stay, so what was sent is still
-//! seen. Of an answer's JSON body only the fields named plainly as a secret (a password, a token, a secret, an API
-//! key: not a bare `key` or `session`, which an answer's data often is) are hidden. A body with nothing hidden is
-//! shown as it came.
-//! The person signs in by hand in the Browser view, and the tool is one that looks (it asks nothing): what they typed
-//! and the session it gave them never reach the model or the session's store this way.
+//! What `browser_request` and `browser_network` show of a request without its secrets: the values of the headers
+//! that carry a sign-in (Cookie, Set-Cookie, Authorization, Proxy-Authorization, a header with a part named as a key,
+//! a token or auth), of an address's query parameters named so (and an OAuth `code`), and of the fields of a form or
+//! a JSON body sent named as a password, a token or a key, are hidden, whatever such a field holds; their names stay,
+//! so what was sent is still seen. Of an answer's JSON body only the fields named plainly as a secret (a password, a
+//! token, a secret, an API key: not a bare `key` or `session`, which an answer's data often is) are hidden. A body
+//! with nothing hidden is shown as it came.
+//! The person signs in by hand in the Browser view, and these tools look (they ask nothing): what is hidden is by its
+//! name, so a secret under a name none of these says is shown.
 
 use serde_json::Value;
 
@@ -69,18 +70,40 @@ pub fn header(name: &str, value: &str) -> String {
             Some((scheme, _)) => format!("{scheme} {HIDDEN}"),
             None => HIDDEN.into(),
         },
-        _ if secret_name(name) => HIDDEN.into(),
+        "location" | "referer" | "content-location" => address(value),
+        // `X-Auth`, `X-Access-Key`: by any part of its name.
+        _ if secret_name(name) || name.split(['-', '_']).any(secret_name) => HIDDEN.into(),
         _ => value.to_string(),
     }
 }
 
-/// A JSON value with the fields `secret` names hidden, at any depth: whether one was.
+/// An address with the values of its query parameters named as a secret (or an OAuth `code`) hidden; the rest as
+/// it was.
+pub fn address(url: &str) -> String {
+    let (head, fragment) = match url.find('#') {
+        Some(at) => url.split_at(at),
+        None => (url, ""),
+    };
+    let Some((base, query)) = head.split_once('?') else { return url.to_string() };
+    let query = query
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((k, _)) if secret_name(k) || bare(k) == "code" => format!("{k}={HIDDEN}"),
+            _ => pair.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{base}?{query}{fragment}")
+}
+
+/// A JSON value with the fields `secret` names hidden whole, at any depth: whether one was.
 fn hide_json(v: &mut Value, secret: fn(&str) -> bool) -> bool {
     let mut hid = false;
     match v {
         Value::Object(o) => {
             for (k, v) in o.iter_mut() {
-                if secret(k) && !v.is_object() && !v.is_array() {
+                // Whatever it holds: a list of tokens, an object of credentials.
+                if secret(k) {
                     *v = Value::String(HIDDEN.into());
                     hid = true;
                 } else {
@@ -187,6 +210,12 @@ mod tests {
         assert_eq!(header("Proxy-Authorization", "placeholder-d"), "(hidden)");
         assert_eq!(header("X-Api-Key", "placeholder-e"), "(hidden)");
         assert_eq!(header("X-CSRF-Token", "placeholder-f"), "(hidden)");
+        assert_eq!(header("X-Auth", "placeholder-f2"), "(hidden)");
+        assert_eq!(header("X-Access-Key", "placeholder-f3"), "(hidden)");
+        assert_eq!(
+            header("Location", "https://app.example/cb?code=placeholder-f4&state=s1"),
+            "https://app.example/cb?code=(hidden)&state=s1"
+        );
         // Others are as they were.
         assert_eq!(header("Content-Type", "application/json"), "application/json");
         assert_eq!(header("Author", "someone"), "someone");
@@ -203,9 +232,18 @@ mod tests {
             body(r#"{"user":"ann","auth":{"access_token":"placeholder-i","expires":3600},"list":[{"pin":1234}]}"#, "");
         let v: Value = serde_json::from_str(&json).expect("json");
         assert_eq!(v["user"], "ann");
-        assert_eq!(v["auth"]["access_token"], HIDDEN);
-        assert_eq!(v["auth"]["expires"], 3600);
+        // Under a secret's name the whole of what it holds is hidden.
+        assert_eq!(v["auth"], HIDDEN);
         assert_eq!(v["list"][0]["pin"], HIDDEN);
+        for held in [
+            r#"{"tokens": ["placeholder-i2"]}"#,
+            r#"{"password": {"value": "placeholder-i3"}}"#,
+            r#"{"credentials": {"a": "placeholder-i4"}}"#,
+        ] {
+            for shown in [body(held, "application/json"), answer(held)] {
+                assert!(!shown.contains("placeholder-") && shown.contains(HIDDEN), "{held}: {shown}");
+            }
+        }
         let multi = "--b\r\nContent-Disposition: form-data; name=\"user\"\r\n\r\nann\r\n--b\r\nContent-Disposition: \
                      form-data; name=\"new_password\"\r\n\r\nplaceholder-j\r\n--b--\r\n";
         let shown = body(multi, "multipart/form-data; boundary=b");
@@ -232,5 +270,22 @@ mod tests {
         let many = answer(r#"[{"password": "placeholder-m"}, {"n": 1}, {"secret": "placeholder-n"}]"#);
         assert!(!many.contains("placeholder-") && many.matches(HIDDEN).count() == 2, "{many}");
         assert_eq!(answer("<p>password: shown as the page has it</p>"), "<p>password: shown as the page has it</p>");
+    }
+
+    #[test]
+    fn an_addresss_secret_query_values_are_hidden_and_the_rest_kept() {
+        assert_eq!(
+            address("https://api.example/v1?access_token=placeholder-o&page=2&api_key=placeholder-p#top"),
+            "https://api.example/v1?access_token=(hidden)&page=2&api_key=(hidden)#top"
+        );
+        assert_eq!(
+            address("https://app.example/callback?code=placeholder-q&state=xyz"),
+            "https://app.example/callback?code=(hidden)&state=xyz"
+        );
+        for plain in
+            ["https://example.com/", "https://example.com/a?q=shoes&sort=asc", "https://example.com/#x?token=1"]
+        {
+            assert_eq!(address(plain), plain);
+        }
     }
 }

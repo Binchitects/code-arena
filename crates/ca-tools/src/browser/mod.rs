@@ -679,6 +679,13 @@ pub fn origin(url: &str) -> String {
     }
 }
 
+/// The site (scheme, host and port) "Always" keeps a browser call by: an http or https address's only; none for any
+/// other subject (no page, an address that does not parse, a file, about: or data:).
+pub fn site(subject: &str) -> Option<String> {
+    let u = url::Url::parse(subject.trim()).ok()?;
+    (matches!(u.scheme(), "http" | "https") && u.has_host()).then(|| u.origin().ascii_serialization())
+}
+
 /// Whether an address is on this machine (localhost, a `.localhost` name, a loopback address).
 pub fn is_local(url: &str) -> bool {
     let Ok(u) = url::Url::parse(url.trim()) else { return false };

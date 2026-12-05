@@ -78,8 +78,30 @@ fn kill(pid: u32) {
     if let Ok(pid) = i32::try_from(pid) {
         let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGKILL);
     }
-    #[cfg(not(unix))]
+    // Windows has no process groups to signal: the process and the tree it started are ended by taskkill.
+    #[cfg(windows)]
+    let _ = quiet("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
+    #[cfg(not(any(unix, windows)))]
     let _ = pid;
+}
+
+/// A Windows program run without a console window of its own.
+#[cfg(windows)]
+fn quiet(program: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut c = std::process::Command::new(program);
+    c.creation_flags(CREATE_NO_WINDOW).stdin(std::process::Stdio::null());
+    c
+}
+
+/// A Windows process's command line, as the system has it (none: no such process, or it could not be read).
+#[cfg(windows)]
+fn command_line(pid: u32) -> Option<String> {
+    let query = format!("(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine");
+    let out = quiet("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &query]).output().ok()?;
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !line.is_empty()).then_some(line)
 }
 
 /// The file in the profile that says which Code Arena (its process id) runs which Chrome there, while it does.
@@ -92,7 +114,22 @@ fn alive(pid: u32) -> bool {
     !matches!(nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None), Err(nix::errno::Errno::ESRCH))
 }
 
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    let filter = format!("PID eq {pid}");
+    quiet("tasklist")
+        .args(["/FI", &filter, "/NH", "/FO", "CSV"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
+}
+
 /// Whether the process of this id is a browser on this profile (an id may be another program's by now).
+#[cfg(windows)]
+fn runs_on(pid: u32, profile: &Path) -> bool {
+    let flag = format!("--user-data-dir={}", profile.display());
+    command_line(pid).is_some_and(|l| l.contains(&flag))
+}
+
 #[cfg(unix)]
 fn runs_on(pid: u32, profile: &Path) -> bool {
     let flag = format!("--user-data-dir={}", profile.display());
@@ -107,8 +144,9 @@ fn runs_on(pid: u32, profile: &Path) -> bool {
 }
 
 /// What an earlier run left on the profile, before a browser starts there: a Chrome whose Code Arena is gone (it
-/// outlived it in its process group) is ended; one another running Code Arena has is said, and none is started.
-#[cfg(unix)]
+/// outlived it in its process group, or on Windows a way out that ended nothing) is ended; one another running Code
+/// Arena has is said, and none is started.
+#[cfg(any(unix, windows))]
 async fn left_over(profile: &Path) -> Result<(), String> {
     let file = profile.join(OWNER);
     let Ok(text) = std::fs::read_to_string(&file) else { return Ok(()) };
@@ -151,7 +189,7 @@ impl Chrome {
         std::fs::create_dir_all(&config.profile)
             .map_err(|e| format!("the browser's profile {} could not be made: {e}", config.profile.display()))?;
         // A port file left by an earlier run would name a port nobody listens on any more.
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         left_over(&config.profile).await?;
         let file = config.profile.join("DevToolsActivePort");
         let _ = std::fs::remove_file(&file);

@@ -4,7 +4,8 @@
 //! as a command does. Every call's subject is the page's address (the one it opens, else the current page's, as it
 //! was when the question was asked: put in by `given`, never taken from the model), so a kept rule such as
 //! `browser_*(http://localhost:*)` allows them on the person's own machine. A call runs on the page it was asked
-//! about, whichever is current by then, and is refused once that page is closed or at another address.
+//! about (the one of its `page` number, else the current one), whichever is current by then, and is refused once
+//! that page is closed or at another address. A file is opened or read only inside the workspace's folders.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -264,15 +265,20 @@ impl Tool for BrowserTool {
             ),
             Which::SelectPage => (
                 "browser_select_page",
-                "Makes a page the current one, by its number in browser_pages: the other tools act on the current page.",
+                "Makes a page the current one, by its number in browser_pages: the other tools act on the current page from then on. Reading tools called in the same answer after it were given their page already: give them its number (page) instead.",
                 schema(json!({"page": {"type": "integer"}}), &["page"]),
             ),
             Which::Close => (
                 "browser_close",
                 "Closes a page (the current one when none is said); the last one closed closes the browser.",
-                schema(json!({"page": {"type": "integer"}}), &[]),
+                schema(json!({}), &[]),
             ),
         };
+        let mut parameters = parameters;
+        if self.on_current() {
+            parameters["properties"]["page"] = json!({"type": "integer",
+                "description": "The page's number in browser_pages: the current page when not said."});
+        }
         ToolDef { name: name.into(), description: description.into(), parameters }
     }
 
@@ -306,9 +312,8 @@ impl Tool for BrowserTool {
             o.remove(ON_TARGET);
         }
         if self.on_current() && args.is_object() {
-            // Only browser_close takes a page by its number; the others act on the current one.
-            let n = if self.which == Which::Close { args["page"].as_u64() } else { None };
-            if let Some((_, page)) = self.b.held(n) {
+            // The page of the number said, else the current one.
+            if let Some((_, page)) = self.b.held(args["page"].as_u64()) {
                 args[ON_PAGE] = json!(page.url());
                 args[ON_TARGET] = json!(page.target);
             }
@@ -388,6 +393,30 @@ pub(super) fn with_scheme(url: &str) -> String {
     let local =
         u.starts_with("localhost") || u.starts_with("127.") || u.starts_with("[::1]") || u.starts_with("0.0.0.0");
     format!("{}://{u}", if local { "http" } else { "https" })
+}
+
+/// Refused when an address names a file outside the folders the workspace allows (as `read_file` refuses it): the
+/// browser runs outside the commands' sandbox, and the tools that read a page never ask. `view-source:` is looked
+/// through.
+fn file_inside(url: &str, ctx: &Context) -> Result<(), String> {
+    let mut text = url.trim().to_string();
+    loop {
+        let Ok(u) = url::Url::parse(&text) else { return Ok(()) };
+        match u.scheme() {
+            "view-source" if u.cannot_be_a_base() => text = u.path().to_string(),
+            "file" => {
+                let path = u.to_file_path().map_err(|_| format!("{url} is not a file on this machine."))?;
+                return match ctx.workspace.resolve(&path.to_string_lossy()) {
+                    Ok(_) => Ok(()),
+                    Err(_) => Err(format!(
+                        "{} is outside the folders this workspace allows: the browser opens only files inside them.",
+                        path.display()
+                    )),
+                };
+            }
+            _ => return Ok(()),
+        }
+    }
 }
 
 /// Where the tools keep what they make: `.code-arena/media`, where the IDE shows it.
@@ -564,6 +593,7 @@ async fn open(b: &Browsers, args: &Value, ctx: &Context) -> Result<String, Strin
             "No url was given, and no command printed a local address: give the url (or start the dev server with run_shell in the background first).",
         )?,
     };
+    file_inside(&url, ctx)?;
     if is_local(&url) {
         listening(&url, ctx).await?;
     }
@@ -610,6 +640,9 @@ fn select(b: &Browsers, args: &Value) -> Result<String, String> {
 /// (browser_navigate starts the browser when `start`).
 async fn bound(b: &Browsers, args: &Value, start: bool) -> Result<(Arc<Live>, Arc<Page>), String> {
     let Some(target) = args[ON_TARGET].as_str() else {
+        if let Some(n) = args["page"].as_u64() {
+            return Err(format!("There is no page {n}: browser_pages lists them."));
+        }
         if b.held(None).is_some() {
             return Err("A page opened after this call was asked about: look at it before acting on it.".into());
         }
@@ -637,11 +670,6 @@ fn still_there(args: &Value, page: &Page) -> Result<(), String> {
 }
 
 async fn close(b: &Browsers, args: &Value) -> Result<String, String> {
-    if args[ON_TARGET].is_null()
-        && let Some(n) = args["page"].as_u64()
-    {
-        return Err(format!("There is no page {n}: browser_pages lists them."));
-    }
     let (live, page) = bound(b, args, false).await?;
     b.close_page(live, page).await
 }
@@ -652,6 +680,10 @@ async fn on_page(b: &Browsers, which: Which, args: &Value, ctx: &Context) -> Res
     let _held = page.lock.lock().await;
     // Again under the lock: a call before it may have taken the page elsewhere.
     still_there(args, &page)?;
+    // A file page that a link or a script took outside the workspace's folders is left only (by its url).
+    if which != Which::Navigate {
+        file_inside(&page.url(), ctx)?;
+    }
     let waits = page.state().dialog.clone();
     if let Some(d) = waits.filter(|_| {
         !matches!(which, Which::Dialog | Which::Console | Which::Network | Which::Request | Which::Navigate)
@@ -692,6 +724,7 @@ async fn on_page(b: &Browsers, which: Which, args: &Value, ctx: &Context) -> Res
 async fn navigate(b: &Browsers, live: &Live, page: &Page, args: &Value, ctx: &Context) -> Result<String, String> {
     if let Some(url) = args["url"].as_str().filter(|u| !u.trim().is_empty()) {
         let url = with_scheme(url);
+        file_inside(&url, ctx)?;
         if is_local(&url) {
             listening(&url, ctx).await?;
         }
@@ -720,6 +753,18 @@ async fn navigate(b: &Browsers, live: &Live, page: &Page, args: &Value, ctx: &Co
             let Some(entry) = entry else {
                 return Err(format!("There is no page to go {action} to."));
             };
+            // It was asked about by the page's address, not by where it goes: another site is gone to by its url,
+            // which is asked about by that.
+            let to = entry["url"].as_str().unwrap_or("");
+            let was = args[ON_PAGE].as_str().map(str::to_string).unwrap_or_else(|| page.url());
+            if origin(to) != origin(&was) {
+                return Err(format!(
+                    "Going {action} leads to {}, another site than {was} where this call was asked about: go there \
+                     with browser_navigate and its url.",
+                    subject_url(to)
+                ));
+            }
+            file_inside(to, ctx)?;
             live.call(page, "Page.navigateToHistoryEntry", json!({"entryId": entry["id"]})).await?;
             wait_event(&mut events, page, &moved, Duration::from_secs(10)).await;
         }
@@ -803,6 +848,42 @@ pub(super) fn mouse(kind: &str, x: f64, y: f64, button: &str, clicks: u64) -> Va
     json!({"type": kind, "x": x, "y": y, "button": button, "clickCount": clicks, "buttons": buttons})
 }
 
+/// How a call that acts ended: answered, or left waiting on a dialog the page opened meanwhile (the browser answers
+/// it once the dialog is: it is said at once, not waited for).
+enum Acted {
+    Answer(Value),
+    Dialog(String),
+}
+
+/// A call that may open a dialog (a click, a key, a field's events, a script), raced against the dialog.
+async fn act(live: &Live, page: &Page, method: &str, params: Value, limit: Duration) -> Result<Acted, String> {
+    let mut events = live.events();
+    let call = live.call_for(page, method, params, limit);
+    let dialog = async {
+        loop {
+            match events.recv().await {
+                Ok(e) if e.session.as_deref() == Some(&page.session) && e.method == "Page.javascriptDialogOpening" => {
+                    let d = super::page::Dialog {
+                        kind: e.params["type"].as_str().unwrap_or("alert").to_string(),
+                        message: e.params["message"].as_str().unwrap_or("").to_string(),
+                    };
+                    let said = format!("A {} dialog waits: {:?} (browser_dialog answers it).", d.kind, d.message);
+                    // Known to the page at once (the events' own reader may come to it later).
+                    page.state().dialog = Some(d);
+                    return said;
+                }
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(_) => std::future::pending::<()>().await,
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        r = call => r.map(Acted::Answer),
+        d = dialog => Ok(Acted::Dialog(d)),
+    }
+}
+
 /// Whether an action sent the page elsewhere: it is waited for when it began within a moment.
 async fn after_action(page: &Page, mut events: tokio::sync::broadcast::Receiver<Arc<super::Event>>) -> String {
     let began = ["Page.frameStartedLoading", "Page.frameNavigated", "Page.navigatedWithinDocument"];
@@ -829,13 +910,19 @@ async fn click(live: &Live, page: &Page, args: &Value) -> Result<String, String>
     let button = args["button"].as_str().unwrap_or("left");
     let clicks = if arg_bool(args, "double") { 2 } else { 1 };
     let events = live.events();
-    live.call(page, "Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y})).await?;
+    let done = if clicks == 2 { "Double-clicked" } else { "Clicked" };
+    let mut steps = vec![json!({"type": "mouseMoved", "x": x, "y": y})];
     for c in 1..=clicks {
-        live.call(page, "Input.dispatchMouseEvent", mouse("mousePressed", x, y, button, c)).await?;
-        live.call(page, "Input.dispatchMouseEvent", mouse("mouseReleased", x, y, button, c)).await?;
+        steps.push(mouse("mousePressed", x, y, button, c));
+        steps.push(mouse("mouseReleased", x, y, button, c));
+    }
+    for step in steps {
+        if let Acted::Dialog(d) = act(live, page, "Input.dispatchMouseEvent", step, super::LIMIT).await? {
+            return Ok(format!("{done} {what}. {d}"));
+        }
     }
     let went = after_action(page, events).await;
-    Ok(format!("{} {what}.{went}", if clicks == 2 { "Double-clicked" } else { "Clicked" }))
+    Ok(format!("{done} {what}.{went}"))
 }
 
 /// What sets a field's value as typing would, in the page (`this` is the element).
@@ -875,14 +962,12 @@ async fn object_of(live: &Live, page: &Page, node: i64) -> Result<String, String
 async fn fill(live: &Live, page: &Page, uid: &str, value: &str) -> Result<String, String> {
     let u = uid_of(page, uid)?;
     let object = object_of(live, page, u.node).await?;
-    let r = live
-        .call(
-            page,
-            "Runtime.callFunctionOn",
-            json!({"objectId": object, "functionDeclaration": FILL_JS, "arguments": [{"value": value}],
-                   "awaitPromise": true, "returnByValue": true, "userGesture": true}),
-        )
-        .await?;
+    let called = json!({"objectId": object, "functionDeclaration": FILL_JS, "arguments": [{"value": value}],
+                        "awaitPromise": true, "returnByValue": true, "userGesture": true});
+    let r = match act(live, page, "Runtime.callFunctionOn", called, super::LIMIT).await? {
+        Acted::Answer(r) => r,
+        Acted::Dialog(d) => return Ok(format!("Filled uid={uid} ({}) with {value:?}. {d}", u.label)),
+    };
     if let Some(e) = r["exceptionDetails"].as_object() {
         return Err(format!("uid={uid} could not be filled: {}", thrown(&Value::Object(e.clone()))));
     }
@@ -998,8 +1083,11 @@ async fn press(live: &Live, page: &Page, combo: &str) -> Result<String, String> 
     let down = key_event(last, bits, true).ok_or_else(unknown)?;
     let up = key_event(last, bits, false).ok_or_else(unknown)?;
     let events = live.events();
-    live.call(page, "Input.dispatchKeyEvent", down).await?;
-    live.call(page, "Input.dispatchKeyEvent", up).await?;
+    for e in [down, up] {
+        if let Acted::Dialog(d) = act(live, page, "Input.dispatchKeyEvent", e, super::LIMIT).await? {
+            return Ok(format!("Pressed {combo}. {d}"));
+        }
+    }
     let went = after_action(page, events).await;
     Ok(format!("Pressed {combo}.{went}"))
 }
@@ -1010,8 +1098,10 @@ async fn type_text(live: &Live, page: &Page, args: &Value) -> Result<String, Str
         let u = uid_of(page, uid)?;
         live.call(page, "DOM.focus", json!({"backendNodeId": u.node})).await?;
     }
-    live.call(page, "Input.insertText", json!({"text": text})).await?;
     let mut out = format!("Typed {} characters.", text.chars().count());
+    if let Acted::Dialog(d) = act(live, page, "Input.insertText", json!({"text": text}), super::LIMIT).await? {
+        return Ok(format!("{out} {d}"));
+    }
     if arg_bool(args, "submit") {
         out.push(' ');
         out.push_str(&press(live, page, "Enter").await?);
@@ -1096,14 +1186,12 @@ fn called(function: &str) -> String {
 
 async fn eval(live: &Live, page: &Page, function: &str) -> Result<String, String> {
     let expression = called(function);
-    let r = live
-        .call_for(
-            page,
-            "Runtime.evaluate",
-            json!({"expression": expression, "awaitPromise": true, "returnByValue": true, "userGesture": true, "replMode": true}),
-            Duration::from_secs(30),
-        )
-        .await?;
+    let asked = json!({"expression": expression, "awaitPromise": true, "returnByValue": true, "userGesture": true,
+                       "replMode": true});
+    let r = match act(live, page, "Runtime.evaluate", asked, Duration::from_secs(30)).await? {
+        Acted::Answer(r) => r,
+        Acted::Dialog(d) => return Ok(format!("The script opened a dialog: its value is not waited for. {d}")),
+    };
     if !r["exceptionDetails"].is_null() {
         return Err(format!("It threw: {}", thrown(&r["exceptionDetails"])));
     }
@@ -1217,9 +1305,9 @@ async fn request(live: &Live, page: &Page, args: &Value) -> Result<String, Strin
         out.push_str(&format!("Failed: {f}\n"));
     }
     out.push_str(&format!("Request headers:\n{}\n", headers(&r.request_headers)));
+    // Its address and what it sent were kept with their secrets hidden (`page.rs`).
     if let Some(p) = &r.post {
-        let sent = super::secrets::body(p, &super::secrets::content_type(&r.request_headers));
-        out.push_str(&format!("Sent:\n{}\n", crate::text::cut_middle(&sent, 8_000)));
+        out.push_str(&format!("Sent:\n{}\n", crate::text::cut_middle(p, 8_000)));
     }
     out.push_str(&format!("Response headers:\n{}\n", headers(&r.response_headers)));
     if r.done && r.failed.is_none() {
@@ -1627,19 +1715,15 @@ mod tests {
         b.select(1).expect("page 1");
         let local = b.held(Some(2)).expect("page 2").1.target.clone();
         // A Read tool and a Shell tool alike: the current page's address, whatever the model sent.
-        for name in ["browser_snapshot", "browser_click"] {
+        for name in ["browser_snapshot", "browser_click", "browser_close"] {
             let t = tool(&b, name);
-            let given =
-                t.given(json!({"uid": "e1", "page": 2, ON_PAGE: "https://allowed.example/", ON_TARGET: local.clone()}));
+            let given = t.given(json!({"uid": "e1", ON_PAGE: "https://allowed.example/", ON_TARGET: local.clone()}));
             assert_eq!(t.subject(&given), "https://example.com/private", "{name}");
             assert_ne!(given[ON_TARGET], json!(local), "{name}");
+            // A page named by its number is that page, at its own address.
+            let given = t.given(json!({"page": 2, ON_PAGE: "https://example.com/private"}));
+            assert_eq!((t.subject(&given).as_str(), &given[ON_TARGET]), ("https://allowed.example/", &json!(local)));
         }
-        // browser_close alone takes a page by its number.
-        let close = tool(&b, "browser_close");
-        assert_eq!(
-            close.subject(&close.given(json!({"page": 2, ON_PAGE: "https://example.com/private"}))),
-            "https://allowed.example/"
-        );
         // A call that was not given its page (asked about by none) does not run while a page is open.
         let o = tool(&b, "browser_snapshot").run(json!({ON_PAGE: "https://allowed.example/"}), &ctx).await;
         assert!(o.is_error && o.text.contains("A page opened after this call was asked about"), "{o:?}");
@@ -1673,6 +1757,119 @@ mod tests {
         call(&b, &ctx, "browser_close", json!({"page": 2})).await;
         let o = click.run(asked, &ctx).await;
         assert!(o.is_error && o.text.contains("is closed"), "{o:?}");
+    }
+
+    #[tokio::test]
+    async fn a_page_tool_given_a_page_reads_that_one_and_a_number_of_none_is_refused() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://one.example/"})).await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://two.example/", "new_page": true})).await;
+        b.select(1).expect("page 1");
+        // As one answer's reads are: each given before any runs, the select's taking effect after.
+        let (select, snap) = (tool(&b, "browser_select_page"), tool(&b, "browser_snapshot"));
+        let (selecting, reading) = (select.given(json!({"page": 2})), snap.given(json!({"page": 2})));
+        assert_eq!(snap.subject(&reading), "https://two.example/");
+        assert!(!select.run(selecting, &ctx).await.is_error);
+        let o = snap.run(reading, &ctx).await;
+        assert!(o.text.starts_with("Page 2 is at https://two.example/"), "{}", o.text);
+        let two = b.held(Some(2)).expect("page 2").1.session.clone();
+        let read = fake.calls().into_iter().rfind(|c| c.method == "Accessibility.getFullAXTree").expect("read");
+        assert_eq!(read.session.as_deref(), Some(two.as_str()));
+        for name in ["browser_snapshot", "browser_click", "browser_close"] {
+            let o = call(&b, &ctx, name, json!({"page": 7, "x": 1, "y": 1})).await;
+            assert!(o.is_error && o.text.contains("There is no page 7"), "{name}: {o:?}");
+        }
+        assert!(tool(&b, "browser_snapshot").def().description.contains("current"));
+        assert!(tool(&b, "browser_select_page").def().description.contains("same answer"));
+    }
+
+    #[tokio::test]
+    async fn a_file_outside_the_workspaces_folders_is_neither_opened_nor_read() {
+        let (fake, b, dir, ctx) = with_fake().await;
+        let inside = dir.path().join("a.html");
+        std::fs::write(&inside, "<p>hi</p>").expect("write");
+        let inside = url::Url::from_file_path(inside.canonicalize().expect("real")).expect("url").to_string();
+        let o = call(&b, &ctx, "browser_open", json!({"url": inside})).await;
+        assert!(!o.is_error, "{o:?}");
+        let outside = std::env::temp_dir().join("elsewhere-than-the-workspace.txt");
+        let shown = url::Url::from_file_path(&outside).expect("url").to_string();
+        for url in [shown.clone(), shown.replacen("file", "FILE", 1), format!("view-source:{shown}")] {
+            for name in ["browser_open", "browser_navigate"] {
+                let o = call(&b, &ctx, name, json!({"url": url})).await;
+                assert!(
+                    o.is_error && o.text.contains("outside the folders this workspace allows"),
+                    "{name} {url}: {o:?}"
+                );
+            }
+        }
+        let o = call(&b, &ctx, "browser_open", json!({"url": outside.to_string_lossy()})).await;
+        assert!(o.is_error && o.text.contains("outside the folders"), "a bare path is a file: {o:?}");
+        assert_eq!(fake.of("Page.navigate").len(), 1, "only the file inside was gone to");
+        // A link or a script that took the page to a file outside: nothing reads it, and it can be left.
+        let session = fake.session_at(&inside).expect("session");
+        fake.event(json!({"method": "Page.frameNavigated", "sessionId": session, "params": {"frame": {"id": "F", "url": shown}}}));
+        fake.answer("Echo.sync", json!({}));
+        let live = b.running().await.expect("live");
+        live.cdp.call(None, "Echo.sync", json!({}), super::super::LIMIT).await.expect("sync");
+        for name in ["browser_snapshot", "browser_eval", "browser_console"] {
+            let o = call(&b, &ctx, name, json!({"function": "document.body.innerText"})).await;
+            assert!(o.is_error && o.text.contains("outside the folders"), "{name}: {o:?}");
+        }
+        let o = call(&b, &ctx, "browser_navigate", json!({"url": "https://example.com/"})).await;
+        assert!(!o.is_error, "{o:?}");
+    }
+
+    #[tokio::test]
+    async fn back_and_forward_go_only_within_the_site_the_call_was_asked_about() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://outside.example/"})).await;
+        call(&b, &ctx, "browser_navigate", json!({"url": "https://site.example/a"})).await;
+        call(&b, &ctx, "browser_navigate", json!({"url": "https://site.example/b"})).await;
+        let nav = tool(&b, "browser_navigate");
+        let back = nav.given(json!({"action": "back"}));
+        assert_eq!(nav.subject(&back), "https://site.example/b");
+        let o = nav.run(back, &ctx).await;
+        assert!(o.text.starts_with("Page 1 is at https://site.example/a"), "{o:?}");
+        let o = call(&b, &ctx, "browser_navigate", json!({"action": "back"})).await;
+        assert!(o.is_error && o.text.contains("leads to https://outside.example/, another site"), "{o:?}");
+        assert_eq!(fake.of("Page.navigateToHistoryEntry").len(), 1);
+        assert_eq!(b.now().url(), Some("https://site.example/a"));
+    }
+
+    #[tokio::test]
+    async fn an_action_that_opens_a_dialog_says_so_at_once() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
+        let session = fake.session_at("https://example.com/").expect("session");
+        // As Chrome does: the input that opened the dialog is answered only once the dialog is.
+        for (name, method, args) in [
+            ("browser_click", "Input.dispatchMouseEvent", json!({"x": 1, "y": 1})),
+            ("browser_press", "Input.dispatchKeyEvent", json!({"key": "Enter"})),
+            ("browser_eval", "Runtime.evaluate", json!({"function": "() => alert('Saved')"})),
+        ] {
+            fake.hold(method);
+            let opened = async {
+                fake.until(|c| c.iter().any(|c| c.method == method)).await;
+                fake.event(json!({"method": "Page.javascriptDialogOpening", "sessionId": session,
+                    "params": {"type": "alert", "message": "Saved"}}));
+            };
+            let began = std::time::Instant::now();
+            let (o, ()) = tokio::join!(call(&b, &ctx, name, args), opened);
+            assert!(
+                !o.is_error && o.text.ends_with("A alert dialog waits: \"Saved\" (browser_dialog answers it)."),
+                "{name}: {o:?}"
+            );
+            assert!(began.elapsed() < Duration::from_secs(5), "{name} waited");
+            let d = call(&b, &ctx, "browser_dialog", json!({"accept": true})).await;
+            assert!(!d.is_error, "{d:?}");
+            fake.event(
+                json!({"method": "Page.javascriptDialogClosed", "sessionId": session, "params": {"result": true}}),
+            );
+            fake.release(method);
+            fake.answer("Echo.sync", json!({}));
+            let live = b.running().await.expect("live");
+            live.cdp.call(None, "Echo.sync", json!({}), super::super::LIMIT).await.expect("sync");
+        }
     }
 
     #[tokio::test]
@@ -1799,7 +1996,7 @@ mod tests {
         call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
         let session = fake.session_at("https://example.com/").expect("session");
         fake.event(json!({"method": "Network.requestWillBeSent", "sessionId": session, "params": {"requestId": "L1",
-            "type": "XHR", "request": {"method": "POST", "url": "https://example.com/login",
+            "type": "XHR", "request": {"method": "POST", "url": "https://example.com/login?api_key=placeholder-5&next=/",
             "headers": {"Cookie": "sid=placeholder-1; theme=dark", "Authorization": "Bearer placeholder-2",
                         "Content-Type": "application/x-www-form-urlencoded"},
             "postData": "user=ann&password=placeholder-3"}}}));
@@ -1810,6 +2007,7 @@ mod tests {
         let live = b.running().await.expect("live");
         live.cdp.call(None, "Echo.sync", json!({}), super::super::LIMIT).await.expect("sync");
         let n = call(&b, &ctx, "browser_network", json!({"filter": "login"})).await;
+        assert!(n.text.contains("/login?api_key=(hidden)&next=/") && !n.text.contains("placeholder-"), "{}", n.text);
         let number = n.text.lines().nth(1).and_then(|l| l.strip_prefix('#')).and_then(|l| l.split(' ').next());
         let r =
             call(&b, &ctx, "browser_request", json!({"n": number.expect("listed").parse::<u64>().expect("n")})).await;
