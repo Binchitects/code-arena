@@ -384,6 +384,9 @@ Sections used:
 - A safe run whose undumpable process hands what it holds to a child and ends, again and again, is stopped at the
   first look that finds one hiding; before, only one seen hiding twice in a row was, so such a chain held deleted
   files and `memfd`s past the scratch folder's 1 GiB unseen.
+- A safe run that closes a folder in its scratch folder (takes away the permission to list it) is stopped, as one
+  past the folder's 1 GiB is: what it wrote there was not counted. Such folders are opened up again before the
+  scratch folder is emptied, removed at the session's end or swept, which each failed on them, leaving them behind.
 
 ## v0.8.1 (2026-12-04)
 

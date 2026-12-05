@@ -31,7 +31,9 @@ Safe and full runs each have their own interpreter: what one defines the other d
   not counted (its memory limit bounds it). A living process of it that hides what it holds open from Code Arena
   (it makes itself undumpable, `prctl(PR_SET_DUMPABLE, 0)`, which the processes it starts inherit) is taken as over
   the limit at the first look that finds it: the interpreter is stopped whole the same way. A process that is
-  ending (it has let its memory go) or a zombie hides nothing.
+  ending (it has let its memory go) or a zombie hides nothing. So is a folder in the scratch folder that the run
+  closes (takes away the permission to list it, or to look at what it lists), whose size cannot be told; Code
+  Arena gives such folders back to the person before it empties or removes the scratch folder.
 - **Its plots are kept in the project, as a full run's are.** Code Arena copies each one into `.code-arena/plots`
   (also in plan mode) and the result names it there: only a PNG of at most 20 MiB that really is in the scratch
   folder, never a link out of it, nor a pipe it names (Code Arena never waits on one). The file read is the one

@@ -99,6 +99,20 @@ pub fn try_lock(f: &std::fs::File) -> bool {
     r == 0
 }
 
+/// Gives a folder a contained program may have closed (its permissions taken away) back to its owner, who may then
+/// list it and remove what is in it (`0700`). A link is never followed: only a folder itself is changed.
+#[cfg(unix)]
+pub fn open_up(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    // SAFETY: fchmodat reads the path, a NUL-ended copy owned for the call, and touches no other memory. With
+    // AT_SYMLINK_NOFOLLOW it fails on a link instead of changing what the link names.
+    #[allow(unsafe_code)]
+    let r = unsafe { libc::fchmodat(libc::AT_FDCWD, path.as_ptr(), 0o700 as libc::mode_t, libc::AT_SYMLINK_NOFOLLOW) };
+    if r == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+}
+
 /// Opens a file a contained program named, to read: only a regular file, its last part not a link, and never
 /// waiting on what is not a file (a pipe it named would hold the opener until something writes it).
 #[cfg(unix)]
@@ -215,6 +229,24 @@ mod tests {
         let out = cmd.output().expect("sh");
         let text = String::from_utf8_lossy(&out.stdout);
         assert_eq!(text.lines().collect::<Vec<_>>(), ["4096", "32", "0", "held"], "{text}");
+    }
+
+    /// A closed folder is opened up to its owner; a link is not followed.
+    #[test]
+    fn a_closed_folder_is_opened_up_and_a_link_is_not_followed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("dir");
+        let (closed, file, link) = (dir.path().join("c"), dir.path().join("f"), dir.path().join("l"));
+        std::fs::create_dir(&closed).expect("dir");
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).expect("close");
+        std::fs::write(&file, "x").expect("write");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        std::os::unix::fs::symlink(&file, &link).expect("link");
+        open_up(&closed).expect("opened up");
+        assert_eq!(std::fs::metadata(&closed).expect("dir").permissions().mode() & 0o777, 0o700);
+        // Linux refuses to change a link; macOS changes the link's own mode. Neither changes what it names.
+        let _ = open_up(&link);
+        assert_eq!(std::fs::metadata(&file).expect("file").permissions().mode() & 0o777, 0o644, "what it names");
     }
 
     /// A file named by a contained program is opened only where it is a regular file: a pipe is refused at once

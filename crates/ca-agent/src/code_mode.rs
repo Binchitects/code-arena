@@ -961,6 +961,9 @@ pub enum Over {
     /// (`prctl(PR_SET_DUMPABLE, 0)`, which the processes it starts inherit), so its open files are not Code Arena's
     /// to read.
     Hid,
+    /// A folder in its scratch folder could not be listed, or what it lists looked at: the run took away their
+    /// permissions, so what they hold could not be counted.
+    Closed,
 }
 
 /// A safe interpreter's watch on its scratch folder, from its start to its end (between calls too, while threads or
@@ -995,16 +998,15 @@ impl Watch {
                 let looked = tokio::task::spawn_blocking(move || {
                     let leader = w.lock().ok().and_then(|w| w.group);
                     let held = leader.map(held_deleted).unwrap_or_default();
-                    (leader, folder_size(&f, most).saturating_add(held.bytes), held.hidden)
+                    (leader, folder_size(&f, most).map(|s| s.saturating_add(held.bytes)), held.hidden)
                 })
                 .await;
                 let Ok((leader, size, hidden)) = looked else { continue };
-                let why = if size > most {
-                    Over::Grew(size)
-                } else if !hidden.is_empty() {
-                    Over::Hid
-                } else {
-                    continue;
+                let why = match size {
+                    None => Over::Closed,
+                    Some(size) if size > most => Over::Grew(size),
+                    _ if !hidden.is_empty() => Over::Hid,
+                    _ => continue,
                 };
                 if let Ok(mut w) = whole.lock() {
                     // Only the interpreter it looked at, not yet waited for: once it is, its id may be another's.
@@ -1482,8 +1484,9 @@ pub struct SafeCode {
     /// What its runs' plots kept in the project weigh together: at most [`SESSION_PLOTS_BYTES`].
     plots_kept: u64,
     kernel: Option<Kernel>,
-    /// The session's own folder, which no run sees: the scratch folder (`work`) in it, and its lock.
-    folder: Option<tempfile::TempDir>,
+    /// The session's own folder, which no run sees: the scratch folder (`work`) in it, and its lock. After the
+    /// interpreter (fields are dropped in order), so that nothing of the run is left to change it as it is removed.
+    folder: Option<Removed>,
     /// The lock that says the folder is this session's, held while it lives (a folder no session holds is swept).
     #[cfg(unix)]
     _lock: Option<std::fs::File>,
@@ -1548,9 +1551,9 @@ impl SafeCode {
                     rt.spawn_blocking(move || sweep(&place));
                 }
             }
-            self.folder = Some(d);
+            self.folder = Some(Removed(d));
         }
-        let d = self.folder.as_ref().map(|d| d.path().to_path_buf()).unwrap_or_default();
+        let d = self.folder.as_ref().map(|d| d.0.path().to_path_buf()).unwrap_or_default();
         Ok(std::fs::canonicalize(&d).unwrap_or(d))
     }
 
@@ -1597,9 +1600,42 @@ pub fn sweep(place: &Path) {
             Err(_) => m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 24 * 3600),
         };
         if gone {
+            open_up(&dir);
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
+}
+
+/// A session's own folder, removed with the session: what its runs closed in it opened up first.
+struct Removed(tempfile::TempDir);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        open_up(self.0.path());
+    }
+}
+
+/// Gives the folders in `dir`, and itself, back to their owner where a run took their permissions away (`0700`),
+/// from the top down (what is in a closed folder is found once it is open), so that they can be listed and removed.
+/// Links are not followed. Nothing elsewhere: only Unix's permissions keep their owner out.
+fn open_up(dir: &Path) {
+    #[cfg(unix)]
+    {
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            if !std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            let _ = ca_pty::contain::open_up(&d);
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    todo.push(e.path());
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 /// The most a safe run's scratch folder may hold, with what its processes hold open of files deleted from it: an
@@ -1613,29 +1649,42 @@ pub const SHM_MOST: u64 = 256 * 1024 * 1024;
 const SCRATCH_EVERY: Duration = Duration::from_millis(500);
 
 /// What a folder holds, its links not followed: each file's size and a block for every entry (so that many empty
-/// files count too); once past `most`, what was counted so far.
-fn folder_size(dir: &Path, most: u64) -> u64 {
+/// files count too); once past `most`, what was counted so far. `None` where a folder in it cannot be listed, or
+/// what it lists cannot be looked at (a run took away their permissions): what they hold cannot be counted. What
+/// is gone meanwhile (a run removes its own files as it goes) counts nothing.
+fn folder_size(dir: &Path, most: u64) -> Option<u64> {
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let mut total = 0u64;
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+        let entries = match std::fs::read_dir(&d) {
+            Ok(entries) => entries,
+            Err(e) if gone(&e) => continue,
+            Err(_) => return None,
+        };
+        for e in entries {
+            let m = match e.and_then(|e| std::fs::symlink_metadata(e.path()).map(|m| (e.path(), m))) {
+                Ok(m) => m,
+                Err(e) if gone(&e) => continue,
+                Err(_) => return None,
+            };
             total = total.saturating_add(4096);
-            if m.is_dir() {
-                todo.push(e.path());
+            if m.1.is_dir() {
+                todo.push(m.0);
             } else {
-                total = total.saturating_add(m.len());
+                total = total.saturating_add(m.1.len());
             }
             if total > most {
-                return total;
+                return Some(total);
             }
         }
     }
-    total
+    Some(total)
 }
 
-/// Empties a scratch folder: what is in it goes, its links not followed.
+/// Empties a scratch folder: what is in it goes, its links not followed, folders a run closed opened up first.
 fn empty(dir: &Path) {
+    open_up(dir);
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
         let _ = match std::fs::symlink_metadata(&p) {
@@ -1898,8 +1947,12 @@ impl Agent {
         // holds more already) is emptied, and the run starts in a new interpreter: nothing is refused for good.
         if let Some(dir) = &scratch {
             let d = dir.clone();
-            let held = tokio::task::spawn_blocking(move || folder_size(&d, most)).await.unwrap_or(0);
-            if let Some(why) = was_over.or((held > most).then_some(Over::Grew(held))) {
+            let held = tokio::task::spawn_blocking(move || folder_size(&d, most)).await.unwrap_or(Some(0));
+            let found = match held {
+                None => Some(Over::Closed),
+                Some(held) => (held > most).then_some(Over::Grew(held)),
+            };
+            if let Some(why) = was_over.or(found) {
                 kernel = None;
                 let d = dir.clone();
                 let _ = tokio::task::spawn_blocking(move || empty(&d)).await;
@@ -1908,6 +1961,10 @@ impl Agent {
                         format!("Its scratch folder had grown past its {} MiB ({} MiB)", most >> 20, size >> 20)
                     }
                     Over::Hid => "One of its processes had hidden from Code Arena what it held open".to_string(),
+                    Over::Closed => {
+                        "A folder in its scratch folder had been closed to Code Arena (its permissions taken away)"
+                            .to_string()
+                    }
                 };
                 anew = format!(
                     "({had}: the interpreter was stopped and the folder emptied. This is a new interpreter, and what the earlier calls made is gone.)\n"
@@ -2027,6 +2084,9 @@ impl Agent {
             )),
             Some(Over::Hid) => text.push_str(
                 "\n[one of its processes hid what it held open (it made itself undumpable), so what it kept on disk could not be counted: the interpreter was stopped and the folder emptied]",
+            ),
+            Some(Over::Closed) => text.push_str(
+                "\n[it closed a folder in its scratch folder to Code Arena (took away its permissions), so what it held could not be counted: the interpreter was stopped and the folder emptied]",
             ),
             None => {}
         }
@@ -2429,6 +2489,85 @@ mod tests {
             "a live session's, one being made, another's"
         );
         drop(live);
+    }
+
+    /// Whether a folder's permissions keep its owner out here: not for root (the builder image's own test run), where
+    /// the tests of folders a run closed say they skipped.
+    #[cfg(unix)]
+    fn permissions_hold(test: &str) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("dir");
+        let closed = dir.path().join("closed");
+        std::fs::create_dir(&closed).expect("dir");
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0)).expect("close");
+        let hold = std::fs::read_dir(&closed).is_err();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).expect("open");
+        if !hold {
+            said(&format!("SKIPPED {test}: a folder's permissions do not keep this user (root) out"));
+        }
+        hold
+    }
+
+    /// A folder a run closed (its permissions taken away) is not counted as empty: its size cannot be told. It is
+    /// emptied all the same, swept where a session left it, and removed with the session.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_a_run_closed_cannot_be_counted_and_is_still_emptied_swept_and_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        if !permissions_hold("a_folder_a_run_closed_cannot_be_counted_and_is_still_emptied_swept_and_removed") {
+            return;
+        }
+        let mode = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).expect("mode");
+        let fill = |d: &Path| {
+            std::fs::create_dir_all(d.join("inner")).expect("dir");
+            std::fs::write(d.join("inner/big"), vec![0u8; 1024 * 1024]).expect("write");
+            std::fs::write(d.join("f"), "x").expect("write");
+        };
+        let data = tempfile::tempdir().expect("data");
+        let work = std::fs::canonicalize(data.path()).expect("data").join("work");
+        std::fs::create_dir(&work).expect("work");
+        // Written into but not listed (0300), neither (0000), listed but nothing in it looked at (0600).
+        for m in [0o300, 0o000, 0o600] {
+            let d = work.join("d");
+            fill(&d);
+            mode(&d, m);
+            assert_eq!(folder_size(&work, u64::MAX), None, "{m:o}");
+            empty(&work);
+            assert_eq!(std::fs::read_dir(&work).expect("work").count(), 0, "{m:o}: emptied");
+        }
+        // Read-only (0500): counted, and emptied.
+        fill(&work.join("d"));
+        mode(&work.join("d/inner"), 0o500);
+        mode(&work.join("d"), 0o500);
+        assert!(folder_size(&work, u64::MAX).is_some_and(|s| s > 1024 * 1024));
+        empty(&work);
+        assert_eq!(std::fs::read_dir(&work).expect("work").count(), 0, "read-only: emptied");
+        // The scratch folder itself.
+        fill(&work.join("d"));
+        mode(&work.join("d"), 0);
+        mode(&work, 0);
+        assert_eq!(folder_size(&work, u64::MAX), None);
+        empty(&work);
+        assert_eq!(std::fs::read_dir(&work).expect("work").count(), 0, "itself: emptied");
+
+        // Left behind by a session: swept.
+        let place = std::fs::canonicalize(data.path()).expect("data").join("safe");
+        let left = place.join(format!("{SAFE_PREFIX}left"));
+        fill(&left.join("work/d"));
+        std::fs::write(left.join("lock"), "").expect("its lock, no longer held");
+        mode(&left.join("work/d"), 0);
+        mode(&left.join("work"), 0);
+        sweep(&place);
+        assert!(!left.exists(), "swept");
+        // The session's own: removed when it ends.
+        let mut session = SafeCode { place: Some(place.clone()), ..SafeCode::default() };
+        let scratch = session.scratch().expect("scratch");
+        let folder = scratch.parent().expect("its folder").to_path_buf();
+        fill(&scratch.join("d"));
+        mode(&scratch.join("d/inner"), 0);
+        mode(&scratch.join("d"), 0o300);
+        drop(session);
+        assert!(!folder.exists(), "removed with the session");
     }
 
     /// A safe run is refused before it is asked where there is no sandbox to contain it; nothing else is.
@@ -3071,7 +3210,7 @@ mod tests {
             matches!(k.over(), Some(Over::Grew(o)) if o > h.safe.most) && r.ended && !r.output.contains("wrote all"),
             "{r:?}"
         );
-        assert!(folder_size(&scratch, u64::MAX) < 60 * 1024 * 1024);
+        assert!(folder_size(&scratch, u64::MAX).is_some_and(|s| s < 60 * 1024 * 1024));
     }
 
     /// Waits until the kernel's watch stopped it (within `secs`): why.
@@ -3122,7 +3261,7 @@ mod tests {
         // Stopped: no writer is left, and what it wrote is bounded by what it may write before the watch looks.
         assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok("closed"), "the thread was stopped");
         let written = folder_size(&scratch, u64::MAX);
-        assert!(written < 100 * 1024 * 1024, "{written}");
+        assert!(written.is_some_and(|w| w < 100 * 1024 * 1024), "{written:?}");
     }
 
     /// A file deleted while the run holds it open is counted, and so is a `memfd`: no folder names them, but they
@@ -3227,6 +3366,30 @@ mod tests {
             assert_eq!(over, Some(Over::Hid), "{code}");
             assert!(ends(&mut k).await.is_some(), "{code}: the interpreter was stopped");
         }
+    }
+
+    /// A safe run that closes a folder in its scratch folder (takes away the permission to list it) and writes into
+    /// it is stopped: what the folder holds cannot be counted. The folder is emptied all the same.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_safe_run_that_closes_a_folder_is_stopped_and_its_folder_emptied() {
+        if !can_run_safe("a_safe_run_that_closes_a_folder_is_stopped_and_its_folder_emptied")
+            || !permissions_hold("a_safe_run_that_closes_a_folder_is_stopped_and_its_folder_emptied")
+        {
+            return;
+        }
+        let mut h = home();
+        h.safe.most = 8 * 1024 * 1024;
+        let scratch = h.safe.scratch().expect("scratch");
+        let mut k = h.start();
+        let code = "import os\nos.makedirs('d')\nos.chmod('d', 0o300)\nf = open('d/big', 'wb')\nf.write(b'x' * 20 * 1024 * 1024)\nf.close()\nprint('closed')";
+        let r = run(&mut k, code, 30).await;
+        assert!(r.ok && r.output.contains("closed"), "{r:?}");
+        let over = stopped_for_its_folder(&mut k, 30).await;
+        assert_eq!(over, Some(Over::Closed));
+        assert!(ends(&mut k).await.is_some(), "the interpreter was stopped");
+        empty(&scratch);
+        assert_eq!(std::fs::read_dir(&scratch).expect("scratch").count(), 0, "emptied");
     }
 
     /// A zombie a safe run leaves, and processes it starts and waits for again and again, hide nothing: their
