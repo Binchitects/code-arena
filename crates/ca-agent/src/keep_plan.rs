@@ -22,7 +22,8 @@ pub const LIST_REMINDER: &str = "(Code Arena: your checklist";
 const KEEP: &str =
     "Keep it current; one step doing; mark steps done as you finish them; a successful tool call is not the task done.";
 
-/// The calls that change the plan; one refused changes nothing, though the plan tool's refusal shows the plan.
+/// The calls that change the plan; one refused, or one that only reads it, changes nothing, though the plan tool's
+/// result shows the plan either way.
 const PLANS: [&str; 2] = ["plan", "run_steps"];
 /// The checklist's tick: its result shows the checklist.
 const TICK: &str = "checklist_check";
@@ -42,12 +43,20 @@ pub struct Ran {
     pub wrote: bool,
     /// A step's check ran in it, and was recorded on the plan.
     pub checked: bool,
+    /// The plan was changed while it ran (a call that only read it, or gave it back as it was, did not).
+    pub changed: bool,
 }
 
 impl Ran {
-    /// A call that ran, by its result; `checked`: a step's check was recorded while it ran.
-    pub fn of(name: &str, o: &ca_tools::Output, checked: bool) -> Ran {
-        Ran { name: name.into(), ran: true, error: o.is_error, wrote: !o.wrote.is_empty(), checked }
+    /// A call that ran, by its result; `checked`: a step's check was recorded while it ran; `changed`: the plan was
+    /// changed while it ran.
+    pub fn of(name: &str, o: &ca_tools::Output, checked: bool, changed: bool) -> Ran {
+        Ran { name: name.into(), ran: true, error: o.is_error, wrote: !o.wrote.is_empty(), checked, changed }
+    }
+
+    /// A reading call that ran: never work, whatever files it made (a screenshot, a trace).
+    pub fn read(name: &str, o: &ca_tools::Output, changed: bool) -> Ran {
+        Ran { wrote: false, ..Ran::of(name, o, false, changed) }
     }
 
     /// Work the plan should hear of: files written, or a step's check run. Reading, a command that is no step's
@@ -56,12 +65,13 @@ impl Ran {
         !BOOKKEEPING.contains(&self.name.as_str()) && (self.wrote || self.checked)
     }
 
-    /// It changed the plan.
+    /// It changed the plan: a call of the plan's that went well and left it other than it was.
     fn planned(&self) -> bool {
-        self.ran && !self.error && PLANS.contains(&self.name.as_str())
+        self.ran && !self.error && self.changed && PLANS.contains(&self.name.as_str())
     }
 
-    /// Its result shows the plan whole: a change made, or the plan tool's refusal (which says the plan as it was).
+    /// Its result shows the plan whole: a change made, or any call of the plan tool's that ran (one that read it,
+    /// gave it back as it was, or was refused says the plan as it is).
     fn shows_plan(&self) -> bool {
         self.planned() || (self.ran && self.name == "plan")
     }
@@ -294,6 +304,11 @@ mod tests {
         Ran { wrote: true, ..ok(name) }
     }
 
+    /// A call that went well and changed the plan.
+    fn changed(name: &str) -> Ran {
+        Ran { changed: true, ..ok(name) }
+    }
+
     #[test]
     fn a_reminder_names_the_open_items_doing_first_and_counts_the_rest() {
         let mut p = plan(&["done", "todo", "doing", "todo", "todo", "todo", "todo", "todo", "blocked"]);
@@ -409,7 +424,7 @@ mod tests {
         let none: &[PathBuf] = &[];
         let file = [PathBuf::from("/w/src/a.rs")];
         let mut k = Keeper::new(true, false);
-        k.step(&[ok("plan")]);
+        k.step(&[changed("plan")]);
         k.step(&[wrote("edit_file")]);
         let n = k.end(&open, &file).expect("sent back");
         assert!(n.contains("1 of 3 steps done, step 2 doing, 1 to do"), "{n}");
@@ -417,11 +432,11 @@ mod tests {
 
         // The plan brought up to date last: the turn ends.
         let mut k = Keeper::new(true, false);
-        k.step(&[wrote("edit_file"), ok("plan")]);
+        k.step(&[wrote("edit_file"), changed("plan")]);
         assert_eq!(k.end(&open, &file), None);
         // After the plan's change: reading, a goal's check, a tick or a command that is no step's check is not work.
         let mut k = Keeper::new(true, false);
-        k.step(&[wrote("edit_file"), ok("plan"), ok("checklist_check")]);
+        k.step(&[wrote("edit_file"), changed("plan"), ok("checklist_check")]);
         k.step(&[ok("read_file"), ok("grep")]);
         k.step(&[ok("goal_check")]);
         k.step(&[ok("run_shell")]);
@@ -431,16 +446,37 @@ mod tests {
         assert!(k.end(&open, &file).is_some(), "a step's check after the plan's change");
         // A refused change does not bring the plan up to date.
         let mut k = Keeper::new(true, false);
-        k.step(&[ok("plan"), wrote("edit_file")]);
-        k.step(&[Ran { error: true, ..ok("plan") }]);
+        k.step(&[changed("plan"), wrote("edit_file")]);
+        k.step(&[Ran { error: true, ..changed("plan") }]);
         assert!(k.end(&open, &file).is_some());
+        // Nor does reading it, or a call that gave it back as it was: in the same step as the work, or after it.
+        let mut k = Keeper::new(true, false);
+        k.step(&[changed("plan")]);
+        k.step(&[wrote("edit_file"), ok("plan")]);
+        assert!(k.end(&open, &file).is_some(), "the plan read after the work");
+        let mut k = Keeper::new(true, false);
+        k.step(&[changed("plan")]);
+        k.step(&[wrote("edit_file")]);
+        k.step(&[ok("plan")]);
+        assert!(k.end(&open, &file).is_some(), "the plan read in a step of its own");
+        let mut k = Keeper::new(true, false);
+        k.step(&[changed("plan")]);
+        k.step(&[wrote("edit_file")]);
+        k.step(&[ok("run_steps")]);
+        assert!(k.end(&open, &file).is_some(), "steps run that changed nothing");
+        // A reading call's files (a screenshot) are no work.
+        let mut k = Keeper::new(true, false);
+        k.step(&[changed("plan")]);
+        let shot = ca_tools::Output { wrote: vec![PathBuf::from("/w/shot.png")], ..ca_tools::Output::ok("Saved.") };
+        k.step(&[Ran::read("browser_screenshot", &shot, false)]);
+        assert_eq!(k.end(&open, &file), None, "looking is not working");
         // A turn that only read, the plan untouched: not its business.
         let mut k = Keeper::new(true, true);
         k.step(&[ok("read_file"), ok("run_shell")]);
         assert_eq!(k.end(&open, none), None);
         // Every step done or blocked; a plan for review; no plan.
         let mut k = Keeper::new(true, false);
-        k.step(&[ok("plan"), wrote("edit_file")]);
+        k.step(&[changed("plan"), wrote("edit_file")]);
         assert_eq!(k.end(&plan(&["done", "blocked"]), &file), None);
         let mut proposed = open.clone();
         proposed.review = Some(PROPOSED.into());

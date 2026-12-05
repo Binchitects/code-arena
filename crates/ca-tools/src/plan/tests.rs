@@ -120,6 +120,13 @@ async fn the_tool_proposes_in_plan_mode_and_reads_with_nothing() {
     PlanTool.run(json!({"steps": [{"number": 1, "status": "doing"}]}), &ctx).await;
     assert_eq!(*changed.lock().expect("n"), 1);
     assert_eq!(*begun.lock().expect("b"), vec![1]);
+    // Read, or given back as it was: no change is made or told.
+    let made = ctx.plan.changes();
+    for same in [json!({}), json!({"steps": []}), json!({"steps": [{"number": 1, "status": "doing"}]})] {
+        let o = PlanTool.run(same.clone(), &ctx).await;
+        assert!(!o.is_error && o.text.starts_with("Plan: T"), "{same}: {}", o.text);
+    }
+    assert_eq!((ctx.plan.changes(), *changed.lock().expect("n")), (made, 1));
     // A change refused: why, and the plan as it stands.
     let o = PlanTool.run(json!({"steps": [{"number": 9, "status": "done"}]}), &ctx).await;
     assert!(o.is_error);

@@ -1273,7 +1273,8 @@ impl Agent {
                     }
                 }
                 let ctx = self.ctx.clone();
-                // Each read's own time: they run at once, and end together.
+                // Each read's own time: they run at once, and end together. Whether the plan changed while each ran
+                // (the plan tool's change is made within one poll, so another read's is not taken for its own).
                 let runs = ready.iter().map(|(idx, m, t)| {
                     let mut ctx = ctx.clone();
                     ctx.call = Some(calls[*idx].id.clone());
@@ -1281,16 +1282,17 @@ impl Agent {
                     let args = m.args.clone();
                     async move {
                         let began = std::time::Instant::now();
+                        let changes = ctx.plan.changes();
                         let o = t.run(args, &ctx).await;
-                        (o, began.elapsed())
+                        (o, began.elapsed(), ctx.plan.changes() != changes)
                     }
                 });
                 let results = futures_util::future::join_all(runs).await;
-                for ((idx, m, t), (o, took)) in ready.into_iter().zip(results) {
+                for ((idx, m, t), (o, took, changed)) in ready.into_iter().zip(results) {
                     let subject = t.subject(&m.args);
                     let said = Call { id: &calls[idx].id, name: &m.name, subject: &subject, arguments: &m.args };
                     events.tool_end(&said, &o, took);
-                    ran.push(crate::keep_plan::Ran::of(&m.name, &o, false));
+                    ran.push(crate::keep_plan::Ran::read(&m.name, &o, changed));
                     let words = self.post_tool(&m.name, &m.args, &o, events).await;
                     self.push_result(&calls[idx], o, &words, mend::note(&m));
                 }
@@ -1351,14 +1353,19 @@ impl Agent {
                             let began = std::time::Instant::now();
                             let mut ctx = self.ctx.clone();
                             ctx.call = Some(call.id.clone());
-                            let checks = self.ctx.plan.checks();
+                            let (checks, changes) = (self.ctx.plan.checks(), self.ctx.plan.changes());
                             let o = if m.name == crate::code_mode::RUN_CODE {
                                 self.run_code(&call.id, &m.args, events).await
                             } else {
                                 tool.run(m.args.clone(), &ctx).await
                             };
                             events.tool_end(&said, &o, began.elapsed());
-                            ran.push(crate::keep_plan::Ran::of(&m.name, &o, self.ctx.plan.checks() != checks));
+                            let changed = self.ctx.plan.changes() != changes;
+                            ran.push(if kind == Kind::Read {
+                                crate::keep_plan::Ran::read(&m.name, &o, changed)
+                            } else {
+                                crate::keep_plan::Ran::of(&m.name, &o, self.ctx.plan.checks() != checks, changed)
+                            });
                             let words = self.post_tool(&m.name, &m.args, &o, events).await;
                             for w in &o.wrote {
                                 if !out.wrote.contains(w) {
@@ -3346,6 +3353,25 @@ mod tests {
         assert_eq!(p.steps[0].status, "doing", "the check, never run, still holds the step: {p:?}");
         assert!(last_text(&seen[4]).contains("Step 1 is done only once its check passed"), "{}", last_text(&seen[4]));
         assert!(last_text(&seen[4]).contains("The plan is as it was:\nPlan: Tidy"), "{}", last_text(&seen[4]));
+    }
+
+    #[tokio::test]
+    async fn a_plan_only_read_after_the_work_does_not_spare_the_turn_its_send_back() {
+        let (_s, mut a, _d, seen) = agent(
+            vec![
+                call("plan", OPEN_PLAN),
+                call("write_file", WRITE_X),
+                call("plan", "{}"),
+                say("Done.", "stop"),
+                say("Step 1 is still doing: the summary is not written.", "stop"),
+            ],
+            Mode::AutoEdit,
+        )
+        .await;
+        a.turn("tidy", &mut Quiet).await.expect("turn");
+        let seen = seen.lock().expect("lock").clone();
+        assert_eq!(seen.len(), 5, "sent back once");
+        assert!(last_text(&seen[4]).contains("make the plan match the work"), "{}", last_text(&seen[4]));
     }
 
     #[tokio::test]

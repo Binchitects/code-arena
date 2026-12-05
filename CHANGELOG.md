@@ -378,6 +378,7 @@ Sections used:
   to its end and follows on, or, read back, to where it was read, however late what is above it is laid out. A box
   that takes the keys while no turn runs (an Edit box under a long answer) stays seen until the thread grows. Going
   to a quote's answer the thread moves to still keeps the person there; one already in view leaves it following.
+- A plan only read after the work no longer spares the turn its send-back; a browser screenshot is not taken for work.
 
 ## v0.8.1 (2026-12-04)
 
