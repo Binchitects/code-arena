@@ -346,6 +346,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for word in ((ANSWER + "\n\n") * 40).split(" "):
                 ev({"content": word + " "})
             ev({}, "stop")
+        elif "dev server" in text:
+            # A link to the machine's own dev server (on an SSH host, the window opens it through a forward).
+            ev({"content": "The dev server is up at [http://localhost:8765/](http://localhost:8765/)."})
+            ev({}, "stop")
         elif "build" in text:
             ev({"content": "Building; it takes a while."})
             steps = "for i in 1 2 3 4 5 6 7 8; do echo compiling part $i; sleep 1; done; echo built"

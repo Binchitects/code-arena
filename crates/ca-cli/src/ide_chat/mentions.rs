@@ -31,7 +31,7 @@ pub fn whole(path: &str, home: Option<&Path>) -> PathBuf {
 }
 
 /// The folder a path names, listed as the reply says it.
-fn list(path: &str, files: bool, home: Option<&Path>) -> Value {
+pub(crate) fn list(path: &str, files: bool, home: Option<&Path>) -> Value {
     let dir = whole(path, home);
     let mut reply = json!({
         "type": "folders",

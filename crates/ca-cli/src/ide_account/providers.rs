@@ -285,7 +285,11 @@ async fn remove(ctx: &mut Ctx<'_>, name: &str) -> Result<(), String> {
 /// faces told: `settings_changed` as it changed, and `providers`.
 async fn refresh(ctx: &mut Ctx<'_>, allowed: Option<bool>) {
     match Connection::load(&ctx.app.paths.credentials_file(), ctx.app.settings.env()) {
-        Ok(c) => ctx.app.connection = c,
+        Ok(mut c) => {
+            // The run's own connection: a key a window forwarded stays in it (`remote_face`).
+            crate::remote_face::forwarded_key(&mut c);
+            ctx.app.connection = c;
+        }
         Err(e) => ctx.sh.say(&format!("The providers could not be read again: {e}")),
     }
     let own = if allowed == Some(false) { Vec::new() } else { ctx.app.providers() };

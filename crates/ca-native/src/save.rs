@@ -301,9 +301,15 @@ pub fn discarded(ui: Ui, path: &str, send: &Send) {
 }
 
 /// Whether the texts not saved are kept aside for the next start: hot exit is on, and the session that keeps them
-/// is there (once it has stopped, what is sent reaches nobody).
+/// is there (once it has stopped, or while the link to its host is down, what is sent reaches nobody).
 fn hot_exit(ui: Ui) -> bool {
-    settings::now(ui, "files.hotExit", None) != "off" && !crate::banners::session_stopped(ui)
+    settings::now(ui, "files.hotExit", None) != "off" && !cut_off(ui)
+}
+
+/// Whether what the window sends reaches no session now: it has stopped, or the window is on a host whose link is
+/// down.
+fn cut_off(ui: Ui) -> bool {
+    crate::banners::session_stopped(ui) || crate::remote::link_down(ui)
 }
 
 /// Hot exit: the text of each tab not saved that changed since it was last kept aside, sent to be kept.
@@ -420,13 +426,23 @@ fn exit_saving(ui: Ui, send: &Send) {
         quit(ui, send);
         return;
     }
-    if crate::banners::session_stopped(ui) {
+    if cut_off(ui) {
         let what = match dirty.as_slice() {
             [one] => format!("your changes to {}", name_of(one)),
             _ => format!("your changes to {} files", dirty.len()),
         };
-        dialog::ask(&format!("Code Arena's session has stopped: {what} cannot be saved."))
-            .detail("Copy what you want to keep before you exit.")
+        let (title, detail) = match crate::remote::host(ui).filter(|_| !crate::banners::session_stopped(ui)) {
+            Some(host) => (
+                format!("The link to {host} is down: {what} cannot be saved."),
+                "Wait for it to connect again (or Reconnect), or copy what you want to keep before you exit.",
+            ),
+            None => (
+                format!("Code Arena's session has stopped: {what} cannot be saved."),
+                "Copy what you want to keep before you exit.",
+            ),
+        };
+        dialog::ask(&title)
+            .detail(detail)
             .kind(dialog::Kind::Warning)
             .button("Exit Without Saving")
             .destructive()
@@ -930,6 +946,28 @@ mod tests {
         dialog::choose(ui, 0);
         assert!(of(&asked, "backup").is_empty() && of(&asked, "save").is_empty() && of(&asked, "quit").is_empty());
         assert!(ui.state::<Saves>().left.get_untracked(), "Exit Without Saving");
+    }
+
+    #[test]
+    fn while_the_link_to_the_host_is_down_nothing_is_kept_aside_and_exit_says_the_changes_cannot_be_saved() {
+        let (ui, send, asked) = window();
+        ui.take(&json!({"type": "remote_link", "host": "dev@box", "state": "up"}), &send);
+        ui.take(&json!({"type": "file", "path": "a.rs", "text": "one\n", "modified": 5}), &send);
+        type_in(ui, "a.rs", "x");
+        ui.take(&json!({"type": "remote_link", "host": "dev@box", "state": "lost", "retry_in": 4}), &send);
+        back_up(ui);
+        assert!(of(&asked, "backup").is_empty(), "it would reach no session");
+        exit(ui, &send);
+        // Not closed on the process's `bye`: the person is asked first.
+        assert!(dialog::is_open(ui));
+        assert!(of(&asked, "quit").is_empty());
+        dialog::choose(ui, 1);
+        assert!(!ui.state::<Saves>().left.get_untracked(), "cancelled: the window stays, its text with it");
+        // Once the link is up again, Exit keeps it aside and quits as it does on this computer.
+        ui.take(&json!({"type": "remote_link", "host": "dev@box", "state": "up"}), &send);
+        exit(ui, &send);
+        assert_eq!(of(&asked, "backup").len(), 1);
+        assert_eq!(of(&asked, "quit").len(), 1);
     }
 
     #[test]

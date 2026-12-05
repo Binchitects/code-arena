@@ -561,6 +561,7 @@ version = "0.8.1"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
+ "ca-core",
  "ca-settings",
  "ca-themes",
  "chrono",

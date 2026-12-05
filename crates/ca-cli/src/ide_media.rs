@@ -191,7 +191,7 @@ fn media(side: &Side, path: &str, with_data: bool) -> Value {
 }
 
 /// The system's own program for a file started on it, as the page's "open with the system" is.
-fn system_open(real: &Path) -> Result<(), String> {
+pub(crate) fn system_open(real: &Path) -> Result<(), String> {
     let (program, mut args): (&str, Vec<std::ffi::OsString>) = if cfg!(target_os = "macos") {
         ("open", vec![])
     } else if cfg!(windows) {

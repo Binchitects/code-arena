@@ -1449,7 +1449,9 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
         let (post, out) = (drv.post.clone(), out.clone());
         tokio::spawn(async move {
             let Some(first) = asked.recv().await else { return };
-            if native {
+            // A driver of a window across a link quits at once: its window would not hear `stop_asked` in time (a
+            // TERM there is the host going; a take-over is a USR1, `remote_face`'s).
+            if native && !crate::remote_face::serving() {
                 send(&out, json!({"type": "stop_asked"}));
                 std::thread::spawn(move || {
                     std::thread::sleep(STOP_ASKED_END);

@@ -33,6 +33,8 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
         "CONTEXT7_API_KEY",
         "Context7's key, for mcp.context7 (optional: without one it answers at a lower rate); never printed",
     ),
+    ("CODE_ARENA_SSH", "the ssh program SSH hosts are reached with, when it is not the system's ssh"),
+    ("CODE_ARENA_REMOTE_BUILDS", "a folder of static builds to upload to SSH hosts, looked in first"),
 ];
 
 /// The variable that names the usage log.

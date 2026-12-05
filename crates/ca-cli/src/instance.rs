@@ -19,6 +19,10 @@
 //! An IDE that started without the guard (another holder was there) does not take it up later when that holder
 //! ends: `code-arena pet` then finds no IDE, and a launch on its folder opens a window of its own, until it is
 //! opened again.
+//!
+//! A window on an SSH host holds a guard of its own besides, one for each host and folder it answers for
+//! ([`Keys`]: `ide-ssh-HASH.instance`, HASH that of `ssh://host/folder`): a launch on the same host and folder
+//! raises it whatever window holds `ide.instance` (the PET's alone).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -147,7 +151,11 @@ fn read(file: &Path) -> Option<Holder> {
 /// A native launch on `folder` (as the system names it, made absolute): told to the holder when it works there and
 /// the launch is a new session (`new`), else the guard taken when no holder answers.
 pub fn claim(data: &Path, folder: &Path, new: bool, heard: impl Fn(Verb) + Send + Sync + 'static) -> Claim {
-    let file = data.join(FILE);
+    claim_at(data, &data.join(FILE), folder, new, heard)
+}
+
+fn claim_at(data: &Path, file: &Path, folder: &Path, new: bool, heard: impl Fn(Verb) + Send + Sync + 'static) -> Claim {
+    let file = file.to_path_buf();
     let folder = folder.display().to_string();
     if let Some(h) = read(&file) {
         let verb = if new && h.folder == folder { Verb::Show } else { Verb::Ping };
@@ -161,6 +169,76 @@ pub fn claim(data: &Path, folder: &Path, new: bool, heard: impl Fn(Verb) + Send 
             crate::log::line(&format!("the IDE's guard was not taken: {e}"));
             Claim::Elsewhere
         }
+    }
+}
+
+/// The guard's file of a window on an SSH host for `key` (`ssh://host/folder`).
+fn keyed_file(data: &Path, key: &Path) -> PathBuf {
+    use sha2::Digest;
+    let hash: String = sha2::Sha256::digest(key.display().to_string().as_bytes())
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    data.join(format!("ide-ssh-{hash}.instance"))
+}
+
+/// What a window on an SSH host is told by a launch on a host and folder it answers for.
+pub type Heard = Arc<dyn Fn(Verb) + Send + Sync>;
+
+/// The guards a window on an SSH host holds, one per host and folder it answers for (its folder, and `~` while
+/// that is the host's home).
+pub struct Keys {
+    data: PathBuf,
+    heard: Heard,
+    held: Mutex<Vec<(PathBuf, Guard)>>,
+}
+
+/// What a launch on a host and folder found.
+pub enum KeyClaim {
+    /// No window answers for it: this one does now.
+    Held(Keys),
+    /// One does, and was told to come to the front.
+    Shown,
+    /// One does and the launch takes up a session (it runs on its own), or the guard could not be taken.
+    Elsewhere,
+}
+
+/// A launch of a window on an SSH host on `key` (`ssh://host/folder`): told to the window that answers for it when
+/// the launch is a new session (`new`), else its guard taken.
+pub fn claim_key(data: &Path, key: &Path, new: bool, heard: Heard) -> KeyClaim {
+    let h = heard.clone();
+    match claim_at(data, &keyed_file(data, key), key, new, move |v| h(v)) {
+        Claim::Held(g) => {
+            KeyClaim::Held(Keys { data: data.to_path_buf(), heard, held: Mutex::new(vec![(key.to_path_buf(), g)]) })
+        }
+        Claim::Shown => KeyClaim::Shown,
+        Claim::Elsewhere => KeyClaim::Elsewhere,
+    }
+}
+
+impl Keys {
+    /// The keys this window answers for now: the guards of the others let go, those of the new taken when no
+    /// other window holds them.
+    pub fn keep(&self, keys: &[PathBuf]) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        held.retain(|(k, _)| keys.contains(k));
+        for k in keys {
+            if held.iter().any(|(h, _)| h == k) {
+                continue;
+            }
+            let h = self.heard.clone();
+            // Asked as a session taken up asks: a window that answers for it is pinged, never raised.
+            if let Claim::Held(g) = claim_at(&self.data, &keyed_file(&self.data, k), k, false, move |v| h(v)) {
+                held.push((k.clone(), g));
+            }
+        }
+    }
+
+    /// The keys it holds now.
+    #[cfg(test)]
+    pub fn held(&self) -> Vec<PathBuf> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, _)| k.clone()).collect()
     }
 }
 

@@ -238,27 +238,33 @@ fn run(ui: Ui, send: &Send, a: &Account, act: Act) {
     }
 }
 
-const SIGN_IN_TITLE: &str = "Sign In to Arena";
+/// The sign-in's title, which names the host in a window on one (its session signs in there).
+fn sign_in_title() -> String {
+    match crate::remote::host_now() {
+        Some(h) => format!("Sign In to Arena on {h}"),
+        None => "Sign In to Arena".into(),
+    }
+}
 
 /// The address, the user name, the password; then the driver signs in.
 fn sign_in(ui: Ui, send: &Send) {
     let a = state(ui).account.get_untracked();
     let send = send.clone();
     let needed = |what: &'static str| move |v: &str| v.trim().is_empty().then(|| format!("{what} is needed."));
-    quick::input(SIGN_IN_TITLE)
+    quick::input(&sign_in_title())
         .placeholder("https://arena.example.com")
         .prompt("The Arena's address")
         .value(if a.url.is_empty() { &a.host } else { &a.url })
         .validate(needed("The address"))
         .open(ui, move |url| {
             let Some(url) = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()) else { return };
-            quick::input(SIGN_IN_TITLE)
+            quick::input(&sign_in_title())
                 .placeholder("User name")
                 .prompt(&format!("Your user name on {url}"))
                 .validate(needed("A user name"))
                 .open(ui, move |user| {
                     let Some(user) = user.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()) else { return };
-                    quick::input(SIGN_IN_TITLE)
+                    quick::input(&sign_in_title())
                         .placeholder("Password")
                         .prompt(&format!("{user}'s password"))
                         .password()
@@ -280,7 +286,7 @@ fn ask_code(ui: Ui, send: &Send, user: String, error: Option<&str>) {
         Some(e) => format!("{e} Try another code, from your authenticator app or a recovery code."),
         None => "The code from your authenticator app, or a recovery code".to_string(),
     };
-    quick::input(SIGN_IN_TITLE)
+    quick::input(&sign_in_title())
         .placeholder("Code")
         .prompt(&prompt)
         .validate(|v| v.trim().is_empty().then(|| "A code is needed.".into()))

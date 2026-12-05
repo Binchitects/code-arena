@@ -497,10 +497,11 @@ pub fn register(ui: Ui, _send: &Send) {
 
     crate::layers::add(crate::layers::Place::Over, "confetti", 70, |ui, _| confetti_layer(ui));
 
-    // The window's title: the folder's name and the app's, as VS Code's "${rootName} · Code Arena".
+    // The window's title: the folder's name and the app's, as VS Code's "${rootName} · Code Arena" (with
+    // "[SSH: host]" in a window on a host).
     let folder = ui.folder;
     ui.scope.create_effect(move |last: Option<String>| {
-        let title = window_title(&folder.get());
+        let title = window_title(&folder.get(), crate::remote::host(ui).as_deref());
         if last.as_ref() != Some(&title) {
             floem::action::set_window_title(title.clone());
         }
@@ -595,10 +596,12 @@ const MNEMONICS: [(&str, &str); 8] = [
     ("H", "help"),
 ];
 
-/// The window's title for a folder.
-pub fn window_title(folder: &str) -> String {
+/// The window's title for a folder, of an SSH host's when `host`.
+pub fn window_title(folder: &str, host: Option<&str>) -> String {
+    let on = host.map(|h| format!(" [SSH: {h}]")).unwrap_or_default();
     match folder.trim_end_matches('/').rsplit('/').next().filter(|n| !n.is_empty()) {
-        Some(name) => format!("{name} \u{b7} Code Arena"),
+        Some(name) => format!("{name}{on} \u{b7} Code Arena"),
+        None if !on.is_empty() => format!("{} \u{b7} Code Arena", on.trim_start()),
         None => "Code Arena".into(),
     }
 }
@@ -689,9 +692,12 @@ mod tests {
 
     #[test]
     fn the_title_is_the_folders_name_and_the_apps() {
-        assert_eq!(window_title("/tmp/work"), "work \u{b7} Code Arena");
-        assert_eq!(window_title("/tmp/work/"), "work \u{b7} Code Arena");
-        assert_eq!(window_title(""), "Code Arena");
+        assert_eq!(window_title("/tmp/work", None), "work \u{b7} Code Arena");
+        assert_eq!(window_title("/tmp/work/", None), "work \u{b7} Code Arena");
+        assert_eq!(window_title("", None), "Code Arena");
+        // A window on an SSH host says which, as VS Code's.
+        assert_eq!(window_title("/srv/app", Some("dev@box")), "app [SSH: dev@box] \u{b7} Code Arena");
+        assert_eq!(window_title("", Some("dev@box")), "[SSH: dev@box] \u{b7} Code Arena");
     }
 
     #[test]

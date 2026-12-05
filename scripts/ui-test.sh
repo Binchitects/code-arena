@@ -21,8 +21,10 @@
 # by default), so a build to measure stays apart from the debug build; UI_MEMORY (6g, say) is a limit on the
 # container's memory, swap included, so a window that grows without end is killed (the container's memory.events
 # says so) instead of taking the machine's memory; UI_PROJECT=heck (at start) opens a real crate, heck, instead of the
-# small project (scripts/ui/journey.sh); UI_IMAGE names another image than code-arena-gui, and UI_SANDBOX=1 (at
-# start) lets bubblewrap make its sandbox in the container, for run_code's safe runs (see scripts/in-builder.sh).
+# small project (scripts/ui/journey.sh); UI_IMAGE names another image than code-arena-gui; UI_SANDBOX=1 (at
+# start) lets bubblewrap make its sandbox in the container, for run_code's safe runs (see scripts/in-builder.sh);
+# UI_ENV ('NAME=value ...', at start and restart) is more of the window's environment:
+# CODE_ARENA_SSH=/src/scripts/ui/fake-ssh FAKE_SSH_HOME=/tmp/host makes SSH hosts this container.
 #
 # To see that a change left the window as it was: scripts/ui/tour.sh takes a picture at each step of a fixed tour
 # (run it on the build before the change and on the one after), and scripts/ui/compare.py compares two tours.
@@ -53,7 +55,7 @@ open_window() {
   docker exec -d -e DISPLAY=:99 -w /tmp/work "$name" sh -c 'echo $$ >/tmp/app.pid; exec env -u CARGO_TARGET_DIR SHELL=/bin/bash \
     CODE_ARENA_HOME=/tmp/home ARENA_URL=https://arena.example ARENA_API_KEY=sk-test-only \
     ARENA_GATEWAY_URL=http://127.0.0.1:18733 ARENA_MODEL=qwen NO_PROXY=127.0.0.1 NO_COLOR=1 RUST_BACKTRACE=1 \
-    '"$skia"' FONTCONFIG_FILE=/src/scripts/ui/fonts.conf XDG_RUNTIME_DIR=/tmp \
+    '"$skia"' FONTCONFIG_FILE=/src/scripts/ui/fonts.conf XDG_RUNTIME_DIR=/tmp '"${UI_ENV:-}"' \
     /src/'"${UI_BIN:-target/debug/code-arena}"' ide >/tmp/app.log 2>&1'
   i=0
   until inside '[ -n "'"$main"'" ]'; do
@@ -109,5 +111,5 @@ case $cmd in
   sh) inside "$1" ;;
   log) inside 'cat /tmp/app.log' ;;
   stop) docker rm -f "$name" >/dev/null ;;
-  *) sed -n '2,29p' "$0"; exit 2 ;;
+  *) sed -n '2,30p' "$0"; exit 2 ;;
 esac

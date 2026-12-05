@@ -91,6 +91,7 @@ mod projects_view;
 mod prose;
 mod providers;
 mod quick_modes;
+mod remote;
 mod review;
 mod run_debug;
 mod run_plain;

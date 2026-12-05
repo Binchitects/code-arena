@@ -253,7 +253,13 @@ async fn signed_in(ctx: &mut Ctx<'_>, s: PasswordSignIn, url: String, user: Stri
         Ok(k) => k,
         Err(e) => return refused(ctx, &url, &user, &format!("Signed in, but no key could be made: {e}")),
     };
-    let mut conn = match kept_as(&ctx.app.connection, &url, key.clone()) {
+    // What the host keeps, not the key a window forwarded for this run (which is never written here).
+    let before = if crate::remote_face::key_is_forwarded() {
+        Connection::load(&ctx.app.paths.credentials_file(), &ca_settings::Env::default()).unwrap_or_default()
+    } else {
+        ctx.app.connection.clone()
+    };
+    let mut conn = match kept_as(&before, &url, key.clone()) {
         Ok(c) => c,
         Err(e) => return refused(ctx, &url, &user, &e),
     };
@@ -265,15 +271,35 @@ async fn signed_in(ctx: &mut Ctx<'_>, s: PasswordSignIn, url: String, user: Stri
     if let Err(e) = conn.save(&ctx.app.paths.credentials_file()) {
         return refused(ctx, &url, &user, &format!("Signed in, but the key could not be kept: {e}"));
     }
+    // The person's choice on this host: the forwarded key is not put back over it.
+    crate::remote_face::forget_forwarded();
     ctx.app.connection = conn;
     taken_up_again(ctx).await;
     send(&ctx.drv.out, json!({"type": "sign_in", "status": "ok", "error": null, "url": url, "user": user}));
     tell_account(ctx.drv.out.clone(), ctx.app.connection.url.clone(), ctx.drv.arena.clone());
 }
 
-/// Signed out as `code-arena logout` does: Arena told, the key forgotten here whatever it said.
+/// Signed out as `code-arena logout` does: Arena told, the key forgotten here whatever it said. On a host whose run
+/// uses the key a window forwarded, that key is forgotten for this run alone (it is its computer's, never revoked
+/// from here), and the host's own login, if it has one, is left as it is and taken up again.
 async fn sign_out(ctx: &mut Ctx<'_>) {
     let mut error = None;
+    let file = ctx.app.paths.credentials_file();
+    if crate::remote_face::key_is_forwarded() {
+        crate::remote_face::forget_forwarded();
+        match Connection::load(&file, ctx.app.settings.env()) {
+            Ok(own) => ctx.app.connection = own,
+            Err(e) => {
+                error = Some(format!("The host's own login could not be read from {}: {e}", file.display()));
+                ctx.app.connection.api_key = None;
+                ctx.app.connection.account = None;
+            }
+        }
+        taken_up_again(ctx).await;
+        send(&ctx.drv.out, json!({"type": "signed_out", "revoked": false, "error": error}));
+        tell_account(ctx.drv.out.clone(), ctx.app.connection.url.clone(), ctx.drv.arena.clone());
+        return;
+    }
     let revoked = match ctx.drv.arena.clone().filter(ArenaClient::has_key) {
         None => false,
         Some(a) => match a.sign_out().await {
@@ -285,7 +311,6 @@ async fn sign_out(ctx: &mut Ctx<'_>) {
             }
         },
     };
-    let file = ctx.app.paths.credentials_file();
     let kept = Connection::load(&file, &ca_settings::Env::default()).and_then(|mut c| {
         c.api_key = None;
         c.account = None;

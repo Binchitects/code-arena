@@ -61,6 +61,11 @@ mod log;
 mod loops;
 mod plugins;
 mod projects;
+mod remote;
+mod remote_face;
+// The window's side of a host is the native window's.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+mod remote_window;
 mod run;
 mod schedules;
 mod servers;
@@ -199,6 +204,17 @@ enum Command {
         /// This folder in Arena's Code Studio too, while this runs (needs code-arena login); opens no browser here.
         #[arg(long)]
         connect: bool,
+        /// The native window on an SSH host (user@host[:port], or a Host of ~/.ssh/config), through the system's ssh
+        /// and your keys; -C names the host's folder. The host needs this version of Code Arena: the window offers
+        /// to upload it to a Linux host.
+        #[arg(long, value_name = "HOST", conflicts_with_all = ["browser", "connect", "port"])]
+        ssh: Option<String>,
+        /// The driver of a window on another computer, spoken to over stdin and stdout (what --ssh starts on the host).
+        #[arg(long, hide = true, conflicts_with_all = ["browser", "connect", "port", "ssh"])]
+        stdio: bool,
+        /// With --stdio: the window's folder picker only, no session.
+        #[arg(long, hide = true, requires = "stdio")]
+        folders: bool,
     },
     /// Your agents in Arena (Agent Studio, 8.1 on): list, run NAME [TEXT…] [--field K=V]… (waits for its answer).
     Agents {
@@ -382,13 +398,25 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             // A timer of the system's goes in the system's own home, whatever CODE_ARENA_HOME says.
             schedules::command(&app.paths.config, dirs::home_dir().as_deref(), &cwd, &args)
         }
-        Some(Command::Ide { browser, port, no_open, connect }) => {
+        Some(Command::Ide { browser, port, no_open, connect, ssh, stdio, folders }) => {
             let (opts, resume) = (cli_opts(&cli_common), resume_of(&cli_common));
             if log::open(&app.paths.data).is_some() {
                 log::on_panic();
                 if let Some(k) = &app.connection.api_key {
                     log::hide(k.expose());
                 }
+            }
+            // The host's side of a window elsewhere: stdout is the protocol's from here on (`remote_face`).
+            if stdio {
+                return remote_face::run(&mut app, opts, resume, folders).await;
+            }
+            #[cfg(feature = "native")]
+            if let Some(host) = ssh {
+                return remote_window::window(&app, &host, &opts, resume).await;
+            }
+            #[cfg(not(feature = "native"))]
+            if ssh.is_some() {
+                anyhow::bail!("This Code Arena was built without its native window, which --ssh opens.");
             }
             #[cfg(feature = "native")]
             if !browser && port.is_none() && !no_open && !connect {
@@ -415,6 +443,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                     instance::Claim::Held(g) => (Some(g), true),
                     instance::Claim::Elsewhere => (None, false),
                 };
+                // What is this computer's to do (the SSH hosts) is done beside the driver, not by it.
+                let send = remote_window::local(remote_window::Ctx::of(&app), to_driver.clone(), to_ui.clone());
                 let args = ide::IdeArgs { opts, resume, face: ide::Face::Native { from_ui, to_ui } };
                 let (ended, driver_ended) = std::sync::mpsc::channel::<()>();
                 std::thread::spawn(move || {
@@ -432,8 +462,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
                         Err(e) => eprintln!("code-arena could not start the session: {e}"),
                     }
                 });
-                let quit = to_driver.clone();
-                tokio::task::block_in_place(|| ca_native::launch(ca_native::Hub { send: to_driver, recv, pet }));
+                let quit = to_driver;
+                tokio::task::block_in_place(|| ca_native::launch(ca_native::Hub { send, recv, pet }));
                 // No window is left to show: the next launch holds the guard itself (the driver let it go at Exit).
                 drop(guard);
                 // The window has gone, on the driver's `bye` or without it (it waited no longer, or was closed another

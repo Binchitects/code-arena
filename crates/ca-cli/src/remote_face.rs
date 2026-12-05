@@ -1,0 +1,741 @@
+//! `code-arena ide --stdio`: the IDE's driver for a window on another computer, which speaks to it over the standard
+//! input and output that `ssh` joins to it (`remote.rs` is the window's side). The window's messages come in as
+//! JSON, one a line, and the session's go out the same way: the very messages the in-process window speaks.
+//!
+//! The standard output is the protocol's alone. Before anything runs, the process's own output (fd 1) is moved to a
+//! descriptor of its own that no program it starts inherits, and fd 1 is pointed at the standard error: a line a
+//! tool, a server, a hook or a library prints goes to stderr, never into the window's messages. The standard input
+//! is taken the same way, and fd 0 is the null device, so a program the session starts reads nothing of them.
+//!
+//! The first line each way is the hello, `{"type": "remote_hello", "protocol": N, "version": V}`: the window and
+//! the driver each refuse the other when their protocol or version differ (`remote_refused{error}` and an exit),
+//! with words that say which is which. The window's hello may carry `arena{url, key, gateway}`, the Arena key it
+//! forwards to this host (an opt-in of the person's, per host): it is used for this run only, in memory, never
+//! written down, and kept out of the log. The driver's hello says its home folder (`home`).
+//!
+//! `--folders` (the window's remote folder picker): no session; `folders{path, files, key}` and
+//! `recent_folders{key}` are answered as the session answers them, until the window goes.
+//!
+//! One driver runs a session at a time. A driver holds a lock of the data folder's `drivers/` for the session it
+//! runs (`SESSION.lock`, its process in it), moved whenever its `state` names another. A link may drop with its
+//! driver left running on the host (a network gone, a computer asleep: the host's sshd hears no end); a driver that
+//! is to run a session another holds (`--resume`, `--continue`, a session opened in the window) asks that one to
+//! stop (a USR1, which none but a take-over sends) and waits for its lock, or refuses with words (`remote_refused`)
+//! when it does not end in time. The driver asked to stop tells its window it was taken over (`remote_refused`,
+//! [`TAKEN_UP`]), so the window waits for the person rather than taking the session back by itself. A TERM is
+//! another matter (the host going, sshd stopping): the driver quits, and its window connects again by itself.
+//! What a driver ends with (`quit`, its input's end, a TERM) is never a stop of another's.
+
+use std::io::{BufRead, Write};
+
+use serde_json::{Value, json};
+
+/// The messages' protocol: one more whenever a window and a driver of different numbers could not work together.
+pub const PROTOCOL: u64 = 1;
+/// The hello's name.
+pub const HELLO: &str = "remote_hello";
+/// How many lines a side reads before it gives up on the other's hello (a host's login may print some first).
+pub const MOST_BEFORE_HELLO: usize = 200;
+
+/// A side's hello: its protocol and version, and what else it says (`home`, `arena`).
+pub fn hello(protocol: u64, version: &str, mut extra: Value) -> Value {
+    let mut v = json!({"type": HELLO, "protocol": protocol, "version": version});
+    if let (Some(o), Some(more)) = (v.as_object_mut(), extra.as_object_mut()) {
+        o.append(more);
+    }
+    v
+}
+
+/// Whether `line` is a hello.
+pub fn is_hello(line: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    (v["type"] == HELLO).then_some(v)
+}
+
+/// The other side's hello checked against ours: why they cannot work together, said for `who` reads it ("window"
+/// or "driver") and naming each side.
+pub fn check(theirs: &Value, protocol: u64, version: &str, we_are: &str, they_are: &str) -> Result<(), String> {
+    let their_protocol = theirs["protocol"].as_u64().unwrap_or(0);
+    let their_version = theirs["version"].as_str().unwrap_or("?");
+    if their_protocol == protocol && their_version == version {
+        return Ok(());
+    }
+    Err(format!(
+        "The {they_are} runs Code Arena {their_version} (protocol {their_protocol}) and the {we_are} Code Arena \
+         {version} (protocol {protocol}): they do not work together. Both must be the same version."
+    ))
+}
+
+/// Reads lines until the other side's hello (lines before it, a host's banner say, are passed over): the hello, or
+/// why there is none.
+pub fn read_hello(input: &mut impl BufRead) -> Result<Value, String> {
+    let mut line = String::new();
+    for _ in 0..MOST_BEFORE_HELLO {
+        line.clear();
+        match input.read_line(&mut line) {
+            Ok(0) => return Err("it ended before it said hello".into()),
+            Ok(_) => {
+                if let Some(v) = is_hello(&line) {
+                    return Ok(v);
+                }
+            }
+            Err(e) => return Err(format!("it could not be read: {e}")),
+        }
+    }
+    Err(format!("it said {MOST_BEFORE_HELLO} lines and no hello"))
+}
+
+/// One message as a line of the protocol.
+pub fn write_line(out: &mut impl Write, text: &str) -> std::io::Result<()> {
+    out.write_all(text.as_bytes())?;
+    out.write_all(b"\n")
+}
+
+/// The window's hello when it forwarded the Arena key: the connection read again (a project's settings, a session
+/// taken up, the providers changed) is given it again, for this run alone, until the person signs in or out here.
+static FORWARDED: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+
+fn forwarded() -> std::sync::MutexGuard<'static, Option<Value>> {
+    FORWARDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The forwarded key, if any, applied to a connection just read that becomes the run's own (`App::load`, the
+/// providers read again). Never to one read to be changed and written back: the key is not kept on the host.
+pub fn forwarded_key(connection: &mut ca_settings::Connection) {
+    if let Some(theirs) = forwarded().as_ref() {
+        take_key(connection, theirs);
+    }
+}
+
+/// Whether the run's Arena key is the one the window forwarded (a sign-out here forgets it, and does not revoke
+/// the key of the window's computer).
+pub fn key_is_forwarded() -> bool {
+    forwarded().is_some()
+}
+
+/// The person signed in or out on the host: the forwarded key is not put back over their choice.
+pub fn forget_forwarded() {
+    *forwarded() = None;
+}
+
+/// Whether this process is the driver of a window on another computer (`--stdio`).
+static SERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process is the driver of a window on another computer: a TERM quits it at once (its window,
+/// across a link, would not hear `stop_asked` before it goes), and a session it takes up is taken over ([`take_up`]).
+pub fn serving() -> bool {
+    SERVING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a message's line says it is of `kind` near its start (its `type` is its first field, or second after
+/// `to_face`), read as bytes: the rest of a long line is not looked at. For lines this program wrote; a line of
+/// another's may say its type anywhere.
+pub fn begins_as(line: &str, kind: &str) -> bool {
+    let head = &line.as_bytes()[..line.len().min(64)];
+    const TYPE: &[u8] = b"\"type\":\"";
+    head.windows(TYPE.len()).position(|w| w == TYPE).is_some_and(|at| {
+        let rest = &head[at + TYPE.len()..];
+        rest.strip_prefix(kind.as_bytes()).is_some_and(|r| r.first() == Some(&b'"'))
+    })
+}
+
+/// The lock of the driver that runs a session (see the module's words).
+pub struct Driving {
+    pub session: String,
+    #[cfg(unix)]
+    _held: nix::fcntl::Flock<std::fs::File>,
+    #[cfg(not(unix))]
+    _held: std::fs::File,
+}
+
+/// How long a driver that was asked to stop is waited for: it quits at once, and ends by itself [`TAKEN_UP_END`]
+/// after it was asked at the latest.
+pub const TAKE_OVER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long a driver asked to stop by a take-over is given to end as `quit` ends it, before its process ends.
+const TAKEN_UP_END: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// What a driver whose session another window took up says to its window as it ends (`remote_refused`).
+pub const TAKEN_UP: &str = "Another window took this session up on the host: Reconnect takes it back here.";
+
+/// The lock's file of `session`: its id as it is when it is a plain word, else its SHA-256.
+fn driver_file(data: &std::path::Path, session: &str) -> std::path::PathBuf {
+    let plain = !session.is_empty()
+        && session.len() <= 128
+        && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let name = if plain {
+        session.to_string()
+    } else {
+        use sha2::Digest;
+        sha2::Sha256::digest(session.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    };
+    data.join("drivers").join(format!("{name}.lock"))
+}
+
+/// The lock of `session`, when no other driver holds it; this process's number written in it.
+pub fn drive(data: &std::path::Path, session: &str) -> std::io::Result<Option<Driving>> {
+    use std::io::{Seek, Write as _};
+    let file = driver_file(data, session);
+    std::fs::create_dir_all(file.parent().unwrap_or(data))?;
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    let mut held = {
+        use nix::fcntl::{Flock, FlockArg};
+        match Flock::lock(open.open(&file)?, FlockArg::LockExclusiveNonblock) {
+            Ok(held) => held,
+            Err((_, nix::errno::Errno::EWOULDBLOCK)) => return Ok(None),
+            Err((_, e)) => return Err(std::io::Error::from(e)),
+        }
+    };
+    #[cfg(not(unix))]
+    let mut held = {
+        // Opened shared with nobody: while it is open, another process's open of it fails (a sharing violation).
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARING_VIOLATION: i32 = 32;
+        match open.share_mode(0).open(&file) {
+            Ok(f) => f,
+            Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    };
+    held.set_len(0)?;
+    held.rewind()?;
+    held.write_all(std::process::id().to_string().as_bytes())?;
+    Ok(Some(Driving { session: session.to_string(), _held: held }))
+}
+
+/// The process that holds `session`'s lock, as its file says. Read only while the lock is held by another: a number
+/// left in a free one names nobody.
+#[cfg(unix)]
+fn holder(data: &std::path::Path, session: &str) -> Option<i32> {
+    std::fs::read_to_string(driver_file(data, session)).ok()?.trim().parse().ok().filter(|p| *p > 0)
+}
+
+/// `session` taken over for this driver: the driver that runs it now (whose link dropped unheard, or whose window
+/// is another's) asked to stop and waited for, `within` at most. Why not, in the window's words, when it did not
+/// end.
+pub fn take_over(data: &std::path::Path, session: &str, within: std::time::Duration) -> Result<Driving, String> {
+    let end = std::time::Instant::now() + within;
+    #[cfg(unix)]
+    let mut asked = None;
+    loop {
+        match drive(data, session) {
+            Ok(Some(d)) => return Ok(d),
+            Ok(None) => {}
+            Err(e) => return Err(format!("The session's lock could not be taken on this host: {e}")),
+        }
+        // Never this process: a lock of its own is not another driver's.
+        #[cfg(unix)]
+        if asked.is_none()
+            && let Some(pid) = holder(data, session).filter(|p| u32::try_from(*p).ok() != Some(std::process::id()))
+        {
+            use nix::sys::signal::{Signal, kill};
+            let _ = kill(nix::unistd::Pid::from_raw(pid), Signal::SIGUSR1);
+            asked = Some(pid);
+        }
+        if std::time::Instant::now() >= end {
+            #[cfg(unix)]
+            let who = asked.map(|p| format!(" (process {p})")).unwrap_or_default();
+            #[cfg(not(unix))]
+            let who = String::new();
+            return Err(format!(
+                "The session is still run on this host by another driver{who}, which did not end when asked: \
+                 Reconnect asks it again."
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The session a `state` line names, read without the rest of it.
+fn session_of(line: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Head {
+        session: Option<String>,
+    }
+    serde_json::from_str::<Head>(line).ok()?.session.filter(|s| !s.is_empty())
+}
+
+/// The locks a driver holds: the session it runs, and the one it is taking up while a switch is prepared. Kept by
+/// the driver until it has ended (not by the writer of its lines, which ends first when the link's output fails),
+/// and moved by that writer as the session changes.
+pub type Held = std::sync::Arc<std::sync::Mutex<Vec<Driving>>>;
+
+fn locked(held: &Held) -> std::sync::MutexGuard<'_, Vec<Driving>> {
+    held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// This process's data folder and locks, while it serves a window ([`take_up`]).
+static DRIVER: std::sync::OnceLock<(std::path::PathBuf, Held)> = std::sync::OnceLock::new();
+
+/// `session`, about to be taken up in place of the one run now (a session opened in the window), made this
+/// driver's: the driver that runs it asked to stop first. Whether its lock was taken now (false: this process
+/// serves no window, or holds it already); why not, in the window's words.
+pub fn take_up(session: &str) -> Result<bool, String> {
+    let Some((data, held)) = DRIVER.get() else { return Ok(false) };
+    if locked(held).iter().any(|d| d.session == session) {
+        return Ok(false);
+    }
+    let d = take_over(data, session, TAKE_OVER_WAIT)?;
+    locked(held).push(d);
+    Ok(true)
+}
+
+/// A session [`take_up`] took that was not taken up after all: its lock let go.
+pub fn let_go(session: &str) {
+    if let Some((_, held)) = DRIVER.get() {
+        locked(held).retain(|d| d.session != session);
+    }
+}
+
+/// What a driver says to its window when the session its `state` names is run by another driver all the same.
+pub const RUN_TWICE: &str =
+    "Another window on this host runs this session as well, and both write it: close one of them.";
+
+/// The lock a driver holds follows the session its `state` lines name: the others let go, that one taken when no
+/// other driver holds it. One that does is said to the window ([`RUN_TWICE`], a `notice`: the line returned), once
+/// for that session.
+pub fn follow_session(data: std::path::PathBuf, held: Held) -> impl FnMut(&str) -> Option<String> + Send {
+    let mut told = None::<String>;
+    move |line: &str| {
+        if !begins_as(line, "state") {
+            return None;
+        }
+        let s = session_of(line)?;
+        let mut held = locked(&held);
+        if held.iter().any(|d| d.session == s) {
+            held.retain(|d| d.session == s);
+            return None;
+        }
+        held.clear();
+        match drive(&data, &s) {
+            Ok(Some(d)) => held.push(d),
+            Ok(None) if told.as_deref() != Some(s.as_str()) => {
+                crate::log::line(&format!("the session {s} is run by another driver of this host as well"));
+                told = Some(s);
+                return Some(json!({"type": "notice", "text": RUN_TWICE}).to_string());
+            }
+            Ok(None) => {}
+            Err(e) => crate::log::line(&format!("the session {s}'s lock: {e}")),
+        }
+        None
+    }
+}
+
+/// The Arena key a window forwarded: applied to this run's connection, in memory, and kept out of the log.
+pub fn take_key(connection: &mut ca_settings::Connection, theirs: &Value) {
+    let a = &theirs["arena"];
+    let Some(key) = a["key"].as_str().filter(|k| !k.is_empty()) else { return };
+    crate::log::hide(key);
+    connection.api_key = Some(ca_core::Secret::new(key));
+    if let Some(url) = a["url"].as_str().filter(|u| !u.is_empty()) {
+        connection.url = Some(url.trim_end_matches('/').to_string());
+    }
+    if let Some(g) = a["gateway"].as_str().filter(|g| !g.is_empty()) {
+        connection.gateway = Some(g.to_string());
+    }
+}
+
+/// The protocol's input and output, taken from the process (see the module's words): what is read and written
+/// from now on, while fd 0 is the null device and fd 1 the standard error.
+#[cfg(unix)]
+fn take_stdio() -> std::io::Result<(std::fs::File, std::fs::File)> {
+    use std::os::fd::AsFd;
+    // `try_clone_to_owned` duplicates with close-on-exec: no program started from here has them.
+    let input = std::io::stdin().as_fd().try_clone_to_owned()?;
+    let output = std::io::stdout().as_fd().try_clone_to_owned()?;
+    let null = std::fs::File::open("/dev/null")?;
+    nix::unistd::dup2_stdin(null.as_fd()).map_err(std::io::Error::from)?;
+    nix::unistd::dup2_stdout(std::io::stderr().as_fd()).map_err(std::io::Error::from)?;
+    Ok((std::fs::File::from(input), std::fs::File::from(output)))
+}
+
+/// Elsewhere (a Windows host): the process's own input and output, with what a program it starts writes left to it.
+#[cfg(not(unix))]
+fn take_stdio() -> std::io::Result<(Box<dyn std::io::Read + Send>, Box<dyn Write + Send>)> {
+    Ok((Box::new(std::io::stdin()), Box::new(std::io::stdout())))
+}
+
+/// The window's lines become its messages to the driver (as the in-process window's face, 0); its end, or one
+/// that cannot be read, is `quit`.
+pub fn lines_in(input: impl BufRead, to_driver: tokio::sync::mpsc::UnboundedSender<(u64, Value)>) {
+    for line in input.lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(&line) {
+            Ok(v) if v.is_object() => {
+                if to_driver.send((0, v)).is_err() {
+                    return;
+                }
+            }
+            _ => crate::log::line("the window sent a line that is not a message: passed over"),
+        }
+    }
+    let _ = to_driver.send((0, json!({"type": "quit"})));
+}
+
+/// The session's messages (those for this face) become lines, flushed whenever none waits; a message the line
+/// fell behind on is `behind` (the window asks for the state again). A write that fails (the link went) is `quit`.
+/// `seen` is shown each message first, and may give a line to say after it.
+pub fn lines_out(
+    mut from_driver: tokio::sync::broadcast::Receiver<String>,
+    out: impl Write,
+    to_driver: tokio::sync::mpsc::UnboundedSender<(u64, Value)>,
+    mut seen: impl FnMut(&str) -> Option<String>,
+) {
+    use tokio::sync::broadcast::error::RecvError;
+    let mut out = std::io::BufWriter::with_capacity(64 * 1024, out);
+    loop {
+        let text = match from_driver.blocking_recv() {
+            Ok(text) if !ca_server::is_for(&text, 0) => continue,
+            Ok(text) => text,
+            Err(RecvError::Lagged(_)) => json!({"type": "behind"}).to_string(),
+            Err(RecvError::Closed) => break,
+        };
+        let after = seen(&text);
+        let wrote = write_line(&mut out, &text)
+            .and_then(|()| after.map_or(Ok(()), |a| write_line(&mut out, &a)))
+            .and_then(|()| if from_driver.is_empty() { out.flush() } else { Ok(()) });
+        if wrote.is_err() {
+            let _ = to_driver.send((0, json!({"type": "quit"})));
+            return;
+        }
+    }
+    let _ = out.flush();
+}
+
+/// `--folders`: the window's folder picker answered, with no session, until the window goes.
+pub fn folders(input: impl BufRead, mut out: impl Write, data: &std::path::Path, home: Option<&std::path::Path>) {
+    for line in input.lines() {
+        let Ok(line) = line else { break };
+        let Ok(m) = serde_json::from_str::<Value>(&line) else { continue };
+        let mut reply = match m["type"].as_str().unwrap_or("") {
+            "folders" => crate::ide_chat::mentions::list(m["path"].as_str().unwrap_or(""), m["files"] != false, home),
+            "recent_folders" => {
+                let items: Vec<Value> = crate::ide_folders::read(data)
+                    .into_iter()
+                    .filter(|f| std::path::Path::new(f).is_dir())
+                    .map(|f| json!({"path": f, "workspace": false}))
+                    .collect();
+                json!({"type": "recent_folders", "items": items, "home": home.map(|h| h.display().to_string())})
+            }
+            "quit" => break,
+            _ => continue,
+        };
+        if m["key"].is_string() || m["key"].is_number() {
+            reply["key"] = m["key"].clone();
+        }
+        if write_line(&mut out, &reply.to_string()).and_then(|()| out.flush()).is_err() {
+            break;
+        }
+    }
+}
+
+/// `code-arena ide --stdio`: this process's standard input and output taken for the protocol (see the module's
+/// words), then [`serve`]d.
+pub async fn run(
+    app: &mut crate::app::App,
+    opts: crate::session::Opts,
+    resume: crate::session::Resume,
+    folders_only: bool,
+) -> anyhow::Result<i32> {
+    let (input, output) = take_stdio()?;
+    serve(app, opts, resume, folders_only, input, output).await
+}
+
+/// The hello said and heard on `input` and `output`, then the folder picker (`folders_only`) or the IDE's session
+/// with them as its one face. A session to resume that this host never kept (the link dropped before anything was
+/// said in it) is begun anew.
+pub async fn serve(
+    app: &mut crate::app::App,
+    opts: crate::session::Opts,
+    resume: crate::session::Resume,
+    folders_only: bool,
+    input: impl std::io::Read + Send + 'static,
+    mut output: impl Write + Send + 'static,
+) -> anyhow::Result<i32> {
+    let mut input = std::io::BufReader::new(input);
+    let home = app.home.clone().or_else(dirs::home_dir);
+    let ours = hello(PROTOCOL, ca_core::VERSION, json!({"home": home.as_ref().map(|h| h.display().to_string())}));
+    write_line(&mut output, &ours.to_string()).and_then(|()| output.flush())?;
+    let theirs = tokio::task::block_in_place(|| read_hello(&mut input))
+        .map_err(|e| anyhow::anyhow!("the window's hello: {e}"))?;
+    let refuse = |mut output: Box<dyn Write>, e: String| -> anyhow::Result<i32> {
+        let _ = write_line(&mut output, &json!({"type": "remote_refused", "error": e}).to_string());
+        let _ = output.flush();
+        eprintln!("{e}");
+        Ok(2)
+    };
+    if let Err(e) = check(&theirs, PROTOCOL, ca_core::VERSION, "host", "window") {
+        return refuse(Box::new(output), e);
+    }
+    SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
+    // Heard before any lock is taken: a driver that holds one is always one a take-over can stop with words.
+    #[cfg(unix)]
+    let taken = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1()).ok();
+    // A session taken up (a link that dropped, the folder's latest) is this driver's alone: the one that runs it is
+    // stopped first.
+    let data = app.paths.data.clone();
+    let resume = match resume {
+        crate::session::Resume::Latest if !folders_only => {
+            latest(app, &opts).map_or(crate::session::Resume::Latest, crate::session::Resume::Id)
+        }
+        r => r,
+    };
+    let held = match &resume {
+        crate::session::Resume::Id(id) if !folders_only => {
+            match tokio::task::block_in_place(|| take_over(&data, id, TAKE_OVER_WAIT)) {
+                Ok(d) => vec![d],
+                Err(e) => return refuse(Box::new(output), e),
+            }
+        }
+        _ => Vec::new(),
+    };
+    if theirs["arena"]["key"].as_str().is_some_and(|k| !k.is_empty()) {
+        *forwarded() = Some(theirs.clone());
+    }
+    take_key(&mut app.connection, &theirs);
+    if folders_only {
+        let data = app.paths.data.clone();
+        tokio::task::block_in_place(|| folders(input, output, &data, home.as_deref()));
+        return Ok(0);
+    }
+    let resume = match resume {
+        crate::session::Resume::Id(id) if !kept(app, &id) => crate::session::Resume::New,
+        r => r,
+    };
+    let (to_driver, from_ui) = tokio::sync::mpsc::unbounded_channel();
+    let (to_ui, _) = tokio::sync::broadcast::channel::<String>(4096);
+    let recv = to_ui.subscribe();
+    let quit = to_driver.clone();
+    std::thread::spawn(move || lines_in(input, quit));
+    let quit = to_driver.clone();
+    let (wrote, written) = std::sync::mpsc::channel::<()>();
+    // The lock is let go once the session has ended here, not when the link's output fails (its writer ends then,
+    // while the session is still being stopped): a driver of the next link waits for this one's end.
+    let held: Held = std::sync::Arc::new(std::sync::Mutex::new(held));
+    let _ = DRIVER.set((data.clone(), held.clone()));
+    let seen = follow_session(data, held.clone());
+    std::thread::spawn(move || {
+        lines_out(recv, output, quit, seen);
+        let _ = wrote.send(());
+    });
+    // Another window took the session up: this one is told so, then the session ends as `quit` ends it (the process
+    // ends by itself a while later all the same, so its lock goes). Held weakly: the lines end with the session.
+    #[cfg(unix)]
+    if let Some(mut taken) = taken {
+        let (told, quit) = (to_ui.downgrade(), to_driver.downgrade());
+        tokio::spawn(async move {
+            if taken.recv().await.is_none() {
+                return;
+            }
+            crate::log::line("another window took the session up: this driver ends");
+            if let Some(t) = told.upgrade() {
+                let _ = t.send(json!({"type": "remote_refused", "error": TAKEN_UP}).to_string());
+            }
+            if let Some(q) = quit.upgrade() {
+                let _ = q.send((0, json!({"type": "quit"})));
+            }
+            std::thread::spawn(|| {
+                std::thread::sleep(TAKEN_UP_END);
+                std::process::exit(128 + 10);
+            });
+        });
+    }
+    drop(to_driver);
+    let args = crate::ide::IdeArgs { opts, resume, face: crate::ide::Face::Native { from_ui, to_ui } };
+    let code = crate::ide::run(app, args).await;
+    // `bye` and what came before it are written before the process ends (the driver's last senders go with it).
+    let _ = tokio::task::block_in_place(|| written.recv_timeout(std::time::Duration::from_secs(2)));
+    locked(&held).clear();
+    code
+}
+
+/// The folder's latest session on this host (`--continue`), as the session's preparing finds it.
+fn latest(app: &crate::app::App, opts: &crate::session::Opts) -> Option<String> {
+    let cwd = match &opts.cwd {
+        Some(c) => c.clone(),
+        None => std::env::current_dir().ok()?,
+    };
+    let folder = std::fs::canonicalize(cwd).ok()?;
+    crate::session::open_store(app).ok()?.latest(&folder.display().to_string()).ok()?.map(|s| s.id)
+}
+
+/// Whether this host keeps the session `id`.
+fn kept(app: &crate::app::App, id: &str) -> bool {
+    crate::session::open_store(app).is_ok_and(|s| s.summary(id).is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hello_is_found_after_a_hosts_banner_and_a_mismatch_names_both_sides() {
+        let ours = hello(PROTOCOL, "1.2.3", json!({"home": "/home/sara"}));
+        assert_eq!(ours["type"], HELLO);
+        assert_eq!(ours["home"], "/home/sara");
+        let text = format!("Welcome to the host!\n\n{ours}\n{{\"type\":\"state\"}}\n");
+        let mut input = std::io::Cursor::new(text.into_bytes());
+        let got = read_hello(&mut input).expect("hello");
+        assert_eq!(got, ours);
+        // What comes after the hello is left to be read.
+        let mut rest = String::new();
+        input.read_line(&mut rest).expect("rest");
+        assert_eq!(rest.trim(), "{\"type\":\"state\"}");
+
+        assert_eq!(check(&got, PROTOCOL, "1.2.3", "window", "host"), Ok(()));
+        let e = check(&got, PROTOCOL, "1.2.4", "window", "host").expect_err("versions differ");
+        assert_eq!(
+            e,
+            "The host runs Code Arena 1.2.3 (protocol 1) and the window Code Arena 1.2.4 (protocol 1): they do not \
+             work together. Both must be the same version."
+        );
+        let e = check(&got, PROTOCOL + 1, "1.2.3", "window", "host").expect_err("protocols differ");
+        assert!(e.contains("(protocol 1) and the window Code Arena 1.2.3 (protocol 2)"), "{e}");
+        assert!(read_hello(&mut std::io::Cursor::new(b"motd\n".to_vec())).is_err());
+    }
+
+    #[test]
+    fn the_windows_lines_are_its_messages_and_its_end_is_quit() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let text = "{\"type\":\"hello\"}\n\nnot json\n{\"type\":\"send\",\"text\":\"hi\"}\n";
+        lines_in(std::io::Cursor::new(text.as_bytes().to_vec()), tx);
+        let mut got = Vec::new();
+        while let Ok((face, m)) = rx.try_recv() {
+            assert_eq!(face, 0);
+            got.push(m["type"].as_str().unwrap_or("").to_string());
+        }
+        assert_eq!(got, ["hello", "send", "quit"]);
+    }
+
+    /// A writer the test reads back.
+    #[derive(Clone, Default)]
+    struct Shared(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("lock").extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_sessions_messages_for_this_face_are_lines_and_a_lag_is_behind() {
+        let (to_ui, _) = tokio::sync::broadcast::channel::<String>(2);
+        let recv = to_ui.subscribe();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        // Three into a channel of two: the first is lost, and the line says it fell behind.
+        to_ui.send(json!({"type": "a"}).to_string()).expect("a");
+        to_ui.send(ca_server::to_face(3, json!({"type": "for_another"})).to_string()).expect("b");
+        to_ui.send(ca_server::to_face(0, json!({"type": "mine"})).to_string()).expect("c");
+        drop(to_ui);
+        let out = Shared::default();
+        lines_out(recv, out.clone(), tx, |_| None);
+        let text = String::from_utf8(out.0.lock().expect("lock").clone()).expect("utf-8");
+        let kinds: Vec<String> = text
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).expect("json")["type"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(kinds, ["behind", "mine"]);
+    }
+
+    /// The output of a link that went.
+    struct Gone;
+
+    impl Write for Gone {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn a_driver_s_lock_is_kept_past_the_end_of_its_lines_until_the_driver_lets_it_go() {
+        let data = tempfile::tempdir().expect("data");
+        let held: Held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (to_ui, _) = tokio::sync::broadcast::channel::<String>(8);
+        let recv = to_ui.subscribe();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        to_ui.send(json!({"type": "state", "session": "s1"}).to_string()).expect("state");
+        // The state takes the session's lock; its line cannot be written: the driver is asked to quit.
+        lines_out(recv, Gone, tx, follow_session(data.path().to_path_buf(), held.clone()));
+        assert_eq!(rx.try_recv().expect("quit").1["type"], "quit");
+        // The writer has ended, the driver is still stopping its session: a driver of the next link must wait.
+        assert!(drive(data.path(), "s1").expect("lock").is_none(), "the lock went with the writer");
+        drop(held);
+        assert!(drive(data.path(), "s1").expect("lock").is_some(), "the driver's end lets it go");
+    }
+
+    #[test]
+    fn a_session_another_driver_runs_all_the_same_is_said_to_the_window() {
+        let data = tempfile::tempdir().expect("data");
+        let held: Held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut seen = follow_session(data.path().to_path_buf(), held.clone());
+        let state = |s: &str| json!({"type": "state", "session": s}).to_string();
+        assert_eq!(seen(&state("s1")), None);
+        // Another driver holds s2 (one that could not be stopped in time, say).
+        let other = drive(data.path(), "s2").expect("lock").expect("free");
+        let said = seen(&state("s2")).expect("said to the window");
+        let v: Value = serde_json::from_str(&said).expect("json");
+        assert_eq!((v["type"].as_str(), v["text"].as_str()), (Some("notice"), Some(RUN_TWICE)));
+        assert!(held.lock().expect("lock").is_empty(), "s1 was let go");
+        assert_eq!(seen(&state("s2")), None, "said once");
+        drop(other);
+        // A switch being prepared holds the next one beside the one run now; the state that names it keeps it alone.
+        assert_eq!(seen(&state("s1")), None);
+        take_over(data.path(), "s3", std::time::Duration::from_secs(1))
+            .map(|d| held.lock().expect("lock").push(d))
+            .expect("s3");
+        assert_eq!(held.lock().expect("lock").len(), 2);
+        assert_eq!(seen(&state("s3")), None);
+        let sessions: Vec<String> = held.lock().expect("lock").iter().map(|d| d.session.clone()).collect();
+        assert_eq!(sessions, ["s3"]);
+        assert!(drive(data.path(), "s1").expect("lock").is_some(), "s1 is free");
+    }
+
+    #[test]
+    fn the_folder_picker_lists_folders_and_says_the_key_again() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::create_dir(dir.path().join("app")).expect("app");
+        std::fs::write(dir.path().join("note.txt"), "x").expect("file");
+        let ask = json!({"type": "folders", "path": "~", "files": false, "key": "remote"}).to_string();
+        let input = format!("{ask}\n{{\"type\":\"recent_folders\",\"key\":7}}\n{{\"type\":\"quit\"}}\n{ask}\n");
+        let out = Shared::default();
+        folders(std::io::Cursor::new(input.into_bytes()), out.clone(), dir.path(), Some(dir.path()));
+        let text = String::from_utf8(out.0.lock().expect("lock").clone()).expect("utf-8");
+        let replies: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).expect("json")).collect();
+        assert_eq!(replies.len(), 2, "nothing is answered after quit: {text}");
+        assert_eq!(replies[0]["type"], "folders");
+        assert_eq!(replies[0]["key"], "remote");
+        assert_eq!(replies[0]["entries"], json!([{"name": "app", "dir": true}]));
+        assert_eq!(replies[1]["type"], "recent_folders");
+        assert_eq!(replies[1]["key"], 7);
+    }
+
+    #[test]
+    fn a_forwarded_key_is_this_runs_alone() {
+        let mut connection = ca_settings::Connection::default();
+        let theirs = hello(
+            PROTOCOL,
+            ca_core::VERSION,
+            json!({"arena": {"url": "https://arena.example/", "key": "sk-forwarded-test", "gateway": "http://g"}}),
+        );
+        take_key(&mut connection, &theirs);
+        assert_eq!(connection.url.as_deref(), Some("https://arena.example"));
+        assert_eq!(connection.api_key.as_ref().map(|k| k.expose()), Some("sk-forwarded-test"));
+        assert_eq!(connection.gateway.as_deref(), Some("http://g"));
+        // A hello without a key leaves the connection as it was.
+        let mut none = ca_settings::Connection::default();
+        take_key(&mut none, &hello(PROTOCOL, ca_core::VERSION, json!({})));
+        assert!(none.api_key.is_none() && none.url.is_none());
+    }
+}

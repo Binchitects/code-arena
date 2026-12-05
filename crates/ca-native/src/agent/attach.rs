@@ -9,9 +9,11 @@
 //!
 //! Under a question, the files that went with it: pictures as small pictures, the rest as chips.
 //!
-//! The session's messages (see `ide_attach.rs`): `attach{key, name, from}`, `attach_progress{key, pct}`,
+//! The session's messages (see `ide_attach.rs`): `attach{key, name, from, dropped?}`, `attach_progress{key, pct}`,
 //! `attached_file{key, id, name, size, kind, cut, thumb?}` or `{key, error}`, `attach_pick{key}` →
-//! `attach_picked{key, paths, error?}`, and `state.attach` / `attach_limits{arena, most_bytes}`.
+//! `attach_picked{key, paths, error?}`, and `state.attach` / `attach_limits{arena, most_bytes}`. A file dropped or
+//! pasted is sent `dropped` (in a window on an SSH host its process reads only those and the paths its own dialog
+//! gave); a pick's answer is taken once, for a pick this window asked for.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -139,6 +141,8 @@ struct Attach {
     next: RwSignal<u64>,
     /// This window's part of a key: another window's replies are not its.
     stamp: RwSignal<u64>,
+    /// The picks asked for whose answer has not come: an answer is taken once, and only for one of them.
+    picking: RwSignal<HashSet<String>>,
     /// Small pictures decoded, by the file's id in Arena, and those being decoded.
     pictures: RwSignal<HashMap<String, Rc<Picture>>>,
     decoding: RwSignal<HashSet<String>>,
@@ -157,6 +161,7 @@ impl crate::ext::State for Attach {
             note: s.create_rw_signal(String::new()),
             next: s.create_rw_signal(1),
             stamp: s.create_rw_signal(stamp),
+            picking: s.create_rw_signal(HashSet::new()),
             pictures: s.create_rw_signal(HashMap::new()),
             decoding: s.create_rw_signal(HashSet::new()),
         }
@@ -179,8 +184,9 @@ fn say_note(me: Attach, text: &str) {
     }
 }
 
-/// A file of this machine attached: sent up unless it is one too many or too large.
-pub fn add_path(ui: Ui, send: &Send, path: &Path) {
+/// A file of this machine attached: sent up unless it is one too many or too large. `dropped`: dropped on the box
+/// or pasted there by the person (not a pick's answer).
+pub fn add_path(ui: Ui, send: &Send, path: &Path, dropped: bool) {
     let me = ui.state::<Attach>();
     if !me.arena.get_untracked() {
         return;
@@ -202,7 +208,11 @@ pub fn add_path(ui: Ui, send: &Send, path: &Path) {
         Err(e) => up.error = Some(format!("It could not be read: {e}")),
     }
     if up.error.is_none() {
-        send(json!({"type": "attach", "key": key, "name": name, "from": path.to_string_lossy()}));
+        let mut m = json!({"type": "attach", "key": key, "name": name, "from": path.to_string_lossy()});
+        if dropped {
+            m["dropped"] = json!(true);
+        }
+        send(m);
     }
     me.uploads.update(|u| u.push(up));
 }
@@ -385,6 +395,9 @@ fn clip(ui: Ui, send: Send) -> impl IntoView {
     let button = container(icon("attach", 16.0))
         .on_click_stop(move |_| {
             let key = key_of(me, "pick");
+            me.picking.update(|p| {
+                p.insert(key.clone());
+            });
             send(json!({"type": "attach_pick", "key": key}));
         })
         .style(move |s| {
@@ -488,7 +501,7 @@ fn paste_key(ui: Ui, send: &Send, key: &Key, mods: Modifiers) -> bool {
         return false;
     }
     for f in files {
-        add_path(ui, send, &f);
+        add_path(ui, send, &f, true);
     }
     true
 }
@@ -510,7 +523,7 @@ pub fn register(_ui: Ui, _send: &Send) {
             .ready(|ui| ui.state::<Attach>().uploads.with(|u| !u.iter().any(Upload::busy)))
             .back(put_back),
     );
-    chat_bridge::on_drop(add_path);
+    chat_bridge::on_drop(|ui, send, path| add_path(ui, send, path, true));
     chat_bridge::on_key("attachments.paste", 5, paste_key);
 }
 
@@ -572,12 +585,12 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             true
         }
         "attach_picked" => {
-            if mine(me, key) {
+            if mine(me, key) && me.picking.try_update(|p| p.remove(key)) == Some(true) {
                 if let Some(e) = m["error"].as_str() {
                     say_note(me, e);
                 }
                 for p in m["paths"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                    add_path(ui, send, Path::new(p));
+                    add_path(ui, send, Path::new(p), false);
                 }
             }
             true
@@ -636,18 +649,19 @@ mod tests {
         let file = dir.join("notes.md");
         std::fs::write(&file, "# Notes").expect("as the test makes it");
         // No Arena: nothing is attached.
-        add_path(ui, &send, &file);
+        add_path(ui, &send, &file, true);
         assert!(said.borrow().is_empty());
         assert!(take(ui, &json!({"type": "attach_limits", "arena": true, "most_bytes": 4}), &send));
-        add_path(ui, &send, &file);
+        add_path(ui, &send, &file, true);
         let me = ui.state::<Attach>();
         assert_eq!(me.uploads.get_untracked()[0].error.as_deref(), Some("Larger than 4 B."));
         assert!(said.borrow().is_empty(), "too large: not sent");
         remove(ui, &me.uploads.get_untracked()[0].key);
         take(ui, &json!({"type": "state", "attach": {"arena": true, "most_bytes": 1024}}), &send);
-        add_path(ui, &send, &file);
+        add_path(ui, &send, &file, true);
         let key = said.borrow()[0]["key"].as_str().expect("as the test makes it").to_string();
         assert_eq!(said.borrow()[0]["from"], file.to_string_lossy().as_ref());
+        assert_eq!(said.borrow()[0]["dropped"], true);
         assert!(!chat_bridge::ready(ui) && !chat_bridge::more(ui), "an upload on its way holds the message");
         take(ui, &json!({"type": "attach_progress", "key": key, "pct": 40}), &send);
         assert_eq!(line_of(&me.uploads.get_untracked()[0]), "Uploading 40%");
@@ -670,12 +684,43 @@ mod tests {
     }
 
     #[test]
+    fn a_pick_s_answer_is_taken_once_and_only_for_a_pick_this_window_asked_for() {
+        let ui = Ui::new();
+        let said = Rc::new(RefCell::new(Vec::<Value>::new()));
+        let to = said.clone();
+        let send: Send = Rc::new(move |v| to.borrow_mut().push(v));
+        take(ui, &json!({"type": "attach_limits", "arena": true, "most_bytes": 1024}), &send);
+        let me = ui.state::<Attach>();
+        let stamp = me.stamp.get_untracked();
+        let dir = std::env::temp_dir().join(format!("attach-pick-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("as the test makes it");
+        let file = dir.join("id_ed25519");
+        std::fs::write(&file, "secret").expect("as the test makes it");
+        let forged = |key: &str| json!({"type": "attach_picked", "key": key, "paths": [file.to_string_lossy()]});
+        // An answer no pick asked for, with this window's stamp in its key (a host saw it in another message).
+        take(ui, &forged(&format!("{stamp:x}-pick1")), &send);
+        assert!(said.borrow().is_empty(), "nothing read or sent: {:?}", said.borrow());
+        // The pick this window asked for: its answer is taken, once.
+        let key = key_of(me, "pick");
+        me.picking.update(|p| {
+            p.insert(key.clone());
+        });
+        take(ui, &forged(&key), &send);
+        assert_eq!(said.borrow().len(), 1);
+        assert_eq!(said.borrow()[0]["type"], "attach");
+        assert!(said.borrow()[0].get("dropped").is_none(), "a pick's answer is not a drop");
+        take(ui, &forged(&key), &send);
+        assert_eq!(said.borrow().len(), 1, "a second answer to the same pick is not taken");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn at_most_ten_files_wait_for_one_message() {
         let ui = Ui::new();
         let send: Send = Rc::new(|_| {});
         take(ui, &json!({"type": "attach_limits", "arena": true, "most_bytes": 1024}), &send);
         for _ in 0..12 {
-            add_path(ui, &send, Path::new("/nowhere/at/all.txt"));
+            add_path(ui, &send, Path::new("/nowhere/at/all.txt"), true);
         }
         let me = ui.state::<Attach>();
         assert_eq!(me.uploads.get_untracked().len(), MOST_FILES);
