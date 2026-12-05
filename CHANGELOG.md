@@ -379,6 +379,7 @@ Sections used:
   that takes the keys while no turn runs (an Edit box under a long answer) stays seen until the thread grows. Going
   to a quote's answer the thread moves to still keeps the person there; one already in view leaves it following.
 - A plan only read after the work no longer spares the turn its send-back; a browser screenshot is not taken for work.
+- A plan carried on in another session is offered only from that one, and a later plan done hides no unfinished one.
 
 ## v0.8.1 (2026-12-04)
 

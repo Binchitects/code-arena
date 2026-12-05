@@ -1048,9 +1048,10 @@ pub fn holder_runs(held: &str) -> bool {
 }
 
 /// The plan an earlier session of `folder` left, for `session` while its own plan (`own`) is empty: the latest
-/// plan of a session no running process holds (`runs` tells), unfinished. `offer`: for the offer, which leaves out
-/// the plan this session set aside (dismissed, or carried on and cleared); `/plan resume` takes it all the same.
-/// `Err` says why there is none.
+/// unfinished plan of a session no running process holds (`runs` tells), past those done or not to be read. A plan
+/// another session carried on is that session's, not left. `offer`: for the offer, which stops at the plan this
+/// session set aside (dismissed, or carried on and cleared), and so at those older than it; `/plan resume` takes it
+/// all the same. `Err` says why there is none, as the latest plan not held is.
 pub fn plan_left_in(
     store: &Store,
     folder: &str,
@@ -1064,22 +1065,28 @@ pub fn plan_left_in(
     }
     let left = store.plans_left(folder, session).map_err(|e| e.to_string())?;
     let open = left.iter().any(|l| l.held.as_deref().is_some_and(runs));
-    let Some(l) = left.into_iter().find(|l| !l.held.as_deref().is_some_and(runs)) else {
-        return Err(if open {
+    let set_aside = if offer { store.plan_left_off(session).ok().flatten() } else { None };
+    let mut why: Option<String> = None;
+    for l in left.into_iter().filter(|l| !l.held.as_deref().is_some_and(runs)) {
+        if set_aside.as_deref() == Some(l.session.as_str()) {
+            return Err(why.unwrap_or_else(|| "This session set the plan left aside.".into()));
+        }
+        let not = match serde_json::from_str::<ca_tools::plan::Plan>(&l.plan) {
+            Err(e) => format!("The plan left could not be read: {e}"),
+            Ok(plan) if plan.is_empty() || plan.done() == plan.steps.len() => {
+                "The plan the last session left is done: nothing to carry on.".into()
+            }
+            Ok(plan) => return Ok(Left { session: l.session, updated: l.updated, plan }),
+        };
+        why.get_or_insert(not);
+    }
+    Err(why.unwrap_or_else(|| {
+        if open {
             "The plan left here is in a session open now: carry it on there.".into()
         } else {
             "No earlier session of this folder left a plan.".into()
-        });
-    };
-    if offer && store.plan_left_off(session).ok().flatten().as_deref() == Some(l.session.as_str()) {
-        return Err("This session set the plan left aside.".into());
-    }
-    let plan: ca_tools::plan::Plan =
-        serde_json::from_str(&l.plan).map_err(|e| format!("The plan left could not be read: {e}"))?;
-    if plan.is_empty() || plan.done() == plan.steps.len() {
-        return Err("The plan the last session left is done: nothing to carry on.".into());
-    }
-    Ok(Left { session: l.session, updated: l.updated, plan })
+        }
+    }))
 }
 
 /// The plan an earlier session of this folder left unfinished, offered while this session has none of its own (it is
@@ -1106,12 +1113,13 @@ pub fn dismiss_plan_left(store: &Store, session: &str, from: &str) -> Result<(),
 
 /// `/plan resume`, `code-arena --plan`: the plan an earlier session of this folder left, carried on here; the agent is
 /// told where it stands and to see what that session changed before going on. Carried on, it is not offered again
-/// here.
+/// here, and the session that left it no longer offers it: this session's copy is the plan from now on.
 pub fn resume_plan(p: &mut Prepared) -> Result<String, String> {
     let left = {
         let s = p.store.lock().map_err(|_| "The session store is not to be read now.".to_string())?;
         let left = plan_left_in(&s, &p.folder, &p.session, &p.agent.ctx.plan.get(), false, &holder_runs)?;
         let _ = dismiss_plan_left(&s, &p.session, &left.session);
+        let _ = s.plan_taken(&left.session, &p.session);
         left
     };
     let (plan, updated) = (left.plan, left.updated);
@@ -1861,6 +1869,58 @@ mod tests {
         dismiss_plan_left(&store, &me, &a).expect("dismiss");
         assert_eq!(left(true), Err("This session set the plan left aside.".into()));
         assert_eq!(left(false), Ok("Tidy".into()));
+    }
+
+    #[test]
+    fn a_plan_carried_on_is_left_only_by_the_session_that_carried_it_and_one_done_hides_none_older() {
+        let store = Store::in_memory().expect("store");
+        let plan = |title: &str, states: &[&str]| {
+            let steps: Vec<_> = states
+                .iter()
+                .enumerate()
+                .map(|(i, st)| json!({"number": i + 1, "title": format!("s{i}"), "status": st}))
+                .collect();
+            json!({"title": title, "steps": steps}).to_string()
+        };
+        let own = ca_tools::plan::Plan::default();
+        let runs = |h: &str| h == "running";
+        let a = store.create("/w", "m", "ask").expect("a");
+        store.set_plan(&a, Some(&plan("Tidy", &["done", "doing", "todo"]))).expect("left");
+        // s carries it on (as resume_plan does) and works on, open in a running process.
+        let s = store.create("/w", "m", "ask").expect("s");
+        let l = plan_left_in(&store, "/w", &s, &own, false, &runs).expect("left");
+        dismiss_plan_left(&store, &s, &l.session).expect("dismiss");
+        store.plan_taken(&l.session, &s).expect("taken");
+        store.set_plan(&s, Some(&plan("Tidy", &["done", "done", "doing"]))).expect("carried");
+        store.hold(&s, Some("running")).expect("hold");
+        let t = store.create("/w", "m", "ask").expect("t");
+        let left = |offer: bool| plan_left_in(&store, "/w", &t, &own, offer, &runs).map(|l| l.plan.done());
+        assert_eq!(left(true), Err("The plan left here is in a session open now: carry it on there.".into()));
+        assert_eq!(left(false), Err("The plan left here is in a session open now: carry it on there.".into()));
+        // s ended with it unfinished: its copy is offered, at 2 of 3.
+        store.hold(&s, None).expect("let go");
+        assert_eq!(left(true), Ok(2));
+        // s cleared it: nothing is left, though a's row keeps the plan it had.
+        store.set_plan(&s, None).expect("cleared");
+        assert_eq!(left(true), Err("No earlier session of this folder left a plan.".into()));
+        // A later session's plan done, or unreadable, does not hide an earlier one left unfinished (each kept a
+        // moment after the one before: the latest is the first by its time).
+        let later = || std::thread::sleep(std::time::Duration::from_millis(5));
+        let u = store.create("/w", "m", "ask").expect("u");
+        store.set_plan(&u, Some(&plan("Old", &["done", "todo"]))).expect("left");
+        later();
+        let v = store.create("/w", "m", "ask").expect("v");
+        store.set_plan(&v, Some(&plan("Finished", &["done"]))).expect("done");
+        later();
+        let w = store.create("/w", "m", "ask").expect("w");
+        store.set_plan(&w, Some("not a plan")).expect("broken");
+        let me = store.create("/w", "m", "ask").expect("me");
+        let left = |offer: bool| plan_left_in(&store, "/w", &me, &own, offer, &runs).map(|l| l.session);
+        assert_eq!(left(true), Ok(u.clone()));
+        // Set aside here: neither it nor any older one is offered again (so no other comes up in its place).
+        dismiss_plan_left(&store, &me, &u).expect("dismiss");
+        assert!(left(true).is_err_and(|e| e.starts_with("The plan left could not be read")), "{:?}", left(true));
+        assert_eq!(left(false), Ok(u));
     }
 
     #[test]
