@@ -740,7 +740,11 @@ async fn pump(
         if hot && let Some(path) = m["path"].as_str() {
             lock(&link.hot).insert(path.to_string(), line.clone());
         }
-        let key = m["key"].as_str().filter(|_| kind == "send").map(str::to_string);
+        // A command the session runs itself (`/clear`) says no `user` back: it is not kept.
+        let key = m["key"]
+            .as_str()
+            .filter(|_| kind == "send" && !m["text"].as_str().is_some_and(|t| t.trim_start().starts_with('/')))
+            .map(str::to_string);
         let mut wire = lock(&link.wire);
         if let Some(w) = wire.writer.as_ref() {
             // Kept before it is written: the host's answer may come before this goes on.
@@ -1365,6 +1369,10 @@ fn follow(link: &Link, line: &str) {
         if let (Some(f), Ok(mut k)) = (v["folder"].as_str(), link.folder.lock())
             && k.as_deref() != Some(f)
         {
+            // Hot exit's paths are of the folder (its backups kept by it): those of the one before are not this one's.
+            if k.is_some() {
+                lock(&link.hot).clear();
+            }
             *k = Some(f.to_string());
             drop(k);
             link.guards.moved(&link.keys_for(f));
@@ -1979,8 +1987,9 @@ mod tests {
     async fn a_message_the_host_never_said_it_took_goes_back_to_the_box_when_the_link_drops() {
         let h = host();
         // It says it took each message (its `user`, by its key), and drops the link at the one that says "drop",
-        // before it says it took it; the host is down from then on.
-        let body = "case $line in *'\"text\":\"drop\"'*) touch \"$HOME/../down\"; exit 0 ;; esac\n\
+        // before it says it took it; the host is down from then on. A command (`/clear`) it runs says nothing back.
+        let body = "case $line in *'\"text\":\"drop\"'*) touch \"$HOME/../down\"; exit 0 ;; \
+                    *'\"text\":\"/'*) continue ;; esac\n\
                     k=$(printf '%s' \"$line\" | sed -n 's/.*\"key\":\"\\([^\"]*\\)\".*/\\1/p')\n\
                     [ -n \"$k\" ] && printf '{\"type\":\"user\",\"key\":\"%s\"}\\n' \"$k\"";
         installed(&h, &driver_doing(body));
@@ -1991,6 +2000,9 @@ mod tests {
         until(&mut rx, link_is("up")).await;
         send.send((0, json!({"type": "send", "text": "taken", "key": "w-1"}))).expect("send");
         assert_eq!(until(&mut rx, |v| v["type"] == "user").await["key"], "w-1");
+        send.send((0, json!({"type": "send", "text": "/clear", "key": "w-c"}))).expect("send");
+        waited(&h, "got", "/clear");
+        // Only the message: the command was run, though nothing said so.
         send.send((0, json!({"type": "send", "text": "drop", "key": "w-2"}))).expect("send");
         let back = until(&mut rx, |v| v["type"] == "refused" || link_is("lost")(v)).await;
         assert_eq!(
@@ -2043,6 +2055,24 @@ mod tests {
         assert!(!kept.exists(), "let go once said");
         send.send((0, json!({"type": "quit"}))).expect("quit");
         let _ = tokio::time::timeout(Duration::from_secs(30), task).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn hot_exit_s_texts_of_one_folder_are_not_said_to_another() {
+        let h = host();
+        let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
+        let (to_ui, _rx) = broadcast::channel::<String>(64);
+        let t = Target::parse("dev@box").expect("t");
+        let (send, link, task) = remote(ctx, t, None, None, Start::default(), to_ui, Guards::default());
+        follow(&link, &json!({"type": "state", "folder": "/work/a"}).to_string());
+        lock(&link.hot).insert("src/main.rs".into(), "{}".into());
+        follow(&link, &json!({"type": "state", "folder": "/work/a"}).to_string());
+        assert_eq!(lock(&link.hot).len(), 1, "the same folder keeps them");
+        // Open Folder in the window: the session is on another folder now.
+        follow(&link, &json!({"type": "state", "folder": "/work/b"}).to_string());
+        assert!(lock(&link.hot).is_empty());
+        send.send((0, json!({"type": "quit"}))).expect("quit");
+        task.abort();
     }
 
     /// Waits for `done`.

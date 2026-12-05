@@ -174,6 +174,7 @@ pub async fn switch_session(ctx: &mut Ctx<'_>, resume: Resume) -> Result<(), Str
 /// its id is always prepared in its own folder.
 pub async fn switch_in(ctx: &mut Ctx<'_>, resume: Resume, folder: Option<std::path::PathBuf>) -> Result<(), String> {
     let mut cwd = folder.unwrap_or_else(|| ctx.p.agent.ctx.workspace.cwd().to_path_buf());
+    let mut taken = None;
     if let Resume::Id(id) = &resume {
         let folder = ctx.p.store.lock().ok().and_then(|s| s.summary(id).ok()).map(|s| s.folder);
         match folder {
@@ -183,8 +184,8 @@ pub async fn switch_in(ctx: &mut Ctx<'_>, resume: Resume, folder: Option<std::pa
         }
         // A host's driver runs its session alone: the driver of another window that runs it is asked to stop first
         // (before this one reads it, or closes a turn it left open).
-        if crate::remote_face::serving() {
-            tokio::task::block_in_place(|| crate::remote_face::take_up(id))?;
+        if crate::remote_face::serving() && tokio::task::block_in_place(|| crate::remote_face::take_up(id))? {
+            taken = Some(id.clone());
         }
     }
     let new = resume == Resume::New;
@@ -195,9 +196,16 @@ pub async fn switch_in(ctx: &mut Ctx<'_>, resume: Resume, folder: Option<std::pa
         carry_plan: false,
         ..ctx.drv.opts.clone()
     };
-    let mut p = session::prepare(ctx.app, &opts, ctx.drv.approver.clone(), resume)
-        .await
-        .map_err(|e| format!("The session could not be taken up: {e}"))?;
+    let mut p = match session::prepare(ctx.app, &opts, ctx.drv.approver.clone(), resume).await {
+        Ok(p) => p,
+        Err(e) => {
+            // Not taken up after all: its lock goes, so this driver is never asked to stop for it.
+            if let Some(id) = taken {
+                crate::remote_face::let_go(&id);
+            }
+            return Err(format!("The session could not be taken up: {e}"));
+        }
+    };
     if new {
         p.agent.thinking = ctx.p.agent.thinking.clone();
     }

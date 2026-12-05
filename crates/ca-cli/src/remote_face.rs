@@ -270,16 +270,23 @@ fn locked(held: &Held) -> std::sync::MutexGuard<'_, Vec<Driving>> {
 static DRIVER: std::sync::OnceLock<(std::path::PathBuf, Held)> = std::sync::OnceLock::new();
 
 /// `session`, about to be taken up in place of the one run now (a session opened in the window), made this
-/// driver's: the driver that runs it asked to stop first. Nothing to do when this process serves no window, or
-/// holds it already; why not, in the window's words.
-pub fn take_up(session: &str) -> Result<(), String> {
-    let Some((data, held)) = DRIVER.get() else { return Ok(()) };
+/// driver's: the driver that runs it asked to stop first. Whether its lock was taken now (false: this process
+/// serves no window, or holds it already); why not, in the window's words.
+pub fn take_up(session: &str) -> Result<bool, String> {
+    let Some((data, held)) = DRIVER.get() else { return Ok(false) };
     if locked(held).iter().any(|d| d.session == session) {
-        return Ok(());
+        return Ok(false);
     }
     let d = take_over(data, session, TAKE_OVER_WAIT)?;
     locked(held).push(d);
-    Ok(())
+    Ok(true)
+}
+
+/// A session [`take_up`] took that was not taken up after all: its lock let go.
+pub fn let_go(session: &str) {
+    if let Some((_, held)) = DRIVER.get() {
+        locked(held).retain(|d| d.session != session);
+    }
 }
 
 /// What a driver says to its window when the session its `state` names is run by another driver all the same.
@@ -287,8 +294,10 @@ pub const RUN_TWICE: &str =
     "Another window on this host runs this session as well, and both write it: close one of them.";
 
 /// The lock a driver holds follows the session its `state` lines name: the others let go, that one taken when no
-/// other driver holds it. One that does is said to the window ([`RUN_TWICE`], a `notice`: the line returned).
+/// other driver holds it. One that does is said to the window ([`RUN_TWICE`], a `notice`: the line returned), once
+/// for that session.
 pub fn follow_session(data: std::path::PathBuf, held: Held) -> impl FnMut(&str) -> Option<String> + Send {
+    let mut told = None::<String>;
     move |line: &str| {
         if !begins_as(line, "state") {
             return None;
@@ -302,10 +311,12 @@ pub fn follow_session(data: std::path::PathBuf, held: Held) -> impl FnMut(&str) 
         held.clear();
         match drive(&data, &s) {
             Ok(Some(d)) => held.push(d),
-            Ok(None) => {
+            Ok(None) if told.as_deref() != Some(s.as_str()) => {
                 crate::log::line(&format!("the session {s} is run by another driver of this host as well"));
+                told = Some(s);
                 return Some(json!({"type": "notice", "text": RUN_TWICE}).to_string());
             }
+            Ok(None) => {}
             Err(e) => crate::log::line(&format!("the session {s}'s lock: {e}")),
         }
         None
@@ -677,6 +688,7 @@ mod tests {
         let v: Value = serde_json::from_str(&said).expect("json");
         assert_eq!((v["type"].as_str(), v["text"].as_str()), (Some("notice"), Some(RUN_TWICE)));
         assert!(held.lock().expect("lock").is_empty(), "s1 was let go");
+        assert_eq!(seen(&state("s2")), None, "said once");
         drop(other);
         // A switch being prepared holds the next one beside the one run now; the state that names it keeps it alone.
         assert_eq!(seen(&state("s1")), None);
