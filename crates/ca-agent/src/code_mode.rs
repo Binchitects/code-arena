@@ -436,6 +436,11 @@ null = os.open(os.devnull, os.O_RDONLY)
 os.dup2(null, 0)
 sys.stdin = open(os.devnull, encoding="utf-8")
 os.dup2(1, 2)
+# A printed line ends with a newline alone on every system (Windows' would end with CR LF).
+try:
+    sys.stdout.reconfigure(newline="\n")
+except Exception:
+    pass
 sys.stderr = sys.stdout
 MARK = os.environ.pop("ARENA_MARK")
 PLOTS = os.environ.get("ARENA_PLOTS")
@@ -2309,8 +2314,7 @@ mod tests {
         k.begin("x = 40\nprint('hi')\nx + 2", &t).await.expect("the kernel");
         let mut out = Bounded::new(1000);
         let Step::Done(r) = k.next(until, &mut out).await else { panic!("a call") };
-        // Windows' Python ends a printed line with CR LF.
-        assert_eq!((r.output.replace("\r\n", "\n").as_str(), r.ok), ("hi\n42", true));
+        assert_eq!((r.output.as_str(), r.ok), ("hi\n42", true));
         k.begin("import arena\nr = arena.arena.web_search('cats', limit=2)\nprint(r['echo']['query'])", &t)
             .await
             .expect("the kernel");
