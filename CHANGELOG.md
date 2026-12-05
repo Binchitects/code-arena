@@ -61,6 +61,28 @@ Sections used:
   box whose jobs open to their output and say a stopped job stopped, and follows `codeArena.chat.toolCalls`.
 - A failed command read back after Code Arena started again stays failed, with its exit code: it is read from
   the head of its stored result when the run that made it is gone.
+- **Context7 as a preset MCP server.** The setting `mcp.context7` (off by default; also a Turn On button in the
+  MCP servers dialog) adds Context7 (https://mcp.context7.com/mcp), as Context7's docs give it for HTTP clients,
+  from the next new session: the model looks up a library's, framework's or API's current docs and code examples,
+  and is told to.
+  Its `resolve-library-id` and `query-docs` run without asking whatever the server says of them; any other tool it
+  lists asks as a command does. Its key is optional: `CONTEXT7_API_KEY`, else the keyring's secret of service
+  `code-arena-mcp`, server `context7` (on Linux, `secret-tool store --label "Code Arena: Context7" service
+  code-arena-mcp server context7`, the key typed at its prompt); with none, no `Authorization` is sent and Context7
+  answers at its lower anonymous rate. A person's own `mcpServers.context7` is used instead of the preset.
+- **MCP: the protocol version is agreed, and the client keeps up with what a server says.** Code Arena asks for
+  2025-11-25 and takes 2025-06-18, 2025-03-26 or 2024-11-05 when the server answers with one; one that answers
+  with another, or speaks only newer ones (a stateless 2026-07-28 server), is refused with both lists named and
+  is not tried again by itself. The version agreed is shown in the MCP servers dialog and `/mcp`, and sent as
+  `MCP-Protocol-Version` on HTTP. A server's own requests are answered (`ping` empty, any other "method not
+  found"), on stdio and on an HTTP stream alike. An HTTP server's session is kept, begun again once (and the
+  request sent again) when the server ends it, and ended (DELETE) when the IDE quits or a chat or `-p` run ends.
+  A stream closed before its answer is resumed from its last event. A server that says its tools changed is listed again: the tools it adds
+  join from the next request (after what the model was sent, which is never rewritten), and the model is told
+  what was added, taken away or changed. A server's progress reports are shown on the running call (ten a second
+  at most, the last always). Stopping a call tells the server (`notifications/cancelled`). A result's
+  `structuredContent` and `resource_link` items reach the model as text it can use.
+
 - `CODE_ARENA_USAGE_LOG=<path>` appends one JSON line per request the model answered: its time, model and purpose
   (`main`, `summary` or `side`), its bytes (and those of the system prompt and the tools), the prompt, cached,
   completion and thinking tokens as the provider counted them (`null` where it said none), and how it finished.
@@ -129,6 +151,14 @@ Sections used:
 - `project_goal`, `project_task` and `checklist_check` change what others see (a project's goals and tasks, a
   chat's checklist) but never asked: they now ask as an MCP tool that writes does, in auto-edit too, and plan mode
   refuses them. `project_plan` still only reads.
+- An MCP server's header whose `${VARIABLE}` is not set (or set empty) is no longer sent half filled in (a
+  `Bearer ` with no token): it is left out, and the start says which variables are not set.
+- An MCP server's JSON-RPC error keeps its code and data for the model, not just its words, and an HTTP refusal's
+  body is read (with `Retry-After` when it says to wait). A server whose call ran past its deadline is told the
+  call was given up, and a progress report reaches only the call it names.
+- An HTTP MCP session that ends while a call's stream is being resumed loses that call's answer and says so; the
+  call is not sent again (it may have done its work), and the next one begins a new session.
+
 - A goal's step limit now holds from its first turn, and for the person's own messages while it is worked
   on. A turn that reaches it ends well, with its steps counted, and the goal ends on its budget; before, the
   turn failed and the goal was paused as if stopped, its steps not counted, and `-p` exited 1.

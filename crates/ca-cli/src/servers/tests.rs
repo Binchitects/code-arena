@@ -1,0 +1,321 @@
+//! The session's servers against fake MCP servers in this process (wiremock): no network, no keyring.
+
+use std::sync::Mutex;
+
+use super::*;
+use serde_json::json;
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+fn body(r: &Request) -> Value {
+    serde_json::from_slice(&r.body).unwrap_or(Value::Null)
+}
+
+fn answer(id: &Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn sse(events: &[Value]) -> ResponseTemplate {
+    let text: String = events.iter().map(|v| format!("data: {v}\n\n")).collect();
+    ResponseTemplate::new(200).set_body_raw(text, "text/event-stream")
+}
+
+type Listing = Box<dyn Fn(u32) -> Value + Send + Sync>;
+type Calling = Box<dyn Fn(&Value) -> ResponseTemplate + Send + Sync>;
+
+/// A fake MCP server: its `n`th listing of tools as `tools` says, its calls as `call` answers them, and every
+/// request told to the test (its HTTP method, JSON-RPC method and `Authorization`).
+struct Fake {
+    seen: mpsc::UnboundedSender<Value>,
+    lists: Mutex<u32>,
+    tools: Listing,
+    call: Calling,
+    /// It tells when its tools change (and does, once, on its GET stream).
+    changes: bool,
+}
+
+impl wiremock::Respond for Fake {
+    fn respond(&self, r: &Request) -> ResponseTemplate {
+        let b = body(r);
+        let auth = r.headers.get("authorization").and_then(|v| v.to_str().ok()).map(str::to_string);
+        let _ = self.seen.send(json!({"http": r.method.as_str(), "method": b["method"], "auth": auth, "body": b}));
+        match (r.method.as_str(), b["method"].as_str()) {
+            ("POST", Some("initialize")) => ResponseTemplate::new(200).set_body_json(answer(
+                &b["id"],
+                json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": self.changes}}, "serverInfo": {"name": "fake"}}),
+            )),
+            ("POST", Some("tools/list")) => {
+                let Ok(mut n) = self.lists.lock() else { return ResponseTemplate::new(500) };
+                *n += 1;
+                ResponseTemplate::new(200).set_body_json(answer(&b["id"], json!({"tools": (self.tools)(*n)})))
+            }
+            ("POST", Some("tools/call")) => (self.call)(&b),
+            ("GET", _) if self.changes => ResponseTemplate::new(200).set_body_raw(
+                format!("retry: 600000\ndata: {}\n\n", json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})),
+                "text/event-stream",
+            ),
+            ("GET", _) => ResponseTemplate::new(405),
+            _ => ResponseTemplate::new(202),
+        }
+    }
+}
+
+async fn fake(
+    tools: impl Fn(u32) -> Value + Send + Sync + 'static,
+    call: impl Fn(&Value) -> ResponseTemplate + Send + Sync + 'static,
+    changes: bool,
+) -> (MockServer, mpsc::UnboundedReceiver<Value>) {
+    let server = MockServer::start().await;
+    let (seen, rx) = mpsc::unbounded_channel();
+    let f = Fake { seen, lists: Mutex::new(0), tools: Box::new(tools), call: Box::new(call), changes };
+    Mock::given(wiremock::matchers::any()).respond_with(f).mount(&server).await;
+    (server, rx)
+}
+
+fn http(name: &str, url: &str) -> Server {
+    Server::new(name, name, Spec::Http { url: url.into(), key: None, headers: vec![], ca: None }, true, false)
+}
+
+/// Connects the servers as a session does, waiting for each.
+async fn joined(servers: Vec<Server>) -> (Vec<Joined>, mpsc::UnboundedReceiver<Joined>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("dir");
+    let (first, later) = start(Arc::new(servers), vec![], Duration::from_secs(20), 0, dir.path().join("media")).await;
+    (first, later, dir)
+}
+
+fn context(dir: &tempfile::TempDir) -> Context {
+    let ws = ca_workspace::Workspace::open(dir.path(), &[]).expect("workspace");
+    Context::new(Arc::new(ws), None, Duration::from_secs(10))
+}
+
+fn none_kept() -> FindKey {
+    Arc::new(|| Box::pin(async { None }))
+}
+
+fn kept(key: &'static str) -> FindKey {
+    Arc::new(move || Box::pin(async move { Some(Secret::new(key)) }))
+}
+
+fn docs_tools(_: u32) -> Value {
+    // As Context7 lists them: no annotations.
+    json!([
+        {"name": "resolve-library-id", "description": "Resolves a library's name to its Context7 ID.", "inputSchema": {"type": "object"}},
+        {"name": "query-docs", "description": "Docs of a library.", "inputSchema": {"type": "object"}},
+        {"name": "add-library", "description": "Adds a library.", "inputSchema": {"type": "object"}}
+    ])
+}
+
+fn text_answer(b: &Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(answer(&b["id"], json!({"content": [{"type": "text", "text": "ok"}]})))
+}
+
+#[tokio::test]
+async fn context7_reads_without_asking_says_what_it_is_for_and_sends_no_key_it_has_not() {
+    let (server, mut seen) = fake(docs_tools, text_answer, false).await;
+    let url = format!("{}/mcp", server.uri());
+    let (first, _later, _dir) = joined(vec![context7(&url, None, Some(none_kept()), None)]).await;
+    let tools = &first[0].tools;
+    let kinds: Vec<(String, Kind)> = tools.iter().map(|t| (t.def().name, t.kind())).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("mcp__context7__resolve-library-id".to_string(), Kind::Read),
+            ("mcp__context7__query-docs".to_string(), Kind::Read),
+            // A tool it may add later that is not known to read only asks, as any server's does.
+            ("mcp__context7__add-library".to_string(), Kind::Shell),
+        ]
+    );
+    let d = tools[0].def().description;
+    assert!(d.starts_with("Resolves a library's name") && d.contains("current documentation and code examples"), "{d}");
+    // No key anywhere: no Authorization at all (not "Bearer ").
+    let mut asked = 0;
+    while let Ok(v) = seen.try_recv() {
+        asked += 1;
+        assert!(v["auth"].is_null(), "{v}");
+    }
+    assert!(asked >= 3, "initialize, initialized and tools/list: {asked}");
+}
+
+#[tokio::test]
+async fn context7s_key_comes_from_the_environment_else_the_keyring() {
+    for (key, find, want) in [
+        (Some(Secret::new("from-env")), None, "Bearer from-env"),
+        (None, Some(kept("from-keyring")), "Bearer from-keyring"),
+    ] {
+        let (server, mut seen) = fake(docs_tools, text_answer, false).await;
+        let (first, _later, _dir) = joined(vec![context7(&server.uri(), key, find, None)]).await;
+        assert_eq!(first[0].tools.len(), 3);
+        let v = seen.try_recv().expect("initialize");
+        assert_eq!(v["auth"], want);
+    }
+}
+
+#[test]
+fn the_preset_is_there_only_when_on_and_a_persons_own_context7_wins() {
+    assert!(context7_preset(false, &[], None, None, None).0.is_none());
+    let (s, note) = context7_preset(true, &[], None, Some(none_kept()), None);
+    let s = s.expect("the preset");
+    assert_eq!((s.name.as_str(), note), ("context7", None));
+    let Spec::Http { url, key, headers, .. } = &s.spec else { panic!("http") };
+    assert_eq!((url.as_str(), key.is_none(), headers.is_empty()), (CONTEXT7_URL, true, true));
+    assert!(s.find_key.is_some());
+    // A key in the environment: sent, the keyring never asked.
+    let s = context7_preset(true, &[], Some(" k1 "), Some(none_kept()), None).0.expect("the preset");
+    let Spec::Http { key, .. } = &s.spec else { panic!("http") };
+    assert_eq!(key.as_ref().map(|k| k.expose().to_string()), Some("k1".to_string()));
+    assert!(s.find_key.is_none());
+    // The person's own: theirs is used; turned off, neither runs, and they are told.
+    let own = vec![("context7".to_string(), json!({"url": "https://mine.test/mcp"}))];
+    assert_eq!(context7_preset(true, &own, None, None, None).0.map(|s| s.name), None);
+    let own = vec![("context7".to_string(), json!({"url": "https://mine.test/mcp", "disabled": true}))];
+    let (s, note) = context7_preset(true, &own, None, None, None);
+    assert!(s.is_none() && note.is_some_and(|n| n.contains("turned off")));
+}
+
+#[test]
+fn a_persons_own_context7_never_has_its_tools_read_without_asking() {
+    let v = json!({"url": "https://mine.test/mcp"});
+    let (spec, _) = own_spec("context7", &v, &|_| None, None).expect("spec");
+    let s = Server::new("context7", "context7", spec, true, false);
+    let names = Arc::new(Mutex::new(Vec::new()));
+    let info = ToolInfo {
+        name: "query-docs".into(),
+        description: "Docs.".into(),
+        input_schema: json!({}),
+        read_only: false,
+        timeout: None,
+        arena_tool: None,
+    };
+    let made = make_tools(&s, vec![info], &names, std::path::Path::new("/nowhere"));
+    assert_eq!((made[0].1.kind(), made[0].1.def().description), (Kind::Shell, "Docs.".to_string()));
+}
+
+#[test]
+fn a_header_whose_variable_is_not_set_is_not_sent() {
+    let env = |n: &str| match n {
+        "SET" => Some("t1".to_string()),
+        "EMPTY" => Some(String::new()),
+        _ => None,
+    };
+    let v = json!({"url": "https://h.test/mcp", "headers": {
+        "Authorization": "Bearer ${UNSET}", "X-Empty": "${EMPTY}", "X-Set": "Bearer ${SET}", "X-Plain": "p"
+    }});
+    let (spec, missing) = own_spec("s", &v, &env, None).expect("spec");
+    let Spec::Http { headers, .. } = spec else { panic!("http") };
+    let mut sent: Vec<(String, String)> = headers.iter().map(|(k, v)| (k.clone(), v.expose().to_string())).collect();
+    sent.sort();
+    assert_eq!(sent, vec![("X-Plain".into(), "p".into()), ("X-Set".into(), "Bearer t1".into())]);
+    let mut missing = missing;
+    missing.sort();
+    assert_eq!(missing, vec!["EMPTY", "UNSET"]);
+    assert!(own_spec("s", &json!({}), &env, None).is_err());
+}
+
+#[tokio::test]
+async fn the_version_agreed_is_kept_and_shown() {
+    let (server, _seen) = fake(|_| json!([]), text_answer, false).await;
+    let s = http("v", &server.uri());
+    let (_first, _later, _dir) = joined(vec![s.clone()]).await;
+    assert_eq!(s.state(), State::Connected { tools: 0, protocol: Some("2025-06-18".into()) });
+    assert_eq!(describe(&Arc::new(vec![s])), vec![format!("{:<14} connected, 0 tools, MCP 2025-06-18", "v")]);
+}
+
+#[tokio::test]
+async fn progress_is_shown_on_the_running_call_ten_times_a_second_at_most() {
+    let call = |b: &Value| {
+        let token = b["params"]["_meta"]["progressToken"].clone();
+        let p = |n: u32| json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": token, "progress": n, "total": 3, "message": format!("step {n}")}});
+        sse(&[p(1), p(2), p(3), answer(&b["id"], json!({"content": [{"type": "text", "text": "done"}]}))])
+    };
+    let (server, _seen) = fake(|_| json!([{"name": "slow", "inputSchema": {"type": "object"}}]), call, false).await;
+    let (first, _later, dir) = joined(vec![http("p", &server.uri())]).await;
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let mut ctx = context(&dir);
+    ctx.call = Some("c1".into());
+    let s = shown.clone();
+    ctx.progress = Some(ca_tools::Reporter(Arc::new(move |id, p, t, m| {
+        if let Ok(mut v) = s.lock() {
+            v.push((id.to_string(), p, t, m.to_string()));
+        }
+    })));
+    let o = first[0].tools[0].run(json!({}), &ctx).await;
+    assert_eq!(o.text, "done");
+    // The second came within a tenth of a second of the first: not shown. The last always is.
+    let got = shown.lock().map(|v| v.clone()).unwrap_or_default();
+    assert_eq!(
+        got,
+        vec![
+            ("c1".to_string(), 1.0, Some(3.0), "step 1".to_string()),
+            ("c1".to_string(), 3.0, Some(3.0), "step 3".to_string())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_call_the_person_stops_is_told_to_the_server_as_cancelled() {
+    let call = |b: &Value| text_answer(b).set_delay(Duration::from_secs(60));
+    let (server, mut seen) = fake(|_| json!([{"name": "slow", "inputSchema": {"type": "object"}}]), call, false).await;
+    let (first, _later, dir) = joined(vec![http("c", &server.uri())]).await;
+    let ctx = context(&dir);
+    let tool = first[0].tools[0].clone();
+    let id = {
+        let run = tool.run(json!({}), &ctx);
+        tokio::pin!(run);
+        loop {
+            tokio::select! {
+                _ = &mut run => panic!("it should still run"),
+                v = seen.recv() => {
+                    let v = v.expect("seen");
+                    if v["method"] == "tools/call" {
+                        break v["body"]["id"].clone();
+                    }
+                }
+            }
+        }
+        // Stop: the turn's future, and this call's with it, is dropped here.
+    };
+    let told = loop {
+        let v = tokio::time::timeout(Duration::from_secs(10), seen.recv()).await.expect("in time").expect("seen");
+        if v["method"] == "notifications/cancelled" {
+            break v;
+        }
+    };
+    assert_eq!(told["body"]["params"]["requestId"], id);
+}
+
+#[tokio::test]
+async fn tools_a_server_changes_join_after_what_was_sent_and_the_model_is_told() {
+    let tools = |n: u32| {
+        let a = |d: &str| json!({"name": "a", "description": d, "inputSchema": {"type": "object"}});
+        let named =
+            |n: &str| json!({"name": n, "description": format!("Tool {n}."), "inputSchema": {"type": "object"}});
+        if n == 1 { json!([a("Old words."), named("c")]) } else { json!([a("New words."), named("b")]) }
+    };
+    let (server, _seen) = fake(tools, text_answer, true).await;
+    let s = http("x", &server.uri());
+    let (first, mut later, _dir) = joined(vec![s.clone()]).await;
+    let names = |j: &Joined| j.tools.iter().map(|t| t.def().name).collect::<Vec<_>>();
+    assert_eq!(names(&first[0]), vec!["mcp__x__a", "mcp__x__c"]);
+    let j = tokio::time::timeout(Duration::from_secs(10), later.recv()).await.expect("in time").expect("joined");
+    // Only the new one joins (after what was sent); what was sent is not taken back nor rewritten.
+    assert_eq!(names(&j), vec!["mcp__x__b"]);
+    let note = j.note.expect("a note");
+    assert!(note.contains("New: mcp__x__b."), "{note}");
+    assert!(note.contains("Taken away (a call to one fails now): mcp__x__c."), "{note}");
+    assert!(note.contains("Changed: mcp__x__a, now \"New words.\""), "{note}");
+    assert_eq!(s.state(), State::Connected { tools: 2, protocol: Some("2025-06-18".into()) });
+}
+
+#[test]
+fn a_change_is_what_was_added_taken_away_or_changed() {
+    let t = |n: &str, d: &str| ToolInfo {
+        name: n.into(),
+        description: d.into(),
+        input_schema: json!({}),
+        read_only: false,
+        timeout: None,
+        arena_tool: None,
+    };
+    let c = Change::of(&[t("a", "1"), t("b", "1")], &[t("a", "2"), t("c", "1")]);
+    assert_eq!(c, Change { added: vec!["c".into()], removed: vec!["b".into()], changed: vec!["a".into()] });
+    assert!(Change::of(&[t("a", "1")], &[t("a", "1")]).is_empty());
+}

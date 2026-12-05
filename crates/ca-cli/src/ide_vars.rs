@@ -40,6 +40,7 @@ pub const NEVER: &[&str] = &[
     "OPENROUTER_API_KEY",
     "MISTRAL_API_KEY",
     "OLLAMA_API_KEY",
+    "CONTEXT7_API_KEY",
 ];
 
 /// A variable of the process's environment that a tasks.json or launch.json names (`${env:NAME}`): the person's

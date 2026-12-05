@@ -29,6 +29,10 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
     ("OPENROUTER_API_KEY", "OpenRouter's key, for the provider openrouter; never printed"),
     ("MISTRAL_API_KEY", "Mistral's key, for the provider mistral; never printed"),
     ("OLLAMA_API_KEY", "a key for an Ollama that asks for one (most do not)"),
+    (
+        "CONTEXT7_API_KEY",
+        "Context7's key, for mcp.context7 (optional: without one it answers at a lower rate); never printed",
+    ),
 ];
 
 /// The variable that names the usage log.
@@ -69,8 +73,18 @@ impl Env {
 }
 
 /// `${NAME}` in an MCP server's `env` or `headers`, taken from the environment, so tokens stay out of settings
-/// files. Names that are not set come back in the second list (and expand to nothing).
+/// files. Names that are not set (or set empty) come back in the second list (and expand to nothing).
 pub fn expand(text: &str) -> (String, Vec<String>) {
+    expand_with(text, named)
+}
+
+/// A variable the person names in their settings (`${NAME}` in an MCP server's `env` or `headers`).
+pub fn named(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// [`expand`], each name's value as `var` gives it (an empty one counts as not set, as everywhere).
+pub fn expand_with(text: &str, var: impl Fn(&str) -> Option<String>) -> (String, Vec<String>) {
     let mut out = String::with_capacity(text.len());
     let mut missing = Vec::new();
     let mut rest = text;
@@ -80,9 +94,9 @@ pub fn expand(text: &str) -> (String, Vec<String>) {
         match after.find('}') {
             Some(end) => {
                 let name = &after[..end];
-                match std::env::var(name) {
-                    Ok(v) => out.push_str(&v),
-                    Err(_) => missing.push(name.to_string()),
+                match var(name).filter(|v| !v.is_empty()) {
+                    Some(v) => out.push_str(&v),
+                    None => missing.push(name.to_string()),
                 }
                 rest = &after[end + 1..];
             }
@@ -105,5 +119,16 @@ mod tests {
         let (text, missing) = expand("Bearer ${CODE_ARENA_TEST_SURELY_UNSET} and ${unclosed");
         assert_eq!(text, "Bearer  and ${unclosed");
         assert_eq!(missing, vec!["CODE_ARENA_TEST_SURELY_UNSET"]);
+    }
+
+    #[test]
+    fn a_name_set_empty_counts_as_not_set() {
+        let var = |n: &str| match n {
+            "EMPTY" => Some(String::new()),
+            "KEY" => Some("k1".to_string()),
+            _ => None,
+        };
+        assert_eq!(expand_with("Bearer ${EMPTY}", var), ("Bearer ".to_string(), vec!["EMPTY".to_string()]));
+        assert_eq!(expand_with("Bearer ${KEY}", var), ("Bearer k1".to_string(), vec![]));
     }
 }

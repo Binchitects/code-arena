@@ -303,6 +303,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif "fail" in text:
             ev({"content": "Running the check."})
             call("run_shell", {"command": "echo checking; echo 'error: the total is off by one' >&2; exit 3"})
+        elif "mcp tool" in text:
+            # The fake MCP server's slow tool (scripts/ui/fake-mcp.py), as mcpServers.fake.
+            call("mcp__fake__slow", {"steps": 5})
         elif "slowly" in text:
             # Lines that come over a while, as a long run's: its output grows while it is watched.
             for i in range(1, 41):

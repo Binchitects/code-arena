@@ -11,9 +11,12 @@
 //! - `tools_set{group, on, key?}` [Q] → `tools{key: group, group, ...}`, or `refused{of, key: group, reason}` for a
 //!   group that is always on or not there. A group turned off stays off for the session, its tools that join later
 //!   too, as `/tools off NAME` does.
-//! - `servers{key?}` [T] → `servers{key, items:[{name, title, url, state, tools, error, next_try}]}`: each MCP
-//!   server, `state` one of connecting, connected, unavailable, failed; `next_try` in ms since 1970 while it is
-//!   tried again by itself. Said again by itself whenever a server's state changes.
+//! - `servers{key?}` [T] → `servers{key, items:[{name, title, url, state, tools, error, next_try, protocol}]}`: each
+//!   MCP server, `state` one of connecting, connected, unavailable, failed; `next_try` in ms since 1970 while it is
+//!   tried again by itself; `protocol` the MCP revision agreed with a connected one (null: it did not say). Said
+//!   again by itself whenever a server's state changes.
+//! - `tool_progress{id, progress, total, message}`: an MCP server's progress report on the call `id` (ten a second
+//!   at most).
 //! - `servers_retry{name?}` [T] → `servers{...}`: tries one server again now (none: every one not connected).
 //!   Answered at once, a turn running or not: it only wakes the server's connecting.
 //! - `state.tool_mode{value, set, arena}`: how the model is given its tools now (`direct`, `code` or `both`),
@@ -137,6 +140,16 @@ impl Area for Here {
     }
 
     async fn before_turn(ctx: &mut Ctx<'_>, _message: &str) {
+        // An MCP server's progress reports are shown on the call they are of.
+        let out = ctx.sh.out.clone();
+        ctx.p.agent.ctx.progress = Some(ca_tools::Reporter(std::sync::Arc::new(
+            move |id, progress, total, message| {
+                send(
+                    &out,
+                    json!({"type": "tool_progress", "id": id, "progress": progress, "total": total, "message": message}),
+                );
+            },
+        )));
         // The settings as they are now: a mode written in the file by hand counts too.
         ctx.p.agent.tool_mode = crate::session::tool_mode(&ctx.app.settings);
         // What joined since is taken in first, so that a group turned off keeps its late tools off too.
@@ -379,7 +392,7 @@ fn server_rows(servers: &Servers) -> Vec<ServerRow> {
             title: s.title.clone(),
             trusted: s.trusted,
             connected: match s.state() {
-                State::Connected { tools } => Some(tools),
+                State::Connected { tools, .. } => Some(tools),
                 _ => None,
             },
         })
@@ -396,14 +409,15 @@ fn tools_message(sh: &Shared, key: &Value) -> Value {
 
 /// One server's row of `servers`.
 fn server_item(name: &str, title: &str, url: &str, state: &State, next_try: Option<u64>) -> Value {
-    let (state, tools, error) = match state {
-        State::Connecting => ("connecting", 0, None),
-        State::Connected { tools } => ("connected", *tools, None),
-        State::Unavailable(e) => ("unavailable", 0, Some(e.clone())),
-        State::Failed(e) => ("failed", 0, Some(e.clone())),
+    let (state, tools, error, protocol) = match state {
+        State::Connecting => ("connecting", 0, None, None),
+        State::Connected { tools, protocol } => ("connected", *tools, None, protocol.clone()),
+        State::Unavailable(e) => ("unavailable", 0, Some(e.clone()), None),
+        State::Failed(e) => ("failed", 0, Some(e.clone()), None),
     };
     json!({
         "name": name, "title": title, "url": url, "state": state, "tools": tools, "error": error, "next_try": next_try,
+        "protocol": protocol,
     })
 }
 
@@ -514,9 +528,10 @@ mod tests {
         assert_eq!(v["state"], "failed");
         assert_eq!(v["error"], "refused");
         assert_eq!(v["next_try"], 5);
-        let v = server_item("x", "X", "", &State::Connected { tools: 4 }, None);
+        let v = server_item("x", "X", "", &State::Connected { tools: 4, protocol: Some("2025-11-25".into()) }, None);
         assert_eq!(v["state"], "connected");
         assert_eq!(v["tools"], 4);
+        assert_eq!(v["protocol"], "2025-11-25");
         assert!(v["error"].is_null() && v["next_try"].is_null());
     }
 

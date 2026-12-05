@@ -1,0 +1,268 @@
+//! The stdio client against a fake server in this process (its streams a pipe in memory), and a child process.
+
+use super::*;
+use crate::{Client, DEADLINE, LATEST};
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+/// The server's end: what the client wrote, line by line, and what it is told.
+struct Fake {
+    lines: tokio::io::Lines<BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+    out: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+}
+
+impl Fake {
+    async fn next(&mut self) -> Value {
+        let l = tokio::time::timeout(Duration::from_secs(10), self.lines.next_line())
+            .await
+            .expect("in time")
+            .expect("read")
+            .expect("a line");
+        serde_json::from_str(&l).expect("json")
+    }
+
+    async fn say(&mut self, v: Value) {
+        self.out.write_all(format!("{v}\n").as_bytes()).await.expect("write");
+    }
+
+    /// Answers `initialize` with `version` and takes `notifications/initialized`.
+    async fn begin(&mut self, version: &str, caps: Value) {
+        let init = self.next().await;
+        assert_eq!(init["method"], "initialize");
+        assert_eq!(init["params"]["protocolVersion"], LATEST);
+        self.say(json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": version, "capabilities": caps, "serverInfo": {"name": "fake"}}})).await;
+        assert_eq!(self.next().await["method"], "notifications/initialized");
+    }
+}
+
+fn pair() -> (Client, Fake) {
+    let (client_end, server_end) = tokio::io::duplex(64 * 1024);
+    let (cr, cw) = tokio::io::split(client_end);
+    let (sr, sw) = tokio::io::split(server_end);
+    let c = Client::over(Box::new(StdioTransport::over("fake", cr, cw)));
+    (c, Fake { lines: BufReader::new(sr).lines(), out: sw })
+}
+
+#[tokio::test]
+async fn the_version_agreed_is_kept_and_one_not_spoken_refused() {
+    let (mut c, mut f) = pair();
+    let (r, ()) = tokio::join!(c.initialize(), f.begin("2025-03-26", json!({})));
+    r.expect("init");
+    assert_eq!(c.protocol.as_deref(), Some("2025-03-26"));
+    assert_eq!(c.server_name.as_deref(), Some("fake"));
+
+    let (mut c, mut f) = pair();
+    let server = async {
+        let init = f.next().await;
+        f.say(json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": "1999-01-01"}})).await;
+    };
+    let (r, ()) = tokio::join!(c.initialize(), server);
+    assert!(matches!(r, Err(McpError::Version { theirs, .. }) if theirs == "1999-01-01"));
+
+    // A stateless server refuses the handshake, naming what it speaks.
+    let (mut c, mut f) = pair();
+    let server = async {
+        let init = f.next().await;
+        f.say(json!({"jsonrpc": "2.0", "id": init["id"], "error": {"code": -32601, "message": "Method not found", "data": {"supported": ["2026-07-28"]}}})).await;
+    };
+    let (r, ()) = tokio::join!(c.initialize(), server);
+    let e = r.expect_err("refused");
+    assert!(
+        e.to_string()
+            .ends_with("speaks MCP 2026-07-28; Code Arena speaks 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05"),
+        "{e}"
+    );
+}
+
+#[tokio::test]
+async fn pings_and_other_requests_of_the_server_are_answered_and_errors_kept_whole() {
+    let (mut c, mut f) = pair();
+    let (r, ()) = tokio::join!(c.initialize(), f.begin(LATEST, json!({})));
+    r.expect("init");
+    let server = async {
+        let call = f.next().await;
+        assert_eq!(call["method"], "tools/call");
+        f.say(json!({"jsonrpc": "2.0", "id": "a", "method": "ping"})).await;
+        assert_eq!(f.next().await, json!({"jsonrpc": "2.0", "id": "a", "result": {}}));
+        f.say(json!({"jsonrpc": "2.0", "id": 9, "method": "roots/list"})).await;
+        assert_eq!(f.next().await["error"]["code"], -32601);
+        // A notification is never answered: the next line is the next call.
+        f.say(json!({"jsonrpc": "2.0", "method": "notifications/message", "params": {}})).await;
+        f.say(json!({"jsonrpc": "2.0", "id": call["id"], "error": {"code": -32602, "message": "Unknown tool", "data": {"name": "x"}}})).await;
+        assert_eq!(f.next().await["method"], "tools/list");
+    };
+    let client = async {
+        let e = c.call_tool("x", json!({}), Duration::from_secs(10), &mut |_| {}).await.expect_err("error");
+        let McpError::Rpc { error, .. } = &e else { panic!("{e}") };
+        assert_eq!((error.code, error.data.clone()), (-32602, Some(json!({"name": "x"}))));
+        // Sent to see that nothing else came first; never answered.
+        let _ = tokio::time::timeout(Duration::from_millis(1), c.list_tools()).await;
+    };
+    tokio::join!(server, client);
+}
+
+#[tokio::test]
+async fn progress_goes_to_the_call_it_names_and_a_batch_is_read() {
+    let (mut c, mut f) = pair();
+    let (r, ()) = tokio::join!(c.initialize(), f.begin(LATEST, json!({})));
+    r.expect("init");
+    let server = async {
+        let call = f.next().await;
+        let token = call["params"]["_meta"]["progressToken"].clone();
+        assert_eq!(token, json!(format!("p{}", call["id"])));
+        // Another call's report is not this one's.
+        f.say(json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": "p999", "progress": 9}})).await;
+        f.say(json!([
+            {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": token, "progress": 1, "total": 4, "message": "a quarter"}},
+            {"jsonrpc": "2.0", "id": call["id"], "result": {"content": [{"type": "text", "text": "ok"}]}}
+        ]))
+        .await;
+    };
+    let mut said = vec![];
+    let mut hear = |p: &Report| said.push(p.clone());
+    let (r, ()) = tokio::join!(c.call_tool("x", json!({}), Duration::from_secs(10), &mut hear), server);
+    assert_eq!(r.expect("call").text, "ok");
+    assert_eq!(said, vec![Report { progress: 1.0, total: Some(4.0), message: "a quarter".into() }]);
+}
+
+#[tokio::test]
+async fn a_dropped_call_is_told_to_the_server_and_its_late_answer_heard_by_nobody() {
+    let (mut c, mut f) = pair();
+    let (r, ()) = tokio::join!(c.initialize(), f.begin(LATEST, json!({})));
+    r.expect("init");
+    let mut quiet = |_: &Report| {};
+    let id = {
+        let call = c.call_tool("slow", json!({}), Duration::from_secs(60), &mut quiet);
+        tokio::select! {
+            _ = call => panic!("it should still run"),
+            v = f.next() => v["id"].clone(),
+        }
+    };
+    let told = f.next().await;
+    assert_eq!(told["method"], "notifications/cancelled");
+    assert_eq!(told["params"]["requestId"], id);
+    // The answer that comes late is no other call's.
+    f.say(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "late"}]}})).await;
+    let server = async {
+        let call = f.next().await;
+        f.say(json!({"jsonrpc": "2.0", "id": call["id"], "result": {"content": [{"type": "text", "text": "mine"}]}}))
+            .await;
+    };
+    let mut quiet = |_: &Report| {};
+    let (r, ()) = tokio::join!(c.call_tool("next", json!({}), Duration::from_secs(10), &mut quiet), server);
+    assert_eq!(r.expect("call").text, "mine");
+}
+
+#[tokio::test]
+async fn a_change_of_tools_is_told() {
+    let (mut c, mut f) = pair();
+    let changed = Arc::new(tokio::sync::Notify::new());
+    c.on_tools_changed(changed.clone());
+    let (r, ()) = tokio::join!(c.initialize(), f.begin(LATEST, json!({"tools": {"listChanged": true}})));
+    r.expect("init");
+    assert!(c.tells_tool_changes());
+    f.say(json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})).await;
+    tokio::time::timeout(Duration::from_secs(10), changed.notified()).await.expect("told");
+}
+
+#[cfg(unix)]
+mod child {
+    use super::*;
+
+    /// A tiny MCP server in sh: answers initialize, lists one tool, echoes a call.
+    const SERVER: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"echo"}}}\n' "$id" ;;
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *'"tools/call"'*) printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1,"total":2}}\n'
+                       printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"echoed"}]}}\n' "$id" ;;
+  esac
+done
+"#;
+
+    #[tokio::test]
+    async fn a_child_process_server() {
+        let spec = StdioSpec {
+            name: "echo".into(),
+            command: "sh".into(),
+            args: vec!["-c".into(), SERVER.into()],
+            ..Default::default()
+        };
+        let mut c = Client::stdio(spec).await.expect("start");
+        c.initialize().await.expect("init");
+        assert_eq!(c.server_name.as_deref(), Some("echo"));
+        assert_eq!(c.protocol.as_deref(), Some("2025-06-18"));
+        assert_eq!(c.list_tools().await.expect("tools")[0].name, "echo");
+        let mut said = vec![];
+        let r =
+            c.call_tool("echo", json!({}), Duration::from_secs(10), &mut |p| said.push(p.text())).await.expect("call");
+        assert_eq!(r.text, "echoed");
+        // A report that names no call is taken as the running one's.
+        assert_eq!(said, vec!["50%"]);
+    }
+
+    #[tokio::test]
+    async fn a_child_that_ended_between_calls_fails_the_next_at_once() {
+        // It answers one call, then ends.
+        let once = SERVER.replace("\"echoed\"}]}}\\n' \"$id\" ;;", "\"echoed\"}]}}\\n' \"$id\"; exit 0 ;;");
+        assert_ne!(once, SERVER);
+        let spec = StdioSpec { name: "once".into(), command: "sh".into(), args: vec!["-c".into(), once], ..Default::default() };
+        let mut c = Client::stdio(spec).await.expect("start");
+        c.initialize().await.expect("init");
+        assert_eq!(c.call_tool("echo", json!({}), DEADLINE, &mut |_| {}).await.expect("call").text, "echoed");
+        // It has ended by the next call: nothing waited when its end was heard.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut quiet = |_: &Report| {};
+        let call = c.call_tool("echo", json!({}), DEADLINE, &mut quiet);
+        let e = tokio::time::timeout(Duration::from_secs(5), call).await.expect("at once").expect_err("ended");
+        assert!(e.gone(), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_ends_is_said() {
+        let spec = StdioSpec {
+            name: "gone".into(),
+            command: "sh".into(),
+            args: vec!["-c".into(), "echo bye >&2; exit 0".into()],
+            ..Default::default()
+        };
+        let mut c = Client::stdio(spec).await.expect("start");
+        let e = c.initialize().await.expect_err("ended");
+        assert!(e.gone(), "{e}");
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_ended_between_calls_fails_the_next_at_once() {
+    let (mut c, mut f) = pair();
+    let (r, ()) = tokio::join!(c.initialize(), f.begin(LATEST, json!({})));
+    r.expect("init");
+    // The server ends while nothing waits: its reader hears the end before the next call is made.
+    drop(f);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut quiet = |_: &Report| {};
+    let call = c.call_tool("x", json!({}), DEADLINE, &mut quiet);
+    let e = tokio::time::timeout(Duration::from_secs(2), call).await.expect("at once").expect_err("ended");
+    assert!(e.gone(), "{e}");
+    // And so does a notification, and every call after it.
+    let e = tokio::time::timeout(Duration::from_secs(2), c.list_tools()).await.expect("at once").expect_err("ended");
+    assert!(e.gone(), "{e}");
+}
+
+#[tokio::test]
+async fn a_pipe_that_breaks_under_a_waiting_call_ends_it() {
+    // The writer fails on a pipe whose reader stays open: the waiting call hears it from the writer, not the reader.
+    let (client_end, server_end) = tokio::io::duplex(64 * 1024);
+    let (cr, _cw) = tokio::io::split(client_end);
+    let (_sr, sw) = tokio::io::split(server_end);
+    let (dead, gone) = tokio::io::duplex(16);
+    drop(gone);
+    let mut t = StdioTransport::over("fake", cr, dead);
+    let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}});
+    let r = tokio::time::timeout(Duration::from_secs(2), t.request(1, &msg, DEADLINE, &mut |_| {})).await;
+    let e = r.expect("at once").expect_err("ended");
+    assert!(e.gone(), "{e}");
+    drop(sw);
+}

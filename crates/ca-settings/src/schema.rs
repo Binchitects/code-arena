@@ -312,6 +312,16 @@ pub static ARENA_TOOLS: Setting = Setting {
     section: "MCP servers",
 };
 
+pub static CONTEXT7: Setting = Setting {
+    key: "mcp.context7",
+    kind: Kind::Bool,
+    default: "false",
+    description: "Context7's up-to-date docs and code examples for libraries, frameworks and APIs (its tools resolve-library-id and query-docs, which run without asking), from https://mcp.context7.com/mcp. What the model looks up (library names and its questions) goes to context7.com. A key is optional (without one it is rate-limited): the CONTEXT7_API_KEY environment variable, else the system keyring's secret of service code-arena-mcp, server context7. Your own mcpServers.context7, if you have one, is used instead. Takes effect in a new session.",
+    scope: Scope::User,
+    env: None,
+    section: "MCP servers",
+};
+
 pub static CORE_INTEL_SCOPE: Setting = Setting {
     key: "coreIntel.scope",
     kind: Kind::String,
@@ -533,6 +543,7 @@ pub static ALL: &[&Setting] = &[
     &TOOL_SETTINGS,
     &ARENA_TOOLS,
     &CORE_INTEL_TOOLS,
+    &CONTEXT7,
     &CORE_INTEL_SCOPE,
     &TOOL_CHARS,
     &TOOL_MODE,

@@ -1518,6 +1518,8 @@ async fn shutdown(p: &Prepared, sh: &Shared) {
     if let Some(s) = &p.sync {
         s.flush(std::time::Duration::from_secs(5)).await;
     }
+    // The sessions the MCP servers keep are ended (HTTP's DELETE), two seconds at most.
+    crate::servers::close(&p.servers, std::time::Duration::from_secs(2)).await;
     send(&sh.out, json!({"type": "bye"}));
 }
 

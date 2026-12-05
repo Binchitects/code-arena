@@ -1,16 +1,23 @@
 //! MCP clients: streamable HTTP (Arena's tools, Core Intel's, a person's server at a URL) and stdio (a server run
 //! as a child process). Each call has a deadline that the server's progress reports start again; past it the call
-//! is given up and the server told.
+//! is given up and the server told, as it is when the call is dropped (the person stopped it).
+//!
+//! The protocol is the handshake one (`initialize`): Code Arena asks for [`LATEST`] and takes the server's answer
+//! when it is one of [`SUPPORTED`]; a server that speaks only others (a stateless 2026 one among them) is refused,
+//! its versions named. A server's own requests are answered: `ping`, and "method not found" for the rest.
 
 mod http;
 mod media;
+mod sse;
 mod stdio;
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ca_core::Secret;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 pub use media::{Media, decode_base64};
 pub use stdio::StdioSpec;
@@ -19,10 +26,17 @@ pub use stdio::StdioSpec;
 /// locked to on the web).
 pub type LiveHeaders = std::sync::Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>;
 
-const PROTOCOL: &str = "2025-06-18";
+/// The newest revision Code Arena speaks: what it asks for.
+pub const LATEST: &str = "2025-11-25";
+
+/// Every revision Code Arena speaks, newest first: a server may answer with any of them.
+pub const SUPPORTED: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Ten minutes without a word, unless the tool says it takes longer.
 pub const DEADLINE: Duration = Duration::from_secs(600);
+
+/// JSON-RPC's "method not found".
+pub const METHOD_NOT_FOUND: i64 = -32601;
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpError {
@@ -32,10 +46,22 @@ pub enum McpError {
     Refused { url: String, status: u16, message: String },
     #[error("{url} has no MCP endpoint (404)")]
     NotThere { url: String },
-    #[error("{url} answered {status}")]
-    Status { url: String, status: u16 },
+    #[error("{url} answered {status}{}", if message.is_empty() { String::new() } else { format!(": {message}") })]
+    Status { url: String, status: u16, message: String },
     #[error("{url}: {message}")]
     Protocol { url: String, message: String },
+    /// The server's JSON-RPC error, whole: its code and data as well as its words.
+    #[error("{url}: {}", .error)]
+    Rpc { url: String, error: Box<RpcError> },
+    /// The server speaks no revision Code Arena does.
+    #[error("{url} speaks MCP {theirs}; Code Arena speaks {}", SUPPORTED.join(", "))]
+    Version { url: String, theirs: String },
+    /// The server ended the session (a 404 to a request that named it): a new one begins with `initialize`.
+    #[error("{url} ended the session")]
+    SessionEnded { url: String },
+    /// The session ended while a call ran: its answer is lost, and it is not sent again.
+    #[error("{url} ended the session while the call ran: its answer is lost, and the call was not sent again")]
+    SessionLost { url: String },
     #[error("{0} could not start: {1}")]
     Spawn(String, String),
     #[error("{0} ended")]
@@ -49,6 +75,38 @@ impl McpError {
     pub fn gone(&self) -> bool {
         matches!(self, McpError::Net(_) | McpError::Ended(_))
             || matches!(self, McpError::Status { status: 502..=504, .. })
+    }
+}
+
+/// A JSON-RPC error as the server sent it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+    pub data: Option<Value>,
+}
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (error {})", self.message, self.code)?;
+        if let Some(d) = self.data.as_ref().filter(|d| !d.is_null()) {
+            let d = d.to_string();
+            let cut: String = d.chars().take(300).collect();
+            write!(f, "; data: {cut}{}", if cut.len() < d.len() { "…" } else { "" })?;
+        }
+        Ok(())
+    }
+}
+
+impl RpcError {
+    /// A JSON-RPC message's `error`, when it has one.
+    pub(crate) fn of(msg: &Value) -> Option<RpcError> {
+        let e = msg.get("error")?;
+        Some(RpcError {
+            code: e.get("code").and_then(Value::as_i64).unwrap_or(0),
+            message: e.get("message").and_then(Value::as_str).unwrap_or("an error").to_string(),
+            data: e.get("data").cloned(),
+        })
     }
 }
 
@@ -74,8 +132,46 @@ pub struct CallResult {
     pub media: Vec<Media>,
 }
 
-/// A progress report from the server while a call runs.
-pub type Progress<'a> = &'a mut (dyn FnMut(&str) + Send);
+/// A progress report from the server while a call runs: so much done, of how much when it says, and its words.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Report {
+    pub progress: f64,
+    pub total: Option<f64>,
+    pub message: String,
+}
+
+impl Report {
+    /// The report in a few words: its own, else how far it is.
+    pub fn text(&self) -> String {
+        if !self.message.is_empty() {
+            return self.message.clone();
+        }
+        match self.total {
+            Some(t) if t > 0.0 => format!("{:.0}%", self.progress * 100.0 / t),
+            _ => format!("{}", self.progress),
+        }
+    }
+}
+
+/// Where a call's progress reports go.
+pub type Progress<'a> = &'a mut (dyn FnMut(&Report) + Send);
+
+/// What the server says by itself, unasked, that the session acts on.
+#[derive(Default)]
+pub struct Hub {
+    tools_changed: Mutex<Option<Arc<Notify>>>,
+}
+
+impl Hub {
+    pub(crate) fn tools_changed(&self) {
+        if let Some(n) = self.tools_changed.lock().ok().and_then(|g| g.clone()) {
+            n.notify_one();
+        }
+    }
+}
+
+/// Sends a notification about a request without waiting (a dropped call's `notifications/cancelled`).
+pub type Canceller = Arc<dyn Fn(u64, Value) + Send + Sync>;
 
 /// One way of reaching a server.
 #[async_trait::async_trait]
@@ -90,6 +186,18 @@ pub trait Transport: Send {
     ) -> Result<Value, McpError>;
     async fn notify(&mut self, message: &Value) -> Result<(), McpError>;
     fn describe(&self) -> String;
+    /// Who tells the server of a request given up, from wherever the request was dropped.
+    fn canceller(&self) -> Canceller;
+    /// Where what the server says unasked goes.
+    fn hub(&self) -> Arc<Hub>;
+    /// The revision agreed at `initialize` (none: the server did not say), for what is sent after it.
+    fn negotiated(&mut self, _version: Option<&str>) {}
+    /// Forgets the session and the revision, before a new `initialize`.
+    fn restart(&mut self) {}
+    /// Listens for what the server says unasked, when it has its own stream for it (HTTP's GET).
+    fn listen(&mut self) {}
+    /// Ends the session, when the server keeps one.
+    async fn close(&mut self) {}
 }
 
 pub struct Client {
@@ -98,6 +206,10 @@ pub struct Client {
     /// The server's instructions for the model, from `initialize`.
     pub instructions: Option<String>,
     pub server_name: Option<String>,
+    /// The revision agreed with the server (none: it did not say which).
+    pub protocol: Option<String>,
+    /// What the server said it can do (`capabilities`).
+    pub capabilities: Value,
 }
 
 impl Client {
@@ -126,10 +238,22 @@ impl Client {
     }
 
     pub fn over(transport: Box<dyn Transport>) -> Self {
-        Self { transport, next_id: 1, instructions: None, server_name: None }
+        Self { transport, next_id: 1, instructions: None, server_name: None, protocol: None, capabilities: Value::Null }
     }
 
-    async fn request(
+    /// Wakes `n` whenever the server says its tools changed (`notifications/tools/list_changed`).
+    pub fn on_tools_changed(&self, n: Arc<Notify>) {
+        if let Ok(mut g) = self.transport.hub().tools_changed.lock() {
+            *g = Some(n);
+        }
+    }
+
+    /// The server said it tells when its tools change.
+    pub fn tells_tool_changes(&self) -> bool {
+        self.capabilities.pointer("/tools/listChanged").and_then(Value::as_bool) == Some(true)
+    }
+
+    async fn send(
         &mut self,
         method: &str,
         params: Value,
@@ -140,34 +264,91 @@ impl Client {
         self.next_id += 1;
         let mut params = params;
         if let Value::Object(m) = &mut params {
-            // A progress token on every request, so long calls can say how they go.
-            m.insert("_meta".into(), json!({"progressToken": format!("p{id}")}));
+            // A progress token on every request, so long calls can say how they go (with what `_meta` it has).
+            let meta = m.entry("_meta").or_insert_with(|| json!({}));
+            if let Value::Object(meta) = meta {
+                meta.insert("progressToken".into(), json!(format!("p{id}")));
+            }
         }
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        match self.transport.request(id, &msg, idle, progress).await {
+        // A request dropped before its answer (the person stopped the call) is given up and the server told; never
+        // `initialize`, which may not be.
+        let guard = (method != "initialize").then(|| Cancel { tell: self.transport.canceller(), id, armed: true });
+        let r = self.transport.request(id, &msg, idle, progress).await;
+        if let Some(mut g) = guard {
+            g.armed = false;
+        }
+        match r {
             Err(McpError::Timeout(s)) => {
-                let _ = self
-                    .transport
-                    .notify(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id, "reason": "no answer in time"}}))
-                    .await;
+                let _ = self.transport.notify(&cancelled(id, "no answer in time")).await;
                 Err(McpError::Timeout(s))
             }
             r => r,
         }
     }
 
+    /// A request; when the server ended the session, a new one is begun once and the request sent again.
+    async fn request(
+        &mut self,
+        method: &str,
+        params: Value,
+        idle: Duration,
+        progress: Progress<'_>,
+    ) -> Result<Value, McpError> {
+        match self.send(method, params.clone(), idle, progress).await {
+            Err(McpError::SessionEnded { .. }) => {
+                self.transport.restart();
+                self.initialize().await?;
+                self.send(method, params, idle, progress).await
+            }
+            // A new session for the next request; this one's answer stays lost.
+            Err(e @ McpError::SessionLost { .. }) => {
+                self.transport.restart();
+                let _ = self.initialize().await;
+                Err(e)
+            }
+            r => r,
+        }
+    }
+
     pub async fn initialize(&mut self) -> Result<(), McpError> {
-        let result = self
-            .request(
-                "initialize",
-                json!({"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "code-arena", "version": ca_core::VERSION}}),
-                Duration::from_secs(30),
-                &mut |_| {},
-            )
-            .await?;
+        let mut asked = LATEST.to_string();
+        let result = loop {
+            let params = json!({"protocolVersion": asked, "capabilities": {}, "clientInfo": {"name": "code-arena", "version": ca_core::VERSION}});
+            match self.send("initialize", params, Duration::from_secs(30), &mut |_| {}).await {
+                Ok(r) => break r,
+                // A server that names the versions it speaks: one of them asked for, once, or none in common said.
+                Err(McpError::Rpc { url, error }) => {
+                    let Some(theirs) = error.data.as_ref().and_then(|d| d.get("supported")).and_then(Value::as_array)
+                    else {
+                        return Err(McpError::Rpc { url, error });
+                    };
+                    let theirs: Vec<&str> = theirs.iter().filter_map(Value::as_str).collect();
+                    match SUPPORTED.iter().find(|v| theirs.contains(v)) {
+                        Some(v) if *v != asked => asked = v.to_string(),
+                        _ => return Err(McpError::Version { url, theirs: theirs.join(", ") }),
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        let protocol = result.get("protocolVersion").and_then(Value::as_str).map(str::to_string);
+        if let Some(v) = &protocol
+            && !SUPPORTED.contains(&v.as_str())
+        {
+            // A version Code Arena does not speak: the client disconnects, as the protocol says.
+            self.transport.close().await;
+            return Err(McpError::Version { url: self.describe(), theirs: v.clone() });
+        }
+        self.transport.negotiated(protocol.as_deref());
+        self.protocol = protocol;
+        self.capabilities = result.get("capabilities").cloned().unwrap_or(Value::Null);
         self.instructions = result.get("instructions").and_then(Value::as_str).map(str::to_string);
         self.server_name = result.pointer("/serverInfo/name").and_then(Value::as_str).map(str::to_string);
         self.transport.notify(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await?;
+        if self.tells_tool_changes() {
+            self.transport.listen();
+        }
         Ok(())
     }
 
@@ -222,6 +403,11 @@ impl Client {
         self.request("resources/read", json!({"uri": uri}), Duration::from_secs(120), &mut |_| {}).await
     }
 
+    /// Ends the session the server keeps, if it keeps one (HTTP's DELETE).
+    pub async fn close(&mut self) {
+        self.transport.close().await;
+    }
+
     pub fn describe(&self) -> String {
         self.transport.describe()
     }
@@ -236,149 +422,91 @@ impl Client {
     }
 }
 
-/// A JSON-RPC message from a server: a notification of progress, or the answer to a request.
+/// A request in flight: told to the server as given up when it is dropped before its answer.
+struct Cancel {
+    tell: Canceller,
+    id: u64,
+    armed: bool,
+}
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        if self.armed {
+            (self.tell)(self.id, cancelled(self.id, "the person stopped the call"));
+        }
+    }
+}
+
+fn cancelled(id: u64, reason: &str) -> Value {
+    json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id, "reason": reason}})
+}
+
+/// A JSON-RPC message from a server.
 pub(crate) enum Incoming {
-    Progress(String),
-    Answer(u64, Result<Value, String>),
+    /// A progress report, with the token it names (none: it named none).
+    Progress(Option<Value>, Report),
+    /// The answer to a request of ours.
+    Answer(u64, Result<Value, RpcError>),
+    /// The server's own request: answered with [`reply`].
+    Request(Value, String),
+    ToolsChanged,
     Other,
 }
 
 pub(crate) fn classify(msg: &Value) -> Incoming {
-    if msg.get("method").and_then(Value::as_str) == Some("notifications/progress") {
-        let p = msg.get("params");
-        let text = p
-            .and_then(|p| p.get("message").and_then(Value::as_str).map(str::to_string))
-            .or_else(|| {
-                let done = p?.get("progress")?.as_f64()?;
-                Some(match p?.get("total").and_then(Value::as_f64) {
-                    Some(t) if t > 0.0 => format!("{:.0}%", done * 100.0 / t),
-                    _ => format!("{done}"),
-                })
-            })
-            .unwrap_or_default();
-        return Incoming::Progress(text);
+    let method = msg.get("method").and_then(Value::as_str);
+    if let Some(m) = method {
+        // A request has an id; a notification none (and is never answered).
+        if let Some(id) = msg.get("id").filter(|i| !i.is_null()) {
+            return Incoming::Request(id.clone(), m.to_string());
+        }
+        return match m {
+            "notifications/progress" => {
+                let p = msg.get("params");
+                let report = Report {
+                    progress: p.and_then(|p| p.get("progress")).and_then(Value::as_f64).unwrap_or(0.0),
+                    total: p.and_then(|p| p.get("total")).and_then(Value::as_f64),
+                    message: p.and_then(|p| p.get("message")).and_then(Value::as_str).unwrap_or_default().to_string(),
+                };
+                Incoming::Progress(p.and_then(|p| p.get("progressToken")).cloned(), report)
+            }
+            "notifications/tools/list_changed" => Incoming::ToolsChanged,
+            _ => Incoming::Other,
+        };
     }
     if let Some(id) = msg.get("id").and_then(Value::as_u64)
         && (msg.get("result").is_some() || msg.get("error").is_some())
     {
-        if let Some(e) = msg.get("error") {
-            let m = e.get("message").and_then(Value::as_str).unwrap_or("an error").to_string();
-            return Incoming::Answer(id, Err(m));
+        if let Some(e) = RpcError::of(msg) {
+            return Incoming::Answer(id, Err(e));
         }
         return Incoming::Answer(id, Ok(msg.get("result").cloned().unwrap_or(Value::Null)));
     }
     Incoming::Other
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use wiremock::matchers::method;
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    /// A server that answers each request with its own id, as a real one does.
-    struct Server;
-
-    impl wiremock::Respond for Server {
-        fn respond(&self, r: &wiremock::Request) -> ResponseTemplate {
-            let body: Value = serde_json::from_slice(&r.body).expect("json");
-            let id = body.get("id").cloned();
-            let with_session = r.headers.get("mcp-session-id").and_then(|v| v.to_str().ok()) == Some("s1");
-            let sse = |v: Value| {
-                ResponseTemplate::new(200)
-                    .set_body_string(format!("event: message\ndata: {v}\n\n"))
-                    .insert_header("content-type", "text/event-stream")
-            };
-            match body["method"].as_str() {
-                Some("initialize") => ResponseTemplate::new(200).insert_header("mcp-session-id", "s1").set_body_json(
-                    json!({"jsonrpc": "2.0", "id": id, "result": {"serverInfo": {"name": "arena"}, "instructions": "Use web_search for news."}}),
-                ),
-                _ if !with_session => ResponseTemplate::new(400),
-                Some("notifications/initialized") => ResponseTemplate::new(202),
-                Some("tools/list") if body["params"].get("cursor").is_none() => sse(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [
-                    {"name": "web_search", "annotations": {"readOnlyHint": true}, "_meta": {"arena/timeoutSeconds": 900, "arena/tool": "web"}}
-                ], "nextCursor": "p2"}})),
-                Some("tools/list") => ResponseTemplate::new(200)
-                    .set_body_json(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "make_image", "description": "Pictures"}]}})),
-                Some("tools/call") => {
-                    let token = body.pointer("/params/_meta/progressToken").cloned();
-                    let progress = json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": token, "progress": 1, "total": 2, "message": "half way"}});
-                    let answer = json!({"jsonrpc": "2.0", "id": id, "result": {"content": [
-                        {"type": "text", "text": "found 3 pages"},
-                        {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}
-                    ]}});
-                    ResponseTemplate::new(200)
-                        .set_body_string(format!("data: {progress}\n\ndata: {answer}\n\n"))
-                        .insert_header("content-type", "text/event-stream")
-                }
-                _ => ResponseTemplate::new(400),
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn live_headers_go_with_each_request_as_they_are_then() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST")).respond_with(Server).mount(&server).await;
-        let scope = std::sync::Arc::new(std::sync::Mutex::new(Some("shop".to_string())));
-        let now = std::sync::Arc::clone(&scope);
-        let live: LiveHeaders = std::sync::Arc::new(move || {
-            now.lock().expect("scope").clone().map(|v| vec![("Core-Intel-Scope".to_string(), v)]).unwrap_or_default()
-        });
-        let mut m =
-            Client::http_live(&server.uri(), Some(Secret::new("sk")), vec![], Some(live), None).expect("client");
-        m.initialize().await.expect("init");
-        *scope.lock().expect("scope") = None;
-        m.list_tools().await.expect("tools");
-        *scope.lock().expect("scope") = Some("v4".to_string());
-        m.call_tool("web_search", json!({"q": "x"}), DEADLINE, &mut |_| {}).await.expect("call");
-        let sent: Vec<(String, Option<String>)> = server
-            .received_requests()
-            .await
-            .expect("requests")
-            .iter()
-            .map(|r| {
-                let body: Value = serde_json::from_slice(&r.body).expect("json");
-                let scope = r.headers.get("core-intel-scope").and_then(|v| v.to_str().ok()).map(str::to_string);
-                (body["method"].as_str().unwrap_or_default().to_string(), scope)
-            })
-            .collect();
-        let of = |name: &str| sent.iter().filter(|(m, _)| m == name).map(|(_, s)| s.clone()).collect::<Vec<_>>();
-        assert_eq!(of("initialize"), vec![Some("shop".to_string())]);
-        assert_eq!(of("tools/list"), vec![None, None]);
-        assert_eq!(of("tools/call"), vec![Some("v4".to_string())]);
-    }
-
-    #[tokio::test]
-    async fn initialize_list_and_call_with_progress_and_a_picture() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST")).respond_with(Server).mount(&server).await;
-        let mut m = Client::new(&server.uri(), Some(Secret::new("sk")), None).expect("client");
-        m.initialize().await.expect("init");
-        assert_eq!(m.server_name.as_deref(), Some("arena"));
-        assert_eq!(m.instructions.as_deref(), Some("Use web_search for news."));
-        let tools = m.list_tools().await.expect("tools");
-        assert_eq!(tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), vec!["web_search", "make_image"]);
-        assert!(tools[0].read_only && !tools[1].read_only);
-        assert_eq!(tools[0].timeout, Some(Duration::from_secs(900)));
-        assert_eq!(tools[0].arena_tool.as_deref(), Some("web"));
-        let mut said = Vec::new();
-        let r = m
-            .call_tool("web_search", json!({"q": "x"}), DEADLINE, &mut |p| said.push(p.to_string()))
-            .await
-            .expect("call");
-        assert_eq!(said, vec!["half way"]);
-        assert_eq!(r.text, "found 3 pages");
-        assert_eq!(r.media.len(), 1);
-        assert_eq!(r.media[0].mime, "image/png");
-        assert_eq!(&r.media[0].bytes[..4], &[0x89, b'P', b'N', b'G']);
-    }
-
-    #[tokio::test]
-    async fn no_endpoint_and_refusals_are_said() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST")).respond_with(ResponseTemplate::new(404)).mount(&server).await;
-        let mut m = Client::new(&server.uri(), None, None).expect("client");
-        assert!(matches!(m.initialize().await, Err(McpError::NotThere { .. })));
+/// The answer to a server's own request: `ping` is answered empty; Code Arena offers nothing else (it says no
+/// capabilities), so every other request is "method not found". None goes unanswered.
+pub(crate) fn reply(id: &Value, method: &str) -> Value {
+    if method == "ping" {
+        json!({"jsonrpc": "2.0", "id": id, "result": {}})
+    } else {
+        json!({"jsonrpc": "2.0", "id": id, "error": {"code": METHOD_NOT_FOUND, "message": format!("Method not found: {method}")}})
     }
 }
+
+/// A message or a batch of them (servers of 2025-03-26 may send batches), one by one.
+pub(crate) fn each(v: Value) -> Vec<Value> {
+    match v {
+        Value::Array(a) => a,
+        v => vec![v],
+    }
+}
+
+/// The call a progress token is of: ours are `p<id>`.
+pub(crate) fn token_id(token: &Value) -> Option<u64> {
+    token.as_str()?.strip_prefix('p')?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests;

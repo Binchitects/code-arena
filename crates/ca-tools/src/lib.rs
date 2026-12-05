@@ -131,6 +131,21 @@ pub struct Context {
     pub index: Option<Arc<code_index::CodeIndex>>,
     /// Whose work its calls are: the commands they start and the files they write are kept as that owner's.
     pub owner: Owner,
+    /// Who shows a running call's progress on it (an MCP server's reports); `None` where nobody shows it.
+    pub progress: Option<Reporter>,
+}
+
+/// What shows a call's progress: given the call's id, so much done, of how much when known, and its words.
+pub type ShowProgress = dyn Fn(&str, f64, Option<f64>, &str) + Send + Sync;
+
+/// Shows a running call's progress.
+#[derive(Clone)]
+pub struct Reporter(pub Arc<ShowProgress>);
+
+impl std::fmt::Debug for Reporter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Reporter")
+    }
 }
 
 impl Context {
@@ -157,6 +172,7 @@ impl Context {
             vm_login: None,
             index: None,
             owner: Owner::default(),
+            progress: None,
         }
     }
 }
