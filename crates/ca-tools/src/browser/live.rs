@@ -233,10 +233,16 @@ async fn the_tools_drive_a_real_chrome() {
     call(&b, &ctx, "browser_close", json!({})).await;
     let last = call(&b, &ctx, "browser_close", json!({})).await;
     assert!(last.text.contains("the browser is closed too"), "{}", last.text);
-    // Its DevTools port is shut once the last page is closed: Chrome is gone (killed, it leaves its port file).
-    let ws = std::fs::read_to_string(profile.path().join("profile/DevToolsActivePort")).expect("port file");
-    let (port, _) = super::launch::active_port(&ws).expect("port");
-    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "Chrome still listens on {port}");
+    let port_file = profile.path().join("profile/DevToolsActivePort");
+    if cfg!(unix) {
+        // Its DevTools were its pipe: it listened on no port.
+        assert!(!port_file.exists(), "Chrome said a DevTools port");
+    } else {
+        // Its DevTools port is shut once the last page is closed: Chrome is gone (killed, it leaves its port file).
+        let ws = std::fs::read_to_string(port_file).expect("port file");
+        let (port, _) = super::launch::active_port(&ws).expect("port");
+        assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "Chrome still listens on {port}");
+    }
     server.abort();
     drop(dir);
 }

@@ -2136,7 +2136,7 @@ mod tests {
         .await;
         a.ctx.browser = b.clone();
         a.deferred = ca_tools::browser::tools(&b, None);
-        a.turn("buy it", &mut Quiet).await.expect("turn");
+        let out = a.turn("buy it", &mut Quiet).await.expect("turn");
         let seen = seen.lock().expect("lock");
         let tools = |i: usize| -> Vec<Value> { seen[i]["tools"].as_array().expect("tools").clone() };
         let load = tools(0).into_iter().find(|t| t["function"]["name"] == "load_tools").expect("load_tools");
@@ -2144,8 +2144,11 @@ mod tests {
         assert!(about.contains("Listed: browser_open, browser_navigate, ") && about.contains("browser_click"), "{about}");
         assert!(!tools(0).iter().any(|t| t["function"]["name"] == "browser_click"), "listed, not sent whole");
         assert!(tools(1).iter().any(|t| t["function"]["name"] == "browser_click"), "loaded by its call");
-        assert_eq!(a.refused.len(), 1);
-        assert_eq!((a.refused[0].tool.as_str(), a.refused[0].subject.as_str()), ("browser_click", "https://example.com/cart"));
+        assert_eq!(out.refused.len(), 1);
+        assert_eq!(
+            (out.refused[0].tool.as_str(), out.refused[0].subject.as_str()),
+            ("browser_click", "https://example.com/cart")
+        );
         assert!(fake.of("Input.dispatchMouseEvent").is_empty(), "it did not run unasked");
     }
 

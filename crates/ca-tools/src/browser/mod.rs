@@ -412,18 +412,18 @@ impl Browsers {
         if !start {
             return Err(NOT_OPEN.into());
         }
-        let (ws, chrome) = match &self.endpoint {
-            Some(ws) => (ws.clone(), None),
+        let (cdp, chrome) = match &self.endpoint {
+            Some(ws) => (Cdp::connect(ws, LIMIT).await?, None),
             None => {
                 let config = self.config();
                 let program = find(config.executable.as_deref().and_then(Path::to_str)).ok_or_else(|| {
                     "No Chrome, Chromium, Edge or Brave is installed here (set browser.executable to one).".to_string()
                 })?;
-                let c = launch::Chrome::start(&program, &config).await?;
-                (c.ws.clone(), Some(c))
+                let mut c = launch::Chrome::start(&program, &config).await?;
+                (c.connection(LIMIT).await?, Some(c))
             }
         };
-        let cdp = Arc::new(Cdp::connect(&ws, LIMIT).await?);
+        let cdp = Arc::new(cdp);
         let events = cdp.events();
         let reader = tokio::spawn(read_events(events, cdp.clone(), self.common.clone()));
         let made = Arc::new(Live { cdp: cdp.clone(), chrome, common: self.common.clone(), reader });

@@ -1,4 +1,5 @@
-//! The Chrome DevTools Protocol over a WebSocket: each request has an id and its answer is matched to it, events
+//! The Chrome DevTools Protocol, over the pipe Chrome is started with (`--remote-debugging-pipe`) or a WebSocket (its
+//! port, and the tests' fake browser): each request has an id and its answer is matched to it, events
 //! go to whoever listens ([`Cdp::events`]), and every call has a deadline of its own. One connection reaches the
 //! whole browser; a page's commands carry the session id its target was attached with (flattened sessions).
 
@@ -77,13 +78,59 @@ impl Cdp {
                     let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
                     take(v, &waiting, &events);
                 }
-                closed.store(true, Ordering::SeqCst);
-                for (_, w) in held(&waiting).drain() {
-                    let _ = w.send(Err("the browser closed".into()));
-                }
+                ended(&waiting, &closed);
             });
         }
         Ok(Cdp { out, waiting, next: AtomicU64::new(1), events, closed })
+    }
+
+    /// Speaks over the pipe a browser started with `--remote-debugging-pipe` reads (`to`) and writes (`from`): each
+    /// message a JSON text ended by a NUL. A thread of its own reads it and another writes it, as they block.
+    pub fn over_pipe(from: std::io::PipeReader, to: std::io::PipeWriter) -> Cdp {
+        let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
+        let waiting: Waiting = Arc::default();
+        let (events, _) = broadcast::channel(EVENTS_KEPT);
+        let closed = Arc::new(AtomicBool::new(false));
+        let _ = std::thread::Builder::new().name("browser-pipe-out".into()).spawn(move || {
+            use std::io::Write;
+            let mut to = std::io::BufWriter::new(to);
+            while let Some(m) = outgoing.blocking_recv() {
+                let Message::Text(t) = m else { continue };
+                let sent = to.write_all(t.as_bytes()).and_then(|_| to.write_all(b"\0")).and_then(|_| to.flush());
+                if sent.is_err() {
+                    break;
+                }
+            }
+        });
+        {
+            let (waiting, events, closed) = (waiting.clone(), events.clone(), closed.clone());
+            let _ = std::thread::Builder::new().name("browser-pipe-in".into()).spawn(move || {
+                use std::io::{BufRead, Read};
+                let mut from = std::io::BufReader::with_capacity(1 << 16, from);
+                let mut message = Vec::new();
+                loop {
+                    message.clear();
+                    // A message past the most one may be is not kept whole: the rest of it up to its NUL is passed.
+                    let read = (&mut from).take(MOST_MESSAGE as u64).read_until(0, &mut message);
+                    match read {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) if message.last() != Some(&0) => {
+                            if from.skip_until(0).map_or(true, |n| n == 0) {
+                                break;
+                            }
+                        }
+                        Ok(_) => {
+                            message.pop();
+                            if let Ok(v) = serde_json::from_slice::<Value>(&message) {
+                                take(v, &waiting, &events);
+                            }
+                        }
+                    }
+                }
+                ended(&waiting, &closed);
+            });
+        }
+        Cdp { out, waiting, next: AtomicU64::new(1), events, closed }
     }
 
     /// Calls a method and waits at most `limit` for its answer. `session`: a page's (none: the browser's own).
@@ -141,6 +188,14 @@ impl Cdp {
     #[cfg(test)]
     pub fn waiting(&self) -> usize {
         held(&self.waiting).len()
+    }
+}
+
+/// The connection ended: every call waiting is told, and those after fail at once.
+fn ended(waiting: &Waiting, closed: &AtomicBool) {
+    closed.store(true, Ordering::SeqCst);
+    for (_, w) in held(waiting).drain() {
+        let _ = w.send(Err("the browser closed".into()));
     }
 }
 

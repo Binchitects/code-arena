@@ -1,5 +1,7 @@
 //! Chrome started for the tools: a profile of Code Arena's own (never the person's), signed out, without its first
-//! run, sync, extensions or reports home, headless unless the person wants to see it, and its DevTools port chosen by
+//! run, sync, extensions or reports home, headless unless the person wants to see it. On Unix its DevTools are a
+//! pair of pipes only this program holds (`--remote-debugging-pipe`, its descriptors 3 and 4): no port listens, so
+//! neither a command in the sandbox nor another program here can drive it. On Windows its DevTools port is chosen by
 //! Chrome itself (`--remote-debugging-port=0`) and read from the `DevToolsActivePort` file it writes in the profile.
 //! Dropped, it is killed, with every process it started; on Linux it also ends with this program however that ends
 //! (killed, a panic, a closed terminal), and a Chrome an earlier run left on the profile is ended before another
@@ -10,8 +12,22 @@ use std::time::{Duration, Instant};
 
 use super::Config;
 
-/// How long Chrome has to say its port.
+/// How long Chrome has to answer once started.
 const START_LIMIT: Duration = Duration::from_secs(30);
+
+/// How Code Arena speaks to the browser's DevTools, which no other program reaches (Unix).
+#[cfg(unix)]
+const DEVTOOLS: &str = "--remote-debugging-pipe";
+/// How Code Arena speaks to the browser's DevTools: a port on this machine, Chrome's choice (Windows, where a pipe
+/// is given as handles Code Arena does not pass).
+#[cfg(not(unix))]
+const DEVTOOLS: &str = "--remote-debugging-port=0";
+
+/// Whether a flag of the person's would open the DevTools another way (a port, an address other programs reach):
+/// left out, since the browser runs as the person outside the commands' sandbox.
+fn opens_devtools(flag: &str) -> bool {
+    flag.starts_with("--remote-debugging-")
+}
 
 /// The flags every launch has, besides the profile, the port and headless.
 pub const FLAGS: &[&str] = &[
@@ -36,15 +52,16 @@ pub const FLAGS: &[&str] = &[
     "--mute-audio",
 ];
 
-/// The command line Chrome is started with: the flags, the person's own after them, then the first page.
+/// The command line Chrome is started with: the flags, the person's own after them (but those that would open its
+/// DevTools another way), then the first page.
 pub fn args(config: &Config) -> Vec<String> {
-    let mut a = vec![format!("--user-data-dir={}", config.profile.display()), "--remote-debugging-port=0".to_string()];
+    let mut a = vec![format!("--user-data-dir={}", config.profile.display()), DEVTOOLS.to_string()];
     if config.headless {
         // A laptop's window: headless Chrome's own is 800 × 600.
         a.extend(["--headless=new".to_string(), "--window-size=1280,800".to_string()]);
     }
     a.extend(FLAGS.iter().map(|f| f.to_string()));
-    a.extend(config.args.iter().cloned());
+    a.extend(config.args.iter().filter(|f| !opens_devtools(f.trim())).cloned());
     a.push("about:blank".into());
     a
 }
@@ -177,20 +194,25 @@ pub struct Chrome {
     child: tokio::process::Child,
     /// Its process id while it runs (its group's too).
     pid: Option<u32>,
-    pub ws: String,
+    /// The connection to its DevTools over the pipe it was given, until it is taken (Unix).
+    #[cfg(unix)]
+    cdp: Option<super::Cdp>,
+    /// Its DevTools' WebSocket address (Windows).
+    #[cfg(not(unix))]
+    ws: String,
     pub program: PathBuf,
     /// Its profile, where [`OWNER`] names it while it runs.
     profile: PathBuf,
 }
 
 impl Chrome {
-    /// Starts it, and waits for the address of its DevTools.
+    /// Starts it, and waits for its DevTools to answer.
     pub async fn start(program: &Path, config: &Config) -> Result<Chrome, String> {
         std::fs::create_dir_all(&config.profile)
             .map_err(|e| format!("the browser's profile {} could not be made: {e}", config.profile.display()))?;
-        // A port file left by an earlier run would name a port nobody listens on any more.
         #[cfg(any(unix, windows))]
         left_over(&config.profile).await?;
+        // A port file left by an earlier run would name a port nobody listens on any more.
         let file = config.profile.join("DevToolsActivePort");
         let _ = std::fs::remove_file(&file);
         let mut std_cmd = std::process::Command::new(program);
@@ -204,15 +226,35 @@ impl Chrome {
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut std_cmd, 0);
         ca_pty::end_with_parent(&mut std_cmd);
+        // Its DevTools: it reads the commands from its 3 and writes its answers to its 4. Every end is closed on exec
+        // in any other program this one starts; its two are closed here once it has them, so its end is seen.
+        #[cfg(unix)]
+        let (cdp, its_ends) = {
+            use std::os::fd::AsRawFd;
+            let pipe = || std::io::pipe().map_err(|e| format!("the browser's pipe could not be made: {e}"));
+            let ((it_reads, we_write), (we_read, it_writes)) = (pipe()?, pipe()?);
+            ca_pty::fds_3_and_4(&mut std_cmd, it_reads.as_raw_fd(), it_writes.as_raw_fd());
+            (super::Cdp::over_pipe(we_read, we_write), (it_reads, it_writes))
+        };
         let mut cmd = tokio::process::Command::from(std_cmd);
         cmd.kill_on_drop(true);
         let mut child = cmd.spawn().map_err(|e| format!("{} could not be started: {e}", program.display()))?;
+        #[cfg(unix)]
+        drop(its_ends);
         started().extend(child.id());
         let stderr = child.stderr.take();
         // Held from here, so that a start that fails ends it too.
         let pid = child.id();
-        let mut chrome =
-            Chrome { child, pid, ws: String::new(), program: program.to_path_buf(), profile: config.profile.clone() };
+        let mut chrome = Chrome {
+            child,
+            pid,
+            #[cfg(unix)]
+            cdp: None,
+            #[cfg(not(unix))]
+            ws: String::new(),
+            program: program.to_path_buf(),
+            profile: config.profile.clone(),
+        };
         // What it says on stderr, kept for when it does not start (its last lines say why).
         let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         if let Some(mut e) = stderr {
@@ -234,29 +276,80 @@ impl Chrome {
                 }
             });
         }
-        let began = Instant::now();
-        let mut tick = tokio::time::interval(Duration::from_millis(50));
-        loop {
-            tick.tick().await;
-            if let Some((port, path)) = std::fs::read_to_string(&file).ok().as_deref().and_then(active_port) {
-                chrome.ws = format!("ws://127.0.0.1:{port}{path}");
-                if let Some(pid) = chrome.pid {
-                    let _ = std::fs::write(chrome.profile.join(OWNER), format!("{} {pid}\n", std::process::id()));
+        let said_so = || said.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        #[cfg(unix)]
+        {
+            let _ = &file;
+            match cdp.call(None, "Browser.getVersion", serde_json::json!({}), START_LIMIT).await {
+                Ok(_) => {
+                    chrome.cdp = Some(cdp);
+                    chrome.own();
+                    Ok(chrome)
                 }
-                return Ok(chrome);
-            }
-            if let Ok(Some(status)) = chrome.child.try_wait() {
-                // Gone, and its id may be another's soon: not ended again.
-                if let Some(pid) = chrome.pid.take() {
-                    started().retain(|p| *p != pid);
+                Err(e) => {
+                    // Gone (its pipe closed with it), or it did not answer.
+                    let ended = tokio::time::timeout(Duration::from_secs(5), chrome.child.wait()).await;
+                    let what = match ended {
+                        Ok(Ok(status)) => {
+                            // Gone, and its id may be another's soon: not ended again.
+                            if let Some(pid) = chrome.pid.take() {
+                                started().retain(|p| *p != pid);
+                            }
+                            format!("it ended ({status})")
+                        }
+                        _ => format!("its DevTools did not answer within {}s ({e})", START_LIMIT.as_secs()),
+                    };
+                    Err(why_not(program, &config.profile, &what, &said_so()))
                 }
-                let said = said.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                return Err(why_not(program, &config.profile, &format!("it ended ({status})"), &said));
             }
-            if began.elapsed() > START_LIMIT {
-                let said = said.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                return Err(why_not(program, &config.profile, "it did not say its DevTools port within 30s", &said));
+        }
+        #[cfg(not(unix))]
+        {
+            let began = Instant::now();
+            let mut tick = tokio::time::interval(Duration::from_millis(50));
+            loop {
+                tick.tick().await;
+                if let Some((port, path)) = std::fs::read_to_string(&file).ok().as_deref().and_then(active_port) {
+                    chrome.ws = format!("ws://127.0.0.1:{port}{path}");
+                    chrome.own();
+                    return Ok(chrome);
+                }
+                if let Ok(Some(status)) = chrome.child.try_wait() {
+                    // Gone, and its id may be another's soon: not ended again.
+                    if let Some(pid) = chrome.pid.take() {
+                        started().retain(|p| *p != pid);
+                    }
+                    return Err(why_not(program, &config.profile, &format!("it ended ({status})"), &said_so()));
+                }
+                if began.elapsed() > START_LIMIT {
+                    return Err(why_not(
+                        program,
+                        &config.profile,
+                        "it did not say its DevTools port within 30s",
+                        &said_so(),
+                    ));
+                }
             }
+        }
+    }
+
+    /// The profile names this program and the browser as running there.
+    fn own(&self) {
+        if let Some(pid) = self.pid {
+            let _ = std::fs::write(self.profile.join(OWNER), format!("{} {pid}\n", std::process::id()));
+        }
+    }
+
+    /// The connection to its DevTools (taken once: the pipe's on Unix, made to its port elsewhere).
+    pub async fn connection(&mut self, limit: Duration) -> Result<super::Cdp, String> {
+        #[cfg(unix)]
+        {
+            let _ = limit;
+            self.cdp.take().ok_or_else(|| "the browser's DevTools were taken already".to_string())
+        }
+        #[cfg(not(unix))]
+        {
+            super::Cdp::connect(&self.ws, limit).await
         }
     }
 }
@@ -321,10 +414,19 @@ mod tests {
     }
 
     #[test]
-    fn the_command_line_has_its_own_profile_port_zero_and_headless_by_default() {
+    fn the_command_line_has_its_own_profile_its_devtools_and_headless_by_default() {
         let a = args(&config(true));
         assert_eq!(a[0], "--user-data-dir=/data/browser/app-1");
-        assert_eq!(a[1], "--remote-debugging-port=0");
+        // A pipe on Unix: no port another program reaches.
+        assert_eq!(a[1], if cfg!(unix) { "--remote-debugging-pipe" } else { "--remote-debugging-port=0" });
+        // The person's flags that would open the DevTools another way are left out.
+        let mut c = config(true);
+        c.args = ["--remote-debugging-port=9222", "--remote-debugging-address=0.0.0.0", "--lang=fr"]
+            .map(String::from)
+            .to_vec();
+        let theirs = args(&c);
+        assert_eq!(theirs.iter().filter(|f| f.starts_with("--remote-debugging-")).collect::<Vec<_>>(), [&a[1]]);
+        assert!(theirs.contains(&"--lang=fr".to_string()));
         assert!(a.contains(&"--headless=new".to_string()));
         for f in ["--no-first-run", "--disable-sync", "--disable-extensions", "--metrics-recording-only"] {
             assert!(a.contains(&f.to_string()), "{f}");
@@ -343,18 +445,23 @@ mod tests {
         assert_eq!(active_port("x\n/devtools"), None);
     }
 
-    /// A stand-in for Chrome: it writes the port file the fake server listens on, says its arguments, and waits.
+    /// How the stand-ins for Chrome answer the first call on its DevTools pipe: once it has come (descriptor 3), on
+    /// descriptor 4.
+    #[cfg(unix)]
+    const ANSWERS: &str = r#"head -c 1 <&3 >/dev/null; printf '{"id":1,"result":{"product":"Stand-in"}}\000' >&4"#;
+
+    /// A stand-in for Chrome: it says its arguments, answers on its DevTools pipe, and waits.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_started_browser_says_its_address_and_is_killed_when_dropped() {
+    async fn a_started_browser_answers_on_its_pipe_listens_on_no_port_and_is_killed_when_dropped() {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().expect("temp");
         use std::io::Read;
         let (program, said, fifo) = (d.path().join("chrome"), d.path().join("args"), d.path().join("alive"));
-        // It holds the FIFO open for writing once it has said its port: the FIFO's reader sees its end only when
-        // every process that held it is gone, so when the browser is killed.
+        // It holds the FIFO open for writing once it has answered: the FIFO's reader sees its end only when every
+        // process that held it is gone, so when the browser is killed.
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nfor a in \"$@\"; do case $a in --user-data-dir=*) dir=${{a#--user-data-dir=}};; esac; done\nprintf '4567\\n/devtools/browser/fake\\n' > \"$dir/DevToolsActivePort\"\nexec 3>'{}'\nexec sleep 600\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n{ANSWERS}\nexec 5>'{}'\nexec sleep 600\n",
             said.display(),
             fifo.display()
         );
@@ -371,13 +478,15 @@ mod tests {
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("mode");
         let mut c = config(true);
         c.profile = d.path().join("profile");
-        // A port file from an earlier run is not read.
+        // A port file from an earlier run is not read, and none is written.
         std::fs::create_dir_all(&c.profile).expect("dir");
         std::fs::write(c.profile.join("DevToolsActivePort"), "1\n/devtools/browser/old\n").expect("old");
-        let chrome = Chrome::start(&program, &c).await.expect("start");
-        assert_eq!(chrome.ws, "ws://127.0.0.1:4567/devtools/browser/fake");
+        let mut chrome = Chrome::start(&program, &c).await.expect("start");
+        assert!(chrome.connection(Duration::from_secs(1)).await.is_ok());
+        assert!(!c.profile.join("DevToolsActivePort").exists());
         let args = std::fs::read_to_string(&said).expect("args");
-        assert!(args.contains("--remote-debugging-port=0") && args.contains("--headless=new"), "{args}");
+        assert!(args.contains("--remote-debugging-pipe\n") && args.contains("--headless=new"), "{args}");
+        assert!(!args.contains("--remote-debugging-port"), "{args}");
         // Opened once the stand-in holds it (an open for reading waits for a writer).
         let mut alive = std::fs::File::open(&fifo).expect("fifo");
         drop(chrome);
@@ -389,16 +498,13 @@ mod tests {
         assert!(matches!(ended, Ok(Ok(Ok(0)))), "the browser outlived its handle: {ended:?}");
     }
 
-    /// A stand-in for Chrome in `dir` (`chrome`), as the test above has it: it says its port, then holds the FIFO
-    /// `alive` open for writing until it is killed.
+    /// A stand-in for Chrome in `dir` (`chrome`), as the test above has it: it answers on its pipe, then holds the
+    /// FIFO `alive` open for writing until it is killed.
     #[cfg(unix)]
     fn stand_in(dir: &Path) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let (program, fifo) = (dir.join("chrome"), dir.join("alive"));
-        let script = format!(
-            "#!/bin/sh\nfor a in \"$@\"; do case $a in --user-data-dir=*) d=${{a#--user-data-dir=}};; esac; done\nprintf '4567\\n/devtools/browser/fake\\n' > \"$d/DevToolsActivePort\"\nexec 3>'{}'\nexec sleep 600\n",
-            fifo.display()
-        );
+        let script = format!("#!/bin/sh\n{ANSWERS}\nexec 5>'{}'\nexec sleep 600\n", fifo.display());
         let wrote = std::process::Command::new("/bin/sh")
             .args(["-c", r#"printf '%s' "$2" > "$1" && mkfifo "$3""#, "sh"])
             .arg(&program)

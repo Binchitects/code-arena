@@ -205,6 +205,33 @@ pub fn end_with_parent(cmd: &mut std::process::Command) {
     let _ = cmd;
 }
 
+/// Gives a program started by `cmd` these two of this process's descriptors as its 3 and 4 (where Chrome's
+/// `--remote-debugging-pipe` reads its commands and writes its answers). They must stay open until it is started;
+/// the caller's own are its to close then.
+#[cfg(unix)]
+pub fn fds_3_and_4(cmd: &mut std::process::Command, three: std::os::fd::RawFd, four: std::os::fd::RawFd) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: between fork and exec only async-signal-safe calls may run; fcntl, dup2 and close are. Both are copied
+    // above 4 first, so that neither is written over by the other's dup2 when one of them is 3 or 4 already; dup2
+    // leaves 3 and 4 open across exec (it clears close-on-exec), and the copies are closed.
+    #[allow(unsafe_code)]
+    unsafe {
+        cmd.pre_exec(move || {
+            let a = libc::fcntl(three, libc::F_DUPFD, 5);
+            if a < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let b = libc::fcntl(four, libc::F_DUPFD, 5);
+            if b < 0 || libc::dup2(a, 3) < 0 || libc::dup2(b, 4) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::close(a);
+            libc::close(b);
+            Ok(())
+        });
+    }
+}
+
 /// Bytes as text without cutting a character in two: what does not end a character yet is kept for the next read.
 pub fn utf8_text(carry: &mut Vec<u8>, bytes: &[u8]) -> String {
     carry.extend_from_slice(bytes);
@@ -239,6 +266,28 @@ pub fn utf8_text(carry: &mut Vec<u8>, bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_reads_and_writes_the_pipes_given_as_its_3_and_4() {
+        use std::os::fd::AsRawFd;
+        let (from_us, to_it) = std::io::pipe().expect("pipe");
+        let (from_it, to_us) = std::io::pipe().expect("pipe");
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "read line <&3; printf 'got %s' \"$line\" >&4"]);
+        fds_3_and_4(&mut cmd, from_us.as_raw_fd(), to_us.as_raw_fd());
+        let mut child = cmd.spawn().expect("sh");
+        // Its ends are its own now: with ours closed, its end of the answer is the only writer.
+        drop((from_us, to_us));
+        let mut to_it = to_it;
+        to_it.write_all(b"hello\n").expect("write");
+        drop(to_it);
+        let mut said = String::new();
+        let mut from_it = from_it;
+        from_it.read_to_string(&mut said).expect("read");
+        assert_eq!(said, "got hello");
+        assert!(child.wait().expect("wait").success());
+    }
 
     #[test]
     fn a_character_cut_between_reads_is_kept_whole() {
