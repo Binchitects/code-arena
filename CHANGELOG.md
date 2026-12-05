@@ -378,6 +378,16 @@ Sections used:
   to its end and follows on, or, read back, to where it was read, however late what is above it is laid out. A box
   that takes the keys while no turn runs (an Edit box under a long answer) stays seen until the thread grows. Going
   to a quote's answer the thread moves to still keeps the person there; one already in view leaves it following.
+- The native window: steps of calls only after a step that only started sub-agents are their own line again;
+  before, their calls (failed ones too) were drawn nowhere.
+- The native window no longer lets go of what is on screen (the turn's own request among it) under a long run of
+  steps of calls only joined in one line; those steps are no longer built while they take no room.
+- The native window's Show in chat from the Commands list stays at the step shown when the thread is built again
+  for it, while a turn runs too; before, it went back to the thread's end.
+- Hidden calls: a step of calls only that draws nothing takes no empty row in the native window, and the web
+  page's "N tool calls · Show" opens the turn's calls in the thread (its Commands link the commands).
+- The web page no longer marks an earlier call failed, as a turn streams, when a call refused before it ran reuses
+  its id; it follows a long thread without reading all of it at each streamed word.
 
 ## v0.8.1 (2026-12-04)
 
