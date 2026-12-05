@@ -234,7 +234,8 @@ impl Vsix {
         let mut entries = HashMap::new();
         for i in 0..zip.len() {
             let f = zip.by_index_raw(i).map_err(|e| format!("The .vsix cannot be read: {e}."))?;
-            let raw = f.name().to_string();
+            let raw =
+                f.name().map_err(|e| format!("The .vsix holds a file whose name cannot be read: {e}."))?.into_owned();
             let name = raw.replace('\\', "/");
             let parts: Vec<&str> = name.split('/').collect();
             if name.starts_with('/') || name.contains('\0') || parts[0].contains(':') || parts.contains(&"..") {

@@ -14,6 +14,15 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :bug: Bugs fixed
+
+- **Security advisories in two libraries** (GitHub's Dependabot): the zip library is 9 (GHSA-m665-v7pm-7grj critical,
+  GHSA-q7v9-x93c-xqv3, GHSA-8hxf-qr8p-62x4), and the IDE's editor takes DOMPurify 3.5.1 (GHSA-hrxw-jjj6-2g2j,
+  GHSA-qm7q-q8h9-jg8q). With zip 9, a skill import or a `.vsix` with an entry whose name zip cannot read as text is
+  refused whole, with that said, where the entry was taken before.
+
 ## v0.8.1 (2026-12-04)
 
 Farzan Arena 8.4.2's scope locks: a session follows the scope its chat in Arena is locked to.

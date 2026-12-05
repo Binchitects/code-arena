@@ -203,7 +203,8 @@ pub fn read(path: &Path) -> Result<Found, String> {
         if total > MOST_BYTES {
             return Err(format!("An import is at most {} MB.", MOST_BYTES / 1024 / 1024));
         }
-        let name = f.name().to_string();
+        // A name zip cannot read as text (not UTF-8, or one it refuses) fails the import, as a bad entry does.
+        let name = f.name().map_err(|e| e.to_string())?.into_owned();
         if name.starts_with("__MACOSX/") || name.ends_with(".DS_Store") {
             continue;
         }
