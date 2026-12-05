@@ -45,7 +45,7 @@ const MODES: &[(&str, &str)] = &[
     (
         "plan",
         if cfg!(target_os = "linux") {
-            "Read-only: no edits, no commands; safe Python runs"
+            "Read-only and safe Python; no edits, no commands"
         } else {
             "Read-only: no edits, no commands"
         },

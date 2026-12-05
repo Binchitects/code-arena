@@ -319,6 +319,7 @@ impl CallFacts {
             }
             if !fact.ok {
                 fields.insert("status".into(), json!(fact.status));
+                fields.insert("ms".into(), json!(fact.ms));
             }
             if !fields.is_empty() {
                 let _ = store.merge_details(session, m.seq, &fields);
@@ -392,17 +393,17 @@ fn kept_calls(
                 }
                 // How it ended as the session kept it at its turn's end ([`CallFacts::keep_kept`]): only a call that
                 // did not end well says.
-                let kept_status = kept
+                let kept_end = kept
                     .and_then(|m| details.get(&m.seq))
-                    .and_then(|d| d["status"].as_str())
-                    .filter(|s| matches!(*s, "denied" | "failed"));
+                    .filter(|d| matches!(d["status"].as_str(), Some("denied" | "failed")));
                 if let Some(f) = fact(&call.id) {
                     v["ok"] = json!(f.ok);
                     v["ms"] = json!(f.ms);
                     v["status"] = json!(f.status);
-                } else if let Some(status) = kept_status {
+                } else if let Some(d) = kept_end {
                     v["ok"] = json!(false);
-                    v["status"] = json!(status);
+                    v["ms"] = json!(d["ms"].as_u64().unwrap_or(0));
+                    v["status"] = d["status"].clone();
                 } else if r.content.starts_with(ca_agent::SAID_NO) {
                     v["ok"] = json!(false);
                     v["status"] = json!("denied");
@@ -2108,7 +2109,7 @@ mod tests {
             r.record(&answer, false);
             r.record(&Message::tool(id.to_string(), result), false).expect("kept");
             let safe = (name == "run_code").then(|| args.contains("true"));
-            live.keep(&session, id, Fact { ok: status == "done", ms: 0, status, safe });
+            live.keep(&session, id, Fact { ok: status == "done", ms: if id == "broke" { 7 } else { 0 }, status, safe });
         }
         live.keep_in(&session, &store.lock().expect("lock"));
         let tools: Vec<ToolOf> = ca_tools::builtin()
@@ -2127,6 +2128,13 @@ mod tests {
                 .map(|c| (c["id"].as_str().unwrap_or("").to_string(), c["ok"].clone(), c["status"].clone()))
                 .collect()
         };
+        let (page, _, _) = thread_page(&s, &session, None, &tools, &CallFacts::default(), &|_| None);
+        let ms: Vec<Value> = page
+            .iter()
+            .flat_map(|m| m["tool_calls"].as_array().cloned().unwrap_or_default())
+            .map(|c| c["ms"].clone())
+            .collect();
+        assert_eq!(ms, [json!(0), json!(0), json!(0), json!(7), Value::Null], "how long each ran, as kept");
         let want = |fine: (Value, Value)| {
             vec![
                 ("plan-full".to_string(), json!(false), json!("denied")),

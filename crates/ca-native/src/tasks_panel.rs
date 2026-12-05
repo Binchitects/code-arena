@@ -1273,7 +1273,7 @@ mod tests {
         let (auto, plan) = if cfg!(target_os = "linux") {
             (
                 "file edits and safe Python run without asking; commands ask",
-                "read-only: no edits, no commands; safe Python runs",
+                "read-only and safe Python; no edits, no commands",
             )
         } else {
             ("file edits run without asking; commands ask", "read-only: no edits, no commands")

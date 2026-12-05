@@ -128,7 +128,7 @@ thread_local! {
 
 /// In a test: on this thread, a safe run finds no sandbox, for `why` (whatever this machine has), until the guard
 /// is dropped. So the refusal is tested where a sandbox can be made too.
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn no_sandbox_here(why: &str) -> impl Drop {
     struct Back;
     impl Drop for Back {

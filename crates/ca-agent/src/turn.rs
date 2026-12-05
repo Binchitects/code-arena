@@ -2882,7 +2882,9 @@ mod tests {
     }
 
     /// A person who says yes to every question, counting them.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     struct Yes(AtomicUsize);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[async_trait::async_trait]
     impl crate::policy::Approver for Yes {
         async fn ask(&self, _q: &Question<'_>) -> Option<Answer> {
