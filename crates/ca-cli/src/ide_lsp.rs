@@ -35,9 +35,13 @@
 //! to fetch (no type packages, `GOPROXY=off`, `CARGO_NET_OFFLINE`, no schema store). A server stopping is sent
 //! shutdown and exit; what is left of it two seconds later is killed.
 //!
+//! The agent's edits are checked by them: `diagnose` tells a server of a file the agent wrote and gives the errors
+//! it publishes for it in the result of the edit (`ca_tools::diagnostics::Diagnostics`, in the IDE's context only).
+//!
 //! One of the IDE's areas: `ide_ext` says how an area joins the driver.
 
 mod catalog;
+mod diagnose;
 mod relay;
 mod uris;
 
@@ -48,7 +52,7 @@ use std::sync::Arc;
 use ca_settings::{Settings, schema};
 use serde_json::{Value, json};
 
-use crate::ide_ext::{Area, Rule, Shared, kind, send};
+use crate::ide_ext::{Area, Ctx, Rule, Shared, kind, send};
 use relay::{Asked, Servers, Setup};
 pub(crate) use relay::{read_frame, write_frame};
 
@@ -107,6 +111,19 @@ impl Area for Here {
             _ => return false,
         }
         true
+    }
+
+    /// What is wrong in a file the agent wrote is read from the servers the window runs, for the tools of the
+    /// session and of its crew.
+    async fn before_turn(ctx: &mut Ctx<'_>, _message: &str) {
+        let lsp: Arc<dyn ca_tools::diagnostics::Diagnostics> =
+            Arc::new(diagnose::Lsp::new(ctx.sh.kept.of::<Servers>(), ctx.sh.workspace.root().to_path_buf()));
+        ctx.p.agent.ctx.diagnostics = Some(lsp.clone());
+        if let Ok(mut c) = ctx.p.crew.lock()
+            && let Some(crew) = c.as_mut()
+        {
+            crew.ctx.diagnostics = Some(lsp);
+        }
     }
 
     /// The servers stop when the folder's trust is taken back or the IDE ends (which waits for them to end), and

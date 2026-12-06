@@ -130,6 +130,8 @@ struct Info {
     failed: Option<String>,
     /// When it ended by itself lately.
     crashes: Vec<Instant>,
+    /// What the agent's diagnostics read of the run, while it runs.
+    watch: Option<Arc<Watch>>,
 }
 
 /// The last lines a server wrote to standard error.
@@ -239,6 +241,28 @@ impl Servers {
         ids
     }
 
+    /// What the diagnostics read of each server running, by id: none (and no wait) when none runs.
+    pub fn watches(&self) -> Vec<Arc<Watch>> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all: Vec<(&String, Arc<Watch>)> = inner
+            .info
+            .iter()
+            .filter(|(_, i)| i.running.is_some())
+            .filter_map(|(id, i)| i.watch.clone().map(|w| (id, w)))
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(b.0));
+        all.into_iter().map(|(_, w)| w).collect()
+    }
+
+    /// A watch taken for a running server, for a test that plays the server itself.
+    #[cfg(test)]
+    pub fn adopt(&self, id: &str, root: &Path, watch: Arc<Watch>) {
+        self.with(id, |i| {
+            i.running = Some((None, root.to_path_buf()));
+            i.watch = Some(watch);
+        });
+    }
+
     pub fn seen(&self, id: &str) -> Seen {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let i = inner.info.get(id);
@@ -312,6 +336,7 @@ struct Run {
     stopping: Arc<AtomicBool>,
     shut_down: Arc<AtomicBool>,
     said: Arc<Mutex<Said>>,
+    watch: Arc<Watch>,
 }
 
 /// Why a start was refused: the kind the window tells apart, and the words.
@@ -439,18 +464,22 @@ impl Worker {
                 }
             });
         }
+        let uris = Arc::new(Uris::new(&setup.root));
+        let ready: Arc<AtomicBool> = Arc::default();
+        let watch = Arc::new(Watch::new(entry.languages.clone(), uris.clone(), to.clone(), ready.clone()));
         let run = Run {
             number,
             to,
-            uris: Arc::new(Uris::new(&setup.root)),
+            uris,
             client: client.clone(),
             root: setup.root.clone(),
             sandboxed: sandbox.is_some(),
-            ready: Arc::default(),
+            ready,
             initialize: Arc::default(),
             stopping: Arc::default(),
             shut_down: Arc::default(),
             said: said.clone(),
+            watch: watch.clone(),
             found,
             child,
         };
@@ -466,11 +495,13 @@ impl Worker {
                 initialize: run.initialize.clone(),
                 stopping: run.stopping.clone(),
                 shut_down: run.shut_down.clone(),
+                watch: run.watch.clone(),
             };
             std::thread::spawn(move || reading.read(stdout));
         }
         self.servers.with(&self.id, |i| {
             i.running = Some((run.client.clone(), run.root.clone()));
+            i.watch = Some(watch);
             i.said = Some(said);
             i.exit = None;
             i.refused = None;
@@ -489,6 +520,7 @@ impl Worker {
         if !msg.is_object() {
             return;
         }
+        run.watch.window_said(&msg);
         run.uris.to_server(&mut msg);
         if msg["method"] == "initialize" && msg.get("id").is_some() {
             *run.initialize.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg["id"].clone());
@@ -513,8 +545,10 @@ impl Worker {
             wait(left().max(Duration::from_secs(1)), || exited(&mut run));
         }
         let code = finish(&mut run.child);
+        run.watch.end();
         self.servers.with(&self.id, |i| {
             i.running = None;
+            i.watch = None;
             i.exit = code;
         });
         self.ended_said(&run, why, code, true, taken, false);
@@ -526,6 +560,7 @@ impl Worker {
         let _ = run.to.send(None);
         wait(Duration::from_secs(1), || run.child.try_wait().ok().flatten().is_some());
         let code = finish(&mut run.child);
+        run.watch.end();
         let last: Vec<String> = {
             let said = run.said.lock().unwrap_or_else(|e| e.into_inner()).lines();
             said.into_iter()
@@ -550,6 +585,7 @@ impl Worker {
             i.crashes.retain(|t| now.duration_since(*t) < RESTARTS.1);
             i.crashes.push(now);
             i.running = None;
+            i.watch = None;
             i.exit = code;
             let again = ready && i.crashes.len() <= RESTARTS.0;
             if !again {
@@ -746,6 +782,7 @@ struct Reading {
     initialize: Arc<Mutex<Option<Value>>>,
     stopping: Arc<AtomicBool>,
     shut_down: Arc<AtomicBool>,
+    watch: Arc<Watch>,
 }
 
 impl Reading {
@@ -768,6 +805,7 @@ impl Reading {
                     {
                         self.ready.store(true, Ordering::SeqCst);
                     }
+                    self.watch.server_said(&msg);
                     self.uris.to_window(&mut msg);
                     // The faces' queue is not let overflow: a face that falls behind loses messages.
                     wait(Duration::from_secs(10), || self.out.len() < WAITING);
@@ -781,5 +819,197 @@ impl Reading {
             }
         };
         let _ = self.tx.send(Cmd::Ended { run: self.number, error });
+    }
+}
+
+/// The most documents the driver keeps open in a server for the agent's files.
+const OWNED_MOST: usize = 32;
+
+/// The largest file the driver tells a server of.
+pub const MOST_TEXT: u64 = 2 * 1024 * 1024;
+
+/// What the agent's diagnostics read of one server's run: the documents the window has open (the window owns their
+/// versions, so the driver never sends changes to them), the documents the driver itself opened for the agent's
+/// files, and the diagnostics the server published, each by the window's form of the file's URI.
+pub struct Watch {
+    pub languages: Vec<String>,
+    uris: Arc<Uris>,
+    to: mpsc::Sender<Option<Value>>,
+    ready: Arc<AtomicBool>,
+    gone: AtomicBool,
+    state: Mutex<WatchState>,
+    news: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct WatchState {
+    /// Counts every publication: what was published before a call began is not its answer.
+    seq: u64,
+    window: HashMap<String, i64>,
+    /// The documents the driver opened, with the version last sent, oldest first.
+    owned: VecDeque<(String, i64)>,
+    published: HashMap<String, Published>,
+}
+
+struct Published {
+    seq: u64,
+    version: Option<i64>,
+    items: Vec<Value>,
+}
+
+impl std::fmt::Debug for Watch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Watch")
+    }
+}
+
+impl Watch {
+    pub fn new(
+        languages: Vec<String>,
+        uris: Arc<Uris>,
+        to: mpsc::Sender<Option<Value>>,
+        ready: Arc<AtomicBool>,
+    ) -> Watch {
+        Watch {
+            languages,
+            uris,
+            to,
+            ready,
+            gone: AtomicBool::new(false),
+            state: Mutex::default(),
+            news: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, WatchState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The window's URI of a full path of the folder (anything else: none).
+    pub fn key(&self, full: &Path) -> Option<String> {
+        let key = self.uris.window_uri(&file_uri(full));
+        key.starts_with("file:///").then_some(key)
+    }
+
+    pub fn ready(&self) -> bool {
+        self.ready.load(Ordering::SeqCst) && !self.gone.load(Ordering::SeqCst)
+    }
+
+    /// The server ended: what waits for it is answered at once, with nothing.
+    pub fn end(&self) {
+        self.gone.store(true, Ordering::SeqCst);
+        self.news.notify_waiters();
+    }
+
+    /// A message of the window's, before its URIs are the server's: the documents it opens, changes and closes.
+    /// A document the window opens that the driver had opened is closed for the driver first.
+    pub fn window_said(&self, msg: &Value) {
+        let method = msg["method"].as_str().unwrap_or("");
+        let doc = &msg["params"]["textDocument"];
+        let Some(uri) = doc["uri"].as_str() else { return };
+        let mut st = self.state();
+        match method {
+            "textDocument/didOpen" => {
+                st.window.insert(uri.to_string(), doc["version"].as_i64().unwrap_or(0));
+                if let Some(at) = st.owned.iter().position(|(u, _)| u == uri) {
+                    st.owned.remove(at);
+                    self.close(uri);
+                }
+            }
+            "textDocument/didChange" => {
+                st.window.insert(uri.to_string(), doc["version"].as_i64().unwrap_or(0));
+            }
+            "textDocument/didClose" => {
+                st.window.remove(uri);
+                st.published.remove(uri);
+            }
+            _ => {}
+        }
+    }
+
+    /// A message of the server's, before its URIs are the window's: what it publishes.
+    pub fn server_said(&self, msg: &Value) {
+        if msg["method"] != "textDocument/publishDiagnostics" {
+            return;
+        }
+        let p = &msg["params"];
+        let Some(uri) = p["uri"].as_str() else { return };
+        let key = self.uris.window_uri(uri);
+        let items = p["diagnostics"].as_array().cloned().unwrap_or_default();
+        let mut st = self.state();
+        st.seq += 1;
+        let seq = st.seq;
+        st.published.insert(key, Published { seq, version: p["version"].as_i64(), items });
+        drop(st);
+        self.news.notify_waiters();
+    }
+
+    /// Closes a document of the driver's in the server (what it published for it is dropped by the caller).
+    fn close(&self, window_uri: &str) {
+        let uri = self.uris.server_uri(window_uri);
+        let _ = self.to.send(Some(
+            json!({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": uri}}}),
+        ));
+    }
+
+    /// The server is told of a file the agent wrote, and the errors it publishes for it are waited for until
+    /// `limit`. A file the window has open is the window's own to tell (it reloads it and sends the change: the
+    /// driver sends the server the files changed on disk, as the window does for those it follows); any other is
+    /// opened or changed by the driver, with the whole text.
+    pub async fn errors(&self, full: &Path, language: &str, text: String, limit: Duration) -> Option<Vec<Value>> {
+        let key = self.key(full)?;
+        if !self.ready() {
+            return None;
+        }
+        let (seq, version) = {
+            let mut st = self.state();
+            let seq = st.seq;
+            let server_uri = self.uris.server_uri(&key);
+            if st.window.contains_key(&key) {
+                let change = json!({"changes": [{"uri": server_uri, "type": 2}]});
+                let _ = self.to.send(Some(
+                    json!({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": change}),
+                ));
+                (seq, None)
+            } else if let Some(at) = st.owned.iter().position(|(u, _)| *u == key) {
+                let version = st.owned[at].1 + 1;
+                st.owned[at].1 = version;
+                let params = json!({"textDocument": {"uri": server_uri, "version": version}, "contentChanges": [{"text": text}]});
+                let _ =
+                    self.to.send(Some(json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": params})));
+                (seq, Some(version))
+            } else {
+                let doc = json!({"uri": server_uri, "languageId": language, "version": 1, "text": text});
+                let _ = self.to.send(Some(
+                    json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": doc}}),
+                ));
+                st.owned.push_back((key.clone(), 1));
+                while st.owned.len() > OWNED_MOST {
+                    if let Some((old, _)) = st.owned.pop_front() {
+                        st.published.remove(&old);
+                        self.close(&old);
+                    }
+                }
+                (seq, Some(1))
+            }
+        };
+        let until = tokio::time::Instant::now() + limit;
+        loop {
+            let news = self.news.notified();
+            tokio::pin!(news);
+            news.as_mut().enable();
+            {
+                let st = self.state();
+                if let Some(p) = st.published.get(&key)
+                    && p.seq > seq
+                    && version.is_none_or(|v| p.version.is_none_or(|pv| pv >= v))
+                {
+                    return Some(p.items.clone());
+                }
+            }
+            if !self.ready() || tokio::time::timeout_at(until, news).await.is_err() {
+                return None;
+            }
+        }
     }
 }
