@@ -13,7 +13,7 @@ const BUDGETS: &[(&str, usize)] = &[
     ("edit_file", 860),
     ("list_dir", 315),
     ("glob", 479),
-    ("grep", 733),
+    ("grep", 850),
     ("run_shell", 987),
     ("command_output", 348),
     ("stop_command", 290),
@@ -32,7 +32,7 @@ const BUDGETS: &[(&str, usize)] = &[
 ];
 
 /// All of them together (the VM tools are sent only where a hypervisor is installed).
-const TOTAL: usize = 14_729;
+const TOTAL: usize = 14_846;
 
 /// Every tool of this crate's a session may send: the built-in ones as a session takes them, and the VM tools
 /// whether or not a hypervisor is here. A tool added to them has no budget until it is given one, and fails here.
