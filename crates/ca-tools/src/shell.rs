@@ -442,7 +442,7 @@ mod tests {
     #[tokio::test]
     async fn a_long_output_keeps_its_end_and_goes_aside_whole_while_the_model_reads_part() {
         let (_d, ctx) = context();
-        let o = RunShell.run(json!({"command": "seq 1 3000000"}), &ctx).await;
+        let o = RunShell.run(json!({"command": "seq -f %.0f 1 3000000"}), &ctx).await;
         assert!(o.text.starts_with("Exit code 0\n1\n2\n") && o.text.ends_with("\n3000000"), "the last line kept");
         assert!(o.text.chars().count() <= SHOWN + 200, "{}", o.text.chars().count());
         let whole = o.whole.expect("kept whole apart");

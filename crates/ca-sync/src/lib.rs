@@ -13,8 +13,8 @@ mod watch;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ca_arena::ArenaClient;
 use ca_arena::chats::{self, Append, NewChat, SyncRead, SyncSummary};
+use ca_arena::{ArenaClient, ArenaError};
 use ca_session::Store;
 use tokio::sync::Notify;
 
@@ -32,6 +32,13 @@ const RATING_TRIES: u32 = 5;
 /// How long a refused rating waits before it is sent again, doubled at each refusal: the tries are spread over a
 /// quarter of a minute, however often the sync is poked meanwhile.
 const RATING_WAIT: Duration = Duration::from_secs(1);
+/// How long after a try Arena gave no answer to it is taken to be out of reach: a turn's start does not ask it
+/// meanwhile, and a flush waits for one more try only briefly. Past it Arena is asked again as ever, so one that
+/// answers again is found even when nothing waits to be sent.
+const UNREACHED_FOR: Duration = if cfg!(test) { Duration::from_secs(1) } else { Duration::from_secs(5) };
+/// How long a flush waits for one more try while Arena is out of reach: enough for an Arena that answers again, not
+/// for a refused connection (which takes seconds on Windows).
+const FLUSH_UNREACHED: Duration = Duration::from_millis(500);
 
 /// What the session tells the person: a line, and whether it is a problem.
 pub type Notice = Arc<dyn Fn(bool, String) + Send + Sync>;
@@ -46,6 +53,9 @@ struct State {
     behind: Option<SyncRead>,
     /// "Arena cannot be reached" was said: not again until a send gets through.
     said_unreachable: bool,
+    /// When the last try got no answer at all (the connection refused, none in time), until Arena answers again (a
+    /// send, a read, a hold, or an error of its own).
+    failed_at: Option<std::time::Instant>,
     /// The last error, for `/sync`.
     last_error: Option<String>,
     /// What was sent, for `/sync`.
@@ -216,8 +226,12 @@ impl ChatSync {
                     me.unsupported.store(true, std::sync::atomic::Ordering::Relaxed);
                     me.idle.notify_waiters();
                 }
-                // Not reached now: tried as each send would be, from the loop.
-                Err(_) => me.run().await,
+                // Not reached now: said as a send that failed, then tried as each send would be, from the loop.
+                Err(e) => {
+                    me.fail(&e);
+                    me.idle.notify_waiters();
+                    me.run().await
+                }
             }
         });
     }
@@ -254,7 +268,10 @@ impl ChatSync {
     /// Waits at most `limit` for what the session kept to reach Arena (a one-shot run, before it ends). Ratings Arena
     /// refused and that wait their time are not waited for: Arena most likely refuses them again, and the next run
     /// sends them.
+    /// Half a second at most when Arena gave no answer just now: one that answers again has it by then, while a
+    /// refused connection would take seconds to fail (on Windows).
     pub async fn flush(&self, limit: Duration) -> bool {
+        let limit = if self.out_of_reach() { limit.min(FLUSH_UNREACHED) } else { limit };
         let deadline = tokio::time::Instant::now() + limit;
         let failed = self.state.lock().map(|s| s.failed).unwrap_or(0);
         loop {
@@ -293,6 +310,11 @@ impl ChatSync {
             Err(_) => return false,
         };
         waiting > 0 && waiting == self.pending()
+    }
+
+    /// A try got no answer a moment ago and Arena has not answered since: it is out of reach for now.
+    pub(crate) fn out_of_reach(&self) -> bool {
+        self.state.lock().ok().and_then(|s| s.failed_at).is_some_and(|at| at.elapsed() < UNREACHED_FOR)
     }
 
     /// How many messages Arena does not have yet, the ratings of its answers it lacks counted with them.
@@ -388,12 +410,30 @@ impl ChatSync {
         }
     }
 
-    fn fail(&self, words: String) -> Pushed {
+    /// A try Arena failed. It is out of reach only when it gave no answer (the connection refused, no answer in time,
+    /// a name that does not resolve); one that answered with an error of its own (a 500, a 503 while it restarts) is
+    /// asked as ever at the next turn's start.
+    fn fail(&self, e: &ArenaError) -> Pushed {
+        let unreached = matches!(e, ArenaError::Net(_));
+        self.failed_try(e.to_string(), Some(unreached.then(std::time::Instant::now)))
+    }
+
+    /// A try that failed here (the session's store), not in Arena: whether Arena is in reach is left as it was.
+    fn fail_here(&self, words: String) -> Pushed {
+        self.failed_try(words, None)
+    }
+
+    /// A failed try, counted and kept for `/sync`, and said once until a send gets through. `unreached_at`, when
+    /// given, is what Arena's reach is taken to be from now: out of reach since then, or answering.
+    fn failed_try(&self, words: String, unreached_at: Option<Option<std::time::Instant>>) -> Pushed {
         let first = self
             .state
             .lock()
             .map(|mut s| {
                 s.failed += 1;
+                if let Some(at) = unreached_at {
+                    s.failed_at = at;
+                }
                 s.last_error = Some(words.clone());
                 !std::mem::replace(&mut s.said_unreachable, true)
             })
@@ -407,12 +447,23 @@ impl ChatSync {
         Pushed::Retry(Duration::from_secs(1))
     }
 
+    /// Arena answered a read or a hold: it is asked again from now on. Being kept up again is said only once a send
+    /// gets through ([`reached`](Self::reached)), so an Arena that answers those and refuses sends is not said to be
+    /// back at each turn.
+    pub(crate) fn answered(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            s.failed_at = None;
+        }
+    }
+
+    /// A send got through: Arena keeps the chat up again.
     fn reached(&self) {
         if let Ok(mut s) = self.state.lock() {
             if s.said_unreachable {
                 (self.notice)(false, "Arena is reached again: the chat is kept up.".into());
             }
             s.said_unreachable = false;
+            s.failed_at = None;
             s.last_error = None;
         }
     }
@@ -460,13 +511,14 @@ impl ChatSync {
         };
         match self.arena.make_chat(&new).await {
             Ok(made) => {
+                self.reached();
                 self.scoped(made.scope_id.as_deref());
                 if let Ok(s) = self.store.lock() {
                     let _ = s.link_chat(&self.session, &made.id);
                 }
                 Ok(Some(made.id))
             }
-            Err(e) => Err(self.fail(e.to_string())),
+            Err(e) => Err(self.fail(&e)),
         }
     }
 
@@ -486,7 +538,7 @@ impl ChatSync {
                 let Ok(s) = self.store.lock() else { return Pushed::Off };
                 let batch = match s.unsent(&self.session, BATCH) {
                     Ok(b) => b,
-                    Err(e) => return self.fail(e.to_string()),
+                    Err(e) => return self.fail_here(e.to_string()),
                 };
                 let parent = s.last_sent(&self.session).ok().flatten().map(|(_, a)| a);
                 let branch = s.chat_link(&self.session).map(|l| l.branch).unwrap_or(false);
@@ -536,7 +588,7 @@ impl ChatSync {
                     return Pushed::Retry(Duration::from_secs(5));
                 }
                 Err(e) if chats::gone(&e) => return self.gone(),
-                Err(e) => return self.fail(e.to_string()),
+                Err(e) => return self.fail(&e),
             }
         }
     }
@@ -555,7 +607,7 @@ impl ChatSync {
                 Pushed::Done
             }
             Err(e) if chats::gone(&e) => self.gone(),
-            Err(e) => self.fail(e.to_string()),
+            Err(e) => self.fail(&e),
         }
     }
 
@@ -581,7 +633,7 @@ impl ChatSync {
                 (self.notice)(true, format!("Arena did not take the plan: {message}"));
                 Pushed::Done
             }
-            Err(e) => self.fail(e.to_string()),
+            Err(e) => self.fail(&e),
         }
     }
 
@@ -605,7 +657,7 @@ impl ChatSync {
             }
             Ok(Append::Answering) => Pushed::Retry(Duration::from_secs(5)),
             Err(e) if chats::gone(&e) => self.gone(),
-            Err(e) => self.fail(e.to_string()),
+            Err(e) => self.fail(&e),
         }
     }
 
@@ -625,7 +677,7 @@ impl ChatSync {
         };
         let unsent = match unsent {
             Ok(u) => u,
-            Err(e) => return self.fail(e.to_string()),
+            Err(e) => return self.fail_here(e.to_string()),
         };
         // The soonest a refused rating may be sent again (none: none waits).
         let mut due: Option<Instant> = None;
@@ -663,7 +715,7 @@ impl ChatSync {
                     }
                     continue;
                 }
-                Err(e) => return self.fail(e.to_string()),
+                Err(e) => return self.fail(&e),
             }
             // What was refused of this answer before is no longer what Arena has: given again, it is tried again.
             if let Ok(mut st) = self.state.lock() {

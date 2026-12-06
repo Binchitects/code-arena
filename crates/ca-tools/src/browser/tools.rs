@@ -204,7 +204,7 @@ impl Tool for BrowserTool {
             ),
             Which::Press => (
                 "browser_press",
-                "Presses a key or a combination: Enter, Tab, Escape, ArrowDown, Backspace, PageDown, F5, a letter, Control+A, Shift+Tab, Meta+K. On macOS the shortcuts are Meta's (Meta+A selects all).",
+                "Presses a key or a combination: Enter, Tab, Escape, ArrowDown, Backspace, PageDown, F5, a letter, Control+A, Shift+Tab, Meta+K. The keys go as named: on macOS the editing shortcuts are Meta's (Meta+A selects all, Meta+C copies), and Control+C is Control and C, as a web terminal reads it.",
                 schema(json!({"key": {"type": "string"}}), &["key"]),
             ),
             Which::Hover => (
@@ -2578,12 +2578,27 @@ mod tests {
         assert!(c.is_error && c.text.contains("take a browser_snapshot first"), "{c:?}");
     }
 
+    /// On macOS an editing shortcut (Meta and the key) names its command; Control and the key, or elsewhere, the keys
+    /// go as they are.
+    #[test]
+    fn an_editing_shortcut_on_macos_names_its_command() {
+        let down = key_event_on("a", 4, true, true).expect("a");
+        assert_eq!((down["commands"].clone(), down["modifiers"].as_u64()), (json!(["selectAll"]), Some(4)));
+        assert_eq!(key_event_on("Z", 12, true, true).expect("z")["commands"], json!(["redo"]));
+        assert!(key_event_on("a", 4, false, true).expect("up").get("commands").is_none());
+        assert!(key_event_on("a", 4, true, false).expect("elsewhere").get("commands").is_none());
+        let control = key_event_on("c", 2, true, true).expect("control");
+        assert_eq!((control.get("commands"), control["modifiers"].as_u64()), (None, Some(2)), "Control+C as pressed");
+        assert!(key_event_on("a", 5, true, true).expect("with Alt too").get("commands").is_none());
+    }
+
     #[tokio::test]
     async fn keys_text_and_scripts_are_sent_as_the_protocol_has_them() {
         let (fake, b, _d, ctx) = with_fake().await;
         call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
         assert_eq!(call(&b, &ctx, "browser_press", json!({"key": "Control+a"})).await.text, "Pressed Control+a.");
         let keys = fake.of("Input.dispatchKeyEvent");
+        // Control as pressed, on macOS too.
         assert_eq!(
             (keys[0]["type"].as_str(), keys[0]["modifiers"].as_u64(), keys[0]["code"].as_str()),
             (Some("rawKeyDown"), Some(2), Some("KeyA"))
@@ -2804,11 +2819,13 @@ mod tests {
         let open = tools(&b, Some(jobs.clone())).into_iter().find(|t| t.def().name == "browser_open").expect("open");
         let o = call(&b, &ctx, "browser_open", json!({})).await;
         assert!(o.is_error && o.text.contains("no command printed a local address"), "{o:?}");
-        // A command that prints its address in colour, as Vite does.
+        // A command that prints its address in colour, as Vite does, in the shell a command runs in (Git's bash on
+        // Windows).
         let line = format!("printf '  Local:   \\033[36mhttp://localhost:\\033[1m{port}\\033[22m/\\033[39m\\n'");
-        let args = vec!["-c".to_string(), line.clone()];
+        let (shell, mut args) = crate::shell_for(None);
+        args.push(line.clone());
         let id =
-            jobs.start(&line, "/bin/sh", &args, ctx.workspace.cwd(), &[], true, &crate::Owner::default()).expect("job");
+            jobs.start(&line, &shell, &args, ctx.workspace.cwd(), &[], true, &crate::Owner::default()).expect("job");
         jobs.wait(id, Duration::from_secs(10)).await;
         // The address is put in before the question, so the question names it and a kept rule reads it.
         let given = open.given(json!({}));
@@ -2837,6 +2854,27 @@ mod tests {
         let shut = call(&b, &ctx, "browser_open", json!({"url": format!("http://127.0.0.1:{port}/")})).await;
         assert!(shut.is_error && shut.text.contains(&format!("Nothing listens at 127.0.0.1:{port}")), "{shut:?}");
         drop(held);
+    }
+
+    #[test]
+    fn an_address_without_its_scheme_is_given_one_and_a_path_is_a_file() {
+        assert_eq!(with_scheme("localhost:3000"), "http://localhost:3000");
+        assert_eq!(with_scheme("example.com"), "https://example.com");
+        assert_eq!(with_scheme("/tmp/a.html"), "file:///tmp/a.html");
+        #[cfg(windows)]
+        assert_eq!(with_scheme(r"C:\Users\a b.html"), "file:///C:/Users/a%20b.html");
+    }
+
+    /// An address listens when one of the addresses its name has does (`localhost` is `::1` and `127.0.0.1`).
+    #[tokio::test]
+    async fn a_name_answers_on_any_of_its_addresses() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        assert!(answers("localhost", port).await);
+        // A port bound but not listened on: refused, and held, so no other test's server takes it meanwhile.
+        let held = tokio::net::TcpSocket::new_v4().expect("socket");
+        held.bind("127.0.0.1:0".parse().expect("addr")).expect("bind");
+        assert!(!answers("localhost", held.local_addr().expect("addr").port()).await);
     }
 
     #[test]

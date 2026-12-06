@@ -71,8 +71,9 @@ Safe and full runs each have their own interpreter: what one defines the other d
   between them), files of 100 MiB, 64 processes and 256 open files. The tool's description names the limits in
   force. Settings may only lower them (`tools.codeMemoryMb`, `tools.codeCpuSeconds`,
   `tools.codeFileMb`, `tools.codeProcesses`, `tools.codeOpenFiles`): a value above the default is refused, and a
-  project's settings can lower the person's but never raise them. The CPU time is the interpreter's over all the
-  calls it serves, so a new one starts once it is used up.
+  project's settings can lower the person's but never raise them. A lower limit the system already holds Code
+  Arena to stays. The CPU time is the interpreter's over all the calls it serves, so a new one starts once it is
+  used up.
 - **Stopped whole.** On its time limit (`timeout_seconds`, 120 s by default), when the turn is stopped and when
   the session ends, the interpreter is stopped with everything it started.
 
@@ -122,7 +123,7 @@ kept before that was is marked `[safe]` only where its result ends as a safe run
 | Reads | the system, the project, the interpreter | everything but the home folders, other disks and the temporary folders, besides the project and the interpreter | **not guarded** |
 | Secrets | hidden | denied | **not guarded** |
 | Memory | each process's address space | **not held** (macOS ignores it) | the whole job's memory |
-| CPU, files, processes | each process's CPU, file size, processes in its namespace, open files | each process's CPU, file size, open files; processes counted over all the person's (theirs now and its own 64) | the whole job's CPU, processes at once |
+| CPU, files, processes | each process's CPU, file size, processes in its namespace, open files | each process's CPU, file size, open files; processes counted over all the person's, so held only roughly: theirs when the interpreter starts and its own 64, while theirs may come and go | the whole job's CPU, processes at once |
 | Stopped whole | its process namespace ends with it | its process group (a process that leaves the group with `setsid` is not stopped) | every process in the job |
 | Scratch folder's size | at most 1 GiB, with deleted files held open | at most 1 GiB | at most 1 GiB (but it may write anywhere) |
 | Shared memory | a tmpfs of its own, at most 256 MiB | the system's | the system's |

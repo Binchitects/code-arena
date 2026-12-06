@@ -681,7 +681,9 @@ mod tests {
     fn a_file_goes_into_the_folder_on_the_other_side() {
         assert_eq!(into_folder("/w/build/app", "/opt/test/", true), "/opt/test/app");
         assert_eq!(into_folder("/w/app.exe", "C:\\test", true), "C:\\test\\app.exe");
-        assert_eq!(into_folder("C:\\logs\\run.log", "/w/.code-arena/vm", false), "/w/.code-arena/vm/run.log");
+        // Back on the host, joined as the host joins paths.
+        let host = Path::new("/w/.code-arena/vm").join("run.log").to_string_lossy().into_owned();
+        assert_eq!(into_folder("C:\\logs\\run.log", "/w/.code-arena/vm", false), host);
     }
 
     #[test]

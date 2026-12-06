@@ -124,7 +124,7 @@ async fn the_ide_says_its_settings_again_when_one_is_kept_or_a_file_changes_and_
     assert_eq!(s["sources"]["editor.tabSize"], config.join("settings.json").display().to_string());
     assert_eq!(s["problems"], json!([]));
     let workspace = s["files"]["workspace"].as_str().expect("its path").to_string();
-    assert!(workspace.ends_with(".vscode/settings.json"), "{workspace}");
+    assert!(Path::new(&workspace).ends_with(Path::new(".vscode").join("settings.json")), "{workspace}");
 
     // The project's file as VS Code keeps it is made when asked for, once.
     say(page, json!({"type": "workspace_settings"})).await;
@@ -202,12 +202,16 @@ async fn the_ide_says_its_settings_again_when_one_is_kept_or_a_file_changes_and_
         "{\"mcp.arenaTools\": false, \"mcp.coreIntelTools\": false, \"arena.syncChats\": false, \"editor.tabSize\": \"wide\", \"workbench.colorTheme\": \"Light Modern\"}",
     )
     .expect("write");
-    let s = until(page, settings).await;
+    // Those said before the write may come still (the session taking the saved file as its own), and a look between
+    // the write's truncate and its text reads an empty file: what the write left is the one with its problem.
+    let s = until(page, |v| settings(v) && v["problems"][0]["key"] == "editor.tabSize").await;
     assert_eq!(s["values"]["editor.tabSize"], 4);
-    assert_eq!(s["problems"][0]["key"], "editor.tabSize");
     assert_eq!(s["by_lang"], json!({"rust": {"editor.tabSize": 3}}));
     assert_eq!(until(page, |v| v["type"] == "theme").await["theme"], "Light Modern");
-    let again = until(page, |v| v["type"] == "user_file" && v["name"] == "settings.json").await;
+    let again = until(page, |v| {
+        v["type"] == "user_file" && v["name"] == "settings.json" && v["text"].as_str().is_some_and(|t| !t.is_empty())
+    })
+    .await;
     assert!(again["text"].as_str().is_some_and(|t| t.contains("\"wide\"")), "{again}");
     // Asked for again, it is what was read last, and the session itself reads the same from now on.
     say(page, json!({"type": "settings"})).await;

@@ -70,7 +70,11 @@ impl ChatSync {
                         (since, stamp)
                     };
                     // Asked with the stamp only while nothing is waiting here: a fresh read otherwise.
-                    match self.arena.read_chat(&chat, since.as_deref(), stamp.as_deref(), READ).await {
+                    let read = self.arena.read_chat(&chat, since.as_deref(), stamp.as_deref(), READ).await;
+                    if read.is_ok() {
+                        self.answered();
+                    }
+                    match read {
                         Ok(Some(r)) => r,
                         // The web chat is answering: its messages come when its answer ends.
                         Ok(None) => return taken,
@@ -202,13 +206,23 @@ impl ChatSync {
         if let Some(e) = ending {
             let _ = e.await;
         }
+        // Out of reach (a try got no answer a moment ago): the turn does not wait for Arena, and its messages go when
+        // it answers. A turn begun later asks it again.
+        if self.out_of_reach() {
+            self.poke();
+            return Taken::default();
+        }
         let mut taken = self.take_in().await;
         // A first turn makes the chat now, so it holds it as every turn does.
         let Some(chat) = self.chat_id().or(self.chat_for(words).await) else { return taken };
         let deadline = tokio::time::Instant::now() + WEB_ANSWER_WAIT;
         let mut said = false;
         loop {
-            match self.arena.hold_turn(&chat).await {
+            let held = self.arena.hold_turn(&chat).await;
+            if held.is_ok() {
+                self.answered();
+            }
+            match held {
                 Ok(true) => break,
                 Ok(false) if tokio::time::Instant::now() < deadline => {
                     if !said {

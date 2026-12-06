@@ -497,6 +497,24 @@ Sections used:
   it started in; the Tasks view asks for them again as the mode changes.
 - A long turn's reminders of the plan and the checklist after its first name only the item that stands next, so they
   no longer fill the window and bring compactions sooner.
+- Windows: the VM tools are offered only where Hyper-V's PowerShell module is installed, not on every Windows.
+- A conversation that begins from an earlier summary no longer has that summary summarized again before each
+  request while the system prompt and tools, or what is kept, pass the threshold; that nothing older can be
+  summarized is said once a turn.
+- Windows builds carry the built-in skills, templates and themes with LF line ends, as the other systems' do.
+- An Arena out of reach holds a one-shot run on Windows only for one refused connection at its start (the account
+  and its memory are asked together) and one for its chat, and a session started while it was out of reach sends
+  its chat once Arena answers instead of taking it for one that does not keep chats.
+- Windows: what a `run_code` program prints reaches the model with LF line ends, not CR LF.
+- A safe `run_code` starts where the system's hard limit is below one of its own (on macOS, the person's
+  processes and the run's 64 past their process limit): it is held to the system's.
+- Windows: `browser_open` opens a bare path (`C:\…`) as a file, and finds a server on 127.0.0.1 asked for as
+  `localhost`.
+- macOS: `browser_press` with Meta+A, C, X, V and Z selects, copies, cuts, pastes and undoes in the page; Control
+  and a key go as pressed.
+- Windows: the IDE names a folder added to the workspace, its files and its repositories `C:/Users/…`, not
+  `//?/C:/Users/…`; the settings files, a settings file's problems, a `.code-workspace` file's folders and the
+  folders left out of it are named `C:\Users\…`, not `\\?\C:\Users\…`.
 
 ## v0.8.1 (2026-12-04)
 

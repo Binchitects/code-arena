@@ -219,6 +219,33 @@ async fn an_arena_out_of_reach_is_said_once_and_tried_again() {
     assert!(matches!(sync.push().await, Pushed::Retry(_)));
     assert_eq!(said.lock().expect("said").len(), 1);
     assert_eq!(sync.pending(), 4);
+    // A run's end does not wait for another try: the rest goes with the next run.
+    let asked = std::time::Instant::now();
+    assert!(!sync.flush(Duration::from_secs(5)).await);
+    assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
+}
+
+#[tokio::test]
+async fn a_check_of_an_arena_out_of_reach_is_said_as_a_failed_send_and_a_flush_does_not_wait() {
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let s2 = Arc::clone(&said);
+    let notice: Notice = Arc::new(move |_, w| s2.lock().expect("said").push(w));
+    let arena = ArenaClient::new("http://127.0.0.1:1", Some(Secret::new("sk-test")), None).expect("client");
+    let sync = ChatSync::new(arena, Arc::clone(&store), id, "/w".into(), None, "qwen".into(), notice);
+    // Nothing is kept of a server out of reach: the file is neither read nor written.
+    let caps = std::env::temp_dir().join(format!("ca-sync-{}-none", std::process::id())).join("caps.json");
+    let asked = std::time::Instant::now();
+    sync.start_checked(caps.clone());
+    assert!(!sync.flush(Duration::from_secs(5)).await);
+    assert!(asked.elapsed() < Duration::from_secs(4), "{:?}", asked.elapsed());
+    assert_eq!(said.lock().expect("said").len(), 1, "said once");
+    assert!(sync.pending() > 0, "kept for the next run");
+    assert!(!caps.exists());
+    // A turn begun meanwhile does not wait to make the chat.
+    let taken = sync.begin_turn(None, "what files are here?").await;
+    assert!(!taken.any() && sync.chat_id().is_none());
 }
 
 #[test]
@@ -322,6 +349,133 @@ async fn nothing_new_on_the_web_changes_nothing() {
         .mount(&server)
         .await;
     assert!(!sync.take_in().await.any());
+}
+
+/// How often the chat was read, and held.
+async fn read_and_held(server: &MockServer) -> (usize, usize) {
+    let reqs = server.received_requests().await.unwrap_or_default();
+    let n = |m: &str, p: &str| reqs.iter().filter(|r| r.method.as_str() == m && r.url.path() == p).count();
+    (n("GET", "/api/code-arena/chats/chat-1"), n("POST", "/api/code-arena/chats/chat-1/turn"))
+}
+
+#[tokio::test]
+async fn an_arena_out_of_reach_a_moment_is_asked_again_at_a_later_turn_though_nothing_waits_to_go() {
+    let (server, _) = arena().await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let (id, sync) = sent_session(&server, &store).await;
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/chats/chat-1"))
+        .respond_with(read_answer(
+            Some(format!("a{id}:3")),
+            false,
+            json!([{"role": "user", "content": "from the web", "id": "w4"}]),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/turn"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"until": "2026-11-26T10:00:00Z"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/code-arena/chats/chat-1/turn"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    // The start's check found Arena out of reach (as `start_checked` says it), and nothing waits to be sent, so no
+    // send gets through to say Arena answers again.
+    sync.failed_try("error sending request".into(), Some(Some(std::time::Instant::now())));
+    assert!(sync.trouble().is_some());
+    // A turn begun at once does not ask Arena.
+    let taken = sync.begin_turn(None, "").await;
+    assert!(!taken.any());
+    assert_eq!(read_and_held(&server).await, (0, 0));
+    sync.end_turn().await;
+    // Arena answers again: a later turn takes in what the web added and holds the chat.
+    tokio::time::sleep(UNREACHED_FOR + Duration::from_millis(100)).await;
+    let taken = sync.begin_turn(None, "").await;
+    assert_eq!(taken.added.iter().map(|m| m.content.as_str()).collect::<Vec<_>>(), ["from the web"]);
+    assert_eq!(read_and_held(&server).await, (1, 1));
+    assert!(!sync.out_of_reach());
+    sync.end_turn().await;
+}
+
+#[tokio::test]
+async fn an_arena_that_reads_and_holds_but_refuses_sends_is_read_and_held_at_each_turn_and_not_said_to_be_back() {
+    let (server, _) = arena().await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    let (sync, said) = sync(&server, &store, &id);
+    assert_eq!(sync.push().await, Pushed::Done);
+    store.lock().expect("store").append(&id, &Message::user("mine, not sent"), true).expect("u");
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/messages"))
+        .respond_with(ResponseTemplate::new(500).set_body_json(json!({"error": "Broken."})))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/chats/chat-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"unchanged": true, "stamp": "s"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/turn"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"until": "2026-11-26T10:00:00Z"})))
+        .mount(&server)
+        .await;
+    // Arena answered the send with an error of its own: it is in reach, so a turn begun at once reads and holds the
+    // chat, as each turn begun right after another refused send does.
+    assert!(matches!(sync.push().await, Pushed::Retry(_)));
+    assert!(!sync.out_of_reach());
+    sync.begin_turn(None, "").await;
+    assert_eq!(read_and_held(&server).await, (1, 1));
+    assert!(matches!(sync.push().await, Pushed::Retry(_)));
+    sync.begin_turn(None, "").await;
+    assert_eq!(read_and_held(&server).await, (2, 2));
+    assert!(matches!(sync.push().await, Pushed::Retry(_)));
+    assert_eq!(said.lock().expect("said").len(), 1, "{:?}", said.lock().expect("said"));
+    assert!(sync.trouble().is_some_and(|t| t.contains("500")), "{:?}", sync.trouble());
+}
+
+#[tokio::test]
+async fn a_flush_just_after_a_failed_send_sends_when_arena_answers_again() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "chat-1", "created": true})))
+        .mount(&server)
+        .await;
+    // Arena fails the first send, and takes the next.
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/messages"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({"error": "Restarting."})))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/messages"))
+        .respond_with(Takes(Arc::clone(&seen)))
+        .mount(&server)
+        .await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    let (sync, _) = sync(&server, &store, &id);
+    sync.start();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while sync.trouble().is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the first send failed");
+    assert_eq!(sync.pending(), 4);
+    // The background waits a second before it tries again; the flush has it tried now, and waits for that try.
+    assert!(sync.flush(Duration::from_secs(10)).await);
+    assert_eq!(sync.pending(), 0);
+    assert_eq!(seen.lock().expect("seen").len(), 1);
 }
 
 #[tokio::test]

@@ -109,17 +109,19 @@ fn the_kept_output_is_cut_to_its_size() {
 
 #[test]
 fn the_sources_named_are_kept_by_their_whole_path() {
+    // A whole path as the system writes one: Windows' begin with a drive.
+    let whole = |p: &str| if cfg!(windows) { format!("C:{p}") } else { p.to_string() };
     let mut r = Relay::new();
     r.window_said(Some("a"), request(1, "stackTrace"), &launch()).expect("ok");
     r.adapter_said(json!({"type": "response", "request_seq": 1, "command": "stackTrace", "success": true,
-        "body": {"stackFrames": [{"id": 1, "line": 3, "source": {"path": "/usr/include/stdio.h"}},
+        "body": {"stackFrames": [{"id": 1, "line": 3, "source": {"path": whole("/usr/include/stdio.h")}},
                                  {"id": 2, "line": 1, "source": {"path": "relative.c"}}]}}));
-    r.adapter_said(json!({"type": "event", "event": "loadedSource", "body": {"source": {"path": "/lib/x.c",
-        "sources": [{"path": "/lib/y.c"}]}}}));
-    assert!(r.named(Path::new("/usr/include/stdio.h")));
-    assert!(r.named(Path::new("/lib/y.c")));
+    r.adapter_said(json!({"type": "event", "event": "loadedSource", "body": {"source": {"path": whole("/lib/x.c"),
+        "sources": [{"path": whole("/lib/y.c")}]}}}));
+    assert!(r.named(Path::new(&whole("/usr/include/stdio.h"))));
+    assert!(r.named(Path::new(&whole("/lib/y.c"))));
     assert!(!r.named(Path::new("relative.c")));
-    assert!(!r.named(Path::new("/etc/hostname")));
+    assert!(!r.named(Path::new(&whole("/etc/hostname"))));
 }
 
 #[test]

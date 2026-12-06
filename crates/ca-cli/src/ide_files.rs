@@ -412,6 +412,43 @@ fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(file, text)
 }
 
+/// A whole path as the page names it: as [`person_path`] has it, with slashes (`C:/Users/me`), which [`Side::real`]
+/// takes back to the same place.
+pub(crate) fn page_path(p: &Path) -> String {
+    person_path(p).replace('\\', "/")
+}
+
+/// A whole path as the person reads it, and as a file they keep names it: on Windows without the `\\?\` that
+/// `canonicalize` puts before a drive (`\\?\C:\Users\me` is `C:\Users\me`), when it names the same place without.
+pub(crate) fn person_path(p: &Path) -> String {
+    let whole = p.to_string_lossy();
+    if cfg!(windows) { plain(&whole).to_string() } else { whole.into_owned() }
+}
+
+/// A Windows path without its `\\?\` when the rest is an ordinary path on a drive, which names the same place
+/// without it; as it is otherwise: a share's (`\\?\UNC\…`), a long one (260 characters or more), or one with a name
+/// the plain form reads otherwise (`.`, `..`, a slash, a name ending in a dot or a space, a device's: `NUL`,
+/// `COM1.txt`).
+fn plain(whole: &str) -> &str {
+    let Some(rest) = whole.strip_prefix(r"\\?\") else { return whole };
+    let b = rest.as_bytes();
+    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' || rest.len() >= 260 {
+        return whole;
+    }
+    let device = |name: &str| {
+        let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            || (stem.len() == 4
+                && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.as_bytes()[3].is_ascii_digit())
+    };
+    let odd = rest[3..]
+        .split('\\')
+        .filter(|n| !n.is_empty())
+        .any(|n| n.contains('/') || n.ends_with(['.', ' ']) || device(n));
+    if odd { whole } else { rest }
+}
+
 fn send(out: &broadcast::Sender<String>, v: Value) {
     let _ = out.send(v.to_string());
 }
@@ -668,7 +705,7 @@ impl Side {
     pub fn roots(&self) -> Vec<(PathBuf, String)> {
         let mut roots = vec![(self.ws.root().to_path_buf(), String::new())];
         for f in self.ws.folders() {
-            let named = format!("{}/", f.to_string_lossy().replace('\\', "/").trim_end_matches('/'));
+            let named = format!("{}/", page_path(&f).trim_end_matches('/'));
             roots.push((f, named));
         }
         roots
@@ -678,7 +715,7 @@ impl Side {
     pub fn shown(&self, real: &Path) -> String {
         match real.strip_prefix(self.ws.root()) {
             Ok(r) => r.to_string_lossy().replace('\\', "/"),
-            Err(_) if self.ws.folder_of(real).is_some() => real.to_string_lossy().replace('\\', "/"),
+            Err(_) if self.ws.folder_of(real).is_some() => page_path(real),
             Err(_) => String::new(),
         }
     }
@@ -1811,6 +1848,47 @@ mod tests {
         vec![(p.to_path_buf(), String::new())]
     }
 
+    /// A folder opened so that its times can be set: Windows opens a folder only with backup semantics, and
+    /// sets its times with the right to write its attributes.
+    fn folder(p: &Path) -> std::fs::File {
+        #[cfg(windows)]
+        let f = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            std::fs::OpenOptions::new()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(p)
+        };
+        #[cfg(not(windows))]
+        let f = std::fs::File::open(p);
+        f.expect("dir")
+    }
+
+    #[test]
+    fn a_windows_path_on_a_drive_is_named_without_its_verbatim_prefix_unless_it_needs_it() {
+        assert_eq!(plain(r"\\?\C:\Users\me\lib"), r"C:\Users\me\lib");
+        assert_eq!(plain(r"\\?\d:\"), r"d:\");
+        assert_eq!(plain(r"C:\Users\me"), r"C:\Users\me");
+        for kept in [
+            r"\\?\UNC\server\share\lib",
+            r"\\?\C:",
+            r"\\?\C:\a\..\b",
+            r"\\?\C:\a\b.",
+            r"\\?\C:\a\b \c",
+            r"\\?\C:\a/b",
+            r"\\?\C:\dev\nul",
+            r"\\?\C:\dev\COM1.txt",
+            r"\\?\Volume{0b1}\x",
+        ] {
+            assert_eq!(plain(kept), kept);
+        }
+        let long = format!(r"\\?\C:\{}", "a".repeat(260));
+        assert_eq!(plain(&long), long);
+        assert_eq!(plain(r"\\?\C:\a\com10\console"), r"C:\a\com10\console");
+    }
+
     #[test]
     fn a_folder_added_to_the_workspace_is_named_by_its_whole_path_and_searched_too() {
         let (d, s, _rx) = side();
@@ -1819,13 +1897,20 @@ mod tests {
         std::fs::write(other.path().join("lib/a.rs"), "fn main() {}\n").expect("w");
         let lib = std::fs::canonicalize(other.path().join("lib")).expect("canon");
         let whole = lib.to_string_lossy().to_string();
+        // As the page names it: with slashes, Windows' too, and without the `\\?\` Windows' canonical form has.
+        let page = page_path(&lib);
+        #[cfg(windows)]
+        assert!(!page.starts_with("//") && page.as_bytes()[1] == b':', "{page}");
         assert!(s.real(&format!("{whole}/a.rs")).is_err(), "not before it is added");
         s.workspace().add_folder(&lib).expect("added");
         assert_eq!(s.real(&format!("{whole}/a.rs")).expect("in"), lib.join("a.rs"));
         let listed = s.ls(&whole);
-        assert_eq!(listed["path"], whole.as_str());
+        assert_eq!(listed["path"], page.as_str());
         assert_eq!(listed["entries"].as_array().map(Vec::len), Some(1), "git's folder is not listed");
-        assert_eq!(s.shown(&lib.join("a.rs")), format!("{whole}/a.rs"));
+        assert_eq!(s.shown(&lib.join("a.rs")), format!("{page}/a.rs"));
+        // What the page names leads back to the same place.
+        assert_eq!(s.real(&s.shown(&lib.join("a.rs"))).expect("back"), lib.join("a.rs"));
+        assert_eq!(s.entry(&format!("{page}/b.rs")).expect("entry"), lib.join("b.rs"));
         // The added folder's own top is no entry: it is not made, moved or deleted from the window.
         assert!(s.entry(&whole).is_err());
         assert!(s.entry(&format!("{whole}/.git/HEAD")).is_err());
@@ -1834,13 +1919,13 @@ mod tests {
         assert!(s.real(&d.path().parent().expect("up").to_string_lossy()).is_err());
         assert!(s.real("src/main.rs").is_ok());
         let found = files(&s.roots());
-        assert_eq!(found["paths"], json!(["blob.bin", "src/main.rs", format!("{whole}/a.rs")]));
+        assert_eq!(found["paths"], json!(["blob.bin", "src/main.rs", format!("{page}/a.rs")]));
         let mut a = Ask { query: "main".into(), ..Ask::default() };
         a.include = "*.rs".into();
         let hits = search(&s.roots(), &a);
         let paths: Vec<&str> =
             hits["hits"].as_array().into_iter().flatten().filter_map(|h| h["path"].as_str()).collect();
-        assert_eq!(paths, ["src/main.rs", &format!("{whole}/a.rs")]);
+        assert_eq!(paths, ["src/main.rs", &format!("{page}/a.rs")]);
         assert!(s.workspace().remove_folder(&lib));
         assert!(s.real(&format!("{whole}/a.rs")).is_err());
     }
@@ -2143,7 +2228,7 @@ mod tests {
         std::fs::write(d.path().join("src/new.rs"), "").expect("w");
         let dir_later = std::fs::metadata(d.path().join("src")).expect("m").modified().expect("t")
             + std::time::Duration::from_secs(5);
-        std::fs::File::open(d.path().join("src")).expect("dir").set_modified(dir_later).expect("touch dir");
+        folder(&d.path().join("src")).set_modified(dir_later).expect("touch dir");
         s.look();
         let got = drain(&mut rx);
         assert!(got.iter().any(|v| v["type"] == "stats" && v["items"][0]["path"] == "src/main.rs"), "{got:?}");

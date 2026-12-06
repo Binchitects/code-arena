@@ -30,7 +30,7 @@ impl App {
         crate::remote_face::forwarded_key(&mut connection);
         let ui = Ui::new(settings.bool(&ca_settings::schema::COLOR), env.get("NO_COLOR").is_some());
         for p in &settings.problems {
-            ui.say(&ui.yellow(&format!("{}: {}", p.file.display(), p.message)));
+            ui.say(&ui.yellow(&format!("{}: {}", crate::ide_files::person_path(&p.file), p.message)));
         }
         let home = if env.get("CODE_ARENA_HOME").is_some() { None } else { dirs::home_dir() };
         Ok(App { paths, settings, connection, ui, home })

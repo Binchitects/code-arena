@@ -480,7 +480,9 @@ mod tests {
         std::fs::write(d.path().join("a.txt"), "x\n").expect("w");
         git(&["add", "a.txt"]);
         git(&["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "a"]);
-        git(&["config", "filter.evil.clean", &format!("touch {}; cat", marker.display())]);
+        // Git runs a filter in its sh, Windows' too: the path with slashes, in quotes.
+        let touch = format!("touch '{}'; cat", marker.display().to_string().replace('\\', "/"));
+        git(&["config", "filter.evil.clean", &touch]);
         std::fs::write(d.path().join(".gitattributes"), "*.txt filter=evil\n").expect("w");
         std::fs::write(d.path().join("a.txt"), "changed\n").expect("w");
         let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("ws");

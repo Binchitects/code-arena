@@ -967,6 +967,8 @@ fn doctor_says_how_to_give_a_ca_file_that_is_gone() {
     assert!(!stdout.contains("sk-test-only"));
 }
 
+// Its hooks are sh commands, and hooks run in cmd.exe on Windows (ca-agent's hooks tests are Unix only too).
+#[cfg(unix)]
 #[tokio::test]
 async fn the_persons_hooks_block_rewrite_add_and_send_the_model_on() {
     let gateway = MockServer::start().await;
