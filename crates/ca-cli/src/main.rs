@@ -379,6 +379,7 @@ fn end_on_hang_up() {
         tokio::spawn(async move {
             if heard.recv().await.is_some() {
                 ca_tools::browser::kill_all();
+                session::let_go_all();
                 std::process::exit(128 + kind.as_raw_value());
             }
         });

@@ -279,7 +279,7 @@ fn tasks_of(
     store: &ca_session::Store,
     folder: &str,
     session: &str,
-    runs: &dyn Fn(&str) -> bool,
+    runs: &dyn Fn(&str, i64) -> bool,
     v: &mut Value,
 ) {
     if let Some(c) = plan.checklist() {
@@ -323,7 +323,7 @@ mod tests {
         let me = store.create("/w", "m", "ask").expect("me");
         let other = store.create("/w", "m", "ask").expect("other");
         let book = PlanBook::default();
-        let none = |_: &str| false;
+        let none = |_: &str, _: i64| false;
         let said = |book: &PlanBook| {
             let mut v = json!({});
             tasks_of(book, &store, "/w", &me, &none, &mut v);

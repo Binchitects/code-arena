@@ -1612,11 +1612,13 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                 std::thread::spawn(move || {
                     std::thread::sleep(STOP_ASKED_END);
                     ca_tools::browser::kill_all();
+                    crate::session::let_go_all();
                     std::process::exit(128 + first);
                 });
                 tokio::select! {
                     again = asked.recv() => if let Some(sig) = again {
                         ca_tools::browser::kill_all();
+                        crate::session::let_go_all();
                         std::process::exit(128 + sig)
                     },
                     _ = tokio::time::sleep(STOP_ASKED_QUIT) => {
@@ -1628,6 +1630,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
             }
             if let Some(sig) = asked.recv().await {
                 ca_tools::browser::kill_all();
+                crate::session::let_go_all();
                 std::process::exit(128 + sig);
             }
         });

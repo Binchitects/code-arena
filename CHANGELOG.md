@@ -393,6 +393,9 @@ Sections used:
 - The terminal offers a plan left unfinished after `/new`, `/fork` and `/resume` too, not only at its start.
 - A `-p` run is told nobody can answer among the rules of how to work, not as one of keeping the plan.
 - The status a mode changed mid-turn sends names the model and thinking chosen meanwhile, not those the turn began with.
+- A session lets go of its hold as it ends (or moves to another), so its plan is offered as left at once; on Windows,
+  where a process cannot be told from one that ended, a session held reads as open for six hours after it was last
+  worked in, not as never open.
 
 ## v0.8.1 (2026-12-04)
 

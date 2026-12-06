@@ -83,6 +83,8 @@ pub struct Prepared {
     /// The session's loops, and their reports for the next message.
     pub loops: Vec<crate::loops::Loop>,
     pub loop_reports: crate::loops::Reports,
+    /// This process holds the session open, so another session of the folder does not offer its plan as one left.
+    _hold: Hold,
     /// The window the gateway says, and where the one the engine holds is kept: the gateway and the model.
     pub window_said: (u64, String),
     /// The models the session was prepared with: the gateway's, or as they were kept (`Opts::kept_account`).
@@ -1046,13 +1048,73 @@ pub fn holder() -> String {
     serde_json::to_string(&crate::schedules::Proc::of(std::process::id())).unwrap_or_default()
 }
 
-/// The holder is a process that runs still (where that cannot be told: not).
-pub fn holder_runs(held: &str) -> bool {
-    serde_json::from_str::<crate::schedules::Proc>(held).ok().and_then(|p| p.alive()) == Some(true)
+/// How long a session held by a process this system cannot tell from one that ended (Windows) reads as open after
+/// it was last worked in: one whose process was killed, and so did not let go of it, holds its plan back no longer
+/// than this; one left open and idle longer reads as not open.
+const HELD_UNTOLD_MS: i64 = 6 * 3600 * 1000;
+
+/// The holder is a process that runs still, the session last worked in at `updated` (milliseconds since 1970).
+pub fn holder_runs(held: &str, updated: i64) -> bool {
+    let Ok(p) = serde_json::from_str::<crate::schedules::Proc>(held) else { return false };
+    held_open(p.alive(), updated, chrono::Utc::now().timestamp_millis())
+}
+
+/// A session held: open while its process runs, or, where that cannot be told, for [`HELD_UNTOLD_MS`] after it was
+/// last worked in.
+fn held_open(alive: Option<bool>, updated: i64, now: i64) -> bool {
+    alive.unwrap_or(now - updated < HELD_UNTOLD_MS)
+}
+
+/// The sessions this process holds, one entry for each [`Hold`] it has, with the store each is kept in.
+static HOLDS: Mutex<Vec<(String, Arc<Mutex<Store>>)>> = Mutex::new(Vec::new());
+
+/// This process's hold on a session: let go of when the last hold of it here is dropped (the process ends in order,
+/// or moves to another session), or as the process is ended by a signal ([`let_go_all`]). A process killed lets go
+/// of nothing: its liveness is looked at too ([`holder_runs`]).
+pub struct Hold {
+    store: Arc<Mutex<Store>>,
+    session: String,
+}
+
+impl Hold {
+    /// The session held by this process, which lets go of any other it held.
+    pub fn take(store: &Arc<Mutex<Store>>, session: &str) -> Hold {
+        if let Ok(s) = store.lock() {
+            let _ = s.hold(session, Some(&holder()));
+        }
+        HOLDS.lock().unwrap_or_else(|e| e.into_inner()).push((session.to_string(), store.clone()));
+        Hold { store: store.clone(), session: session.to_string() }
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let last = {
+            let mut held = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(i) = held.iter().position(|(s, _)| *s == self.session) {
+                held.remove(i);
+            }
+            !held.iter().any(|(s, _)| *s == self.session)
+        };
+        if last && let Ok(s) = self.store.lock() {
+            let _ = s.let_go(&self.session, &holder());
+        }
+    }
+}
+
+/// The process is about to end by a signal, where nothing is dropped: it lets go of every session it holds (a store
+/// in use elsewhere at that moment is passed over).
+pub fn let_go_all() {
+    let held = std::mem::take(&mut *HOLDS.lock().unwrap_or_else(|e| e.into_inner()));
+    for (session, store) in held {
+        if let Ok(s) = store.try_lock() {
+            let _ = s.let_go(&session, &holder());
+        }
+    }
 }
 
 /// The plan an earlier session of `folder` left, for `session` while its own plan (`own`) is empty: the latest
-/// unfinished plan of a session no running process holds (`runs` tells), past those done or not to be read. A plan
+/// unfinished plan of a session no running process holds (`runs` tells, by its holder and when it was last worked in), past those done or not to be read. A plan
 /// another session carried on is that session's, not left. `offer`: for the offer, which stops at the plan this
 /// session set aside (dismissed, or carried on and cleared), and so at those older than it; `/plan resume` takes it
 /// all the same. `Err` says why there is none, as the latest plan not held is.
@@ -1062,16 +1124,17 @@ pub fn plan_left_in(
     session: &str,
     own: &ca_tools::plan::Plan,
     offer: bool,
-    runs: &dyn Fn(&str) -> bool,
+    runs: &dyn Fn(&str, i64) -> bool,
 ) -> Result<Left, String> {
     if !own.is_empty() {
         return Err("This session has a plan of its own: /plan shows it.".into());
     }
     let left = store.plans_left(folder, session).map_err(|e| e.to_string())?;
-    let open = left.iter().any(|l| l.held.as_deref().is_some_and(runs));
+    let held = |l: &ca_session::PlanLeft| l.held.as_deref().is_some_and(|h| runs(h, l.updated));
+    let open = left.iter().any(held);
     let set_aside = if offer { store.plan_left_off(session).ok().flatten() } else { None };
     let mut why: Option<String> = None;
-    for l in left.into_iter().filter(|l| !l.held.as_deref().is_some_and(runs)) {
+    for l in left.into_iter().filter(|l| !held(l)) {
         if set_aside.as_deref() == Some(l.session.as_str()) {
             return Err(why.unwrap_or_else(|| "This session set the plan left aside.".into()));
         }
@@ -1122,7 +1185,7 @@ pub fn take_plan_left(
     folder: &str,
     session: &str,
     own: &ca_tools::plan::Plan,
-    runs: &dyn Fn(&str) -> bool,
+    runs: &dyn Fn(&str, i64) -> bool,
 ) -> Result<Left, String> {
     let left = plan_left_in(store, folder, session, own, false, runs)?;
     store.plan_taken(&left.session, session).map_err(|e| format!("The plan left could not be taken: {e}"))?;
@@ -1667,6 +1730,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         }
     }
     let mut prepared = Prepared {
+        // Open in this process: another session of the folder does not offer its plan as one left (first: the
+        // store and the session go into the fields after it).
+        _hold: Hold::take(&store, &session),
         assistant_off: vec![],
         tools_off: vec![],
         window_said,
@@ -1692,10 +1758,6 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         loops: vec![],
         loop_reports: Arc::new(Mutex::new(Vec::new())),
     };
-    // Open in this process: another session of the folder does not offer its plan as one left.
-    if let Ok(s) = prepared.store.lock() {
-        let _ = s.hold(&prepared.session, Some(&holder()));
-    }
     // Each tool's own settings (Configure Tools): off, how it asks, what the model is told of it.
     crate::ide_tools::settings::first(&mut prepared, &app.paths, &ws_root);
     refresh_crew(&mut prepared, ui);
@@ -1844,7 +1906,7 @@ mod tests {
             json!({"title": title, "steps": steps}).to_string()
         };
         let own = ca_tools::plan::Plan::default();
-        let runs = |h: &str| h == "running";
+        let runs = |h: &str, _: i64| h == "running";
         let left = |offer: bool| plan_left_in(&store, "/w", &me, &own, offer, &runs).map(|l| l.plan.title);
         assert_eq!(left(true), Err("No earlier session of this folder left a plan.".into()));
         // Finished: nothing to carry on.
@@ -1871,7 +1933,7 @@ mod tests {
         assert_eq!(left(false), Ok("Tidy".into()), "/plan resume takes the same one");
         store.hold(&a, Some("running-too")).expect("hold");
         store.hold(&b, Some("running")).expect("hold");
-        let runs_both = |h: &str| h.starts_with("running");
+        let runs_both = |h: &str, _: i64| h.starts_with("running");
         assert_eq!(
             plan_left_in(&store, "/w", &me, &own, true, &runs_both).map(|l| l.session),
             Err("The plan left here is in a session open now: carry it on there.".into())
@@ -1898,7 +1960,7 @@ mod tests {
             json!({"title": title, "steps": steps}).to_string()
         };
         let own = ca_tools::plan::Plan::default();
-        let runs = |h: &str| h == "running";
+        let runs = |h: &str, _: i64| h == "running";
         let a = store.create("/w", "m", "ask").expect("a");
         store.set_plan(&a, Some(&plan("Tidy", &["done", "doing", "todo"]))).expect("left");
         // s carries it on and works on, open in a running process: a's row is no longer left, for s or another.
@@ -1945,8 +2007,45 @@ mod tests {
 
     #[test]
     fn this_process_is_told_from_one_that_ended() {
-        assert!(holder_runs(&holder()) || cfg!(not(unix)), "this process runs");
-        assert!(!holder_runs("not a process"));
+        let now = chrono::Utc::now().timestamp_millis();
+        assert!(holder_runs(&holder(), now), "this process runs");
+        assert!(!holder_runs("not a process", now));
+        // Where a process cannot be told from one that ended: open for a while after the session was worked in.
+        assert!(held_open(None, now - 60_000, now));
+        assert!(!held_open(None, now - HELD_UNTOLD_MS, now));
+        assert!(held_open(Some(true), 0, now) && !held_open(Some(false), now, now), "told: as it is");
+    }
+
+    #[test]
+    fn a_session_is_let_go_of_when_its_last_hold_here_is_dropped_and_not_when_another_holds_it() {
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let (a, b, other) = {
+            let s = store.lock().expect("lock");
+            let ids = (s.create("/w", "m", "ask").expect("a"), s.create("/w", "m", "ask").expect("b"));
+            let other = s.create("/w", "m", "ask").expect("other");
+            s.set_plan(&ids.0, Some(r#"{"title":"T","steps":[{"number":1,"title":"s","status":"doing"}]}"#)).expect("plan");
+            (ids.0, ids.1, other)
+        };
+        let held = || {
+            let s = store.lock().expect("lock");
+            s.plans_left("/w", &other).expect("left").into_iter().find(|l| l.session == a).and_then(|l| l.held)
+        };
+        // Held twice here (the session prepared again in its place): let go of only with the last.
+        let first = Hold::take(&store, &a);
+        let again = Hold::take(&store, &a);
+        assert_eq!(held(), Some(holder()));
+        drop(first);
+        assert_eq!(held(), Some(holder()), "held still by the hold that took its place");
+        drop(again);
+        assert_eq!(held(), None, "let go of");
+        // Moved to another session: the first is let go of at once, and dropping its hold changes nothing there.
+        let first = Hold::take(&store, &a);
+        let next = Hold::take(&store, &b);
+        assert_eq!(held(), None);
+        drop(first);
+        store.lock().expect("lock").hold(&a, Some("another process")).expect("hold");
+        drop(next);
+        assert_eq!(held().as_deref(), Some("another process"), "another's hold is not let go of");
     }
 
     /// Arena's gateway listing qwen, its chat config as given (none: it does not answer), and a provider of one's own:

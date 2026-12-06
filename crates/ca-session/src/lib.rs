@@ -964,6 +964,13 @@ impl Store {
         Ok(())
     }
 
+    /// The process `by` let go of the session (it ended, or moved to another): no longer held, unless another holds
+    /// it by now.
+    pub fn let_go(&self, id: &str, by: &str) -> Result<()> {
+        self.db.execute("UPDATE sessions SET held = NULL WHERE id = ?1 AND held = ?2", params![id, by])?;
+        Ok(())
+    }
+
     /// The session whose plan this one set aside, offered as left.
     pub fn plan_left_off(&self, id: &str) -> Result<Option<String>> {
         Ok(self
@@ -1336,6 +1343,12 @@ mod tests {
         s.hold(&c, Some("p1")).expect("hold");
         assert_eq!(s.plans_left("/w", &b).expect("left")[0].held, None);
         s.hold(&c, None).expect("let go");
+        // Let go of by its process only: one that holds it by now keeps it.
+        s.hold(&a, Some("p2")).expect("hold");
+        s.let_go(&a, "p1").expect("not held by p1");
+        assert_eq!(s.plans_left("/w", &b).expect("left")[0].held.as_deref(), Some("p2"));
+        s.let_go(&a, "p2").expect("let go");
+        assert_eq!(s.plans_left("/w", &b).expect("left")[0].held, None);
         // Set aside by a session: kept with it.
         assert_eq!(s.plan_left_off(&b).expect("off"), None);
         s.set_plan_left_off(&b, &a).expect("off");
