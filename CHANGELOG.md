@@ -14,7 +14,9 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## Unreleased
+## v0.9.0 (2026-12-06)
+
+Safe Python by default, browser tools over DevTools, SSH hosts with a remote window, the MCP 2025-11-25 client, collapsible tool calls with a Commands list, a plan and checklist that follow the work, a mode change that takes effect at once, turn times and answer votes, and goals worked on until they are met.
 
 ### :boom: Breaking changes & Deprecations
 
