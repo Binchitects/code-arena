@@ -798,8 +798,11 @@ async fn a_call_given_up_is_told_without_waiting_and_initialize_never() {
     assert_eq!(*told.lock().expect("told"), vec!["sent \"notifications/cancelled\"".to_string()]);
 }
 
-#[tokio::test]
-async fn a_listening_stream_refused_for_now_is_opened_again() {
+/// A server that tells of its tools' changes, its GET stream answered by `get` with how many GETs came so far: the
+/// client listening to it, the count, and what wakes when it says its tools changed.
+async fn listening(
+    get: impl Fn(u32) -> ResponseTemplate + Send + Sync + 'static,
+) -> (Client, MockServer, Arc<Mutex<u32>>, Arc<Notify>) {
     let server = MockServer::start().await;
     let (seen, _rx) = mpsc::unbounded_channel();
     let gets = Arc::new(Mutex::new(0u32));
@@ -808,16 +811,7 @@ async fn a_listening_stream_refused_for_now_is_opened_again() {
         "GET" => {
             let Ok(mut n) = n.lock() else { return ResponseTemplate::new(500) };
             *n += 1;
-            if *n == 1 {
-                return ResponseTemplate::new(429);
-            }
-            ResponseTemplate::new(200).set_body_raw(
-                format!(
-                    "retry: 60000\ndata: {}\n\n",
-                    json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
-                ),
-                "text/event-stream",
-            )
+            get(*n)
         }
         _ => ResponseTemplate::new(202),
     };
@@ -842,8 +836,82 @@ async fn a_listening_stream_refused_for_now_is_opened_again() {
     let changed = Arc::new(Notify::new());
     m.on_tools_changed(changed.clone());
     m.initialize().await.expect("init");
-    tokio::time::timeout(Duration::from_secs(10), changed.notified()).await.expect("told");
-    assert_eq!(*gets.lock().expect("gets"), 2);
+    (m, server, gets, changed)
+}
+
+#[tokio::test]
+async fn a_listening_stream_refused_for_now_is_opened_again() {
+    // Too many requests, and credentials refused for a while (a key or a header that changes as the client lives).
+    for refused in [429, 401, 403] {
+        let (_m, _server, gets, changed) = listening(move |n| {
+            if n == 1 {
+                return ResponseTemplate::new(refused);
+            }
+            ResponseTemplate::new(200).set_body_raw(
+                format!(
+                    "retry: 60000\ndata: {}\n\n",
+                    json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+                ),
+                "text/event-stream",
+            )
+        })
+        .await;
+        tokio::time::timeout(Duration::from_secs(10), changed.notified()).await.expect("told");
+        assert_eq!(*gets.lock().expect("gets"), 2, "after {refused}");
+    }
+}
+
+#[tokio::test]
+async fn a_listening_stream_that_closes_at_once_asking_no_wait_is_not_opened_again_at_once() {
+    let (_m, _server, gets, _changed) =
+        listening(|_| ResponseTemplate::new(200).set_body_raw("retry: 0\n\n", "text/event-stream")).await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let n = *gets.lock().expect("gets");
+    // Opened at once, then after a second's floor doubled: never ten times a second.
+    assert!((1..=3).contains(&n), "{n} GETs in 2.5 s");
+}
+
+#[tokio::test]
+async fn a_resumed_stream_whose_request_fails_loses_the_call_and_never_sends_it_again() {
+    let (url, mut seen) = by_hand(|req, conn| match req["http"].as_str() {
+        // The call's stream gives its first event and ends.
+        Some("POST") => write_head(conn, "200 OK", STREAM)
+            .and_then(|()| write_chunk(conn, "id: e1\nretry: 10\ndata:\n\n"))
+            .and_then(|()| std::io::Write::write_all(conn, b"0\r\n\r\n")),
+        // Its resumption is taken and closed with no answer.
+        _ => Ok(()),
+    });
+    let mut m = Client::new(&url, None, None).expect("client");
+    m.initialize().await.expect("init");
+    let e = m.call_tool("pay", json!({}), DEADLINE, &mut |_| {}).await.expect_err("lost");
+    assert!(matches!(e, McpError::Lost { in_call: true, .. }) && e.gone() && !e.untaken(), "{e}");
+    assert!(e.to_string().ends_with("while the call ran: its answer is lost, and the call was not sent again"), "{e}");
+    let got = requests(&mut seen);
+    let calls = got.iter().filter(|r| r["body"]["method"] == "tools/call").count();
+    let resumed = got.iter().filter(|r| r["http"] == "GET").count();
+    assert_eq!((calls, resumed), (1, 1));
+}
+
+#[tokio::test]
+async fn a_call_whose_connection_closes_before_an_answer_is_lost_and_never_sent_again() {
+    // The call is read whole, and its connection closed with no response.
+    let (url, mut seen) = by_hand(|_, _| Ok(()));
+    let mut m = Client::new(&url, None, None).expect("client");
+    m.initialize().await.expect("init");
+    let e = m.call_tool("pay", json!({}), DEADLINE, &mut |_| {}).await.expect_err("lost");
+    assert!(matches!(e, McpError::Lost { in_call: true, .. }) && e.gone() && !e.untaken(), "{e}");
+    assert_eq!(requests(&mut seen).iter().filter(|r| r["body"]["method"] == "tools/call").count(), 1);
+}
+
+#[tokio::test]
+async fn a_listing_whose_connection_closes_before_an_answer_speaks_of_no_call() {
+    let (url, _seen) = by_hand(|_, _| Ok(()));
+    let mut m = Client::new(&url, None, None).expect("client");
+    m.initialize().await.expect("init");
+    let e = m.list_tools().await.expect_err("lost");
+    assert!(matches!(e, McpError::Lost { in_call: false, .. }) && e.gone(), "{e}");
+    let said = e.to_string();
+    assert!(said.contains("the connection was lost") && said.ends_with("before it answered"), "{said}");
 }
 
 /// A server that keeps a session, tells of its tools' changes, and resumes and cancels calls: it says the headers

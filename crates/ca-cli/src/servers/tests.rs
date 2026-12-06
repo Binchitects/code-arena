@@ -414,13 +414,20 @@ done
         env: vec![("CALLS".into(), Some(calls.display().to_string()))],
         cwd: None,
     };
-    let (first, _later, tmp) = joined(vec![Server::new("s", "s", Spec::Stdio(spec), true, false)]).await;
+    let s = Server::new("s", "s", Spec::Stdio(spec), true, false);
+    let conn = s.conn.clone();
+    let (first, _later, tmp) = joined(vec![s]).await;
     let ctx = context(&tmp);
     let (once, dies) = (first[0].tools[0].clone(), first[0].tools[1].clone());
     assert!(dies.run(json!({}), &ctx).await.is_error);
     assert_eq!(once.run(json!({}), &ctx).await.text, "done");
-    // It has ended by the next call: the call never reached it, and goes to a new one.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // It has ended by the next call (its end heard): the call never reached it, and goes to a new one.
+    let mut waited = 0;
+    while !conn.lock().await.as_ref().is_some_and(ca_mcp::Client::gone) {
+        assert!(waited < 500, "the end of the server was never heard");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        waited += 1;
+    }
     assert_eq!(once.run(json!({}), &ctx).await.text, "done");
     let written = std::fs::read_to_string(&calls).expect("calls");
     assert_eq!(written.lines().collect::<Vec<_>>(), vec!["dies", "once", "once"]);

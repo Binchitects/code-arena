@@ -1,18 +1,21 @@
 //! A server run as a child process, speaking MCP as JSON lines on its stdin and stdout. Its stderr is kept (the
 //! last lines) for when it fails. One task reads what it says (answers, progress for the call it names, its own
 //! requests, which are answered), one writes what is sent to it, so neither waits on the other. On Unix it leads its
-//! own process group, so what a wrapper (npx, uvx, sh -c) starts ends with it.
+//! own process group, so what a wrapper (npx, uvx, sh -c) starts ends with it: when the transport is dropped or
+//! closed, or by [`kill_all`] on a way out of the program that drops nothing. A call quiet for its whole wait is
+//! followed by a ping: a server that answers neither (it no longer reads its stdin, or is stuck) is ended, so the
+//! next call starts it again.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
     Canceller, Hub, Incoming, McpError, Progress, Report, RpcError, Transport, classify, each, reply, token_id,
@@ -29,6 +32,37 @@ pub struct StdioSpec {
     pub cwd: Option<PathBuf>,
 }
 
+/// How long a server quiet for a call's whole wait has to answer a ping (at most the call's wait itself).
+const PING_WAIT: Duration = Duration::from_secs(10);
+
+/// The first id of the pings sent to a quiet server: far above the calls' own, and below 2^53, so a server in
+/// JavaScript gives it back whole.
+const FIRST_PING: u64 = 1 << 40;
+
+/// The servers this program started and has not ended yet, by their process ids (their groups' too): what
+/// [`kill_all`] ends.
+static STARTED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn started() -> std::sync::MutexGuard<'static, Vec<u32>> {
+    STARTED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A server ended (and reaped, or about to be): no longer [`kill_all`]'s, so its id, once reused, is never signalled.
+fn forget(pid: Option<u32>) {
+    if let Some(pid) = pid {
+        started().retain(|&p| p != pid);
+    }
+}
+
+/// Ends every stdio server this program started and has not ended, with what each started: for a way out of the
+/// program that drops nothing (`std::process::exit`), which would leave them running in their own process groups
+/// (Unix). Elsewhere a server shares the program's console, and is ended with it as it was before.
+pub fn kill_all() {
+    for pid in started().drain(..) {
+        kill_group(Some(pid));
+    }
+}
+
 /// A call waiting: who hears its answer, and its progress.
 type Waiting = Arc<Mutex<HashMap<u64, (oneshot::Sender<Result<Value, RpcError>>, mpsc::UnboundedSender<Report>)>>>;
 
@@ -40,6 +74,10 @@ pub struct StdioTransport {
     /// The server is gone (its stdout ended, or its stdin broke): nothing sent reaches it any more.
     ended: Arc<AtomicBool>,
     stderr: Arc<Mutex<VecDeque<String>>>,
+    /// Becomes true when its stderr has ended (none: it has no stderr kept), so why it ended is read whole.
+    stderr_done: Option<watch::Receiver<bool>>,
+    /// The id of the next ping.
+    pings: AtomicU64,
     hub: Arc<Hub>,
     /// The tasks that write to it, read from it and keep its stderr, the writer first: ended with the transport, so
     /// none holds its pipes open.
@@ -52,7 +90,9 @@ impl Drop for StdioTransport {
         for t in &self.tasks {
             t.abort();
         }
-        kill_group(self.child.as_ref().and_then(tokio::process::Child::id));
+        let pid = self.child.as_ref().and_then(tokio::process::Child::id);
+        kill_group(pid);
+        forget(pid);
     }
 }
 
@@ -115,20 +155,29 @@ impl StdioTransport {
         }
         let mut child =
             cmd.spawn().map_err(|e| McpError::Spawn(spec.name.clone(), format!("{}: {e}", spec.command)))?;
+        if let Some(pid) = child.id() {
+            started().push(pid);
+        }
         let stdin = child.stdin.take().ok_or_else(|| McpError::Spawn(spec.name.clone(), "no stdin".into()))?;
         let stdout = child.stdout.take().ok_or_else(|| McpError::Spawn(spec.name.clone(), "no stdout".into()))?;
         let stderr_pipe = child.stderr.take();
         let mut t = Self::over(&spec.name, stdout, stdin);
         if let Some(pipe) = stderr_pipe {
             let kept = t.stderr.clone();
-            t.tasks.push(tokio::spawn(each_line(pipe, move |line| {
-                if let Ok(mut k) = kept.lock() {
-                    if k.len() >= 50 {
-                        k.pop_front();
+            let (done, heard) = watch::channel(false);
+            t.stderr_done = Some(heard);
+            t.tasks.push(tokio::spawn(async move {
+                each_line(pipe, move |line| {
+                    if let Ok(mut k) = kept.lock() {
+                        if k.len() >= 50 {
+                            k.pop_front();
+                        }
+                        k.push_back(line);
                     }
-                    k.push_back(line);
-                }
-            })));
+                })
+                .await;
+                let _ = done.send(true);
+            }));
         }
         t.child = Some(child);
         Ok(t)
@@ -201,17 +250,48 @@ impl StdioTransport {
             waiting,
             ended,
             stderr: Arc::new(Mutex::new(VecDeque::new())),
+            stderr_done: None,
+            pings: AtomicU64::new(FIRST_PING),
             hub,
             tasks: vec![writer, reader],
             child: None,
         }
     }
 
-    fn write(&self, message: &Value) -> Result<(), McpError> {
-        if self.ended.load(Ordering::SeqCst) {
-            return Err(self.ended());
+    /// Queues a message for the server: false when it is gone (nothing sent reaches it any more).
+    fn write(&self, message: &Value) -> bool {
+        !self.ended.load(Ordering::SeqCst) && self.out.send(line(message)).is_ok()
+    }
+
+    /// Waits a moment for its stderr to end, as it does when it ends: its last words are then read whole, not as far
+    /// as the task keeping them had got.
+    async fn stderr_heard(&self) {
+        if let Some(mut done) = self.stderr_done.clone() {
+            let _ = tokio::time::timeout(Duration::from_millis(500), done.wait_for(|d| *d)).await;
         }
-        self.out.send(line(message)).map_err(|_| self.ended())
+    }
+
+    /// Whether it answers a ping within `within`: an error is an answer too.
+    async fn answers_ping(&self, within: Duration) -> bool {
+        let id = self.pings.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        let (ptx, _reports) = mpsc::unbounded_channel();
+        if let Ok(mut m) = self.waiting.lock() {
+            m.insert(id, (tx, ptx));
+        }
+        let ping = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "ping"});
+        let answered = self.write(&ping) && matches!(tokio::time::timeout(within, rx).await, Ok(Ok(_)));
+        if let Ok(mut m) = self.waiting.lock() {
+            m.remove(&id);
+        }
+        answered
+    }
+
+    /// Ends a server that no longer answers: every call waiting lets go, nothing more is sent, and what it started
+    /// ends with it.
+    fn stop(&self) {
+        end(&self.ended, &self.waiting);
+        kill_group(self.child.as_ref().and_then(tokio::process::Child::id));
     }
 
     /// The last lines of its stderr, for why it ended.
@@ -232,10 +312,10 @@ impl StdioTransport {
     /// It ended after a request was written to it: the request may have done its work.
     fn lost(&self) -> McpError {
         let why = match self.said() {
-            Some(said) => format!("the server ended: {said}"),
+            Some(said) => format!("the server ended ({said})"),
             None => "the server ended".into(),
         };
-        McpError::Lost { url: self.name.clone(), why }
+        McpError::Lost { url: self.name.clone(), why, in_call: true }
     }
 }
 
@@ -255,11 +335,12 @@ impl Transport for StdioTransport {
         }
         // Checked once waiting: a server that ended before is said now (the call never reached it), one that ends
         // after lets this call go (it may have done its work).
-        if let Err(e) = self.write(message) {
+        if !self.write(message) {
             if let Ok(mut m) = self.waiting.lock() {
                 m.remove(&id);
             }
-            return Err(e);
+            self.stderr_heard().await;
+            return Err(self.ended());
         }
         loop {
             // Progress first: a report sent before the answer is taken before it.
@@ -269,21 +350,35 @@ impl Transport for StdioTransport {
                 answer = &mut rx => {
                     return match answer {
                         Ok(a) => a.map_err(|error| McpError::Rpc { url: self.name.clone(), error: Box::new(error) }),
-                        Err(_) => Err(self.lost()),
+                        Err(_) => {
+                            self.stderr_heard().await;
+                            Err(self.lost())
+                        }
                     };
                 }
                 _ = tokio::time::sleep(idle) => {
                     if let Ok(mut m) = self.waiting.lock() {
                         m.remove(&id);
                     }
-                    return Err(McpError::Timeout(idle.as_secs()));
+                    if self.answers_ping(idle.min(PING_WAIT)).await {
+                        return Err(McpError::Timeout(idle.as_secs()));
+                    }
+                    // Quiet for the call's whole wait and deaf to a ping: it no longer reads what is sent to it, or
+                    // is stuck. It is ended, so the next call starts it again; this one may have been taken.
+                    self.stop();
+                    let why = format!("it stopped answering (nothing for {} s, not even a ping)", idle.as_secs());
+                    return Err(McpError::Lost { url: self.name.clone(), why, in_call: true });
                 }
             }
         }
     }
 
     async fn notify(&mut self, message: &Value) -> Result<(), McpError> {
-        self.write(message)
+        if self.write(message) {
+            return Ok(());
+        }
+        self.stderr_heard().await;
+        Err(self.ended())
     }
 
     fn describe(&self) -> String {
@@ -305,6 +400,10 @@ impl Transport for StdioTransport {
         self.hub.clone()
     }
 
+    fn gone(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
+    }
+
     /// Closes its stdin, as the protocol asks, and gives it a moment to end by itself; then ends what is left of it
     /// and of what it started. Cut short, the transport's drop ends them all the same (the server is still held).
     async fn close(&mut self) {
@@ -315,6 +414,7 @@ impl Transport for StdioTransport {
         let pid = child.id();
         let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
         kill_group(pid);
+        forget(pid);
     }
 }
 

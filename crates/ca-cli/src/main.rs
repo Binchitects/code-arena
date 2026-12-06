@@ -283,8 +283,10 @@ fn main() {
             }
         }
     });
-    // A browser the agent opened is in a process group of its own: ended here, as exit drops nothing.
+    // A browser the agent opened, and a stdio MCP server, is in a process group of its own: ended here, as exit drops
+    // nothing.
     ca_tools::browser::kill_all();
+    ca_mcp::kill_all();
     std::process::exit(code);
 }
 
@@ -370,8 +372,8 @@ async fn chat(app: &mut app::App, opts: &session::Opts, first: Option<String>, c
     chat::run(app, args).await
 }
 
-/// The conversation ended by a closed terminal (a HUP) or a TERM (Ctrl+C is its own key): the browser the agent opened,
-/// in a process group of its own, is ended with it, as the end of `main` would.
+/// The conversation ended by a closed terminal (a HUP) or a TERM (Ctrl+C is its own key): the browser the agent opened
+/// and the stdio MCP servers, each in a process group of its own, are ended with it, as the end of `main` would.
 fn end_on_hang_up() {
     #[cfg(unix)]
     for kind in [tokio::signal::unix::SignalKind::hangup(), tokio::signal::unix::SignalKind::terminate()] {
@@ -379,6 +381,7 @@ fn end_on_hang_up() {
         tokio::spawn(async move {
             if heard.recv().await.is_some() {
                 ca_tools::browser::kill_all();
+                ca_mcp::kill_all();
                 std::process::exit(128 + kind.as_raw_value());
             }
         });

@@ -137,7 +137,7 @@ impl Conn {
 
     /// A request that may have been taken, whose answer cannot come.
     fn lost(&self, why: String) -> McpError {
-        McpError::Lost { url: self.url.clone(), why }
+        McpError::Lost { url: self.url.clone(), why: format!("the connection was lost ({why})"), in_call: true }
     }
 
     fn refusal(&self, status: u16, text: &str, had_session: bool, retry_after: Option<&str>) -> McpError {
@@ -441,9 +441,11 @@ impl Transport for HttpTransport {
 }
 
 /// The server's GET stream: what it says unasked (its tools changed, a ping), until it has no such stream (405, or
-/// another refusal that is not "busy" or "later": said nowhere, as it is no fault) or Code Arena is done with it. A
+/// another refusal that does not pass with time: said nowhere, as it is no fault) or Code Arena is done with it. A
 /// stream that ends is opened again from its last event after the wait it asked for, and at least a second later,
-/// more each time one ends soon with nothing in it; one that fails, after a longer wait each time.
+/// more each time one ends soon with nothing in it; one that fails, or is refused for now (credentials that may pass,
+/// busy, later), after a longer wait each time. A stream that goes quiet because its connection silently died is
+/// found out by the client's TCP keep-alive (`ca_net::client`) and opened again.
 async fn listen(conn: Arc<Conn>) {
     let mut events = Events::default();
     let mut backoff = Duration::from_secs(1);
@@ -473,8 +475,9 @@ async fn listen(conn: Arc<Conn>) {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .contains("text/event-stream");
-        // A timeout, a stream not yet let go, too many requests: asked again later.
-        let later = matches!(status, 408 | 409 | 429);
+        // Credentials refused for now (a key or a header that changes while the client lives), a timeout, a stream
+        // not yet let go, too many requests: asked again later.
+        let later = matches!(status, 401 | 403 | 408 | 409 | 429);
         if ((400..500).contains(&status) && !later) || ((200..300).contains(&status) && !labelled) {
             return;
         }

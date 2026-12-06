@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 pub use media::{Media, decode_base64};
-pub use stdio::StdioSpec;
+pub use stdio::{StdioSpec, kill_all};
 
 /// Headers asked for at each request, whose values may change while the client lives (the scope a session's chat is
 /// locked to on the web).
@@ -63,11 +63,14 @@ pub enum McpError {
     #[error("{url} ended the session while the call ran: its answer is lost, and the call was not sent again")]
     SessionLost { url: String },
     /// The request reached the server, or may have, and its answer cannot come (the connection broke, the server's
-    /// process ended): it is not sent again, as it may have done its work.
-    #[error(
-        "{url}: the connection was lost while the call ran ({why}): its answer is lost, and the call was not sent again"
-    )]
-    Lost { url: String, why: String },
+    /// process ended): a call (`in_call`) is not sent again, as it may have done its work; what is not a call
+    /// (`initialize`, `tools/list`) is said without speaking of one, as it is sent again on the next connection.
+    #[error("{url}: {why} {}", if *in_call {
+        "while the call ran: its answer is lost, and the call was not sent again"
+    } else {
+        "before it answered"
+    })]
+    Lost { url: String, why: String, in_call: bool },
     #[error("{0} could not start: {1}")]
     Spawn(String, String),
     #[error("{0} ended")]
@@ -211,6 +214,10 @@ pub trait Transport: Send {
     fn listen(&mut self) {}
     /// Ends the session, when the server keeps one, or the server's process, when it is one.
     async fn close(&mut self) {}
+    /// The server is known to be gone (a stdio server that ended): the next request fails at once, never reaching it.
+    fn gone(&self) -> bool {
+        false
+    }
 }
 
 pub struct Client {
@@ -345,7 +352,7 @@ impl Client {
                         _ => return Err(McpError::Version { url, theirs: theirs.join(", ") }),
                     }
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(unanswered(e)),
             }
         };
         let protocol = result.get("protocolVersion").and_then(Value::as_str).map(str::to_string);
@@ -377,7 +384,8 @@ impl Client {
                 Some(c) => json!({"cursor": c}),
                 None => json!({}),
             };
-            let page = self.request("tools/list", params, Duration::from_secs(30), &mut |_| {}).await?;
+            let page =
+                self.request("tools/list", params, Duration::from_secs(30), &mut |_| {}).await.map_err(unanswered)?;
             for t in page.get("tools").and_then(Value::as_array).into_iter().flatten() {
                 let Some(name) = t.get("name").and_then(Value::as_str) else { continue };
                 let meta = t.get("_meta");
@@ -426,6 +434,21 @@ impl Client {
 
     pub fn describe(&self) -> String {
         self.transport.describe()
+    }
+
+    /// The server is known to be gone (a stdio server that ended): the next request fails at once, never reaching
+    /// it, and may be sent to a new one.
+    pub fn gone(&self) -> bool {
+        self.transport.gone()
+    }
+}
+
+/// What lost the answer to a request that is not a call (`initialize`, `tools/list`), said as such: it is sent again
+/// by whoever connects again.
+fn unanswered(e: McpError) -> McpError {
+    match e {
+        McpError::Lost { url, why, .. } => McpError::Lost { url, why, in_call: false },
+        e => e,
     }
 }
 

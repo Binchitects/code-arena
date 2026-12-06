@@ -341,10 +341,14 @@ Sections used:
   polls: it ends only when the server has said nothing for the call's deadline, and the server is told.
 - An MCP call kept waiting only by a stream's keep-alive comments now ends at its deadline.
 - A stdio MCP server started through a wrapper (npx, uvx, sh -c) ends with Code Arena's client, with what it
-  started (on Linux and macOS), and a line on its stdout that is not UTF-8 no longer ends it.
+  started (on Linux and macOS), also when a closed terminal or a signal ends Code Arena, and a line on its stdout
+  that is not UTF-8 no longer ends it.
+- A stdio MCP server that no longer reads what is sent to it, or is stuck, is ended at a call's deadline when it
+  does not answer a ping either, and started again for the next call.
+- A stdio MCP server that ends as it starts is said to have ended, with its last words, not to have lost a call.
 - An MCP tool whose server withdraws its read-only hint asks again before it runs.
-- An MCP server's listening stream refused for a while (408, 409, 429) is opened again, and one that closes at once
-  is not reopened ten times a second.
+- An MCP server's listening stream refused for a while (401, 403, 408, 409, 429) is opened again, and one that
+  closes at once is not reopened ten times a second.
 
 - **A call that was refused, denied or failed reads back so.** A thread read back after a start drew such a call
   (one plan mode or a kept rule refused, a safe run with no sandbox, a tool that failed) as done, with a check:

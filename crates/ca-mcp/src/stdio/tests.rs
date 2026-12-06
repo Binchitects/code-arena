@@ -35,6 +35,18 @@ impl Fake {
     }
 }
 
+/// Waits until the client has heard its server end (its reader saw the end of its stdout), as a session that comes
+/// back to it later would find it.
+async fn heard_gone(c: &Client) {
+    for _ in 0..500 {
+        if c.gone() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the end of the server was never heard");
+}
+
 fn pair() -> (Client, Fake) {
     let (client_end, server_end) = tokio::io::duplex(64 * 1024);
     let (cr, cw) = tokio::io::split(client_end);
@@ -251,7 +263,7 @@ done
         c.initialize().await.expect("init");
         assert_eq!(c.call_tool("echo", json!({}), DEADLINE, &mut |_| {}).await.expect("call").text, "echoed");
         // It has ended by the next call: nothing waited when its end was heard.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        heard_gone(&c).await;
         let mut quiet = |_: &Report| {};
         let call = c.call_tool("echo", json!({}), DEADLINE, &mut quiet);
         let e = tokio::time::timeout(Duration::from_secs(5), call).await.expect("at once").expect_err("ended");
@@ -269,6 +281,9 @@ done
         let mut c = Client::stdio(spec).await.expect("start");
         let e = c.initialize().await.expect_err("ended");
         assert!(e.gone(), "{e}");
+        // A server that could not start is said as one that ended, with its last words; no call was lost.
+        let said = e.to_string();
+        assert!(said.starts_with("gone") && said.contains("bye") && !said.contains("call"), "{said}");
     }
 
     /// Whether a process is gone: not there, or only its exit left (a zombie no one has reaped yet).
@@ -307,10 +322,14 @@ done
             let mut t = StdioTransport::start(spec).await.expect("start");
             let pid = started(&t).await;
             assert!(!gone(&pid), "{pid} runs");
+            // Listed for `kill_all` while it runs, and no longer once it has ended.
+            let server = t.child.as_ref().and_then(tokio::process::Child::id).expect("its id");
+            assert!(super::super::started().contains(&server));
             if close {
                 tokio::time::timeout(Duration::from_secs(10), t.close()).await.expect("closed in time");
             }
             drop(t);
+            assert!(!super::super::started().contains(&server));
             let mut waited = 0;
             while !gone(&pid) && waited < 100 {
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -318,6 +337,39 @@ done
             }
             assert!(gone(&pid), "{pid} still runs (closed: {close})");
         }
+    }
+
+    /// A server stuck in a call, reading nothing more, is ended with what it started at the call's deadline.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_server_stuck_in_a_call_is_ended_at_its_deadline() {
+        let stuck = SERVER.replace(
+            "    *'\"tools/call\"'*)",
+            "    *'\"tools/call\"'*) sleep 1000 & echo $! >&2; wait ;;\n    *'\"never\"'*)",
+        );
+        assert_ne!(stuck, SERVER);
+        let spec = StdioSpec {
+            name: "stuck".into(),
+            command: "sh".into(),
+            args: vec!["-c".into(), stuck],
+            ..Default::default()
+        };
+        let t = StdioTransport::start(spec).await.expect("start");
+        let said = t.stderr.clone();
+        let mut c = Client::over(Box::new(t));
+        c.initialize().await.expect("init");
+        let e = c.call_tool("echo", json!({}), Duration::from_secs(1), &mut |_| {}).await.expect_err("stuck");
+        assert!(matches!(e, McpError::Lost { .. }) && e.gone(), "{e}");
+        assert!(c.gone());
+        // Ended with what it started, while its client is still held.
+        let pid = said.lock().ok().and_then(|k| k.front().cloned()).expect("the pid it said");
+        let mut waited = 0;
+        while !gone(&pid) && waited < 100 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            waited += 1;
+        }
+        assert!(gone(&pid), "{pid} still runs");
+        drop(c);
     }
 
     /// A wrapped server that refuses `initialize` is let go at once: what it started (holding its stdout) goes too.
@@ -360,7 +412,7 @@ async fn a_server_that_ended_between_calls_fails_the_next_at_once() {
     r.expect("init");
     // The server ends while nothing waits: its reader hears the end before the next call is made.
     drop(f);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    heard_gone(&c).await;
     let mut quiet = |_: &Report| {};
     let call = c.call_tool("x", json!({}), DEADLINE, &mut quiet);
     let e = tokio::time::timeout(Duration::from_secs(2), call).await.expect("at once").expect_err("ended");
@@ -384,4 +436,43 @@ async fn a_pipe_that_breaks_under_a_waiting_call_ends_it() {
     let e = r.expect("at once").expect_err("ended");
     assert!(e.gone(), "{e}");
     drop(sw);
+}
+
+#[tokio::test]
+async fn a_quiet_call_whose_server_answers_a_ping_is_given_up_and_the_server_kept() {
+    let (mut c, mut f) = pair();
+    let (r, ()) = tokio::join!(c.initialize(), f.begin(LATEST, json!({})));
+    r.expect("init");
+    let server = async {
+        assert_eq!(f.next().await["method"], "tools/call");
+        let ping = f.next().await;
+        assert_eq!(ping["method"], "ping");
+        f.say(json!({"jsonrpc": "2.0", "id": ping["id"], "result": {}})).await;
+        assert_eq!(f.next().await["method"], "notifications/cancelled");
+    };
+    let mut quiet = |_: &Report| {};
+    let (r, ()) = tokio::join!(c.call_tool("slow", json!({}), Duration::from_secs(1), &mut quiet), server);
+    assert!(matches!(r, Err(McpError::Timeout(1))), "{r:?}");
+    assert!(!c.gone());
+}
+
+#[tokio::test]
+async fn a_server_that_no_longer_reads_what_is_sent_is_ended_at_its_calls_deadline() {
+    // Its stdout stays open and silent; its stdin is a pipe of 16 bytes that nothing reads.
+    let (cr, _says_nothing) = tokio::io::duplex(64);
+    let (cw, _reads_nothing) = tokio::io::duplex(16);
+    let mut t = StdioTransport::over("deaf", cr, cw);
+    let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "x", "arguments": {}}});
+    let r = tokio::time::timeout(Duration::from_secs(10), t.request(1, &msg, Duration::from_secs(1), &mut |_| {}))
+        .await
+        .expect("at its deadline");
+    let e = r.expect_err("ended");
+    assert!(matches!(e, McpError::Lost { in_call: true, .. }) && e.gone() && !e.untaken(), "{e}");
+    assert!(e.to_string().contains("not even a ping"), "{e}");
+    assert!(t.gone());
+    // The next call is not sent to it: it fails at once, for a new server to take.
+    let msg = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {}});
+    let r = tokio::time::timeout(Duration::from_secs(2), t.request(2, &msg, DEADLINE, &mut |_| {})).await;
+    let e = r.expect("at once").expect_err("ended");
+    assert!(e.gone() && e.untaken(), "{e}");
 }
