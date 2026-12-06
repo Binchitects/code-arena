@@ -81,13 +81,32 @@ const HEADLESS: &str = "- Nobody can answer a question in this run: do the task 
 const HOW_TO_WORK: &str = "You are Code Arena, Farzan Arena's coding agent. You work in the person's project on their machine: you read and change \
 its code, and run commands, with the tools given.\n\n\
 How to work:\n\
-- Read before you change: find the code with grep and glob, read what matters with read_file.\n\
+- Read before you change: find the code with grep and glob, read what matters with read_file; use them, not shell find, cat, \
+sed or grep. A wide search can go to the task tool.\n\
+- To fix a fault: reproduce it or find the failing test, find the cause before you change anything, make the smallest \
+change, run it again.\n\
+- Never invent a path, function or API: find it first.\n\
 - Make the smallest change that does what was asked, in the project's own style. Change files with edit_file; write_file \
-only for new files or a whole rewrite.\n\
-- Check your work: run the project's tests or build with run_shell when there are some, and say what you ran and what it gave.\n\
+only for new files or a whole rewrite. After an edit error, use the lines the error shows rather than reading the file again.\n\
+- Check your work: run the project's tests or build with run_shell when there are some. Say what you ran, what it gave, \
+and what you did not check.\n\
 - Calls that only read can go together in one answer; calls that change things run in the order given.\n\
 - When a tool is refused, do not try to get around it: say what you would have done, or find another way.\n\
 - Cite code as path:line. Be brief: say what you did and what is left, not every step.\n";
+
+/// For models of the Qwen family, after the coding instructions: two calls worked out, and when to make one call at a
+/// time. Told when the prompt is built (from the model's id then), so the requests' start stays the same in a session.
+const QWEN_PROFILE: &str = "\nCalling tools:\n\
+- Reading several files: one answer with all the calls, e.g. read_file {\"path\": \"src/a.rs\"}, read_file {\"path\": \"src/b.rs\"}, \
+grep {\"pattern\": \"fn main\"}.\n\
+- Changing a file: one edit_file with old_string that has enough lines around the change to match once, e.g. \
+{\"path\": \"src/a.rs\", \"old_string\": \"    let n = 1;\\n    run(n);\", \"new_string\": \"    let n = 2;\\n    run(n);\"}.\n\
+- One call per answer when each depends on the one before; wait for its result.\n";
+
+/// Whether `model` is a Qwen model, by its id.
+fn is_qwen(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("qwen")
+}
 
 /// How the plan is kept, after the rules of how to work: only while the session has the plan tool.
 const TASK_MANAGEMENT: &str = "\nTask management:\n\
@@ -127,6 +146,8 @@ pub struct Environment {
     pub mode: String,
     /// Whether a person can answer questions (false in `-p`).
     pub interactive: bool,
+    /// The model's id: a Qwen model is told how to call the tools (`QWEN_PROFILE`).
+    pub model: String,
 }
 
 /// The system prompt, from what changes least to what changes most, so a new day or branch keeps the engine's cache
@@ -161,6 +182,9 @@ pub fn system_prompt(
         }
         None => coding,
     };
+    if is_qwen(&env.model) {
+        s.push_str(QWEN_PROFILE);
+    }
     for i in instructions {
         s.push_str(&format!("\n<instructions from=\"{}\">\n{}\n", i.path.display(), i.text.trim_end()));
         if i.cut {
@@ -245,6 +269,7 @@ mod tests {
             date: "2026-11-26".into(),
             mode: "ask".into(),
             interactive: false,
+            model: String::new(),
         };
         let read = [Instruction { path: "/w/ARENA.md".into(), text: "Run make test.".into(), cut: false }];
         let skills = "Skills: ways of doing tasks.\n- release: How to release\n";
@@ -281,6 +306,7 @@ mod tests {
                 date: "2026-11-26".into(),
                 mode: "ask".into(),
                 interactive,
+                model: String::new(),
             };
             let whole = system_prompt(&env, &[], None, None, "");
             let mut s = whole.clone();
@@ -306,6 +332,7 @@ mod tests {
             date: "2026-11-26".into(),
             mode: "ask".into(),
             interactive: true,
+            model: String::new(),
         };
         let style = crate::output_style::Style {
             name: "Terse".into(),
@@ -331,6 +358,7 @@ mod tests {
             date: "2026-11-26".into(),
             mode: "ask".into(),
             interactive: true,
+            model: String::new(),
         };
         let style = |keep: bool| crate::output_style::Style {
             name: "Terse".into(),
@@ -347,6 +375,59 @@ mod tests {
         assert!(instead.contains("<environment>"));
         let default = crate::output_style::builtin().into_iter().next().expect("default");
         assert_eq!(system_prompt(&env, &[], Some(&default), None, ""), system_prompt(&env, &[], None, None, ""));
+    }
+
+    fn env_for(model: &str) -> Environment {
+        Environment {
+            os: "linux".into(),
+            shell: "bash".into(),
+            cwd: "/w".into(),
+            branch: None,
+            date: "2026-12-07".into(),
+            mode: "ask".into(),
+            interactive: true,
+            model: model.into(),
+        }
+    }
+
+    #[test]
+    fn the_rules_of_how_to_work_grew_by_at_most_450_bytes() {
+        // The rules as v0.9.0 had them: 861 bytes.
+        assert!(HOW_TO_WORK.len() <= 861 + 450, "{} B", HOW_TO_WORK.len());
+        for rule in [
+            "use them, not shell find, cat, sed or grep",
+            "A wide search can go to the task tool.",
+            "reproduce it or find the failing test, find the cause before you change anything",
+            "Never invent a path, function or API: find it first.",
+            "use the lines the error shows rather than reading the file again",
+            "what you ran, what it gave, and what you did not check",
+        ] {
+            assert!(HOW_TO_WORK.replace("\\\n", "").contains(rule), "{rule}");
+        }
+    }
+
+    #[test]
+    fn a_qwen_model_is_told_how_to_call_the_tools_and_others_are_not() {
+        let plain = system_prompt(&env_for("gpt-5"), &[], None, None, "");
+        for id in ["Qwen3-Coder-30B", "qwen2.5-coder:32b", "unsloth/QWEN3-8B-GGUF"] {
+            let q = system_prompt(&env_for(id), &[], None, None, "");
+            assert_eq!(q, plain.replacen("\n<environment>", &format!("{QWEN_PROFILE}\n<environment>"), 1), "{id}");
+        }
+        assert!(!plain.contains("Calling tools:"));
+        assert!(QWEN_PROFILE.len() <= 700, "{} B", QWEN_PROFILE.len());
+        // The plan's rules go before it, as they are put back, and the same each time for the session's model.
+        let q = system_prompt(&env_for("qwen3"), &[], None, None, "");
+        let mut s = q.clone();
+        keep_task_management(&mut s, false);
+        assert!(!s.contains("Task management:") && s.contains("Calling tools:"));
+        keep_task_management(&mut s, true);
+        assert_eq!(s, q);
+        assert!(q.find("Task management:") < q.find("Calling tools:"));
+        assert!(q.find("Calling tools:") < q.find("<environment>"));
+        // Its worked calls are calls the tools take.
+        assert!(QWEN_PROFILE.contains("read_file {\"path\": \"src/a.rs\"}"), "{QWEN_PROFILE}");
+        assert!(QWEN_PROFILE.contains("\"old_string\"") && QWEN_PROFILE.contains("\"new_string\""));
+        assert!(is_qwen("qwen") && !is_qwen("llama-3.3-70b"));
     }
 
     #[test]

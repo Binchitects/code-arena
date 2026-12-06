@@ -1595,6 +1595,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         date: chrono::Local::now().format("%Y-%m-%d").to_string(),
         mode: mode.name().into(),
         interactive: o.interactive,
+        model: model.clone(),
     };
     let ws_root = ws.root().to_path_buf();
     let media_dir = if ws.in_repository() {
@@ -2436,6 +2437,7 @@ mod tests {
             date: "2026-12-06".into(),
             mode: "ask".into(),
             interactive: true,
+            model: String::new(),
         };
         let whole = instructions::system_prompt(&env, &[], None, None, "");
         agent.system = whole.clone();
