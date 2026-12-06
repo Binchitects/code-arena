@@ -1577,7 +1577,7 @@ fn rate_last(p: &Prepared, rest: &str, ui: Ui) {
     };
     let r = rating::rating_of(&asked);
     let kept = p.store.lock().ok().and_then(|s| rating::keep(&s, &p.session, None, r.as_ref()));
-    let Some(q) = kept else { return ui.say(&ui.dim("There is no answer to rate yet.")) };
+    let Some(rating::Kept { q, .. }) = kept else { return ui.say(&ui.dim("There is no answer to rate yet.")) };
     if let Some(s) = &p.sync {
         s.poke();
     }

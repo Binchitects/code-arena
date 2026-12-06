@@ -56,7 +56,8 @@ function Thumb(props: { up: boolean; given: boolean }) {
 
 /** The thumbs under a question's last answer (or one that holds its rating), and the box one opens: a reason for a
  * down vote, some words, and whether the admins may read the chat (only when it is kept in Arena). Every session's
- * answers can be rated; the answer before the first question (a goal's turns) is question 0's. */
+ * answers can be rated; the answer before the first question (a job's end) is question 0's, and a goal's run is
+ * a question's own. */
 function Rate(props: { item: Extract<Item, { kind: "assistant" }> }) {
   const [side, setSide] = createSignal<boolean | undefined>(undefined);
   const [reason, setReason] = createSignal("");

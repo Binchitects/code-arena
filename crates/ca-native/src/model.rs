@@ -81,7 +81,8 @@ pub struct Question {
     pub carried: bool,
     /// A note of Code Arena's own, not the person's words.
     pub note: bool,
-    /// A note's: the number of the question whose answer its turn is part of (0: the answer before the first).
+    /// A note's that is no question (a job's end, a goal's next turn): the number of the question whose answer its
+    /// turn is part of (0: the answer before the first). A goal's start is a question, numbered as one.
     pub within: u64,
     /// The skill it ran (empty: none).
     pub skill: String,
@@ -92,6 +93,12 @@ impl Question {
     /// A request of these words and nothing else.
     pub fn of(text: impl Into<String>) -> Question {
         Question { text: text.into(), ..Question::default() }
+    }
+
+    /// Whether a turn this request starts begins a question: the person's request, or a note the session numbered
+    /// (a goal's start). A message read at a step of an answer, and any other note, go on the answer before.
+    pub fn begins_question(&self) -> bool {
+        !self.taken_in && (!self.note || self.q > 0)
     }
 
     /// A request as the session says it (a `user` message, a kept message, a queued one): what is there is taken.

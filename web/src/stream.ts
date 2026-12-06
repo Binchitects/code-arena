@@ -4,7 +4,7 @@ import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { type Mode as CallsMode, type Tool, callOf, modeOf as callsModeOf } from "./calls";
 import { canRate, endLine, ratingOf, startedHere } from "./answer";
-import { type Item, current, fromStored, lastAnswer, rated } from "./thread";
+import { type Item, current, fromStored, lastAnswer, rated, request } from "./thread";
 import { Asked, type Mode, modeOf } from "./mode";
 import { listedModels } from "./models";
 import { PLAN_REPLIES, planReply } from "./replies";
@@ -186,11 +186,8 @@ function onMessage(m: any): void {
       break;
     case "user":
       // A note's turn (a job's end, a goal's next turn) is no question: it is part of the answer of question `within`.
-      setItems(
-        produce((l) =>
-          void l.push(m.note ? { kind: "user", text: m.text, note: true, within: m.within ?? 0 } : { kind: "user", text: m.text, q: m.q ?? undefined }),
-        ),
-      );
+      // A goal's start is one.
+      setItems(produce((l) => void l.push(request(m.text, m.q, m.note, m.within))));
       break;
     case "turn_start":
       setSession({ running: true, startedAt: startedHere(m.at, m.now, Date.now()) });
@@ -278,7 +275,11 @@ function onMessage(m: any): void {
     }
     case "rated":
       if (typeof m.q === "number")
-        setItems(produce((l) => rated(l, m.q, ratingOf(m.rating) ?? (typeof m.up === "boolean" ? { up: m.up } : undefined))));
+        setItems(
+          produce((l) =>
+            rated(l, m.q, ratingOf(m.rating) ?? (typeof m.up === "boolean" ? { up: m.up } : undefined), m.before_running === true),
+          ),
+        );
       break;
     case "behind":
       send({ type: "state" });

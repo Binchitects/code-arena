@@ -6,6 +6,7 @@
 //! the chat is kept there. A rating is shown again, with what was said with it, when the thread is read again.
 //! The turns a note of Code Arena's starts (a job's end, a goal's next turn) are part of the answer of the question
 //! before them, which has one rating, on its last step: an earlier step that holds it shows it until it is moved.
+//! A goal's start is a question of its own, so its run is rated apart from the answer before it.
 
 use floem::event::{Event, EventListener, EventPropagation};
 use floem::keyboard::{Key, NamedKey};
@@ -100,14 +101,15 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
         }
         "rated" => {
             let (Some(q), up) = (m["q"].as_u64(), m["up"].as_bool()) else { return false };
-            let mut all = ui.items.with_untracked(|l| answers_of(l, q));
-            let last = all.pop();
-            // The question's one rating is on its last step: an earlier one that held it lets it go.
-            for (_, a) in all {
+            let before_running = m["before_running"] == true;
+            let (all, held) = ui.items.with_untracked(|l| (answers_of(l, q), held_by(l, q, before_running)));
+            // The question's one rating is on its last step: another one that held it lets it go.
+            let at = held.map(|(id, _)| id);
+            for (_, a) in all.into_iter().filter(|(id, _)| Some(*id) != at) {
                 put(a.rating, None);
                 put(a.rated, None);
             }
-            if let Some((_, a)) = last {
+            if let Some((_, a)) = held {
                 put(a.rating, up);
                 let said = Rated::from_json(&m["rating"]).or_else(|| up.map(|up| Rated { up, ..Rated::default() }));
                 put(a.rated, said);
@@ -136,11 +138,11 @@ pub fn question_of(items: &[Item], id: u64) -> Option<u64> {
     })?
 }
 
-/// The question a request begins the answer of (none: not numbered).
+/// The question a request begins the answer of: its own, or the one a note's turn is part of (none: not numbered).
 fn asked(q: &crate::model::Question) -> Option<u64> {
-    match q.note {
-        true => Some(q.within),
-        false => Some(q.q).filter(|q| *q > 0),
+    match q.begins_question() {
+        true => Some(q.q).filter(|q| *q > 0),
+        false => Some(q.within),
     }
 }
 
@@ -149,7 +151,7 @@ pub fn last_of_turn(items: &[Item], id: u64) -> bool {
     let Some(at) = items.iter().position(|i| i.id == id) else { return false };
     !items[at + 1..]
         .iter()
-        .take_while(|i| !matches!(&i.kind, Kind::User(q) if !q.taken_in && !q.note))
+        .take_while(|i| !matches!(&i.kind, Kind::User(q) if q.begins_question()))
         .any(|i| matches!(i.kind, Kind::Assistant(_)))
 }
 
@@ -171,6 +173,19 @@ fn answers_of(items: &[Item], q: u64) -> Vec<(u64, Answer)> {
         }
     }
     found
+}
+
+/// The step of question `q`'s answer that holds the driver's rating: its last, or, while a note's turn of the answer
+/// runs (`before_running`), the last before that turn (its steps do not hold it yet).
+fn held_by(items: &[Item], q: u64, before_running: bool) -> Option<(u64, Answer)> {
+    let to = match before_running {
+        true => items
+            .iter()
+            .rposition(|i| matches!(&i.kind, Kind::User(x) if !x.taken_in && asked(x) == Some(q)))
+            .unwrap_or(items.len()),
+        false => items.len(),
+    };
+    answers_of(&items[..to], q).pop()
 }
 
 /// The rating of question `q`'s answer for the driver: up or down with what the box says (`None`: taken back).
@@ -466,14 +481,16 @@ mod tests {
     }
 
     #[test]
-    fn a_goals_turn_is_part_of_the_answer_of_the_question_before_it_live_and_read_again() {
+    fn a_goals_next_turn_is_part_of_the_answer_of_the_question_before_it_live_and_read_again() {
         let ui = Ui::new();
         let send: Send = Rc::new(|_| {});
         let take = |m: Value| ui.take(&m, &send);
         take(json!({"type": "user", "text": "hi", "q": 1}));
         take(json!({"type": "text", "delta": "Hello."}));
         take(json!({"type": "turn_end"}));
-        take(json!({"type": "user", "text": "(Code Arena) Goal: x", "note": true, "within": 1, "carried": true}));
+        take(
+            json!({"type": "user", "text": "(Code Arena) Goal (turn 2): x", "note": true, "within": 1, "carried": true}),
+        );
         take(json!({"type": "text", "delta": "Working on it."}));
         let l = items(ui);
         let ids: Vec<u64> = l.iter().filter(|i| matches!(i.kind, Kind::Assistant(_))).map(|i| i.id).collect();
@@ -490,10 +507,13 @@ mod tests {
         answer(first).rating.set(Some(true));
         take(json!({"type": "rated", "q": 1, "up": false}));
         assert_eq!((answer(first).rating.get_untracked(), answer(goal).rating.get_untracked()), (None, Some(false)));
+        // While the goal's turn runs the driver keeps it on the step before: so does the window.
+        take(json!({"type": "rated", "q": 1, "up": true, "before_running": true}));
+        assert_eq!((answer(first).rating.get_untracked(), answer(goal).rating.get_untracked()), (Some(true), None));
         // A reply that says no question changes nothing.
         take(json!({"type": "rated", "up": null}));
-        assert_eq!(answer(goal).rating.get_untracked(), Some(false));
-        // Read again from a page that begins in a goal's turns, and in a session of a goal only.
+        assert_eq!(answer(first).rating.get_untracked(), Some(true));
+        // Read again from a page that begins in a goal's next turns, and in a session of a job's end only.
         let msgs = json!([
             {"role": "user", "text": "(Code Arena) Goal (turn 9): x", "note": true, "within": 4, "turn": 40},
             {"role": "assistant", "text": "Still on it.", "turn": 40},
@@ -503,14 +523,46 @@ mod tests {
         let step = l.iter().find(|i| matches!(i.kind, Kind::Assistant(_))).map(|i| i.id).expect("the step");
         assert_eq!(question_of(&l, step), Some(4));
         let msgs = json!([
-            {"role": "user", "text": "(Code Arena) Goal: x", "note": true, "within": 0, "turn": 1},
-            {"role": "assistant", "text": "Done.", "turn": 1},
+            {"role": "user", "text": "(Code Arena: job 1 ended)", "note": true, "within": 0, "turn": 1},
+            {"role": "assistant", "text": "Seen.", "turn": 1},
         ]);
         ui.take(&json!({"type": "state", "messages": msgs, "rating": {"can": true, "arena": false}}), &send);
         let l = items(ui);
         let step = l.iter().find(|i| matches!(i.kind, Kind::Assistant(_))).map(|i| i.id).expect("the step");
         assert_eq!(question_of(&l, step), Some(0), "the answer before the first question");
         assert!(answer_of(&l, 0).is_some());
+    }
+
+    #[test]
+    fn a_goals_start_is_a_question_so_its_run_and_the_answer_before_hold_a_rating_each() {
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "hi", "q": 1}));
+        take(json!({"type": "text", "delta": "Hello."}));
+        take(json!({"type": "turn_end"}));
+        take(json!({"type": "rated", "q": 1, "up": true}));
+        take(json!({"type": "user", "text": "(Code Arena) Goal: x", "note": true, "q": 2, "carried": true}));
+        take(json!({"type": "text", "delta": "A step."}));
+        take(json!({"type": "turn_end"}));
+        take(json!({"type": "user", "text": "(Code Arena) Goal (turn 2): x", "note": true, "within": 2}));
+        take(json!({"type": "text", "delta": "Met."}));
+        take(json!({"type": "turn_end"}));
+        let l = items(ui);
+        let ids: Vec<u64> = l.iter().filter(|i| matches!(i.kind, Kind::Assistant(_))).map(|i| i.id).collect();
+        let questions: Vec<Option<u64>> = ids.iter().map(|id| question_of(&l, *id)).collect();
+        assert_eq!(questions, [Some(1), Some(2), Some(2)]);
+        // Thumbs under answer 1 and under the goal's last step.
+        let lasts: Vec<bool> = ids.iter().map(|id| last_of_turn(&l, *id)).collect();
+        assert_eq!(lasts, [true, false, true]);
+        let ends = super::super::tools::Ends::of(&l, false);
+        assert!(ends.under.contains(&ids[0]) && ends.under.contains(&ids[2]), "{ends:?}");
+        take(json!({"type": "rated", "q": 2, "up": false}));
+        let rating = |id: u64| match l.iter().find(|i| i.id == id).map(|i| &i.kind) {
+            Some(Kind::Assistant(a)) => a.rating.get_untracked(),
+            _ => panic!("no answer {id}"),
+        };
+        assert_eq!(ids.iter().map(|id| rating(*id)).collect::<Vec<_>>(), [Some(true), None, Some(false)]);
     }
 
     #[test]

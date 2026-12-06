@@ -1,13 +1,16 @@
 //! An answer's rating: thumbs up or down, a reason with a down one, words, and whether the admins may read the chat.
 //!
-//! - `rate{q, up, reason?, comment?, share?}` or `rate{q, clear: true}` → `rated{q, up, rating}` (`up` and `rating`
-//!   null: taken back, or nothing to rate), with the request's `key`; `q` left out (`/rate`) is the last question
-//!   answered, the running turn's never (it has no answer yet), and `q` 0 the answer before the first question (a
-//!   goal's turns, a job's end). The answer of a question runs to the next question: the turns a note of Code
-//!   Arena's starts (a job's end, a goal's next turn) are part of it, and a user message of such a turn says
-//!   `within` (the question it is part of). The rating is kept on the answer's last message, the only one of the
-//!   answer's (shown again in `state`'s messages as `rating`, whole), in every session, kept in Arena or not. The session's chat in Arena is told it by the sync's
-//!   own sending: at once when the chat is kept there, else once it is (`/sync on`, a sign-in), each change once.
+//! - `rate{q, up, reason?, comment?, share?}` or `rate{q, clear: true}` → `rated{q, up, rating, before_running?}`
+//!   (`up` and `rating` null: taken back, or nothing to rate), with the request's `key`; `q` left out (`/rate`) is
+//!   the last question answered, the running turn's never (it has no answer yet), and `q` 0 the answer before the
+//!   first question (a job's end). A goal's start is a question of its own. The answer of a question runs to the
+//!   next question: the turns a note of Code Arena's starts (a job's end, a goal's next turn) are part of it, and a
+//!   user message of such a turn says `within` (the question it is part of). The rating is kept on the answer's
+//!   last message, the only one of the answer's (shown again in `state`'s messages as `rating`, whole), in every
+//!   session, kept in Arena or not; while a note's turn of the answer runs, on the last message before that turn
+//!   (`before_running`: the running turn's steps do not hold it). The session's chat in Arena is told it by the
+//!   sync's own sending: at once when the chat is kept there, else once it is (`/sync on`, a sign-in), each change
+//!   once.
 //! - `state.rating`: `{can, arena}`: answers can be rated (always), and whether the session is kept with a chat in
 //!   Arena (the box offers to share the chat with the admins only then).
 
@@ -31,9 +34,12 @@ pub fn asked(sh: &Shared, m: &Value) -> bool {
     let rating = rating_of(m).map(|r| kept_here_only(r, synced));
     let q = m["q"].as_u64().map(|q| q as usize);
     let kept = sh.store.lock().ok().and_then(|store| keep(&store, &sh.session, q, rating.as_ref()));
-    let q = kept.or(q);
     let shown = kept.and(rating);
-    let mut reply = json!({"type": "rated", "q": q, "up": shown.as_ref().map(|r| r["up"].clone()), "rating": shown});
+    let up = shown.as_ref().map(|r| r["up"].clone());
+    let mut reply = json!({"type": "rated", "q": kept.map(|k| k.q).or(q), "up": up, "rating": shown});
+    if kept.is_some_and(|k| k.before_running) {
+        reply["before_running"] = json!(true);
+    }
     if let Some(key) = m.get("key").filter(|k| k.is_string() || k.is_number()) {
         reply["key"] = key.clone();
     }
@@ -46,12 +52,21 @@ pub fn asked(sh: &Shared, m: &Value) -> bool {
     true
 }
 
+/// Where [`keep`] kept a rating.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// The question whose answer holds it (0: the answer before the first question).
+    pub q: usize,
+    /// A note's turn of that answer runs: the rating is on the last step before it.
+    pub before_running: bool,
+}
+
 /// Keeps `rating` (none: taken back) on the answer of question `q` (0: the answer before the first question), the
-/// last question answered when `q` is left out: the question's number, none when there is no such answer. The answer
-/// is the question's last step before the next question, and holds the question's only rating: one an earlier step
-/// held (before a job's end or a goal's turn went on) is taken back. The running turn has no answer yet (what it
-/// wrote so far is not its last step), whether it is a question's or a note's.
-pub fn keep(store: &ca_session::Store, session: &str, q: Option<usize>, rating: Option<&Value>) -> Option<usize> {
+/// last question answered when `q` is left out: where it is kept, none when there is no such answer. The answer is
+/// the question's last step before the next question, and holds the question's only rating: one an earlier step
+/// held (before a job's end or a goal's next turn went on) is taken back. The running turn has no answer yet (what
+/// it wrote so far is not its last step), whether it is a question's or a note's.
+pub fn keep(store: &ca_session::Store, session: &str, q: Option<usize>, rating: Option<&Value>) -> Option<Kept> {
     let questions = questions_in(store, session).ok()?;
     let running = crate::session::open_turn(store, session);
     // Question `n`'s answer runs from its request to the next question's (the answer before the first, from the start).
@@ -76,7 +91,9 @@ pub fn keep(store: &ca_session::Store, session: &str, q: Option<usize>, rating: 
         Some(_) => return None,
     };
     store.set_rating_alone(session, seq, range(n), rating).ok()?;
-    Some(n)
+    let (from, next) = range(n);
+    let before_running = running.is_some_and(|r| r > from && next.is_none_or(|next| r < next));
+    Some(Kept { q: n, before_running })
 }
 
 /// Whether the session is kept with a chat in Arena now: not while it is kept here only (`/sync off`, or an Arena that
@@ -150,6 +167,11 @@ pub fn words(rest: &str) -> Result<Value, &'static str> {
 mod tests {
     use super::*;
 
+    /// The question whose answer a rating was kept on.
+    fn at(k: Option<Kept>) -> Option<usize> {
+        k.map(|k| k.q)
+    }
+
     #[test]
     fn a_rating_keeps_only_what_arena_takes() {
         let down =
@@ -201,13 +223,13 @@ mod tests {
         // Asked, not answered yet: the last answered is the one before.
         store.append(&id, &ca_llm::Message::user("question 3"), true).expect("user");
         let up = json!({"up": true});
-        assert_eq!(keep(&store, &id, None, Some(&up)), Some(2));
-        assert_eq!(keep(&store, &id, Some(1), Some(&up)), Some(1));
-        assert_eq!(keep(&store, &id, Some(3), Some(&up)), None, "no answer yet");
-        assert_eq!(keep(&store, &id, Some(9), Some(&up)), None);
-        assert_eq!(keep(&store, &id, Some(0), Some(&up)), None, "nothing before the first question");
+        assert_eq!(at(keep(&store, &id, None, Some(&up))), Some(2));
+        assert_eq!(at(keep(&store, &id, Some(1), Some(&up))), Some(1));
+        assert_eq!(at(keep(&store, &id, Some(3), Some(&up))), None, "no answer yet");
+        assert_eq!(at(keep(&store, &id, Some(9), Some(&up))), None);
+        assert_eq!(at(keep(&store, &id, Some(0), Some(&up))), None, "nothing before the first question");
         assert_eq!(store.rating_counts(&id).expect("counts"), (2, 0));
-        assert_eq!(keep(&store, &id, Some(2), None), Some(2));
+        assert_eq!(at(keep(&store, &id, Some(2), None)), Some(2));
         assert_eq!(store.rating_counts(&id).expect("counts"), (1, 0));
     }
 
@@ -232,8 +254,8 @@ mod tests {
             at.sort_unstable();
             at
         };
-        assert_eq!(keep(&store, &id, None, Some(&up)), Some(1));
-        assert_eq!(keep(&store, &id, Some(2), Some(&up)), None, "no answer yet");
+        assert_eq!(keep(&store, &id, None, Some(&up)), Some(Kept { q: 1, before_running: false }));
+        assert_eq!(at(keep(&store, &id, Some(2), Some(&up))), None, "no answer yet");
         assert_eq!(rated(), [1]);
         // A job's end runs a turn of its own (no question): question 2's answer is what came before it.
         let mut fields = serde_json::Map::new();
@@ -242,7 +264,8 @@ mod tests {
         let job = store.append(&id, &ca_llm::Message::user("(Code Arena: job 1 ended)"), true).expect("job");
         running(job);
         store.append(&id, &ca_llm::Message::assistant("the job's step"), false).expect("step");
-        assert_eq!(keep(&store, &id, None, Some(&up)), Some(2));
+        // The faces are told the job's running turn does not hold it.
+        assert_eq!(keep(&store, &id, None, Some(&up)), Some(Kept { q: 2, before_running: true }));
         assert_eq!(rated(), [1, 3]);
         // Arena has it, as the sync sent it.
         store.mark_sent(&id, &[(3, "a3".into())]).expect("sent");
@@ -250,7 +273,7 @@ mod tests {
         // The job's turn ended: question 2's answer is its last step now, and the question's only rating.
         store.merge_details(&id, job, &fields).expect("ended");
         let down = json!({"up": false});
-        assert_eq!(keep(&store, &id, Some(2), Some(&down)), Some(2));
+        assert_eq!(keep(&store, &id, Some(2), Some(&down)), Some(Kept { q: 2, before_running: false }));
         assert_eq!(rated(), [1, 5]);
         assert_eq!(store.rating_counts(&id).expect("counts"), (1, 1));
         // The earlier step's vote is taken back in Arena too; taken back, none of question 2's answer is rated.
@@ -258,34 +281,52 @@ mod tests {
         let unsent: Vec<(i64, Option<Value>)> =
             store.ratings_unsent(&id).expect("unsent").into_iter().map(|(seq, _, r)| (seq, r)).collect();
         assert_eq!(unsent, [(3, None), (5, Some(down))]);
-        assert_eq!(keep(&store, &id, None, None), Some(2));
+        assert_eq!(at(keep(&store, &id, None, None)), Some(2));
         assert_eq!(rated(), [1]);
     }
 
     #[test]
-    fn a_goals_turns_are_part_of_the_answer_of_the_question_before_them() {
+    fn a_goals_run_is_an_answer_of_its_own_and_its_next_turns_are_part_of_it() {
         let store = ca_session::Store::in_memory().expect("store");
         let id = store.create("/w", "m", "ask").expect("create");
         let say = |text: &str, first: bool| {
             let m = if first { ca_llm::Message::user(text) } else { ca_llm::Message::assistant(text) };
             store.append(&id, &m, first).expect("kept")
         };
+        let rated = || {
+            let mut at: Vec<(i64, Value)> = store.ratings(&id, 0).expect("ratings").into_iter().collect();
+            at.sort_unstable_by_key(|(seq, _)| *seq);
+            at
+        };
+        let (up, down) = (json!({"up": true}), json!({"up": false}));
         say("question 1", true);
-        say("answer 1", false);
+        let one = say("answer 1", false);
+        assert_eq!(at(keep(&store, &id, Some(1), Some(&up))), Some(1));
+        // A goal the person starts after it is a question of its own; its next turns are part of its answer.
         say("(Code Arena) Goal: make it pass", true);
-        let goals = say("the goal's step", false);
-        say("question 2", true);
-        say("answer 2", false);
-        // Rated under the goal's last step, as the window says it (question 1): that step is rated.
+        say("the goal's step", false);
+        say("(Code Arena) Goal (turn 2): make it pass", true);
+        let goals = say("the goal's last step", false);
         assert_eq!(questions_in(&store, &id).expect("questions").len(), 2);
-        assert_eq!(keep(&store, &id, Some(1), Some(&json!({"up": false}))), Some(1));
-        assert_eq!(store.ratings(&id, 0).expect("ratings").into_keys().collect::<Vec<_>>(), [goals]);
-        // A session of a goal only: its answer is the one before the first question.
+        // Its result rated down as the window says it (question 2): answer 1 keeps its vote.
+        assert_eq!(at(keep(&store, &id, Some(2), Some(&down))), Some(2));
+        assert_eq!(rated(), [(one, up.clone()), (goals, down.clone())]);
+        // Answer 1 can still be rated (changed here) once the goal wrote its steps.
+        assert_eq!(at(keep(&store, &id, Some(1), Some(&down))), Some(1));
+        assert_eq!(rated(), [(one, down.clone()), (goals, down.clone())]);
+        say("question 3", true);
+        say("answer 3", false);
+        assert_eq!(questions_in(&store, &id).expect("questions").len(), 3);
+        // A session that starts with a goal: the goal is question 1; a job's end before it is the answer before it.
         let id = store.create("/w", "m", "ask").expect("create");
+        store.append(&id, &ca_llm::Message::user("(Code Arena: job 1 ended)"), true).expect("job");
+        let job = store.append(&id, &ca_llm::Message::assistant("seen"), false).expect("step");
         store.append(&id, &ca_llm::Message::user("(Code Arena) Goal: make it pass"), true).expect("goal");
         let step = store.append(&id, &ca_llm::Message::assistant("done"), false).expect("step");
-        assert_eq!(keep(&store, &id, Some(0), Some(&json!({"up": true}))), Some(0));
-        assert_eq!(keep(&store, &id, None, Some(&json!({"up": true}))), Some(0));
-        assert_eq!(store.ratings(&id, 0).expect("ratings").into_keys().collect::<Vec<_>>(), [step]);
+        assert_eq!(at(keep(&store, &id, Some(0), Some(&up))), Some(0));
+        assert_eq!(at(keep(&store, &id, None, Some(&up))), Some(1));
+        let mut kept: Vec<i64> = store.ratings(&id, 0).expect("ratings").into_keys().collect();
+        kept.sort_unstable();
+        assert_eq!(kept, [job, step]);
     }
 }

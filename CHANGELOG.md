@@ -112,12 +112,14 @@ Sections used:
   the chat is shared) and comes back with the thread. Arena is told it by the sync once the chat is kept there:
   a rating given while it was kept here only, while sync was off or while Arena was out of reach is sent then,
   each change once (one taken back is taken back there), and one changed while it was on its way is sent again.
-  One Arena refuses for now (the account not allowed, a conflict) is tried a few times, the others sent meanwhile,
-  then said and left until it changes; one it will never take (400, 404, 422) is said and left. A chat deleted in
-  Arena takes its ratings with it: the next chat `/sync on` makes is sent them again. A fork shows the ratings it took, but they are the session's it came from, which sends each to Arena
-  once: the fork sends only those it changes, and none it took shares the chat. The running turn has no answer to
-  rate yet. The chat is offered to the admins only when it is kept in Arena. The Sessions view counts each
-  session's answers rated up and down.
+  One Arena refuses for now (the account not allowed, a conflict, too many requests, its own error) is tried a few
+  times over a quarter of a minute, the others sent meanwhile, then said and left until it changes; one it will
+  never take (400, 404, 422) is said and left. A chat deleted in Arena takes its ratings with it: the next chat
+  `/sync on` makes is sent them again. A fork shows the ratings it took, but they are the session's it came from,
+  which sends each to Arena once: the fork sends only those it changes, and none it took shares the chat. The
+  running turn has no answer to rate yet. A job's end and a goal's next turn are part of the answer before them,
+  which holds one rating; a goal's run is an answer of its own. The chat is offered to the admins only when it is
+  kept in Arena. The Sessions view counts each session's answers rated up and down.
 - **`BUILDER_SANDBOX=1 scripts/in-builder.sh` runs run_code's safe-mode tests, and fails where they cannot run.**
   Only then does it lift Docker's seccomp and AppArmor profiles and its masked /proc, so that bubblewrap can make
   its sandbox, and set `SAFE_TESTS_REQUIRED=1`; the builder image needs bubblewrap and python3 for it
@@ -380,8 +382,9 @@ Sections used:
   to a quote's answer the thread moves to still keeps the person there; one already in view leaves it following.
 - A fork made before this version no longer sends the ratings it took to its own chat, shared with the admins.
 - Two windows started at once after an upgrade both open the store; before, the second failed.
-- A rating Arena keeps refusing is tried a few times and left; it no longer holds back the others or flaps the chat.
-- A thumb under a goal's turn or a job's end rates that answer, and a question's answer holds one rating only.
+- A rating Arena keeps refusing is tried over a quarter of a minute and left; it holds back neither the others nor the chat.
+- A thumb under a job's end or a goal's next turn rates the answer it is part of, which holds one rating only; a
+  goal's run is rated apart from the answer before it, whose rating it no longer takes back.
 - The web page read again keeps a turn a job's end or a goal began apart, with its own time and rating.
 - The rating box offers to share the chat with the admins only while the chat is kept in Arena.
 - A turn stopped after it read a message sent meanwhile keeps its time under its last answer, as read again.

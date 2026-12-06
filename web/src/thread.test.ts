@@ -1,13 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Answer, type Item, current, fromStored, lastAnswer, lastOfQuestion, lastOfTurn, rated } from "./thread.ts";
+import {
+  type Answer,
+  type Item,
+  current,
+  fromStored,
+  lastAnswer,
+  lastOfQuestion,
+  lastOfTurn,
+  rated,
+  request,
+} from "./thread.ts";
 
 const answers = (l: Item[]) => l.filter((x): x is Answer => x.kind === "assistant");
 
 test("a note's turn is part of the answer of the question before it: its last step holds the rating", () => {
   const l: Item[] = [{ kind: "user", text: "hi", q: 1 }];
   current(l).text = "Hello.";
-  l.push({ kind: "user", text: "(Code Arena) Goal: x", note: true, within: 1 });
+  l.push({ kind: "user", text: "(Code Arena) Goal (turn 2): x", note: true, within: 1 });
   current(l).text = "Working on it.";
   const [first, goal] = answers(l);
   assert.deepEqual([first.q, goal.q], [1, 1]);
@@ -18,8 +28,43 @@ test("a note's turn is part of the answer of the question before it: its last st
   first.rating = { up: true };
   rated(l, 1, { up: false });
   assert.deepEqual([first.rating, goal.rating], [undefined, { up: false }]);
+  // While the note's turn runs the session keeps it on the answer before: so does the page.
+  rated(l, 1, { up: true }, true);
+  assert.deepEqual([first.rating, goal.rating], [{ up: true }, undefined]);
   rated(l, 1, undefined);
-  assert.equal(goal.rating, undefined);
+  assert.deepEqual([first.rating, goal.rating], [undefined, undefined]);
+});
+
+test("a goal's start is a question of its own: its run and the answer before it hold a rating each", () => {
+  const l: Item[] = [request("hi", 1)];
+  current(l).text = "Hello.";
+  rated(l, 1, { up: true });
+  l.push(request("(Code Arena) Goal: x", 2, true));
+  current(l).text = "A step.";
+  l.push(request("(Code Arena) Goal (turn 2): x", null, true, 2));
+  current(l).text = "Met.";
+  const [first, step, met] = answers(l);
+  assert.deepEqual([first.q, step.q, met.q], [1, 2, 2]);
+  assert.deepEqual([lastOfQuestion(l, 1), lastOfQuestion(l, 3), lastOfQuestion(l, 5)], [true, false, true]);
+  rated(l, 2, { up: false });
+  assert.deepEqual([first.rating, step.rating, met.rating], [{ up: true }, undefined, { up: false }]);
+  // Read again as the session numbers it.
+  const again = fromStored([
+    { role: "user", text: "hi", tools: [], q: 1, turn: 1 },
+    { role: "assistant", text: "Hello.", tools: [], turn: 1, rating: { up: true } },
+    { role: "user", text: "(Code Arena) Goal: x", tools: [], q: 2, note: true, turn: 2 },
+    { role: "assistant", text: "A step.", tools: [], turn: 2 },
+    { role: "user", text: "(Code Arena) Goal (turn 2): x", tools: [], note: true, within: 2, turn: 3 },
+    { role: "assistant", text: "Met.", tools: [], turn: 3, rating: { up: false } },
+  ]);
+  assert.deepEqual(
+    answers(again).map((a) => [a.q, a.rating?.up]),
+    [
+      [1, true],
+      [2, undefined],
+      [2, false],
+    ],
+  );
 });
 
 test("a thread read again keeps each turn's own footer and rating, a note's turn apart from the answer before it", () => {
@@ -38,10 +83,10 @@ test("a thread read again keeps each turn's own footer and rating, a note's turn
   const [first, job] = answers(l);
   assert.deepEqual([first.usage?.ms, first.rating?.up, first.q], [40_000, true, 1]);
   assert.deepEqual([job.usage?.ms, job.rating, job.q], [3_000, undefined, 1]);
-  // A session of a goal only: its answer is the one before the first question.
-  const goal = fromStored([
-    { role: "user", text: "(Code Arena) Goal: x", tools: [], note: true, within: 0, turn: 1 },
-    { role: "assistant", text: "Done.", tools: [], turn: 1 },
+  // A session of a job's end only: its answer is the one before the first question.
+  const job0 = fromStored([
+    { role: "user", text: "(Code Arena: job 1 ended)", tools: [], note: true, within: 0, turn: 1 },
+    { role: "assistant", text: "Seen.", tools: [], turn: 1 },
   ]);
-  assert.equal(answers(goal)[0].q, 0);
+  assert.equal(answers(job0)[0].q, 0);
 });

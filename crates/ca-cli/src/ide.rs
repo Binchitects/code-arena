@@ -794,8 +794,9 @@ fn thread_page(
             if m.message.role == ca_llm::Role::User {
                 let first = at == 0 || page.messages[at - 1].turn != m.turn;
                 question_details(&mut v, first, details.get(&m.seq));
-                // A note's turn is part of the answer of the question before it (0: before the first).
-                if v["note"] == true {
+                // A note's turn that is no question (a job's end, a goal's next turn) is part of the answer of the
+                // question before it (0: before the first).
+                if v["note"] == true && v["q"].is_null() {
                     v["within"] = json!(questions.partition_point(|(_, seq, _)| *seq < m.seq));
                 }
             }
@@ -1828,11 +1829,11 @@ async fn turn(
     } else {
         sent.model.clone()
     };
-    // The question's number; a note's turn (as the session keeps its words) is no question, but part of the answer
-    // of the last one (`within`, 0: before the first).
+    // The question's number (a goal's start is one); any other note's turn (as the session keeps its words) is no
+    // question, but part of the answer of the last one (`within`, 0: before the first).
     let asked = session::questions(p).map(|qs| qs.len()).unwrap_or(0);
     let note = session::is_note(&message);
-    let q = if note { None } else { Some(asked + 1) };
+    let q = session::begins_question(&message).then_some(asked + 1);
     if how == How::Typed
         && let Some(skill) = skill_of(&sent.model, &message)
     {
@@ -1854,6 +1855,8 @@ async fn turn(
     };
     if note {
         user["note"] = json!(true);
+    }
+    if q.is_none() {
         user["within"] = json!(asked);
     }
     send(&out, user);
@@ -2495,15 +2498,19 @@ mod tests {
     }
 
     #[test]
-    fn a_notes_turn_is_no_question_but_says_the_question_it_is_part_of() {
+    fn a_notes_turn_is_no_question_but_says_the_question_it_is_part_of_and_a_goals_start_is_one() {
         let s = ca_session::Store::in_memory().expect("store");
         let id = s.create("/w", "m", "ask").expect("create");
         for (text, first) in [
+            ("(Code Arena: job 1 `make` ended. The end of its output:)", true),
+            ("the job's step", false),
             ("(Code Arena) Goal: make it pass", true),
             ("a step", false),
-            ("question 1", true),
-            ("answer 1", false),
-            ("(Code Arena: job 1 `make` ended. The end of its output:)", true),
+            ("(Code Arena) Goal (turn 2): make it pass", true),
+            ("another step", false),
+            ("question 2", true),
+            ("answer 2", false),
+            ("(Code Arena: job 2 `make` ended. The end of its output:)", true),
             ("the job's step", false),
         ] {
             let m = if first { ca_llm::Message::user(text) } else { ca_llm::Message::assistant(text) };
@@ -2519,8 +2526,10 @@ mod tests {
             users,
             [
                 (Value::Null, json!(true), json!(0)),
-                (json!(1), Value::Null, Value::Null),
+                (json!(1), json!(true), Value::Null),
                 (Value::Null, json!(true), json!(1)),
+                (json!(2), Value::Null, Value::Null),
+                (Value::Null, json!(true), json!(2)),
             ]
         );
     }

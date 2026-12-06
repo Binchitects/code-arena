@@ -8,8 +8,9 @@ export type Item =
       kind: "user";
       text: string;
       q?: number;
-      /** A note of Code Arena's own (a job's end, a goal's next turn): its turn is part of the answer of question
-       * `within` (0: the answer before the first question). */
+      /** A note of Code Arena's own (a job's end, a goal's turn). One that is no question (a job's end, a goal's
+       * next turn) has no `q`: its turn is part of the answer of question `within` (0: the answer before the first
+       * question). A goal's start is a question, numbered as one. */
       note?: boolean;
       within?: number;
     }
@@ -50,9 +51,21 @@ export type Stored = {
   error?: string | null;
 };
 
+/** Whether a turn this request starts begins a question: the person's request, or a note the session numbered (a
+ * goal's start). Any other note's turn goes on the answer before it. */
+function beginsQuestion(x: Extract<Item, { kind: "user" }>): boolean {
+  return !x.note || x.q !== undefined;
+}
+
 /** The question a request begins the answer of: its own, or the one a note's turn is part of. */
 function asked(x: Extract<Item, { kind: "user" }>): number | undefined {
-  return x.note ? (x.within ?? 0) : x.q;
+  return beginsQuestion(x) ? x.q : (x.within ?? 0);
+}
+
+/** A request as the session says it: a note that is no question with the question its turn is part of. */
+export function request(text: string, q: number | null | undefined, note?: boolean, within?: number | null): Item {
+  if (!note) return { kind: "user", text, q: q ?? undefined };
+  return q == null ? { kind: "user", text, note: true, within: within ?? 0 } : { kind: "user", text, note: true, q };
 }
 
 /** The answer being written: the last assistant item, made when there is none after the last message (with the
@@ -80,11 +93,6 @@ export function lastAnswer(list: Item[]): Answer | undefined {
   return undefined;
 }
 
-/** The answers of question `q`, the turns of notes that are part of it with them: the last holds its rating. */
-export function answersOf(list: readonly Item[], q: number): Answer[] {
-  return list.filter((x): x is Answer => x.kind === "assistant" && x.q === q);
-}
-
 /** Whether the answer at `i` is its turn's last: no other answer before the next request. */
 export function lastOfTurn(list: readonly Item[], i: number): boolean {
   for (let j = i + 1; j < list.length; j++) {
@@ -99,17 +107,31 @@ export function lastOfTurn(list: readonly Item[], i: number): boolean {
 export function lastOfQuestion(list: readonly Item[], i: number): boolean {
   for (let j = i + 1; j < list.length; j++) {
     const x = list[j];
-    if (x.kind === "user" && !x.note) return true;
+    if (x.kind === "user" && beginsQuestion(x)) return true;
     if (x.kind === "assistant") return false;
   }
   return true;
 }
 
-/** A rating the session kept for question `q`'s answer (none: taken back): on its last answer, and on no other. */
-export function rated(list: Item[], q: number, rating: Rating | undefined): void {
-  const all = answersOf(list, q);
-  all.forEach((a, k) => {
-    a.rating = k === all.length - 1 ? rating : undefined;
+/** A rating the session kept for question `q`'s answer (none: taken back): on its last answer, and on no other.
+ * While a note's turn of that answer runs (`beforeRunning`), on the last before that turn: its steps do not hold it. */
+export function rated(list: Item[], q: number, rating: Rating | undefined, beforeRunning = false): void {
+  let to = list.length;
+  if (beforeRunning) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const x = list[i];
+      if (x.kind === "user" && asked(x) === q) {
+        to = i;
+        break;
+      }
+    }
+  }
+  let held = -1;
+  list.forEach((x, i) => {
+    if (i < to && x.kind === "assistant" && x.q === q) held = i;
+  });
+  list.forEach((x, i) => {
+    if (x.kind === "assistant" && x.q === q) x.rating = i === held ? rating : undefined;
   });
 }
 
@@ -123,8 +145,7 @@ export function fromStored(messages: Stored[], running = false): Item[] {
     const begins = m.turn === undefined || m.turn !== turn;
     turn = m.turn;
     if (m.role === "user") {
-      if (!m.note) out.push({ kind: "user", text: m.text, q: m.q ?? undefined });
-      else if (begins) out.push({ kind: "user", text: m.text, note: true, within: m.within ?? 0 });
+      if (!m.note || begins) out.push(request(m.text, m.q, m.note, m.within));
     } else if (m.role === "assistant") {
       const a = current(out);
       if (m.text) a.text += (a.text ? "\n\n" : "") + m.text;
