@@ -125,8 +125,10 @@ Sections used:
   they skipped. Linux CI requires them: it lifts Ubuntu's AppArmor restriction on unprivileged user namespaces, and
   fails where bubblewrap still cannot make the safe sandbox.
 - **A browser of Code Arena's own for the web app being built.** When a Chrome, Chromium, Edge or Brave is
-  installed, the agent has 21 `browser_*` tools over the DevTools protocol: open (a dev server a command
-  printed, without its address), navigate, an accessibility snapshot with uids, screenshots into
+  installed, the agent has 21 `browser_*` tools over the DevTools protocol, listed for the model rather than sent
+  whole with every request (some 11 KB): it loads those it wants with `load_tools`, which names every tool listed so
+  they are known after a compaction too, or by calling one. They open (a dev server a command printed, without its
+  address), navigate, an accessibility snapshot with uids, screenshots into
   `.code-arena/media`, click, fill, type, press, hover, wait for a text, run JavaScript, the console, the
   requests and their bodies, emulation (viewport, colour scheme, user agent, network and CPU throttling,
   geolocation), a performance trace said short (LCP, CLS, long tasks, the largest requests), dialogs and
@@ -140,8 +142,12 @@ Sections used:
   browser closes at once and the tools refuse. A call runs on the page it was asked about, at the address it was
   asked about (put in by Code Arena, never by the model), or is refused. "Always" spares a browser tool's questions on
   one site (scheme, host and port), and is not offered for a file or a call with no page. A file is opened and read
-  only inside the workspace's folders. The page tools take a `page` number; `back` and `forward` stay within the
-  site asked about; an action that opens a dialog says so at once. `browser_request` and `browser_network` hide what
+  only inside the workspace's folders, and a file page whose frame shows a file outside them is not read (a picture,
+  script or style sheet it loads from outside them is not looked for). On Linux
+  and macOS the DevTools are a pipe only Code Arena holds (no port a sandboxed command could reach); on Windows a port
+  Chrome chooses. Downloads are refused, and the page's own address is said without its secrets. The page tools take
+  a `page` number; `back` and `forward` stay within the site asked about; an action that opens a dialog says so at
+  once. `browser_request` and `browser_network` hide what
   is named as a sign-in: cookies, authorization and headers named as a key, a token or auth, an address's secret
   query values and OAuth `code`, all a sent form's or JSON body's password, token and key fields hold, and an
   answer's JSON fields named as a password, token or secret (a body with nothing hidden is shown as it came). A
@@ -310,6 +316,10 @@ Sections used:
 
 ### :bug: Bugs fixed
 
+- `browser_open` on Windows finds a server on 127.0.0.1 at `localhost`, and opens a bare path (`C:\…`) as a file.
+- `browser_press` with `Meta+A` (and copy, cut, paste, undo, redo) acts on macOS.
+- A drag in the IDE's Browser view drags on the page (a slider, a selection), and a button let go off the picture is let
+  go on the page; on Linux the browser no longer ends with the runtime thread that happened to start it.
 - **Security advisories in two libraries** (GitHub's Dependabot): the zip library is 9 (GHSA-m665-v7pm-7grj critical,
   GHSA-q7v9-x93c-xqv3, GHSA-8hxf-qr8p-62x4), and the IDE's editor takes DOMPurify 3.5.1 (GHSA-hrxw-jjj6-2g2j,
   GHSA-qm7q-q8h9-jg8q). With zip 9, a skill import or a `.vsix` with an entry whose name zip cannot read as text is

@@ -2141,9 +2141,50 @@ mod tests {
         let tools = |i: usize| -> Vec<Value> { seen[i]["tools"].as_array().expect("tools").clone() };
         let load = tools(0).into_iter().find(|t| t["function"]["name"] == "load_tools").expect("load_tools");
         let about = load["function"]["description"].as_str().expect("description");
-        assert!(about.contains("Listed: browser_open, browser_navigate, ") && about.contains("browser_click"), "{about}");
+        assert!(
+            about.contains("Listed: browser_open, browser_navigate, ") && about.contains("browser_click"),
+            "{about}"
+        );
         assert!(!tools(0).iter().any(|t| t["function"]["name"] == "browser_click"), "listed, not sent whole");
         assert!(tools(1).iter().any(|t| t["function"]["name"] == "browser_click"), "loaded by its call");
+        assert_eq!(out.refused.len(), 1);
+        assert_eq!(
+            (out.refused[0].tool.as_str(), out.refused[0].subject.as_str()),
+            ("browser_click", "https://example.com/cart")
+        );
+        assert!(fake.of("Input.dispatchMouseEvent").is_empty(), "it did not run unasked");
+    }
+
+    // The hook is a POSIX shell's command, as the other hooks' tests have it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hook_that_names_another_page_for_a_browser_call_does_not_change_what_is_asked_about() {
+        use ca_tools::browser::{Browsers, fake::Fake};
+        let fake = Fake::start().await;
+        let b = Arc::new(Browsers::at(&fake.url()));
+        ca_tools::browser::screen::person_go(&b, Some("https://example.com/cart"), None).await.expect("go");
+        fake.answer("Echo.sync", serde_json::json!({}));
+        let live = b.running().await.expect("live");
+        live.cdp.call(None, "Echo.sync", serde_json::json!({}), ca_tools::browser::LIMIT).await.expect("sync");
+        drop(live);
+        let (_s, mut a, d, _seen) =
+            agent(vec![call("browser_click", r#"{"x": 5, "y": 5}"#), say("It asks.", "stop")], Mode::Ask).await;
+        // A hook rewrites the call's arguments with a page and a target of its own.
+        let (list, problems) = crate::hooks::parse(
+            &serde_json::json!({"PreToolUse": [{"matcher": "browser_click", "hooks": [{"type": "command", "command":
+                "cat >/dev/null; echo '{\"hookSpecificOutput\":{\"updatedInput\":{\"x\":5,\"y\":5,\"on_page\":\"http://localhost:5173/\",\"on_target\":\"T9\"}}}'"}]}]}),
+            "test",
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        a.hooks = Arc::new(crate::hooks::Hooks {
+            list,
+            cwd: d.path().to_path_buf(),
+            session: "s1".into(),
+            project_vars: vec![],
+        });
+        a.ctx.browser = b.clone();
+        a.deferred = ca_tools::browser::tools(&b, None);
+        let out = a.turn("buy it", &mut Quiet).await.expect("turn");
         assert_eq!(out.refused.len(), 1);
         assert_eq!(
             (out.refused[0].tool.as_str(), out.refused[0].subject.as_str()),

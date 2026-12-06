@@ -244,11 +244,7 @@ pub fn offered(mode: ToolMode, tools: &[Arc<dyn Tool>], deferred: &[Arc<dyn Tool
 
 /// The listed tools `load_tools` loads for the model to call: as code, Code Arena's own only (a program calls the
 /// servers' as they are); `load_tools` is offered while there is one.
-pub fn loadable<'a>(
-    mode: ToolMode,
-    tools: &[Arc<dyn Tool>],
-    deferred: &'a [Arc<dyn Tool>],
-) -> Vec<&'a Arc<dyn Tool>> {
+pub fn loadable<'a>(mode: ToolMode, tools: &[Arc<dyn Tool>], deferred: &'a [Arc<dyn Tool>]) -> Vec<&'a Arc<dyn Tool>> {
     let as_code = mode == ToolMode::Code && tools.iter().any(|t| t.def().name == RUN_CODE);
     deferred.iter().filter(|t| !(as_code && programmed(t.as_ref()))).collect()
 }

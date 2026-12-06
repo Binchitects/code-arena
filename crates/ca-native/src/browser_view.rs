@@ -330,37 +330,48 @@ impl Frame {
         let (down, up, moved, wheel, keys, released) =
             (send.clone(), send.clone(), send.clone(), send.clone(), send.clone(), send);
         let last_move = Rc::new(std::cell::Cell::new(Instant::now()));
-        let held = Rc::new(std::cell::Cell::new(false));
-        let (held_up, held_move) = (held.clone(), held.clone());
+        // The button held since it was pressed on the picture, and the last point on the picture.
+        let held = Rc::new(std::cell::Cell::new(None::<&'static str>));
+        let last = Rc::new(std::cell::Cell::new((0.0, 0.0)));
+        let (held_up, held_move, last_up, last_move_at) = (held.clone(), held.clone(), last.clone(), last.clone());
         frame
             .keyboard_navigable()
             .on_event(EventListener::PointerDown, move |e| {
                 let Event::PointerDown(p) = e else { return EventPropagation::Continue };
                 id.request_focus();
                 let Some((x, y)) = at(p.pos) else { return EventPropagation::Stop };
-                held.set(true);
+                held.set(Some(button(p.button)));
+                last.set((x, y));
                 down(json!({"type": "browser_input", "kind": "mouse", "event": "down", "x": x, "y": y,
                     "button": button(p.button), "clicks": p.count.max(1), "modifiers": mods(p.modifiers)}));
                 EventPropagation::Stop
             })
             .on_event(EventListener::PointerUp, move |e| {
                 let Event::PointerUp(p) = e else { return EventPropagation::Continue };
-                held_up.set(false);
-                let Some((x, y)) = at(p.pos) else { return EventPropagation::Stop };
+                let was = held_up.take();
+                // Let go off the picture: the page is told at the last point on it, so it holds no button.
+                let Some((x, y)) = at(p.pos).or(was.map(|_| last_up.get())) else { return EventPropagation::Stop };
                 up(json!({"type": "browser_input", "kind": "mouse", "event": "up", "x": x, "y": y,
                     "button": button(p.button), "clicks": p.count.max(1), "modifiers": mods(p.modifiers)}));
                 EventPropagation::Stop
             })
             .on_event_cont(EventListener::PointerMove, move |e| {
                 let Event::PointerMove(p) = e else { return };
+                let holding = held_move.get();
                 // At most one a frame's time apart (a drag's every one while a button is held is still too many).
-                if last_move.get().elapsed().as_millis() < if held_move.get() { 16 } else { 50 } {
+                if last_move.get().elapsed().as_millis() < if holding.is_some() { 16 } else { 50 } {
                     return;
                 }
                 if let Some((x, y)) = at(p.pos) {
                     last_move.set(Instant::now());
-                    moved(json!({"type": "browser_input", "kind": "mouse", "event": "move", "x": x, "y": y,
-                        "modifiers": mods(p.modifiers)}));
+                    last_move_at.set((x, y));
+                    // A move with a button held drags (a slider, a selection): the page is told which.
+                    let mut m = json!({"type": "browser_input", "kind": "mouse", "event": "move", "x": x, "y": y,
+                        "modifiers": mods(p.modifiers)});
+                    if let Some(b) = holding {
+                        m["button"] = json!(b);
+                    }
+                    moved(m);
                 }
             })
             .on_event(EventListener::PointerWheel, move |e| {

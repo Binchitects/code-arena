@@ -179,7 +179,7 @@ impl Drop for Pty {
 /// Makes a program started by `cmd` end when the thread that starts it does, with this process however it ends (a
 /// kill, a panic that aborts, a closed terminal), on Linux; elsewhere it does nothing. For a program in a process
 /// group of its own, which no signal to this one's group reaches (the agent's browser). The thread that starts it
-/// must live as long as it is to run: a runtime's worker, or the program's main thread.
+/// must live as long as it is to run: a thread kept for the program's life, not a runtime's worker (which may retire).
 pub fn end_with_parent(cmd: &mut std::process::Command) {
     #[cfg(target_os = "linux")]
     {

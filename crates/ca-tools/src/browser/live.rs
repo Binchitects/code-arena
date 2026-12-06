@@ -218,7 +218,8 @@ async fn the_tools_drive_a_real_chrome() {
     let outside = root.parent().expect("parent").join(format!("elsewhere-{}.txt", std::process::id()));
     std::fs::write(&outside, "not for the model").expect("write");
     let name = outside.file_name().expect("name").to_string_lossy().into_owned();
-    std::fs::write(root.join("framed.html"), format!("<p>framed</p><iframe src=\"../{name}\"></iframe>")).expect("write");
+    std::fs::write(root.join("framed.html"), format!("<p>framed</p><iframe src=\"../{name}\"></iframe>"))
+        .expect("write");
     let framed = url::Url::from_file_path(root.join("framed.html")).expect("url").to_string();
     call(&b, &ctx, "browser_navigate", json!({"url": framed})).await;
     let shot = super::tools(&b, None).into_iter().find(|t| t.def().name == "browser_screenshot").expect("tool");

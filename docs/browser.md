@@ -10,9 +10,17 @@ screens, sync, extensions, background networking, translation or crash reports. 
 `browser.headless` is off, and starts when a tool first needs it. It is spoken to over the DevTools protocol
 (`crates/ca-tools/src/browser/`); nothing is downloaded and no Node is needed.
 
-The tools are offered only when such a browser is installed (and `browser.enabled` is on). The session's sub-agents
-share the session's browser. The browser runs as you, outside the commands' sandbox (as MCP servers do), so a page
-can reach the network.
+The tools are offered only when such a browser is installed (and `browser.enabled` is on). They are listed for the
+model, not sent whole with every request (21 tools, some 11 KB): Code Arena's note names them, and so does
+`load_tools`, with which the model loads those it wants (calling one by its name loads it too); once loaded, a tool
+stays loaded for the session. The session's sub-agents share the session's browser, and load its tools the same way.
+The browser runs as you, outside the commands' sandbox (as MCP servers do), so a page can reach the network.
+
+On Linux and macOS Code Arena speaks to the browser over a pair of pipes only it holds (`--remote-debugging-pipe`):
+the browser listens on no port, so neither a command in the sandbox nor another program on this machine can drive
+it. On Windows it listens on a port of this machine that Chrome chooses (`--remote-debugging-port=0`), which another
+program running there can reach (Windows has no sandbox for the commands). A flag in `browser.args` that would open
+the DevTools another way (`--remote-debugging-*`) is left out. A page downloads nothing: downloads are refused.
 
 ## The tools
 
@@ -34,8 +42,16 @@ in the same answer as `browser_select_page`, after it, was given its page alread
 asked about by that.
 
 A file (`file://`, a path, `view-source:` of one) is opened only inside the folders the workspace allows, as
-`read_file` reads them; a page that a link or a script took to a file outside them is not read, only left. An action
-that opens an alert, a confirm or a prompt says so at once, and `browser_dialog` answers it.
+`read_file` reads them; a page that a link or a script took to a file outside them is not read, only left. A page
+that is not on the web (a file's, `about:`, `data:`) whose frame (an iframe, an object) shows a file outside them is
+not read either: `browser_snapshot`, `browser_screenshot`, `browser_wait_for`, `browser_eval` and `browser_trace`
+are refused while it does (its frames are looked at before and after each call, and what a refused call made is not
+kept), and `browser_request` does not give such a file whole. A picture, a script or a style sheet that a file page
+loads from outside them is not looked for. An action that opens an alert, a confirm or a prompt says so at once, and
+`browser_dialog` answers it.
+
+The page's address is said without what an address names as a secret (a sign-in's `code`, an `#access_token=`, a
+reset link's `token`), as `browser_network` shows its requests; the question and a kept rule read it whole.
 
 | tool | kind | what it does |
 |---|---|---|
@@ -46,7 +62,7 @@ that opens an alert, a confirm or a prompt says so at once, and `browser_dialog`
 | `browser_click {uid \| x, y, double?, button?}` | acts | Clicks as the mouse does; says where the page went if it went elsewhere. |
 | `browser_fill {uid, value}`, `browser_fill_form {elements}` | acts | Sets fields as typing would (inputs, text areas, selects, checkboxes, editable elements), with their events. |
 | `browser_type {text, uid?, submit?}` | acts | Types into the focused element (or the uid's), Enter after it with `submit`. |
-| `browser_press {key}` | acts | A key or a combination: `Enter`, `Shift+Tab`, `Control+A`, `F5`. |
+| `browser_press {key}` | acts | A key or a combination: `Enter`, `Shift+Tab`, `Control+A`, `F5`. On macOS the shortcuts are Meta's (`Meta+A` selects all; copy, cut, paste, undo and redo too). |
 | `browser_hover {uid}` | acts | Moves the mouse over an element. |
 | `browser_wait_for {text, timeout_ms?}` | looks | Waits for a text on the page (10 s unless said, 60 s at most). |
 | `browser_eval {function}` | acts | Runs JavaScript (a function called and awaited, or an expression) and gives its result as JSON. |
@@ -104,7 +120,8 @@ is turned off).
 
 The browser is in a process group of its own, so its helpers end with it. It ends when Code Arena does: on a normal
 exit, Ctrl+C or a closed terminal; on Linux also when Code Arena is killed or crashes (it is asked to be killed when
-its parent goes). On Windows a normal exit ends it with its helpers (`taskkill /T`); one left by a Code Arena that was
-killed is ended at the next start, as below (its command line read with PowerShell). The profile's `code-arena-owner` file names the Code Arena and the Chrome running on it: a Chrome
-left there by a Code Arena that is gone is ended before another starts, and one another running Code Arena has is
+its parent goes, and is started by a thread that lives as long as Code Arena, since the ask is tied to the thread). On
+Windows a normal exit ends it with its helpers (`taskkill /T`); one left by a Code Arena that was killed is ended at
+the next start, as below (its command line read with PowerShell). The profile's `code-arena-owner` file names the Code
+Arena and the Chrome running on it: a Chrome left there by a Code Arena that is gone is ended before another starts, and one another running Code Arena has is
 said and left alone.

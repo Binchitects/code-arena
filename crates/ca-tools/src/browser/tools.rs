@@ -798,8 +798,7 @@ fn on_the_web(url: &str) -> bool {
 }
 
 /// What is said of a file page whose frames could not be read.
-const FRAMES_UNREAD: &str =
-    "The page's frames could not be read: a page that is not on the web is read only when each of its frames is \
+const FRAMES_UNREAD: &str = "The page's frames could not be read: a page that is not on the web is read only when each of its frames is \
      known to be inside the folders this workspace allows.";
 
 /// Refused when a frame of the page (an iframe, an object, a frame) shows a file outside the folders the workspace
@@ -966,13 +965,13 @@ async fn middle(live: &Live, page: &Page, node: i64) -> Result<(f64, f64), Strin
     Ok(((q[0] + q[2] + q[4] + q[6]) / 4.0, (q[1] + q[3] + q[5] + q[7]) / 4.0))
 }
 
-/// A mouse button's press or release as the protocol says it.
+/// A mouse button's press or release, or a move (with the button held, or `none`), as the protocol says it.
 pub(super) fn mouse(kind: &str, x: f64, y: f64, button: &str, clicks: u64) -> Value {
     let buttons = match (kind, button) {
-        ("mousePressed", "right") => 2,
-        ("mousePressed", "middle") => 4,
-        ("mousePressed", _) => 1,
-        _ => 0,
+        ("mouseReleased", _) | (_, "none") => 0,
+        (_, "right") => 2,
+        (_, "middle") => 4,
+        _ => 1,
     };
     json!({"type": kind, "x": x, "y": y, "button": button, "clickCount": clicks, "buttons": buttons})
 }
@@ -1763,8 +1762,11 @@ async fn screenshot(live: &Live, page: &Page, args: &Value, ctx: &Context) -> Re
     let file = media_file(ctx, "browser", "png")?;
     std::fs::write(&file, &bytes).map_err(|e| format!("{} could not be written: {e}", file.display()))?;
     let size = png_size(&bytes).map(|(w, h)| format!(", {w}×{h}")).unwrap_or_default();
-    let mut o =
-        Output::ok(format!("A picture of {what} at {} is in {}{size}.", shown_url(&page.url()), shown_path(&file, ctx)));
+    let mut o = Output::ok(format!(
+        "A picture of {what} at {} is in {}{size}.",
+        shown_url(&page.url()),
+        shown_path(&file, ctx)
+    ));
     o.wrote.push(file);
     Ok(o)
 }
@@ -2012,7 +2014,10 @@ mod tests {
         assert!(!call(&b, &ctx, "browser_screenshot", json!({})).await.is_error);
         assert_eq!(kept(), 1);
         // A frame a script puts in while the picture is taken, and takes out again: the picture is not kept.
-        fake.answer("Page.captureScreenshot", json!({"data": base64::engine::general_purpose::STANDARD.encode(super::super::fake::PNG)}));
+        fake.answer(
+            "Page.captureScreenshot",
+            json!({"data": base64::engine::general_purpose::STANDARD.encode(super::super::fake::PNG)}),
+        );
         fake.hold("Page.captureScreenshot");
         let session = fake.session_at(&page).expect("session");
         let (shot, _) = tokio::join!(call(&b, &ctx, "browser_screenshot", json!({})), async {
@@ -2031,7 +2036,8 @@ mod tests {
         fake.answer("Echo.sync", json!({}));
         let live = b.running().await.expect("live");
         live.cdp.call(None, "Echo.sync", json!({}), super::super::LIMIT).await.expect("sync");
-        let n = b.held(None).expect("page").1.state().requests.iter().find(|r| r.id == "RF").map(|r| r.n).expect("kept");
+        let n =
+            b.held(None).expect("page").1.state().requests.iter().find(|r| r.id == "RF").map(|r| r.n).expect("kept");
         let r = call(&b, &ctx, "browser_request", json!({"n": n})).await;
         assert!(r.is_error && r.text.contains("outside the folders"), "{r:?}");
         assert!(fake.of("Network.getResponseBody").is_empty());

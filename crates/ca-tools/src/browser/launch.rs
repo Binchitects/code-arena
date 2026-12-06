@@ -189,6 +189,48 @@ async fn left_over(profile: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A program started, killed when its handle is dropped. On Linux it is started by one thread that lives as long as
+/// this program: one asked to end with its parent (`ca_pty::end_with_parent`) ends when the thread that started it
+/// ends, and a runtime's worker thread may end long before the program does (one that blocks hands its work on and
+/// retires).
+async fn spawn(cmd: std::process::Command) -> std::io::Result<tokio::process::Child> {
+    #[cfg(target_os = "linux")]
+    {
+        type Started = tokio::sync::oneshot::Sender<std::io::Result<tokio::process::Child>>;
+        type Job = (std::process::Command, tokio::runtime::Handle, Started);
+        static STARTER: std::sync::OnceLock<Option<std::sync::mpsc::Sender<Job>>> = std::sync::OnceLock::new();
+        let starter = STARTER.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<Job>();
+            let thread = std::thread::Builder::new().name("browser-starter".into()).spawn(move || {
+                for (cmd, runtime, started) in rx {
+                    // The child is the runtime's that asked: it is reaped and waited for there.
+                    let _in = runtime.enter();
+                    let mut cmd = tokio::process::Command::from(cmd);
+                    cmd.kill_on_drop(true);
+                    let _ = started.send(cmd.spawn());
+                }
+            });
+            thread.ok().map(|_| tx)
+        });
+        if let Some(starter) = starter.as_ref() {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let job = (cmd, tokio::runtime::Handle::current(), tx);
+            return match starter.send(job) {
+                Ok(()) => rx.await.unwrap_or_else(|_| Err(std::io::Error::other("the starter thread is gone"))),
+                Err(std::sync::mpsc::SendError((cmd, _, _))) => direct(cmd),
+            };
+        }
+    }
+    direct(cmd)
+}
+
+/// A program started from this thread, killed when its handle is dropped.
+fn direct(cmd: std::process::Command) -> std::io::Result<tokio::process::Child> {
+    let mut cmd = tokio::process::Command::from(cmd);
+    cmd.kill_on_drop(true);
+    cmd.spawn()
+}
+
 /// A Chrome this program started.
 pub struct Chrome {
     child: tokio::process::Child,
@@ -236,9 +278,7 @@ impl Chrome {
             ca_pty::fds_3_and_4(&mut std_cmd, it_reads.as_raw_fd(), it_writes.as_raw_fd());
             (super::Cdp::over_pipe(we_read, we_write), (it_reads, it_writes))
         };
-        let mut cmd = tokio::process::Command::from(std_cmd);
-        cmd.kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| format!("{} could not be started: {e}", program.display()))?;
+        let mut child = spawn(std_cmd).await.map_err(|e| format!("{} could not be started: {e}", program.display()))?;
         #[cfg(unix)]
         drop(its_ends);
         started().extend(child.id());
@@ -499,12 +539,16 @@ mod tests {
     }
 
     /// A stand-in for Chrome in `dir` (`chrome`), as the test above has it: it answers on its pipe, then holds the
-    /// FIFO `alive` open for writing until it is killed.
+    /// FIFO `alive` open for writing until it is killed (and writes `holding` once it does).
     #[cfg(unix)]
     fn stand_in(dir: &Path) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let (program, fifo) = (dir.join("chrome"), dir.join("alive"));
-        let script = format!("#!/bin/sh\n{ANSWERS}\nexec 5>'{}'\nexec sleep 600\n", fifo.display());
+        let script = format!(
+            "#!/bin/sh\n{ANSWERS}\nexec 5>'{}'\n: > '{}'\nexec sleep 600\n",
+            fifo.display(),
+            dir.join("holding").display()
+        );
         let wrote = std::process::Command::new("/bin/sh")
             .args(["-c", r#"printf '%s' "$2" > "$1" && mkfifo "$3""#, "sh"])
             .arg(&program)
@@ -595,6 +639,42 @@ mod tests {
         assert!(alive(old.id()));
         kill(old.id());
         let _ = old.wait();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_browser_outlives_the_thread_that_asked_for_it() {
+        let d = tempfile::tempdir().expect("temp");
+        let (program, fifo) = stand_in(d.path());
+        let mut c = config(true);
+        c.profile = d.path().join("profile");
+        // Read until whatever holds the FIFO for writing is gone (a killed process holds nothing, reaped or not).
+        let mut reading = tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            std::fs::File::open(fifo)?.read_to_end(&mut Vec::new())
+        });
+        // Started by a thread that ends once the browser holds the FIFO (as a runtime's worker that retires does),
+        // its browser left running.
+        let holding = d.path().join("holding");
+        let pid = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+            let chrome = rt.block_on(Chrome::start(&program, &c)).expect("start");
+            let pid = chrome.pid.expect("pid");
+            std::mem::forget(chrome);
+            let began = Instant::now();
+            while !holding.exists() && began.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            pid
+        })
+        .join()
+        .expect("thread");
+        let ended_early = tokio::time::timeout(Duration::from_millis(500), &mut reading).await.is_ok();
+        kill(pid);
+        started().retain(|p| *p != pid);
+        assert!(!ended_early, "the browser ended with the thread that asked for it");
+        let ended = tokio::time::timeout(Duration::from_secs(20), reading).await;
+        assert!(matches!(ended, Ok(Ok(Ok(0)))), "{ended:?}");
     }
 
     /// Run as its own program by the test below (`CA_BROWSER_PARENT` names its folder): it starts the stand-in, says
