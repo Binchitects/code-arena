@@ -13,7 +13,10 @@ asked = []      # what the model was asked
 kept = []       # what Arena was sent, in order, with the ids it gave
 web = []        # what the web added, given at the next read
 watchers = []   # the watch streams' wakers
-news = threading.Event()
+# The web's news, counted: each watch stream says it once to the one that listens on it (an event shared and cleared by
+# whichever stream took it first would be lost when that stream was one Code Arena had closed and opened again).
+news_count = [0]
+news_cv = threading.Condition()
 done = threading.Event()  # the test is over: the streams end
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -33,9 +36,14 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header("Connection", "close"); self.end_headers()
             try:
                 self.wfile.write(b'data: {"type":"watching"}\n\n'); self.wfile.flush()
+                # From 0: a stream opened after the news came is told of it too.
+                seen = 0
                 while not done.is_set():
-                    if news.wait(1):
-                        news.clear()
+                    with news_cv:
+                        news_cv.wait_for(lambda: news_count[0] != seen, 1)
+                        told = news_count[0] != seen
+                        seen = news_count[0]
+                    if told:
                         self.wfile.write(b'data: {"type":"chat","id":"c-1","what":"messages"}\n\n'); self.wfile.flush()
                     else:
                         self.wfile.write(b": still here\n\n"); self.wfile.flush()
@@ -124,7 +132,9 @@ assert kept[0]["content"] == "first question" and kept[1]["content"] == "Answer 
 with lock:
     web.append({"role": "user", "content": "asked on the web", "id": "w1"})
     web.append({"role": "assistant", "content": "The web's answer.", "id": "w2"})
-news.set()
+with news_cv:
+    news_count[0] += 1
+    news_cv.notify_all()
 assert read_until(rb"From the web: asked on the web", 30), buf
 assert read_until(rb"The web's answer\.", 30), buf
 os.write(fd, b"/sync\r")

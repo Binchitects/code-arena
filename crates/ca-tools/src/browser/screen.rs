@@ -333,15 +333,17 @@ mod tests {
         settled(&fake, &b).await;
         assert!(tokio::time::timeout(Duration::from_millis(300), frames.recv()).await.is_err());
         assert!(fake.of("Page.screencastFrameAck").is_empty());
+        // Taken before the first is drawn: its acknowledgement is after this, and the next frame's no sooner than the
+        // least gap after that (measured from a later moment, a slow machine would pass less than the gap between).
+        let before = Instant::now();
         cast.drawn(1);
         let second = tokio::time::timeout(Duration::from_secs(5), frames.recv()).await.expect("frame").expect("two");
         assert_eq!(second.seq, 2);
         assert_eq!(fake.of("Page.screencastFrameAck")[0]["sessionId"], 1);
         // Drawn again at once: acknowledged no sooner than the least gap after the one before.
-        let at = Instant::now();
         cast.drawn(2);
         tokio::time::timeout(Duration::from_secs(5), frames.recv()).await.expect("frame").expect("three");
-        assert!(at.elapsed() >= LEAST_GAP - Duration::from_millis(5), "{:?}", at.elapsed());
+        assert!(before.elapsed() >= LEAST_GAP, "{:?}", before.elapsed());
         drop(cast);
     }
 
