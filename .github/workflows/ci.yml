@@ -106,6 +106,13 @@ jobs:
         run: |
           python -c "import sys; print(sys.executable, sys.version)"
           echo "SAFE_TESTS_REQUIRED=1" >> "$GITHUB_ENV"
+      # Chrome is installed on these runners: the tests that drive it must run there, not say they were skipped. On
+      # linux-x64 they drive it over its DevTools pipe with the death signal set, as nowhere else; a runner without
+      # Chrome fails the tests (BROWSER_TESTS_REQUIRED) rather than letting them skip.
+      - name: The browser's tests must run
+        if: startsWith(matrix.name, 'osx-') || startsWith(matrix.name, 'win-') || matrix.name == 'linux-x64'
+        shell: bash
+        run: echo "BROWSER_TESTS_REQUIRED=1" >> "$GITHUB_ENV"
       - run: cargo test --workspace --locked --no-fail-fast
       - name: The program runs
         shell: bash

@@ -15,7 +15,7 @@ use base64::Engine;
 use ca_llm::ToolDef;
 use serde_json::{Value, json};
 
-use super::{Browsers, Live, Page, is_local, origin, snapshot, subject_url, trace};
+use super::{Browsers, Live, Page, is_local, on_the_web, origin, snapshot, subject_url, trace};
 use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 
 /// The most characters a call gives back.
@@ -89,6 +89,23 @@ pub fn tools(b: &Arc<Browsers>, jobs: Option<Arc<crate::jobs::Jobs>>) -> Vec<Arc
     ALL.into_iter()
         .map(|which| Arc::new(BrowserTool { b: b.clone(), jobs: jobs.clone(), which }) as Arc<dyn Tool>)
         .collect()
+}
+
+/// Code Arena's note that lists the browser tools for the model to load (they are not sent whole: some 11 KB on
+/// every request); none without them.
+pub fn listed_note(tools: &[Arc<dyn Tool>]) -> Option<String> {
+    if tools.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = tools.iter().map(|t| t.def().name).collect();
+    Some(format!(
+        "(Code Arena: a browser of its own is here, its tools listed, not loaded: call load_tools with the names you \
+         need, or call one by its name. browser_open opens an address (a dev server you started, a file of the \
+         workspace, any site) in a Chrome with a profile of its own that the person watches in the IDE's Browser \
+         view; browser_snapshot reads the page with the uids that browser_click, browser_fill and the others act on. \
+         They are: {}.)",
+        names.join(", ")
+    ))
 }
 
 struct BrowserTool {
@@ -187,7 +204,7 @@ impl Tool for BrowserTool {
             ),
             Which::Press => (
                 "browser_press",
-                "Presses a key or a combination: Enter, Tab, Escape, ArrowDown, Backspace, PageDown, F5, a letter, Control+A, Shift+Tab, Meta+K.",
+                "Presses a key or a combination: Enter, Tab, Escape, ArrowDown, Backspace, PageDown, F5, a letter, Control+A, Shift+Tab, Meta+K. On macOS the shortcuts are Meta's (Meta+A selects all).",
                 schema(json!({"key": {"type": "string"}}), &["key"]),
             ),
             Which::Hover => (
@@ -341,9 +358,9 @@ impl Tool for BrowserTool {
         let b = &self.b;
         let r = match self.which {
             Which::Open => open(b, &args, ctx).await.map(Said::Text),
-            Which::Pages => Ok(Said::Text(pages(b))),
-            Which::SelectPage => select(b, &args).map(Said::Text),
-            Which::Close => close(b, &args).await.map(Said::Text),
+            Which::Pages => Ok(Said::Text(pages(b, ctx).await)),
+            Which::SelectPage => select(b, &args, ctx).await.map(Said::Text),
+            Which::Close => close(b, &args, ctx).await.map(Said::Text),
             w => on_page(b, w, &args, ctx).await,
         };
         match r {
@@ -390,6 +407,12 @@ pub(super) fn with_scheme(url: &str) -> String {
     if u.starts_with('/') {
         return format!("file://{u}");
     }
+    // A whole path of this system that does not begin with `/` (Windows' `C:\…`, `\\server\share\…`).
+    if std::path::Path::new(u).is_absolute()
+        && let Ok(f) = url::Url::from_file_path(u)
+    {
+        return f.to_string();
+    }
     let local =
         u.starts_with("localhost") || u.starts_with("127.") || u.starts_with("[::1]") || u.starts_with("0.0.0.0");
     format!("{}://{u}", if local { "http" } else { "https" })
@@ -417,6 +440,12 @@ fn file_inside(url: &str, ctx: &Context) -> Result<(), String> {
             _ => return Ok(()),
         }
     }
+}
+
+/// The folders the workspace allows as [`file_inside`] judges by them now (one added or taken out since included),
+/// named: what a browser's pages loaded is looked at once by each set of folders that reads it.
+fn folders(ctx: &Context) -> String {
+    format!("{:?}", ctx.workspace.allowed())
 }
 
 /// Where the tools keep what they make: `.code-arena/media`, where the IDE shows it.
@@ -492,9 +521,7 @@ async fn listening(url: &str, ctx: &Context) -> Result<(), String> {
     let host = if host == "0.0.0.0" || host == "::" { "localhost".to_string() } else { host };
     let began = std::time::Instant::now();
     loop {
-        let tried =
-            tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect((host.as_str(), port))).await;
-        if matches!(tried, Ok(Ok(_))) {
+        if answers(&host, port).await {
             return Ok(());
         }
         let starting = ctx.jobs.as_ref().is_some_and(|j| j.list().iter().any(|i| i.running));
@@ -513,6 +540,26 @@ async fn listening(url: &str, ctx: &Context) -> Result<(), String> {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+}
+
+/// Whether something listens at the host's port: every address the host names is tried at once, each for two
+/// seconds, and one that connects is enough. `localhost` is ::1 and 127.0.0.1, and a server listens on either: one
+/// after the other, a closed port on the first (Windows tries a refused connection again for two seconds) would use
+/// up the time before the second is tried.
+async fn answers(host: &str, port: u16) -> bool {
+    let Ok(addresses) = tokio::net::lookup_host((host, port)).await else { return false };
+    let mut tries = tokio::task::JoinSet::new();
+    for a in addresses {
+        tries.spawn(async move {
+            matches!(tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(a)).await, Ok(Ok(_)))
+        });
+    }
+    while let Some(tried) = tries.join_next().await {
+        if matches!(tried, Ok(true)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Waits for one of these events of the page (none came within `limit`: false).
@@ -576,7 +623,7 @@ fn where_now(b: &Browsers, page: &Page) -> String {
     let s = page.state();
     let title = if s.title.is_empty() { String::new() } else { format!(" ({:?})", s.title) };
     let errors = s.console.iter().filter(|l| l.nav == s.nav && l.level == "error").count();
-    let mut out = format!("Page {n} is at {}{title}.", s.url);
+    let mut out = format!("Page {n} is at {}{title}.", shown_url(&s.url));
     if errors > 0 {
         out.push_str(&format!(" Its console has {errors} error(s) since it loaded: browser_console shows them."));
     }
@@ -597,11 +644,16 @@ async fn open(b: &Browsers, args: &Value, ctx: &Context) -> Result<String, Strin
     if is_local(&url) {
         listening(&url, ctx).await?;
     }
+    // A browser none of whose pages is read is not gone on with (a new page in it is not read either).
+    if let Some(live) = b.running().await {
+        browser_inside(&live, ctx).await?;
+    }
     let started = !b.now().running;
     let (live, page) = if arg_bool(args, "new_page") { b.new_page("about:blank").await? } else { b.page(true).await? };
     let _held = page.lock.lock().await;
     let late = go(&live, &page, &url).await?;
     settle(b, &live, &page).await;
+    loaded_inside(&live, &page, ctx).await?;
     let mut out = where_now(b, &page);
     out.push_str(&late);
     if started {
@@ -613,31 +665,45 @@ async fn open(b: &Browsers, args: &Value, ctx: &Context) -> Result<String, Strin
     Ok(out)
 }
 
-fn pages(b: &Browsers) -> String {
+/// The pages, by their addresses and titles: a page's address and title are left out while it is not read
+/// ([`loaded_inside`]), as a script of it, or of another page, may have set them to what it read.
+async fn pages(b: &Browsers, ctx: &Context) -> String {
     let now = b.now();
     if now.pages.is_empty() {
         return "No page is open.".into();
     }
-    now.pages
-        .iter()
-        .map(|p| {
-            let mark = if Some(p.n) == now.current { " (current)" } else { "" };
-            let title = if p.title.is_empty() { String::new() } else { format!(" {:?}", p.title) };
-            format!("{}. {}{title}{mark}", p.n, p.url)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let live = b.running().await;
+    let mut out = Vec::new();
+    for p in &now.pages {
+        let mark = if Some(p.n) == now.current { " (current)" } else { "" };
+        let read = match live.as_ref().and_then(|l| Some((l, l.page(p.n)?))) {
+            Some((l, page)) => loaded_inside(l, &page, ctx).await.is_ok(),
+            None => on_the_web(&p.url),
+        };
+        if !read {
+            out.push(format!("{}. (its address and title are not read){mark}", p.n));
+            continue;
+        }
+        let title = if p.title.is_empty() { String::new() } else { format!(" {:?}", p.title) };
+        out.push(format!("{}. {}{title}{mark}", p.n, shown_url(&p.url)));
+    }
+    out.join("\n")
 }
 
-fn select(b: &Browsers, args: &Value) -> Result<String, String> {
+async fn select(b: &Browsers, args: &Value, ctx: &Context) -> Result<String, String> {
     let n = arg_u64(args, "page").ok_or("page is missing: give its number from browser_pages")?;
     let p = b.select(n)?;
+    if let Some(live) = b.running().await
+        && let Err(why) = loaded_inside(&live, &p, ctx).await
+    {
+        return Ok(format!("Page {n} is the current one. {why}"));
+    }
     Ok(where_now(b, &p))
 }
 
-/// The page a call was asked about, with its browser: the one `given` bound it to, still at the address it was
-/// at then. A call asked about while no page was open runs on the current one only if none has opened since
-/// (browser_navigate starts the browser when `start`).
+/// The page a call was asked about, with its browser: the one `given` bound it to (whether it is still at the
+/// address it was at then is for [`still_there`]). A call asked about while no page was open runs on the current one
+/// only if none has opened since (browser_navigate starts the browser when `start`).
 async fn bound(b: &Browsers, args: &Value, start: bool) -> Result<(Arc<Live>, Arc<Page>), String> {
     let Some(target) = args[ON_TARGET].as_str() else {
         if let Some(n) = args["page"].as_u64() {
@@ -652,35 +718,54 @@ async fn bound(b: &Browsers, args: &Value, start: bool) -> Result<(Arc<Live>, Ar
     let page = b.of_target(target).ok_or(
         "The page this call was asked about is closed: browser_pages lists those open; look at one before acting on it.",
     )?;
-    still_there(args, &page)?;
     Ok((live, page))
 }
 
 /// Refused when the page is no longer at the address the call was asked about (the whole address, as a rule reads
-/// it: a rule on a path is not dodged by another path of the same site).
-fn still_there(args: &Value, page: &Page) -> Result<(), String> {
+/// it: a rule on a path is not dodged by another path of the same site). `read`: the page may be read
+/// ([`loaded_inside`]); else neither address is said, as a script may have set the page's to what it read.
+fn still_there(args: &Value, page: &Page, read: bool) -> Result<(), String> {
     let Some(was) = args[ON_PAGE].as_str() else { return Ok(()) };
     let now = page.url();
     if subject_url(was) == subject_url(&now) {
         return Ok(());
     }
+    if !read {
+        return Err("The page is no longer at the address where this call was asked about.".into());
+    }
     Err(format!(
-        "The page is at {now} now, not at {was} where this call was asked about: look at it again before acting on it."
+        "The page is at {} now, not at {} where this call was asked about: look at it again before acting on it.",
+        shown_url(&now),
+        shown_url(was)
     ))
 }
 
-async fn close(b: &Browsers, args: &Value) -> Result<String, String> {
+/// A page's address as the tools say it: without what an address named as a secret holds (a sign-in's `code`, an
+/// `#access_token=`, a reset link's `token`), as `browser_network` shows its requests. The subject keeps it whole.
+fn shown_url(url: &str) -> String {
+    super::secrets::address(url)
+}
+
+async fn close(b: &Browsers, args: &Value, ctx: &Context) -> Result<String, String> {
     let (live, page) = bound(b, args, false).await?;
-    b.close_page(live, page).await
+    let read = loaded_inside(&live, &page, ctx).await.is_ok();
+    still_there(args, &page, read)?;
+    b.close_page(live, page, read).await
 }
 
 /// The calls on a page: the one they were asked about (never started for a call that only reads), its lock held.
 async fn on_page(b: &Browsers, which: Which, args: &Value, ctx: &Context) -> Result<Said, String> {
     let (live, page) = bound(b, args, which == Which::Navigate).await?;
     let _held = page.lock.lock().await;
-    // Again under the lock: a call before it may have taken the page elsewhere.
-    still_there(args, &page)?;
-    // A file page that a link or a script took outside the workspace's folders is left only (by its url).
+    let l = &*live;
+    let p = &*page;
+    // Nothing of a browser one of whose pages loaded a file outside the workspace's folders (a script, a picture, a
+    // frame) is read or gone on with, nor a page opened unseen. What the browser said before now is taken in first.
+    let read = loaded_inside(l, p, ctx).await;
+    // Under the lock: a call before it may have taken the page elsewhere.
+    still_there(args, &page, read.is_ok())?;
+    read?;
+    // A page that a link or a script took to a file outside them: left only (by its url).
     if which != Which::Navigate {
         file_inside(&page.url(), ctx)?;
     }
@@ -693,9 +778,14 @@ async fn on_page(b: &Browsers, which: Which, args: &Value, ctx: &Context) -> Res
             d.kind, d.message
         ));
     }
-    let l = &*live;
-    let p = &*page;
-    Ok(match which {
+    // What shows the page's frames: refused while one is a file outside the workspace's folders, before and after
+    // (what Network never tells of: a frame put in before the page was attached to). A web page is not looked at:
+    // the browser loads no file into one.
+    let shows = matches!(which, Which::Snapshot | Which::Screenshot | Which::WaitFor | Which::Eval | Which::Trace);
+    if shows {
+        frames_inside(l, p, ctx).await?;
+    }
+    let said = match which {
         Which::Navigate => navigate(b, l, p, args, ctx).await?.into(),
         Which::Snapshot => snapshot_of(b, l, p).await?.into(),
         Which::Screenshot => Said::Made(screenshot(l, p, args, ctx).await?),
@@ -713,12 +803,89 @@ async fn on_page(b: &Browsers, which: Which, args: &Value, ctx: &Context) -> Res
         Which::Eval => eval(l, p, arg_str(args, "function").map_err(|o| o.text)?).await?.into(),
         Which::Console => console(p, args).into(),
         Which::Network => network(p, args).into(),
-        Which::Request => request(l, p, args).await?.into(),
+        Which::Request => request(l, p, args, ctx).await?.into(),
         Which::Emulate => emulate(l, p, args).await?.into(),
         Which::Trace => Said::Made(trace_call(l, p, args, ctx).await?),
         Which::Dialog => dialog(l, p, args).await?.into(),
         Which::Open | Which::Pages | Which::SelectPage | Which::Close => return Err("not a call on the page".into()),
-    })
+    };
+    // A file or a frame loaded while it ran (a script's, or the document it went to, of this page or another) is
+    // refused as well: what it made is not given, nor kept.
+    if let Err(why) = after(l, p, ctx, shows).await {
+        if let Said::Made(o) = &said {
+            for f in &o.wrote {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+        return Err(why);
+    }
+    Ok(said)
+}
+
+/// What is said of a file page whose frames could not be read.
+const FRAMES_UNREAD: &str = "The page's frames could not be read: a page that is not on the web is read only when each of its frames is \
+     known to be inside the folders this workspace allows.";
+
+/// What is said of a file page one of whose frames shows a file outside the workspace's folders.
+const FRAME_OUTSIDE: &str = "A frame of the page shows a file outside the folders this workspace allows: a page \
+     that is not on the web is read only when each of its frames is inside them.";
+
+/// Refused when a frame of the page (an iframe, an object, a frame) shows a file outside the folders the workspace
+/// allows: a file page may hold another file, which the tools that read the page would hand over. A web page is not
+/// looked at: the browser loads no file into one.
+async fn frames_inside(live: &Live, page: &Page, ctx: &Context) -> Result<(), String> {
+    if on_the_web(&page.url()) {
+        return Ok(());
+    }
+    let tree = live.call(page, "Page.getFrameTree", json!({})).await.map_err(|_| FRAMES_UNREAD.to_string())?;
+    let mut nodes = vec![&tree["frameTree"]];
+    let mut seen = 0;
+    while let Some(node) = nodes.pop() {
+        let frame = &node["frame"];
+        // The file is not named: a page may name one after what it read.
+        for u in [frame["url"].as_str(), frame["unreachableUrl"].as_str()].into_iter().flatten() {
+            file_inside(u, ctx).map_err(|_| FRAME_OUTSIDE.to_string())?;
+        }
+        seen += usize::from(frame["url"].is_string());
+        nodes.extend(node["childFrames"].as_array().into_iter().flatten());
+    }
+    if seen == 0 {
+        return Err(FRAMES_UNREAD.into());
+    }
+    Ok(())
+}
+
+/// Once a call ran: [`frames_inside`] (for a call that shows the page), then [`loaded_inside`], which takes in
+/// every event that came before the frames' answer: a frame put in and taken out again while it ran is seen too.
+async fn after(live: &Live, page: &Page, ctx: &Context, shows: bool) -> Result<(), String> {
+    if shows {
+        frames_inside(live, page, ctx).await?;
+    }
+    loaded_inside(live, page, ctx).await
+}
+
+/// What is said of a page whose events could not all be taken in.
+const LOADS_UNREAD: &str = "What the page loaded could not be looked at in time: a page that is not on the web is \
+     read only when each file it loaded is known to be inside the folders this workspace allows.";
+
+/// Refused when nothing of the browser is read: one of its pages loaded a file outside the folders the workspace
+/// allows (a script, a picture, a frame's document: a file page may load any file of this machine, and what it read
+/// may go to any page of the browser). The events the browser sent before now are taken in first.
+async fn browser_inside(live: &Live, ctx: &Context) -> Result<(), String> {
+    if !live.caught_up().await {
+        return Err(LOADS_UNREAD.into());
+    }
+    live.marked(&folders(ctx), |f| file_inside(f, ctx))
+}
+
+/// Refused when the page is not read ([`Live::readable`]): nothing of the browser is, as one of its pages loaded a
+/// file outside the folders the workspace allows, or what the page (or, for a page not on the web, another page
+/// that shares its storage) loaded is not known. The events the browser sent before now are taken in first.
+async fn loaded_inside(live: &Live, page: &Page, ctx: &Context) -> Result<(), String> {
+    if !live.caught_up().await {
+        return Err(LOADS_UNREAD.into());
+    }
+    live.readable(&folders(ctx), page, |f| file_inside(f, ctx))
 }
 
 async fn navigate(b: &Browsers, live: &Live, page: &Page, args: &Value, ctx: &Context) -> Result<String, String> {
@@ -759,9 +926,10 @@ async fn navigate(b: &Browsers, live: &Live, page: &Page, args: &Value, ctx: &Co
             let was = args[ON_PAGE].as_str().map(str::to_string).unwrap_or_else(|| page.url());
             if origin(to) != origin(&was) {
                 return Err(format!(
-                    "Going {action} leads to {}, another site than {was} where this call was asked about: go there \
+                    "Going {action} leads to {}, another site than {} where this call was asked about: go there \
                      with browser_navigate and its url.",
-                    subject_url(to)
+                    shown_url(&subject_url(to)),
+                    shown_url(&was)
                 ));
             }
             file_inside(to, ctx)?;
@@ -837,13 +1005,13 @@ async fn middle(live: &Live, page: &Page, node: i64) -> Result<(f64, f64), Strin
     Ok(((q[0] + q[2] + q[4] + q[6]) / 4.0, (q[1] + q[3] + q[5] + q[7]) / 4.0))
 }
 
-/// A mouse button's press or release as the protocol says it.
+/// A mouse button's press or release, or a move (with the button held, or `none`), as the protocol says it.
 pub(super) fn mouse(kind: &str, x: f64, y: f64, button: &str, clicks: u64) -> Value {
     let buttons = match (kind, button) {
-        ("mousePressed", "right") => 2,
-        ("mousePressed", "middle") => 4,
-        ("mousePressed", _) => 1,
-        _ => 0,
+        ("mouseReleased", _) | (_, "none") => 0,
+        (_, "right") => 2,
+        (_, "middle") => 4,
+        _ => 1,
     };
     json!({"type": kind, "x": x, "y": y, "button": button, "clickCount": clicks, "buttons": buttons})
 }
@@ -892,7 +1060,7 @@ async fn after_action(page: &Page, mut events: tokio::sync::broadcast::Receiver<
     }
     wait_event(&mut events, page, &["Page.loadEventFired", "Page.navigatedWithinDocument"], Duration::from_secs(10))
         .await;
-    format!(" The page is at {} now.", page.url())
+    format!(" The page is at {} now.", shown_url(&page.url()))
 }
 
 async fn click(live: &Live, page: &Page, args: &Value) -> Result<String, String> {
@@ -1050,6 +1218,29 @@ fn key_of(name: &str) -> Option<(String, String, u64, Option<String>)> {
 /// A key's press (`down`) or release as the protocol dispatches it, with these modifiers' bits (Alt 1, Control 2,
 /// Meta 4, Shift 8); none for a key it does not know.
 pub(super) fn key_event(name: &str, bits: u64, down: bool) -> Option<Value> {
+    key_event_on(name, bits, down, cfg!(target_os = "macos"))
+}
+
+/// The editing command a shortcut is on macOS (Command with a letter): there a key the protocol sends is not one
+/// the system turns into its command, so the command goes with it.
+fn mac_command(key: &str, bits: u64) -> Option<&'static str> {
+    // Command alone, or with Shift (redo); not with Control or Alt.
+    if bits & 4 == 0 || bits & 3 != 0 {
+        return None;
+    }
+    Some(match (key.to_ascii_lowercase().as_str(), bits & 8 != 0) {
+        ("a", false) => "selectAll",
+        ("c", false) => "copy",
+        ("x", false) => "cut",
+        ("v", false) => "paste",
+        ("z", false) => "undo",
+        ("z", true) => "redo",
+        _ => return None,
+    })
+}
+
+/// [`key_event`] as on macOS (`mac`) or another system.
+fn key_event_on(name: &str, bits: u64, down: bool, mac: bool) -> Option<Value> {
     let (key, code, n, text) = key_of(name)?;
     if !down {
         return Some(json!({"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": n,
@@ -1062,6 +1253,9 @@ pub(super) fn key_event(name: &str, bits: u64, down: bool) -> Option<Value> {
     if let Some(t) = &text {
         e["text"] = json!(t);
         e["unmodifiedText"] = json!(t);
+    }
+    if let Some(c) = mac_command(&key, bits).filter(|_| mac) {
+        e["commands"] = json!([c]);
     }
     Some(e)
 }
@@ -1232,9 +1426,6 @@ fn console(page: &Page, args: &Value) -> String {
         let text: String = l.text.chars().take(2000).collect();
         out.push_str(&format!("[{}] {}: {text}{at}\n", l.n, l.level));
     }
-    if s.missed > 0 {
-        out.push_str(&format!("({} events came faster than they were read and are missing.)\n", s.missed));
-    }
     out
 }
 
@@ -1289,7 +1480,7 @@ fn headers(h: &Value) -> String {
         .unwrap_or_default()
 }
 
-async fn request(live: &Live, page: &Page, args: &Value) -> Result<String, String> {
+async fn request(live: &Live, page: &Page, args: &Value, ctx: &Context) -> Result<String, String> {
     let n = arg_u64(args, "n").ok_or("n is missing: give the request's number from browser_network")?;
     let r = page
         .state()
@@ -1298,6 +1489,8 @@ async fn request(live: &Live, page: &Page, args: &Value) -> Result<String, Strin
         .find(|r| r.n == n)
         .cloned()
         .ok_or_else(|| format!("There is no request #{n} (any more): browser_network lists them."))?;
+    // A file a file page loaded (in a frame, as a picture) is read only inside the workspace's folders.
+    file_inside(&r.url, ctx)?;
     let status = r.status.map(|c| format!("{c} {}", r.status_text)).unwrap_or_else(|| "no answer yet".into());
     let mut out =
         format!("#{} {} {}\nStatus: {status}\nKind: {}  Size: {}\n", r.n, r.method, r.url, r.kind, size_of(r.size));
@@ -1606,7 +1799,11 @@ async fn screenshot(live: &Live, page: &Page, args: &Value, ctx: &Context) -> Re
     let file = media_file(ctx, "browser", "png")?;
     std::fs::write(&file, &bytes).map_err(|e| format!("{} could not be written: {e}", file.display()))?;
     let size = png_size(&bytes).map(|(w, h)| format!(", {w}×{h}")).unwrap_or_default();
-    let mut o = Output::ok(format!("A picture of {what} at {} is in {}{size}.", page.url(), shown_path(&file, ctx)));
+    let mut o = Output::ok(format!(
+        "A picture of {what} at {} is in {}{size}.",
+        shown_url(&page.url()),
+        shown_path(&file, ctx)
+    ));
     o.wrote.push(file);
     Ok(o)
 }
@@ -1622,6 +1819,17 @@ mod tests {
         let (dir, mut ctx) = crate::testing::context();
         ctx.browser = b.clone();
         (fake, b, dir, ctx)
+    }
+
+    #[tokio::test]
+    async fn a_page_downloads_nothing() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await.is_error);
+        assert!(
+            !call(&b, &ctx, "browser_open", json!({"url": "https://example.org/", "new_page": true})).await.is_error
+        );
+        // Asked once, as the browser is reached, for every page it has.
+        assert_eq!(fake.of("Browser.setDownloadBehavior"), [json!({"behavior": "deny"})]);
     }
 
     fn tool(b: &Arc<Browsers>, name: &str) -> Arc<dyn Tool> {
@@ -1805,18 +2013,469 @@ mod tests {
         let o = call(&b, &ctx, "browser_open", json!({"url": outside.to_string_lossy()})).await;
         assert!(o.is_error && o.text.contains("outside the folders"), "a bare path is a file: {o:?}");
         assert_eq!(fake.of("Page.navigate").len(), 1, "only the file inside was gone to");
-        // A link or a script that took the page to a file outside: nothing reads it, and it can be left.
+        // A link or a script that took the page to a file outside: nothing of the browser is read (a script of that
+        // file may have written what it read anywhere in it), nor gone on with.
         let session = fake.session_at(&inside).expect("session");
         fake.event(json!({"method": "Page.frameNavigated", "sessionId": session, "params": {"frame": {"id": "F", "url": shown}}}));
+        sync(&b).await;
+        for name in ["browser_snapshot", "browser_eval", "browser_console", "browser_navigate"] {
+            let o = call(&b, &ctx, name, json!({"function": "document.body.innerText", "url": "https://example.com/"}))
+                .await;
+            assert!(o.is_error && o.text.contains("outside the folders"), "{name}: {o:?}");
+        }
+        assert_eq!(fake.of("Page.navigate").len(), 1, "gone on with");
+        // Closed, it is a browser of its own again.
+        let closed = call(&b, &ctx, "browser_close", json!({})).await;
+        assert!(closed.text.contains("the browser is closed too"), "{closed:?}");
+        // (The fake's first page is still at the file: a page already elsewhere is not taken, a blank one is made.)
+        let o = call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
+        assert!(o.text.starts_with("Page 1 is at https://example.com/"), "{o:?}");
+        assert_eq!(b.now().pages.len(), 1);
+    }
+
+    /// Every event the fake sent before now is taken into the pages.
+    async fn sync(b: &Arc<Browsers>) {
+        let live = b.running().await.expect("live");
+        live.cdp.call(None, "Echo.sync", json!({}), super::super::LIMIT).await.expect("sync");
+    }
+
+    #[tokio::test]
+    async fn a_file_page_that_shows_a_file_outside_the_workspace_in_a_frame_is_not_read() {
+        let (fake, b, dir, ctx) = with_fake().await;
+        let page = dir.path().join("page.html");
+        std::fs::write(&page, "<iframe src=\"../../elsewhere.txt\"></iframe>").expect("write");
+        let page = url::Url::from_file_path(page.canonicalize().expect("real")).expect("url").to_string();
+        let outside = url::Url::from_file_path(std::env::temp_dir().join("elsewhere-than-the-workspace.txt"))
+            .expect("url")
+            .to_string();
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": page})).await.is_error);
+        let framed = |child: &str| {
+            json!({"frameTree": {"frame": {"id": "F", "url": page},
+                   "childFrames": [{"frame": {"id": "G", "parentId": "F", "url": child}}]}})
+        };
+        // A frame of it shows a file outside: nothing that shows the page reads it.
+        fake.answer("Page.getFrameTree", framed(&outside));
+        for name in ["browser_snapshot", "browser_screenshot", "browser_eval", "browser_wait_for"] {
+            let o = call(&b, &ctx, name, json!({"function": "() => 1", "text": "x"})).await;
+            assert!(o.is_error && o.text.contains("outside the folders this workspace allows"), "{name}: {o:?}");
+        }
+        for m in ["Accessibility.getFullAXTree", "Page.captureScreenshot", "Runtime.evaluate"] {
+            assert!(fake.of(m).is_empty(), "{m} was called");
+        }
+        // Its frames that cannot be read: not read either.
+        fake.answer("Page.getFrameTree", json!({}));
+        let o = call(&b, &ctx, "browser_snapshot", json!({})).await;
+        assert!(o.is_error && o.text.contains("frames could not be read"), "{o:?}");
+        // A frame inside the workspace's folders is read.
+        fake.answer("Page.getFrameTree", framed("about:blank"));
+        assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);
+        let media = dir.path().join(".code-arena/media");
+        let kept = || std::fs::read_dir(&media).map(|d| d.count()).unwrap_or(0);
+        assert!(!call(&b, &ctx, "browser_screenshot", json!({})).await.is_error);
+        assert_eq!(kept(), 1);
+        // A frame a script puts in while the picture is taken, and takes out again: the picture is not kept.
+        fake.answer(
+            "Page.captureScreenshot",
+            json!({"data": base64::engine::general_purpose::STANDARD.encode(super::super::fake::PNG)}),
+        );
+        fake.hold("Page.captureScreenshot");
+        let session = fake.session_at(&page).expect("session");
+        let (shot, _) = tokio::join!(call(&b, &ctx, "browser_screenshot", json!({})), async {
+            fake.until(|c| c.iter().filter(|c| c.method == "Page.captureScreenshot").count() == 2).await;
+            fake.event(json!({"method": "Page.frameNavigated", "sessionId": session,
+                              "params": {"frame": {"id": "G", "parentId": "F", "url": outside}}}));
+            fake.release("Page.captureScreenshot");
+        });
+        assert!(shot.is_error && shot.text.contains("outside the folders"), "{shot:?}");
+        assert_eq!(kept(), 1, "the picture was kept");
+        // A request for a file outside (the frame's document) is not given whole.
+        fake.event(json!({"method": "Network.requestWillBeSent", "sessionId": session, "params": {"requestId": "RF",
+                          "type": "Document", "request": {"method": "GET", "url": outside, "headers": {}}}}));
+        fake.event(json!({"method": "Network.loadingFinished", "sessionId": session,
+                          "params": {"requestId": "RF", "encodedDataLength": 10.0}}));
         fake.answer("Echo.sync", json!({}));
         let live = b.running().await.expect("live");
         live.cdp.call(None, "Echo.sync", json!({}), super::super::LIMIT).await.expect("sync");
-        for name in ["browser_snapshot", "browser_eval", "browser_console"] {
-            let o = call(&b, &ctx, name, json!({"function": "document.body.innerText"})).await;
-            assert!(o.is_error && o.text.contains("outside the folders"), "{name}: {o:?}");
+        let n =
+            b.held(None).expect("page").1.state().requests.iter().find(|r| r.id == "RF").map(|r| r.n).expect("kept");
+        let r = call(&b, &ctx, "browser_request", json!({"n": n})).await;
+        assert!(r.is_error && r.text.contains("outside the folders"), "{r:?}");
+        assert!(fake.of("Network.getResponseBody").is_empty());
+    }
+
+    #[tokio::test]
+    async fn nothing_of_a_browser_one_of_whose_pages_loaded_a_file_outside_the_workspace_is_read_until_it_is_closed() {
+        let (fake, b, dir, ctx) = with_fake().await;
+        let page = dir.path().join("page.html");
+        std::fs::write(&page, "<script src=\"../../elsewhere.env\"></script>").expect("write");
+        let page = url::Url::from_file_path(page.canonicalize().expect("real")).expect("url").to_string();
+        let own = page.replace("page.html", "app.js");
+        let outside = url::Url::from_file_path(std::env::temp_dir().join("elsewhere-than-the-workspace.env"))
+            .expect("url")
+            .to_string();
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": "https://example.com/web"})).await.is_error);
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": page, "new_page": true})).await.is_error);
+        let session = fake.session_at(&page).expect("session");
+        let asked = |id: &str, url: &str| {
+            json!({"method": "Network.requestWillBeSent", "sessionId": session, "params": {"requestId": id,
+                   "type": "Script", "request": {"method": "GET", "url": url, "headers": {}}}})
+        };
+        // Its own script, inside the workspace's folders: the page is read.
+        fake.event(asked("R-own", &own));
+        assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);
+        // A script the call itself makes the page load: told of before the call's answer, it is seen, and what the
+        // call read is not given.
+        fake.hold("Runtime.evaluate");
+        let (o, _) = tokio::join!(call(&b, &ctx, "browser_eval", json!({"function": "() => window.KEY"})), async {
+            fake.until(|c| c.iter().any(|c| c.method == "Runtime.evaluate")).await;
+            // A file of `KEY="value"` lines is a script, its values the page's globals.
+            fake.event(asked("R-out", &format!("{outside}?token=placeholder")));
+            fake.release("Runtime.evaluate");
+        });
+        assert!(o.is_error && o.text.contains("outside the folders this workspace allows"), "{o:?}");
+        // Nothing reads it, nor goes on with it: its console and requests neither.
+        for name in [
+            "browser_snapshot",
+            "browser_eval",
+            "browser_console",
+            "browser_network",
+            "browser_screenshot",
+            "browser_wait_for",
+            "browser_press",
+            "browser_navigate",
+        ] {
+            let args = json!({"function": "() => window.KEY", "text": "x", "key": "Tab", "action": "reload"});
+            let o = call(&b, &ctx, name, args).await;
+            assert!(o.is_error && o.text.contains("outside the folders this workspace allows"), "{name}: {o:?}");
         }
-        let o = call(&b, &ctx, "browser_navigate", json!({"url": "https://example.com/"})).await;
+        for m in ["Page.captureScreenshot", "Input.dispatchKeyEvent", "Page.reload"] {
+            assert!(fake.of(m).is_empty(), "{m} was called");
+        }
+        // Nor any other page of the browser, on the web or not: what the script read may have gone to it.
+        let o = call(&b, &ctx, "browser_select_page", json!({"page": 1})).await;
+        assert!(o.text.contains("outside the folders") && !o.text.contains("example.com"), "{o:?}");
+        let o = call(&b, &ctx, "browser_snapshot", json!({})).await;
+        assert!(o.is_error && o.text.contains("outside the folders"), "{o:?}");
+        let o = call(&b, &ctx, "browser_open", json!({"url": "https://example.com/other", "new_page": true})).await;
+        assert!(o.is_error && o.text.contains("outside the folders") && b.now().pages.len() == 2, "{o:?}");
+        let listed = call(&b, &ctx, "browser_pages", json!({})).await.text;
+        assert_eq!(
+            listed,
+            "1. (its address and title are not read) (current)\n2. (its address and title are not read)"
+        );
+        // Closed, page by page, without their addresses; the browser then is one of its own again.
+        let closed = call(&b, &ctx, "browser_close", json!({"page": 2})).await;
+        assert!(!closed.is_error && !closed.text.contains("page.html"), "{closed:?}");
+        let closed = call(&b, &ctx, "browser_close", json!({})).await;
+        assert!(closed.text.contains("the browser is closed too") && !closed.text.contains("example"), "{closed:?}");
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": page})).await.is_error);
+        assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);
+        // Each browser begins with the storage file pages share cleared.
+        assert_eq!(fake.of("Storage.clearDataForOrigin").len(), 2);
+        assert_eq!(fake.of("Storage.clearDataForOrigin")[0], json!({"origin": "file://", "storageTypes": "all"}));
+    }
+
+    #[tokio::test]
+    async fn a_file_read_as_a_script_is_not_handed_over_by_the_document_the_page_goes_to() {
+        let (fake, b, dir, ctx) = with_fake().await;
+        let one = dir.path().join("page1.html");
+        std::fs::write(&one, "<script src=\"../../.env\"></script>").expect("write");
+        let one = url::Url::from_file_path(one.canonicalize().expect("real")).expect("url").to_string();
+        let two = format!("{}?d=placeholder-value", one.replace("page1.html", "page2.html"));
+        let named =
+            url::Url::from_file_path(std::env::temp_dir().join("placeholder-value.png")).expect("url").to_string();
+        let outside = url::Url::from_file_path(std::env::temp_dir().join("elsewhere-than-the-workspace.env"))
+            .expect("url")
+            .to_string();
+        b.live(true).await.expect("live");
+        let first = b.held(None).expect("page").1.session.clone();
+        // While it opens: the page loads the file as a script, logs and asks for what it read, and goes to another
+        // document of the workspace with it in the address and the title (`location.replace`), before the call
+        // looks at what it loaded.
+        fake.hold("Target.getTargetInfo");
+        let (o, _) = tokio::join!(call(&b, &ctx, "browser_open", json!({"url": one})), async {
+            fake.until(|c| c.iter().any(|c| c.method == "Target.getTargetInfo")).await;
+            let on = |method: &str, params: Value| json!({"method": method, "sessionId": first, "params": params});
+            fake.event(on(
+                "Network.requestWillBeSent",
+                json!({"requestId": "R-env", "type": "Script",
+                       "request": {"method": "GET", "url": outside, "headers": {}}}),
+            ));
+            fake.event(on(
+                "Runtime.consoleAPICalled",
+                json!({"type": "log",
+                       "args": [{"type": "string", "value": "placeholder-value"}]}),
+            ));
+            fake.event(on(
+                "Network.requestWillBeSent",
+                json!({"requestId": "R-png", "type": "Image",
+                       "request": {"method": "GET", "url": "file:///w/x.png?d=placeholder-value", "headers": {}}}),
+            ));
+            // A file named after it, outside the workspace too: the refusal names no file.
+            fake.event(on(
+                "Network.requestWillBeSent",
+                json!({"requestId": "R-named", "type": "Image",
+                       "request": {"method": "GET", "url": named, "headers": {}}}),
+            ));
+            fake.event(on("Page.frameNavigated", json!({"frame": {"id": "F", "url": two}})));
+            fake.event(json!({"method": "Target.targetInfoChanged", "params": {"targetInfo": {"targetId": "T0",
+                       "type": "page", "url": two, "title": "placeholder-value"}}}));
+            fake.release("Target.getTargetInfo");
+        });
+        assert!(o.is_error && o.text.contains("outside the folders"), "{o:?}");
+        assert!(!o.text.contains("placeholder-value") && !o.text.contains("page2"), "{o:?}");
+        let page = b.held(None).expect("page").1;
+        assert_eq!(page.url(), two, "the page went on");
+        // Nothing of the earlier document, nor of the one it went to.
+        let bound = tool(&b, "browser_console").given(json!({"all": true}));
+        for (name, args) in [
+            ("browser_open", json!({"url": one})),
+            ("browser_console", json!({"all": true})),
+            ("browser_network", json!({"all": true})),
+            ("browser_request", json!({"n": 1})),
+            ("browser_pages", json!({})),
+            ("browser_select_page", json!({"page": 1})),
+            ("browser_snapshot", json!({})),
+        ] {
+            let o = call(&b, &ctx, name, args).await;
+            assert!(!o.text.contains("placeholder-value") && !o.text.contains("page2"), "{name}: {o:?}");
+            assert!(name == "browser_pages" || o.text.contains("outside the folders"), "{name}: {o:?}");
+        }
+        // A call asked about at one address that finds the page at another does not say either.
+        fake.event(json!({"method": "Page.navigatedWithinDocument", "sessionId": first,
+                          "params": {"frameId": "F", "url": format!("{two}#placeholder-value-2")}}));
+        sync(&b).await;
+        let o = tool(&b, "browser_console").run(bound, &ctx).await;
+        assert!(o.is_error && !o.text.contains("placeholder-value"), "{o:?}");
+        let o = call(&b, &ctx, "browser_close", json!({})).await;
+        assert!(!o.text.contains("placeholder-value") && o.text.contains("the browser is closed too"), "{o:?}");
+    }
+
+    #[tokio::test]
+    async fn a_call_on_a_file_page_is_read_however_many_events_the_browser_sends_while_it_runs() {
+        let (fake, b, dir, ctx) = with_fake().await;
+        let page = dir.path().join("busy.html");
+        std::fs::write(&page, "<p>busy</p>").expect("write");
+        let page = url::Url::from_file_path(page.canonicalize().expect("real")).expect("url").to_string();
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": page})).await.is_error);
+        let session = fake.session_at(&page).expect("session");
+        // More than a listener that may fall behind keeps (a page logging in a loop, the Browser view's frames).
+        fake.hold("Page.captureScreenshot");
+        let (shot, _) = tokio::join!(call(&b, &ctx, "browser_screenshot", json!({})), async {
+            fake.until(|c| c.iter().any(|c| c.method == "Page.captureScreenshot")).await;
+            for i in 0..5000 {
+                fake.event(json!({"method": "Runtime.consoleAPICalled", "sessionId": session,
+                                  "params": {"type": "log", "args": [{"type": "number", "value": i}]}}));
+            }
+            fake.release("Page.captureScreenshot");
+        });
+        assert!(!shot.is_error, "{shot:?}");
+        assert_eq!(b.held(None).expect("page").1.state().lines, 5000);
+    }
+
+    /// The page `opened` makes, once it is attached to: its number and session.
+    async fn opened(fake: &Fake, b: &Arc<Browsers>, opener: &str, url: &str) -> (u64, String) {
+        let before = b.now().pages.len();
+        let target = fake.opened(opener, url);
+        for _ in 0..500 {
+            if b.now().pages.len() > before && b.of_target(&target).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let page = b.of_target(&target).expect("attached");
+        (b.number_of(&page).expect("listed"), page.session.clone())
+    }
+
+    #[tokio::test]
+    async fn a_page_a_file_page_opened_is_not_read_while_it_is_open_nor_are_file_pages() {
+        let (fake, b, dir, ctx) = with_fake().await;
+        let first = dir.path().join("first.html");
+        std::fs::write(&first, "<p>first</p>").expect("write");
+        let first = url::Url::from_file_path(first.canonicalize().expect("real")).expect("url").to_string();
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": first})).await.is_error);
+        // What it loaded before it was attached to is not known: it may be a file outside, read and kept in its
+        // `window.name`, its address, or the storage file pages share.
+        let popup = first.replace("first.html", "popup.html");
+        let (n, session) = opened(&fake, &b, "T0", &popup).await;
+        let enabled: Vec<String> = fake
+            .calls()
+            .into_iter()
+            .filter(|c| c.session.as_deref() == Some(&session) && c.method.ends_with(".enable"))
+            .map(|c| c.method)
+            .collect();
+        assert_eq!(enabled.first().map(String::as_str), Some("Network.enable"), "{enabled:?}");
+        let o = call(&b, &ctx, "browser_select_page", json!({"page": n})).await;
+        assert!(o.text.contains("opened by a page that is not on the web") && !o.text.contains("popup"), "{o:?}");
+        for (name, args) in [
+            ("browser_snapshot", json!({})),
+            ("browser_navigate", json!({"action": "reload"})),
+            ("browser_navigate", json!({"url": "https://example.com/"})),
+        ] {
+            let o = call(&b, &ctx, name, args).await;
+            assert!(o.is_error && o.text.contains("opened by a page that is not on the web"), "{name}: {o:?}");
+        }
+        // Wherever it goes.
+        fake.event(json!({"method": "Page.frameNavigated", "sessionId": session,
+                          "params": {"frame": {"id": "F", "url": "https://example.com/?d=1"}}}));
+        sync(&b).await;
+        let o = call(&b, &ctx, "browser_console", json!({"all": true})).await;
+        assert!(o.is_error && o.text.contains("opened by a page that is not on the web"), "{o:?}");
+        // The page that opened it, and the other file pages, share its storage: not read either.
+        let o = call(&b, &ctx, "browser_select_page", json!({"page": 1})).await;
+        assert!(o.text.contains("share their storage") && !o.text.contains("first.html"), "{o:?}");
+        let o = call(&b, &ctx, "browser_snapshot", json!({})).await;
+        assert!(o.is_error && o.text.contains("share their storage"), "{o:?}");
+        // A web page is.
+        let o = call(&b, &ctx, "browser_open", json!({"url": "https://example.com/", "new_page": true})).await;
         assert!(!o.is_error, "{o:?}");
+        assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);
+    }
+
+    #[tokio::test]
+    async fn a_file_pages_popup_is_judged_by_the_address_its_opener_had_when_it_opened_it() {
+        let (fake, b, dir, ctx) = with_fake().await;
+        let file = |name: &str| {
+            let f = dir.path().join(name);
+            std::fs::write(&f, "<p>file</p>").expect("write");
+            url::Url::from_file_path(f.canonicalize().expect("real")).expect("url").to_string()
+        };
+        let (first, second) = (file("first.html"), file("second.html"));
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": first})).await.is_error);
+        let opener = fake.session_at(&first).expect("session");
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": second, "new_page": true})).await.is_error);
+        // `window.open('popup.html'); location = 'https://…'`: the opener has gone to the web before the popup is
+        // attached to.
+        fake.hold("Target.attachToTarget");
+        let target = fake.opened("T0", &first.replace("first.html", "popup.html"));
+        fake.event(json!({"method": "Page.frameNavigated", "sessionId": opener,
+                          "params": {"frame": {"id": "F", "url": "https://example.com/"}}}));
+        sync(&b).await;
+        // While the attach is not answered, the file pages are not read already.
+        let o = call(&b, &ctx, "browser_snapshot", json!({})).await;
+        assert!(o.is_error && o.text.contains("share their storage"), "{o:?}");
+        fake.pass("Target.attachToTarget");
+        for _ in 0..500 {
+            if b.of_target(&target).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let popup = b.of_target(&target).expect("attached");
+        let n = b.number_of(&popup).expect("listed");
+        let o = call(&b, &ctx, "browser_select_page", json!({"page": n})).await;
+        assert!(o.text.contains("opened by a page that is not on the web"), "{o:?}");
+        let o = call(&b, &ctx, "browser_snapshot", json!({})).await;
+        assert!(o.is_error && o.text.contains("opened by a page that is not on the web"), "{o:?}");
+        let o = call(&b, &ctx, "browser_select_page", json!({"page": 2})).await;
+        assert!(o.text.contains("share their storage") && !o.text.contains("second.html"), "{o:?}");
+        // The opener is on the web now: it is read.
+        let o = call(&b, &ctx, "browser_select_page", json!({"page": 1})).await;
+        assert!(o.text.starts_with("Page 1 is at https://example.com/"), "{o:?}");
+    }
+
+    #[tokio::test]
+    async fn each_session_sharing_a_browser_judges_what_its_pages_loaded_by_its_own_folders() {
+        let (fake, b, dir, ctx) = with_fake().await;
+        let page = dir.path().join("page.html");
+        std::fs::write(&page, "<img src=\"p.png\">").expect("write");
+        let page = url::Url::from_file_path(page.canonicalize().expect("real")).expect("url").to_string();
+        // Another session in the same folder (the browser is the profile's), which added a folder of its own.
+        let extra = tempfile::tempdir().expect("temp");
+        let mut wide = ctx.clone();
+        wide.workspace = Arc::new(ca_workspace::Workspace::open(ctx.workspace.cwd(), &[]).expect("workspace"));
+        let added = wide.workspace.add_folder(extra.path()).expect("added");
+        std::fs::write(added.join("p.png"), crate::browser::fake::PNG).expect("write");
+        let picture = url::Url::from_file_path(added.join("p.png")).expect("url").to_string();
+        assert!(!call(&b, &wide, "browser_open", json!({"url": page})).await.is_error);
+        let session = fake.session_at(&page).expect("session");
+        fake.event(json!({"method": "Network.requestWillBeSent", "sessionId": session,
+                          "params": {"requestId": "R-p", "type": "Image",
+                                     "request": {"method": "GET", "url": picture, "headers": {}}}}));
+        sync(&b).await;
+        // The picture is the wider session's to read: it reads the page.
+        assert!(!call(&b, &wide, "browser_snapshot", json!({})).await.is_error);
+        // The other has looked at nothing yet: it judges the picture by its own folders, and reads nothing.
+        let o = call(&b, &ctx, "browser_snapshot", json!({})).await;
+        assert!(o.is_error && o.text.contains("outside the folders"), "{o:?}");
+        let o = call(&b, &ctx, "browser_console", json!({})).await;
+        assert!(o.is_error && o.text.contains("outside the folders"), "{o:?}");
+        assert!(!call(&b, &wide, "browser_snapshot", json!({})).await.is_error);
+        // The folder taken out, the wider session looks at every file again.
+        assert!(wide.workspace.remove_folder(&added));
+        let o = call(&b, &wide, "browser_snapshot", json!({})).await;
+        assert!(o.is_error && o.text.contains("outside the folders"), "{o:?}");
+    }
+
+    #[tokio::test]
+    async fn the_storage_file_pages_share_is_cleared_another_way_when_the_first_is_not_taken() {
+        let (fake, b, dir, ctx) = with_fake().await;
+        let page = dir.path().join("page.html");
+        std::fs::write(&page, "<p>page</p>").expect("write");
+        let page = url::Url::from_file_path(page.canonicalize().expect("real")).expect("url").to_string();
+        fake.refuse("Storage.clearDataForOrigin");
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": page})).await.is_error);
+        assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);
+        assert_eq!(
+            fake.of("Storage.clearDataForStorageKey"),
+            [json!({"storageKey": "file:///", "storageTypes": "all"})]
+        );
+        b.shut().await;
+        // Neither taken: no page that is not on the web is read in that browser, a web page is.
+        fake.refuse("Storage.clearDataForStorageKey");
+        let o = call(&b, &ctx, "browser_open", json!({"url": page})).await;
+        assert!(o.is_error && o.text.contains("could not be cleared"), "{o:?}");
+        let o = call(&b, &ctx, "browser_open", json!({"url": "https://example.com/", "new_page": true})).await;
+        assert!(!o.is_error, "{o:?}");
+        assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_loaded_again_is_judged_again_by_where_its_path_leads_now() {
+        let (fake, b, dir, ctx) = with_fake().await;
+        let page = dir.path().join("page.html");
+        std::fs::write(&page, "<img src=\"p.png\">").expect("write");
+        let page = url::Url::from_file_path(page.canonicalize().expect("real")).expect("url").to_string();
+        let root = dir.path().canonicalize().expect("real");
+        std::fs::write(root.join("inside.png"), crate::browser::fake::PNG).expect("write");
+        std::os::unix::fs::symlink(root.join("inside.png"), root.join("p.png")).expect("link");
+        let picture = url::Url::from_file_path(root.join("p.png")).expect("url").to_string();
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": page})).await.is_error);
+        let session = fake.session_at(&page).expect("session");
+        let load = || {
+            fake.event(json!({"method": "Network.requestWillBeSent", "sessionId": session,
+                              "params": {"requestId": "R-p", "type": "Image",
+                                         "request": {"method": "GET", "url": picture, "headers": {}}}}));
+        };
+        load();
+        sync(&b).await;
+        assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);
+        // The link taken outside the workspace, and the picture loaded again.
+        let elsewhere = tempfile::tempdir().expect("temp");
+        std::fs::write(elsewhere.path().join("secret.png"), crate::browser::fake::PNG).expect("write");
+        std::fs::remove_file(root.join("p.png")).expect("unlink");
+        std::os::unix::fs::symlink(elsewhere.path().join("secret.png"), root.join("p.png")).expect("link");
+        load();
+        sync(&b).await;
+        let o = call(&b, &ctx, "browser_snapshot", json!({})).await;
+        assert!(o.is_error && o.text.contains("outside the folders"), "{o:?}");
+    }
+
+    #[tokio::test]
+    async fn a_web_pages_popup_is_read_though_it_stays_blank() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await.is_error);
+        // `window.open('')`, written into by its opener (a print preview): it can load no file.
+        let (n, _) = opened(&fake, &b, "T0", "about:blank").await;
+        let o = call(&b, &ctx, "browser_select_page", json!({"page": n})).await;
+        assert!(o.text.starts_with(&format!("Page {n} is at about:blank")), "{o:?}");
+        assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);
+        assert!(!call(&b, &ctx, "browser_select_page", json!({"page": 1})).await.text.contains("not read"));
+        // One whose opener is not known (closed, or never seen) is not.
+        let (n, _) = opened(&fake, &b, "T-gone", "about:blank").await;
+        let o = call(&b, &ctx, "browser_select_page", json!({"page": n})).await;
+        assert!(o.text.contains("opened by a page that is not on the web"), "{o:?}");
     }
 
     #[tokio::test]
@@ -2023,6 +2682,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_pages_own_address_is_said_without_what_signs_in_and_asked_about_whole() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        let signed = "https://app.example/cb?code=placeholder-6&state=s#access_token=placeholder-7";
+        let o = call(&b, &ctx, "browser_open", json!({"url": signed})).await;
+        assert!(
+            o.text.starts_with("Page 1 is at https://app.example/cb?code=(hidden)&state=s#access_token=(hidden) "),
+            "{}",
+            o.text
+        );
+        for name in ["browser_pages", "browser_snapshot", "browser_screenshot"] {
+            let o = call(&b, &ctx, name, json!({})).await;
+            assert!(!o.is_error && !o.text.contains("placeholder-"), "{name}: {}", o.text);
+        }
+        // The question and a kept rule read it whole.
+        let snap = tool(&b, "browser_snapshot");
+        assert_eq!(snap.subject(&snap.given(json!({}))), signed);
+        // What the page downloads is refused, once for the browser.
+        assert_eq!(fake.of("Browser.setDownloadBehavior"), [json!({"behavior": "deny"})]);
+    }
+
+    #[tokio::test]
     async fn the_browser_turned_off_is_ended_and_refuses_until_it_is_on_again() {
         let (_fake, b, _d, ctx) = with_fake().await;
         call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
@@ -2111,6 +2791,9 @@ mod tests {
         assert!(!b.now().running);
     }
 
+    // The command is a POSIX shell's printf: a coloured address is read on every system by
+    // a_printed_address_is_found_in_coloured_output, and a port is waited for by the test after this one.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_dev_server_a_command_printed_is_opened_without_its_address_and_waited_for() {
         let (fake, b, _d, mut ctx) = with_fake().await;
@@ -2132,6 +2815,18 @@ mod tests {
         assert_eq!(given["url"], format!("http://localhost:{port}/"));
         assert_eq!(open.subject(&given), format!("http://localhost:{port}/"));
         let o = open.run(given, &ctx).await;
+        assert!(!o.is_error, "{o:?}");
+        assert_eq!(fake.of("Page.navigate")[0]["url"], format!("http://localhost:{port}/"));
+        drop(listener);
+    }
+
+    #[tokio::test]
+    async fn a_server_on_one_of_localhosts_addresses_is_found_there_and_a_port_nobody_listens_on_is_said() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        // A server on 127.0.0.1 only, opened as localhost (which is ::1 first on Windows).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let o = call(&b, &ctx, "browser_open", json!({"url": format!("http://localhost:{port}/")})).await;
         assert!(!o.is_error, "{o:?}");
         assert_eq!(fake.of("Page.navigate")[0]["url"], format!("http://localhost:{port}/"));
         drop(listener);
@@ -2162,11 +2857,34 @@ mod tests {
     }
 
     #[test]
+    fn an_address_without_its_scheme_gets_one_and_a_whole_path_is_a_file() {
+        assert_eq!(with_scheme("localhost:3000/a"), "http://localhost:3000/a");
+        assert_eq!(with_scheme("example.com"), "https://example.com");
+        assert_eq!(with_scheme("/srv/app/index.html#top"), "file:///srv/app/index.html#top");
+        #[cfg(windows)]
+        {
+            assert_eq!(with_scheme(r"C:\proj\index.html"), "file:///C:/proj/index.html");
+            assert_eq!(with_scheme("C:/proj/my page.html"), "file:///C:/proj/my%20page.html");
+        }
+    }
+
+    #[test]
     fn keys_are_known_by_their_names() {
         assert_eq!(key_of("Enter"), Some(("Enter".into(), "Enter".into(), 13, Some("\r".into()))));
         assert_eq!(key_of("a"), Some(("a".into(), "KeyA".into(), 65, Some("a".into()))));
         assert_eq!(key_of("F5").map(|k| k.2), Some(116));
         assert_eq!(key_of("down").map(|k| k.0), Some("ArrowDown".into()));
         assert_eq!(key_of("Bogus"), None);
+    }
+
+    #[test]
+    fn a_shortcut_on_macos_carries_its_editing_command() {
+        let down = |name: &str, bits: u64, mac: bool| key_event_on(name, bits, true, mac).expect("a key");
+        // Command+A selects all there: the system's own binding, which a key sent through the protocol does not reach.
+        assert_eq!(down("a", 4, true)["commands"], json!(["selectAll"]));
+        assert_eq!(down("z", 4 | 8, true)["commands"], json!(["redo"]));
+        assert_eq!(down("a", 4, false).get("commands"), None);
+        assert_eq!(down("a", 2, true).get("commands"), None);
+        assert_eq!(key_event_on("a", 4, false, true).expect("up").get("commands"), None);
     }
 }

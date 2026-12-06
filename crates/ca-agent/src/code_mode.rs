@@ -242,9 +242,11 @@ pub fn offered(mode: ToolMode, tools: &[Arc<dyn Tool>], deferred: &[Arc<dyn Tool
     }
 }
 
-/// Whether `load_tools` is offered: only while the listed tools are the model's to call.
-pub fn loads(mode: ToolMode, tools: &[Arc<dyn Tool>], deferred: &[Arc<dyn Tool>]) -> bool {
-    !deferred.is_empty() && !(mode == ToolMode::Code && tools.iter().any(|t| t.def().name == RUN_CODE))
+/// The listed tools `load_tools` loads for the model to call: as code, Code Arena's own only (a program calls the
+/// servers' as they are); `load_tools` is offered while there is one.
+pub fn loadable<'a>(mode: ToolMode, tools: &[Arc<dyn Tool>], deferred: &'a [Arc<dyn Tool>]) -> Vec<&'a Arc<dyn Tool>> {
+    let as_code = mode == ToolMode::Code && tools.iter().any(|t| t.def().name == RUN_CODE);
+    deferred.iter().filter(|t| !(as_code && programmed(t.as_ref()))).collect()
 }
 
 /// The servers' tools as a program calls them: each with its parameters (the required ones first) and the first
@@ -2421,9 +2423,13 @@ mod tests {
         // calls them itself.
         assert_eq!(names(&offered(ToolMode::Code, &tools(false), &[])).len(), 3);
         let listed: Vec<Arc<dyn Tool>> = vec![Arc::new(Fake { name: "deep", group: "x" })];
-        assert!(!loads(ToolMode::Code, &t, &listed));
-        assert!(loads(ToolMode::Both, &t, &listed));
-        assert!(!loads(ToolMode::Both, &t, &[]));
+        let loads = |mode, listed: &[Arc<dyn Tool>]| !loadable(mode, &t, listed).is_empty();
+        assert!(!loads(ToolMode::Code, &listed));
+        assert!(loads(ToolMode::Both, &listed));
+        assert!(!loads(ToolMode::Both, &[]));
+        // Code Arena's own listed tools (the browser's) are loaded for the model as code too.
+        let own: Vec<Arc<dyn Tool>> = vec![Arc::new(Fake { name: "browser_open", group: OWN })];
+        assert!(loads(ToolMode::Code, &own));
     }
 
     #[test]

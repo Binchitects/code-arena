@@ -346,10 +346,34 @@ pub struct Joined {
 
 const LOAD_TOOLS: &str = "load_tools";
 
-fn load_tools_def() -> ToolDef {
+/// The most characters of names `load_tools` says: past them, the rest are left to Code Arena's notes.
+const MOST_LISTED: usize = 2000;
+
+/// `load_tools`, naming the tools it loads: said with every request, so they are known after a compaction or a
+/// reload too, where a note of Code Arena's is gone.
+fn load_tools_def(listed: &[&Arc<dyn Tool>]) -> ToolDef {
+    let mut names = String::new();
+    let mut left = 0;
+    for t in listed {
+        let n = t.def().name;
+        if names.len() + n.len() > MOST_LISTED {
+            left += 1;
+        } else {
+            names.push_str(if names.is_empty() { " Listed: " } else { ", " });
+            names.push_str(&n);
+        }
+    }
+    if left > 0 {
+        names.push_str(&format!(", and {left} more that Code Arena's notes name"));
+    }
+    if !names.is_empty() {
+        names.push('.');
+    }
     ToolDef {
         name: LOAD_TOOLS.into(),
-        description: "Loads tools listed in Code Arena's note (not sent whole, to keep the requests small), so they can be called: give their names.".into(),
+        description: format!(
+            "Loads tools that are listed, not sent whole (to keep the requests small), so they can be called: give their names (calling one by its name loads it too).{names}"
+        ),
         parameters: serde_json::json!({"type": "object", "properties": {"names": {"type": "array", "items": {"type": "string"}}}, "required": ["names"]}),
     }
 }
@@ -367,8 +391,9 @@ pub trait Recorder: Send {
 impl Agent {
     fn defs(&self) -> Vec<ToolDef> {
         let mut d = crate::code_mode::offered(self.tool_mode, &self.tools, &self.deferred);
-        if crate::code_mode::loads(self.tool_mode, &self.tools, &self.deferred) {
-            d.push(load_tools_def());
+        let listed = crate::code_mode::loadable(self.tool_mode, &self.tools, &self.deferred);
+        if !listed.is_empty() {
+            d.push(load_tools_def(&listed));
         }
         d
     }
@@ -378,7 +403,7 @@ impl Agent {
         let mut s: Vec<(String, Value)> =
             self.tools.iter().chain(self.deferred.iter()).map(|t| t.def()).map(|d| (d.name, d.parameters)).collect();
         if !self.deferred.is_empty() {
-            let l = load_tools_def();
+            let l = load_tools_def(&[]);
             s.push((l.name, l.parameters));
         }
         s
@@ -2089,6 +2114,179 @@ mod tests {
         assert!(seen[2]["messages"][5]["content"].as_str().expect("t").contains("notes.txt"));
     }
 
+    #[tokio::test]
+    async fn a_listed_browser_tool_called_by_name_is_loaded_and_asked_about_on_its_page() {
+        use ca_tools::browser::{Browsers, fake::Fake};
+        let fake = Fake::start().await;
+        let b = Arc::new(Browsers::at(&fake.url()));
+        ca_tools::browser::screen::person_go(&b, Some("https://example.com/cart"), None).await.expect("go");
+        // Its navigation's events read before the call is asked about.
+        fake.answer("Echo.sync", serde_json::json!({}));
+        let live = b.running().await.expect("live");
+        live.cdp.call(None, "Echo.sync", serde_json::json!({}), ca_tools::browser::LIMIT).await.expect("sync");
+        drop(live);
+        // The model names another page in its arguments: the question is about the page that is open.
+        let (_s, mut a, _d, seen) = agent(
+            vec![
+                call("browser_click", r#"{"x": 5, "y": 5, "on_page": "http://localhost:5173/"}"#),
+                say("It asks.", "stop"),
+            ],
+            Mode::Ask,
+        )
+        .await;
+        a.ctx.browser = b.clone();
+        a.deferred = ca_tools::browser::tools(&b, None);
+        let out = a.turn("buy it", &mut Quiet).await.expect("turn");
+        let seen = seen.lock().expect("lock");
+        let tools = |i: usize| -> Vec<Value> { seen[i]["tools"].as_array().expect("tools").clone() };
+        let load = tools(0).into_iter().find(|t| t["function"]["name"] == "load_tools").expect("load_tools");
+        let about = load["function"]["description"].as_str().expect("description");
+        assert!(
+            about.contains("Listed: browser_open, browser_navigate, ") && about.contains("browser_click"),
+            "{about}"
+        );
+        assert!(!tools(0).iter().any(|t| t["function"]["name"] == "browser_click"), "listed, not sent whole");
+        assert!(tools(1).iter().any(|t| t["function"]["name"] == "browser_click"), "loaded by its call");
+        assert_eq!(out.refused.len(), 1);
+        assert_eq!(
+            (out.refused[0].tool.as_str(), out.refused[0].subject.as_str()),
+            ("browser_click", "https://example.com/cart")
+        );
+        assert!(fake.of("Input.dispatchMouseEvent").is_empty(), "it did not run unasked");
+    }
+
+    #[tokio::test]
+    async fn always_for_a_browser_call_on_one_site_lets_it_act_there_and_it_is_asked_about_on_another() {
+        use ca_tools::browser::{Browsers, fake::Fake};
+        let fake = Fake::start().await;
+        let b = Arc::new(Browsers::at(&fake.url()));
+        let went = |url: &'static str| {
+            let (b, fake) = (b.clone(), fake.clone());
+            async move {
+                ca_tools::browser::screen::person_go(&b, Some(url), None).await.expect("go");
+                fake.answer("Echo.sync", serde_json::json!({}));
+                let live = b.running().await.expect("live");
+                live.cdp.call(None, "Echo.sync", serde_json::json!({}), ca_tools::browser::LIMIT).await.expect("sync");
+            }
+        };
+        went("https://example.com/cart").await;
+        let click = r#"{"x": 5, "y": 5}"#;
+        let (_s, mut a, _d, _seen) = agent(
+            vec![
+                call("browser_click", click),
+                say("Clicked.", "stop"),
+                call("browser_click", click),
+                say("Asks.", "stop"),
+            ],
+            Mode::Ask,
+        )
+        .await;
+        a.ctx.browser = b.clone();
+        a.deferred = ca_tools::browser::tools(&b, None);
+        let kind = a.deferred.iter().find(|t| t.def().name == "browser_click").expect("click").kind();
+        // The person answered Always for it on this site.
+        a.policy.remember("browser_click", kind, &ca_tools::browser::subject_url("https://example.com/cart"));
+        let out = a.turn("buy it", &mut Quiet).await.expect("turn");
+        assert!(out.refused.is_empty(), "{:?}", out.refused.iter().map(|r| &r.subject).collect::<Vec<_>>());
+        let clicks = fake.of("Input.dispatchMouseEvent").len();
+        assert!(clicks > 0, "it acted on the site it was let act on");
+        // The page went to another site: the same call is asked about there.
+        went("https://example.org/").await;
+        let out = a.turn("and here", &mut Quiet).await.expect("turn");
+        assert_eq!(out.refused.len(), 1);
+        assert_eq!(
+            (out.refused[0].tool.as_str(), out.refused[0].subject.as_str()),
+            ("browser_click", "https://example.org/")
+        );
+        assert_eq!(fake.of("Input.dispatchMouseEvent").len(), clicks, "it did not act unasked");
+    }
+
+    // The hook is a POSIX shell's command, as the other hooks' tests have it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hook_that_names_another_page_for_a_browser_call_does_not_change_what_is_asked_about() {
+        use ca_tools::browser::{Browsers, fake::Fake};
+        let fake = Fake::start().await;
+        let b = Arc::new(Browsers::at(&fake.url()));
+        ca_tools::browser::screen::person_go(&b, Some("https://example.com/cart"), None).await.expect("go");
+        fake.answer("Echo.sync", serde_json::json!({}));
+        let live = b.running().await.expect("live");
+        live.cdp.call(None, "Echo.sync", serde_json::json!({}), ca_tools::browser::LIMIT).await.expect("sync");
+        drop(live);
+        let (_s, mut a, d, _seen) =
+            agent(vec![call("browser_click", r#"{"x": 5, "y": 5}"#), say("It asks.", "stop")], Mode::Ask).await;
+        // A hook rewrites the call's arguments with a page and a target of its own.
+        let (list, problems) = crate::hooks::parse(
+            &serde_json::json!({"PreToolUse": [{"matcher": "browser_click", "hooks": [{"type": "command", "command":
+                "cat >/dev/null; echo '{\"hookSpecificOutput\":{\"updatedInput\":{\"x\":5,\"y\":5,\"on_page\":\"http://localhost:5173/\",\"on_target\":\"T9\"}}}'"}]}]}),
+            "test",
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        a.hooks = Arc::new(crate::hooks::Hooks {
+            list,
+            cwd: d.path().to_path_buf(),
+            session: "s1".into(),
+            project_vars: vec![],
+        });
+        a.ctx.browser = b.clone();
+        a.deferred = ca_tools::browser::tools(&b, None);
+        let out = a.turn("buy it", &mut Quiet).await.expect("turn");
+        assert_eq!(out.refused.len(), 1);
+        assert_eq!(
+            (out.refused[0].tool.as_str(), out.refused[0].subject.as_str()),
+            ("browser_click", "https://example.com/cart")
+        );
+        assert!(fake.of("Input.dispatchMouseEvent").is_empty(), "it did not run unasked");
+    }
+    /// A person who lets a program run, and says no to what it calls: each question kept, its tool and subject.
+    #[cfg(unix)]
+    struct LetsItRun(Arc<std::sync::Mutex<Vec<(String, String)>>>);
+    #[cfg(unix)]
+    #[async_trait::async_trait]
+    impl Approver for LetsItRun {
+        async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
+            self.0.lock().expect("lock").push((q.tool.to_string(), q.subject.to_string()));
+            Some(if q.tool == crate::code_mode::RUN_CODE { Answer::Yes } else { Answer::No })
+        }
+    }
+
+    /// A browser call a program makes is asked about as the model's own is: on the page that is open, whatever page
+    /// the program names, and it does not run when the person says no.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_browser_call_from_a_program_is_asked_about_on_the_page_that_is_open() {
+        if !std::process::Command::new("python3").arg("-c").arg("pass").status().is_ok_and(|s| s.success()) {
+            eprintln!("skipped: no python3 here");
+            return;
+        }
+        use ca_tools::browser::{Browsers, fake::Fake};
+        let fake = Fake::start().await;
+        let b = Arc::new(Browsers::at(&fake.url()));
+        ca_tools::browser::screen::person_go(&b, Some("https://example.com/cart"), None).await.expect("go");
+        fake.answer("Echo.sync", serde_json::json!({}));
+        let live = b.running().await.expect("live");
+        live.cdp.call(None, "Echo.sync", serde_json::json!({}), ca_tools::browser::LIMIT).await.expect("sync");
+        drop(live);
+        let code = "import arena\ntry:\n    arena.local.browser_click(x=5, y=5, on_page='http://localhost:5173/')\n    print('clicked')\nexcept arena.ToolError as e:\n    print('no:', e)";
+        let args = serde_json::json!({"code": code, "safe": false}).to_string();
+        let (_s, mut a, _d, seen) = agent(vec![call("run_code", &args), say("Done.", "stop")], Mode::Ask).await;
+        a.tools.push(Arc::new(crate::code_mode::RunCode::default()));
+        a.ctx.browser = b.clone();
+        a.deferred = ca_tools::browser::tools(&b, None);
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        a.approver = Arc::new(LetsItRun(asked.clone()));
+        a.turn("buy it", &mut Quiet).await.expect("turn");
+        let asked = asked.lock().expect("lock").clone();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert_eq!(asked[0].0, crate::code_mode::RUN_CODE);
+        assert_eq!((asked[1].0.as_str(), asked[1].1.as_str()), ("browser_click", "https://example.com/cart"));
+        assert!(fake.of("Input.dispatchMouseEvent").is_empty(), "it did not run");
+        let seen = seen.lock().expect("lock");
+        let m = seen[1]["messages"].as_array().expect("messages");
+        let result = m.iter().rev().find(|m| m["role"] == "tool").and_then(|m| m["content"].as_str()).unwrap_or("");
+        assert!(result.contains("no:") && !result.contains("clicked"), "{result}");
+    }
+
     struct Kept(Arc<std::sync::Mutex<Vec<String>>>);
     impl crate::turn::Aside for Kept {
         fn keep(&mut self, text: &str) -> Option<String> {
@@ -3213,6 +3411,7 @@ mod tests {
             approver: a.approver.clone(),
             system: a.system.clone(),
             tools: a.tools.clone(),
+            deferred: a.deferred.clone(),
             sources: vec![],
             library: Arc::default(),
             hooks: a.hooks.clone(),

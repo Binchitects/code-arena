@@ -37,6 +37,8 @@ struct State {
     held: HashSet<String>,
     waiting: Vec<(u64, Option<String>, String, Value)>,
     answers: HashMap<String, Value>,
+    /// Methods that fail, whatever they are asked.
+    refused: HashSet<String>,
     clients: Vec<mpsc::UnboundedSender<Message>>,
     next: u64,
     /// The pages: target id, session id, url, title, and history (urls) with the place in it.
@@ -119,16 +121,18 @@ impl Fake {
         held(&self.state).held.insert(method.to_string());
     }
 
+    /// Its answers held back are given: the one [`Fake::answer`] set for it, else its parameters.
     pub fn release(&self, method: &str) {
-        let (waiting, clients) = {
+        let (waiting, clients, set) = {
             let mut s = held(&self.state);
             s.held.remove(method);
             let (now, later): (Vec<_>, Vec<_>) = s.waiting.drain(..).partition(|(_, _, m, _)| m == method);
             s.waiting = later;
-            (now, s.clients.clone())
+            (now, s.clients.clone(), s.answers.get(method).cloned())
         };
         for (id, session, m, params) in waiting {
-            let mut a = json!({"id": id, "result": {"echo": params, "method": m}});
+            let result = set.clone().unwrap_or_else(|| json!({"echo": params, "method": m}));
+            let mut a = json!({"id": id, "result": result});
             if let Some(s) = session {
                 a["sessionId"] = json!(s);
             }
@@ -136,6 +140,29 @@ impl Fake {
                 let _ = c.send(Message::text(a.to_string()));
             }
         }
+    }
+
+    /// Its answers held back are given as they would have been, with the events they bring.
+    pub fn pass(&self, method: &str) {
+        let (sends, clients) = {
+            let mut s = held(&self.state);
+            s.held.remove(method);
+            let (now, later): (Vec<_>, Vec<_>) = s.waiting.drain(..).partition(|(_, _, m, _)| m == method);
+            s.waiting = later;
+            let sends: Vec<Value> =
+                now.into_iter().flat_map(|(id, session, m, params)| respond(&mut s, id, m, params, session)).collect();
+            (sends, s.clients.clone())
+        };
+        for a in sends {
+            for c in &clients {
+                let _ = c.send(Message::text(a.to_string()));
+            }
+        }
+    }
+
+    /// This method fails from now on.
+    pub fn refuse(&self, method: &str) {
+        held(&self.state).refused.insert(method.to_string());
     }
 
     /// This method answers with this result from now on.
@@ -148,6 +175,26 @@ impl Fake {
         for c in held(&self.state).clients.iter() {
             let _ = c.send(Message::text(v.to_string()));
         }
+    }
+
+    /// A page another opened (`window.open`) at this address, already loaded when it is told of: its target.
+    pub fn opened(&self, opener: &str, url: &str) -> String {
+        let target = {
+            let mut s = held(&self.state);
+            s.next += 1;
+            let target = format!("T{}", s.next);
+            s.pages.push(FakePage {
+                target: target.clone(),
+                session: None,
+                url: url.to_string(),
+                history: vec![url.to_string()],
+                at: 0,
+            });
+            target
+        };
+        self.event(json!({"method": "Target.targetCreated", "params": {"targetInfo": {"targetId": target,
+                          "type": "page", "url": url, "openerId": opener}}}));
+        target
     }
 
     /// The connections closed.
@@ -201,6 +248,11 @@ fn answer(st: &Mutex<State>, v: &Value) -> Vec<Value> {
         s.waiting.push((id, session, method, params));
         return vec![];
     }
+    respond(&mut s, id, method, params, session)
+}
+
+/// The fake's answer to a call, then the events it brings.
+fn respond(s: &mut State, id: u64, method: String, params: Value, session: Option<String>) -> Vec<Value> {
     let mut events: Vec<Value> = vec![];
     let ev = |m: &str, p: Value, sess: &Option<String>| {
         let mut e = json!({"method": m, "params": p});
@@ -210,7 +262,9 @@ fn answer(st: &Mutex<State>, v: &Value) -> Vec<Value> {
         e
     };
     let page_of = |s: &State, sess: &Option<String>| s.pages.iter().position(|p| p.session == *sess);
-    let result: Result<Value, String> = if let Some(a) = s.answers.get(&method) {
+    let result: Result<Value, String> = if s.refused.contains(&method) {
+        Err(format!("{method} is not taken"))
+    } else if let Some(a) = s.answers.get(&method) {
         Ok(a.clone())
     } else if method.starts_with("Echo.") {
         Ok(json!({"echo": params}))
@@ -252,7 +306,7 @@ fn answer(st: &Mutex<State>, v: &Value) -> Vec<Value> {
                 events.push(ev("Target.targetDestroyed", json!({"targetId": t}), &None));
                 Ok(json!({"success": true}))
             }
-            "Page.navigate" | "Page.reload" | "Page.navigateToHistoryEntry" => match page_of(&s, &session) {
+            "Page.navigate" | "Page.reload" | "Page.navigateToHistoryEntry" => match page_of(s, &session) {
                 Some(i) => {
                     let p = &mut s.pages[i];
                     match method.as_str() {
@@ -302,7 +356,11 @@ fn answer(st: &Mutex<State>, v: &Value) -> Vec<Value> {
                 }
                 None => Err("no page".into()),
             },
-            "Page.getNavigationHistory" => match page_of(&s, &session) {
+            "Page.getFrameTree" => match page_of(s, &session) {
+                Some(i) => Ok(json!({"frameTree": {"frame": {"id": "F", "url": s.pages[i].url}, "childFrames": []}})),
+                None => Err("no page".into()),
+            },
+            "Page.getNavigationHistory" => match page_of(s, &session) {
                 Some(i) => {
                     let p = &s.pages[i];
                     Ok(json!({"currentIndex": p.at, "entries": p.history.iter().enumerate()
@@ -354,7 +412,7 @@ fn answer(st: &Mutex<State>, v: &Value) -> Vec<Value> {
                     .iter()
                     .filter(|c| c.method == "Page.startScreencast" || c.method == "Page.screencastFrameAck")
                     .count();
-                let url = page_of(&s, &session).map(|i| s.pages[i].url.clone()).unwrap_or_default();
+                let url = page_of(s, &session).map(|i| s.pages[i].url.clone()).unwrap_or_default();
                 events.push(ev(
                     "Page.screencastFrame",
                     json!({"data": base64::engine::general_purpose::STANDARD.encode(PNG), "sessionId": n,

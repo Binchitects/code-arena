@@ -77,23 +77,38 @@ pub fn header(name: &str, value: &str) -> String {
     }
 }
 
-/// An address with the values of its query parameters named as a secret (or an OAuth `code`) hidden; the rest as
-/// it was.
+/// An address with the values of its query parameters named as a secret (or an OAuth `code`) hidden, and those of
+/// its fragment's (`#access_token=…`, a route's `#/reset?token=…`); the rest as it was.
 pub fn address(url: &str) -> String {
     let (head, fragment) = match url.find('#') {
-        Some(at) => url.split_at(at),
-        None => (url, ""),
+        Some(at) => (&url[..at], Some(&url[at + 1..])),
+        None => (url, None),
     };
-    let Some((base, query)) = head.split_once('?') else { return url.to_string() };
-    let query = query
+    let mut out = match head.split_once('?') {
+        Some((base, query)) => format!("{base}?{}", parameters(query)),
+        None => head.to_string(),
+    };
+    if let Some(f) = fragment {
+        out.push('#');
+        match f.split_once('?') {
+            Some((route, query)) => out.push_str(&format!("{route}?{}", parameters(query))),
+            None if f.contains('=') => out.push_str(&parameters(f)),
+            None => out.push_str(f),
+        }
+    }
+    out
+}
+
+/// `a=1&token=2` with the values of the parameters named as a secret (or an OAuth `code`) hidden.
+fn parameters(query: &str) -> String {
+    query
         .split('&')
         .map(|pair| match pair.split_once('=') {
             Some((k, _)) if secret_name(k) || bare(k) == "code" => format!("{k}={HIDDEN}"),
             _ => pair.to_string(),
         })
         .collect::<Vec<_>>()
-        .join("&");
-    format!("{base}?{query}{fragment}")
+        .join("&")
 }
 
 /// A JSON value with the fields `secret` names hidden whole, at any depth: whether one was.
@@ -282,10 +297,17 @@ mod tests {
             address("https://app.example/callback?code=placeholder-q&state=xyz"),
             "https://app.example/callback?code=(hidden)&state=xyz"
         );
-        for plain in
-            ["https://example.com/", "https://example.com/a?q=shoes&sort=asc", "https://example.com/#x?token=1"]
-        {
+        for plain in ["https://example.com/", "https://example.com/a?q=shoes&sort=asc", "https://example.com/#top"] {
             assert_eq!(address(plain), plain);
         }
+        // A fragment's too: an OAuth answer's, a route's.
+        assert_eq!(
+            address("https://app.example/cb#access_token=placeholder-r&state=xyz"),
+            "https://app.example/cb#access_token=(hidden)&state=xyz"
+        );
+        assert_eq!(
+            address("https://app.example/?a=1#/reset?token=placeholder-s&next=home"),
+            "https://app.example/?a=1#/reset?token=(hidden)&next=home"
+        );
     }
 }

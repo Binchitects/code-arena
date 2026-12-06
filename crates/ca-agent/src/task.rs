@@ -33,6 +33,8 @@ pub struct Crew {
     pub system: String,
     /// The tools a sub-agent may have (the session's, but `task` and `plan`).
     pub tools: Vec<Arc<dyn Tool>>,
+    /// The session's tools listed, not sent whole (the browser's): a sub-agent loads them as the session's agent does.
+    pub deferred: Vec<Arc<dyn Tool>>,
     pub sources: Vec<Source>,
     /// What `sources` held when the crew was made: the sub-agents `task` lists (no disk read per definition, which
     /// is built several times a step).
@@ -297,6 +299,16 @@ fn told(text: &str) -> String {
 
 const SUB_TOOLS_LEFT_OUT: &[&str] = &["task", "plan", "run_steps", "goal_check", crate::code_mode::RUN_CODE];
 
+/// The tools of a list a sub-agent is given (sent whole, or listed for it to load): the crew's, but those only the
+/// session's agent has, and only those its definition names when it names some.
+fn sub_tools(list: &[Arc<dyn Tool>], def: Option<&crate::library::SubAgent>) -> Vec<Arc<dyn Tool>> {
+    list.iter()
+        .filter(|t| !SUB_TOOLS_LEFT_OUT.contains(&t.def().name.as_str()))
+        .filter(|t| def.is_none_or(|d| d.tools.is_empty() || d.tools.iter().any(|n| *n == t.def().name)))
+        .cloned()
+        .collect()
+}
+
 #[async_trait::async_trait]
 impl Tool for TaskTool {
     fn def(&self) -> ToolDef {
@@ -362,13 +374,7 @@ impl Tool for TaskTool {
         let Ok(_slot) = self.at_once.clone().acquire_owned().await else {
             return Output::error("No sub-agent may start now.");
         };
-        let tools: Vec<Arc<dyn Tool>> = crew
-            .tools
-            .iter()
-            .filter(|t| !SUB_TOOLS_LEFT_OUT.contains(&t.def().name.as_str()))
-            .filter(|t| def.as_ref().is_none_or(|d| d.tools.is_empty() || d.tools.iter().any(|n| *n == t.def().name)))
-            .cloned()
-            .collect();
+        let (tools, deferred) = (sub_tools(&crew.tools, def.as_ref()), sub_tools(&crew.deferred, def.as_ref()));
         let system = format!(
             "{}\n\n# You are a sub-agent\n\nThe session's agent handed you one task; you work on it in a context of your own and report back. Do the task, then end with your report: what you found or did, with paths and lines, and what is left. Your report is all the session's agent sees of your work.{}",
             crew.system,
@@ -392,7 +398,7 @@ impl Tool for TaskTool {
             thinking: crew.thinking.clone(),
             max_tokens: None,
             tools,
-            deferred: vec![],
+            deferred,
             joins: None,
             ctx,
             policy: crew.policy.clone(),
@@ -431,7 +437,7 @@ impl Tool for TaskTool {
                 prompt: prompt.clone(),
                 tools: sub.tools.iter().map(|t| t.def().name).collect(),
                 model: sub.model.clone(),
-                edits: sub.tools.iter().any(|t| t.kind() != Kind::Read),
+                edits: sub.tools.iter().chain(sub.deferred.iter()).any(|t| t.kind() != Kind::Read),
                 mode: sub.policy.mode(),
                 stop: stop.clone(),
             }));
@@ -606,6 +612,7 @@ mod tests {
             approver: Arc::new(crate::NoAsking),
             system: "sys".into(),
             tools: vec![],
+            deferred: vec![],
             library: Arc::new(crate::library::load(&sources)),
             sources,
             hooks: Arc::default(),
@@ -624,6 +631,44 @@ mod tests {
             "{}",
             d.description
         );
+    }
+
+    struct Named(&'static str);
+
+    #[async_trait::async_trait]
+    impl Tool for Named {
+        fn def(&self) -> ToolDef {
+            ToolDef { name: self.0.into(), description: String::new(), parameters: serde_json::json!({}) }
+        }
+        fn kind(&self) -> Kind {
+            Kind::Read
+        }
+        fn subject(&self, _args: &Value) -> String {
+            String::new()
+        }
+        async fn run(&self, _args: Value, _ctx: &Context) -> Output {
+            Output::ok("")
+        }
+    }
+
+    #[test]
+    fn a_sub_agent_is_given_the_crews_listed_tools_as_it_is_given_its_others() {
+        let listed: Vec<Arc<dyn Tool>> =
+            vec![Arc::new(Named("browser_snapshot")), Arc::new(Named("browser_click")), Arc::new(Named("run_code"))];
+        let names = |l: Vec<Arc<dyn Tool>>| l.iter().map(|t| t.def().name).collect::<Vec<_>>();
+        // What only the session's agent has is left out.
+        assert_eq!(names(sub_tools(&listed, None)), ["browser_snapshot", "browser_click"]);
+        // A definition that names its tools has only those, sent whole or listed.
+        let def = crate::library::SubAgent {
+            name: "reader".into(),
+            description: String::new(),
+            tools: vec!["read_file".into(), "browser_snapshot".into(), "run_code".into()],
+            model: None,
+            instructions: String::new(),
+            path: Default::default(),
+            source: String::new(),
+        };
+        assert_eq!(names(sub_tools(&listed, Some(&def))), ["browser_snapshot"]);
     }
 
     #[tokio::test]

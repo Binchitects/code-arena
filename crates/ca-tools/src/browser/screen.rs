@@ -239,7 +239,8 @@ pub async fn person_input(b: &Browsers, m: &Value) {
             let (kind, button, clicks) = match m["event"].as_str().unwrap_or("") {
                 "down" => ("mousePressed", button, clicks),
                 "up" => ("mouseReleased", button, clicks),
-                _ => ("mouseMoved", "none", 0),
+                // With the button held, as a drag or a selection is.
+                _ => ("mouseMoved", m["button"].as_str().unwrap_or("none"), 0),
             };
             let mut e = super::tools::mouse(kind, x, y, button, clicks);
             e["modifiers"] = json!(bits);
@@ -396,6 +397,9 @@ mod tests {
         person_input(&b, &json!({"kind": "mouse", "event": "down", "x": 12.5, "y": 40, "clicks": 1})).await;
         person_input(&b, &json!({"kind": "mouse", "event": "up", "x": 12.5, "y": 40, "clicks": 1})).await;
         person_input(&b, &json!({"kind": "wheel", "x": 1, "y": 2, "dx": 0, "dy": 120})).await;
+        // A move with the button held drags; without, it hovers.
+        person_input(&b, &json!({"kind": "mouse", "event": "move", "x": 30, "y": 40, "button": "left"})).await;
+        person_input(&b, &json!({"kind": "mouse", "event": "move", "x": 31, "y": 40})).await;
         person_input(&b, &json!({"kind": "key", "event": "down", "key": "a", "modifiers": ["shift"]})).await;
         person_input(&b, &json!({"kind": "key", "event": "up", "key": "a"})).await;
         person_input(&b, &json!({"kind": "text", "text": "héllo"})).await;
@@ -407,6 +411,11 @@ mod tests {
         );
         assert_eq!(mouse[1]["type"], "mouseReleased");
         assert_eq!((mouse[2]["type"].as_str(), mouse[2]["deltaY"].as_f64()), (Some("mouseWheel"), Some(120.0)));
+        let moves: Vec<(&str, u64)> = mouse[3..5]
+            .iter()
+            .map(|m| (m["button"].as_str().unwrap_or(""), m["buttons"].as_u64().unwrap_or(9)))
+            .collect();
+        assert_eq!(moves, [("left", 1), ("none", 0)]);
         let keys = fake.of("Input.dispatchKeyEvent");
         assert_eq!(
             (keys[0]["type"].as_str(), keys[0]["text"].as_str(), keys[0]["modifiers"].as_u64()),

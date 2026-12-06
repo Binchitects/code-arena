@@ -72,6 +72,20 @@ async fn call(b: &Arc<Browsers>, ctx: &Context, name: &str, args: Value) -> crat
     o
 }
 
+/// The browser the tests drive. None here: they say they were skipped, unless `BROWSER_TESTS_REQUIRED` is set (CI on
+/// macOS, Windows and Linux x64, which have Chrome), where that fails them.
+fn chrome() -> Option<std::path::PathBuf> {
+    let found = find(None);
+    if found.is_none() {
+        assert!(
+            std::env::var("BROWSER_TESTS_REQUIRED").is_err(),
+            "no Chrome, Chromium, Edge or Brave is installed here, and BROWSER_TESTS_REQUIRED is set"
+        );
+        eprintln!("skipped: no Chrome, Chromium, Edge or Brave is installed here");
+    }
+    found
+}
+
 /// The uid a snapshot gives the first line that has these words.
 fn uid(snapshot: &str, words: &str) -> String {
     let line = snapshot.lines().find(|l| l.contains(words)).unwrap_or_else(|| panic!("no {words} in:\n{snapshot}"));
@@ -80,10 +94,7 @@ fn uid(snapshot: &str, words: &str) -> String {
 
 #[tokio::test]
 async fn the_tools_drive_a_real_chrome() {
-    let Some(program) = find(None) else {
-        eprintln!("skipped: no Chrome, Chromium, Edge or Brave is installed here");
-        return;
-    };
+    let Some(program) = chrome() else { return };
     eprintln!("driving {}", program.display());
     let (port, server) = serve().await;
     let home = format!("http://localhost:{port}/");
@@ -119,7 +130,9 @@ async fn the_tools_drive_a_real_chrome() {
     call(&b, &ctx, "browser_type", json!({"text": " more", "uid": email})).await;
     let value = call(&b, &ctx, "browser_eval", json!({"function": "() => email.value"})).await.text;
     assert_eq!(value, "\"a@b.c more\"");
-    call(&b, &ctx, "browser_press", json!({"key": "Control+a"})).await;
+    // Select all, as this system has it.
+    let all = if cfg!(target_os = "macos") { "Meta+a" } else { "Control+a" };
+    call(&b, &ctx, "browser_press", json!({"key": all})).await;
     call(&b, &ctx, "browser_press", json!({"key": "Backspace"})).await;
     assert_eq!(call(&b, &ctx, "browser_eval", json!({"function": "() => email.value"})).await.text, "\"\"");
     // A click that opens an alert is told so at once, and the alert is answered.
@@ -211,16 +224,103 @@ async fn the_tools_drive_a_real_chrome() {
     assert!(t.text.contains("First contentful paint: ") && t.text.contains("Cumulative layout shift:"), "{}", t.text);
     eprintln!("{}", t.text);
 
+    // A file page of the workspace that shows a file outside it in a frame: what shows the page refuses it.
+    let root = dir.path().canonicalize().expect("real");
+    let outside = root.parent().expect("parent").join(format!("elsewhere-{}.txt", std::process::id()));
+    std::fs::write(&outside, "not for the model").expect("write");
+    let name = outside.file_name().expect("name").to_string_lossy().into_owned();
+    std::fs::write(root.join("framed.html"), format!("<p>framed</p><iframe src=\"../{name}\"></iframe>"))
+        .expect("write");
+    let framed = url::Url::from_file_path(root.join("framed.html")).expect("url").to_string();
+    let tool = |n: &str| super::tools(&b, None).into_iter().find(|t| t.def().name == n).expect("tool");
+    let went = tool("browser_navigate").run(tool("browser_navigate").given(json!({"url": framed})), &ctx).await;
+    assert!(went.is_error && went.text.contains("outside the folders"), "{}", went.text);
+    let o = tool("browser_screenshot").run(tool("browser_screenshot").given(json!({})), &ctx).await;
+    assert!(o.is_error && o.text.contains("outside the folders"), "{}", o.text);
+    // Chrome told of the frame's document: nothing of the browser is read, nor gone on with, until it is closed.
+    let o = call(&b, &ctx, "browser_navigate", json!({"url": home})).await;
+    assert!(o.is_error && o.text.contains("outside the folders"), "{}", o.text);
+    let last = call(&b, &ctx, "browser_close", json!({})).await;
+    assert!(last.text.contains("the browser is closed too"), "{}", last.text);
+
+    // File pages share one storage: a page of the workspace writes to it.
+    std::fs::write(root.join("stores.html"), "<script>localStorage.setItem('k', 'kept')</script>").expect("write");
+    let stores = url::Url::from_file_path(root.join("stores.html")).expect("url").to_string();
+    assert!(!call(&b, &ctx, "browser_open", json!({"url": stores})).await.is_error);
+    let read = json!({"function": "() => String(localStorage.getItem('k'))"});
+    let o = call(&b, &ctx, "browser_eval", read.clone()).await;
+    assert!(!o.is_error && o.text.contains("kept"), "{}", o.text);
+    // What the browser asks as it starts, asked again: that storage is emptied (the browser read it, so it was
+    // there). The first way must be taken; the other, when this Chrome takes it, must empty it too.
+    let live = b.running().await.expect("live");
+    let session = b.held(None).expect("page").1.session.clone();
+    for (n, (method, key, value)) in super::CLEARS.iter().enumerate() {
+        let store = json!({"function": "() => localStorage.setItem('k', 'kept')"});
+        call(&b, &ctx, "browser_eval", store).await;
+        assert!(call(&b, &ctx, "browser_eval", read.clone()).await.text.contains("kept"));
+        let mut clear = json!({"storageTypes": "all"});
+        clear[*key] = json!(value);
+        let cleared = live.cdp.call(Some(&session), method, clear, super::LIMIT).await;
+        if n == 0 {
+            cleared.expect("cleared");
+        } else if cleared.is_err() {
+            continue;
+        }
+        let o = call(&b, &ctx, "browser_eval", read.clone()).await;
+        assert!(!o.is_error && o.text.contains("null"), "{method}: {}", o.text);
+    }
+    drop(live);
+    // One that loads the file as a script (a file of `KEY="value"` lines is one, its values the page's globals),
+    // shows what it read in its title, its console and a request, and goes to another document of the workspace
+    // with it in the address: Chrome tells of the request, and nothing of the browser is read.
+    std::fs::write(&outside, "KEY = \"not-for-the-model\"").expect("write");
+    let page = "<p>scripted</p><script src=\"../NAME\"></script><script>document.title = window.KEY; \
+                console.log(window.KEY); new Image().src = 'x.png?d=' + window.KEY; \
+                setTimeout(() => location.replace('after.html?d=' + window.KEY), 50)</script>";
+    std::fs::write(root.join("scripted.html"), page.replace("NAME", &name)).expect("write");
+    std::fs::write(root.join("after.html"), "<script>document.title = location.search</script>").expect("write");
+    let scripted = url::Url::from_file_path(root.join("scripted.html")).expect("url").to_string();
+    let went = call(&b, &ctx, "browser_open", json!({"url": scripted})).await;
+    assert!(went.is_error && went.text.contains("outside the folders"), "{}", went.text);
+    let asked = b.held(None).expect("page").1.state().requests.iter().any(|r| r.url.contains(&name));
+    assert!(asked, "Chrome did not tell of the script's request");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(b.now().url().is_some_and(|u| u.contains("after.html")), "{:?}", b.now().url());
+    for (n, args) in [
+        ("browser_snapshot", json!({})),
+        ("browser_eval", json!({"function": "() => window.KEY"})),
+        ("browser_console", json!({"all": true})),
+        ("browser_network", json!({"all": true})),
+        ("browser_pages", json!({})),
+        ("browser_select_page", json!({"page": 1})),
+        ("browser_navigate", json!({"action": "reload"})),
+        ("browser_open", json!({"url": home, "new_page": true})),
+    ] {
+        let o = call(&b, &ctx, n, args).await;
+        assert!(!o.text.contains("not-for-the-model"), "{n}: {}", o.text);
+        assert!(n == "browser_pages" || o.text.contains("outside the folders"), "{n}: {}", o.text);
+    }
+    let last = call(&b, &ctx, "browser_close", json!({})).await;
+    assert!(last.text.contains("the browser is closed too") && !last.text.contains("not-for"), "{}", last.text);
+    let _ = std::fs::remove_file(&outside);
+    call(&b, &ctx, "browser_open", json!({"url": home})).await;
+
     call(&b, &ctx, "browser_open", json!({"url": format!("{home}two"), "new_page": true})).await;
     let pages = call(&b, &ctx, "browser_pages", json!({})).await.text;
     assert!(pages.contains("1. ") && pages.contains("2. ") && pages.contains("(current)"), "{pages}");
     call(&b, &ctx, "browser_close", json!({})).await;
     let last = call(&b, &ctx, "browser_close", json!({})).await;
     assert!(last.text.contains("the browser is closed too"), "{}", last.text);
-    // Its DevTools port is shut once the last page is closed: Chrome is gone (killed, it leaves its port file).
-    let ws = std::fs::read_to_string(profile.path().join("profile/DevToolsActivePort")).expect("port file");
-    let (port, _) = super::launch::active_port(&ws).expect("port");
-    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "Chrome still listens on {port}");
+    let port_file = profile.path().join("profile/DevToolsActivePort");
+    if cfg!(unix) {
+        // Its DevTools were its pipe: it listened on no port.
+        assert!(!port_file.exists(), "Chrome said a DevTools port");
+    } else {
+        // Its DevTools port is shut once the last page is closed: Chrome is gone (killed, it leaves its port file).
+        let ws = std::fs::read_to_string(port_file).expect("port file");
+        let (port, _) = super::launch::active_port(&ws).expect("port");
+        assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "Chrome still listens on {port}");
+    }
     server.abort();
     drop(dir);
 }
@@ -245,8 +345,7 @@ async fn frame_at(
 
 #[tokio::test]
 async fn the_cast_goes_on_in_place_of_one_not_drawn_after_a_failed_load_and_back_from_another_site() {
-    if find(None).is_none() {
-        eprintln!("skipped: no Chrome, Chromium, Edge or Brave is installed here");
+    if chrome().is_none() {
         return;
     }
     let (port, server) = serve().await;
