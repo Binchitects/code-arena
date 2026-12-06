@@ -11,6 +11,9 @@ use ca_llm::ToolDef;
 use ca_tools::{Context, Kind, Output, Tool};
 use serde_json::{Value, json};
 
+/// The label of the built-in skills' folder.
+const BUILT_IN: &str = "built in";
+
 /// Whose a file is, as `/commands` and `/skills` say it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
@@ -41,7 +44,7 @@ pub fn sources(
     }
     if let Some(d) = data_dir {
         s.push(Source { label: "Arena's".into(), dir: arena_dir(d) });
-        s.push(Source { label: "built in".into(), dir: builtin_dir(d) });
+        s.push(Source { label: BUILT_IN.into(), dir: builtin_dir(d) });
     }
     s
 }
@@ -309,7 +312,9 @@ pub fn load(sources: &[Source]) -> Library {
 }
 
 impl Library {
-    /// The note the model reads of the skills: a line for each, to load with `skill` when a task needs it.
+    /// The note the model reads of the skills: a line for each of the project's and the person's, to load with `skill`
+    /// when a task needs it; the built-in ones as one line of names (the `skill` tool loads any by name, and gives its
+    /// description first), which keeps the note small in every request.
     pub fn skills_note(&self) -> Option<String> {
         if self.skills.is_empty() {
             return None;
@@ -317,8 +322,12 @@ impl Library {
         let mut s = String::from(
             "Skills: ways of doing tasks, written down. When a task matches one, load it with the skill tool first and follow it.\n",
         );
-        for k in &self.skills {
+        for k in self.skills.iter().filter(|k| k.source != BUILT_IN) {
             s.push_str(&format!("- {}: {}\n", k.name, k.description.lines().next().unwrap_or("")));
+        }
+        let built: Vec<&str> = self.skills.iter().filter(|k| k.source == BUILT_IN).map(|k| k.name.as_str()).collect();
+        if !built.is_empty() {
+            s.push_str(&format!("Built-in skills, load with skill: {}\n", built.join(", ")));
         }
         Some(s)
     }
@@ -395,7 +404,15 @@ impl Tool for SkillTool {
             }
         }
         others.sort();
-        let mut out = body.trim().to_string();
+        // A built-in skill is listed by its name alone: its description comes with its instructions.
+        let mut out = String::new();
+        if k.source == BUILT_IN
+            && let Some(first) = k.description.lines().next().filter(|l| !l.is_empty())
+        {
+            out.push_str(first);
+            out.push_str("\n\n");
+        }
+        out.push_str(body.trim());
         if !others.is_empty() {
             out.push_str(&format!("\n\n(Files beside it, to read with skill and file: {}.)", others.join(", ")));
         }
@@ -423,6 +440,53 @@ mod builtin_tests {
         folders.sort();
         let listed: Vec<String> = crate::builtin_skills::ALL.iter().map(|(n, _)| n.to_string()).collect();
         assert_eq!(listed, folders, "run python3 scripts/builtin-skills.py");
+    }
+
+    #[test]
+    fn the_skills_note_names_the_built_in_skills_and_describes_the_others() {
+        let d = tempfile::tempdir().expect("temp");
+        let (repo, config, data) = (d.path().join("repo"), d.path().join("config"), d.path().join("data"));
+        keep_builtin(&data, &[], true).expect("kept");
+        let lib = load(&sources(&repo, &config, None, Some(&data), &Default::default()));
+        let note = lib.skills_note().expect("note");
+        assert_eq!(lib.skills.len(), crate::builtin_skills::ALL.len());
+        assert!(note.len() < 900, "{} B: {note}", note.len());
+        for (name, _) in crate::builtin_skills::ALL {
+            assert!(note.contains(name), "{name}");
+        }
+        assert!(note.contains("\nBuilt-in skills, load with skill: "), "{note}");
+        assert!(!note.contains("\n- "), "no description line of a built-in: {note}");
+        // A project's skill keeps its description, before the built-in names.
+        std::fs::create_dir_all(repo.join(".code-arena/skills/ship")).expect("mkdir");
+        std::fs::write(
+            repo.join(".code-arena/skills/ship/SKILL.md"),
+            "---\nname: ship\ndescription: How we ship\nmore\n---\nTag it.",
+        )
+        .expect("w");
+        let lib = load(&sources(&repo, &config, None, Some(&data), &Default::default()));
+        let with = lib.skills_note().expect("note");
+        assert!(with.contains("\n- ship: How we ship\nBuilt-in skills, load with skill: "), "{with}");
+        // No skills at all: no note.
+        assert!(Library::default().skills_note().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_skill_tool_gives_a_built_in_skills_description_before_its_body() {
+        let d = tempfile::tempdir().expect("temp");
+        let (repo, config, data) = (d.path().join("repo"), d.path().join("config"), d.path().join("data"));
+        std::fs::create_dir_all(&repo).expect("mkdir");
+        keep_builtin(&data, &[], true).expect("kept");
+        let srcs = sources(&repo, &config, None, Some(&data), &Default::default());
+        let lib = load(&srcs);
+        let k = lib.skills.iter().find(|k| k.name == "debug").expect("debug");
+        let first = k.description.lines().next().expect("description").to_string();
+        let ws = ca_workspace::Workspace::open(&repo, &[]).expect("ws");
+        let ctx = Context::new(Arc::new(ws), None, std::time::Duration::from_secs(5));
+        let o = SkillTool { sources: srcs }.run(json!({"name": "debug"}), &ctx).await;
+        assert!(!o.is_error, "{}", o.text);
+        let text = std::fs::read_to_string(&k.path).expect("read");
+        let (_, body) = front_matter(&text);
+        assert_eq!(o.text, format!("{first}\n\n{}", body.trim()));
     }
 
     #[test]
