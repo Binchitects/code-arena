@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// The sizes at the head these ceilings were set from (v0.9.0 plus the diagnostics source), before the 5%.
+/// The sizes at the head these ceilings were set from (v0.9.0 plus the diagnostics source), before the 5%. The
+/// edit_file and grep entries are the v1.0 ones: edit_file takes several edits, grep more options.
 const SYSTEM_AT_HEAD: usize = 10_515;
 const TOOLS_AT_HEAD: usize = 26_035;
 const SKILLS_AT_HEAD: usize = 8_760;
@@ -24,10 +25,10 @@ const TOOL_COUNT_AT_HEAD: usize = 37;
 const TOOL_AT_HEAD: &[(&str, usize)] = &[
     ("read_file", 604),
     ("write_file", 723),
-    ("edit_file", 717),
+    ("edit_file", 819),
     ("list_dir", 344),
     ("glob", 456),
-    ("grep", 698),
+    ("grep", 809),
     ("run_shell", 940),
     ("command_output", 331),
     ("stop_command", 276),

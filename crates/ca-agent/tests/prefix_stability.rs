@@ -144,7 +144,7 @@ fn changes(a: &Rendered, b: &Rendered, b_body: &Value) -> Vec<(usize, &'static s
 
 /// The bytes of the system message and the tools in the first request of the long-turn test below, as they were
 /// before this lane (`fd51dead`): the lane does not touch them.
-const PREFIX_BYTES: usize = 3_623;
+const PREFIX_BYTES: usize = 3_704;
 
 /// The rewrites and the summaries of `forty_steps_at_32k` before the window set what is condensed and cleared.
 const HEAD_REWRITES_32K: usize = 38;

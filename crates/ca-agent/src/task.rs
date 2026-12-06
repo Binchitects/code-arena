@@ -432,15 +432,6 @@ impl Tool for TaskTool {
         let (tools, deferred) = (sub_tools(&crew.tools, def.as_ref()), sub_tools(&crew.deferred, def.as_ref()));
         let edits = tools.iter().chain(deferred.iter()).any(|t| t.kind() != Kind::Read);
         let explorer = def.as_ref().is_some_and(is_explore);
-        // Those that may change the folder go one at a time (before taking a place among the four: a waiting one
-        // holds none); the explorers read together.
-        let _alone = match edits {
-            true => Some(folder_lock(crew.ctx.workspace.root().to_path_buf()).lock_owned().await),
-            false => None,
-        };
-        let Ok(_slot) = self.at_once.clone().acquire_owned().await else {
-            return Output::error("No sub-agent may start now.");
-        };
         let system = if explorer {
             explore_system(crew.ctx.workspace.root())
         } else {
@@ -525,6 +516,21 @@ impl Tool for TaskTool {
             text: String::new(),
             told: Instant::now(),
             tokens: 0,
+        };
+        // Those that may change the folder go one at a time, and four at most run at once; a waiting one holds a
+        // place only once it has the folder, and it may be stopped while it waits.
+        let places = tokio::select! {
+            got = async {
+                let alone = match edits {
+                    true => Some(folder_lock(crew.ctx.workspace.root().to_path_buf()).lock_owned().await),
+                    false => None,
+                };
+                (alone, self.at_once.clone().acquire_owned().await)
+            } => got,
+            _ = stop.wait() => return stopped(&name, &mut events, &mut ending),
+        };
+        let (_alone, Ok(_slot)) = places else {
+            return Output::error("No sub-agent may start now.");
         };
         let mut result = tokio::select! {
             r = sub.turn(&prompt, &mut events) => r,

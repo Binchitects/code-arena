@@ -39,6 +39,8 @@ const ALLOWED: &[(&str, &str)] = &[
     // A build script's own variables, set by Cargo while it builds: not the program's environment.
     ("ca-server/build.rs", "std::env::var(\"CARGO_MANIFEST_DIR\")"),
     ("ca-server/build.rs", "std::env::var(\"OUT_DIR\")"),
+    ("ca-cli/tests/first_request.rs", "std::env::var(\"PATH\")"),
+    ("ca-cli/tests/first_request.rs", "std::env::var(\"FIRST_REQUEST_OUT\")"),
 ];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {

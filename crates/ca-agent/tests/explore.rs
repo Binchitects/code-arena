@@ -92,7 +92,7 @@ impl Respond for Model {
         if task.contains("never answer") {
             return match last_user {
                 Some(u) if u.contains("last step") => says("Looked at a lot; not finished; the rest is unread."),
-                _ => calls("slow_read", json!({}), n),
+                _ => calls("slow_read", json!({ "n": n }), n),
             };
         }
         if task.contains("answer at step 3") {
