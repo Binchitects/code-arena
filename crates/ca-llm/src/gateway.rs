@@ -522,7 +522,6 @@ fn busy(message: &str) -> Option<Duration> {
     Some(Duration::from_secs(secs.clamp(1, 300)))
 }
 
-/// The pieces of one streamed answer.
 /// An id for a call the provider named none: a call's own in its session, across completions and runs. Numbered by
 /// the completion alone (`call_0`, `call_1`), each completion's calls would take the ids of the one before, and a call
 /// refused before it runs is told to the faces by its id alone, which would then name an earlier call.
@@ -533,6 +532,7 @@ pub(crate) fn fresh_call_id() -> String {
     format!("call_{run:x}_{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
+/// The pieces of one streamed answer.
 #[derive(Default)]
 struct Assembly {
     text: String,
