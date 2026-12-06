@@ -26,6 +26,9 @@ const LIMIT: Duration = Duration::from_secs(8);
 /// kept last time, and the answer, when it comes, is kept for the next start.
 const LIMIT_START: Duration = Duration::from_secs(2);
 
+/// How long the fetch that goes on after the start gave up waiting may take.
+const LIMIT_BACKGROUND: Duration = Duration::from_secs(30);
+
 /// How long the memory that comes with a person's message waits for Arena.
 const LIMIT_MESSAGE: Duration = Duration::from_millis(1_500);
 
@@ -89,6 +92,13 @@ pub struct Item {
     pub pinned: bool,
     /// The person's own: theirs to forget.
     pub own: bool,
+}
+
+/// Who asks for memory: a person's message (Arena is asked when it is worth it; a short message finds only what holds all
+/// its words in the files) or the model's own tool (asks all).
+enum Ask {
+    Message { asks: bool },
+    Tool,
 }
 
 /// What Arena answered to the start's question.
@@ -183,8 +193,12 @@ impl Memory {
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
         tokio::spawn(fetch(arena.clone(), self.project_key.clone(), self.files.cache.clone(), self.state.clone(), tx));
-        let both = async { tokio::join!(self.import(&arena, say), rx).1 };
-        match tokio::time::timeout(LIMIT_START, both).await {
+        // Each waits its own 2 s: a slow import does not lose a list that came.
+        let (_, got) = tokio::join!(
+            tokio::time::timeout(LIMIT_START, self.import(&arena, say)),
+            tokio::time::timeout(LIMIT_START, rx)
+        );
+        match got {
             Ok(Ok(Fetched::Fresh { note, in_note })) => {
                 if let Ok(mut s) = self.state.lock() {
                     s.given = in_note;
@@ -296,8 +310,7 @@ impl Memory {
     /// [`Memory::recall`], and how long it took.
     pub async fn recall_timed(&self, query: &str, budget: usize) -> (Option<String>, Duration) {
         let started = Instant::now();
-        let notes =
-            if worth_asking(query) { self.notes(query, budget, LIMIT_MESSAGE, false).await } else { Vec::new() };
+        let notes = self.notes(query, budget, LIMIT_MESSAGE, Ask::Message { asks: worth_asking(query) }).await;
         let took = started.elapsed();
         if let Ok(mut s) = self.state.lock() {
             s.took = Some(took);
@@ -310,7 +323,7 @@ impl Memory {
         if query.trim().is_empty() {
             return None;
         }
-        let notes = self.notes(query, budget, LIMIT, true).await;
+        let notes = self.notes(query, budget, LIMIT, Ask::Tool).await;
         // The memories without the notes' headings and their closing brackets.
         let body: Vec<String> = notes
             .iter()
@@ -322,7 +335,11 @@ impl Memory {
         (!body.is_empty()).then(|| body.join("\n"))
     }
 
-    async fn notes(&self, query: &str, budget: usize, limit: Duration, always: bool) -> Vec<String> {
+    async fn notes(&self, query: &str, budget: usize, limit: Duration, ask: Ask) -> Vec<String> {
+        let (always, asks) = match ask {
+            Ask::Tool => (true, true),
+            Ask::Message { asks } => (false, asks),
+        };
         let (denied, online, empty, besides, besides_text, project) = match self.state.lock() {
             Ok(s) => (
                 s.denied,
@@ -341,6 +358,7 @@ impl Memory {
         let mut used = 0;
         // Arena has nothing to find when the session started with no memory and none came since.
         if online
+            && asks
             && (always || !empty)
             && let Some(arena) = &self.arena
             && let Ok(Ok(found)) =
@@ -354,7 +372,7 @@ impl Memory {
                 notes.push(n);
             }
         }
-        let lines = self.files.find(query, &besides_text, 5);
+        let lines = self.files.find(query, &besides_text, 5, !asks);
         if !lines.is_empty() {
             let note = format!("{RECALL_HEADING}{})", lines.iter().map(|f| format!("\n- {f}")).collect::<String>());
             used += note.len();
@@ -368,7 +386,7 @@ impl Memory {
             let whole = std::fs::metadata(folder.join(project::MAIN))
                 .map(|m| m.len() as usize <= project::PROMPT_CHARS)
                 .unwrap_or(false);
-            let mut sections = local::search_sections(&folder, whole, query, &besides_text, 3);
+            let mut sections = local::search_sections(&folder, whole, query, &besides_text, 3, !asks);
             // What fits the budget besides the rest.
             let mut room = budget.saturating_sub(used + SECTIONS_HEADING.len() + 2);
             sections.retain(|s| {
@@ -514,7 +532,7 @@ async fn fetch(
     state: Arc<Mutex<State>>,
     tx: tokio::sync::oneshot::Sender<Fetched>,
 ) {
-    let told = match tokio::time::timeout(LIMIT, arena.memories(Some(&key))).await {
+    let told = match tokio::time::timeout(LIMIT_BACKGROUND, arena.memories(Some(&key))).await {
         Ok(Ok(list)) => {
             let note = list.note.clone().filter(|n| !n.trim().is_empty());
             local::Cache { note: note.clone(), in_note: list.in_note.clone(), memories: list.memories.clone() }

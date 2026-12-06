@@ -95,9 +95,9 @@ async fn without_arena_the_files_and_what_arena_last_gave() {
     let prompt = m.start(&|_| {}).await;
     assert!(prompt.contains("- Build with make ci"));
     assert!(prompt.contains("# Memory (as Arena last gave it)\n\n- From Arena, last time."));
-    assert!(m.recall("how do I build this project with make", 500).await.expect("found").contains("make ci"));
+    assert!(m.recall("how do I build it?", 500).await.expect("found").contains("make ci"));
     // Given once: not again.
-    assert!(m.recall("how do I build this project with make", 500).await.is_none());
+    assert!(m.recall("how do I build it?", 500).await.is_none());
     assert_eq!(m.forget(1).await, Ok("Build with make ci".into()));
     assert!(m.files.read(false).is_empty());
 }
@@ -177,8 +177,8 @@ async fn arena_answering_late(server: &MockServer, get_delay: Duration, import_d
 async fn a_slow_arena_does_not_hold_the_start_and_its_answer_is_kept_for_the_next() {
     let (_d, config, data, repo) = dirs();
     let server = MockServer::start().await;
-    // The import takes longer than the start waits, the memories a little longer: the 10 s of a dead Arena, scaled.
-    arena_answering_late(&server, Duration::from_millis(3_000), Duration::from_secs(10)).await;
+    // Arena answers after 10 s, to the import and to the memories both.
+    arena_answering_late(&server, Duration::from_secs(10), Duration::from_secs(10)).await;
     let m = Memory::new(Some(client(&server)), &repo, &config, &data, None);
     old_cache(&m);
     m.files.add(false, "Kept on this machine").expect("file");
@@ -188,13 +188,16 @@ async fn a_slow_arena_does_not_hold_the_start_and_its_answer_is_kept_for_the_nex
     assert!(t.elapsed() < Duration::from_millis(2_500), "{:?}", t.elapsed());
     assert!(prompt.contains("# Memory (as Arena last gave it)\n\n- Old note.\n"), "{prompt}");
     assert!(prompt.contains("- Kept on this machine"), "the local files are in the block at once");
-    assert_eq!(*said.lock().expect("said"), vec![CACHED.to_string()]);
+    assert_eq!(
+        *said.lock().expect("said"),
+        vec!["memory: cached (Arena did not answer in time; asked again for the next start)".to_string()]
+    );
     assert!(!m.online());
     assert_eq!(m.listed().iter().map(|l| l.2.clone()).collect::<Vec<_>>(), vec!["Old fact.", "Kept on this machine"]);
     // The import was not finished: the file stays where it was.
     assert!(m.files.project.exists() && !m.files.project.with_extension("md.imported").exists());
     // The fetch goes on by itself and keeps its answer.
-    for _ in 0..40 {
+    for _ in 0..80 {
         if local::Cache::read(&m.files.cache).note.as_deref() == Some("- Fresh note.") {
             break;
         }
@@ -314,7 +317,7 @@ fn two_letter_words_count_and_the_words_around_them_do_not() {
     let d = tempfile::tempdir().expect("temp");
     let f = local::Files::new(&d.path().join("c"), &d.path().join("d"), None, &d.path().join("r"));
     f.add(false, "The db is Postgres 16").expect("add");
-    assert_eq!(f.find("db", &[], 5), vec!["The db is Postgres 16"]);
+    assert_eq!(f.find("db", &[], 5, true), vec!["The db is Postgres 16"]);
 }
 
 fn remember_dir(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
@@ -337,23 +340,23 @@ fn sections_of_remember_are_found_ranked_and_current() {
         ("ci.md", "# CI\n\n## Pipeline\n\nThe pipeline runs tests and deploys on tag.\n"),
         ("MEMORY.md", "# Project memory\n\n## Deploys\n\nNever on Friday.\n"),
     ]);
-    let found = local::search_sections(&folder, true, "how do we deploy", &[], 3);
+    let found = local::search_sections(&folder, true, "how do we deploy", &[], 3, false);
     assert!(found[0].starts_with(".remember/build.md § Deployment: Run make deploy-staging"), "{found:?}");
     // MEMORY.md is skipped while the prompt holds it whole.
-    assert!(local::search_sections(&folder, true, "never friday", &[], 3).is_empty());
-    assert_eq!(local::search_sections(&folder, false, "never friday", &[], 3).len(), 1);
+    assert!(local::search_sections(&folder, true, "never friday", &[], 3, false).is_empty());
+    assert_eq!(local::search_sections(&folder, false, "never friday", &[], 3, false).len(), 1);
     // The section with both terms before the one with a single term.
-    let found = local::search_sections(&folder, false, "tests deploys tag", &[], 3);
+    let found = local::search_sections(&folder, false, "tests deploys tag", &[], 3, false);
     assert!(found[0].starts_with(".remember/ci.md § Pipeline"), "{found:?}");
     // The snippet is at most 400 characters, label included.
     std::fs::write(folder.join("long.md"), format!("# Long\n\n## Deployment\n\n{}\n", "deploy ".repeat(200)))
         .expect("w");
-    let found = local::search_sections(&folder, false, "deployment", &[], 3);
+    let found = local::search_sections(&folder, false, "deployment", &[], 3, false);
     assert!(found.iter().all(|f| f.chars().count() <= local::SNIPPET_CHARS), "{found:?}");
     assert!(found.iter().any(|f| f.ends_with('…')));
     // A section replaced is found with its new words, and not given twice unless it changed.
-    let first = local::search_sections(&folder, false, "how do we deploy", &[], 1);
-    assert!(local::search_sections(&folder, false, "how do we deploy", &first, 1)[0] != first[0]);
+    let first = local::search_sections(&folder, false, "how do we deploy", &[], 1, false);
+    assert!(local::search_sections(&folder, false, "how do we deploy", &first, 1, false)[0] != first[0]);
     let kept = project::keep(
         &std::fs::read_to_string(folder.join("build.md")).expect("r"),
         "build.md",
@@ -362,7 +365,7 @@ fn sections_of_remember_are_found_ranked_and_current() {
         true,
     );
     std::fs::write(folder.join("build.md"), kept).expect("w");
-    let now = local::search_sections(&folder, false, "how do we deploy", &first, 1);
+    let now = local::search_sections(&folder, false, "how do we deploy", &first, 1, false);
     assert!(now[0].contains("argo"), "{now:?}");
 }
 
@@ -395,7 +398,7 @@ async fn recall_brings_sections_of_remember_within_the_budget_and_not_twice() {
     let note = m.recall("how do we deploy it to staging now", 1500).await.expect("found");
     assert_eq!(
         note,
-        format!("{SECTIONS_HEADING}\n- .remember/build.md § Deployment: Run make deploy-staging, then promote.)")
+        "(Sections of the project's .remember/ that may matter to this question; read_file one for more:\n- .remember/build.md § Deployment: Run make deploy-staging, then promote.)"
     );
     assert!(m.recall("how do we deploy it to staging now", 1500).await.is_none());
     // memory.project off: it is not read.
@@ -464,7 +467,7 @@ fn two_hundred_kilobytes_of_remember_are_searched_quickly() {
         std::fs::read_dir(&folder).expect("dir").flatten().map(|e| e.metadata().map(|m| m.len()).unwrap_or(0)).sum();
     assert!(total > 200_000, "{total}");
     let t = Instant::now();
-    let found = local::search_sections(&folder, false, "how do we deploy", &[], 3);
+    let found = local::search_sections(&folder, false, "how do we deploy", &[], 3, false);
     let took = t.elapsed();
     assert!(found[0].contains("make deploy-staging"), "{found:?}");
     assert!(took < Duration::from_millis(50), "{took:?}");
@@ -611,7 +614,10 @@ async fn capture_asks_one_short_question_and_keeps_what_is_answered_in_remember(
         msgs[1]["content"],
         "The person said:\n- No, run the tests with cargo nextest, not cargo test\n- Fix the failing parser test\n\nThe answer ended:\nFixed: the tab handling was off by one. The tests pass with cargo nextest run.\n\nFiles changed: src/parser.rs, src/lexer.rs\n"
     );
-    assert!(msgs[0]["content"].as_str().expect("s").starts_with("You keep a project's long memory."));
+    assert_eq!(
+        msgs[0]["content"],
+        "You keep a project's long memory. From one working turn, pick the lasting facts worth keeping for this project: a build, test or run command that worked, a convention, a correction the person made, a decision and its reason. Not what the code already shows, not one-off details, never secrets. At most 5, each one short sentence. Reply with one fact per line as: topic | section | fact. The topic is commands, conventions, decisions or lessons. If nothing is worth keeping, reply NONE."
+    );
     assert!(reqs[0].get("tools").is_none());
     assert_eq!(reqs[0]["max_tokens"], 400);
     assert_eq!(reqs[0]["model"], "qwen");
@@ -781,4 +787,56 @@ async fn a_capture_runs_in_the_background_says_its_line_and_ends_when_the_next_t
     let short = auto::Turn { tool_calls: 0, persons: vec!["hi".into()], ..long_turn() };
     m.capture_later(gateway(&slow), "q".into(), short, |_| panic!("said"));
     assert_eq!(slow.received_requests().await.expect("r").len(), 1);
+}
+
+#[tokio::test]
+async fn a_fast_list_is_used_though_the_import_is_slow() {
+    let (_d, config, data, repo) = dirs();
+    let server = MockServer::start().await;
+    arena_answering_late(&server, Duration::ZERO, Duration::from_secs(10)).await;
+    let m = Memory::new(Some(client(&server)), &repo, &config, &data, None);
+    old_cache(&m);
+    m.files.add(false, "Kept on this machine").expect("file");
+    let said = std::sync::Mutex::new(Vec::new());
+    let t = Instant::now();
+    let prompt = m.start(&|s| said.lock().expect("said").push(s)).await;
+    assert!(t.elapsed() < Duration::from_millis(2_500));
+    assert!(prompt.starts_with("\n# Memory\n\n- Fresh note."), "{prompt}");
+    assert!(said.lock().expect("said").is_empty(), "the fresh note is not the cached one");
+    assert!(m.online());
+    // What came with the note is not given again by recall.
+    assert!(m.files.project.exists(), "the import was not finished");
+}
+
+#[tokio::test]
+async fn a_short_message_finds_what_holds_all_its_words_without_asking_arena() {
+    let (_d, config, data, repo) = dirs();
+    std::fs::create_dir_all(repo.join(".remember")).expect("dir");
+    std::fs::write(
+        repo.join(".remember/build.md"),
+        "# Build\n\n## Deployment\n\nRun make deploy-staging, then promote.\n\n## Notes\n\nContinue with the parser later.\n",
+    )
+    .expect("w");
+    let server = MockServer::start().await;
+    arena_answering_late(&server, Duration::ZERO, Duration::ZERO).await;
+    let m = Memory::new(Some(client(&server)), &repo, &config, &data, None);
+    m.start(&|_| {}).await;
+    m.files.add(false, "Deploys go through staging").expect("file");
+    let found = m.recall("how do we deploy?", 1500).await.expect("found");
+    assert!(found.contains("make deploy-staging"), "{found}");
+    // Every word is needed: "yes" is in none, so "yes, continue" finds nothing though a section has "continue".
+    assert_eq!(m.recall("yes, continue", 1500).await, None);
+    assert!(server.received_requests().await.expect("r").iter().all(|r| !r.url.path().ends_with("/recall")));
+}
+
+#[test]
+fn the_topic_files_are_listed_without_a_memory_md_and_the_text_is_pinned() {
+    let d = tempfile::tempdir().expect("temp");
+    std::fs::create_dir_all(d.path().join(".remember")).expect("mkdir");
+    std::fs::write(d.path().join(".remember/commands.md"), "# commands\n\n## Test\n\n- cargo nextest run\n")
+        .expect("w");
+    assert_eq!(
+        project::for_prompt(d.path()),
+        "\n# Project memory (.remember/)\n\nThis project has no long memory yet. When you learn what a later session should know (how it builds and tests, a decision and why, where the work stands), keep it with remember_project: it starts .remember/MEMORY.md, in the repository.\n\n## Its topic files (read_file one when it matters)\n- .remember/commands.md: commands\n"
+    );
 }

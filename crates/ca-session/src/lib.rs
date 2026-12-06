@@ -1131,7 +1131,8 @@ impl Store {
         let rows = if clause.is_empty() {
             q.query_map(params![query, folder, limit as i64], map)?.collect::<std::result::Result<Vec<_>, _>>()?
         } else {
-            q.query_map(params![query, folder, limit as i64, session], map)?.collect::<std::result::Result<Vec<_>, _>>()?
+            q.query_map(params![query, folder, limit as i64, session], map)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
         };
         Ok(rows)
     }
@@ -1514,9 +1515,14 @@ mod tests {
     fn a_search_ranks_and_takes_its_limit_after_the_sessions_are_chosen() {
         let s = Store::in_memory().expect("store");
         let old = s.create("/w", "m", "ask").expect("old");
-        s.append(&old, &Message::user("parser notes: the parser fails on tabs, tests for the parser pending"), true).expect("a");
-        s.append(&old, &Message::user("one long message that mentions the parser a single time among a great many other words"), true)
-            .expect("b");
+        s.append(&old, &Message::user("parser notes: the parser fails on tabs, tests for the parser pending"), true)
+            .expect("a");
+        s.append(
+            &old,
+            &Message::user("one long message that mentions the parser a single time among a great many other words"),
+            true,
+        )
+        .expect("b");
         let now = s.create("/w", "m", "ask").expect("now");
         for i in 0..60 {
             s.append(&now, &Message::user(format!("parser question {i}")), true).expect("c");

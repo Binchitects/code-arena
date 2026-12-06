@@ -120,8 +120,8 @@ impl Files {
 
     /// The memories that share words with a question, best first (what recall is without Arena): each line is a section
     /// of its own for the ranker.
-    pub fn find(&self, query: &str, besides: &[String], most: usize) -> Vec<String> {
-        let q = Query::new(query);
+    pub fn find(&self, query: &str, besides: &[String], most: usize, strict: bool) -> Vec<String> {
+        let q = Query::new(query).strict(strict);
         let mut scored: Vec<(f64, String)> = self
             .read(true)
             .into_iter()
@@ -207,6 +207,8 @@ pub const SNIPPET_CHARS: usize = 400;
 /// The words of a question, as stems, for ranking sections.
 pub struct Query {
     stems: Vec<String>,
+    /// Every stem must be in a section (a short question).
+    strict: bool,
 }
 
 /// What one section holds of a question's stems.
@@ -230,7 +232,12 @@ impl Query {
             }
         }
         stems.sort();
-        Query { stems }
+        Query { stems, strict: false }
+    }
+
+    pub fn strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -258,7 +265,8 @@ impl Query {
     fn score(&self, hit: &Hit, len: usize) -> Option<f64> {
         let matched = hit.text.count_ones() as usize;
         let head = hit.head.count_ones() as usize;
-        if matched == 0 || (matched * 2 < self.stems.len() && head == 0) {
+        if matched == 0 || (self.strict && matched < self.stems.len()) || (matched * 2 < self.stems.len() && head == 0)
+        {
             return None;
         }
         let both = if matched >= 2 { 5.0 } else { 0.0 };
@@ -304,8 +312,9 @@ pub fn search_sections(
     question: &str,
     besides: &[String],
     most: usize,
+    strict: bool,
 ) -> Vec<String> {
-    let q = Query::new(question);
+    let q = Query::new(question).strict(strict);
     if q.is_empty() {
         return Vec::new();
     }
@@ -402,8 +411,11 @@ mod tests {
         let p = f.for_prompt();
         assert!(p.contains("# What you remember about the person (every project)\n\n- Answers in short sentences"));
         assert!(p.contains("# What you remember about this project"));
-        assert_eq!(f.find("how do I run the tests?", &[], 5), vec!["The tests run with cargo nextest, not cargo test"]);
-        assert!(f.find("deploy the website", &[], 5).is_empty());
+        assert_eq!(
+            f.find("how do I run the tests?", &[], 5, false),
+            vec!["The tests run with cargo nextest, not cargo test"]
+        );
+        assert!(f.find("deploy the website", &[], 5, false).is_empty());
         f.imported();
         assert!(f.read(false).is_empty() && f.read(true).is_empty());
         assert!(f.project.with_extension("md.imported").exists());

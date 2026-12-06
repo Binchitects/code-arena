@@ -43,7 +43,10 @@ pub fn for_prompt(root: &Path) -> String {
     let folder = root.join(FOLDER);
     let main = folder.join(MAIN);
     let Ok(text) = std::fs::read_to_string(&main) else {
-        return format!("\n# Project memory ({FOLDER}/)\n\n{NONE_YET}\n");
+        // No MEMORY.md, and topic files may be there (the automatic capture keeps its facts in them).
+        let mut md = format!("\n# Project memory ({FOLDER}/)\n\n{NONE_YET}\n");
+        md.push_str(&topic_list(&folder, &main));
+        return md;
     };
     let mut text = text.trim().to_string();
     if text.len() > PROMPT_CHARS {
@@ -54,7 +57,14 @@ pub fn for_prompt(root: &Path) -> String {
     let mut md = format!(
         "\n# Project memory ({FOLDER}/)\n\n{INSTRUCTIONS}\n\n## {FOLDER}/{MAIN}, as this session started\n\n{text}\n"
     );
-    let topics = topics(&folder, &main);
+    md.push_str(&topic_list(&folder, &main));
+    md
+}
+
+/// The topic files as the prompt lists them (empty when there are none).
+fn topic_list(folder: &Path, main: &Path) -> String {
+    let topics = topics(folder, main);
+    let mut md = String::new();
     if !topics.is_empty() {
         md.push_str("\n## Its topic files (read_file one when it matters)\n");
         for t in topics.iter().take(MOST_LISTED) {
