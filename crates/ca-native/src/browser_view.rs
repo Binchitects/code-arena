@@ -342,6 +342,8 @@ impl Frame {
                 let Some((x, y)) = at(p.pos) else { return EventPropagation::Stop };
                 held.set(Some(button(p.button)));
                 last.set((x, y));
+                // Its release comes here wherever it is, out of the view or the window too.
+                id.request_active();
                 down(json!({"type": "browser_input", "kind": "mouse", "event": "down", "x": x, "y": y,
                     "button": button(p.button), "clicks": p.count.max(1), "modifiers": mods(p.modifiers)}));
                 EventPropagation::Stop

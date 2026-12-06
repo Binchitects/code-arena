@@ -1784,6 +1784,17 @@ mod tests {
         (fake, b, dir, ctx)
     }
 
+    #[tokio::test]
+    async fn a_page_downloads_nothing() {
+        let (fake, b, _d, ctx) = with_fake().await;
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await.is_error);
+        assert!(
+            !call(&b, &ctx, "browser_open", json!({"url": "https://example.org/", "new_page": true})).await.is_error
+        );
+        // Asked once, as the browser is reached, for every page it has.
+        assert_eq!(fake.of("Browser.setDownloadBehavior"), [json!({"behavior": "deny"})]);
+    }
+
     fn tool(b: &Arc<Browsers>, name: &str) -> Arc<dyn Tool> {
         tools(b, None).into_iter().find(|t| t.def().name == name).unwrap_or_else(|| panic!("no {name}"))
     }
