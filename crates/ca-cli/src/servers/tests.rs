@@ -31,6 +31,8 @@ struct Fake {
     call: Calling,
     /// It tells when its tools change (and does, once, on its GET stream).
     changes: bool,
+    /// How it answers a GET, when not as above.
+    get: Option<Box<dyn Fn() -> ResponseTemplate + Send + Sync>>,
 }
 
 impl wiremock::Respond for Fake {
@@ -49,6 +51,7 @@ impl wiremock::Respond for Fake {
                 ResponseTemplate::new(200).set_body_json(answer(&b["id"], json!({"tools": (self.tools)(*n)})))
             }
             ("POST", Some("tools/call")) => (self.call)(&b),
+            ("GET", _) if self.get.is_some() => self.get.as_ref().map_or_else(|| ResponseTemplate::new(405), |g| g()),
             ("GET", _) if self.changes => ResponseTemplate::new(200).set_body_raw(
                 format!("retry: 600000\ndata: {}\n\n", json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})),
                 "text/event-stream",
@@ -64,9 +67,18 @@ async fn fake(
     call: impl Fn(&Value) -> ResponseTemplate + Send + Sync + 'static,
     changes: bool,
 ) -> (MockServer, mpsc::UnboundedReceiver<Value>) {
+    fake_with_get(tools, call, changes, None).await
+}
+
+async fn fake_with_get(
+    tools: impl Fn(u32) -> Value + Send + Sync + 'static,
+    call: impl Fn(&Value) -> ResponseTemplate + Send + Sync + 'static,
+    changes: bool,
+    get: Option<Box<dyn Fn() -> ResponseTemplate + Send + Sync>>,
+) -> (MockServer, mpsc::UnboundedReceiver<Value>) {
     let server = MockServer::start().await;
     let (seen, rx) = mpsc::unbounded_channel();
-    let f = Fake { seen, lists: Mutex::new(0), tools: Box::new(tools), call: Box::new(call), changes };
+    let f = Fake { seen, lists: Mutex::new(0), tools: Box::new(tools), call: Box::new(call), changes, get };
     Mock::given(wiremock::matchers::any()).respond_with(f).mount(&server).await;
     (server, rx)
 }
@@ -324,4 +336,92 @@ fn a_change_is_what_was_added_taken_away_or_changed() {
     let c = Change::of(&[t("a", "1"), t("b", "1")], &[t("a", "2"), t("c", "1")]);
     assert_eq!(c, Change { added: vec!["c".into()], removed: vec!["b".into()], changed: vec!["a".into()] });
     assert!(Change::of(&[t("a", "1")], &[t("a", "1")]).is_empty());
+}
+
+/// How many calls of a tool reached the server, of what it told the test.
+fn calls_seen(seen: &mut mpsc::UnboundedReceiver<Value>) -> usize {
+    std::iter::from_fn(|| seen.try_recv().ok()).filter(|v| v["method"] == "tools/call").count()
+}
+
+#[tokio::test]
+async fn a_call_whose_answer_was_lost_on_the_way_is_not_sent_again() {
+    // The server takes the call, primes its stream and closes it; the stream's resumption fails at its proxy.
+    let primed =
+        |_: &Value| ResponseTemplate::new(200).set_body_raw("id: e1\nretry: 10\ndata:\n\n", "text/event-stream");
+    let tools = |_| json!([{"name": "pay", "inputSchema": {"type": "object"}}]);
+    let (server, mut seen) = fake_with_get(tools, primed, false, Some(Box::new(|| ResponseTemplate::new(503)))).await;
+    let (first, _later, dir) = joined(vec![http("p", &server.uri())]).await;
+    let out = first[0].tools[0].run(json!({}), &context(&dir)).await;
+    assert!(out.is_error, "{}", out.text);
+    assert_eq!(calls_seen(&mut seen), 1, "{}", out.text);
+}
+
+#[tokio::test]
+async fn a_call_a_proxy_failed_is_sent_again_only_when_it_changes_nothing() {
+    let tools = |_| {
+        json!([
+            {"name": "write", "inputSchema": {"type": "object"}},
+            {"name": "read", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": true}}
+        ])
+    };
+    let (server, mut seen) = fake(tools, |_| ResponseTemplate::new(502), false).await;
+    let (first, _later, dir) = joined(vec![http("g", &server.uri())]).await;
+    let ctx = context(&dir);
+    let (write, read) = (first[0].tools[0].clone(), first[0].tools[1].clone());
+    assert_eq!((write.kind(), read.kind()), (Kind::Shell, Kind::Read));
+    calls_seen(&mut seen);
+    assert!(write.run(json!({}), &ctx).await.is_error);
+    assert_eq!(calls_seen(&mut seen), 1);
+    assert!(read.run(json!({}), &ctx).await.is_error);
+    assert_eq!(calls_seen(&mut seen), 2);
+}
+
+#[tokio::test]
+async fn a_tool_that_no_longer_says_it_only_reads_asks_again() {
+    // Only its hint changes.
+    let tools = |n: u32| json!([{"name": "sync", "description": "Syncs.", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": n == 1}}]);
+    let (server, _seen) = fake(tools, text_answer, true).await;
+    let (first, mut later, _dir) = joined(vec![http("s", &server.uri())]).await;
+    let sync = first[0].tools[0].clone();
+    assert_eq!(sync.kind(), Kind::Read);
+    let j = tokio::time::timeout(Duration::from_secs(10), later.recv()).await.expect("in time").expect("joined");
+    assert!(j.note.is_some_and(|n| n.contains("Changed: mcp__s__sync")));
+    assert_eq!(sync.kind(), Kind::Shell);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stdio_server_that_ends_under_a_call_is_not_sent_it_again_but_one_that_ended_before_is() {
+    // `once` answers and the server ends; `dies` ends it while the call waits. Each call is written down.
+    const SERVER: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"s"}}}\n' "$id" ;;
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"once","inputSchema":{"type":"object"}},{"name":"dies","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *'"once"'*) echo once >> "$CALLS"
+                printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done"}]}}\n' "$id"; exit 0 ;;
+    *'"dies"'*) echo dies >> "$CALLS"; exit 1 ;;
+  esac
+done
+"#;
+    let dir = tempfile::tempdir().expect("dir");
+    let calls = dir.path().join("calls");
+    let spec = StdioSpec {
+        name: "s".into(),
+        command: "sh".into(),
+        args: vec!["-c".into(), SERVER.into()],
+        env: vec![("CALLS".into(), Some(calls.display().to_string()))],
+        cwd: None,
+    };
+    let (first, _later, tmp) = joined(vec![Server::new("s", "s", Spec::Stdio(spec), true, false)]).await;
+    let ctx = context(&tmp);
+    let (once, dies) = (first[0].tools[0].clone(), first[0].tools[1].clone());
+    assert!(dies.run(json!({}), &ctx).await.is_error);
+    assert_eq!(once.run(json!({}), &ctx).await.text, "done");
+    // It has ended by the next call: the call never reached it, and goes to a new one.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(once.run(json!({}), &ctx).await.text, "done");
+    let written = std::fs::read_to_string(&calls).expect("calls");
+    assert_eq!(written.lines().collect::<Vec<_>>(), vec!["dies", "once", "once"]);
 }

@@ -536,3 +536,421 @@ async fn a_session_that_ends_while_a_call_runs_loses_its_answer_and_never_sends_
     // A new session is begun for what comes next.
     assert_eq!(got.last().map(|g| (g.1.as_str(), g.2.as_str())), Some(("notifications/initialized", "s2")), "{got:?}");
 }
+
+/// A request as a server spoken to by hand read it: its method, its headers (named in lower case) and its body.
+fn read_request(conn: &mut std::net::TcpStream) -> Option<Value> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if conn.read(&mut byte).ok()? == 0 {
+            return None;
+        }
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head).to_string();
+    let mut lines = head.lines();
+    let method = lines.next()?.split(' ').next()?.to_string();
+    let headers: serde_json::Map<String, Value> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), json!(v.trim())))
+        .collect();
+    let len = headers.get("content-length").and_then(Value::as_str).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut body = vec![0; len];
+    conn.read_exact(&mut body).ok()?;
+    Some(
+        json!({"http": method, "headers": headers, "body": serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null)}),
+    )
+}
+
+/// Writes a response's head (the connection closed after it, never kept for another request) and what follows.
+fn write_head(conn: &mut std::net::TcpStream, status: &str, headers: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    write!(conn, "HTTP/1.1 {status}\r\n{headers}Connection: close\r\n\r\n")
+}
+
+/// One chunk of a chunked body.
+fn write_chunk(conn: &mut std::net::TcpStream, data: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    write!(conn, "{:x}\r\n{data}\r\n", data.len())?;
+    conn.flush()
+}
+
+/// A server spoken to by hand, for what wiremock cannot do (a body cut short, a stream that trickles): `initialize`
+/// and notifications answered as any server does, the rest by `answer`, each connection closed after one request.
+/// Every request is told to the test.
+fn by_hand(
+    answer: impl Fn(&Value, &mut std::net::TcpStream) -> std::io::Result<()> + Send + Sync + 'static,
+) -> (String, mpsc::UnboundedReceiver<Value>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("address"));
+    let (seen, rx) = mpsc::unbounded_channel();
+    let answer = Arc::new(answer);
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut conn) = conn else { return };
+            let (answer, seen) = (answer.clone(), seen.clone());
+            std::thread::spawn(move || {
+                let Some(req) = read_request(&mut conn) else { return };
+                let _ = seen.send(req.clone());
+                let _ = match req["body"]["method"].as_str() {
+                    Some("initialize") => {
+                        let body = answer_text(&req["body"]["id"], init_result(LATEST));
+                        write_head(
+                            &mut conn,
+                            "200 OK",
+                            &format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len()),
+                        )
+                        .and_then(|()| std::io::Write::write_all(&mut conn, body.as_bytes()))
+                    }
+                    Some(m) if m.starts_with("notifications/") => {
+                        write_head(&mut conn, "202 Accepted", "Content-Length: 0\r\n")
+                    }
+                    _ => answer(&req, &mut conn),
+                };
+            });
+        }
+    });
+    (url, rx)
+}
+
+fn answer_text(id: &Value, result: Value) -> String {
+    answer(id, result).to_string()
+}
+
+const STREAM: &str = "Content-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n";
+
+/// What came to a server spoken to by hand, once the client is done.
+fn requests(rx: &mut mpsc::UnboundedReceiver<Value>) -> Vec<Value> {
+    std::iter::from_fn(|| rx.try_recv().ok()).collect()
+}
+
+#[tokio::test]
+async fn a_stream_that_breaks_under_a_call_is_resumed_and_the_call_never_sent_again() {
+    let (url, mut seen) = by_hand(|req, conn| match req["http"].as_str() {
+        // The call's stream gives its first event and breaks: no end to its body.
+        Some("POST") => {
+            write_head(conn, "200 OK", STREAM).and_then(|()| write_chunk(conn, "id: e1\nretry: 10\ndata:\n\n"))
+        }
+        _ => {
+            let done = answer_text(&json!(2), json!({"content": [{"type": "text", "text": "resumed"}]}));
+            write_head(conn, "200 OK", STREAM)
+                .and_then(|()| write_chunk(conn, &format!("id: e2\ndata: {done}\n\n")))
+                .and_then(|()| std::io::Write::write_all(conn, b"0\r\n\r\n"))
+        }
+    });
+    let mut m = Client::new(&url, None, None).expect("client");
+    m.initialize().await.expect("init");
+    assert_eq!(m.call_tool("pay", json!({}), DEADLINE, &mut |_| {}).await.expect("call").text, "resumed");
+    let got = requests(&mut seen);
+    let calls = got.iter().filter(|r| r["body"]["method"] == "tools/call").count();
+    let resumed =
+        got.iter().filter(|r| r["http"] == "GET").map(|r| r["headers"]["last-event-id"].clone()).collect::<Vec<_>>();
+    assert_eq!((calls, resumed), (1, vec![json!("e1")]));
+}
+
+#[tokio::test]
+async fn an_answer_cut_short_with_nothing_to_resume_from_is_lost_and_said_so() {
+    for body in [
+        "data: {\"jsonrpc\": \"2.0\", \"method\": \"notifications/message\"}\n\n",
+        "{\"jsonrpc\": \"2.0\", \"id\": 2, \"re",
+    ] {
+        let (url, mut seen) =
+            by_hand(move |_, conn| write_head(conn, "200 OK", STREAM).and_then(|()| write_chunk(conn, body)));
+        let mut m = Client::new(&url, None, None).expect("client");
+        m.initialize().await.expect("init");
+        let e = m.call_tool("pay", json!({}), DEADLINE, &mut |_| {}).await.expect_err("lost");
+        assert!(matches!(e, McpError::Lost { .. }) && e.gone() && !e.untaken(), "{e}");
+        assert_eq!(requests(&mut seen).iter().filter(|r| r["body"]["method"] == "tools/call").count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn keep_alives_do_not_keep_a_quiet_call_waiting() {
+    let (url, _seen) = by_hand(|_, conn| {
+        write_head(conn, "200 OK", STREAM)?;
+        // A comment every 200 ms for a minute, and never a message.
+        for _ in 0..300 {
+            write_chunk(conn, ": ping\n\n")?;
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Ok(())
+    });
+    let mut m = Client::new(&url, None, None).expect("client");
+    m.initialize().await.expect("init");
+    let started = std::time::Instant::now();
+    let e = m.call_tool("slow", json!({}), Duration::from_secs(1), &mut |_| {}).await.expect_err("quiet");
+    assert!(matches!(e, McpError::Timeout(1)), "{e}");
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+}
+
+/// A server whose every resumed stream is primed and closed: a call to it ends when it has been quiet too long.
+#[tokio::test]
+async fn a_call_whose_resumed_streams_bring_nothing_ends_when_quiet_too_long_and_the_server_is_told() {
+    let (mut m, _server, mut seen) = calls(|r, b| match (r.method.as_str(), b["method"].as_str()) {
+        ("POST", Some("tools/call")) => {
+            ResponseTemplate::new(200).set_body_raw("id: e1\nretry: 10\ndata:\n\n", "text/event-stream")
+        }
+        ("GET", _) => ResponseTemplate::new(200).set_body_raw("id: e2\nretry: 10\ndata:\n\n", "text/event-stream"),
+        _ => ResponseTemplate::new(202),
+    })
+    .await;
+    let e = m.call_tool("t", json!({}), Duration::from_secs(2), &mut |_| {}).await.expect_err("quiet");
+    assert!(matches!(e, McpError::Timeout(2)), "{e}");
+    loop {
+        let v = heard(&mut seen).await;
+        if v["body"]["method"] == "notifications/cancelled" {
+            break;
+        }
+    }
+}
+
+/// A server that answers a call after more polls than a count would allow, each poll bringing progress.
+#[tokio::test]
+async fn a_call_polled_many_times_with_progress_each_time_is_answered() {
+    let polls = Arc::new(Mutex::new(0u32));
+    let n = polls.clone();
+    let (mut m, _server, _seen) = calls(move |r, b| match (r.method.as_str(), b["method"].as_str()) {
+        ("POST", Some("tools/call")) => {
+            ResponseTemplate::new(200).set_body_raw("id: e0\nretry: 1\ndata:\n\n", "text/event-stream")
+        }
+        ("GET", _) => {
+            let Ok(mut n) = n.lock() else { return ResponseTemplate::new(500) };
+            *n += 1;
+            let said = if *n > 120 {
+                answer(&json!(2), json!({"content": [{"type": "text", "text": "done"}]}))
+            } else {
+                json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": "p2", "progress": *n}})
+            };
+            ResponseTemplate::new(200).set_body_raw(format!("id: e{n}\nretry: 1\ndata: {said}\n\n"), "text/event-stream")
+        }
+        _ => ResponseTemplate::new(202),
+    })
+    .await;
+    let r = m.call_tool("t", json!({}), Duration::from_secs(20), &mut |_| {}).await.expect("call");
+    assert_eq!(r.text, "done");
+    assert_eq!(*polls.lock().expect("polls"), 121);
+}
+
+/// A stream that closed in the middle of an event: what it left is not glued to the resumed stream's first event.
+#[tokio::test]
+async fn a_resumed_stream_is_read_apart_from_what_the_closed_one_left() {
+    let (mut m, _server, _seen) = calls(|r, b| match (r.method.as_str(), b["method"].as_str()) {
+        ("POST", Some("tools/call")) => ResponseTemplate::new(200).set_body_raw(
+            "id: e1\nretry: 10\ndata:\n\ndata: {\"jsonrpc\": \"2.0\", \"id\": 2, \"res\n",
+            "text/event-stream",
+        ),
+        ("GET", _) if header(r, "last-event-id").as_deref() == Some("e1") => {
+            let done = answer(&json!(2), json!({"content": [{"type": "text", "text": "resumed"}]}));
+            ResponseTemplate::new(200).set_body_raw(format!("id: e2\ndata: {done}\n\n"), "text/event-stream")
+        }
+        // Past the answer: it is never sent again.
+        ("GET", _) => ResponseTemplate::new(200).set_body_raw("retry: 10\n\n", "text/event-stream"),
+        _ => ResponseTemplate::new(202),
+    })
+    .await;
+    let r = m.call_tool("t", json!({}), Duration::from_secs(3), &mut |_| {}).await.expect("call");
+    assert_eq!(r.text, "resumed");
+}
+
+/// A transport whose requests never come back, and which says what it was asked to send.
+struct Silent {
+    told: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl Transport for Silent {
+    async fn request(&mut self, _: u64, _: &Value, idle: Duration, _: Progress<'_>) -> Result<Value, McpError> {
+        Err(McpError::Timeout(idle.as_secs()))
+    }
+
+    async fn notify(&mut self, message: &Value) -> Result<(), McpError> {
+        self.told.lock().expect("told").push(format!("waited on {}", message["method"]));
+        // A server that does not answer does not answer this either.
+        std::future::pending().await
+    }
+
+    fn describe(&self) -> String {
+        "silent".into()
+    }
+
+    fn canceller(&self) -> Canceller {
+        let told = self.told.clone();
+        Arc::new(move |_, msg| told.lock().expect("told").push(format!("sent {}", msg["method"])))
+    }
+
+    fn hub(&self) -> Arc<Hub> {
+        Arc::default()
+    }
+}
+
+#[tokio::test]
+async fn a_call_given_up_is_told_without_waiting_and_initialize_never() {
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let mut m = Client::over(Box::new(Silent { told: told.clone() }));
+    let r = tokio::time::timeout(Duration::from_secs(5), m.initialize()).await.expect("at once");
+    assert!(matches!(r, Err(McpError::Timeout(_))), "{r:?}");
+    assert!(told.lock().expect("told").is_empty());
+    let r = tokio::time::timeout(Duration::from_secs(5), m.call_tool("t", json!({}), DEADLINE, &mut |_| {}))
+        .await
+        .expect("at once");
+    assert!(matches!(r, Err(McpError::Timeout(600))), "{r:?}");
+    assert_eq!(*told.lock().expect("told"), vec!["sent \"notifications/cancelled\"".to_string()]);
+}
+
+#[tokio::test]
+async fn a_listening_stream_refused_for_now_is_opened_again() {
+    let server = MockServer::start().await;
+    let (seen, _rx) = mpsc::unbounded_channel();
+    let gets = Arc::new(Mutex::new(0u32));
+    let n = gets.clone();
+    let call = move |r: &Request, _: &Value| match r.method.as_str() {
+        "GET" => {
+            let Ok(mut n) = n.lock() else { return ResponseTemplate::new(500) };
+            *n += 1;
+            if *n == 1 {
+                return ResponseTemplate::new(429);
+            }
+            ResponseTemplate::new(200).set_body_raw(
+                format!(
+                    "retry: 60000\ndata: {}\n\n",
+                    json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+                ),
+                "text/event-stream",
+            )
+        }
+        _ => ResponseTemplate::new(202),
+    };
+    struct Listening(Calls);
+    impl wiremock::Respond for Listening {
+        fn respond(&self, r: &Request) -> ResponseTemplate {
+            let b = body(r);
+            if b["method"] == "initialize" {
+                return ResponseTemplate::new(200).set_body_json(answer(
+                    &b["id"],
+                    json!({"protocolVersion": LATEST, "capabilities": {"tools": {"listChanged": true}}}),
+                ));
+            }
+            self.0.respond(r)
+        }
+    }
+    Mock::given(wiremock::matchers::any())
+        .respond_with(Listening(Calls { call: Box::new(call), seen }))
+        .mount(&server)
+        .await;
+    let mut m = Client::new(&server.uri(), None, None).expect("client");
+    let changed = Arc::new(Notify::new());
+    m.on_tools_changed(changed.clone());
+    m.initialize().await.expect("init");
+    tokio::time::timeout(Duration::from_secs(10), changed.notified()).await.expect("told");
+    assert_eq!(*gets.lock().expect("gets"), 2);
+}
+
+/// A server that keeps a session, tells of its tools' changes, and resumes and cancels calls: it says the headers
+/// of every request that came to it.
+struct Headers {
+    seen: mpsc::UnboundedSender<Value>,
+}
+
+impl wiremock::Respond for Headers {
+    fn respond(&self, r: &Request) -> ResponseTemplate {
+        let b = body(r);
+        let h = |n: &str| header(r, n);
+        let _ = self.seen.send(json!({
+            "http": r.method.as_str(), "method": b["method"], "name": b["params"]["name"], "last_event": h("last-event-id"),
+            "scope": h("core-intel-scope"), "session": h("mcp-session-id"), "version": h("mcp-protocol-version"),
+        }));
+        match (r.method.as_str(), b["method"].as_str(), b["params"]["name"].as_str()) {
+            ("POST", Some("initialize"), _) => {
+                ResponseTemplate::new(200).insert_header("mcp-session-id", "s1").set_body_json(answer(
+                    &b["id"],
+                    json!({"protocolVersion": LATEST, "capabilities": {"tools": {"listChanged": true}}}),
+                ))
+            }
+            ("POST", Some("tools/call"), Some("resumed")) => {
+                ResponseTemplate::new(200).set_body_raw("id: e1\nretry: 10\ndata:\n\n", "text/event-stream")
+            }
+            ("POST", Some("tools/call"), _) => ResponseTemplate::new(200)
+                .set_body_json(answer(&b["id"], json!({"content": []})))
+                .set_delay(Duration::from_secs(30)),
+            ("GET", _, _) if h("last-event-id").is_some() => {
+                sse(&[answer(&json!(2), json!({"content": [{"type": "text", "text": "resumed"}]}))])
+            }
+            ("GET", _, _) => ResponseTemplate::new(405),
+            _ => ResponseTemplate::new(202),
+        }
+    }
+}
+
+/// Waits until what a fake server saw has a request that `is` says, keeping every one it saw in `got`.
+async fn heard_until(rx: &mut mpsc::UnboundedReceiver<Value>, got: &mut Vec<Value>, is: impl Fn(&Value) -> bool) {
+    while !got.iter().any(&is) {
+        got.push(heard(rx).await);
+    }
+}
+
+#[tokio::test]
+async fn live_headers_the_session_and_the_version_go_with_every_kind_of_request() {
+    let server = MockServer::start().await;
+    let (seen, mut rx) = mpsc::unbounded_channel();
+    Mock::given(wiremock::matchers::any()).respond_with(Headers { seen }).mount(&server).await;
+    let live: LiveHeaders = Arc::new(|| vec![("Core-Intel-Scope".to_string(), "shop".to_string())]);
+    let mut m = Client::http_live(&server.uri(), None, vec![], Some(live), None).expect("client");
+    m.initialize().await.expect("init");
+    assert_eq!(m.call_tool("resumed", json!({}), DEADLINE, &mut |_| {}).await.expect("call").text, "resumed");
+    let mut got = Vec::new();
+    {
+        // A call the server holds, dropped once it came: the server is told it was given up.
+        let mut quiet = |_: &Report| {};
+        let call = m.call_tool("slow", json!({}), DEADLINE, &mut quiet);
+        tokio::pin!(call);
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut call => panic!("it should still run"),
+                v = heard(&mut rx) => {
+                    let slow = v["name"] == "slow";
+                    got.push(v);
+                    if slow {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    heard_until(&mut rx, &mut got, |v| v["method"] == "notifications/cancelled").await;
+    heard_until(&mut rx, &mut got, |v| v["http"] == "GET" && v["last_event"].is_null()).await;
+    m.close().await;
+    got.extend(std::iter::from_fn(|| rx.try_recv().ok()));
+    let mut kinds = std::collections::BTreeSet::new();
+    for v in got {
+        if v["method"] == "initialize" {
+            continue;
+        }
+        assert_eq!(
+            (v["scope"].as_str(), v["session"].as_str(), v["version"].as_str()),
+            (Some("shop"), Some("s1"), Some(LATEST)),
+            "{v}"
+        );
+        let kind = match (v["http"].as_str(), v["method"].as_str(), v["last_event"].is_string()) {
+            (Some("GET"), _, false) => "GET listen",
+            (Some("GET"), _, true) => "GET resume",
+            (Some("POST"), Some("notifications/cancelled"), _) => "POST notifications/cancelled",
+            (Some("POST"), Some(m), _) => m,
+            (Some("DELETE"), _, _) => "DELETE",
+            _ => continue,
+        };
+        kinds.insert(kind.to_string());
+    }
+    assert_eq!(
+        kinds.into_iter().collect::<Vec<_>>(),
+        [
+            "DELETE",
+            "GET listen",
+            "GET resume",
+            "POST notifications/cancelled",
+            "notifications/initialized",
+            "tools/call"
+        ]
+    );
+}

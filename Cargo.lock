@@ -531,6 +531,7 @@ dependencies = [
  "ca-core",
  "ca-net",
  "futures-util",
+ "nix 0.30.1",
  "reqwest",
  "serde_json",
  "thiserror 2.0.21",

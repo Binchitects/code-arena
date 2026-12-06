@@ -332,6 +332,19 @@ Sections used:
   call was given up, and a progress report reaches only the call it names.
 - An HTTP MCP session that ends while a call's stream is being resumed loses that call's answer and says so; the
   call is not sent again (it may have done its work), and the next one begins a new session.
+- An MCP call whose connection breaks, or whose stdio server ends, after the server took it is no longer sent again
+  on a new connection: an HTTP stream that breaks is resumed from its last event, and only a call that never
+  reached the server, or a read-only tool's, is sent again.
+- Persian, CJK and emoji text in an MCP server's streamed answer is no longer cut into U+FFFD where a character
+  falls between two network chunks.
+- A long MCP call on a server that answers by closing its stream and being polled is no longer given up after 100
+  polls: it ends only when the server has said nothing for the call's deadline, and the server is told.
+- An MCP call kept waiting only by a stream's keep-alive comments now ends at its deadline.
+- A stdio MCP server started through a wrapper (npx, uvx, sh -c) ends with Code Arena's client, with what it
+  started (on Linux and macOS), and a line on its stdout that is not UTF-8 no longer ends it.
+- An MCP tool whose server withdraws its read-only hint asks again before it runs.
+- An MCP server's listening stream refused for a while (408, 409, 429) is opened again, and one that closes at once
+  is not reopened ten times a second.
 
 - **A call that was refused, denied or failed reads back so.** A thread read back after a start drew such a call
   (one plan mode or a kept rule refused, a safe run with no sandbox, a tool that failed) as done, with a check:

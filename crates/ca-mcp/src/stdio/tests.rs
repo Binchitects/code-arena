@@ -75,6 +75,39 @@ async fn the_version_agreed_is_kept_and_one_not_spoken_refused() {
 }
 
 #[tokio::test]
+async fn another_version_is_asked_for_once_only() {
+    let (mut c, mut f) = pair();
+    // A server whose list of versions changes with each answer.
+    let server = async {
+        for theirs in ["2025-06-18", "2025-03-26"] {
+            let init = f.next().await;
+            f.say(json!({"jsonrpc": "2.0", "id": init["id"], "error": {"code": -32602, "message": "Unsupported protocol version", "data": {"supported": [theirs]}}})).await;
+        }
+        f
+    };
+    let (r, _f) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(c.initialize(), server) })
+        .await
+        .expect("it gives up");
+    assert!(matches!(r, Err(McpError::Version { ref theirs, .. }) if theirs == "2025-03-26"), "{r:?}");
+}
+
+#[tokio::test]
+async fn a_line_that_is_not_utf8_is_skipped_and_the_server_kept() {
+    let (mut c, mut f) = pair();
+    let (r, ()) = tokio::join!(c.initialize(), f.begin(LATEST, json!({})));
+    r.expect("init");
+    let server = async {
+        let call = f.next().await;
+        f.out.write_all(b"a log line in Latin-1: caf\xe9\n").await.expect("write");
+        f.say(json!({"jsonrpc": "2.0", "id": call["id"], "result": {"content": [{"type": "text", "text": "ok"}]}}))
+            .await;
+    };
+    let mut quiet = |_: &Report| {};
+    let (r, ()) = tokio::join!(c.call_tool("x", json!({}), Duration::from_secs(10), &mut quiet), server);
+    assert_eq!(r.expect("call").text, "ok");
+}
+
+#[tokio::test]
 async fn pings_and_other_requests_of_the_server_are_answered_and_errors_kept_whole() {
     let (mut c, mut f) = pair();
     let (r, ()) = tokio::join!(c.initialize(), f.begin(LATEST, json!({})));
@@ -236,6 +269,87 @@ done
         let mut c = Client::stdio(spec).await.expect("start");
         let e = c.initialize().await.expect_err("ended");
         assert!(e.gone(), "{e}");
+    }
+
+    /// Whether a process is gone: not there, or only its exit left (a zombie no one has reaped yet).
+    #[cfg(target_os = "linux")]
+    fn gone(pid: &str) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Err(_) => true,
+            Ok(stat) => stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')),
+        }
+    }
+
+    /// The pid of what a server through a wrapper started, once it has said it on stderr.
+    #[cfg(target_os = "linux")]
+    async fn started(t: &StdioTransport) -> String {
+        for _ in 0..100 {
+            if let Some(pid) = t.stderr.lock().ok().and_then(|k| k.front().cloned()) {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the wrapper said no pid");
+    }
+
+    /// What a wrapper (npx, uvx, sh -c) starts is ended with it, whether it was dropped or closed.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn what_a_wrapper_started_ends_with_the_client() {
+        for close in [false, true] {
+            let spec = StdioSpec {
+                name: "wrapped".into(),
+                command: "sh".into(),
+                // Neither the wrapper nor what it starts reads its stdin: a closed stdin ends neither.
+                args: vec!["-c".into(), "sleep 1000 & echo $! >&2; wait".into()],
+                ..Default::default()
+            };
+            let mut t = StdioTransport::start(spec).await.expect("start");
+            let pid = started(&t).await;
+            assert!(!gone(&pid), "{pid} runs");
+            if close {
+                tokio::time::timeout(Duration::from_secs(10), t.close()).await.expect("closed in time");
+            }
+            drop(t);
+            let mut waited = 0;
+            while !gone(&pid) && waited < 100 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                waited += 1;
+            }
+            assert!(gone(&pid), "{pid} still runs (closed: {close})");
+        }
+    }
+
+    /// A wrapped server that refuses `initialize` is let go at once: what it started (holding its stdout) goes too.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn what_a_wrapper_started_ends_when_its_initialize_failed() {
+        const REFUSES: &str = r#"
+sleep 1000 & echo $! >&2
+IFS= read -r line
+id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"not ready"}}\n' "$id"
+wait
+"#;
+        let spec = StdioSpec {
+            name: "refuses".into(),
+            command: "sh".into(),
+            args: vec!["-c".into(), REFUSES.into()],
+            ..Default::default()
+        };
+        let t = StdioTransport::start(spec).await.expect("start");
+        let pid = started(&t).await;
+        let mut c = Client::over(Box::new(t));
+        let e = c.initialize().await.expect_err("refused");
+        assert!(matches!(e, McpError::Rpc { .. }), "{e}");
+        assert!(!gone(&pid), "{pid} runs");
+        drop(c);
+        let mut waited = 0;
+        while !gone(&pid) && waited < 100 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            waited += 1;
+        }
+        assert!(gone(&pid), "{pid} still runs");
     }
 }
 
