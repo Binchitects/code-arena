@@ -47,7 +47,7 @@ struct State {
     behind: Option<SyncRead>,
     /// "Arena cannot be reached" was said: not again until a send gets through.
     said_unreachable: bool,
-    /// When the last try failed, until Arena answers again.
+    /// When the last try failed, until Arena answers again (a send, a read or a hold).
     failed_at: Option<std::time::Instant>,
     /// The last error, for `/sync`.
     last_error: Option<String>,
@@ -252,7 +252,7 @@ impl ChatSync {
         }
     }
 
-    /// A try failed a moment ago and none got through since: Arena is out of reach for now.
+    /// A try failed a moment ago and Arena has not answered since: it is out of reach for now.
     pub(crate) fn out_of_reach(&self) -> bool {
         self.state.lock().ok().and_then(|s| s.failed_at).is_some_and(|at| at.elapsed() < UNREACHED_FOR)
     }
@@ -366,8 +366,17 @@ impl ChatSync {
         Pushed::Retry(Duration::from_secs(1))
     }
 
-    /// Arena answered: it is kept up again.
-    pub(crate) fn reached(&self) {
+    /// Arena answered a read or a hold: it is asked again from now on. Being kept up again is said only once a send
+    /// gets through ([`reached`](Self::reached)), so an Arena that answers those and refuses sends is not said to be
+    /// back at each turn.
+    pub(crate) fn answered(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            s.failed_at = None;
+        }
+    }
+
+    /// A send got through: Arena keeps the chat up again.
+    fn reached(&self) {
         if let Ok(mut s) = self.state.lock() {
             if s.said_unreachable {
                 (self.notice)(false, "Arena is reached again: the chat is kept up.".into());

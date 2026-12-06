@@ -72,7 +72,7 @@ impl ChatSync {
                     // Asked with the stamp only while nothing is waiting here: a fresh read otherwise.
                     let read = self.arena.read_chat(&chat, since.as_deref(), stamp.as_deref(), READ).await;
                     if read.is_ok() {
-                        self.reached();
+                        self.answered();
                     }
                     match read {
                         Ok(Some(r)) => r,
@@ -220,7 +220,7 @@ impl ChatSync {
         loop {
             let held = self.arena.hold_turn(&chat).await;
             if held.is_ok() {
-                self.reached();
+                self.answered();
             }
             match held {
                 Ok(true) => break,

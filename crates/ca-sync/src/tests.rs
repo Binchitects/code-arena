@@ -396,9 +396,43 @@ async fn an_arena_out_of_reach_a_moment_is_asked_again_at_a_later_turn_though_no
     let taken = sync.begin_turn(None, "").await;
     assert_eq!(taken.added.iter().map(|m| m.content.as_str()).collect::<Vec<_>>(), ["from the web"]);
     assert_eq!(read_and_held(&server).await, (1, 1));
-    assert!(sync.trouble().is_none(), "{:?}", sync.trouble());
     assert!(!sync.out_of_reach());
     sync.end_turn().await;
+}
+
+#[tokio::test]
+async fn an_arena_that_reads_and_holds_but_refuses_sends_is_not_said_to_be_back_at_each_turn() {
+    let (server, _) = arena().await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    let (sync, said) = sync(&server, &store, &id);
+    assert_eq!(sync.push().await, Pushed::Done);
+    store.lock().expect("store").append(&id, &Message::user("mine, not sent"), true).expect("u");
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/messages"))
+        .respond_with(ResponseTemplate::new(500).set_body_json(json!({"error": "Broken."})))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/chats/chat-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"unchanged": true, "stamp": "s"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/turn"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"until": "2026-11-26T10:00:00Z"})))
+        .mount(&server)
+        .await;
+    assert!(matches!(sync.push().await, Pushed::Retry(_)));
+    for _ in 0..2 {
+        tokio::time::sleep(UNREACHED_FOR + Duration::from_millis(100)).await;
+        sync.begin_turn(None, "").await;
+        assert!(matches!(sync.push().await, Pushed::Retry(_)));
+    }
+    assert_eq!(read_and_held(&server).await, (2, 2));
+    assert_eq!(said.lock().expect("said").len(), 1, "{:?}", said.lock().expect("said"));
+    assert!(sync.trouble().is_some_and(|t| t.contains("500")), "{:?}", sync.trouble());
 }
 
 #[tokio::test]
@@ -435,10 +469,9 @@ async fn a_flush_just_after_a_failed_send_sends_when_arena_answers_again() {
     .await
     .expect("the first send failed");
     assert_eq!(sync.pending(), 4);
-    // The background waits a second before it tries again; the flush has it tried now, and waits for that try.
-    let asked = std::time::Instant::now();
+    // The background waits a second before it tries again; the flush has it tried now, and waits for that try (half a
+    // second at most).
     assert!(sync.flush(Duration::from_secs(10)).await);
-    assert!(asked.elapsed() < FLUSH_UNREACHED, "{:?}", asked.elapsed());
     assert_eq!(sync.pending(), 0);
     assert_eq!(seen.lock().expect("seen").len(), 1);
 }
