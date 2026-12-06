@@ -393,19 +393,8 @@ impl Transport for HttpTransport {
                 }
             }
         }
-        // A JSON answer, or what was left of a stream.
-        let rest = if streaming == Some(true) { events.rest() } else { String::from_utf8_lossy(&raw).to_string() };
-        let rest = rest.trim();
-        let candidates: Vec<Value> = if rest.starts_with('{') || rest.starts_with('[') {
-            serde_json::from_str::<Value>(rest).map(each).unwrap_or_default()
-        } else {
-            rest.lines()
-                .filter_map(|l| l.strip_prefix("data:"))
-                .filter_map(|d| serde_json::from_str(d.trim()).ok())
-                .flat_map(each)
-                .collect()
-        };
-        for msg in candidates {
+        // A JSON answer (what an event stream left as it ended was read above).
+        for msg in serde_json::from_slice::<Value>(&raw).map(each).unwrap_or_default() {
             if let Some(a) = conn.take(msg, Some(id), &mut progress) {
                 return a;
             }

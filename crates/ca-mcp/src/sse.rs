@@ -65,18 +65,16 @@ impl Events {
         String::from_utf8_lossy(&std::mem::take(&mut self.buf)).into_owned()
     }
 
-    /// What a stream that ended in the middle of an event left, read as far as its lines are whole: its data and
-    /// its id. A data line cut short leaves no data (it is not whole); an id line cut short, no id. The id is not
-    /// taken here: only once the data has been read whole is it [`last_id`](Self::last_id), so that the resumed
-    /// stream does not bring the event again; until then the resumed stream starts before it and brings it whole.
+    /// What a stream that ended in the middle of an event left: its data and its id. A last line cut short is
+    /// kept when it is data (whether that data is whole, the reader tells, as it parses it), and let go when it is
+    /// anything else (an id cut short is no id). The id is not taken here: only once the data has been read whole
+    /// is it [`last_id`](Self::last_id), so that the resumed stream does not bring the event again; until then the
+    /// resumed stream starts before it and brings it whole.
     pub fn cut(&mut self) -> Option<(String, Option<String>)> {
         let rest = self.rest();
         let mut lines: Vec<&str> = rest.lines().collect();
-        if !rest.ends_with(['\n', '\r']) {
-            let last = lines.pop().unwrap_or_default();
-            if last.starts_with("data") || "data".starts_with(last) {
-                return None;
-            }
+        if !rest.ends_with(['\n', '\r']) && lines.last().is_some_and(|l| !l.starts_with("data:")) {
+            lines.pop();
         }
         let (data, id, retry) = fields(&lines.join("\n"));
         if retry.is_some() {
@@ -134,9 +132,9 @@ mod tests {
         e.push(b"id: e2\nretry: 30\ndata: {\"a\": 1}\n");
         assert_eq!(e.cut(), Some(("{\"a\": 1}".to_string(), Some("e2".to_string()))));
         assert_eq!((e.last_id.as_deref(), e.retry), (Some("e1"), Some(30)));
-        // A data line cut short: nothing of the event.
+        // A data line cut short is kept, for the reader to tell whether it is whole; a field's name cut short is not.
         e.push(b"id: e3\ndata: {\"a\": 1");
-        assert_eq!(e.cut(), None);
+        assert_eq!(e.cut(), Some(("{\"a\": 1".to_string(), Some("e3".to_string()))));
         e.push(b"id: e3\nda");
         assert_eq!(e.cut(), None);
         // An id line cut short: no id.
