@@ -37,7 +37,8 @@ as the head it starts from, on T10 and on R6 summed over the runs, with the same
   8. `t11-diagnostics`: a function now returns `Decimal`; two callers still multiply by a float (a type error the edit's
      result should show: with no diagnostics it shows only when those paths run);
   9. `t11-memory-auto`: two sessions in one repository: the first is told a convention in passing (an error-message
-     tag) and writes a function; the second, fresh and told nothing, writes another and must follow it. A task may
+     tag, which its own work does not need, so the tag is in no file) and writes a function; the second, fresh and
+     told nothing, writes one that raises errors and must follow it. A task may
      have a follow-up prompt run as a fresh session once the first has ended; the tag is per run, but the person's own
      memory (their home) is used as it is, so a run may leave a memory behind there.
 
@@ -133,7 +134,7 @@ one of the first measurements made every post-compaction number a floor): `SUMMA
 ## The memory eval
 
 `cargo test -p ca-cli --test memory_eval -- --nocapture` (a scripted gateway and a fake Arena, no network): (a) a
-decision kept in one session is in the next one's prompt, passing at the head; (b) a 5 s recall, (c) 'yes' makes no
+decision kept in one session is in the next one's prompt, passing at the head; (b) a 5 s recall, (c) 'yes, continue' makes no
 recall request, (d) a start with Arena delayed 10 s, (e) precision at 3 on 20 labelled queries are `#[ignore]`d until
 the memory lane merges (`-- --ignored`). It prints a table of chars injected per message and ms to the first request.
 

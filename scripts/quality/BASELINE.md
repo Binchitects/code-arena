@@ -30,7 +30,7 @@ sent):
 | system + tools | 36,550 | head + 5% = 38,377 |
 
 The plan's figures (system 10,481, tools 26,734, 38 tools) were recorded by another method; 37 tools is what this
-test sends (the 38th was not found: it is probably a tool of an Arena the test does not model). The skills note is
+test sends; the plan's 38th was not identified (unverified). The skills note is
 83% of the system message: the plan's "skills by name" item (the prefix lane) is where the bytes are.
 
 By part (`python3 scripts/quality/prefix_breakdown.py scripts/quality/fixtures/first_request.json`):
@@ -58,7 +58,7 @@ tokens (what the program asks for at 16K; the first measurements used 325 bytes,
 
 | workload | window | requests (main / summary) | total sent | first request | largest | first compaction after |
 |---|---|---|---|---|---|---|
-| W1 "hi" | 131,072 | 1 / 0 | 38,304 B | 38,304 B | 38,304 B | none |
+| W1 "hi" | 16,384 | 1 / 0 | 38,304 B | 38,304 B | 38,304 B | none |
 | W2 2,000-line read, 5,000-line command, grep | 16,384 | 4 / 1 | 252,590 B | 38,431 B | 55,245 B | 2 steps |
 | W3 60-step turn | 16,384 | 60 / 27 | 5,360,069 B | 38,451 B | 71,165 B | 7 steps |
 | W3 | 32,768 | 60 / 2 | 4,907,402 B | 38,451 B | 104,549 B | 35 steps |
@@ -74,7 +74,7 @@ At 16K the fixed 38 KB (about 9.6K tokens) is 58% of the window: with a full-siz
 | (a) a decision kept with remember_project is in the next session's prompt | passes; 710 chars of project memory in the system message, 37 ms to the first request |
 | arena answers at once (the plumbing) | 1 recall call per message, 123 chars injected per message, 134 ms to the first request |
 | (b) recall that takes 5 s: first request under 2 s | fails: 5,178 ms |
-| (c) 'yes' makes zero recall requests | fails: 1 request |
+| (c) 'yes, continue' makes zero recall requests | fails: 1 request |
 | (d) Arena takes 10 s to start: first request under 2.5 s | fails: 8,203 ms (the 8 s limit) |
 | (e) precision at 3 on 20 labelled queries over a fixture `.remember/` | fails: 0/20 (the head injects nothing from `.remember/` per message) |
 
@@ -85,8 +85,13 @@ At 16K the fixed 38 KB (about 9.6K tokens) is 58% of the window: with a full-siz
 Run it with the gateway up:
 
 ```sh
-scripts/quality/baseline.sh run v0.9.0     # builds if needed; T10 once, R6 twice at 16384 and 32768, t11 once
+OUT=DIR scripts/quality/baseline.sh run v0.9.0     # T10 once, R6 twice at 16384 and 32768, t11 once
 ```
+
+`OUT` is the folder the runs go to; the script builds `OUT/code-arena-v0.9.0` only when it is not there, so point `OUT`
+at the folder that holds the binary whose sha256 is above to run exactly that one (a rebuild may differ in its bytes;
+the gate refuses an `OUT` that holds runs of another binary). `OUT=DIR scripts/quality/baseline.sh check v0.9.0` asks
+that binary's `doctor` whether the gateway answers, without a model call.
 
 That is `gate.py run --suite t10 --runs 1 --timeout-scale 3`, `--suite r6 --runs 2 --windows 16384,32768
 --timeout-scale 5` and `--suite t11 --runs 1 --timeout-scale 5`, into `gate-baseline-v0.9.0/` (resumable: running it

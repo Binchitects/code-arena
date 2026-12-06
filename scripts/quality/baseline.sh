@@ -7,7 +7,7 @@
 #   scripts/quality/baseline.sh run   [REF]    # build if needed, then the gate's runs (needs the LLM gateway up)
 #   scripts/quality/baseline.sh check          # is the gateway up? (code-arena doctor, no model call)
 #
-# Environment: OUT (default ./gate-baseline-REF), BUILDSLOT (the build limiter; default the parity notes' own),
+# Environment: OUT (default ./gate-baseline-REF), BUILDSLOT (a build limiter to run the build through; default none),
 # SCALE_T10 (3), SCALE_R6 (5), SCALE_T11 (5). The binary is built from a clean export of REF (git archive), in the build
 # image, through the limiter; the repository's own checkout is not touched.
 set -eu
@@ -16,7 +16,7 @@ repo=$(cd "$here/../.." && pwd)
 cmd=${1:-run}
 ref=${2:-v0.9.0}
 out=${OUT:-"$PWD/gate-baseline-$ref"}
-slot=${BUILDSLOT:-/home/ghadyani/code-arena-parity-notes/features/buildslot.sh}
+slot=${BUILDSLOT:-}
 bin="$out/code-arena-$ref"
 
 build() {
@@ -30,9 +30,9 @@ build() {
   for d in .cargo-home .cargo; do
     [ -e "$repo/$d" ] && cp -a --reflink=auto "$repo/$d" "$tree/$d"
   done
-  # No limiter around the slot when there is none (a machine without the parity notes): the build runs as it is.
+  # Without BUILDSLOT the build runs as it is.
   run="$slot"
-  [ -x "$slot" ] || run=""
+  [ -n "$slot" ] && [ -x "$slot" ] || run=""
   (cd "$tree" && $run env CARGO_NET_OFFLINE=true CARGO_TERM_COLOR=never scripts/in-builder.sh sh -c \
     'CARGO_BUILD_JOBS=6 CARGO_INCREMENTAL=0 cargo build --release --locked -p ca-cli --no-default-features')
   cp "$tree/target/release/code-arena" "$bin"
@@ -42,7 +42,7 @@ build() {
 
 case "$cmd" in
   check)
-    "${BIN:-code-arena}" doctor 2>&1 | head -20
+    "${BIN:-$bin}" doctor 2>&1 | head -20
     ;;
   build) build ;;
   run)

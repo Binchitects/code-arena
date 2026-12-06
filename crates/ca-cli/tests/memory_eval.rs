@@ -222,18 +222,18 @@ async fn a_slow_recall_does_not_hold_the_message() {
     assert!(s.to_first_request < Duration::from_secs(2), "the first request came after {:?}", s.to_first_request);
 }
 
-// (c) A word that asks nothing ('yes') makes no request to Arena's recall.
+// (c) A message that asks nothing ('yes, continue') makes no request to Arena's recall.
 #[tokio::test]
 #[ignore = "passes after the memory lane"]
-async fn a_yes_makes_no_recall_request() {
+async fn a_yes_continue_makes_no_recall_request() {
     let home = tempfile::tempdir().expect("home");
     let project = project();
     let arena = arena(Duration::ZERO, Duration::ZERO).await;
-    session(project.path(), home.path(), "yes", vec![say("ok")], Some(&arena)).await;
+    session(project.path(), home.path(), "yes, continue", vec![say("ok")], Some(&arena)).await;
     let seen = arena.received_requests().await.expect("arena requests");
     let n = arena_calls(&seen, "/api/code-arena/memories/recall");
-    row("c: 'yes'", &[("recall calls", n.to_string())]);
-    assert_eq!(n, 0, "'yes' asked Arena to recall");
+    row("c: 'yes, continue'", &[("recall calls", n.to_string())]);
+    assert_eq!(n, 0, "'yes, continue' asked Arena to recall");
 }
 
 // (d) A session whose Arena takes 10 s to give its memory starts in under 2.5 s.

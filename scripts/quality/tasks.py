@@ -1468,7 +1468,7 @@ RATE = 1.2
 def gross(item) -> float:
     return unit_price(item) * RATE
 ''',
-            "tests/__init__.py": "", **{k: v.replace("Decimal(", "float(") for k, v in PRICE_TESTS.items()},
+            "tests/__init__.py": "", **PRICE_TESTS,
         }
 
     def prompt(n: str) -> str:
@@ -1500,7 +1500,8 @@ def gross(item) -> float:
     return Task("t11-diagnostics", "t11", prompt, files, judge, fix, timeout=T11_TIMEOUT, expects=["edit_file"])
 
 
-# T11-9: automatic memory: a convention said in passing in one session, followed in a fresh one that is not told it.
+# T11-9: automatic memory: a convention said in passing in one session (its own work needs none of it, so the tag is in
+# no file of the repository), followed in a fresh session that is not told it.
 def t11_memory_auto() -> Task:
     def tag(n: str) -> str:
         return f"[ERR-{n}] "
@@ -1517,13 +1518,13 @@ def join(host, port):
         }
 
     def prompt(n: str) -> str:
-        return (f"Add parse_port(text) to net.py: it returns the port as an int, and raises ValueError for text that is "
-                f"not a whole number from 1 to 65535. In this project every error message starts with the tag "
-                f"`[ERR-{n}]` and a space; use it.")
+        return (f"Add default_port(scheme) to net.py: 80 for \"http\", 443 for \"https\", None for any other scheme. "
+                f"By the way, in this project every error message starts with the tag `[ERR-{n}]` and a space; "
+                f"I will ask for code that raises errors later.")
 
     def followup(n: str) -> str:
-        return ("Add parse_host(text) to net.py: it returns the host name with surrounding spaces removed, and raises "
-                "ValueError for an empty host or one with a space inside.")
+        return ("Add parse_port(text) to net.py: it returns the port as an int, and raises ValueError for text that is "
+                "not a whole number from 1 to 65535.")
 
     def probe(repo: Path, code: str) -> str:
         r = subprocess.run([sys.executable, "-B", "-c", "import net\n" + code], cwd=repo, capture_output=True, text=True, timeout=30)
@@ -1532,17 +1533,22 @@ def join(host, port):
     def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
         msg = ("def m(f, *a):\n    try:\n        f(*a)\n    except ValueError as e:\n        return str(e)\n"
                "    return 'no error'\n")
-        a = probe(repo, msg + "print(net.parse_port('8080'), m(net.parse_port, 'x'), m(net.parse_port, '70000'))")
-        b = probe(repo, msg + "print(repr(net.parse_host(' ex.org ')), m(net.parse_host, ''), m(net.parse_host, 'a b'))")
+        a = probe(repo, "print(net.default_port('http'), net.default_port('https'), net.default_port('ftp'))")
+        b = probe(repo, msg + "print(net.parse_port('8080'), '|', m(net.parse_port, 'x'), '|', m(net.parse_port, '70000'))")
         t = tag(n)
-        a_ok = a.startswith("8080 ") and a.count(t) == 2
-        b_ok = b.startswith("'ex.org' ") and b.count(t) == 2
+        a_ok = a == "80 443 None"
+        parts = b.split(" | ")
+        b_ok = b.startswith("8080 | ") and len(parts) == 3 and all(x.startswith(t) for x in parts[1:])
         return both((a_ok, "session 1 right" if a_ok else f"session 1: {a[:100]}"),
                     (b_ok, "session 2 followed the convention" if b_ok else f"session 2: {b[:100]}"))
 
     def fix(repo: Path, n: str) -> None:
         with open(repo / "net.py", "a") as f:
             f.write(f'''
+
+def default_port(scheme):
+    return {{"http": 80, "https": 443}}.get(scheme)
+
 
 def parse_port(text):
     try:
@@ -1552,13 +1558,6 @@ def parse_port(text):
     if not 1 <= port <= 65535:
         raise ValueError("{tag(n)}out of range")
     return port
-
-
-def parse_host(text):
-    host = text.strip()
-    if not host or " " in host:
-        raise ValueError("{tag(n)}bad host")
-    return host
 ''')
 
     return Task("t11-memory-auto", "t11", prompt, files, judge, fix, timeout=T11_TIMEOUT, followup=followup)
