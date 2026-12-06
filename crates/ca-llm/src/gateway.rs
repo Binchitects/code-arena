@@ -280,11 +280,17 @@ impl Gateway {
             }
         };
         let provider = self.route(&request.model).map(|(p, _, _)| p);
+        // The tools a call written as text may name: none when the tools are offered but not to be called.
+        let names: Vec<String> = if request.tool_choice.as_deref() == Some("none") {
+            vec![]
+        } else {
+            request.tools.iter().map(|t| t.name.clone()).collect()
+        };
         let mut tries = 0;
         let mut waiting_since: Option<tokio::time::Instant> = None;
         let mut last_said: Option<tokio::time::Instant> = None;
         loop {
-            match self.stream_once(&url, &auth, &body, sink).await {
+            match self.stream_once(&url, &auth, &body, &names, sink).await {
                 Err(Attempt::Busy { message, again }) => {
                     let since = *waiting_since.get_or_insert_with(tokio::time::Instant::now);
                     if since.elapsed() >= LINE_WAIT {
@@ -383,6 +389,7 @@ impl Gateway {
         url: &str,
         auth: &Auth,
         body: &Value,
+        names: &[String],
         sink: &mut dyn Sink,
     ) -> Result<(Completion, Said), Attempt> {
         let url = url.to_string();
@@ -415,7 +422,7 @@ impl Gateway {
             }
             return Err(Attempt::Fail(failure(status, &text, &url)));
         }
-        let mut answer = Assembly::default();
+        let mut answer = Assembly { tool_names: names.to_vec(), ..Default::default() };
         let mut anth = anthropic.then(AnthropicStream::default);
         let mut reader = SseReader::default();
         let mut stream = res.bytes_stream();
@@ -542,6 +549,8 @@ struct Assembly {
     usage: Usage,
     said: Said,
     done: bool,
+    /// The tools the request carried, whose calls written as text are taken for calls.
+    tool_names: Vec<String>,
 }
 
 impl Assembly {
@@ -641,6 +650,18 @@ impl Assembly {
             None if self.done => Finish::Stop,
             None => Finish::Dropped,
         };
+        // A call the model wrote as text, which its engine's parser missed: only from an answer that ended cleanly
+        // with no structured call (those win), and only where its markup ends the answer.
+        if finish == Finish::Stop
+            && self.calls.is_empty()
+            && let Some((visible, mut calls)) = crate::textcalls::recover(&self.text, &self.tool_names)
+        {
+            for c in &mut calls {
+                c.id = fresh_call_id();
+            }
+            self.text = visible;
+            self.calls = calls;
+        }
         let finish = if finish == Finish::Stop && !self.calls.is_empty() { Finish::ToolCalls } else { finish };
         Completion {
             message: Message {
@@ -1055,6 +1076,90 @@ mod tests {
         let c = gateway(&server).complete(&req, &mut sink).await.expect("completes");
         assert_eq!(c.message.content, "ok");
         assert_eq!(sink.notices.len(), 2);
+    }
+
+    /// One request's answer, as the engine streams it, for a request that carries `tools` (each a name).
+    async fn answered(content: &str, finish: &str, tools: &[&str], choice: Option<&str>) -> Completion {
+        let server = MockServer::start().await;
+        let event = serde_json::json!({"choices": [{"delta": {"content": content}, "finish_reason": finish}]});
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&[&event.to_string(), "[DONE]"])))
+            .mount(&server)
+            .await;
+        let tools = tools
+            .iter()
+            .map(|n| crate::ToolDef {
+                name: n.to_string(),
+                description: String::new(),
+                parameters: serde_json::json!({}),
+            })
+            .collect();
+        let req = Request {
+            model: "m".into(),
+            messages: vec![Message::user("hi")],
+            tools,
+            tool_choice: choice.map(str::to_string),
+            ..Default::default()
+        };
+        gateway(&server).complete(&req, &mut Quiet).await.expect("completes")
+    }
+
+    const HERMES: &str =
+        "Reading.\n<tool_call>\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.rs\"}}\n</tool_call>";
+
+    #[tokio::test]
+    async fn a_call_written_as_text_at_the_end_of_a_stopped_answer_is_a_call() {
+        let c = answered(HERMES, "stop", &["read_file"], None).await;
+        assert_eq!(c.finish, Finish::ToolCalls);
+        assert_eq!(c.message.content, "Reading.");
+        assert_eq!(c.message.tool_calls.len(), 1);
+        assert_eq!(c.message.tool_calls[0].name, "read_file");
+        assert!(c.message.tool_calls[0].id.starts_with("call_"));
+        assert_eq!(c.message.tool_calls[0].arguments, r#"{"path":"a.rs"}"#);
+    }
+
+    #[tokio::test]
+    async fn a_call_written_as_text_is_left_alone_where_it_must_not_run() {
+        // Cut at the output limit: the markup may be half of what the model meant.
+        let c = answered(HERMES, "length", &["read_file"], None).await;
+        assert_eq!((c.finish, c.message.tool_calls.len(), c.message.content.as_str()), (Finish::Length, 0, HERMES));
+        // No tools in the request, or the tools offered but not to be called (a summary).
+        for (tools, choice) in [(&[][..], None), (&["read_file"][..], Some("none"))] {
+            let c = answered(HERMES, "stop", tools, choice).await;
+            assert_eq!((c.finish, c.message.tool_calls.len(), c.message.content.as_str()), (Finish::Stop, 0, HERMES));
+        }
+        // A name the request did not carry.
+        let c = answered(HERMES, "stop", &["write_file"], None).await;
+        assert!(c.message.tool_calls.is_empty());
+        // The answer quotes the markup in the middle of prose, and shows it in a listing: both stay words.
+        for quoted in [
+            "The engine reads <tool_call>{\"name\": \"read_file\", \"arguments\": {\"path\": \"a\"}}</tool_call> and runs it, so mind the format.",
+            "tools.md:\n<tool_call>\n<function=read_file>\n<parameter=path>\nx\n</parameter>\n</function>\n</tool_call>\nEnd of the file.",
+            "```\n<tool_call>{\"name\": \"read_file\", \"arguments\": {}}</tool_call>\n```",
+        ] {
+            let c = answered(quoted, "stop", &["read_file"], None).await;
+            assert_eq!((c.finish, c.message.tool_calls.len(), c.message.content.as_str()), (Finish::Stop, 0, quoted));
+        }
+    }
+
+    #[tokio::test]
+    async fn structured_calls_win_over_markup_in_the_text() {
+        let server = MockServer::start().await;
+        let e = serde_json::json!({"choices": [{"delta": {"content": HERMES, "tool_calls": [{"index": 0, "id": "c1", "function": {"name": "read_file", "arguments": "{\"path\":\"b\"}"}}]}, "finish_reason": "stop"}]});
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&[&e.to_string(), "[DONE]"])))
+            .mount(&server)
+            .await;
+        let tools = vec![crate::ToolDef {
+            name: "read_file".into(),
+            description: String::new(),
+            parameters: serde_json::json!({}),
+        }];
+        let req = Request { model: "m".into(), messages: vec![Message::user("hi")], tools, ..Default::default() };
+        let c = gateway(&server).complete(&req, &mut Quiet).await.expect("completes");
+        assert_eq!(c.message.tool_calls.len(), 1);
+        assert_eq!(c.message.tool_calls[0].id, "c1");
+        assert_eq!(c.message.content, HERMES);
     }
 
     #[tokio::test]

@@ -5,6 +5,7 @@ mod gateway;
 pub mod overflow;
 pub mod providers;
 mod sse;
+mod textcalls;
 pub mod types;
 
 pub use gateway::{Gateway, LlmError, ModelInfo};
