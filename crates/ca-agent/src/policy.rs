@@ -60,7 +60,7 @@ impl Mode {
             Mode::Ask => "file edits and commands ask the person first",
             Mode::AutoEdit => "file edits run without asking; commands ask the person first",
             Mode::Plan => {
-                "nothing is changed (no edits, no commands): investigate, then propose the plan for the person's review"
+                "nothing is changed (no edits, no commands) until the person approves a plan. Investigate with grep and read_file (explore sub-agents read widely for you); when a requirement is ambiguous, ask the person in your answer. Then call the plan tool with the goal, the files to change, the steps each with its check, and the risks. Run nothing that changes anything"
             }
             Mode::Yolo => "file edits and commands run without asking",
         }
@@ -952,7 +952,8 @@ impl Policy {
         // A safe run changes nothing a plan would: it writes only its scratch folder, and reaches no network.
         if mode == Mode::Plan && kind != Kind::Read && !safe {
             return Decision::Refuse(
-                "plan mode: nothing is changed until the plan is approved. Investigate, then propose the plan".into(),
+                "plan mode: nothing is changed until the plan is approved. Read with grep/read_file, then call plan."
+                    .into(),
             );
         }
         // Stopping a command the person may be relying on asks every time, in every mode.
@@ -1050,6 +1051,24 @@ fn first_words(subject: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn plan_mode_has_a_note_of_its_own_and_a_refusal_that_names_the_plan_tool() {
+        let note = Mode::Plan.allows();
+        assert!(note.contains("plan") && note.contains("grep") && note.contains("explore"), "{note}");
+        assert!((300..=520).contains(&note.len()), "{} B: {note}", note.len());
+        assert_eq!(Mode::Ask.allows(), "file edits and commands ask the person first");
+        assert_eq!(Mode::AutoEdit.allows(), "file edits run without asking; commands ask the person first");
+        assert_eq!(Mode::Yolo.allows(), "file edits and commands run without asking");
+        let Decision::Refuse(why) = Policy::new(Mode::Plan, Rules::default()).decide("edit_file", Kind::Edit, "a")
+        else {
+            panic!("a write is refused in plan mode");
+        };
+        assert_eq!(
+            why,
+            "plan mode: nothing is changed until the plan is approved. Read with grep/read_file, then call plan."
+        );
+    }
 
     #[test]
     fn modes_say_what_asks() {

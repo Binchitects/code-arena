@@ -7,11 +7,16 @@ use std::sync::{Arc, Mutex};
 
 use ca_tools::Tool;
 
+// task's grew with the built-in explore sub-agent it lists (+65 B over the 779 it was), on purpose.
 // run_code's grew with its safe mode (what a safe run may and may not do, its limits), on purpose.
 const BUDGETS: &[(&str, usize)] =
-    &[("skill", 412), ("task", 818), ("goal_check", 623), ("run_steps", 989), ("run_code", 2286)];
+    &[("skill", 412), ("task", 886), ("goal_check", 623), ("run_steps", 989), ("run_code", 2286)];
 
-const TOTAL: usize = 5_127;
+const TOTAL: usize = 5_195;
+
+/// What the task tool was before it listed the explorer, and what that may add at most.
+const TASK_BEFORE: usize = 779;
+const TASK_MAY_ADD: usize = 100;
 
 fn resident() -> Vec<Arc<dyn Tool>> {
     vec![
@@ -44,6 +49,12 @@ fn each_resident_tool_stays_within_its_budget() {
         }
     }
     assert!(over.is_empty(), "{}\n(all: {})", over.join("\n"), said());
+    let task = sizes.iter().find(|(n, _)| n == "task").map_or(0, |(_, b)| *b);
+    assert!(
+        task <= TASK_BEFORE + TASK_MAY_ADD,
+        "the task tool grew by {} B, at most {TASK_MAY_ADD}",
+        task - TASK_BEFORE
+    );
     let total: usize = sizes.iter().map(|(_, b)| b).sum();
     assert!(total <= TOTAL, "together {total} B, the budget {TOTAL} (all: {})", said());
     assert_eq!(BUDGETS.len(), sizes.len(), "a budget for a tool that is no more: take it out");

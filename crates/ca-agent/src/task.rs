@@ -2,13 +2,18 @@
 //! person wrote, or a general one), which works in a context of its own (its instructions, model and tools) and
 //! reports back; its report is the call's result. Several calls in one answer run at once (four at most). Its calls ask
 //! as the session's do; it has no `task` of its own (no sub-agent of a sub-agent) and not the session's plan.
+//! One is built in, `explore`: read-only, with a short prompt of its own and a short report. A sub-agent that can
+//! change files works alone in its folder (the others wait), and every one is stopped at a step limit and made to
+//! report what it has.
 //!
 //! While it works, the crew's `watch` (when there is one, and the turn said the call's id) is told how it goes, by
 //! [`SubEvent`]: `Started` once, a `Step` for each piece of its work (its thinking and words gathered, told at most
 //! every [`SAY_EVERY`] and whenever a call or a step begins or ends), `Ended` once, even when its turn is dropped.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use ca_llm::{Gateway, Thinking, ToolDef};
@@ -298,25 +303,75 @@ fn told(text: &str) -> String {
     }
 }
 
+/// The steps a sub-agent may take before it is made to report (an explorer's are fewer).
+pub const SUB_STEPS: usize = 40;
+pub const EXPLORE_STEPS: usize = 25;
+
+/// The name of the built-in sub-agent that only reads.
+pub const EXPLORE: &str = "explore";
+
+/// What a sub-agent says it is, as the label of the definitions that ship with the program.
+const BUILT_IN: &str = "built in";
+
+const EXPLORE_DESCRIPTION: &str = "reads only, short report";
+
+/// The built-in explorer: no file to write, no tools to name (it has the read ones, whatever they are).
+fn explore_def() -> crate::library::SubAgent {
+    crate::library::SubAgent {
+        name: EXPLORE.into(),
+        description: EXPLORE_DESCRIPTION.into(),
+        tools: vec![],
+        model: None,
+        instructions: String::new(),
+        path: PathBuf::new(),
+        source: BUILT_IN.into(),
+    }
+}
+
+/// The explorer's whole system prompt: it does not start from the session's.
+fn explore_system(root: &std::path::Path) -> String {
+    format!(
+        "You are a read-only explorer for a coding agent. Search and read the working folder to answer the question you are given; you cannot edit files or run commands. Start wide (glob, grep, list_dir, code search), then read only the parts that matter (read_file with a line range). Stop as soon as you can answer. Report in under 300 words: the answer, files read as path:line, open questions. Your report is all the caller sees.\n\nWorking folder: {}",
+        root.display()
+    )
+}
+
+/// One lock per folder, process-wide: the sub-agents that may change it work one at a time.
+fn folder_lock(root: PathBuf) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let mut all = LOCKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    all.entry(root).or_default().clone()
+}
+
 const SUB_TOOLS_LEFT_OUT: &[&str] = &["task", "plan", "run_steps", "goal_check", crate::code_mode::RUN_CODE];
 
 /// The tools of a list a sub-agent is given (sent whole, or listed for it to load): the crew's, but those only the
 /// session's agent has, and only those its definition names when it names some.
 fn sub_tools(list: &[Arc<dyn Tool>], def: Option<&crate::library::SubAgent>) -> Vec<Arc<dyn Tool>> {
+    let reads_only = def.is_some_and(is_explore);
     list.iter()
         .filter(|t| !SUB_TOOLS_LEFT_OUT.contains(&t.def().name.as_str()))
+        .filter(|t| !reads_only || t.kind() == Kind::Read)
         .filter(|t| def.is_none_or(|d| d.tools.is_empty() || d.tools.iter().any(|n| *n == t.def().name)))
         .cloned()
         .collect()
+}
+
+/// The built-in explorer (not a definition of the person's that has its name).
+fn is_explore(d: &crate::library::SubAgent) -> bool {
+    d.name == EXPLORE && d.source == BUILT_IN
 }
 
 #[async_trait::async_trait]
 impl Tool for TaskTool {
     fn def(&self) -> ToolDef {
         let lib = self.crew.lock().ok().and_then(|c| c.as_ref().map(|c| c.library.clone()));
-        let agents: Vec<String> = lib
+        let mut agents: Vec<String> = lib
             .map(|l| l.agents.iter().map(|a| format!("{}: {}", a.name, a.description)).collect())
             .unwrap_or_default();
+        if !agents.iter().any(|a| a.starts_with("explore: ")) {
+            agents.insert(0, format!("{EXPLORE}: {EXPLORE_DESCRIPTION}"));
+        }
         ToolDef {
             name: "task".into(),
             description: format!(
@@ -324,7 +379,7 @@ impl Tool for TaskTool {
                 if agents.is_empty() {
                     String::new()
                 } else {
-                    format!(" The sub-agents there are (by agent; none: a general one): {}.", agents.join("; "))
+                    format!(" Agents (none: a general one): {}.", agents.join("; "))
                 }
             ),
             parameters: json!({"type": "object", "properties": {
@@ -361,8 +416,10 @@ impl Tool for TaskTool {
         let def = match args.get("agent").and_then(Value::as_str).filter(|n| !n.is_empty()) {
             Some(n) => match lib.agents.iter().find(|a| a.name == n) {
                 Some(a) => Some(a.clone()),
+                None if n == EXPLORE => Some(explore_def()),
                 None => {
-                    let names: Vec<&str> = lib.agents.iter().map(|a| a.name.as_str()).collect();
+                    let mut names: Vec<&str> = lib.agents.iter().map(|a| a.name.as_str()).collect();
+                    names.insert(0, EXPLORE);
                     return Output::error(format!(
                         "There is no sub-agent {n}{}. Leave out agent for a general one.",
                         if names.is_empty() { String::new() } else { format!(" (there are: {})", names.join(", ")) }
@@ -372,17 +429,30 @@ impl Tool for TaskTool {
             None => None,
         };
         let name = def.as_ref().map(|d| d.name.clone()).unwrap_or_else(|| "sub-agent".into());
+        let (tools, deferred) = (sub_tools(&crew.tools, def.as_ref()), sub_tools(&crew.deferred, def.as_ref()));
+        let edits = tools.iter().chain(deferred.iter()).any(|t| t.kind() != Kind::Read);
+        let explorer = def.as_ref().is_some_and(is_explore);
+        // Those that may change the folder go one at a time (before taking a place among the four: a waiting one
+        // holds none); the explorers read together.
+        let _alone = match edits {
+            true => Some(folder_lock(crew.ctx.workspace.root().to_path_buf()).lock_owned().await),
+            false => None,
+        };
         let Ok(_slot) = self.at_once.clone().acquire_owned().await else {
             return Output::error("No sub-agent may start now.");
         };
-        let (tools, deferred) = (sub_tools(&crew.tools, def.as_ref()), sub_tools(&crew.deferred, def.as_ref()));
-        let system = format!(
-            "{}\n\n# You are a sub-agent\n\nThe session's agent handed you one task; you work on it in a context of your own and report back. Do the task, then end with your report: what you found or did, with paths and lines, and what is left. Your report is all the session's agent sees of your work.{}",
-            crew.system,
-            def.as_ref()
-                .map(|d| format!("\n\n# Your instructions ({})\n\n{}", d.name, d.instructions))
-                .unwrap_or_default()
-        );
+        let system = if explorer {
+            explore_system(crew.ctx.workspace.root())
+        } else {
+            format!(
+                "{}\n\n# You are a sub-agent\n\nThe session's agent handed you one task; you work on it in a context of your own and report back. Do the task, then end with your report: what you found or did, with paths and lines, and what is left. Your report is all the session's agent sees of your work.{}",
+                crew.system,
+                def.as_ref()
+                    .map(|d| format!("\n\n# Your instructions ({})\n\n{}", d.name, d.instructions))
+                    .unwrap_or_default()
+            )
+        };
+        let step_limit = if explorer { EXPLORE_STEPS } else { SUB_STEPS };
         let owner = ctx.owner.within();
         let mut ctx = crew.ctx.clone();
         // Its own plan: never the session's.
@@ -404,8 +474,9 @@ impl Tool for TaskTool {
             ctx,
             policy: crew.policy.clone(),
             approver: crew.approver.clone(),
-            // A sub-agent runs until it reports, or is stopped (its own Stop, or the turn that called it).
-            step_budget: None,
+            // A sub-agent runs until it reports, or is stopped (its own Stop, or the turn that called it), or has
+            // taken its steps: then it is made to report.
+            step_budget: Some(step_limit),
             system,
             history: vec![],
             call_ids: Default::default(),
@@ -440,7 +511,7 @@ impl Tool for TaskTool {
                 prompt: prompt.clone(),
                 tools: sub.tools.iter().map(|t| t.def().name).collect(),
                 model: sub.model.clone(),
-                edits: sub.tools.iter().chain(sub.deferred.iter()).any(|t| t.kind() != Kind::Read),
+                edits,
                 policy: Box::new(sub.policy.clone()),
                 stop: stop.clone(),
             }));
@@ -464,8 +535,19 @@ impl Tool for TaskTool {
         };
         // Kept now: a second turn starts its list anew.
         crew.keep_turns_refused(&result, &sub);
-        // A SubagentStop hook may send it on, once.
+        let mut limited = false;
+        // Its steps are used: it is made to say what it has, and that is its report.
+        if matches!(&result, Ok(o) if o.budget_spent) {
+            limited = true;
+            if !wrap_up(&mut sub, &mut result, &mut events, &stop).await {
+                crew.keep_refused(&sub.refused);
+                return stopped(&name, &mut events, &mut ending);
+            }
+            crew.keep_turns_refused(&result, &sub);
+        }
+        // A SubagentStop hook may send it on, once (not one made to wrap up: it has no tools left).
         if let Ok(out) = &result
+            && !limited
             && crew.hooks.has("SubagentStop")
         {
             let said = crew
@@ -488,6 +570,14 @@ impl Tool for TaskTool {
                     o.steps += before.steps;
                     o.usage.add(before.usage);
                 }
+                if matches!(&result, Ok(o) if o.budget_spent) {
+                    limited = true;
+                    if !wrap_up(&mut sub, &mut result, &mut events, &stop).await {
+                        crew.keep_refused(&sub.refused);
+                        return stopped(&name, &mut events, &mut ending);
+                    }
+                    crew.keep_turns_refused(&result, &sub);
+                }
             }
         }
         events.flush();
@@ -499,8 +589,13 @@ impl Tool for TaskTool {
             Ok(out) => {
                 (crew.say)(format!("  ↳ {name} is done ({} steps)", out.steps));
                 let mut o = Output::ok(format!(
-                    "{name} reports ({description}, {} steps):\n{}",
+                    "{name} reports ({description}, {} steps{}):\n{}",
                     out.steps,
+                    if limited {
+                        format!("; it was stopped at its limit of {step_limit} steps and asked to report")
+                    } else {
+                        String::new()
+                    },
                     if out.answer.trim().is_empty() { "(it said nothing at the end)".to_string() } else { out.answer }
                 ));
                 o.wrote = out.wrote;
@@ -509,6 +604,39 @@ impl Tool for TaskTool {
             Err(e) => Output::error(format!("{name} could not finish: {e}")),
         }
     }
+}
+
+/// The last note a sub-agent that used its steps is given.
+const LAST_STEP: &str =
+    "(Code Arena: this is your last step, and you have no tools now: say what is done and what is left.)";
+
+/// A sub-agent that used its steps takes one more turn with no tools, and what it says is its report. `false` when it
+/// was stopped meanwhile. The turn that ended on the steps is kept in `result` as far as its work goes.
+async fn wrap_up(
+    sub: &mut Agent,
+    result: &mut Result<TurnOutcome, TurnError>,
+    events: &mut Steps,
+    stop: &Stop,
+) -> bool {
+    let Ok(before) = std::mem::replace(result, Ok(TurnOutcome::default())) else {
+        return true;
+    };
+    sub.tools.clear();
+    sub.deferred.clear();
+    // Two steps at most, should it call what it no longer has.
+    sub.step_budget = Some(2);
+    let last = tokio::select! {
+        r = sub.turn(LAST_STEP, events) => r,
+        _ = stop.wait() => return false,
+    };
+    *result = last.map(|mut o| {
+        o.steps += before.steps;
+        o.tool_calls += before.tool_calls;
+        o.usage.add(before.usage);
+        o.wrote.extend(before.wrote);
+        o
+    });
+    true
 }
 
 /// The call a run answers, as the turn said it.
@@ -629,8 +757,9 @@ mod tests {
         let task = TaskTool::new(Arc::new(Mutex::new(Some(crew))));
         let d = task.def();
         assert!(
-            d.description
-                .ends_with(" The sub-agents there are (by agent; none: a general one): reviewer: Reviews a change."),
+            d.description.ends_with(
+                " Agents (none: a general one): explore: reads only, short report; reviewer: Reviews a change."
+            ),
             "{}",
             d.description
         );
