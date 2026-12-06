@@ -1598,8 +1598,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         .enumerate()
         .map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART))
         .collect();
-    // Said once: a resumed session has it already.
-    if let Some(n) = browser_note.filter(|n| !agent.history.iter().any(|m| m.content == *n)) {
+    // A note is not kept in the session: a resumed one is told it again here, once.
+    if let Some(n) = browser_note {
         agent.note(n);
     }
     // What the session's store gives the model: results kept aside, and the session's own messages.

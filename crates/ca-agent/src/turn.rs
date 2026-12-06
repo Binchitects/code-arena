@@ -2155,6 +2155,52 @@ mod tests {
         assert!(fake.of("Input.dispatchMouseEvent").is_empty(), "it did not run unasked");
     }
 
+    #[tokio::test]
+    async fn always_for_a_browser_call_on_one_site_lets_it_act_there_and_it_is_asked_about_on_another() {
+        use ca_tools::browser::{Browsers, fake::Fake};
+        let fake = Fake::start().await;
+        let b = Arc::new(Browsers::at(&fake.url()));
+        let went = |url: &'static str| {
+            let (b, fake) = (b.clone(), fake.clone());
+            async move {
+                ca_tools::browser::screen::person_go(&b, Some(url), None).await.expect("go");
+                fake.answer("Echo.sync", serde_json::json!({}));
+                let live = b.running().await.expect("live");
+                live.cdp.call(None, "Echo.sync", serde_json::json!({}), ca_tools::browser::LIMIT).await.expect("sync");
+            }
+        };
+        went("https://example.com/cart").await;
+        let click = r#"{"x": 5, "y": 5}"#;
+        let (_s, mut a, _d, _seen) = agent(
+            vec![
+                call("browser_click", click),
+                say("Clicked.", "stop"),
+                call("browser_click", click),
+                say("Asks.", "stop"),
+            ],
+            Mode::Ask,
+        )
+        .await;
+        a.ctx.browser = b.clone();
+        a.deferred = ca_tools::browser::tools(&b, None);
+        let kind = a.deferred.iter().find(|t| t.def().name == "browser_click").expect("click").kind();
+        // The person answered Always for it on this site.
+        a.policy.remember("browser_click", kind, &ca_tools::browser::subject_url("https://example.com/cart"));
+        let out = a.turn("buy it", &mut Quiet).await.expect("turn");
+        assert!(out.refused.is_empty(), "{:?}", out.refused.iter().map(|r| &r.subject).collect::<Vec<_>>());
+        let clicks = fake.of("Input.dispatchMouseEvent").len();
+        assert!(clicks > 0, "it acted on the site it was let act on");
+        // The page went to another site: the same call is asked about there.
+        went("https://example.org/").await;
+        let out = a.turn("and here", &mut Quiet).await.expect("turn");
+        assert_eq!(out.refused.len(), 1);
+        assert_eq!(
+            (out.refused[0].tool.as_str(), out.refused[0].subject.as_str()),
+            ("browser_click", "https://example.org/")
+        );
+        assert_eq!(fake.of("Input.dispatchMouseEvent").len(), clicks, "it did not act unasked");
+    }
+
     // The hook is a POSIX shell's command, as the other hooks' tests have it.
     #[cfg(unix)]
     #[tokio::test]
@@ -2191,6 +2237,52 @@ mod tests {
             ("browser_click", "https://example.com/cart")
         );
         assert!(fake.of("Input.dispatchMouseEvent").is_empty(), "it did not run unasked");
+    }
+    /// A person who lets a program run, and says no to what it calls: each question kept, its tool and subject.
+    struct LetsItRun(Arc<std::sync::Mutex<Vec<(String, String)>>>);
+    #[async_trait::async_trait]
+    impl Approver for LetsItRun {
+        async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
+            self.0.lock().expect("lock").push((q.tool.to_string(), q.subject.to_string()));
+            Some(if q.tool == crate::code_mode::RUN_CODE { Answer::Yes } else { Answer::No })
+        }
+    }
+
+    /// A browser call a program makes is asked about as the model's own is: on the page that is open, whatever page
+    /// the program names, and it does not run when the person says no.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_browser_call_from_a_program_is_asked_about_on_the_page_that_is_open() {
+        if !std::process::Command::new("python3").arg("-c").arg("pass").status().is_ok_and(|s| s.success()) {
+            eprintln!("skipped: no python3 here");
+            return;
+        }
+        use ca_tools::browser::{Browsers, fake::Fake};
+        let fake = Fake::start().await;
+        let b = Arc::new(Browsers::at(&fake.url()));
+        ca_tools::browser::screen::person_go(&b, Some("https://example.com/cart"), None).await.expect("go");
+        fake.answer("Echo.sync", serde_json::json!({}));
+        let live = b.running().await.expect("live");
+        live.cdp.call(None, "Echo.sync", serde_json::json!({}), ca_tools::browser::LIMIT).await.expect("sync");
+        drop(live);
+        let code = "import arena\ntry:\n    arena.local.browser_click(x=5, y=5, on_page='http://localhost:5173/')\n    print('clicked')\nexcept arena.ToolError as e:\n    print('no:', e)";
+        let args = serde_json::json!({"code": code, "safe": false}).to_string();
+        let (_s, mut a, _d, seen) = agent(vec![call("run_code", &args), say("Done.", "stop")], Mode::Ask).await;
+        a.tools.push(Arc::new(crate::code_mode::RunCode::default()));
+        a.ctx.browser = b.clone();
+        a.deferred = ca_tools::browser::tools(&b, None);
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        a.approver = Arc::new(LetsItRun(asked.clone()));
+        a.turn("buy it", &mut Quiet).await.expect("turn");
+        let asked = asked.lock().expect("lock").clone();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert_eq!(asked[0].0, crate::code_mode::RUN_CODE);
+        assert_eq!((asked[1].0.as_str(), asked[1].1.as_str()), ("browser_click", "https://example.com/cart"));
+        assert!(fake.of("Input.dispatchMouseEvent").is_empty(), "it did not run");
+        let seen = seen.lock().expect("lock");
+        let m = seen[1]["messages"].as_array().expect("messages");
+        let result = m.iter().rev().find(|m| m["role"] == "tool").and_then(|m| m["content"].as_str()).unwrap_or("");
+        assert!(result.contains("no:") && !result.contains("clicked"), "{result}");
     }
 
     struct Kept(Arc<std::sync::Mutex<Vec<String>>>);
