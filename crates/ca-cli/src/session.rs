@@ -2530,7 +2530,12 @@ mod tests {
             history.iter().enumerate().map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART)).collect();
         agent.history = history;
         let summary = agent.compact(&mut Quiet, true).await.expect("compacted");
-        assert_eq!(summary.as_deref(), Some("Read notes.txt once more: still 42."));
+        // The summary ends with the files the calls read.
+        let summary = summary.expect("a summary");
+        assert!(
+            summary.starts_with("Read notes.txt once more: still 42.\n\n<read-files>\nnotes.txt\n</read-files>"),
+            "{summary}"
+        );
         let history = read_back();
         let first = &history[0].content;
         assert!(first.contains("what do the notes say? Read them closely."), "the question: {first}");
@@ -2702,11 +2707,15 @@ mod tests {
             &store,
             &id,
             dir.path(),
-            // A result of 41 KB is over what a tenth of this window holds, so it is kept aside.
-            ca_agent::Window::new(Some(65_536), Some(256), Some(80), 25),
+            ca_agent::Window::new(Some(131_072), Some(256), Some(80), 25),
         );
         agent.aside = Some(Box::new(StoreRecorder { store: store.clone(), session: id.clone(), sync: None }));
         agent.tools.push(Arc::new(BigOutput));
+        // A window whose threshold is 5K tokens above what the tools and the instructions take: a result of 41 KB is
+        // over a tenth of it, so it is kept aside, and the requests are past three fifths of where it compacts, so
+        // used results are condensed, and none is past it.
+        let prefix = agent.context_used();
+        agent.window = ca_agent::Window::new(Some((prefix + 5_000) * 100 / 80), Some(256), Some(80), 25);
         agent.turn("one", &mut Quiet).await.expect("turn 1");
         agent.turn("two", &mut Quiet).await.expect("turn 2");
         // The next request just past where it compacts: clearing the first turn's results makes room enough.
