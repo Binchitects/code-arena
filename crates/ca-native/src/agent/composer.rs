@@ -156,8 +156,6 @@ pub struct Composer {
     asked: RwSignal<Option<Instant>>,
     /// The messages sent that the session has not answered yet, or has queued and not read yet.
     waiting: RwSignal<Vec<Waiting>>,
-    /// What the box holds as words given back left it: more given back then is put after them.
-    given_back: RwSignal<String>,
     /// The number of the next message sent, and what tells this window's messages from another's.
     next: RwSignal<u64>,
     window: RwSignal<u64>,
@@ -186,7 +184,6 @@ impl crate::ext::State for Composer {
             older: s.create_rw_signal(Rc::new(Vec::new())),
             asked: s.create_rw_signal(None),
             waiting: s.create_rw_signal(Vec::new()),
-            given_back: s.create_rw_signal(String::new()),
             next: s.create_rw_signal(1),
             window: s.create_rw_signal(window & 0xff_ffff),
             kept: s.create_rw_signal(String::new()),
@@ -338,6 +335,26 @@ fn set_text(ui: Ui, new: &str) {
     }
     if ui.draft.with_untracked(|d| d != new) {
         ui.draft.set(new.to_string());
+    }
+}
+
+/// Words put after what the box holds, the caret or the selection left where it is: the person may be typing.
+fn append(ui: Ui, more: &str) {
+    if let Some(editor) = ui.state::<Composer>().live.get_untracked() {
+        let (offset, chosen) = editor.cursor.with_untracked(|c| (c.offset(), c.get_selection()));
+        let len = editor.text().len();
+        editor.doc().edit_single(Selection::region(len, len), more, EditType::Other);
+        let kept = match chosen {
+            Some((a, z)) if a != z => Selection::region(a, z),
+            _ => Selection::caret(offset),
+        };
+        editor.cursor.update(|c| c.set_insert(kept));
+        let now = editor.text().to_string();
+        if ui.draft.with_untracked(|d| *d != now) {
+            ui.draft.set(now);
+        }
+    } else {
+        ui.draft.update(|d| d.push_str(more));
     }
 }
 
@@ -1058,22 +1075,19 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 me.waiting.update(|w| w.retain_mut(|w| still_queued(w, read, items)));
             }
         }
-        // It did not: the words go back into the box (unless more was typed since; after words given back before
-        // them, as they were sent), and what the chat's parts sent with them to each.
+        // It did not: the words go back into the box, after what is typed there (a draft begun meanwhile, words given
+        // back before them, as they were sent), and what the chat's parts sent with them to each.
         "refused" if m["of"] == "send" && !key.is_empty() => {
             let back = me.waiting.with_untracked(|w| w.iter().find(|w| w.key == key).cloned());
             if let Some(back) = back {
                 me.waiting.update(|w| w.retain(|w| w.key != key));
                 let now = text(ui);
-                let given = match back.typed.as_str() {
-                    "" => None,
-                    typed if now.is_empty() => Some(typed.to_string()),
-                    typed if now == me.given_back.get_untracked() => Some(format!("{now}\n\n{typed}")),
-                    _ => None,
-                };
-                if let Some(given) = given {
-                    set_text(ui, &given);
-                    me.given_back.set(given);
+                match back.typed.as_str() {
+                    "" => {}
+                    typed if now.is_empty() => set_text(ui, typed),
+                    // Typed again already: not twice.
+                    typed if now.trim() == typed.trim() => {}
+                    typed => append(ui, &format!("\n\n{typed}")),
                 }
                 chat_bridge::came_back(ui, &back.msg);
             }
@@ -1313,14 +1327,14 @@ mod tests {
         take(ui, &json!({"type": "refused", "of": "send", "key": "ffff-1"}), &send);
         take(ui, &json!({"type": "refused", "of": "rewind", "q": 1}), &send);
         assert!(ui.draft.get_untracked().is_empty());
-        // More typed since: the words that come back do not take its place.
+        // More typed since: the words that come back do not take its place, they go after it.
         ui.draft.set("typed first".into());
         submit(ui, &send);
         ui.draft.set("typed since".into());
         let fourth = said.borrow()[3].clone();
         take(ui, &json!({"type": "queued", "text": "x", "key": "ffff-9"}), &send);
         take(ui, &json!({"type": "refused", "of": "send", "key": fourth["key"]}), &send);
-        assert_eq!(ui.draft.get_untracked(), "typed since");
+        assert_eq!(ui.draft.get_untracked(), "typed since\n\ntyped first");
         assert_eq!(ui.message.get_untracked(), "a.rs:1-2");
         // A part that says there is something to send and then gives no words: nothing goes, nothing is lost.
         chat_bridge::sent_with("test.pieces", 20, chat_bridge::with(|_, _| {}).more(|_| true));
@@ -1358,6 +1372,27 @@ mod tests {
         take(ui, &json!({"type": "queue", "id": 4, "items": []}), &send);
         take(ui, &json!({"type": "refused", "of": "send", "key": k}), &send);
         assert!(ui.draft.get_untracked().is_empty());
+        // Queued, and the next message begun while it waits: at the drop its words go after the draft, not lost.
+        for words in ["run the linter", "then the tests"] {
+            ui.draft.set(words.into());
+            submit(ui, &send);
+        }
+        let keys: Vec<Value> = said.borrow().iter().rev().take(2).rev().map(|m| m["key"].clone()).collect();
+        for (n, k) in keys.iter().enumerate() {
+            take(ui, &json!({"type": "queued", "text": "x", "key": k, "id": n + 5}), &send);
+        }
+        ui.draft.set("and wh".into());
+        for k in &keys {
+            take(ui, &json!({"type": "refused", "of": "send", "key": k, "reason": "The link dropped."}), &send);
+        }
+        assert_eq!(ui.draft.get_untracked(), "and wh\n\nrun the linter\n\nthen the tests");
+        // Typed again already: the words are not put there twice.
+        ui.draft.set("again".into());
+        submit(ui, &send);
+        let k = said.borrow().last().map(|m| m["key"].clone()).unwrap_or_default();
+        ui.draft.set("again".into());
+        take(ui, &json!({"type": "refused", "of": "send", "key": k}), &send);
+        assert_eq!(ui.draft.get_untracked(), "again");
     }
 
     #[test]
@@ -1486,6 +1521,16 @@ mod tests {
         ui.draft.set("two words".into());
         editor.cursor.update(|c| c.set_insert(Selection::region(0, 3)));
         assert!(place_in(&editor, None).is_none());
+        // Words given back while a draft is typed go after it, the caret left where the person is typing.
+        ui.draft.set("sent".into());
+        submit(ui, &send);
+        let key = said.borrow().last().expect("sent")["key"].clone();
+        ui.draft.set("half typed".into());
+        editor.cursor.update(|c| c.set_insert(Selection::caret(4)));
+        take(ui, &json!({"type": "refused", "of": "send", "key": key}), &send);
+        assert_eq!(editor.text().to_string(), "half typed\n\nsent");
+        assert_eq!(ui.draft.get_untracked(), "half typed\n\nsent");
+        assert_eq!(editor.cursor.with_untracked(|c| c.offset()), 4);
     }
 
     #[test]

@@ -381,7 +381,8 @@ Sections used:
 - A window on an SSH host follows the host's disk again once its link is made again: the open files and the
   Explorer's open folders are watched, and what changed while the link was down is shown.
 - A message sent to a host's session while an answer runs, not read yet when the link drops, goes back into the
-  chat's box (several: one after the other) instead of being lost; a `!command` that ran is never given back.
+  chat's box (several: one after the other, after what was typed there meanwhile) instead of being lost; a
+  `!command` that ran is never given back.
 - A file dropped from this computer on the Explorer of a window on a host says it cannot be copied there, instead
   of the host looking for a file of that path among its own (and copying its own in when it had one).
 - A window on a host notices a link that died unheard within 15 s through a `ControlMaster` connection of yours
