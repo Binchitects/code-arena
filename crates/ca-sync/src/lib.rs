@@ -231,6 +231,8 @@ impl ChatSync {
                 return true;
             }
             if self.out_of_reach() {
+                // Tried again now in the background, all the same: it may answer again.
+                self.poke();
                 return false;
             }
             let idle = self.idle.notified();

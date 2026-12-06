@@ -204,6 +204,7 @@ impl ChatSync {
         }
         // Out of reach (the last send failed): the turn does not wait for Arena, and its messages go when it answers.
         if self.out_of_reach() {
+            self.poke();
             return Taken::default();
         }
         let mut taken = self.take_in().await;
