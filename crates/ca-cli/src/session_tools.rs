@@ -127,16 +127,19 @@ impl Tool for SessionSearch {
     async fn run(&self, args: Value, _ctx: &Context) -> Output {
         let words = args.get("words").and_then(Value::as_str).unwrap_or_default();
         let Ok(store) = self.store.lock() else { return Output::error("The session's store could not be read.") };
-        let scope = if self.all { ca_session::Scope::Others(&self.session) } else { ca_session::Scope::Own(&self.session) };
+        let scope =
+            if self.all { ca_session::Scope::Others(&self.session) } else { ca_session::Scope::Own(&self.session) };
         let hits = match store.search_in(&self.folder, words, 20, scope) {
             Ok(h) => h,
             Err(e) => return Output::error(e.to_string()),
         };
         let hits: Vec<String> = hits
             .into_iter()
-            .map(|(s, seq, text)| {
-                if self.all { format!("{s} #{}: {text}", seq + 1) } else { format!("#{}: {text}", seq + 1) }
-            })
+            .map(
+                |(s, seq, text)| {
+                    if self.all { format!("{s} #{}: {text}", seq + 1) } else { format!("#{}: {text}", seq + 1) }
+                },
+            )
             .collect();
         Output::ok(if hits.is_empty() { format!("Nothing says {words:?}.") } else { hits.join("\n") })
     }
@@ -206,8 +209,12 @@ mod tests {
         let (old, now) = {
             let s = store.lock().expect("lock");
             let old = s.create("/f", "m", "ask").expect("old");
-            s.append(&old, &ca_llm::Message::user("the parser fails on tabs; see the parser notes and the parser tests"), true)
-                .expect("a");
+            s.append(
+                &old,
+                &ca_llm::Message::user("the parser fails on tabs; see the parser notes and the parser tests"),
+                true,
+            )
+            .expect("a");
             s.append(&old, &ca_llm::Message::user("a long message that mentions the parser once among many other words about lunch and tea and cake and more"), true)
                 .expect("b");
             let now = s.create("/f", "m", "ask").expect("now");
