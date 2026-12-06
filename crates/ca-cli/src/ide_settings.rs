@@ -32,7 +32,7 @@ use ca_settings::{Layer, Settings, Source, ide_schema};
 use serde_json::{Map, Value, json};
 
 use crate::ide_ext::{Area, Ctx, Rule, Shared, kind, send};
-use crate::ide_files::Side;
+use crate::ide_files::{Side, person_path};
 
 /// How often the settings files are looked at.
 const EVERY: std::time::Duration = std::time::Duration::from_millis(500);
@@ -100,7 +100,7 @@ pub fn message(s: &Settings, files: &Files) -> Value {
         }
         let from = match source {
             Source::Default => continue,
-            Source::User(f) | Source::Project(f) => f.display().to_string(),
+            Source::User(f) | Source::Project(f) => person_path(&f),
             Source::Env(name) => format!("env:{name}"),
             Source::Flag => "flag".to_string(),
         };
@@ -112,7 +112,7 @@ pub fn message(s: &Settings, files: &Files) -> Value {
         .problems
         .iter()
         .chain(&s.ide_problems)
-        .map(|p| json!({"key": p.key, "file": p.file.display().to_string(), "error": p.message}))
+        .map(|p| json!({"key": p.key, "file": person_path(&p.file), "error": p.message}))
         .collect();
     json!({
         "type": "settings",
@@ -121,9 +121,9 @@ pub fn message(s: &Settings, files: &Files) -> Value {
         "sources": sources,
         "problems": problems,
         "files": {
-            "user": files.user.display().to_string(),
-            "project": files.project.display().to_string(),
-            "workspace": files.workspace.display().to_string(),
+            "user": person_path(&files.user),
+            "project": person_path(&files.project),
+            "workspace": person_path(&files.workspace),
         },
     })
 }
@@ -213,7 +213,7 @@ pub fn schema_message(s: &Settings, files: &Files, edition: ca_settings::Edition
         .problems
         .iter()
         .chain(&s.ide_problems)
-        .map(|p| json!({"key": p.key, "file": p.file.display().to_string(), "error": p.message}))
+        .map(|p| json!({"key": p.key, "file": person_path(&p.file), "error": p.message}))
         .collect();
     let unknown: Map<String, Value> =
         LAYERS.iter().map(|(layer, name)| (name.to_string(), json!(s.unknown(*layer)))).collect();
@@ -223,9 +223,9 @@ pub fn schema_message(s: &Settings, files: &Files, edition: ca_settings::Edition
         "problems": problems,
         "unknown": unknown,
         "files": {
-            "user": files.user.display().to_string(),
-            "project": files.project.display().to_string(),
-            "workspace": files.workspace.display().to_string(),
+            "user": person_path(&files.user),
+            "project": person_path(&files.project),
+            "workspace": person_path(&files.workspace),
         },
     })
 }

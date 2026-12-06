@@ -52,6 +52,7 @@ use std::sync::Arc;
 use ca_workspace::Workspace;
 
 use crate::ide_ext::{Area, Ctx, Rule, Shared, kind, send};
+use crate::ide_files::person_path;
 use crate::session::Resume;
 
 /// The file the folders are kept in: `{"folders": ["/abs/path", …]}`.
@@ -147,7 +148,7 @@ impl Area for Here {
 async fn open(ctx: &mut Ctx<'_>, path: &str) -> Result<String, String> {
     let dir = folder_of(path, ctx.sh.home.as_deref())?;
     if dir == ctx.p.agent.ctx.workspace.cwd() {
-        return Err(format!("{} is open already.", dir.display()));
+        return Err(format!("{} is open already.", person_path(&dir)));
     }
     // The window lets its terminals go: their shells end, and another side takes the old one's place, so a new
     // shell begins in the folder opened even when it is under the same root.
@@ -169,7 +170,9 @@ struct Kept {
     file: Option<String>,
 }
 
-/// A folder of the workspace: its whole path, and the name a `.code-workspace` file gave it.
+/// A folder of the workspace: its whole real path, and the name a `.code-workspace` file gave it. The path is the one
+/// the workspace has (`\\?\C:\…` on Windows), so that it is compared with the workspace's folders and the folder
+/// worked in as it is; what the person reads, and the `.code-workspace` file, name it as [`person_path`] does.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Folder {
     path: String,
@@ -256,12 +259,13 @@ fn folders_in(text: &str, dir: &Path) -> Result<Vec<Folder>, String> {
         .collect())
 }
 
-/// A folder as a `.code-workspace` file names it: from the file's own folder when it is inside it, else whole.
+/// A folder as a `.code-workspace` file names it: from the file's own folder when it is inside it, else whole, as
+/// the person reads it (`C:\Users\…` on Windows, not the `\\?\C:\Users\…` a real path is kept as).
 fn relative(dir: &Path, to: &Path) -> String {
     match to.strip_prefix(dir) {
         Ok(r) if r.as_os_str().is_empty() => ".".into(),
         Ok(r) => r.to_string_lossy().replace('\\', "/"),
-        Err(_) => to.to_string_lossy().into_owned(),
+        Err(_) => person_path(to),
     }
 }
 
@@ -310,7 +314,8 @@ fn told(ws: &Workspace, kept: &Kept, key: &Value, missing: &[String], error: Opt
         .map(|v| v["settings"].clone())
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
-    let mut v = json!({"type": "workspace_file", "key": key, "path": file.map(|f| f.to_string_lossy().into_owned()),
+    let missing: Vec<String> = missing.iter().map(|m| person_path(Path::new(m))).collect();
+    let mut v = json!({"type": "workspace_file", "key": key, "path": file.map(|f| person_path(&f)),
         "name": name, "folders": folders, "settings": settings, "missing": missing});
     if let Some(e) = error {
         v["error"] = json!(e);
@@ -360,7 +365,7 @@ fn kept_now(ctx: &Ctx<'_>, data: &Path, mut kept: Kept) -> Result<(), String> {
         all.extend(kept.folders.iter().cloned());
         let old = std::fs::read_to_string(&file).ok();
         let text = file_text(old.as_deref(), &dir, &all)?;
-        std::fs::write(&file, text).map_err(|e| format!("{} could not be written: {e}", file.display()))?;
+        std::fs::write(&file, text).map_err(|e| format!("{} could not be written: {e}", person_path(&file)))?;
     }
     keep(data, &ctx.p.folder, &kept).map_err(|e| format!("The workspace's folders could not be kept: {e}"))
 }
@@ -369,13 +374,13 @@ fn add(ctx: &mut Ctx<'_>, data: &Path, path: &str) -> Result<(), String> {
     let dir = folder_of(path, ctx.sh.home.as_deref())?;
     let ws = ctx.p.agent.ctx.workspace.clone();
     if dir.starts_with(ws.root()) {
-        return Err(format!("{} is in the project already.", dir.display()));
+        return Err(format!("{} is in the project already.", person_path(&dir)));
     }
     if ws.folders().contains(&dir) {
-        return Err(format!("{} is in the workspace already.", dir.display()));
+        return Err(format!("{} is in the workspace already.", person_path(&dir)));
     }
     for w in both(ctx) {
-        w.add_folder(&dir).map_err(|e| format!("{} cannot be added: {e}", dir.display()))?;
+        w.add_folder(&dir).map_err(|e| format!("{} cannot be added: {e}", person_path(&dir)))?;
     }
     kept_now(ctx, data, kept_of(data, &ctx.p.folder))
 }
@@ -432,16 +437,19 @@ fn save_as(ctx: &mut Ctx<'_>, data: &Path, path: &str, replace: bool) -> Result<
     if file.is_dir() {
         return Err(format!("{} is a folder.", file.display()));
     }
-    if file.exists() && !replace && ctx.p.agent.ctx.workspace.file().as_deref() != Some(file.as_path()) {
+    // Its folder's real path, as the workspace keeps the file open (a name typed `C:\…` is that file on Windows).
+    let real = |file: &Path| {
+        file.parent()
+            .and_then(|d| std::fs::canonicalize(d).ok())
+            .map_or(file.to_path_buf(), |d| d.join(file.file_name().unwrap_or_default()))
+    };
+    if file.exists() && !replace && ctx.p.agent.ctx.workspace.file() != Some(real(&file)) {
         return Err("exists".into());
     }
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{} cannot be made: {e}", dir.display()))?;
     }
-    let file = file
-        .parent()
-        .and_then(|d| std::fs::canonicalize(d).ok())
-        .map_or(file.clone(), |d| d.join(file.file_name().unwrap_or_default()));
+    let file = real(&file);
     for w in both(ctx) {
         w.set_file(Some(file.clone()));
     }
@@ -452,13 +460,13 @@ fn save_as(ctx: &mut Ctx<'_>, data: &Path, path: &str, replace: bool) -> Result<
 async fn open_file(ctx: &mut Ctx<'_>, data: &Path, path: &str) -> Result<Vec<String>, String> {
     let whole = crate::ide_chat::mentions::whole(path.trim(), ctx.sh.home.as_deref());
     let file = std::fs::canonicalize(&whole).map_err(|e| format!("{} cannot be opened: {e}", whole.display()))?;
-    let text = std::fs::read_to_string(&file).map_err(|e| format!("{} cannot be read: {e}", file.display()))?;
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{} cannot be read: {e}", person_path(&file)))?;
     let listed = folders_in(&text, file.parent().unwrap_or(Path::new("/")))
-        .map_err(|e| format!("{} is not a workspace: {e}", file.display()))?;
+        .map_err(|e| format!("{} is not a workspace: {e}", person_path(&file)))?;
     let (there, missing): (Vec<Folder>, Vec<Folder>) = listed.into_iter().partition(|f| Path::new(&f.path).is_dir());
     let missing: Vec<String> = missing.into_iter().map(|f| f.path).collect();
     let Some(first) = there.first().cloned() else {
-        return Err(format!("None of the folders of {} is there.", file.display()));
+        return Err(format!("None of the folders of {} is there.", person_path(&file)));
     };
     let kept = Kept {
         folders: there[1..].iter().filter(|f| !Path::new(&f.path).starts_with(&first.path)).cloned().collect(),
@@ -572,6 +580,34 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(&new).expect("ok"),
             json!({"folders": [{"path": "."}, {"path": "lib", "name": "Library"}], "settings": {}})
+        );
+    }
+
+    /// A folder outside the file's own is written whole as the person names it (`C:\…` on Windows, not `\\?\C:\…`),
+    /// and read back as the same folder; the window is told the file and the folders left out so too.
+    #[test]
+    fn a_folder_elsewhere_is_written_and_told_as_the_person_names_it() {
+        let (d, other) = (tempfile::tempdir().expect("ok"), tempfile::tempdir().expect("ok"));
+        let top = std::fs::canonicalize(d.path()).expect("ok");
+        std::fs::create_dir(other.path().join("lib")).expect("ok");
+        let lib = std::fs::canonicalize(other.path().join("lib")).expect("ok");
+        let text = file_text(None, &top, &[Folder::of(&top, None), Folder::of(&lib, None)]).expect("ok");
+        let v = ca_settings::jsonc::parse(&text).expect("ok");
+        let written = v["folders"][1]["path"].as_str().expect("whole").to_string();
+        assert_eq!(written, person_path(&lib));
+        #[cfg(windows)]
+        assert!(written.as_bytes()[1] == b':', "{written}");
+        let found = folders_in(&text, &top).expect("ok");
+        assert_eq!(found[1].path, lib.to_string_lossy(), "the same folder, as the workspace has it");
+        let ws = Workspace::open(&top, &[]).expect("ws");
+        ws.add_folder(&lib).expect("added");
+        let file = top.join("w.code-workspace");
+        ws.set_file(Some(file.clone()));
+        let gone = lib.join("gone");
+        let t = told(&ws, &Kept::default(), &Value::Null, &[gone.to_string_lossy().into_owned()], None);
+        assert_eq!(
+            (t["path"].as_str(), t["missing"][0].as_str()),
+            (Some(person_path(&file).as_str()), Some(person_path(&gone).as_str()))
         );
     }
 

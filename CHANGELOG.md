@@ -392,7 +392,8 @@ Sections used:
 - macOS: `browser_press` with Meta+A, C, X, V and Z selects, copies, cuts, pastes and undoes in the page; Control
   and a key go as pressed.
 - Windows: the IDE names a folder added to the workspace, its files and its repositories `C:/Users/…`, not
-  `//?/C:/Users/…`.
+  `//?/C:/Users/…`; the settings files, a settings file's problems, a `.code-workspace` file's folders and the
+  folders left out of it are named `C:\Users\…`, not `\\?\C:\Users\…`.
 
 ## v0.8.1 (2026-12-04)
 

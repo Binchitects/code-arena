@@ -412,12 +412,17 @@ fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(file, text)
 }
 
-/// A whole path as the page names it: with slashes, and on Windows without the `\\?\` that `canonicalize` puts
-/// before a drive (`\\?\C:\Users\me` is `C:/Users/me`), which [`Side::real`] takes back to the same place.
+/// A whole path as the page names it: as [`person_path`] has it, with slashes (`C:/Users/me`), which [`Side::real`]
+/// takes back to the same place.
 pub(crate) fn page_path(p: &Path) -> String {
+    person_path(p).replace('\\', "/")
+}
+
+/// A whole path as the person reads it, and as a file they keep names it: on Windows without the `\\?\` that
+/// `canonicalize` puts before a drive (`\\?\C:\Users\me` is `C:\Users\me`), when it names the same place without.
+pub(crate) fn person_path(p: &Path) -> String {
     let whole = p.to_string_lossy();
-    let whole = if cfg!(windows) { plain(&whole) } else { &whole };
-    whole.replace('\\', "/")
+    if cfg!(windows) { plain(&whole).to_string() } else { whole.into_owned() }
 }
 
 /// A Windows path without its `\\?\` when the rest is an ordinary path on a drive, which names the same place
