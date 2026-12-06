@@ -2522,6 +2522,9 @@ mod tests {
             )
             .mount(&later)
             .await;
+        // A result is cut shorter in this window than it was, so a smaller share of it is kept whole: the steps
+        // older than it are the summary's.
+        let window = ca_agent::Window::new(Some(8_000), Some(200), Some(80), 10);
         let mut agent = kept_agent(&later.uri(), &store, &id, dir.path(), window);
         agent.notes =
             history.iter().enumerate().map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART)).collect();
@@ -2699,7 +2702,8 @@ mod tests {
             &store,
             &id,
             dir.path(),
-            ca_agent::Window::new(Some(131_072), Some(256), Some(80), 25),
+            // A result of 41 KB is over what a tenth of this window holds, so it is kept aside.
+            ca_agent::Window::new(Some(65_536), Some(256), Some(80), 25),
         );
         agent.aside = Some(Box::new(StoreRecorder { store: store.clone(), session: id.clone(), sync: None }));
         agent.tools.push(Arc::new(BigOutput));

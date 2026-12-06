@@ -4,7 +4,8 @@
 
 use ca_workspace::Workspace;
 
-/// A file sends this much at most; a message all its files this much. Past it, the middle is cut.
+/// What a file sends at most, and a message all its files, in characters, where no window says (`attach`). Past
+/// it, a file's whole lines are sent, and the rest is read on with `read_file`.
 const FILE_CHARS: usize = 60_000;
 const MESSAGE_CHARS: usize = 150_000;
 /// A file this big sends its first lines and how to read the rest.
@@ -84,21 +85,27 @@ fn parse(raw: &str) -> Mention {
 
 /// What goes with the message: each mentioned file or folder the tools may read, after the words typed.
 pub fn attach(text: &str, ws: &Workspace) -> String {
-    expand(text, ws).0
+    expand(text, ws, (FILE_CHARS, MESSAGE_CHARS)).0
+}
+
+/// What goes with the message, within `(file, message)` characters (a share of the model's window: see
+/// `Window::mention_chars`).
+pub fn attach_within(text: &str, ws: &Workspace, budget: (usize, usize)) -> String {
+    expand(text, ws, budget).0
 }
 
 /// What `attach` sends with the message, each as a chip names it: the path as people read it, a folder's with `/`
 /// after it, a range of lines as `:40-60` (`:40` for one). What is not sent (not a file the tools may read, past
 /// the message's budget) is not named.
 pub fn attached(text: &str, ws: &Workspace) -> Vec<String> {
-    expand(text, ws).1
+    expand(text, ws, (FILE_CHARS, MESSAGE_CHARS)).1
 }
 
 /// The message with what goes with it, and the names of what went.
-fn expand(text: &str, ws: &Workspace) -> (String, Vec<String>) {
+fn expand(text: &str, ws: &Workspace, (file_chars, message_chars): (usize, usize)) -> (String, Vec<String>) {
     let mut names = Vec::new();
     let mut out = String::new();
-    let mut budget = MESSAGE_CHARS;
+    let mut budget = message_chars;
     for m in find(text) {
         let Ok(real) = ws.resolve(&m.path) else { continue };
         let shown = ws.display(&real);
@@ -136,21 +143,39 @@ fn expand(text: &str, ws: &Workspace) -> (String, Vec<String>) {
                 ),
                 None => (1, lines.len(), String::new()),
             };
-            let numbered: String = lines
-                .iter()
-                .enumerate()
-                .skip(from.saturating_sub(1))
-                .take(to.saturating_sub(from.saturating_sub(1)))
-                .map(|(i, l)| format!("{:>6}\t{l}\n", i + 1))
-                .collect();
-            let numbered = ca_tools::text::cut_middle(&numbered, FILE_CHARS);
+            // Whole lines, as many as the file's share holds; the rest is read on with read_file.
+            let mut numbered = String::new();
+            let mut last = from.saturating_sub(1);
+            for (i, l) in
+                lines.iter().enumerate().skip(from.saturating_sub(1)).take(to.saturating_sub(from.saturating_sub(1)))
+            {
+                // A line of a minified file is cut: it would be the whole file.
+                let l: String = l.chars().take(2_000).collect();
+                let line = format!("{:>6}\t{l}\n", i + 1);
+                if numbered.len() + line.len() > file_chars && !numbered.is_empty() {
+                    break;
+                }
+                numbered.push_str(&line);
+                last = i + 1;
+            }
+            let cut = last < to;
+            let note = if cut {
+                numbered.push_str(&format!(
+                    "… lines {from}-{last} of {} shown; read on with read_file offset {}.\n",
+                    lines.len(),
+                    last + 1
+                ));
+                String::new()
+            } else {
+                note
+            };
             format!("<file path=\"{shown}\">\n{numbered}</file>{note}")
         } else {
             continue;
         };
         if piece.len() > budget {
             out.push_str(&format!(
-                "\n\n(@{shown} was not sent: the message's files are past {MESSAGE_CHARS} characters.)"
+                "\n\n(@{shown} was not sent: the message's files are past {message_chars} characters.)"
             ));
             continue;
         }
@@ -209,5 +234,47 @@ mod tests {
         let whole = format!("@{}", out.path().join("b.txt").display());
         assert!(attached(&whole, &ws).is_empty());
         assert!(attached("nothing", &ws).is_empty());
+    }
+
+    #[test]
+    fn a_big_file_sends_the_lines_its_share_of_the_window_holds_and_names_where_to_read_on() {
+        let d = tempfile::tempdir().expect("temp");
+        // 100 KB: 1,400 lines of about 72 characters.
+        let body: String = (1..=1_400)
+            .map(|i| format!("let value_{i:04} = compute({i}) + offset_of_the_{i}_th_item_in_the_list;\n"))
+            .collect();
+        assert!(body.len() > 95_000);
+        std::fs::write(d.path().join("big.rs"), &body).expect("write");
+        std::fs::write(d.path().join("mid.rs"), body.lines().take(300).map(|l| format!("{l}\n")).collect::<String>())
+            .expect("write");
+        let ws = Workspace::open(d.path(), &[]).expect("ws");
+        let small = crate::Window::new(Some(16_384), Some(4_096), Some(80), 25);
+        let (file, message) = small.mention_chars();
+        let t = attach_within("see @mid.rs", &ws, small.mention_chars());
+        let sent = t.len() - "see @mid.rs".len();
+        assert!(sent <= file + 300, "{sent} of {file}");
+        let last: usize =
+            t.lines().filter_map(|l| l.split('\t').next()?.trim().parse::<usize>().ok()).max().expect("lines");
+        assert!(last < 300, "a part of it: {last}");
+        assert!(
+            t.contains(&format!("… lines 1-{last} of 300 shown; read on with read_file offset {}.\n</file>", last + 1)),
+            "{}",
+            &t[t.len() - 200..]
+        );
+        assert!(t.contains("     1\tlet value_0001"), "whole lines from the first");
+        // A big file (over 500 lines) sends its first 60, as it did, and the note that says so.
+        let big = attach_within("see @big.rs", &ws, small.mention_chars());
+        assert!(
+            big.contains("(The first 60 of its 1400 lines: read_file reads the part you need.)") && big.len() < message
+        );
+        // A window of 131K sends more than the 16,000 characters of a result's old budget.
+        let roomy = crate::Window::new(Some(131_000), Some(32_768), Some(80), 25);
+        let t = attach_within("see @mid.rs", &ws, roomy.mention_chars());
+        assert!(t.len() > 16_000 && !t.contains("shown; read on"), "{}", t.len());
+        // The message's share: a second file past it is not sent, and says so.
+        let two = attach_within("@mid.rs and @mid.rs:1-300 and @big.rs:1-1000", &ws, (8_000, 12_000));
+        assert!(two.contains("was not sent: the message's files are past 12000 characters."), "{}", two.len());
+        // `attach` keeps its old reach for what has no window.
+        assert!(attach("see @mid.rs", &ws).len() > 20_000);
     }
 }

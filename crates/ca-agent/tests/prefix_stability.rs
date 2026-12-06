@@ -238,14 +238,15 @@ async fn a_long_turns_requests_extend_each_other_but_where_counted() {
     let seen = seen.lock().expect("lock").clone();
     let main: Vec<&(String, Value)> = seen.iter().filter(|(_, b)| b["tool_choice"] != "none").collect();
     assert_eq!(main.len(), 12);
-    // The three big reads are 5-16 KB each when first sent, whole (not cut to their head and tail).
+    // The three big reads are 5-18 KB each when first sent, whole (not cut to their head and tail): a 131K window
+    // lets a result be 45,850 characters.
     let result_of = |step: usize| {
         let ms = main[step].1["messages"].as_array().expect("messages");
         ms.last().filter(|m| m["role"] == "tool").map(|m| m["content"].as_str().unwrap_or("").to_string())
     };
     for step in [1, 2, 6] {
         let r = result_of(step).expect("a result last");
-        assert!((5_000..16_000).contains(&r.len()) && !r.starts_with("(Summarised"), "step {step}: {} B", r.len());
+        assert!((5_000..20_000).contains(&r.len()) && !r.starts_with("(Summarised"), "step {step}: {} B", r.len());
     }
 
     let rendered: Vec<Rendered> = main.iter().map(|(raw, body)| Rendered::of(raw, body)).collect();

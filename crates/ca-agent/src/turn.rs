@@ -479,7 +479,11 @@ impl Agent {
         self.close_open_calls();
         // A mode changed since the last turn is told before the person's message, so that their words come last.
         self.tell_mode();
-        let mut asked = Message::user(crate::mentions::attach(text, &self.ctx.workspace) + &attached.section);
+        // What a result and a message's files may take is a share of the model's window, from this turn on.
+        self.ctx.result_chars = self.window.result_chars();
+        let mut asked = Message::user(
+            crate::mentions::attach_within(text, &self.ctx.workspace, self.window.mention_chars()) + &attached.section,
+        );
         asked.images = attached.images;
         let seq = self.add(asked, true).unwrap_or(self.history.len() as i64);
         for c in said.context {
@@ -516,6 +520,7 @@ impl Agent {
         // The last step's calls and their results, and how many steps in a row made them again.
         let mut last_step: Option<Vec<(String, String, String)>> = None;
         let mut repeated = 0;
+        let mut pressure = context::Pressure::default();
         self.skip.reset();
         self.refused.clear();
         let plan_at_start = self.ctx.plan.get();
@@ -540,7 +545,7 @@ impl Agent {
                 }
             }
             self.condense_used_results();
-            self.make_room(events, false).await;
+            self.make_room(events, false, &mut pressure).await;
             let defs = self.defs();
             let mut request = self.request(defs.clone(), None);
             // Skipped: this turn thinks no more.
@@ -621,7 +626,7 @@ impl Agent {
                     overflowed = true;
                     events
                         .notice(&format!("The window refused the request ({message}): compacting, then asking again."));
-                    self.make_room(events, true).await;
+                    self.make_room(events, true, &mut pressure).await;
                     continue;
                 }
                 r => r?,
@@ -925,11 +930,36 @@ impl Agent {
         }
     }
 
+    /// Tokens the fixed prefix takes: the instructions and the tools' definitions.
+    fn prefix_tokens(&self) -> u64 {
+        self.window.tokens(context::request_chars(&self.system, &[], &self.defs()))
+    }
+
     /// Room in the window for the next request: earlier results cleared first, then the older part of the
     /// conversation summarized. `force`: the window refused a request, whatever the threshold says.
-    async fn make_room(&mut self, events: &mut dyn Events, force: bool) {
+    async fn make_room(&mut self, events: &mut dyn Events, force: bool, pressure: &mut context::Pressure) {
+        let prefix = self.prefix_tokens();
+        if self.window.prefix_heavy(prefix) && !std::mem::replace(&mut pressure.said_heavy, true) {
+            events.notice(&format!(
+                "The fixed prompt (the instructions and the tools' definitions) takes {} of this window's {} tokens: {}% of it. Turn off the tools you do not use (Configure Tools) or shorten the instructions to leave room for the work.",
+                context::short_tokens(prefix),
+                context::short_tokens(self.window.size),
+                prefix * 100 / self.window.size.max(1)
+            ));
+        }
         let used = self.context_used();
         if !force && used <= self.window.threshold() {
+            return;
+        }
+        // The prefix alone fills what a request may hold: no summary makes room.
+        if !force && self.window.prefix_over(prefix) {
+            if !std::mem::replace(&mut pressure.said_over, true) {
+                events.notice(&format!(
+                    "The fixed prompt takes {} tokens, past the {} a request may hold in this window: nothing can be summarized to make room. Turn off tools or shorten the instructions, or use a model with a bigger window.",
+                    context::short_tokens(prefix),
+                    context::short_tokens(self.window.limit())
+                ));
+            }
             return;
         }
         let freed = self.clear_old_results();
@@ -940,14 +970,28 @@ impl Agent {
                 return;
             }
         }
+        // A compaction that left the request over the threshold (a prefix that cannot shrink): the next waits for
+        // the request to grow.
+        if !force && !pressure.may_compact(&self.window, self.context_used()) {
+            return;
+        }
         match self.compact(events, force).await {
-            Ok(Some(_)) => {}
+            Ok(Some(_)) => pressure.compacted(&self.window, self.context_used()),
             Ok(None) if force || !std::mem::replace(&mut self.nothing_older_said, true) => {
                 events.notice("Nothing older to summarize: the turn goes on as it is.")
             }
             Ok(None) => {}
             Err(e) => events.notice(&format!("The conversation could not be summarized ({e}): it goes on as it is.")),
         }
+    }
+
+    /// What a compaction keeps and writes now, from the room above the fixed prefix (the target share of the window
+    /// and the answer's reserve where the prefix leaves none to size from).
+    fn budgets(&self) -> context::Budgets {
+        self.window.budgets(self.prefix_tokens()).unwrap_or(context::Budgets {
+            kept: self.window.size * self.window.target / 100,
+            summary: self.window.reserve.clamp(1024, 8192),
+        })
     }
 
     /// Results older than the person's last two messages (past 1,000 characters) are kept aside and replaced by a
@@ -995,8 +1039,7 @@ impl Agent {
     /// the window, from a message of the person's). The session keeps every message; only what the model reads
     /// changes. Gives the summary, or `None` when there is nothing older to summarize.
     pub async fn compact(&mut self, events: &mut dyn Events, force: bool) -> Result<Option<String>, LlmError> {
-        let budget = (self.window.size * self.window.target / 100) as usize;
-        let budget_chars = (budget as f64 * self.window.chars_per_token) as usize;
+        let budget_chars = (self.budgets().kept as f64 * self.window.chars_per_token) as usize;
         // From the end back, as far as the target allows, then on back to a message of the person's.
         let mut kept_from = self.history.len();
         let mut chars = 0;
@@ -1057,14 +1100,15 @@ impl Agent {
         ask.messages.truncate(1);
         ask.messages.extend(older.iter().cloned());
         ask.messages.push(Message::user(context::SUMMARY_ASK));
-        ask.max_tokens = Some(self.window.reserve.clamp(1024, 8192) as u32);
+        let allowed = self.budgets().summary;
+        ask.max_tokens = Some(allowed as u32);
         let summary = match self.gateway.complete(&ask, &mut ca_llm::Quiet).await {
             Ok(c)
                 if !c.message.content.trim().is_empty()
                     && !context::looped(&c.message.content)
                     && c.finish != Finish::Length =>
             {
-                c.message.content
+                context::summary_within(c.message.content, allowed, self.window.chars_per_token)
             }
             Ok(_) | Err(_) => fallback_summary(&older, &self.notes[..kept_from.min(self.notes.len())]),
         };
@@ -1175,14 +1219,15 @@ impl Agent {
         ask.messages.push(Message::user(
             "(Code Arena: summarize the steps above, of the task this message gave you, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers.)",
         ));
-        ask.max_tokens = Some(self.window.reserve.clamp(1024, 8192) as u32);
+        let allowed = self.budgets().summary;
+        ask.max_tokens = Some(allowed as u32);
         let summary = match self.gateway.complete(&ask, &mut ca_llm::Quiet).await {
             Ok(c)
                 if !c.message.content.trim().is_empty()
                     && !context::looped(&c.message.content)
                     && c.finish != Finish::Length =>
             {
-                c.message.content
+                context::summary_within(c.message.content, allowed, self.window.chars_per_token)
             }
             Ok(_) | Err(_) => fallback_summary(&older, &vec![false; older.len()]),
         };
@@ -1344,6 +1389,12 @@ impl Agent {
                         }
                     }
                 }
+                // Reads that run together share one and a half budgets: each is cut to its part of it, so that five
+                // reads of big files do not fill a small window at once.
+                let budget = self.ctx.result_chars;
+                if ready.len() > 1 {
+                    self.ctx.result_chars = batch_share(budget, ready.len());
+                }
                 let ctx = self.ctx.clone();
                 // Each read's own time: they run at once, and end together. Whether the plan changed while each ran
                 // (the plan tool's change is made within one poll, so another read's is not taken for its own).
@@ -1368,6 +1419,7 @@ impl Agent {
                     let words = self.post_tool(&m.name, &m.args, &o, events).await;
                     self.push_result(&calls[idx], o, &words, mend::note(&m));
                 }
+                self.ctx.result_chars = budget;
                 i = j;
                 continue;
             }
@@ -1828,6 +1880,11 @@ impl Agent {
     }
 }
 
+/// What each of `n` reads that run together may give, within one result budget and a half in all.
+pub(crate) fn batch_share(budget: usize, n: usize) -> usize {
+    ((budget as f64 * 1.5 / n as f64) as usize).clamp(500.min(budget), budget)
+}
+
 /// What a summary of the earlier part of the conversation says, as the session keeps it: without its heading, and
 /// without the plan that went with it (the plan is the session's own). `None`: the message is no such summary.
 fn kept_summary(text: &str) -> Option<&str> {
@@ -1921,6 +1978,8 @@ mod tests {
         seen: Arc<std::sync::Mutex<Vec<Value>>>,
     }
 
+    /// What a result may hold in the tests' windows (see `agent`).
+    const BUDGET: usize = 16_002;
     /// In a script: this request fails (a refusal the gateway does not ask again).
     const FAIL: &str = "(fail)";
     /// In a script: the window refuses this request.
@@ -1991,7 +2050,8 @@ mod tests {
             inbox: None,
             deferred: vec![],
             joins: None,
-            window: Window::default(),
+            // A tenth of it is 16,002 characters: what a result was held to before the window set the budget.
+            window: Window::new(Some(45_720), Some(4_096), Some(80), 25),
             aside: None,
             notes: vec![],
             streamed: Streamed::default(),
@@ -2450,12 +2510,14 @@ mod tests {
         let summary = say("## Goal\nanswer questions", "stop");
         let (_s, mut a, _d, seen) =
             agent(vec![say("one", "stop"), say("two", "stop"), summary, say("three", "stop")], Mode::Ask).await;
+        // No tools: their definitions alone would be more than this small window.
+        a.tools.clear();
         let done = Arc::new(std::sync::Mutex::new(vec![]));
         a.recorder = Some(Box::new(Compactions(done.clone())));
         a.turn(&"a".repeat(2_000), &mut Quiet).await.expect("turn 1");
         a.turn(&"b".repeat(2_000), &mut Quiet).await.expect("turn 2");
         // A small window: the next request passes 80% of it.
-        a.window = Window::new(Some(1_500), Some(100), Some(80), 25);
+        a.window = Window::new(Some(1_200), Some(100), Some(80), 25);
         a.turn("third question", &mut Quiet).await.expect("turn 3");
         let seen = seen.lock().expect("lock");
         let ask = &seen[2];
@@ -2513,7 +2575,7 @@ mod tests {
         a.turn("run it", &mut Quiet).await.expect("turn");
         let kept = kept.lock().expect("lock");
         assert_eq!(kept.len(), 1);
-        assert!(kept[0].chars().count() > ca_tools::RESULT_CHARS && kept[0].contains("\nerror: in the middle\n"));
+        assert!(kept[0].chars().count() > BUDGET && kept[0].contains("\nerror: in the middle\n"));
         let view = seen.lock().expect("lock")[1]["messages"][3]["content"].as_str().expect("t").to_string();
         assert!(view.contains("\n… 3882 of 4002 lines not shown ("), "{view}");
         assert!(
@@ -2548,7 +2610,7 @@ mod tests {
         assert!(content.len() < 16_000);
         let read = seen[2]["messages"][5]["content"].as_str().expect("t").to_string();
         assert!(read.starts_with("     1\tline 0 ") && !read.contains("not shown"), "{}", &read[..200]);
-        assert!(read.chars().count() <= ca_tools::RESULT_CHARS);
+        assert!(read.chars().count() <= BUDGET);
         let last = read.lines().rev().nth(1).and_then(|l| l.trim_start().split_once('\t')).expect("a line").0;
         let next: usize = last.parse::<usize>().expect("n") + 1;
         assert!(read.ends_with(&format!("… lines 1-{last} of 2000 shown; read on with offset {next}.")), "{read}");
@@ -2582,7 +2644,7 @@ mod tests {
         let read = seen.lock().expect("lock")[1]["messages"][3]["content"].as_str().expect("t").to_string();
         // The read's own text fills the budget nearly; the hook's words follow it, the read whole and contiguous.
         let own = read.split_once("\n(A hook of the person's adds: ").expect("the hook's words").0;
-        assert!(own.chars().count() > 15_900 && own.chars().count() <= ca_tools::RESULT_CHARS, "{}", own.len());
+        assert!(own.chars().count() > 15_900 && own.chars().count() <= BUDGET, "{}", own.len());
         assert!(own.starts_with("     1\trow 1 ") && own.ends_with("… 68 more lines: read on with offset 333."));
         assert!(!read.contains("not shown"), "no view of it");
         // Past so many, the hook's words keep their start and their end, and all of them are kept aside: the read
@@ -2643,7 +2705,7 @@ mod tests {
             assert!(kept[0].ends_with("\nFound 1 error, 1000 warnings: the last line)"));
             kept[0].chars().count()
         };
-        assert!(read.chars().count() <= ca_tools::RESULT_CHARS + 300, "within the budget: {}", read.len());
+        assert!(read.chars().count() <= BUDGET + 300, "within the budget: {}", read.len());
         // A sub-agent keeps nothing aside: its words are cut at the result budget, start, end and no handle.
         let (_s, mut sub, sd, seen) = agent(
             vec![
@@ -2668,7 +2730,7 @@ mod tests {
             assert!(read.ends_with(&format!("cut in the middle here: they have {n} characters.)")), "{read}");
             // The same cut after a read that fills the budget as after a small one: the budget, not what is left.
             let shown = words.chars().count();
-            assert!(shown > ca_tools::RESULT_CHARS * 4 / 5 && shown < ca_tools::RESULT_CHARS + 300, "{shown}");
+            assert!(shown > BUDGET * 4 / 5 && shown < BUDGET + 300, "{shown}");
         }
         // Words past what is kept aside: their start and their end are, and the line says so.
         let (_s, mut big, _d, seen) =
@@ -3189,7 +3251,11 @@ mod tests {
             assert!(seen.iter().all(|b| b["messages"][1]["content"] == earlier.as_str()), "the summary as it was");
             assert!(done.lock().expect("lock").is_empty(), "the session keeps its summary: {alone}");
             let nothing = said.0.iter().filter(|n| n.starts_with("Nothing older to summarize")).count();
-            assert_eq!(nothing, 1, "said once in the turn, not before each request: {:?}", said.0);
+            let over = said.0.iter().filter(|n| n.starts_with("The fixed prompt takes")).count();
+            // The prompt and the tools alone past what a request may hold: that is said, once, instead; else the
+            // nothing older is.
+            let (nothing_want, over_want) = if alone { (0, 1) } else { (1, 0) };
+            assert_eq!((nothing, over), (nothing_want, over_want), "said once in the turn: {:?}", said.0);
         }
     }
 
