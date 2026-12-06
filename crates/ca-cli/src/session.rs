@@ -1394,17 +1394,33 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // codeArenaProviders; not said: they are), and the account when it compacts. The IDE takes them as they were
     // kept and asks again in the background.
     let of = Account::of(&app.connection);
-    let account = if o.kept_account {
-        Account::kept(&app.paths.data, &of)
-    } else {
-        // Asked now and taken as answered (a part not answered is as if never kept); kept for the IDE's next start.
-        let managed = app.edition() == ca_settings::Edition::Managed;
-        let arena = if managed { app.arena().ok() } else { None };
-        let compact = !app.settings.given(&schema::COMPACT_AT);
-        let told = ask_account(of, arena, gateway.clone(), compact, None, |_| {}).await;
-        told.clone().keep(&app.paths.data);
-        told.fresh()
+    let asked = async {
+        if o.kept_account {
+            Account::kept(&app.paths.data, &of)
+        } else {
+            // Asked now and taken as answered (a part not answered is as if never kept); kept for the IDE's next
+            // start.
+            let managed = app.edition() == ca_settings::Edition::Managed;
+            let arena = if managed { app.arena().ok() } else { None };
+            let compact = !app.settings.given(&schema::COMPACT_AT);
+            let told = ask_account(of, arena, gateway.clone(), compact, None, |_| {}).await;
+            told.clone().keep(&app.paths.data);
+            told.fresh()
+        }
     };
+    // What the agent remembers: Arena's (else this machine's files), and the project's .remember/. Asked of Arena
+    // while the account is, so that an Arena slow to answer, or out of reach, is waited for once, not twice.
+    let memory = Arc::new(ca_memory::Memory::new(
+        if app.connection.signed_in() { app.arena().ok() } else { None },
+        ws.cwd(),
+        &app.paths.config,
+        &app.paths.data,
+        app.home.as_deref(),
+    ));
+    let memory_said = std::sync::Mutex::new(Vec::new());
+    let say = |s| memory_said.lock().map(|mut v| v.push(s)).unwrap_or(());
+    let remember = memory.start(&say);
+    let (account, block) = tokio::join!(asked, remember);
     if app.edition() == ca_settings::Edition::Managed
         && account.providers == Some(false)
         && gateway.providers().next().is_some()
@@ -1448,18 +1464,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     );
     let sources = library_sources(app, ws.root());
     let library = ca_agent::library::load(&sources);
-    // What the agent remembers: Arena's (else this machine's files), and the project's .remember/.
-    let memory = Arc::new(ca_memory::Memory::new(
-        if app.connection.signed_in() { app.arena().ok() } else { None },
-        ws.cwd(),
-        &app.paths.config,
-        &app.paths.data,
-        app.home.as_deref(),
-    ));
     let remembered = {
-        let said = std::sync::Mutex::new(Vec::new());
-        let block = memory.start(&|s| said.lock().map(|mut v| v.push(s)).unwrap_or(())).await;
-        for s in said.into_inner().unwrap_or_default() {
+        for s in memory_said.into_inner().unwrap_or_default() {
             ui.say(&ui.dim(&s));
         }
         let project_memory = app.settings.bool(&schema::PROJECT_MEMORY);
