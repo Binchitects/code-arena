@@ -219,6 +219,33 @@ async fn an_arena_out_of_reach_is_said_once_and_tried_again() {
     assert!(matches!(sync.push().await, Pushed::Retry(_)));
     assert_eq!(said.lock().expect("said").len(), 1);
     assert_eq!(sync.pending(), 4);
+    // A run's end does not wait for another try: the rest goes with the next run.
+    let asked = std::time::Instant::now();
+    assert!(!sync.flush(Duration::from_secs(5)).await);
+    assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
+}
+
+#[tokio::test]
+async fn a_check_of_an_arena_out_of_reach_is_said_as_a_failed_send_and_a_flush_does_not_wait() {
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let s2 = Arc::clone(&said);
+    let notice: Notice = Arc::new(move |_, w| s2.lock().expect("said").push(w));
+    let arena = ArenaClient::new("http://127.0.0.1:1", Some(Secret::new("sk-test")), None).expect("client");
+    let sync = ChatSync::new(arena, Arc::clone(&store), id, "/w".into(), None, "qwen".into(), notice);
+    // Nothing is kept of a server out of reach: the file is neither read nor written.
+    let caps = std::env::temp_dir().join(format!("ca-sync-{}-none", std::process::id())).join("caps.json");
+    let asked = std::time::Instant::now();
+    sync.start_checked(caps.clone());
+    assert!(!sync.flush(Duration::from_secs(5)).await);
+    assert!(asked.elapsed() < Duration::from_secs(4), "{:?}", asked.elapsed());
+    assert_eq!(said.lock().expect("said").len(), 1, "said once");
+    assert!(sync.pending() > 0, "kept for the next run");
+    assert!(!caps.exists());
+    // A turn begun meanwhile does not wait to make the chat.
+    let taken = sync.begin_turn(None, "what files are here?").await;
+    assert!(!taken.any() && sync.chat_id().is_none());
 }
 
 #[test]

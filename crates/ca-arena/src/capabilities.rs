@@ -240,13 +240,22 @@ impl ArenaClient {
         v.get("stamp").and_then(Value::as_str).map(str::to_string)
     }
 
-    /// What this server has, from `file` while it holds, else asked and kept there.
+    /// What this server has, from `file` while it holds, else asked and kept there. A server out of reach is said
+    /// at once when nothing kept holds, rather than probed: each probe would wait as long to fail (a refused
+    /// connection takes seconds on Windows), and nothing could be said of it.
     pub async fn capabilities_kept(&self, file: &std::path::Path) -> Result<Capabilities, ArenaError> {
-        let stamp = self.settings_stamp().await;
+        let (stamp, unreached) = match self.get::<Value>("/api/code-arena/settings").await {
+            Ok(v) => (v.get("stamp").and_then(Value::as_str).map(str::to_string), None),
+            Err(e @ ArenaError::Net(_)) => (None, Some(e)),
+            Err(_) => (None, None),
+        };
         if let Some(k) = Kept::read(file)
             && k.holds(self.base(), stamp.as_deref(), now_secs())
         {
             return Ok(k.capabilities);
+        }
+        if let Some(e) = unreached {
+            return Err(e);
         }
         let caps = self.capabilities().await?;
         Kept { url: self.base().to_string(), probed_at: now_secs(), stamp, capabilities: caps.clone() }.write(file);
@@ -415,6 +424,22 @@ mod tests {
             .await;
         let c = ArenaClient::new(&server.uri(), Some(Secret::new("sk-bad")), None).expect("client");
         assert!(matches!(c.capabilities().await, Err(ArenaError::Key(_))));
+    }
+
+    #[tokio::test]
+    async fn a_server_out_of_reach_is_said_at_once_unless_what_was_kept_holds() {
+        // Nothing listens on port 1, and nothing may (binding it needs root).
+        let c = ArenaClient::new("http://127.0.0.1:1", Some(Secret::new("sk-test")), None).expect("client");
+        let dir = tempfile::tempdir().expect("dir");
+        let file = Kept::file(dir.path(), c.base());
+        assert!(matches!(c.capabilities_kept(&file).await, Err(ArenaError::Net(_))), "not probed feature by feature");
+        assert!(Kept::read(&file).is_none(), "nothing kept of it");
+        let mut caps = Capabilities::default();
+        for &f in Feature::ALL {
+            caps.features.insert(f, State::On);
+        }
+        Kept { url: c.base().to_string(), probed_at: now_secs(), stamp: None, capabilities: caps.clone() }.write(&file);
+        assert_eq!(c.capabilities_kept(&file).await.expect("kept"), caps);
     }
 
     #[test]

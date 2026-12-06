@@ -202,6 +202,10 @@ impl ChatSync {
         if let Some(e) = ending {
             let _ = e.await;
         }
+        // Out of reach (the last send failed): the turn does not wait for Arena, and its messages go when it answers.
+        if self.out_of_reach() {
+            return Taken::default();
+        }
         let mut taken = self.take_in().await;
         // A first turn makes the chat now, so it holds it as every turn does.
         let Some(chat) = self.chat_id().or(self.chat_for(words).await) else { return taken };

@@ -181,8 +181,12 @@ impl ChatSync {
                     me.unsupported.store(true, std::sync::atomic::Ordering::Relaxed);
                     me.idle.notify_waiters();
                 }
-                // Not reached now: tried as each send would be, from the loop.
-                Err(_) => me.run().await,
+                // Not reached now: said as a send that failed, then tried as each send would be, from the loop.
+                Err(e) => {
+                    me.fail(e.to_string());
+                    me.idle.notify_waiters();
+                    me.run().await
+                }
             }
         });
     }
@@ -216,13 +220,18 @@ impl ChatSync {
         self.chat_id()
     }
 
-    /// Waits at most `limit` for what the session kept to reach Arena (a one-shot run, before it ends).
+    /// Waits at most `limit` for what the session kept to reach Arena (a one-shot run, before it ends). Not at all
+    /// when the last send failed and none got through since: Arena is out of reach, and each try would wait as long
+    /// to fail (a refused connection takes seconds on Windows); the rest goes with the next run.
     pub async fn flush(&self, limit: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + limit;
         let failed = self.state.lock().map(|s| s.failed).unwrap_or(0);
         loop {
             if self.pending() == 0 {
                 return true;
+            }
+            if self.out_of_reach() {
+                return false;
             }
             let idle = self.idle.notified();
             self.poke();
@@ -234,6 +243,11 @@ impl ChatSync {
                 return self.pending() == 0;
             }
         }
+    }
+
+    /// The last send failed and none got through since: Arena is out of reach for now.
+    pub(crate) fn out_of_reach(&self) -> bool {
+        self.state.lock().map(|s| s.said_unreachable).unwrap_or(false)
     }
 
     /// How many messages Arena does not have yet, the ratings of its answers it lacks counted with them.

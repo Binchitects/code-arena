@@ -383,6 +383,8 @@ Sections used:
   request while the system prompt and tools, or what is kept, pass the threshold; that nothing older can be
   summarized is said once a turn.
 - Windows builds carry the built-in skills, templates and themes with LF line ends, as the other systems' do.
+- An Arena out of reach no longer holds a one-shot run for seconds on Windows, and a session started while it was
+  out of reach sends its chat once Arena answers instead of taking it for one that does not keep chats.
 
 ## v0.8.1 (2026-12-04)
 
