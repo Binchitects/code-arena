@@ -2430,6 +2430,38 @@ mod tests {
         assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_loaded_again_is_judged_again_by_where_its_path_leads_now() {
+        let (fake, b, dir, ctx) = with_fake().await;
+        let page = dir.path().join("page.html");
+        std::fs::write(&page, "<img src=\"p.png\">").expect("write");
+        let page = url::Url::from_file_path(page.canonicalize().expect("real")).expect("url").to_string();
+        let root = dir.path().canonicalize().expect("real");
+        std::fs::write(root.join("inside.png"), crate::browser::fake::PNG).expect("write");
+        std::os::unix::fs::symlink(root.join("inside.png"), root.join("p.png")).expect("link");
+        let picture = url::Url::from_file_path(root.join("p.png")).expect("url").to_string();
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": page})).await.is_error);
+        let session = fake.session_at(&page).expect("session");
+        let load = || {
+            fake.event(json!({"method": "Network.requestWillBeSent", "sessionId": session,
+                              "params": {"requestId": "R-p", "type": "Image",
+                                         "request": {"method": "GET", "url": picture, "headers": {}}}}));
+        };
+        load();
+        sync(&b).await;
+        assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);
+        // The link taken outside the workspace, and the picture loaded again.
+        let elsewhere = tempfile::tempdir().expect("temp");
+        std::fs::write(elsewhere.path().join("secret.png"), crate::browser::fake::PNG).expect("write");
+        std::fs::remove_file(root.join("p.png")).expect("unlink");
+        std::os::unix::fs::symlink(elsewhere.path().join("secret.png"), root.join("p.png")).expect("link");
+        load();
+        sync(&b).await;
+        let o = call(&b, &ctx, "browser_snapshot", json!({})).await;
+        assert!(o.is_error && o.text.contains("outside the folders"), "{o:?}");
+    }
+
     #[tokio::test]
     async fn a_web_pages_popup_is_read_though_it_stays_blank() {
         let (fake, b, _d, ctx) = with_fake().await;

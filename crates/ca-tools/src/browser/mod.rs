@@ -22,7 +22,7 @@ mod snapshot;
 mod tools;
 mod trace;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -213,10 +213,14 @@ struct Held {
     /// The browser these are of (its [`Live`]'s number): a look begun in an earlier browser changes nothing here.
     of: u64,
     /// The files of this machine its pages loaded, whatever page or document loaded them (a page closed since
-    /// included), in the order they came, kept until the browser is closed: the sessions that share the browser
-    /// allow folders of their own, and each judges every file by its own ([`Live::marked`]).
-    files: Vec<String>,
-    known: HashSet<String>,
+    /// included), each by the number of its last load, kept until the browser is closed: the sessions that share the
+    /// browser allow folders of their own, and each judges every file by its own ([`Live::marked`]). A file loaded
+    /// again is judged again (what its path leads to may have changed: a link taken elsewhere).
+    files: BTreeMap<u64, String>,
+    /// Each file's number in `files`.
+    known: HashMap<String, u64>,
+    /// The number of the last load.
+    loads: u64,
     /// What each set of folders (as [`Live::marked`] is given them) found of `files`.
     judged: HashMap<String, Judged>,
     /// Its pages loaded more files than are kept to be looked at: none of its pages is read, whatever the folders.
@@ -232,8 +236,8 @@ struct Held {
 /// How far a set of folders looked at a browser's files.
 #[derive(Default)]
 struct Judged {
-    /// The first files of the browser's list, this many, are inside them.
-    inside: usize,
+    /// The files loaded up to this load are inside them.
+    inside: u64,
     /// One is not: what it held may have gone anywhere in the browser (the page's next address or title, its
     /// console, its `window.name`, a page it opened, the storage file pages share), so nothing of the browser is read
     /// with these folders until it is closed. A workspace that allows the file reads it still: it was its to read.
@@ -273,13 +277,15 @@ impl Held {
             return;
         }
         for f in files {
-            if self.known.insert(f.clone()) {
-                self.files.push(f);
+            self.loads += 1;
+            if let Some(was) = self.known.insert(f.clone(), self.loads) {
+                self.files.remove(&was);
             }
+            self.files.insert(self.loads, f);
             if self.files.len() > MOST_FILES {
                 self.too_many = true;
-                self.files = Vec::new();
-                self.known = HashSet::new();
+                self.files = BTreeMap::new();
+                self.known = HashMap::new();
                 return;
             }
         }
@@ -405,8 +411,8 @@ impl Live {
             if let Some(why) = h.refused(folders) {
                 return Err(why);
             }
-            let from = h.judged.get(folders).map_or(0, |j| j.inside).min(h.files.len());
-            (h.files[from..].to_vec(), h.files.len())
+            let from = h.judged.get(folders).map_or(0, |j| j.inside);
+            (h.files.range(from + 1..).map(|(_, f)| f.clone()).collect::<Vec<_>>(), h.loads)
         };
         // Each is a walk of the file system: not done under the lock the event reader takes for each event.
         let outside = new.iter().any(|f| inside(f).is_err());
