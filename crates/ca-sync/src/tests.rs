@@ -711,6 +711,7 @@ async fn a_rating_arena_could_not_take_now_is_sent_again_then_taken_back_there()
     store.lock().expect("store").set_rating(&id, 3, Some(&up)).expect("rate");
     assert!(matches!(sync.push().await, Pushed::Retry(_)), "Arena out of reach: tried again later");
     assert_eq!(sync.pending(), 1, "the rating waits");
+    waited(&sync);
     assert_eq!(sync.push().await, Pushed::Done);
     assert_eq!(sync.pending(), 0);
     store.lock().expect("store").set_rating(&id, 3, None).expect("take back");
@@ -788,15 +789,30 @@ async fn a_rating_taken_back_before_it_was_sent_is_not_sent_and_one_arena_refuse
     assert!(said.lock().expect("said").iter().any(|w| w.contains("did not take the rating: No such reason.")));
 }
 
+/// Each refused rating's wait gone by, as if that time had passed.
+fn waited(sync: &ChatSync) {
+    for r in sync.state.lock().expect("state").rating_refused.values_mut() {
+        r.at = r.at.checked_sub(r.due() - r.at).expect("the clock goes back that far");
+    }
+}
+
+/// A push that waits on a refused rating: how long until it is sent again.
+async fn waits(sync: &ChatSync) -> Duration {
+    match sync.push().await {
+        Pushed::Retry(after) => after,
+        other => panic!("{other:?}: refused for now, it is tried again later"),
+    }
+}
+
 #[tokio::test]
-async fn a_rating_refused_while_the_account_may_not_is_sent_again_and_not_lost() {
+async fn a_rating_refused_while_the_account_may_not_or_arena_is_busy_is_sent_again_in_time_and_not_lost() {
     let (server, _) = arena().await;
     let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
     let id = session(&store.lock().expect("store"));
     let (sync, _) = sync(&server, &store, &id);
     assert_eq!(sync.push().await, Pushed::Done);
     let up = json!({"up": true});
-    for status in [403, 409] {
+    for status in [403, 409, 429, 503] {
         Mock::given(method("PUT"))
             .and(path(feedback(&id, 3)))
             .respond_with(ResponseTemplate::new(status).set_body_json(json!({"status": "no", "error": "Not now."})))
@@ -813,12 +829,75 @@ async fn a_rating_refused_while_the_account_may_not_is_sent_again_and_not_lost()
         .mount(&server)
         .await;
     store.lock().expect("store").set_rating(&id, 3, Some(&up)).expect("rate");
-    for _ in 0..2 {
-        assert!(matches!(sync.push().await, Pushed::Retry(_)), "refused for now: tried again later");
+    for wait in [1, 2, 4, 8] {
+        assert!(waits(&sync).await > Duration::from_millis(wait * 1000 - 500), "a second, doubled at each refusal");
+        // Pokes meanwhile (a busy turn's messages) send it no sooner, and use none of its tries.
+        for _ in 0..10 {
+            assert!(waits(&sync).await > Duration::ZERO);
+        }
         assert_eq!(sync.pending(), 1, "the rating waits");
+        waited(&sync);
     }
-    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(sync.push().await, Pushed::Done, "taken in the end");
     assert_eq!(sync.pending(), 0);
+}
+
+#[tokio::test]
+async fn a_rating_arena_keeps_refusing_is_tried_a_few_times_said_once_and_holds_back_neither_the_chat_nor_others() {
+    let (server, _) = arena().await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    {
+        let s = store.lock().expect("store");
+        s.append(&id, &Message::user("and the tests?"), true).expect("u");
+        s.append(&id, &Message::assistant("They pass."), false).expect("answer");
+    }
+    let (sync, said) = sync(&server, &store, &id);
+    assert_eq!(sync.push().await, Pushed::Done);
+    Mock::given(method("PUT"))
+        .and(path(feedback(&id, 3)))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({"status": "no", "error": "Not for you."})))
+        .up_to_n_times(u64::from(RATING_TRIES))
+        .expect(u64::from(RATING_TRIES))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(feedback(&id, 3)))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"up": true})))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(feedback(&id, 5)))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"up": true})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    {
+        let s = store.lock().expect("store");
+        s.set_rating(&id, 3, Some(&json!({"up": false}))).expect("rate");
+        s.set_rating(&id, 5, Some(&json!({"up": true}))).expect("rate");
+    }
+    for _ in 1..RATING_TRIES {
+        waits(&sync).await;
+        assert!(sync.trouble().is_none(), "the chat is kept up all the same");
+        waited(&sync);
+    }
+    assert_eq!(sync.pending(), 1, "the other answer's rating went meanwhile");
+    assert_eq!(sync.push().await, Pushed::Done);
+    assert_eq!(sync.pending(), 0, "left until it changes");
+    // Later messages go as before, the refused rating not tried again and nothing said of the chat.
+    store.lock().expect("store").append(&id, &Message::user("thanks"), true).expect("u");
+    assert_eq!(sync.push().await, Pushed::Done);
+    let said = said.lock().expect("said").clone();
+    assert_eq!(said.iter().filter(|w| w.contains("did not take the rating: Not for you.")).count(), 1, "{said:?}");
+    assert!(!said.iter().any(|w| w.contains("not kept up") || w.contains("reached again")), "{said:?}");
+    // Changed and taken, then given again as it was refused: tried again, as Arena has another now.
+    for up in [true, false] {
+        store.lock().expect("store").set_rating(&id, 3, Some(&json!({"up": up}))).expect("rate");
+        assert_eq!(sync.push().await, Pushed::Done);
+    }
+    assert_eq!(store.lock().expect("store").ratings_unsent(&id).expect("unsent"), [], "sent");
 }
 
 /// Arena's chats: each made is a new one (`chat-1`, then `chat-2`).
@@ -902,4 +981,35 @@ async fn where_it_stands_is_said_without_taking_what_waits() {
     assert!(sync.trouble().is_some(), "Arena out of reach is said until a send gets through");
     sync.set_on(false);
     assert!(sync.kept_here());
+}
+
+#[tokio::test]
+async fn a_flush_does_not_wait_for_a_refused_rating_but_sends_the_rest() {
+    let (server, _) = arena().await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    let (sync, _) = sync(&server, &store, &id);
+    assert_eq!(sync.push().await, Pushed::Done);
+    Mock::given(method("PUT"))
+        .and(path(feedback(&id, 3)))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({"status": "no", "error": "Busy."})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    store.lock().expect("store").set_rating(&id, 3, Some(&json!({"up": true}))).expect("rate");
+    waits(&sync).await;
+    assert!(sync.waits_only(), "only the refused rating waits");
+    // Its time is well within the flush's: the flush ends at once all the same, the rating left for the next run.
+    let at = tokio::time::Instant::now();
+    assert!(!sync.flush(Duration::from_secs(5)).await);
+    assert!(at.elapsed() < Duration::from_millis(200), "{:?}", at.elapsed());
+    // A message to send is not held back by it: it goes, and the flush ends without waiting for the rating.
+    store.lock().expect("store").append(&id, &Message::user("thanks"), true).expect("u");
+    assert!(!sync.waits_only());
+    let _run = sync.start();
+    let at = tokio::time::Instant::now();
+    assert!(!sync.flush(Duration::from_secs(5)).await);
+    assert!(at.elapsed() < Duration::from_millis(500), "{:?}", at.elapsed());
+    assert_eq!(sync.pending(), 1, "only the rating is left");
+    assert!(store.lock().expect("store").unsent(&id, BATCH).expect("unsent").is_empty(), "the message went");
 }

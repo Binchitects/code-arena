@@ -25,6 +25,13 @@ const MOST_TURNS_UNCHECKED: u32 = 3;
 const MOST_GOALS: usize = 20;
 /// How long a command check may run.
 pub const CHECK_TIME: Duration = Duration::from_secs(300);
+/// How a goal's first turn begins; its next turns say their number after "Goal".
+const STARTS: &str = "(Code Arena) Goal: ";
+
+/// Whether a request is a goal's first (the start of its run), not one of its next turns.
+pub fn starts_goal(text: &str) -> bool {
+    text.starts_with(STARTS)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Check {
@@ -276,7 +283,7 @@ impl Goals {
         };
         if g.turns == 0 {
             return Some(format!(
-                "(Code Arena) Goal: {}\n\nWork toward this goal until it is met, across as many turns as it takes: Code Arena carries on after each turn until the check passes. {check} {budget}{after}\nEnd your turn when you believe it is met, or when you need the check's word on where it stands.",
+                "{STARTS}{}\n\nWork toward this goal until it is met, across as many turns as it takes: Code Arena carries on after each turn until the check passes. {check} {budget}{after}\nEnd your turn when you believe it is met, or when you need the check's word on where it stands.",
                 g.text
             ));
         }
@@ -784,6 +791,19 @@ mod tests {
         let g = book.get();
         assert_eq!(g.current.as_ref().map(|c| c.text.as_str()), Some("docs"));
         assert!(g.prompt().expect("prompt").contains("write down how it will be checked with goal_check"));
+    }
+
+    #[tokio::test]
+    async fn only_a_goals_first_turn_starts_it() {
+        let book = GoalBook::default();
+        let cmd = Check { kind: "command".into(), text: "cargo test".into(), by: "person".into() };
+        book.change(|g| g.set(Goal::new("tests pass", Some(cmd), Budget::default()))).expect("set");
+        assert!(starts_goal(&book.get().prompt().expect("prompt")));
+        let checker = Fixed(vec![false], Mutex::new(0));
+        after_turn(&book, spent(2), &checker).await;
+        let next = book.get().prompt().expect("prompt");
+        assert!(next.starts_with("(Code Arena) Goal (turn 2)") && !starts_goal(&next), "{next}");
+        assert!(!starts_goal("(Code Arena: job 1 ended)") && !starts_goal("Goal: x"));
     }
 
     #[tokio::test]

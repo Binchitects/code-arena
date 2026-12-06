@@ -1576,8 +1576,8 @@ fn rate_last(p: &Prepared, rest: &str, ui: Ui) {
         Err(how) => return ui.say(&ui.dim(how)),
     };
     let r = rating::rating_of(&asked);
-    let kept = p.store.lock().ok().and_then(|s| rating::keep(&s, &p.session, 0, r.as_ref()));
-    let Some(q) = kept else { return ui.say(&ui.dim("There is no answer to rate yet.")) };
+    let kept = p.store.lock().ok().and_then(|s| rating::keep(&s, &p.session, None, r.as_ref()));
+    let Some(rating::Kept { q, .. }) = kept else { return ui.say(&ui.dim("There is no answer to rate yet.")) };
     if let Some(s) = &p.sync {
         s.poke();
     }
@@ -1586,7 +1586,10 @@ fn rate_last(p: &Prepared, rest: &str, ui: Ui) {
         Some(false) => "rated down",
         None => "no longer rated",
     };
-    ui.say(&format!("The answer to question {q} is {side}."));
+    match q {
+        0 => ui.say(&format!("The answer is {side}.")),
+        q => ui.say(&format!("The answer to question {q} is {side}.")),
+    }
 }
 
 /// `/sync all`: every session of this folder that Arena lacks (made before chats were kept, or while it was out of

@@ -159,18 +159,73 @@ fn text_hash(text: &str) -> i64 {
     h as i64
 }
 
-/// Adds to the store the columns of `ADDED` it lacks.
-fn add_missing(db: &Connection) -> Result<()> {
-    for (table, column, decl) in ADDED {
+/// The columns of `ADDED` the store lacks.
+fn missing(db: &Connection) -> Result<Vec<&'static (&'static str, &'static str, &'static str)>> {
+    let mut out = Vec::new();
+    for added in ADDED {
+        let (table, column, _) = added;
         let has: i64 =
             db.query_row("SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2", params![table, column], |r| {
                 r.get(0)
             })?;
         if has == 0 {
-            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
+            out.push(added);
         }
     }
-    db.execute_batch(ADDED_INDEXES)?;
+    Ok(out)
+}
+
+/// Adds to the store the columns of `ADDED` it lacks, in one write transaction with the look for them: two processes
+/// opening the store at once add each column once, the second finding it there.
+fn add_missing(db: &mut Connection) -> Result<()> {
+    if missing(db)?.is_empty() {
+        db.execute_batch(ADDED_INDEXES)?;
+        return Ok(());
+    }
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    for (table, column, decl) in missing(&tx)? {
+        tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
+        if *column == "rating_inherited" {
+            forks_keep_their_parents_ratings(&tx)?;
+        }
+    }
+    tx.execute_batch(ADDED_INDEXES)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// A fork made before ratings were sent by the sync holds its parent's ratings as they were then, shared or not, and
+/// none marked as sent: each is marked as Arena having it (the parent sends it, or it was sent to the fork's chat when
+/// it was given there), and one the parent has as it is, or whose parent message is gone, is the parent's (inherited),
+/// as a fork made now takes it. One the parent's message holds otherwise, or not at all, is the fork's own, sent again
+/// to a chat made after the fork's was deleted. None shares a chat: one the fork's own only by the look of it may be
+/// the parent's, changed or taken back there since the fork, which the person never offered to share from the fork.
+fn forks_keep_their_parents_ratings(db: &Connection) -> Result<()> {
+    let rows: Vec<(String, i64, String, bool, Option<String>)> = {
+        let mut q = db.prepare(
+            "SELECT m.session, m.seq, m.rating, p.seq IS NULL, p.rating FROM messages m
+               JOIN sessions s ON s.id = m.session
+               LEFT JOIN messages p ON p.session = s.parent AND p.seq = m.seq
+             WHERE s.parent IS NOT NULL AND m.seq < s.parent_seq AND m.rating IS NOT NULL",
+        )?;
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for (session, seq, rating, gone, parents) in rows {
+        let inherited = gone || parents.as_ref() == Some(&rating);
+        let kept = match serde_json::from_str::<serde_json::Value>(&rating) {
+            Ok(mut r) if r.is_object() && (inherited || r.get("share") == Some(&serde_json::Value::Bool(true))) => {
+                r["share"] = serde_json::Value::Bool(false);
+                r.to_string()
+            }
+            _ => rating,
+        };
+        db.execute(
+            "UPDATE messages SET rating = ?3, rating_sent = ?3, rating_inherited = CASE WHEN ?4 THEN 1 END
+               WHERE session = ?1 AND seq = ?2",
+            params![session, seq, kept, inherited],
+        )?;
+    }
     Ok(())
 }
 
@@ -262,11 +317,12 @@ impl Store {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let db = Connection::open(path)?;
+        let mut db = Connection::open(path)?;
+        // Before all else: another process may be opening the store at the same time.
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "foreign_keys", "ON")?;
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version == 0 {
             db.execute_batch(CREATE)?;
@@ -290,7 +346,7 @@ impl Store {
                 .map_err(|e| SessionError::Sql(rusqlite::Error::InvalidPath(aside.join(e.to_string()))))?;
             return Self::open(path);
         }
-        add_missing(&db)?;
+        add_missing(&mut db)?;
         Ok(Self { db })
     }
 
@@ -561,6 +617,32 @@ impl Store {
                WHERE session = ?1 AND seq = ?2 AND role = 'assistant'",
             params![id, seq, rating.map(|r| r.to_string())],
         )?;
+        Ok(())
+    }
+
+    /// The person's rating of the answer kept as message `seq` (none: taken back), the only one of the messages from
+    /// `from` to before `to` (none: to the end): any other there is taken back (an earlier last step of the same
+    /// question's answer, before a job's end or a goal's turn went on from it). What Arena has of each stays, so the
+    /// sync takes back there what is taken back here.
+    pub fn set_rating_alone(
+        &self,
+        id: &str,
+        seq: i64,
+        (from, to): (i64, Option<i64>),
+        rating: Option<&serde_json::Value>,
+    ) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE messages SET rating = NULL, rating_inherited = NULL
+               WHERE session = ?1 AND seq >= ?2 AND seq < ?3 AND seq != ?4 AND rating IS NOT NULL",
+            params![id, from, to.unwrap_or(i64::MAX), seq],
+        )?;
+        tx.execute(
+            "UPDATE messages SET rating = ?3, rating_inherited = CASE WHEN rating IS ?3 THEN rating_inherited END
+               WHERE session = ?1 AND seq = ?2 AND role = 'assistant'",
+            params![id, seq, rating.map(|r| r.to_string())],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1118,6 +1200,114 @@ mod tests {
         s.mark_sent(&fork, &[(3, "d3".into()), (7, "d7".into())]).expect("sent");
         assert_eq!(s.ratings_unsent(&fork).expect("unsent"), [(3, "d3".to_string(), Some(down))]);
         assert_eq!(s.ratings_unsent(&id).expect("unsent"), [], "not in Arena from here yet");
+    }
+
+    /// A store at `path` as it was before ratings were sent by the sync, holding a session and a fork of it made then:
+    /// the fork took the parent's ratings (shared) as they were, none marked. Since, the fork changed the rating at 7,
+    /// and the parent took back the one at 11, changed the one at 15, and lost its last answer (19). The session and
+    /// the fork.
+    fn store_with_a_fork_from_before_the_sync(path: &Path) -> (String, String) {
+        let s = Store::open(path).expect("store");
+        let id = s.create("/w", "m", "ask").expect("create");
+        for n in 1..=5 {
+            turn(&s, &id, n);
+        }
+        let shared = serde_json::json!({"up": true, "share": true});
+        for seq in [3, 7, 11, 15, 19] {
+            s.set_rating(&id, seq, Some(&shared)).expect("rate");
+        }
+        let fork = s.fork(&id, None).expect("fork");
+        s.db.execute(
+            "UPDATE messages SET rating = (SELECT p.rating FROM messages p WHERE p.session = ?2 AND p.seq = messages.seq),
+               rating_sent = NULL, rating_inherited = NULL WHERE session = ?1",
+            params![fork, id],
+        )
+        .expect("as before");
+        s.db.execute(
+            "UPDATE messages SET rating = ?2 WHERE session = ?1 AND seq = 7",
+            params![fork, serde_json::json!({"up": false, "share": true}).to_string()],
+        )
+        .expect("changed in the fork");
+        s.set_rating(&id, 11, None).expect("taken back");
+        s.set_rating(&id, 15, Some(&serde_json::json!({"up": false, "share": true}))).expect("changed in the parent");
+        s.truncate(&id, 16).expect("parent rewound");
+        s.mark_sent(&fork, &[3, 7, 11, 15, 19].map(|n| (n, format!("f{n}")))).expect("sent");
+        s.mark_sent(&id, &[3, 7, 11, 15].map(|n| (n, format!("p{n}")))).expect("sent");
+        s.db.execute_batch(
+            "ALTER TABLE messages DROP COLUMN rating_inherited; ALTER TABLE messages DROP COLUMN rating_sent;",
+        )
+        .expect("the store before");
+        (id, fork)
+    }
+
+    /// What the upgrade made of the fork of [`store_with_a_fork_from_before_the_sync`]: none of its ratings sent, none
+    /// shared, and after its chat is deleted and made again only its own go to the new one, none shared.
+    fn the_fork_keeps_its_parents_ratings(s: &Store, id: &str, fork: &str) {
+        assert_eq!(s.ratings_unsent(fork).expect("unsent"), [], "the fork sends none it took");
+        let kept = s.ratings(fork, 0).expect("ratings");
+        let up = serde_json::json!({"up": true, "share": false});
+        let down = serde_json::json!({"up": false, "share": false});
+        assert_eq!(kept[&3], up, "the parent's");
+        assert_eq!(kept[&7], down, "the fork's own");
+        assert_eq!(kept[&11], up, "the parent's message holds none: the fork's own");
+        assert_eq!(kept[&15], up, "the parent's message holds another: the fork's own");
+        assert_eq!(kept[&19], up, "its parent's gone: the parent's still");
+        assert_eq!(s.rating_counts(fork).expect("counts"), (4, 1));
+        // The parent's own go from the parent, as before.
+        assert_eq!(s.ratings_unsent(id).expect("unsent").len(), 3);
+        s.forget_chat(fork).expect("forget");
+        s.mark_sent(fork, &[3, 7, 11, 15, 19].map(|n| (n, format!("g{n}")))).expect("sent");
+        assert_eq!(
+            s.ratings_unsent(fork).expect("unsent"),
+            [
+                (7, "g7".to_string(), Some(down)),
+                (11, "g11".to_string(), Some(up.clone())),
+                (15, "g15".to_string(), Some(up))
+            ],
+            "only the fork's own go to its new chat, none shared"
+        );
+    }
+
+    #[test]
+    fn a_fork_made_before_ratings_were_synced_sends_none_it_took_and_shares_no_chat_after_the_upgrade() {
+        let d = tempfile::tempdir().expect("temp");
+        let path = d.path().join("sessions.db");
+        let (id, fork) = store_with_a_fork_from_before_the_sync(&path);
+        let s = Store::open(&path).expect("upgrade");
+        the_fork_keeps_its_parents_ratings(&s, &id, &fork);
+        for (seq, r) in s.ratings_unsent(&fork).expect("unsent").into_iter().map(|(seq, _, r)| (seq, r)) {
+            s.rating_sent(&fork, seq, r.as_ref()).expect("sent");
+        }
+        // Changed in the fork after the upgrade: its own, sent to its chat; opened again, it stays so.
+        let down = serde_json::json!({"up": false, "share": false});
+        s.set_rating(&fork, 3, Some(&down)).expect("rate");
+        drop(s);
+        let s = Store::open(&path).expect("opened again");
+        assert_eq!(s.ratings_unsent(&fork).expect("unsent"), [(3, "g3".to_string(), Some(down))]);
+    }
+
+    #[test]
+    fn two_processes_opening_a_store_from_before_the_sync_at_once_upgrade_it_once() {
+        for round in 0..8 {
+            let d = tempfile::tempdir().expect("temp");
+            let path = d.path().join("sessions.db");
+            let (id, fork) = store_with_a_fork_from_before_the_sync(&path);
+            let at_once = std::sync::Barrier::new(2);
+            let (at_once, path) = (&at_once, &path);
+            let opened: Vec<std::result::Result<(), String>> = std::thread::scope(|t| {
+                let both = [(); 2].map(|_| {
+                    t.spawn(move || {
+                        at_once.wait();
+                        Store::open(path).map(drop).map_err(|e| e.to_string())
+                    })
+                });
+                both.map(|h| h.join().expect("opened")).into()
+            });
+            assert_eq!(opened, [Ok(()), Ok(())], "round {round}: both open it");
+            // Upgraded once: a second backfill would take the rating at 3, its share taken off, for the fork's own.
+            let s = Store::open(path).expect("opened after");
+            the_fork_keeps_its_parents_ratings(&s, &id, &fork);
+        }
     }
 
     #[test]

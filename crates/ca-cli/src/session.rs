@@ -1745,10 +1745,22 @@ fn start_sync(
     Some(sync)
 }
 
-/// The person's questions in this session: (number, its place in the session, its first line).
+/// The person's questions in this session, and each goal's start: (number, its place in the session, its first line).
 pub fn questions(p: &Prepared) -> anyhow::Result<Vec<(usize, i64, String)>> {
     let store = p.store.lock().map_err(|_| anyhow::anyhow!("the session's store"))?;
     questions_in(&store, &p.session)
+}
+
+/// A request that is a note of Code Arena's own (a job's end, a goal's turn), not the person's words.
+pub fn is_note(text: &str) -> bool {
+    text.starts_with("(Code Arena")
+}
+
+/// Whether a turn this request starts begins a question: the person's words, or a goal's first request (the goal's
+/// run is an answer of its own, rated apart from the question before it). Any other note's turn (a job's end, a
+/// goal's next turn) is part of the answer of the question before it.
+pub fn begins_question(text: &str) -> bool {
+    !is_note(text) || ca_agent::goal::starts_goal(text)
 }
 
 /// The questions of a session in a store already held: see [`questions`].
@@ -1760,8 +1772,7 @@ pub fn questions_in(store: &Store, session: &str) -> anyhow::Result<Vec<(usize, 
     for m in page.messages {
         if m.turn != last_turn {
             last_turn = m.turn;
-            // A turn a job's end started is no question of the person's.
-            if m.message.content.starts_with("(Code Arena: job ") {
+            if !begins_question(&m.message.content) {
                 continue;
             }
             out.push((

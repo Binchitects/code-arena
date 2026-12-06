@@ -92,7 +92,7 @@ impl Ends {
             if i.begins_turn() {
                 (answer, lead, last_turn) = (false, false, false);
             }
-            if matches!(&i.kind, Kind::User(q) if !q.taken_in && !q.note) {
+            if matches!(&i.kind, Kind::User(q) if q.begins_question()) {
                 rated = false;
             }
             let Kind::Assistant(a) = &i.kind else { continue };

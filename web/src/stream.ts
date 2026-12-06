@@ -2,33 +2,15 @@
 // one JSON message at a time; the thread is a store, so a streamed token changes one text node.
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
-import { type Mode as CallsMode, type Tool, callOf, modeOf as callsModeOf, storedCalls } from "./calls";
-import { type Rating, type Usage, canRate, endLine, ratingOf, startedHere, storedEndLine } from "./answer";
+import { type Mode as CallsMode, type Tool, callOf, modeOf as callsModeOf } from "./calls";
+import { canRate, endLine, ratingOf, startedHere } from "./answer";
+import { type Item, current, fromStored, lastAnswer, rated, request } from "./thread";
 import { Asked, type Mode, modeOf } from "./mode";
 import { listedModels } from "./models";
 import { PLAN_REPLIES, planReply } from "./replies";
 
-export type { Tool };
-
-export type Item =
-  | { kind: "user"; text: string; q?: number }
-  | {
-      kind: "assistant";
-      text: string;
-      reasoning: string;
-      tools: Tool[];
-      open?: boolean;
-      /** The question it answers (none: not known). */
-      q?: number;
-      /** What its turn used, on the turn's last answer once it ended (stopped or failed too). */
-      usage?: Usage;
-      /** The person's rating of it, on the turn's last answer. */
-      rating?: Rating;
-    }
-  | { kind: "notice"; text: string }
-  | { kind: "error"; text: string }
-  | { kind: "queued"; text: string }
-  | { kind: "ask"; id: number; tool: string; subject: string; answer?: string };
+export type { Item, Tool };
+export { lastOfQuestion, lastOfTurn } from "./thread";
 
 export type Context = { used: number; size: number; compact_at?: number | null };
 
@@ -58,19 +40,6 @@ export type Session = {
   startedAt?: number;
   /** Whether answers can be rated (always), and whether the chat is kept in Arena. */
   rating: { can: boolean; arena: boolean };
-};
-
-type Stored = {
-  role: string;
-  text: string;
-  tools: string[];
-  tool_calls?: Record<string, unknown>[];
-  q?: number | null;
-  usage?: Usage;
-  rating?: unknown;
-  /** How the turn ended, on its last message, and why when it failed. */
-  ended?: string | null;
-  error?: string | null;
 };
 
 export const [session, setSession] = createStore<Session>({
@@ -141,69 +110,6 @@ export function send(v: Record<string, unknown>): boolean {
   if (socket?.readyState !== WebSocket.OPEN) return false;
   socket.send(JSON.stringify(v));
   return true;
-}
-
-type Answer = Extract<Item, { kind: "assistant" }>;
-
-/** The answer being written: the last assistant item, made when there is none after the last message (with the
- * question it answers: the last one asked). */
-function current(list: Item[]): Answer {
-  const last = list[list.length - 1];
-  if (last?.kind === "assistant") return last;
-  let q: number | undefined;
-  for (let i = list.length - 1; i >= 0 && q === undefined; i--) {
-    const x = list[i];
-    if (x.kind === "user") q = x.q;
-  }
-  const made: Item = { kind: "assistant", text: "", reasoning: "", tools: [], q };
-  list.push(made);
-  return made as Answer;
-}
-
-/** The last answer of the last question (none: the model said nothing since it). */
-function lastAnswer(list: Item[]): Answer | undefined {
-  for (let i = list.length - 1; i >= 0; i--) {
-    const x = list[i];
-    if (x.kind === "user") return undefined;
-    if (x.kind === "assistant") return x;
-  }
-  return undefined;
-}
-
-/** The answer of question `q` its rating is kept on: the last of those after it. */
-function answerOf(list: Item[], q: number): Answer | undefined {
-  let found: Answer | undefined;
-  for (const x of list) if (x.kind === "assistant" && x.q === q) found = x;
-  return found;
-}
-
-/** Whether the answer at `i` is its turn's last: no other answer before the next question. */
-export function lastOfTurn(list: readonly Item[], i: number): boolean {
-  for (let j = i + 1; j < list.length; j++) {
-    if (list[j].kind === "user") return true;
-    if (list[j].kind === "assistant") return false;
-  }
-  return true;
-}
-
-export function fromStored(messages: Stored[], running = false): Item[] {
-  const out: Item[] = [];
-  for (const m of messages) {
-    if (m.role === "user") {
-      if (!m.text.startsWith("(Code Arena")) out.push({ kind: "user", text: m.text, q: m.q ?? undefined });
-    } else if (m.role === "assistant") {
-      const a = current(out);
-      if (m.text) a.text += (a.text ? "\n\n" : "") + m.text;
-      a.tools.push(...storedCalls(m, running));
-      if (m.usage) a.usage = m.usage;
-      const r = ratingOf(m.rating);
-      if (r) a.rating = r;
-    }
-    // A turn's last message says how it ended, as its end said it when it came.
-    const line = storedEndLine(m);
-    if (line) out.push(line);
-  }
-  return out;
 }
 
 type Listener = (m: any) => void;
@@ -279,7 +185,9 @@ function onMessage(m: any): void {
       setSession("context", m.context);
       break;
     case "user":
-      setItems(produce((l) => void l.push({ kind: "user", text: m.text, q: m.q })));
+      // A note's turn (a job's end, a goal's next turn) is no question: it is part of the answer of question `within`.
+      // A goal's start is one.
+      setItems(produce((l) => void l.push(request(m.text, m.q, m.note, m.within))));
       break;
     case "turn_start":
       setSession({ running: true, startedAt: startedHere(m.at, m.now, Date.now()) });
@@ -366,12 +274,12 @@ function onMessage(m: any): void {
       break;
     }
     case "rated":
-      setItems(
-        produce((l) => {
-          const a = answerOf(l, m.q);
-          if (a) a.rating = ratingOf(m.rating) ?? (typeof m.up === "boolean" ? { up: m.up } : undefined);
-        }),
-      );
+      if (typeof m.q === "number")
+        setItems(
+          produce((l) =>
+            rated(l, m.q, ratingOf(m.rating) ?? (typeof m.up === "boolean" ? { up: m.up } : undefined), m.before_running === true),
+          ),
+        );
       break;
     case "behind":
       send({ type: "state" });

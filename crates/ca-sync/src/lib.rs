@@ -11,7 +11,7 @@ mod turn;
 mod watch;
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ca_arena::ArenaClient;
 use ca_arena::chats::{self, Append, NewChat, SyncRead, SyncSummary};
@@ -26,6 +26,12 @@ pub use watch::News;
 pub const BATCH: usize = 200;
 /// The longest wait between tries while Arena cannot be reached.
 const RETRY_AT_MOST: Duration = Duration::from_secs(10);
+/// How many times a rating Arena refuses (its account not allowed, a conflict, its own error) is sent before it is
+/// left for this run.
+const RATING_TRIES: u32 = 5;
+/// How long a refused rating waits before it is sent again, doubled at each refusal: the tries are spread over a
+/// quarter of a minute, however often the sync is poked meanwhile.
+const RATING_WAIT: Duration = Duration::from_secs(1);
 
 /// What the session tells the person: a line, and whether it is a problem.
 pub type Notice = Arc<dyn Fn(bool, String) + Send + Sync>;
@@ -46,6 +52,35 @@ struct State {
     sent: usize,
     /// Sends that failed (Arena out of reach): a flush gives up at the first.
     failed: usize,
+    /// The ratings Arena refused, by their answer's place and the rating as kept.
+    rating_refused: std::collections::HashMap<(i64, Option<String>), Refused>,
+}
+
+/// A rating Arena refused: how many times, and when last.
+#[derive(Debug, Clone, Copy)]
+struct Refused {
+    tries: u32,
+    at: Instant,
+}
+
+impl Refused {
+    /// When it may be sent again: [`RATING_WAIT`] after its first refusal, twice as long after each one more.
+    fn due(&self) -> Instant {
+        self.at + RATING_WAIT * 2u32.pow(self.tries.saturating_sub(1).min(16))
+    }
+}
+
+impl State {
+    /// What was refused of this rating of the answer at `seq` (none: nothing).
+    fn refused(&self, seq: i64, rating: Option<&serde_json::Value>) -> Option<Refused> {
+        self.rating_refused.get(&(seq, rating.map(|r| r.to_string()))).copied()
+    }
+
+    /// Whether this rating of the answer at `seq` was refused as often as it is sent: left until it changes, or the
+    /// next run.
+    fn rating_left(&self, seq: i64, rating: Option<&serde_json::Value>) -> bool {
+        self.refused(seq, rating).is_some_and(|r| r.tries >= RATING_TRIES)
+    }
 }
 
 pub struct ChatSync {
@@ -216,13 +251,20 @@ impl ChatSync {
         self.chat_id()
     }
 
-    /// Waits at most `limit` for what the session kept to reach Arena (a one-shot run, before it ends).
+    /// Waits at most `limit` for what the session kept to reach Arena (a one-shot run, before it ends). Ratings Arena
+    /// refused and that wait their time are not waited for: Arena most likely refuses them again, and the next run
+    /// sends them.
     pub async fn flush(&self, limit: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + limit;
         let failed = self.state.lock().map(|s| s.failed).unwrap_or(0);
         loop {
             if self.pending() == 0 {
                 return true;
+            }
+            // All that is left are refused ratings that wait their time before they are sent again: left for the next
+            // run.
+            if self.waits_only() {
+                return false;
             }
             let idle = self.idle.notified();
             self.poke();
@@ -234,6 +276,23 @@ impl ChatSync {
                 return self.pending() == 0;
             }
         }
+    }
+
+    /// Whether all that waits to be sent are refused ratings whose time to be sent again has not come.
+    fn waits_only(&self) -> bool {
+        let Some(unsent) = self.store.lock().ok().and_then(|s| s.ratings_unsent(&self.session).ok()) else {
+            return false;
+        };
+        let now = Instant::now();
+        let waiting = match self.state.lock() {
+            Ok(st) => unsent
+                .iter()
+                .filter_map(|(seq, _, r)| st.refused(*seq, r.as_ref()).filter(|r| r.tries < RATING_TRIES))
+                .filter(|r| r.due() > now)
+                .count(),
+            Err(_) => return false,
+        };
+        waiting > 0 && waiting == self.pending()
     }
 
     /// How many messages Arena does not have yet, the ratings of its answers it lacks counted with them.
@@ -249,7 +308,11 @@ impl ChatSync {
             s.plan_unsent(&self.session).ok().flatten().is_some()
                 && s.chat_link(&self.session).is_ok_and(|l| l.chat.is_some()),
         );
-        let ratings = s.ratings_unsent(&self.session).map(|v| v.len()).unwrap_or(0);
+        let unsent = s.ratings_unsent(&self.session).unwrap_or_default();
+        let ratings = match self.state.lock() {
+            Ok(st) => unsent.iter().filter(|(seq, _, r)| !st.rating_left(*seq, r.as_ref())).count(),
+            Err(_) => unsent.len(),
+        };
         s.unsent(&self.session, BATCH).map(|v| v.len()).unwrap_or(0) + plan + ratings
     }
 
@@ -551,7 +614,10 @@ impl ChatSync {
     /// out of reach, goes when it is reached. Each is sent once: it is marked with what was sent, so only a rating
     /// changed since is sent again. One Arena refuses for good (it does not know the answer, or takes no such
     /// rating: 400, 404, 422) is said and not sent again until it changes; any other refusal (the account not allowed
-    /// now, a conflict of the moment) is tried again as a message's send is.
+    /// now, a conflict of the moment, Arena's own error) is tried again a few times, a second after the refusal and
+    /// twice as long after each next one however often the sync is poked, the ratings after it sent meanwhile, then
+    /// said once and left until it changes or the next run. A refused rating is no trouble of the
+    /// chat's: the chat is kept up all the same. Arena out of reach is.
     async fn push_ratings(&self, chat: &str) -> Pushed {
         let unsent = match self.store.lock() {
             Ok(s) => s.ratings_unsent(&self.session),
@@ -561,7 +627,18 @@ impl ChatSync {
             Ok(u) => u,
             Err(e) => return self.fail(e.to_string()),
         };
+        // The soonest a refused rating may be sent again (none: none waits).
+        let mut due: Option<Instant> = None;
+        let mut wait = |at: Instant| due = Some(due.map_or(at, |d| d.min(at)));
         for (seq, message, rating) in unsent {
+            match self.state.lock().map(|st| st.refused(seq, rating.as_ref())) {
+                Ok(Some(r)) if r.tries >= RATING_TRIES => continue,
+                Ok(Some(r)) if r.due() > Instant::now() => {
+                    wait(r.due());
+                    continue;
+                }
+                _ => {}
+            }
             match self.arena.rate(chat, &message, rating.as_ref()).await {
                 Ok(()) => self.reached(),
                 Err(e) if chats::gone(&e) => return self.gone(),
@@ -571,13 +648,35 @@ impl ChatSync {
                         (self.notice)(true, format!("Arena did not take the rating: {why}"));
                     }
                 }
+                Err(e @ (ca_arena::ArenaError::Refused(_) | ca_arena::ArenaError::Status { .. })) => {
+                    let refused = self.state.lock().ok().map(|mut st| {
+                        let key = (seq, rating.as_ref().map(|r| r.to_string()));
+                        let now = Instant::now();
+                        let r = st.rating_refused.entry(key).or_insert(Refused { tries: 0, at: now });
+                        (r.tries, r.at) = (r.tries + 1, now);
+                        *r
+                    });
+                    match refused {
+                        Some(r) if r.tries < RATING_TRIES => wait(r.due()),
+                        _ if rating.is_none() => {}
+                        _ => (self.notice)(true, format!("Arena did not take the rating: {e}")),
+                    }
+                    continue;
+                }
                 Err(e) => return self.fail(e.to_string()),
+            }
+            // What was refused of this answer before is no longer what Arena has: given again, it is tried again.
+            if let Ok(mut st) = self.state.lock() {
+                st.rating_refused.retain(|(at, _), _| *at != seq);
             }
             if let Ok(s) = self.store.lock() {
                 let _ = s.rating_sent(&self.session, seq, rating.as_ref());
             }
         }
-        Pushed::Done
+        match due {
+            Some(at) => Pushed::Retry(at.saturating_duration_since(Instant::now())),
+            None => Pushed::Done,
+        }
     }
 
     /// The chat was deleted on the web: this session is kept here only.

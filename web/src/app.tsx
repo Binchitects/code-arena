@@ -15,6 +15,7 @@ import {
   detail,
   items,
   jobOutput,
+  lastOfQuestion,
   lastOfTurn,
   send,
   session,
@@ -53,8 +54,10 @@ function Thumb(props: { up: boolean; given: boolean }) {
   );
 }
 
-/** The thumbs under a turn's last answer, and the box one opens: a reason for a down vote, some words, and whether
- * the admins may read the chat (only when it is kept in Arena). Every session's answers can be rated. */
+/** The thumbs under a question's last answer (or one that holds its rating), and the box one opens: a reason for a
+ * down vote, some words, and whether the admins may read the chat (only when it is kept in Arena). Every session's
+ * answers can be rated; the answer before the first question (a job's end) is question 0's, and a goal's run is
+ * a question's own. */
 function Rate(props: { item: Extract<Item, { kind: "assistant" }> }) {
   const [side, setSide] = createSignal<boolean | undefined>(undefined);
   const [reason, setReason] = createSignal("");
@@ -62,7 +65,7 @@ function Rate(props: { item: Extract<Item, { kind: "assistant" }> }) {
   const [share, setShare] = createSignal(false);
   const q = () => props.item.q ?? 0;
   const thumb = (up: boolean) => {
-    if (!q()) return;
+    if (props.item.q === undefined) return;
     if (side() === up) return void setSide(undefined);
     if (props.item.rating?.up !== up) send(rateRequest(q(), up));
     // The box opens with what was said with this side before.
@@ -239,6 +242,13 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
   // A line of one call that failed says so itself ("Ran make · exit 2"), as the native window's: pinned only hidden.
   const pins = () =>
     drawn() && (open() || line().length === 1) ? [] : pinned(line(), turn()).map((i) => line()[i]);
+  // The turn's time under its last answer; the thumbs under its question's last (a note's turn after it is part of
+  // that answer), or under the one that holds the rating.
+  const took = () => (lastOfTurn(items, props.index) ? props.item.usage : undefined);
+  const rates = () =>
+    session.rating.can &&
+    props.item.q !== undefined &&
+    (!!props.item.rating || (lastOfQuestion(items, props.index) && (!!props.item.usage || !session.running)));
   const listId = `calls-${props.index}`;
   return (
     <div class="assistant">
@@ -302,12 +312,12 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
       <Show when={props.item.text}>
         <Prose text={props.item.text} />
       </Show>
-      <Show when={lastOfTurn(items, props.index) && (props.item.usage || props.item.rating || !session.running)}>
+      <Show when={took() || rates()}>
         <div class="answer-foot">
-          <Show when={props.item.usage}>
+          <Show when={took()}>
             {(u) => <span class="took" title={footerTip(u())}>{footerLine(u())}</span>}
           </Show>
-          <Show when={session.rating.can && props.item.q}>
+          <Show when={rates()}>
             <Rate item={props.item} />
           </Show>
         </div>
