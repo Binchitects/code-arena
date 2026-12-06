@@ -2239,7 +2239,9 @@ mod tests {
         assert!(fake.of("Input.dispatchMouseEvent").is_empty(), "it did not run unasked");
     }
     /// A person who lets a program run, and says no to what it calls: each question kept, its tool and subject.
+    #[cfg(unix)]
     struct LetsItRun(Arc<std::sync::Mutex<Vec<(String, String)>>>);
+    #[cfg(unix)]
     #[async_trait::async_trait]
     impl Approver for LetsItRun {
         async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
