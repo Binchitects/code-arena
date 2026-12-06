@@ -265,3 +265,251 @@ fn as_the_ide_ends_every_server_has_ended_when_the_stop_returns() {
     assert!(servers.running().is_empty(), "both stopped and waited for");
     assert!(clock.elapsed() < relay::STOP_WAIT * 2, "side by side: {:?}", clock.elapsed());
 }
+
+mod diagnostics {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+
+    use ca_tools::diagnostics::Diagnostics;
+
+    use super::super::diagnose::{self, Lsp};
+    use super::super::relay::Watch;
+    use super::super::uris::Uris;
+    use super::*;
+
+    fn error(line: u64, col: u64, message: &str) -> Value {
+        json!({"severity": 1, "range": {"start": {"line": line, "character": col}, "end": {"line": line, "character": col + 1}}, "message": message})
+    }
+
+    fn publish(uri: &str, version: Option<i64>, items: Vec<Value>) -> Value {
+        json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "version": version, "diagnostics": items}})
+    }
+
+    #[test]
+    fn the_errors_are_lines_of_path_line_column_and_message() {
+        let warn = json!({"severity": 2, "range": {"start": {"line": 0, "character": 0}}, "message": "unused"});
+        let items = vec![
+            error(4, 8, "second"),
+            warn,
+            error(1, 2, "first\n  spread over\r\nlines"),
+            json!({"range": {"start": {"line": 0, "character": 0}}, "message": "no severity"}),
+        ];
+        assert_eq!(
+            diagnose::lines("src/a.rs", &items).as_deref(),
+            Some("src/a.rs:2:3 first spread over lines\nsrc/a.rs:5:9 second")
+        );
+        assert_eq!(diagnose::lines("a.rs", &[]), None);
+        assert_eq!(diagnose::lines("a.rs", &[json!({"severity": 2, "message": "w"}), json!({"severity": 4})]), None);
+    }
+
+    #[test]
+    fn at_most_ten_lines_and_messages_cut_at_two_hundred_characters() {
+        let long = "é".repeat(250);
+        let many: Vec<Value> = (0..14).map(|i| error(13 - i, 0, &long)).collect();
+        let text = diagnose::lines("a.rs", &many).expect("lines");
+        let rows: Vec<&str> = text.lines().collect();
+        assert_eq!(rows.len(), 10);
+        assert_eq!(rows[0], format!("a.rs:1:1 {}", "é".repeat(200)));
+        assert_eq!(rows[9], format!("a.rs:10:1 {}", "é".repeat(200)));
+    }
+
+    /// A server that is only a watch: what is sent to it is read from the channel, and what it publishes is said
+    /// to the watch as the reader of its output does.
+    fn fake(root: &Path) -> (Arc<Servers>, Arc<Watch>, mpsc::Receiver<Option<Value>>) {
+        let (to, sent) = mpsc::channel();
+        let ready: Arc<AtomicBool> = Arc::new(AtomicBool::new(true));
+        let watch = Arc::new(Watch::new(vec!["rust".into()], Arc::new(Uris::new(root)), to, ready));
+        let servers = Arc::new(Servers::default());
+        servers.adopt("fake", root, watch.clone());
+        (servers, watch, sent)
+    }
+
+    fn uri_of(root: &Path, name: &str) -> String {
+        format!("file://{}/{name}", root.display())
+    }
+
+    fn got(sent: &mpsc::Receiver<Option<Value>>) -> Value {
+        sent.recv_timeout(Duration::from_secs(5)).expect("sent").expect("a message")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_server_answers_at_once_and_one_of_another_language_too() {
+        let d = tempfile::tempdir().expect("temp");
+        let root = std::fs::canonicalize(d.path()).expect("real");
+        std::fs::write(root.join("a.rs"), "fn main() {").expect("write");
+        let none = Lsp::new(Arc::new(Servers::default()), root.clone());
+        let t = Instant::now();
+        assert_eq!(none.after_write(&root.join("a.rs")).await, None);
+        assert_eq!(none.after_write(Path::new("gone.rs")).await, None);
+        assert!(t.elapsed() < Duration::from_millis(100), "{:?}", t.elapsed());
+        let (servers, _watch, sent) = fake(&root);
+        let other = Lsp::new(servers, root.clone());
+        std::fs::write(root.join("a.py"), "x =").expect("write");
+        let t = Instant::now();
+        assert_eq!(other.after_write(&root.join("a.py")).await, None);
+        assert!(t.elapsed() < Duration::from_millis(100));
+        assert!(sent.try_recv().is_err(), "a server of another language is told nothing");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_is_opened_then_changed_and_what_was_published_before_is_not_the_answer() {
+        let d = tempfile::tempdir().expect("temp");
+        let root = std::fs::canonicalize(d.path()).expect("real");
+        std::fs::create_dir(root.join("src")).expect("dir");
+        let file = root.join("src/a.rs");
+        std::fs::write(&file, "fn main() {").expect("write");
+        let (servers, watch, sent) = fake(&root);
+        let lsp = Arc::new(Lsp::new(servers, root.clone()).waiting(Duration::from_millis(400)));
+        let uri = uri_of(&root, "src/a.rs");
+        // Published before the agent's write: not its answer.
+        watch.server_said(&publish(&uri, None, vec![error(0, 0, "old")]));
+        let asked = {
+            let (lsp, file) = (lsp.clone(), file.clone());
+            tokio::spawn(async move { lsp.after_write(&file).await })
+        };
+        let open = got(&sent);
+        assert_eq!(open["method"], "textDocument/didOpen");
+        assert_eq!(open["params"]["textDocument"]["uri"], uri);
+        assert_eq!(open["params"]["textDocument"]["languageId"], "rust");
+        assert_eq!(open["params"]["textDocument"]["version"], 1);
+        assert_eq!(open["params"]["textDocument"]["text"], "fn main() {");
+        watch.server_said(&publish(
+            &uri,
+            Some(1),
+            vec![error(0, 10, "unclosed delimiter"), json!({"severity": 2, "message": "w"})],
+        ));
+        assert_eq!(asked.await.expect("joined").as_deref(), Some("src/a.rs:1:11 unclosed delimiter"));
+        // Written again: the whole text is a change of the next version; the publication of the version before is
+        // stale, and with none newer the call ends empty at the limit.
+        std::fs::write(&file, "fn main() {}").expect("write");
+        let t = Instant::now();
+        let asked = {
+            let (lsp, file) = (lsp.clone(), file.clone());
+            tokio::spawn(async move { lsp.after_write(&file).await })
+        };
+        let change = got(&sent);
+        assert_eq!(change["method"], "textDocument/didChange");
+        assert_eq!(change["params"]["textDocument"]["version"], 2);
+        assert_eq!(change["params"]["contentChanges"], json!([{"text": "fn main() {}"}]));
+        watch.server_said(&publish(&uri, Some(1), vec![error(0, 0, "stale")]));
+        assert_eq!(asked.await.expect("joined"), None);
+        assert!(t.elapsed() >= Duration::from_millis(350), "waited for the answer: {:?}", t.elapsed());
+        // And a clean answer to the next write is none either.
+        let asked = {
+            let (lsp, file) = (lsp.clone(), file.clone());
+            tokio::spawn(async move { lsp.after_write(&file).await })
+        };
+        let change = got(&sent);
+        assert_eq!(change["params"]["textDocument"]["version"], 3);
+        watch.server_said(&publish(&uri, Some(3), vec![]));
+        assert_eq!(asked.await.expect("joined"), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_the_window_has_open_is_not_changed_by_the_driver() {
+        let d = tempfile::tempdir().expect("temp");
+        let root = std::fs::canonicalize(d.path()).expect("real");
+        let file = root.join("a.rs");
+        std::fs::write(&file, "let").expect("write");
+        let (servers, watch, sent) = fake(&root);
+        let lsp = Arc::new(Lsp::new(servers, root.clone()).waiting(Duration::from_secs(5)));
+        watch.window_said(&json!({"method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///a.rs", "version": 7, "text": "x"}}}));
+        let asked = {
+            let lsp = lsp.clone();
+            tokio::spawn(async move { lsp.after_write(Path::new("a.rs")).await })
+        };
+        let said = got(&sent);
+        assert_eq!(said["method"], "workspace/didChangeWatchedFiles");
+        assert_eq!(said["params"]["changes"], json!([{"uri": uri_of(&root, "a.rs"), "type": 2}]));
+        // What the window's own change makes the server publish is the answer.
+        watch.server_said(&publish(&uri_of(&root, "a.rs"), Some(8), vec![error(2, 0, "expected expression")]));
+        assert_eq!(asked.await.expect("joined").as_deref(), Some("a.rs:3:1 expected expression"));
+        assert!(sent.try_recv().is_err(), "no change of the driver's own went to the server");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_document_the_window_opens_after_the_driver_did_is_closed_for_the_driver() {
+        let d = tempfile::tempdir().expect("temp");
+        let root = std::fs::canonicalize(d.path()).expect("real");
+        std::fs::write(root.join("a.rs"), "x").expect("write");
+        let (servers, watch, sent) = fake(&root);
+        let lsp = Lsp::new(servers, root.clone()).waiting(Duration::from_millis(50));
+        assert_eq!(lsp.after_write(&root.join("a.rs")).await, None);
+        assert_eq!(got(&sent)["method"], "textDocument/didOpen");
+        watch.window_said(&json!({"method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///a.rs", "version": 1, "text": "x"}}}));
+        let closed = got(&sent);
+        assert_eq!(closed["method"], "textDocument/didClose");
+        assert_eq!(closed["params"]["textDocument"]["uri"], uri_of(&root, "a.rs"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_that_ends_answers_the_wait_at_once() {
+        let d = tempfile::tempdir().expect("temp");
+        let root = std::fs::canonicalize(d.path()).expect("real");
+        std::fs::write(root.join("a.rs"), "x").expect("write");
+        let (servers, watch, _sent) = fake(&root);
+        let lsp = Arc::new(Lsp::new(servers, root.clone()).waiting(Duration::from_secs(30)));
+        let t = Instant::now();
+        let asked = {
+            let (lsp, file) = (lsp.clone(), root.join("a.rs"));
+            tokio::spawn(async move { lsp.after_write(&file).await })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        watch.end();
+        assert_eq!(asked.await.expect("joined"), None);
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    /// A server that is a program: it answers initialize and publishes an error for each document it is opened.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_running_server_publishes_for_the_agents_file() {
+        let d = tempfile::tempdir().expect("temp");
+        let root = std::fs::canonicalize(d.path()).expect("real");
+        let script = root.join("server.sh");
+        // The frames read with what a shell has: the header's length, then that many bytes.
+        std::fs::write(
+            &script,
+            r#"
+send() { printf 'Content-Length: %s\r\n\r\n%s' "${#1}" "$1"; }
+while IFS= read -r line; do
+  line=$(printf '%s' "$line" | tr -d '\r')
+  case "$line" in
+    [Cc]ontent-Length:*) n=${line#*:} ;;
+    "")
+      body=$(head -c "$n")
+      case "$body" in
+        *'"initialize"'*) send '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}' ;;
+        *'"textDocument/didOpen"'*)
+          uri=$(printf '%s' "$body" | sed 's/.*"uri":"\([^"]*\)".*/\1/')
+          send '{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"'"$uri"'","version":1,"diagnostics":[{"severity":1,"range":{"start":{"line":1,"character":4},"end":{"line":1,"character":5}},"message":"bad"}]}}' ;;
+        *'"shutdown"'*) send '{"jsonrpc":"2.0","id":"codeArena/shutdown","result":null}' ;;
+        *'"exit"'*) exit 0 ;;
+      esac ;;
+  esac
+done
+"#,
+        )
+        .expect("script");
+        let setting = json!({"fake": {"command": ["sh", script.display().to_string()], "languages": ["rust"]}});
+        let s = setup(&root, setting, true, &[]);
+        let (out, mut rx) = broadcast::channel(256);
+        let servers = Arc::new(Servers::default());
+        servers.start("fake", Some("w1".into()), s, &out);
+        heard(&mut rx, |v| state(v, "fake", "running"));
+        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}});
+        servers.relay("fake", Some("w1".into()), init, &out);
+        heard(&mut rx, |v| v["msg"]["id"] == 1);
+        let lsp = Lsp::new(servers.clone(), root.clone());
+        std::fs::write(root.join("a.rs"), "fn x(\n").expect("write");
+        let t = Instant::now();
+        let said = lsp.after_write(&root.join("a.rs")).await;
+        assert_eq!(said.as_deref(), Some("a.rs:2:5 bad"));
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        // The window is told what the server published too, as before.
+        heard(&mut rx, |v| {
+            v["msg"]["method"] == "textDocument/publishDiagnostics" && v["msg"]["params"]["uri"] == "file:///a.rs"
+        });
+        servers.stop_all_ended("test over");
+    }
+}
