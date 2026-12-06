@@ -6,6 +6,7 @@ use ca_llm::ToolDef;
 use serde_json::{Value, json};
 
 use crate::edit;
+use crate::stamps::Read;
 use crate::text::{self, Encoding};
 use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 
@@ -158,6 +159,17 @@ pub fn lines_within(
     out + &read_on(first, last, total, by)
 }
 
+/// The last line a read gave: `end`, or where its footer says it stopped when the result budget cut it short.
+fn shown_last(out: &str, first: usize, end: usize) -> usize {
+    out.lines()
+        .last()
+        .and_then(|l| l.strip_prefix("… lines "))
+        .and_then(|l| l.split_once(" of "))
+        .and_then(|(range, _)| range.split_once('-'))
+        .and_then(|(_, last)| last.parse().ok())
+        .map_or(end, |last: usize| last.max(first))
+}
+
 pub struct ReadFile;
 
 #[async_trait::async_trait]
@@ -217,7 +229,9 @@ impl Tool for ReadFile {
         }
         let end = (offset - 1 + limit).min(total);
         let more = (end < total).then(|| format!("… {} more lines: read on with offset {}.", total - end, end + 1));
-        Output::ok(lines_within(&lines, (offset, end), ctx.result_chars, more, "offset", numbered_line))
+        let shown_text = lines_within(&lines, (offset, end), ctx.result_chars, more, "offset", numbered_line);
+        ctx.reads.read(&real, (offset, shown_last(&shown_text, offset, end)), total);
+        Output::ok(shown_text)
     }
 }
 
@@ -259,7 +273,27 @@ impl Tool for WriteFile {
             return git_folder_refused(&shown);
         }
         let append = args.get("append").and_then(Value::as_bool).unwrap_or(false);
-        let (content, enc, existed) = match read_text(&real, &shown) {
+        let read = read_text(&real, &shown);
+        if let Ok((old, _)) = &read
+            && !append
+            && !old.is_empty()
+        {
+            match ctx.reads.status(&real) {
+                Read::Whole => {}
+                Read::Changed => {
+                    return Output::error(format!(
+                        "{shown} changed since you read it: read_file it again, or use edit_file for a part"
+                    ));
+                }
+                Read::No | Read::Part => {
+                    return Output::error(format!(
+                        "{shown} exists and has not been read: read_file it first, or use edit_file for a part"
+                    ));
+                }
+            }
+        }
+        let whole_before = ctx.reads.status(&real) == Read::Whole;
+        let (content, enc, existed) = match read {
             Ok((old, enc)) => {
                 let new = if text::uses_crlf(&old) { text::to_crlf(&content) } else { content };
                 (if append { format!("{old}{new}") } else { new }, enc, true)
@@ -279,6 +313,9 @@ impl Tool for WriteFile {
         if let Err(e) = write_held(|| std::fs::write(&real, &bytes), held_open).await {
             return Output::error(format!("{shown}: {}", io_words(&e)));
         }
+        // What the model wrote is what it knows of the file now: all of it, unless it only added to a file it had
+        // not read whole.
+        ctx.reads.wrote(&real, !existed || !append || whole_before);
         let lines = content.lines().count();
         let plural = if lines == 1 { "line" } else { "lines" };
         let did = match (existed, append) {
@@ -430,6 +467,7 @@ impl Tool for EditFile {
             Err(o) => return o,
         };
         let crlf = text::uses_crlf(&text);
+        let before = ctx.reads.status(&real);
         let (changed, said) = if all {
             let (old, new) = &pieces[0];
             let (old, new) = if crlf { (text::to_crlf(old), text::to_crlf(new)) } else { (old.clone(), new.clone()) };
@@ -497,7 +535,11 @@ impl Tool for EditFile {
         if let Err(e) = write_held(|| std::fs::write(&real, &bytes), held_open).await {
             return Output::error(format!("{shown}: {}", io_words(&e)));
         }
+        ctx.reads.wrote(&real, before == Read::Whole);
         let mut o = Output::ok(format!("Edited {shown} ({said})."));
+        if before == Read::Changed {
+            o.text.push_str(" The file changed since you read it: other lines may differ.");
+        }
         o.wrote.push(real);
         o
     }
@@ -903,12 +945,93 @@ mod tests {
         assert_eq!((back.as_str(), enc), ("1\r\ntwo\r\n3\r\n3\r\n", Encoding::Utf16Le));
     }
 
+    fn touch(path: &Path, secs: u64) {
+        let f = std::fs::File::options().write(true).open(path).expect("open");
+        f.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)).expect("mtime");
+    }
+
+    #[tokio::test]
+    async fn a_file_is_replaced_only_once_it_was_read_whole() {
+        let (d, ctx) = context();
+        let text: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+        put(d.path(), "a.txt", &text);
+        let write = |c: &str| json!({"path": "a.txt", "content": c});
+        let o = WriteFile.run(write("new\n"), &ctx).await;
+        assert_eq!(o.text, "a.txt exists and has not been read: read_file it first, or use edit_file for a part");
+        assert!(o.is_error && o.wrote.is_empty());
+        assert_eq!(got(d.path(), "a.txt"), text, "untouched");
+        // A part of it does not count.
+        ReadFile.run(json!({"path": "a.txt", "offset": 1, "limit": 5}), &ctx).await;
+        assert!(WriteFile.run(write("new\n"), &ctx).await.is_error);
+        // The rest, as a second read, makes it whole.
+        ReadFile.run(json!({"path": "a.txt", "offset": 6}), &ctx).await;
+        let o = WriteFile.run(write("new\n"), &ctx).await;
+        assert!(!o.is_error, "{}", o.text);
+        assert_eq!(got(d.path(), "a.txt"), "new\n");
+        // What it wrote, it knows: it writes again with no read.
+        assert!(!WriteFile.run(write("newer\n"), &ctx).await.is_error);
+        // A change from outside makes the read stale.
+        touch(&d.path().join("a.txt"), 1_000_000);
+        let o = WriteFile.run(write("x\n"), &ctx).await;
+        assert!(o.is_error && o.text.contains("changed since you read it"), "{}", o.text);
+        // A read cut short by the result budget is a part.
+        let (d2, mut small) = context();
+        put(d2.path(), "b.txt", (1..=60).map(|i| format!("line {i}\n")).collect::<String>());
+        small.result_chars = 300;
+        ReadFile.run(json!({"path": "b.txt"}), &small).await;
+        assert!(WriteFile.run(json!({"path": "b.txt", "content": "x"}), &small).await.is_error);
+    }
+
+    #[tokio::test]
+    async fn appends_new_files_and_empty_ones_need_no_read() {
+        let (d, ctx) = context();
+        put(d.path(), "a.txt", "one\n");
+        put(d.path(), "empty.txt", "");
+        let o = WriteFile.run(json!({"path": "a.txt", "content": "two\n", "append": true}), &ctx).await;
+        assert!(!o.is_error, "{}", o.text);
+        assert_eq!(got(d.path(), "a.txt"), "one\ntwo\n");
+        assert!(!WriteFile.run(json!({"path": "empty.txt", "content": "x"}), &ctx).await.is_error);
+        assert!(!WriteFile.run(json!({"path": "fresh.txt", "content": "x"}), &ctx).await.is_error);
+        // An append to a file not read does not make it read.
+        assert!(WriteFile.run(json!({"path": "a.txt", "content": "all"}), &ctx).await.is_error);
+    }
+
+    #[tokio::test]
+    async fn an_edit_on_a_file_that_changed_since_the_read_applies_and_says_so() {
+        let (d, ctx) = context();
+        put(d.path(), "e.txt", "alpha\nbeta\n");
+        ReadFile.run(json!({"path": "e.txt"}), &ctx).await;
+        std::fs::write(d.path().join("e.txt"), "alpha\nbeta\ngamma\n").expect("write");
+        touch(&d.path().join("e.txt"), 2_000_000);
+        let o = edit(&ctx, json!({"path": "e.txt", "old_string": "beta", "new_string": "B"})).await;
+        assert_eq!(o.text, "Edited e.txt (lines 2-2). The file changed since you read it: other lines may differ.");
+        assert_eq!(got(d.path(), "e.txt"), "alpha\nB\ngamma\n");
+        // The model has not seen the rest: its next rewrite is refused, and its next edit carries no note.
+        assert!(WriteFile.run(json!({"path": "e.txt", "content": "x"}), &ctx).await.is_error);
+        let o = edit(&ctx, json!({"path": "e.txt", "old_string": "gamma", "new_string": "G"})).await;
+        assert_eq!(o.text, "Edited e.txt (lines 3-3).");
+        // An edit after a whole read keeps it whole: a rewrite goes through.
+        ReadFile.run(json!({"path": "e.txt"}), &ctx).await;
+        edit(&ctx, json!({"path": "e.txt", "old_string": "G", "new_string": "g"})).await;
+        assert!(!WriteFile.run(json!({"path": "e.txt", "content": "x"}), &ctx).await.is_error);
+    }
+
+    #[tokio::test]
+    async fn the_stamps_are_shared_by_a_cloned_context() {
+        let (d, ctx) = context();
+        put(d.path(), "s.txt", "a\n");
+        let sub = ctx.clone();
+        ReadFile.run(json!({"path": "s.txt"}), &sub).await;
+        assert!(!WriteFile.run(json!({"path": "s.txt", "content": "b\n"}), &ctx).await.is_error);
+    }
+
     #[tokio::test]
     async fn write_creates_folders_and_keeps_crlf() {
         let (d, ctx) = context();
         let o = WriteFile.run(json!({"path": "new/dir/f.txt", "content": "a\nb\n"}), &ctx).await;
         assert_eq!(o.text, "Created new/dir/f.txt (2 lines).");
         std::fs::write(d.path().join("w.txt"), "x\r\ny\r\n").expect("write");
+        ReadFile.run(json!({"path": "w.txt"}), &ctx).await;
         WriteFile.run(json!({"path": "w.txt", "content": "p\nq\n"}), &ctx).await;
         assert_eq!(std::fs::read_to_string(d.path().join("w.txt")).expect("read"), "p\r\nq\r\n");
     }
