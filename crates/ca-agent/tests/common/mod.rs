@@ -149,6 +149,11 @@ pub fn shell_tools() -> Vec<Arc<dyn Tool>> {
     t
 }
 
+/// Every request, as it was sent.
+pub fn all_requests(seen: &Mutex<Vec<(String, Value)>>) -> Vec<Value> {
+    seen.lock().expect("lock").iter().map(|(_, b)| b.clone()).collect()
+}
+
 /// The requests that are not a summary's, as they were sent.
 pub fn main_requests(seen: &Mutex<Vec<(String, Value)>>) -> Vec<Value> {
     seen.lock().expect("lock").iter().filter(|(_, b)| b["tool_choice"] != "none").map(|(_, b)| b.clone()).collect()

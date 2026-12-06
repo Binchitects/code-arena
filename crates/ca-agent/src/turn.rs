@@ -19,8 +19,6 @@ const HOOK_WORDS: usize = 4_000;
 const HOOK_KEPT: usize = 512 * 1024;
 /// Times in a row an answer cut at the output limit, or by a dropped stream, is carried on.
 const CARRY_ON: usize = 8;
-/// Steps in a row that repeat the one before them (the same calls, the same results) before the model is told.
-const REPEATS: usize = 3;
 
 /// How the note of a compaction's summary begins (the session's own, read back, says which messages it covers).
 pub const EARLIER_PART: &str = "(Code Arena: the earlier part of this conversation";
@@ -517,9 +515,11 @@ impl Agent {
         let mut shared_waited = false;
         // The last call cut off at the answer's limit: its tool and how its arguments began.
         let mut last_cut: Option<(String, String)> = None;
-        // The last step's calls and their results, and how many steps in a row made them again.
-        let mut last_step: Option<Vec<(String, String, String)>> = None;
-        let mut repeated = 0;
+        // The last steps' calls, to tell a model that goes round in a circle; and the writes and runs of the turn,
+        // for the check of its work at the end. A level 3 pattern asks for an answer with no tool to call, the last.
+        let mut watch = crate::repeats::RepeatWatch::default();
+        let mut tracker = crate::verify::Tracker::default();
+        let mut stopping = false;
         let mut pressure = context::Pressure::default();
         self.skip.reset();
         self.refused.clear();
@@ -547,7 +547,7 @@ impl Agent {
             self.condense_used_results();
             self.make_room(events, false, &mut pressure).await;
             let defs = self.defs();
-            let mut request = self.request(defs.clone(), None);
+            let mut request = self.request(defs.clone(), stopping.then_some("none"));
             // Skipped: this turn thinks no more.
             if self.skip.asked() {
                 request.thinking = Thinking::Off;
@@ -643,6 +643,10 @@ impl Agent {
             } + c.usage.completion;
             events.step_window(used, self.window.size, self.window.compact_at);
             events.step_end();
+            // Asked to answer with no tool: a call it makes all the same is not made.
+            if stopping {
+                c.message.tool_calls.clear();
+            }
             own_ids(&self.history, &mut self.call_ids, &mut c.message.tool_calls);
             let calls = c.message.tool_calls.clone();
             let finish = c.finish;
@@ -654,10 +658,6 @@ impl Agent {
             let cut_call = !calls.is_empty() && matches!(finish, Finish::Length | Finish::Dropped);
             if !cut_call {
                 last_cut = None;
-            }
-            if calls.is_empty() || cut_call {
-                last_step = None;
-                repeated = 0;
             }
             if !calls.is_empty() {
                 out.tool_calls += calls.len();
@@ -671,6 +671,9 @@ impl Agent {
                     if !whole.is_empty() {
                         let ran = self.run_calls(whole, events, &mut out).await;
                         keep.step(&ran);
+                        for r in &ran {
+                            tracker.call(&r.name, &r.paths);
+                        }
                     }
                     if last_cut.as_ref() == Some(&key) {
                         self.add(
@@ -698,20 +701,15 @@ impl Agent {
                 }
                 let ran = self.run_calls(&calls, events, &mut out).await;
                 keep.step(&ran);
-                // The same calls with the same results, step after step: the model is told once to try another way.
-                // A note only: the turn goes on.
-                let step = self.step_made(&calls, answer_at);
-                repeated = if last_step.as_ref() == Some(&step) { repeated + 1 } else { 0 };
-                last_step = Some(step);
-                if repeated == REPEATS {
-                    events.notice(&format!(
-                        "The model made the same calls with the same results {} times in a row: it is asked to try another way.",
-                        REPEATS + 1
-                    ));
-                    self.note(format!(
-                        "(Code Arena: your last {} steps made the same calls and got the same results. Doing it again will not change them: try something else, or say what blocks you.)",
-                        REPEATS + 1
-                    ));
+                for r in &ran {
+                    tracker.call(&r.name, &r.paths);
+                }
+                // The same calls again and again, two in turn, or a command failing again with nothing changed: the
+                // model is told, three times at most, and the third time it answers with no tool and the turn ends.
+                if let Some(found) = watch.step(self.made_by(&calls, answer_at, &ran)) {
+                    events.notice(&found.notice());
+                    self.note(found.note());
+                    stopping = found.level == crate::repeats::Level::Stop;
                 }
                 // Every third step, what the plan has open goes after the results (appended: what was sent stays).
                 if let Some(r) = keep.due(&self.ctx.plan.get(), self.checklist_to_keep().as_ref()) {
@@ -730,6 +728,11 @@ impl Agent {
                 continue;
             }
             answer_on(&mut out.answer, &words, &mut apart);
+            // The answer it was asked for after repeating itself: the turn ends with it.
+            if stopping {
+                out.refused = std::mem::take(&mut self.refused);
+                return Ok(out);
+            }
             // A plan proposed in this turn: grounded in Core Intel, and read again before the person's review.
             if self.read_plan_again(&plan_at_start, events).await {
                 apart = true;
@@ -739,6 +742,17 @@ impl Agent {
             if let Some(n) = keep.end(&self.ctx.plan.get(), &out.wrote) {
                 events
                     .notice("The plan has steps left open: the model is asked to bring it up to date before it ends.");
+                self.note(n);
+                apart = true;
+                continue;
+            }
+            // Code written and nothing run after it, in a project that has a command to check it: sent back once.
+            let command =
+                tracker.has_pending().then(|| crate::verify::test_command(self.ctx.workspace.root())).flatten();
+            let can_run = self.tools.iter().chain(self.deferred.iter()).any(|t| t.def().name == "run_shell");
+            let planning = self.policy.mode() == crate::policy::Mode::Plan;
+            if let Some(n) = tracker.nudge(command.as_deref(), can_run, planning) {
+                events.notice("The turn wrote code and ran nothing after it: the model is asked to run the tests.");
                 self.note(n);
                 apart = true;
                 continue;
@@ -1287,8 +1301,14 @@ impl Agent {
     }
 
     /// What a step did, to tell it from the next: each call's tool and arguments, with the result it got (the tool
-    /// messages after the answer at `answer_at`). Calls' ids are not compared: a model numbers them anew.
-    fn step_made(&self, calls: &[ToolCall], answer_at: usize) -> Vec<(String, String, String)> {
+    /// messages after the answer at `answer_at`) and whether it failed or wrote. Calls' ids are not compared: a
+    /// model numbers them anew.
+    fn made_by(
+        &self,
+        calls: &[ToolCall],
+        answer_at: usize,
+        ran: &[crate::keep_plan::Ran],
+    ) -> Vec<crate::repeats::Made> {
         let results: Vec<&Message> =
             self.history.iter().skip(answer_at + 1).filter(|m| m.role == ca_llm::Role::Tool).collect();
         calls
@@ -1297,9 +1317,15 @@ impl Agent {
                 let result = results
                     .iter()
                     .find(|m| m.tool_call_id.as_deref() == Some(c.id.as_str()))
-                    .map(|m| m.content.clone())
-                    .unwrap_or_default();
-                (c.name.clone(), c.arguments.clone(), result)
+                    .map_or("", |m| m.content.as_str());
+                let did = ran.iter().find(|r| r.call == c.id);
+                crate::repeats::Made::new(
+                    &c.name,
+                    &c.arguments,
+                    result,
+                    did.is_some_and(|r| r.ran && r.error),
+                    did.is_some_and(|r| r.wrote),
+                )
             })
             .collect()
     }
@@ -1415,7 +1441,10 @@ impl Agent {
                     let subject = t.subject(&m.args);
                     let said = Call { id: &calls[idx].id, name: &m.name, subject: &subject, arguments: &m.args };
                     events.tool_end(&said, &o, took);
-                    ran.push(crate::keep_plan::Ran::read(&m.name, &o, changed));
+                    ran.push(crate::keep_plan::Ran {
+                        call: calls[idx].id.clone(),
+                        ..crate::keep_plan::Ran::read(&m.name, &o, changed)
+                    });
                     let words = self.post_tool(&m.name, &m.args, &o, events).await;
                     self.push_result(&calls[idx], o, &words, mend::note(&m));
                 }
@@ -1485,11 +1514,12 @@ impl Agent {
                             };
                             events.tool_end(&said, &o, began.elapsed());
                             let changed = self.ctx.plan.changes() != changes;
-                            ran.push(if kind == Kind::Read {
+                            let made = if kind == Kind::Read {
                                 crate::keep_plan::Ran::read(&m.name, &o, changed)
                             } else {
                                 crate::keep_plan::Ran::of(&m.name, &o, self.ctx.plan.checks() != checks, changed)
-                            });
+                            };
+                            ran.push(crate::keep_plan::Ran { call: call.id.clone(), ..made });
                             let words = self.post_tool(&m.name, &m.args, &o, events).await;
                             for w in &o.wrote {
                                 if !out.wrote.contains(w) {
@@ -2858,8 +2888,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_goal_turn_ends_at_its_budget_and_hands_over_its_steps() {
-        let list = || call("list_dir", "{}");
-        let (_s, mut a, _d, seen) = agent(vec![list(), list(), list(), say("Done.", "stop")], Mode::Ask).await;
+        let list = |path: &str| call("list_dir", &format!(r#"{{"path": "{path}"}}"#));
+        let (_s, mut a, _d, seen) =
+            agent(vec![list("."), list("./"), list(".//"), say("Done.", "stop")], Mode::Ask).await;
         a.step_budget = Some(3);
         let out = a.turn("loop", &mut Quiet).await.expect("the budget ends the turn well");
         assert!(out.budget_spent);
@@ -2965,7 +2996,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_same_calls_with_the_same_results_are_noted_once_and_the_turn_goes_on() {
+    async fn the_same_calls_with_the_same_results_are_noted_and_the_turn_goes_on_until_the_third_level() {
         let list = || call("list_dir", "{}");
         let (_s, mut a, _d, seen) = agent(
             vec![list(), list(), list(), list(), list(), list(), say("The folder holds notes.txt.", "stop")],
@@ -2975,9 +3006,11 @@ mod tests {
         let out = a.turn("what is here?", &mut Quiet).await.expect("a note, not an end");
         assert_eq!((out.answer.as_str(), out.steps), ("The folder holds notes.txt.", 7));
         let seen = seen.lock().expect("lock");
-        let notes =
-            |i: usize| seen[i]["messages"].to_string().matches("made the same calls and got the same results").count();
-        assert_eq!((notes(3), notes(4), notes(6)), (0, 1, 1), "after the fourth step alike, once");
+        let notes = |i: usize, w: &str| seen[i]["messages"].to_string().matches(w).count();
+        let (first, second) = ("steps repeated one another: the same call again: list_dir", "you are still repeating");
+        assert_eq!((notes(2, first), notes(3, first), notes(6, first)), (0, 1, 1), "after the third step alike, once");
+        assert_eq!((notes(4, second), notes(5, second), notes(6, second)), (0, 1, 1), "two steps on, the stronger");
+        assert!(seen.iter().all(|r| r["tool_choice"].is_null()), "no request without tools before the third level");
     }
 
     /// Events that say when the model began to think.
