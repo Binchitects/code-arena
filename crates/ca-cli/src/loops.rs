@@ -464,7 +464,7 @@ mod tests {
         let h = heard.clone();
         r.crew.lock().expect("crew").as_mut().expect("crew").watch = Some(Arc::new(move |e| {
             if let ca_agent::task::SubEvent::Started(b) = e {
-                h.lock().expect("heard").push(b.mode);
+                h.lock().expect("heard").push(b.policy.mode());
             }
         }));
         // Given an id to be told by (as a plan's step is): what its sub-agent tells is the mode of the run's own policy.

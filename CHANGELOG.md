@@ -397,6 +397,8 @@ Sections used:
   where a process cannot be told from one that ended, a session held reads as open for six hours after it was last
   worked in, not as never open.
 - The system prompt no longer tells the model to keep a plan with the plan tool while that tool is off.
+- A task or sub-agent at work, and its job, show the mode in force now (made stricter with the session), not the one
+  it started in.
 
 ## v0.8.1 (2026-12-04)
 

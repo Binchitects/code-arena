@@ -101,8 +101,9 @@ pub struct Begun {
     pub model: String,
     /// One of its tools changes files or runs commands.
     pub edits: bool,
-    /// The mode it works in, as its own policy says (a loop's run, a plan's step: not always the session's).
-    pub mode: crate::policy::Mode,
+    /// Its own policy, whose mode is the one it works in now (a loop's run, a plan's step: not always the session's;
+    /// one forced is made stricter by the session's at once).
+    pub policy: crate::policy::Policy,
     /// Asked, it stops where it is.
     pub stop: Arc<Stop>,
 }
@@ -432,7 +433,7 @@ impl Tool for TaskTool {
                 tools: sub.tools.iter().map(|t| t.def().name).collect(),
                 model: sub.model.clone(),
                 edits: sub.tools.iter().any(|t| t.kind() != Kind::Read),
-                mode: sub.policy.mode(),
+                policy: sub.policy.clone(),
                 stop: stop.clone(),
             }));
         }
