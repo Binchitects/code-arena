@@ -613,6 +613,10 @@ impl ChatSync {
                 }
                 Err(e) => return self.fail(e.to_string()),
             }
+            // What was refused of this answer before is no longer what Arena has: given again, it is tried again.
+            if let Ok(mut st) = self.state.lock() {
+                st.rating_refused.retain(|(at, _), _| *at != seq);
+            }
             if let Ok(s) = self.store.lock() {
                 let _ = s.rating_sent(&self.session, seq, rating.as_ref());
             }

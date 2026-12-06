@@ -836,7 +836,14 @@ async fn a_rating_arena_keeps_refusing_is_tried_a_few_times_said_once_and_holds_
     Mock::given(method("PUT"))
         .and(path(feedback(&id, 3)))
         .respond_with(ResponseTemplate::new(403).set_body_json(json!({"status": "no", "error": "Not for you."})))
+        .up_to_n_times(u64::from(RATING_TRIES))
         .expect(u64::from(RATING_TRIES))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(feedback(&id, 3)))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"up": true})))
+        .expect(2)
         .mount(&server)
         .await;
     Mock::given(method("PUT"))
@@ -863,6 +870,12 @@ async fn a_rating_arena_keeps_refusing_is_tried_a_few_times_said_once_and_holds_
     let said = said.lock().expect("said").clone();
     assert_eq!(said.iter().filter(|w| w.contains("did not take the rating: Not for you.")).count(), 1, "{said:?}");
     assert!(!said.iter().any(|w| w.contains("not kept up") || w.contains("reached again")), "{said:?}");
+    // Changed and taken, then given again as it was refused: tried again, as Arena has another now.
+    for up in [true, false] {
+        store.lock().expect("store").set_rating(&id, 3, Some(&json!({"up": up}))).expect("rate");
+        assert_eq!(sync.push().await, Pushed::Done);
+    }
+    assert_eq!(store.lock().expect("store").ratings_unsent(&id).expect("unsent"), [], "sent");
 }
 
 /// Arena's chats: each made is a new one (`chat-1`, then `chat-2`).
