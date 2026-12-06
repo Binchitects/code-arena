@@ -14,12 +14,14 @@ pub mod mend;
 pub mod mentions;
 pub mod output_style;
 pub mod policy;
+pub mod repeats;
 pub mod review;
 pub mod skill_transfer;
 pub mod steps;
 pub mod task;
 pub mod tool_settings;
 mod turn;
+pub mod verify;
 
 pub use context::Window;
 pub use policy::{Answer, Approver, CommandCheck, Decision, Laya, LiveMode, Mode, NoAsking, Question, Risk, Rules};

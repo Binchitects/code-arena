@@ -48,18 +48,30 @@ pub struct Ran {
     pub checked: bool,
     /// The plan was changed while it ran (a call that only read it, or gave it back as it was, did not).
     pub changed: bool,
+    /// The id of the call (set by the turn, which pairs it with its result), and the files it wrote.
+    pub call: String,
+    pub paths: Vec<std::path::PathBuf>,
 }
 
 impl Ran {
     /// A call that ran, by its result; `checked`: a step's check was recorded while it ran; `changed`: the plan was
     /// changed while it ran.
     pub fn of(name: &str, o: &ca_tools::Output, checked: bool, changed: bool) -> Ran {
-        Ran { name: name.into(), ran: true, error: o.is_error, wrote: !o.wrote.is_empty(), checked, changed }
+        Ran {
+            name: name.into(),
+            ran: true,
+            error: o.is_error,
+            wrote: !o.wrote.is_empty(),
+            checked,
+            changed,
+            call: String::new(),
+            paths: o.wrote.clone(),
+        }
     }
 
     /// A reading call that ran: never work, whatever files it made (a screenshot, a trace).
     pub fn read(name: &str, o: &ca_tools::Output, changed: bool) -> Ran {
-        Ran { wrote: false, ..Ran::of(name, o, false, changed) }
+        Ran { wrote: false, paths: vec![], ..Ran::of(name, o, false, changed) }
     }
 
     /// Work the plan should hear of: files written, or a step's check run. Reading, a command that is no step's

@@ -25,6 +25,52 @@ impl Default for Window {
     }
 }
 
+/// The threshold is never above this many tokens, whatever the window (no setting).
+pub const MOST_THRESHOLD: u64 = 200_000;
+/// A compaction keeps at most this share of the room above the prefix (percent), and its summary this share.
+const KEPT_OF_ROOM: u64 = 45;
+const SUMMARY_OF_ROOM: u64 = 20;
+/// A compaction always keeps this many tokens: the person's last message, when it is short.
+const KEPT_FLOOR: u64 = 128;
+/// A summary may always take this many tokens.
+const SUMMARY_FLOOR: u64 = 512;
+/// A prefix over this share of the window (percent) is said so once.
+const HEAVY_PREFIX: u64 = 60;
+/// After a compaction that left the request over the threshold, the next waits until the request has grown by this
+/// share of the window (percent).
+const GROWTH_BEFORE_AGAIN: u64 = 10;
+
+/// What a compaction keeps and writes, in tokens (see [`Window::budgets`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budgets {
+    pub kept: u64,
+    pub summary: u64,
+}
+
+/// What one turn knows of its own compactions: not kept with the agent, since a turn is where a prefix that cannot
+/// shrink would loop.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Pressure {
+    /// The request after a compaction that left it over the threshold: the next compaction waits for growth.
+    pub still_over: Option<u64>,
+    /// The turn said that the prefix takes most of the window, or all of it.
+    pub said_heavy: bool,
+    pub said_over: bool,
+}
+
+impl Pressure {
+    /// Whether a request of `used` tokens may be compacted: not before it grew by a tenth of the window past where
+    /// the last compaction left it over the threshold.
+    pub fn may_compact(&self, window: &Window, used: u64) -> bool {
+        self.still_over.is_none_or(|after| used >= after + window.size * GROWTH_BEFORE_AGAIN / 100)
+    }
+
+    /// A compaction ended with the request at `used` tokens.
+    pub fn compacted(&mut self, window: &Window, used: u64) {
+        self.still_over = (used > window.threshold()).then_some(used);
+    }
+}
+
 /// A picture counts as this many characters (about a thousand tokens), as the web chat counts one.
 pub const PICTURE_CHARS: usize = 3_500;
 
@@ -40,12 +86,57 @@ impl Window {
         self.size.saturating_sub(self.reserve)
     }
 
-    /// Where it compacts, in tokens.
+    /// Where it compacts, in tokens: never above [`MOST_THRESHOLD`], whatever the window.
     pub fn threshold(&self) -> u64 {
-        match self.compact_at {
+        let at = match self.compact_at {
             Some(p) => (self.size * p / 100).min(self.limit()),
             None => self.limit(),
+        };
+        at.min(MOST_THRESHOLD)
+    }
+
+    /// The room the conversation has above the fixed prefix (the instructions and the tools' definitions), in
+    /// tokens: what a request may hold, less the prefix.
+    pub fn room(&self, prefix: u64) -> u64 {
+        self.limit().saturating_sub(prefix)
+    }
+
+    /// The prefix alone fills the window as far as a request may go: nothing can be summarized to make room.
+    pub fn prefix_over(&self, prefix: u64) -> bool {
+        prefix >= self.limit()
+    }
+
+    /// The prefix takes more than three fifths of the window.
+    pub fn prefix_heavy(&self, prefix: u64) -> bool {
+        prefix * 100 > self.size * HEAVY_PREFIX
+    }
+
+    /// What a compaction keeps whole and how long its summary may be, for a prefix of `prefix` tokens, sized from
+    /// the room above it: the tail within the target share of the window and within [`KEPT_OF_ROOM`] percent of the
+    /// room, the summary within the answer's reserve (1,024 to 8,192) and [`SUMMARY_OF_ROOM`] percent of the room
+    /// (never under [`SUMMARY_FLOOR`]); and the tail less still where all three together (with the prefix) would
+    /// pass the threshold. `None`: the prefix is at the limit, there is no room to size.
+    pub fn budgets(&self, prefix: u64) -> Option<Budgets> {
+        if self.prefix_over(prefix) {
+            return None;
         }
+        let room = self.room(prefix);
+        let summary = self.reserve.clamp(1024, 8192).min(room * SUMMARY_OF_ROOM / 100).max(SUMMARY_FLOOR);
+        let kept = (self.size * self.target / 100).min(room * KEPT_OF_ROOM / 100);
+        let kept = kept.min(self.threshold().saturating_sub(prefix + summary)).max(KEPT_FLOOR);
+        Some(Budgets { kept, summary })
+    }
+
+    /// What a window gives a result the model reads: a tenth of the window in characters, within 4,000 to 48,000.
+    pub fn result_chars(&self) -> usize {
+        ((self.size / 10) as f64 * self.chars_per_token).round().clamp(4_000.0, 48_000.0) as usize
+    }
+
+    /// What a message's files may take with it: a file at most twice a result's budget and an eighth of the window
+    /// in characters, all of them 12 percent of it (as `(file, message)`).
+    pub fn mention_chars(&self) -> (usize, usize) {
+        let chars = |share: u64| (self.size * share / 100) as f64 * self.chars_per_token;
+        (((chars(8) as usize).min(2 * self.result_chars())), chars(12) as usize)
     }
 
     pub fn tokens(&self, chars: usize) -> u64 {
@@ -66,6 +157,21 @@ impl Window {
             self.reserve = self.reserve.min(tokens / 8);
         }
     }
+}
+
+/// A summary within the tokens it may take: whole when it fits, else its first lines, whole lines, and a line that says
+/// it was cut (an engine that ignores the limit on its answer would otherwise leave no room for what is kept).
+pub fn summary_within(summary: String, tokens: u64, chars_per_token: f64) -> String {
+    let most = (tokens as f64 * chars_per_token) as usize;
+    if summary.len() <= most {
+        return summary;
+    }
+    let mut end = most.min(summary.len());
+    while !summary.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = summary[..end].rfind('\n').filter(|&i| i > most / 2).unwrap_or(end);
+    format!("{}\n(The rest of this summary was cut to fit the window.)", &summary[..cut])
 }
 
 /// Tokens as people read them: 20k, 32.8k, 900.
@@ -402,12 +508,136 @@ pub fn condensed(text: &str, handle: Option<&str>, of_view: bool) -> String {
     out
 }
 
-/// The request that asks for a summary of the older part of the conversation.
-pub const SUMMARY_ASK: &str = "Summarize the conversation so far for yourself, to carry on the work from your summary alone: the \
-person's goals, the decisions made and why, the files read and changed, the commands run and what they gave, the \
-errors met, and where the work stands. Write it in these sections: ## Goal, ## Constraints and preferences, \
-## Decisions, ## Files, ## Commands, ## Errors met, ## State, ## Next steps. Be complete but brief; quote exact \
-names, paths and commands. Do not call any tool.";
+/// The most paths a summary lists as read, and as modified.
+pub const MOST_PATHS: usize = 30;
+const READ_OPEN: &str = "<read-files>";
+const READ_CLOSE: &str = "</read-files>";
+const MODIFIED_OPEN: &str = "<modified-files>";
+const MODIFIED_CLOSE: &str = "</modified-files>";
+
+/// The words a summary of `tokens` tokens may hold, said to the model.
+fn words_in(tokens: u64) -> u64 {
+    (tokens * 55 / 100 / 10 * 10).max(100)
+}
+
+/// The sections a summary has, as the model that carries on from it reads them.
+const SECTIONS: &str = "Write exactly these sections, as terse bullets, and leave out a section that has nothing in it:
+## Goal
+## Constraints and preferences
+## Decisions (what was decided, and why)
+## Progress
+### Done
+### In progress
+### Blocked
+## Next steps (in order)
+## Critical context (what you would need again: exact names, values, errors)
+Keep exact paths, commands and error messages. Each section is at most eight bullets.";
+
+/// The request that asks for a summary of the older part of the conversation, in about `tokens` tokens.
+pub fn summary_ask(tokens: u64) -> String {
+    format!(
+        "Summarize the conversation so far for yourself, to carry on the work from your summary alone. {SECTIONS} In all, within about {} words. Do not call any tool.",
+        words_in(tokens)
+    )
+}
+
+/// The same where the conversation begins with an earlier summary: the new one updates it.
+pub fn merge_ask(tokens: u64) -> String {
+    format!(
+        "Summarize the conversation so far again, as an update of the earlier summary at its start: keep what it says that still holds, add what happened since, move what was In progress to Done when it was finished, and drop what no longer matters. {SECTIONS} In all, within about {} words. Do not call any tool.",
+        words_in(tokens)
+    )
+}
+
+/// The request that asks for a summary of a turn's earlier steps, in about `tokens` tokens; `merge`: the steps
+/// begin with an earlier summary of steps, which the new one updates.
+pub fn steps_ask(tokens: u64, merge: bool) -> String {
+    let (again, update) = if merge {
+        (
+            " again",
+            ", as an update of the summary of earlier steps at their start (what still holds, kept; what was in progress and is done, moved to done)",
+        )
+    } else {
+        ("", "")
+    };
+    format!(
+        "(Code Arena: summarize the steps above{again}, of the task this message gave you{update}, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Within about {} words.)",
+        words_in(tokens)
+    )
+}
+
+/// The paths a call's arguments name, as the tools take them (`path`, or `file_path`).
+fn path_of(arguments: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    ["path", "file_path"].iter().find_map(|k| v.get(k).and_then(|p| p.as_str())).map(str::to_string)
+}
+
+/// The files read and the files changed by the calls in `messages`, each most recent first, without repeats.
+fn files_of(messages: &[Message]) -> (Vec<String>, Vec<String>) {
+    let (mut read, mut modified) = (Vec::new(), Vec::new());
+    for c in messages.iter().rev().flat_map(|m| m.tool_calls.iter().rev()) {
+        let list = match c.name.as_str() {
+            "read_file" => &mut read,
+            "edit_file" | "write_file" => &mut modified,
+            _ => continue,
+        };
+        if let Some(p) = path_of(&c.arguments)
+            && !list.contains(&p)
+        {
+            list.push(p);
+        }
+    }
+    (read, modified)
+}
+
+/// The lines a block of a summary holds between its tags.
+fn block<'a>(text: &'a str, open: &str, close: &str) -> Vec<&'a str> {
+    let Some((_, rest)) = text.split_once(&format!("{open}\n")) else { return vec![] };
+    let Some((inside, _)) = rest.split_once(&format!("\n{close}")) else { return vec![] };
+    inside.lines().filter(|l| !l.trim().is_empty()).collect()
+}
+
+/// `text` without its lists of files (a model that updates a summary may copy them).
+pub fn without_file_lists(text: &str) -> String {
+    let mut out = text.to_string();
+    for (open, close) in [(READ_OPEN, READ_CLOSE), (MODIFIED_OPEN, MODIFIED_CLOSE)] {
+        while let Some((before, rest)) = out.split_once(open) {
+            let Some((_, after)) = rest.split_once(close) else { break };
+            out = format!("{}{}", before.trim_end(), after);
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// The lists of files a summary ends with: the files the calls in `messages` read and changed, then those the
+/// `earlier` summary lists (cumulative across compactions), each at most [`MOST_PATHS`], most recent first.
+/// Empty when there are none.
+pub fn file_lists(messages: &[Message], earlier: Option<&str>) -> String {
+    let (read, modified) = files_of(messages);
+    let merged = |new: Vec<String>, open: &str, close: &str| -> Vec<String> {
+        let mut all = new;
+        for p in earlier.map(|t| block(t, open, close)).unwrap_or_default() {
+            if !all.iter().any(|a| a == p) {
+                all.push(p.to_string());
+            }
+        }
+        all.truncate(MOST_PATHS);
+        all
+    };
+    let read = merged(read, READ_OPEN, READ_CLOSE);
+    let modified = merged(modified, MODIFIED_OPEN, MODIFIED_CLOSE);
+    let mut out = String::new();
+    if !read.is_empty() {
+        out.push_str(&format!("\n\n{READ_OPEN}\n{}\n{READ_CLOSE}", read.join("\n")));
+    }
+    if !modified.is_empty() {
+        out.push_str(&format!("\n{MODIFIED_OPEN}\n{}\n{MODIFIED_CLOSE}", modified.join("\n")));
+        if read.is_empty() {
+            out.insert(0, '\n');
+        }
+    }
+    out
+}
 
 /// Whether a summary went round in a loop (the same few words again and again).
 pub fn looped(text: &str) -> bool {
@@ -604,8 +834,170 @@ mod tests {
     }
 
     #[test]
+    fn a_compaction_is_sized_from_the_room_above_the_prefix() {
+        for (size, prefix) in
+            [(16_384u64, 9_300u64), (32_768, 9_300), (32_768, 17_600), (131_000, 9_300), (131_000, 17_600)]
+        {
+            let w = Window::new(Some(size), Some(4_096), Some(80), 25);
+            let b = w.budgets(prefix).expect("the prefix leaves room");
+            assert!(w.threshold() > prefix, "{size}/{prefix}");
+            assert!(
+                prefix + b.kept + b.summary <= w.threshold(),
+                "{size}/{prefix}: {prefix} + {} + {} past {}",
+                b.kept,
+                b.summary,
+                w.threshold()
+            );
+            assert!(b.kept <= size * 25 / 100 && b.kept <= w.room(prefix) * 45 / 100, "{size}/{prefix}");
+            assert!((512..=8192).contains(&b.summary) && b.summary <= (w.room(prefix) * 20 / 100).max(512));
+        }
+        // 16K with a 9.3K prefix, in numbers.
+        let w = Window::new(Some(16_384), Some(4_096), Some(80), 25);
+        assert_eq!((w.reserve, w.limit(), w.threshold(), w.room(9_300)), (2_048, 14_336, 13_107, 5_036));
+        assert_eq!(w.budgets(9_300), Some(Budgets { kept: 2_266, summary: 1_007 }));
+        // The same window with the person's real prefix of 17.6K: it does not fit, and says so.
+        assert!(w.prefix_over(17_600) && w.budgets(17_600).is_none() && w.prefix_heavy(17_600));
+        assert!(!w.prefix_heavy(9_300) && w.prefix_heavy(9_900));
+        // Whatever the prefix, kept and summary never take what the threshold leaves out.
+        for prefix in (0..w.limit()).step_by(250) {
+            let b = w.budgets(prefix).expect("room");
+            assert!(
+                b.summary >= 512 && (b.kept == KEPT_FLOOR || prefix + b.kept + b.summary <= w.threshold()),
+                "{prefix}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_threshold_has_a_ceiling_and_the_engines_window_still_wins() {
+        let big = Window::new(Some(1_000_000), Some(32_768), Some(95), 25);
+        assert_eq!(big.threshold(), MOST_THRESHOLD);
+        let off = Window::new(Some(1_000_000), Some(32_768), None, 25);
+        assert_eq!(off.threshold(), MOST_THRESHOLD);
+        // The window an engine said it holds (engine-windows.json, or its refusal) is the size from then on, and
+        // every size follows from it.
+        let mut w = Window::new(Some(131_072), Some(32_768), Some(80), 25);
+        w.engine_holds(32_768);
+        assert_eq!((w.size, w.reserve, w.limit(), w.threshold()), (32_768, 4_096, 28_672, 26_214));
+        assert_eq!(w.room(17_600), 11_072);
+        let b = w.budgets(17_600).expect("room at 32K");
+        assert_eq!((b.kept, b.summary), (4_982, 2_214));
+        assert_eq!(w.result_chars(), 11_466);
+    }
+
+    #[test]
+    fn a_result_and_a_message_take_a_share_of_the_window() {
+        let at = |size: u64| Window::new(Some(size), Some(4_096), Some(80), 25);
+        assert_eq!(at(16_384).result_chars(), 5_733);
+        assert_eq!(at(32_768).result_chars(), 11_466);
+        assert_eq!(at(131_000).result_chars(), 45_850);
+        assert_eq!(at(4_096).result_chars(), 4_000, "never under 4,000");
+        assert_eq!(at(1_000_000).result_chars(), 48_000, "never over 48,000");
+        let (file, message) = at(16_384).mention_chars();
+        assert!(file < message && message < 7_000, "{file} {message}");
+        let (file, message) = at(131_000).mention_chars();
+        assert!(file > 16_000 && file <= 2 * at(131_000).result_chars() && message > file, "{file} {message}");
+    }
+
+    #[test]
+    fn a_compaction_that_left_the_request_over_waits_for_it_to_grow_by_a_tenth_of_the_window() {
+        let w = Window::new(Some(16_384), Some(4_096), Some(80), 25);
+        let mut p = Pressure::default();
+        assert!(p.may_compact(&w, 14_000), "none before");
+        p.compacted(&w, 12_000);
+        assert!(p.still_over.is_none(), "under the threshold: nothing to wait for");
+        p.compacted(&w, 13_500);
+        assert!(!p.may_compact(&w, 13_600) && !p.may_compact(&w, 15_000));
+        assert!(p.may_compact(&w, 13_500 + 1_638));
+    }
+
+    #[test]
+    fn a_summary_over_its_allotment_is_cut_at_a_line() {
+        let long: String = (1..=100).map(|i| format!("line {i}\n")).collect();
+        assert_eq!(summary_within("short".into(), 100, 3.5), "short");
+        let cut = summary_within(long, 50, 3.5);
+        assert!(cut.len() < 250 && cut.starts_with("line 1\n") && cut.ends_with("cut to fit the window.)"), "{cut}");
+        assert!(!cut.contains("line 3\nline 4\n(The"), "whole lines only: {cut}");
+    }
+
+    #[test]
     fn a_summary_in_a_loop_is_seen() {
         assert!(looped(&"and then ".repeat(150)));
         assert!(!looped(&(0..300).map(|i| format!("word{i}")).collect::<Vec<_>>().join(" ")));
+    }
+
+    #[test]
+    fn what_a_summary_is_asked_for_is_pinned() {
+        let ask = summary_ask(1_007);
+        assert!(ask.starts_with("Summarize the conversation so far for yourself, to carry on the work from your summary alone. Write exactly these sections"));
+        for h in [
+            "## Goal",
+            "## Constraints and preferences",
+            "## Decisions (what was decided, and why)",
+            "## Progress",
+            "### Done",
+            "### In progress",
+            "### Blocked",
+            "## Next steps (in order)",
+            "## Critical context",
+        ] {
+            assert!(ask.contains(&format!("\n{h}")), "{h}");
+        }
+        assert!(ask.ends_with("In all, within about 550 words. Do not call any tool."), "{ask}");
+        let merge = merge_ask(1_007);
+        assert!(merge.starts_with("Summarize the conversation so far again, as an update of the earlier summary at its start: keep what it says that still holds"));
+        assert!(
+            merge.contains("move what was In progress to Done")
+                && merge.ends_with("within about 550 words. Do not call any tool.")
+        );
+        assert_eq!(
+            steps_ask(512, false),
+            "(Code Arena: summarize the steps above, of the task this message gave you, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Within about 280 words.)"
+        );
+        assert!(steps_ask(512, true).starts_with("(Code Arena: summarize the steps above again, of the task this message gave you, as an update of the summary of earlier steps"));
+    }
+
+    fn calling(name: &str, path: &str) -> Message {
+        let mut m = Message::assistant("");
+        m.tool_calls =
+            vec![ca_llm::ToolCall { id: "c".into(), name: name.into(), arguments: format!(r#"{{"path":"{path}"}}"#) }];
+        m
+    }
+
+    #[test]
+    fn the_files_read_and_changed_are_listed_most_recent_first_each_once_and_go_on_in_the_next() {
+        let history = vec![
+            calling("read_file", "a.rs"),
+            calling("read_file", "b.rs"),
+            calling("edit_file", "a.rs"),
+            calling("read_file", "a.rs"),
+            calling("grep", "ignored"),
+            calling("write_file", "n.rs"),
+        ];
+        let lists = file_lists(&history, None);
+        assert_eq!(
+            lists,
+            "\n\n<read-files>\na.rs\nb.rs\n</read-files>\n<modified-files>\nn.rs\na.rs\n</modified-files>"
+        );
+        // A second summary: the new calls first, then those of the first, without repeats.
+        let first = format!("## Goal\nx{lists}\n\nYour working plan as it stands:\n1. y");
+        let later = vec![calling("read_file", "c.rs"), calling("read_file", "b.rs")];
+        assert_eq!(
+            file_lists(&later, Some(&first)),
+            "\n\n<read-files>\nb.rs\nc.rs\na.rs\n</read-files>\n<modified-files>\nn.rs\na.rs\n</modified-files>"
+        );
+        // At most 30 of each, the newest kept.
+        let many: Vec<Message> = (0..40).map(|i| calling("read_file", &format!("f{i}.rs"))).collect();
+        let paths = file_lists(&many, None);
+        assert_eq!(paths.lines().filter(|l| l.ends_with(".rs")).count(), 30);
+        assert!(paths.contains("\nf39.rs\n") && paths.contains("\nf10.rs\n") && !paths.contains("\nf9.rs\n"));
+        // Nothing read or changed: no lists. A model's copy of the lists is dropped.
+        assert_eq!(file_lists(&[Message::user("hi")], None), "");
+        assert_eq!(without_file_lists(&format!("## Goal\nx{lists}")), "## Goal\nx");
+        assert_eq!(only_modified(), "\n\n<modified-files>\nz.rs\n</modified-files>");
+    }
+
+    fn only_modified() -> String {
+        file_lists(&[calling("edit_file", "z.rs")], None)
     }
 }
