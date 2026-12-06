@@ -46,6 +46,10 @@ pub struct TinySkiaRenderer<W> {
     scale: f64,
     transform: Affine,
     clip: Option<Rect>,
+    /// Code Arena: what the mask holds, when it is a clip's rectangle ([`Masked`]): a clip set again as it is (each
+    /// view painted gives the clip back to its parent's, a thread's hundreds of items too) clears and fills the
+    /// mask, as large as the window, no more.
+    masked: Option<Masked>,
 
     /// The cache color value set for cache entries accessed this frame.
     cache_color: CacheColor,
@@ -87,6 +91,7 @@ impl<W: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle
             scale,
             transform: Affine::IDENTITY,
             clip: None,
+            masked: None,
             cache_color: CacheColor(false),
             image_cache: Default::default(),
             glyph_cache: Default::default(),
@@ -105,6 +110,7 @@ impl<W: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle
             self.pixmap = Pixmap::new(width, height).expect("unable to create pixmap");
             self.mask = Mask::new(width, height).expect("unable to create mask");
         }
+        self.masked = None;
         self.scale = scale;
     }
 
@@ -151,9 +157,70 @@ fn clipped(rect: Rect, transform: Affine, clip: Option<Rect>) -> Clipped {
     }
 }
 
+/// Code Arena: a clip's rectangle as the mask holds it: its box on the pixmap, its corners' radii and how much the
+/// transform scales them. One under a transform that turns it is not kept (its mask is made again each time).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Masked {
+    at: Rect,
+    radii: [f64; 4],
+    scale: [f64; 2],
+}
+
+impl Masked {
+    fn of(shape: &impl Shape, transform: Affine, scale: f64) -> Option<Self> {
+        let (rect, radii) = match (shape.as_rect(), shape.as_rounded_rect()) {
+            (Some(rect), _) => (rect, [0.0; 4]),
+            (None, Some(r)) => {
+                let k = r.radii();
+                (r.rect(), [k.top_left, k.top_right, k.bottom_right, k.bottom_left])
+            }
+            _ => return None,
+        };
+        let [a, b, c, d, _, _] = transform.as_coeffs();
+        if b != 0.0 || c != 0.0 {
+            return None;
+        }
+        let at = (Affine::scale(scale) * transform).transform_rect_bbox(rect);
+        Some(Self { at, radii, scale: [a * scale, d * scale] })
+    }
+
+    /// Whether the mask made for `other` is this one: the same box to a millionth of a pixel (a clip given back
+    /// through other transforms is summed in another order), the same corners.
+    fn same(&self, other: &Self) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        let (s, o) = (self.at, other.at);
+        near(s.x0, o.x0)
+            && near(s.y0, o.y0)
+            && near(s.x1, o.x1)
+            && near(s.y1, o.y1)
+            && self.radii == other.radii
+            && near(self.scale[0], other.scale[0])
+            && near(self.scale[1], other.scale[1])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clip_given_back_through_other_transforms_is_the_mask_it_was() {
+        // A scroll view's clip at its place, then given back by a view two levels in (the clip moved with it).
+        let clip = Rect::new(900.0, 60.0, 1270.0, 700.0);
+        let at = Affine::translate((0.1, 0.2));
+        let set = Masked::of(&clip.to_rounded_rect(0.0), at, 1.0).expect("a rectangle");
+        let (by, again) = (Vec2::new(16.0, -2400.3), Vec2::new(0.0, 812.7));
+        let inner = at * Affine::translate(by) * Affine::translate(again);
+        let back = (clip - by - again).to_rounded_rect(0.0);
+        assert!(set.same(&Masked::of(&back, inner, 1.0).expect("a rectangle")));
+        // Moved by a pixel, other corners, another scale, turned: another mask.
+        let moved = Masked::of(&(clip + Vec2::new(0.0, 1.0)).to_rounded_rect(0.0), at, 1.0).expect("a rectangle");
+        assert!(!set.same(&moved));
+        assert!(!set.same(&Masked::of(&clip.to_rounded_rect(4.0), at, 1.0).expect("a rectangle")));
+        assert!(!set.same(&Masked::of(&clip, at, 2.0).expect("a rectangle")));
+        assert_eq!(Masked::of(&clip, Affine::rotate(0.5), 1.0), None);
+        assert_eq!(Masked::of(&kurbo::Circle::new((0.0, 0.0), 4.0), at, 1.0), None);
+    }
 
     #[test]
     fn a_rectangle_is_cut_to_the_clip() {
@@ -637,10 +704,16 @@ impl<W: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle
 
         self.clip = Some(Rect::new(x0, y0, x1, y1));
 
+        let masked = Masked::of(shape, self.transform, self.scale);
+        if masked.is_some_and(|m| self.masked.is_some_and(|was| was.same(&m))) {
+            return;
+        }
+        self.masked = None;
         self.mask.clear();
         let path = try_ret!(self.shape_to_path(shape));
         self.mask
             .fill_path(&path, FillRule::Winding, false, self.current_transform());
+        self.masked = masked;
     }
 
     fn clear_clip(&mut self) {
