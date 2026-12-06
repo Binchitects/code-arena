@@ -984,7 +984,7 @@ async fn where_it_stands_is_said_without_taking_what_waits() {
 }
 
 #[tokio::test]
-async fn a_flush_waits_out_a_refused_ratings_time_instead_of_poking_the_sync_meanwhile() {
+async fn a_flush_does_not_wait_for_a_refused_rating_but_sends_the_rest() {
     let (server, _) = arena().await;
     let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
     let id = session(&store.lock().expect("store"));
@@ -993,33 +993,23 @@ async fn a_flush_waits_out_a_refused_ratings_time_instead_of_poking_the_sync_mea
     Mock::given(method("PUT"))
         .and(path(feedback(&id, 3)))
         .respond_with(ResponseTemplate::new(503).set_body_json(json!({"status": "no", "error": "Busy."})))
-        .up_to_n_times(1)
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("PUT"))
-        .and(path(feedback(&id, 3)))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"up": true})))
         .expect(1)
         .mount(&server)
         .await;
     store.lock().expect("store").set_rating(&id, 3, Some(&json!({"up": true}))).expect("rate");
     waits(&sync).await;
-    assert!(sync.waits_only().is_some(), "only the refused rating waits");
-    // Its time is beyond the flush's: it ends at once, the rating left for later.
+    assert!(sync.waits_only(), "only the refused rating waits");
+    // Its time is well within the flush's: the flush ends at once all the same, the rating left for the next run.
     let at = tokio::time::Instant::now();
-    assert!(!sync.flush(Duration::from_millis(300)).await);
+    assert!(!sync.flush(Duration::from_secs(5)).await);
     assert!(at.elapsed() < Duration::from_millis(200), "{:?}", at.elapsed());
-    // A message to send is not held back by it.
+    // A message to send is not held back by it: it goes, and the flush ends without waiting for the rating.
     store.lock().expect("store").append(&id, &Message::user("thanks"), true).expect("u");
-    assert!(sync.waits_only().is_none());
-    // Its time within the flush's: the flush waits it out, and both go.
+    assert!(!sync.waits_only());
     let _run = sync.start();
-    {
-        let mut st = sync.state.lock().expect("state");
-        let r = st.rating_refused.values_mut().next().expect("refused");
-        r.at = r.at.checked_sub(RATING_WAIT - Duration::from_millis(200)).expect("the clock goes back that far");
-    }
-    assert!(sync.flush(Duration::from_secs(5)).await);
-    assert_eq!(sync.pending(), 0);
+    let at = tokio::time::Instant::now();
+    assert!(!sync.flush(Duration::from_secs(5)).await);
+    assert!(at.elapsed() < Duration::from_millis(500), "{:?}", at.elapsed());
+    assert_eq!(sync.pending(), 1, "only the rating is left");
+    assert!(store.lock().expect("store").unsent(&id, BATCH).expect("unsent").is_empty(), "the message went");
 }

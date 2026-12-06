@@ -251,7 +251,9 @@ impl ChatSync {
         self.chat_id()
     }
 
-    /// Waits at most `limit` for what the session kept to reach Arena (a one-shot run, before it ends).
+    /// Waits at most `limit` for what the session kept to reach Arena (a one-shot run, before it ends). Ratings Arena
+    /// refused and that wait their time are not waited for: Arena most likely refuses them again, and the next run
+    /// sends them.
     pub async fn flush(&self, limit: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + limit;
         let failed = self.state.lock().map(|s| s.failed).unwrap_or(0);
@@ -259,14 +261,10 @@ impl ChatSync {
             if self.pending() == 0 {
                 return true;
             }
-            // All that is left are refused ratings that wait their time before they are sent again: no use poking the
-            // sync before.
-            if let Some(due) = self.waits_only() {
-                let due = tokio::time::Instant::from_std(due);
-                if due >= deadline {
-                    return false;
-                }
-                tokio::time::sleep_until(due).await;
+            // All that is left are refused ratings that wait their time before they are sent again: left for the next
+            // run.
+            if self.waits_only() {
+                return false;
             }
             let idle = self.idle.notified();
             self.poke();
@@ -280,21 +278,21 @@ impl ChatSync {
         }
     }
 
-    /// When the first of the refused ratings may be sent again, when they are all that waits to be sent, each its
-    /// time (none: something else waits, or nothing).
-    fn waits_only(&self) -> Option<Instant> {
-        let unsent = self.store.lock().ok()?.ratings_unsent(&self.session).ok()?;
+    /// Whether all that waits to be sent are refused ratings whose time to be sent again has not come.
+    fn waits_only(&self) -> bool {
+        let Some(unsent) = self.store.lock().ok().and_then(|s| s.ratings_unsent(&self.session).ok()) else {
+            return false;
+        };
         let now = Instant::now();
-        let due: Vec<Instant> = {
-            let st = self.state.lock().ok()?;
-            unsent
+        let waiting = match self.state.lock() {
+            Ok(st) => unsent
                 .iter()
                 .filter_map(|(seq, _, r)| st.refused(*seq, r.as_ref()).filter(|r| r.tries < RATING_TRIES))
-                .map(|r| r.due())
-                .filter(|due| *due > now)
-                .collect()
+                .filter(|r| r.due() > now)
+                .count(),
+            Err(_) => return false,
         };
-        (!due.is_empty() && due.len() == self.pending()).then(|| due.into_iter().min()).flatten()
+        waiting > 0 && waiting == self.pending()
     }
 
     /// How many messages Arena does not have yet, the ratings of its answers it lacks counted with them.

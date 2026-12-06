@@ -113,13 +113,13 @@ Sections used:
   a rating given while it was kept here only, while sync was off or while Arena was out of reach is sent then,
   each change once (one taken back is taken back there), and one changed while it was on its way is sent again.
   One Arena refuses for now (the account not allowed, a conflict, too many requests, its own error) is tried a few
-  times over a quarter of a minute, the others sent meanwhile, then said and left until it changes; one it will
-  never take (400, 404, 422) is said and left. A chat deleted in Arena takes its ratings with it: the next chat
-  `/sync on` makes is sent them again. A fork shows the ratings it took, but they are the session's it came from,
-  which sends each to Arena once: the fork sends only those it changes, and none it took shares the chat. The
-  running turn has no answer to rate yet. A job's end and a goal's next turn are part of the answer before them,
-  which holds one rating; a goal's run is an answer of its own. The chat is offered to the admins only when it is
-  kept in Arena. The Sessions view counts each session's answers rated up and down.
+  times over a quarter of a minute, the others sent meanwhile and closing not held for it, then said and left until
+  it changes; one it will never take (400, 404, 422) is said and left. A chat deleted in Arena takes its ratings with
+  it: the next chat `/sync on` makes is sent them again. A fork shows the ratings it took, but they are the session's
+  it came from, which sends each to Arena once: the fork sends only those it changes, and none it took shares the
+  chat. The running turn has no answer to rate yet. A job's end and a goal's next turn are part of the answer before
+  them, which holds one rating; a goal's run is an answer of its own. The chat is offered to the admins only when it
+  is kept in Arena. The Sessions view counts each session's answers rated up and down.
 - **`BUILDER_SANDBOX=1 scripts/in-builder.sh` runs run_code's safe-mode tests, and fails where they cannot run.**
   Only then does it lift Docker's seccomp and AppArmor profiles and its masked /proc, so that bubblewrap can make
   its sandbox, and set `SAFE_TESTS_REQUIRED=1`; the builder image needs bubblewrap and python3 for it
