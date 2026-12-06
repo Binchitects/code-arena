@@ -548,8 +548,10 @@ mod tests {
             "cargo run --bin=x -- y"
         );
         assert_eq!(line(json!({"type": "lldb", "cargo": {}})), "cargo run");
-        // A program with a folder is under the cwd, joined as the system joins paths.
+        // A program with a folder is under the cwd, joined as the system joins paths (quoted where that puts a
+        // backslash in it, as any argument with one is).
         let under = Path::new("/w").join("build/app").display().to_string();
+        let under = ide_tasks::quoted(&Arg { value: under, quoting: None });
         assert_eq!(line(json!({"type": "cppdbg", "program": "build/app"})), under);
         assert_eq!(line(json!({"type": "gdb", "target": "/w/a.out"})), "/w/a.out");
     }
