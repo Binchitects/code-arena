@@ -389,8 +389,8 @@ Sections used:
 - Windows: what a `run_code` program prints reaches the model with LF line ends, not CR LF.
 - Windows: `browser_open` opens a bare path (`C:\…`) as a file, and finds a server on 127.0.0.1 asked for as
   `localhost`.
-- macOS: `browser_press` with Control+A (or Command+A), C, X, V and Z selects, copies, cuts, pastes and undoes in
-  the page.
+- macOS: `browser_press` with Meta+A, C, X, V and Z selects, copies, cuts, pastes and undoes in the page; Control
+  and a key go as pressed.
 - Windows: the IDE names a folder added to the workspace, its files and its repositories `C:/Users/…`, not
   `//?/C:/Users/…`.
 

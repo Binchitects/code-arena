@@ -119,7 +119,9 @@ async fn the_tools_drive_a_real_chrome() {
     call(&b, &ctx, "browser_type", json!({"text": " more", "uid": email})).await;
     let value = call(&b, &ctx, "browser_eval", json!({"function": "() => email.value"})).await.text;
     assert_eq!(value, "\"a@b.c more\"");
-    call(&b, &ctx, "browser_press", json!({"key": "Control+a"})).await;
+    // The system's own select-all: Meta's on macOS, Control's elsewhere.
+    let all = if cfg!(target_os = "macos") { "Meta+a" } else { "Control+a" };
+    call(&b, &ctx, "browser_press", json!({"key": all})).await;
     call(&b, &ctx, "browser_press", json!({"key": "Backspace"})).await;
     assert_eq!(call(&b, &ctx, "browser_eval", json!({"function": "() => email.value"})).await.text, "\"\"");
     // A click that opens an alert is told so at once, and the alert is answered.

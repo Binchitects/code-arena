@@ -187,7 +187,7 @@ impl Tool for BrowserTool {
             ),
             Which::Press => (
                 "browser_press",
-                "Presses a key or a combination: Enter, Tab, Escape, ArrowDown, Backspace, PageDown, F5, a letter, Control+A, Shift+Tab, Meta+K.",
+                "Presses a key or a combination: Enter, Tab, Escape, ArrowDown, Backspace, PageDown, F5, a letter, Control+A, Shift+Tab, Meta+K. The keys go as named: on macOS the editing shortcuts are Meta's (Meta+A selects all, Meta+C copies), and Control+C is Control and C, as a web terminal reads it.",
                 schema(json!({"key": {"type": "string"}}), &["key"]),
             ),
             Which::Hover => (
@@ -1112,13 +1112,6 @@ fn key_event_on(name: &str, bits: u64, down: bool, mac: bool) -> Option<Value> {
     Some(e)
 }
 
-/// The modifiers of a combination the model pressed, as this system has them: on macOS (`mac`) an editing shortcut
-/// with Control (Control+A, as on the other systems) is the one with Command.
-fn pressed_bits(name: &str, bits: u64, mac: bool) -> u64 {
-    let command = bits & !2 | 4;
-    if mac && bits & 6 == 2 && mac_editing(name, command).is_some() { command } else { bits }
-}
-
 async fn press(live: &Live, page: &Page, combo: &str) -> Result<String, String> {
     let parts: Vec<&str> = if combo.trim() == "+" { vec!["+"] } else { combo.split('+').map(str::trim).collect() };
     let (last, mods) = parts.split_last().ok_or("key is empty")?;
@@ -1132,7 +1125,6 @@ async fn press(live: &Live, page: &Page, combo: &str) -> Result<String, String> 
             other => return Err(format!("{other} is not a modifier: Control, Shift, Alt or Meta.")),
         };
     }
-    let bits = pressed_bits(last, bits, cfg!(target_os = "macos"));
     let unknown = || format!("{last} is not a key the tool knows: Enter, Tab, Escape, an arrow, a letter...");
     let down = key_event(last, bits, true).ok_or_else(unknown)?;
     let up = key_event(last, bits, false).ok_or_else(unknown)?;
@@ -1973,8 +1965,8 @@ mod tests {
         assert!(c.is_error && c.text.contains("take a browser_snapshot first"), "{c:?}");
     }
 
-    /// On macOS an editing shortcut names its command, and the model's Control+A is Command and A there; elsewhere
-    /// the keys go as they are.
+    /// On macOS an editing shortcut (Meta and the key) names its command; Control and the key, or elsewhere, the keys
+    /// go as they are.
     #[test]
     fn an_editing_shortcut_on_macos_names_its_command() {
         let down = key_event_on("a", 4, true, true).expect("a");
@@ -1982,12 +1974,9 @@ mod tests {
         assert_eq!(key_event_on("Z", 12, true, true).expect("z")["commands"], json!(["redo"]));
         assert!(key_event_on("a", 4, false, true).expect("up").get("commands").is_none());
         assert!(key_event_on("a", 4, true, false).expect("elsewhere").get("commands").is_none());
-        assert!(key_event_on("a", 2, true, true).expect("control").get("commands").is_none());
-        assert_eq!(pressed_bits("a", 2, true), 4);
-        assert_eq!(pressed_bits("z", 10, true), 12);
-        assert_eq!(pressed_bits("a", 2, false), 2);
-        assert_eq!(pressed_bits("k", 2, true), 2, "not an editing shortcut");
-        assert_eq!(pressed_bits("a", 3, true), 3, "with Alt too");
+        let control = key_event_on("c", 2, true, true).expect("control");
+        assert_eq!((control.get("commands"), control["modifiers"].as_u64()), (None, Some(2)), "Control+C as pressed");
+        assert!(key_event_on("a", 5, true, true).expect("with Alt too").get("commands").is_none());
     }
 
     #[tokio::test]
@@ -1996,11 +1985,10 @@ mod tests {
         call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
         assert_eq!(call(&b, &ctx, "browser_press", json!({"key": "Control+a"})).await.text, "Pressed Control+a.");
         let keys = fake.of("Input.dispatchKeyEvent");
-        // Command and A on macOS.
-        let control = if cfg!(target_os = "macos") { 4 } else { 2 };
+        // Control as pressed, on macOS too.
         assert_eq!(
             (keys[0]["type"].as_str(), keys[0]["modifiers"].as_u64(), keys[0]["code"].as_str()),
-            (Some("rawKeyDown"), Some(control), Some("KeyA"))
+            (Some("rawKeyDown"), Some(2), Some("KeyA"))
         );
         assert_eq!(keys[1]["type"], "keyUp");
         call(&b, &ctx, "browser_type", json!({"text": "hello", "submit": true})).await;
