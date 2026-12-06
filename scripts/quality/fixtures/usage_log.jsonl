@@ -1,0 +1,4 @@
+{"purpose": "main", "prompt": 6000, "cached": 0, "completion": 200, "reasoning": 0, "finish": "tool_calls"}
+{"purpose": "main", "prompt": 9000, "cached": 6000, "completion": 300, "reasoning": 0, "finish": "tool_calls"}
+{"purpose": "summary", "prompt": 13000, "cached": 0, "completion": 700, "reasoning": 0, "finish": "stop"}
+{"purpose": "main", "prompt": 5000, "cached": 0, "completion": 400, "reasoning": 0, "finish": "length"}

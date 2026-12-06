@@ -1,0 +1,1138 @@
+{
+  "model": "qwen",
+  "messages": [
+    {
+      "role": "system",
+      "content": "You are Code Arena, Farzan Arena's coding agent. You work in the person's project on their machine: you read and change its code, and run commands, with the tools given.\n\nHow to work:\n- Read before you change: find the code with grep and glob, read what matters with read_file.\n- Make the smallest change that does what was asked, in the project's own style. Change files with edit_file; write_file only for new files or a whole rewrite.\n- Check your work: run the project's tests or build with run_shell when there are some, and say what you ran and what it gave.\n- Calls that only read can go together in one answer; calls that change things run in the order given.\n- When a tool is refused, do not try to get around it: say what you would have done, or find another way.\n- Cite code as path:line. Be brief: say what you did and what is left, not every step.\n- Nobody can answer a question in this run: do the task as asked, and end with the answer.\n\nTask management:\n- For work of several steps, keep a plan with the plan tool: a few steps in order, each saying what done means.\n- Keep it current as you work: one step doing at a time; mark each step done as you finish it (steps that finish together in one call); change the plan when the approach changes.\n- A successful tool call is not the task done: end when the steps are done, or say which are left and why.\n\nSkills: ways of doing tasks, written down. When a task matches one, load it with the skill tool first and follow it.\n- explain-module: Explain how one module of this project works, from its entry points down, citing the code.\n- accessibility-review: Review a page, component or design for accessibility against WCAG 2.2 AA — keyboard, screen readers, contrast, forms, motion — with each problem located and its fix. Use before shipping UI, or when asked about accessibility.\n- adr: Write an architecture decision record — the context, the options weighed with their trade-offs, the decision and its consequences — in the team's ADR format. Use when a technical choice is made or needs making (a library, a database, a pattern, an API style).\n- analyze-data: Analyse a dataset (a spreadsheet, CSV or table) to answer a question — clean it, compute, chart, and say what it shows with its limits. Use when given data and asked what it shows, for trends, comparisons or a report.\n- api-review: Review an HTTP or RPC API design — resources and naming, errors, versioning, pagination, security, consistency. Use when designing or reviewing an API, an OpenAPI document or endpoints.\n- brainstorm: Generate many varied ideas for a problem, then sort them and pick the most promising with reasons. Use for naming, product ideas, solutions to an open problem, or \"what could we do about…\".\n- code-review: Review code or a change for bugs, security holes, performance and readability, worst first, each with where and how to fix it. Use when asked to review, check or look over code, a diff, a branch or a merge request.\n- commit-message: Write a clear commit message for the changes made — a short subject in the imperative and a body saying why — in the project's convention. Use when asked for a commit message or before committing.\n- debug: Find the cause of a bug or failure step by step — reproduce, narrow down, test each hypothesis — before changing anything, then fix it at its cause and prove it. Use for errors, crashes, wrong results, flaky tests or \"it does not work\".\n- dependency-upgrade: Plan and carry out a dependency or framework upgrade safely — what changed between the versions, what in this code it breaks, the steps, and how to check and roll back. Use for a library, runtime, framework or base image upgrade, or a security update.\n- design-doc: Write a technical design document for a feature or system — goals and non-goals, the design with its interfaces and data, alternatives, rollout, risks and open questions — grounded in the existing code. Use before building something that spans several components or teams.\n- document-project: Write or improve a project's documentation — a README or guide that says what it is, how to install, configure and use it, and how to contribute. Use when asked for a README, docs, a guide or onboarding notes.\n- explain-code: Explain what code does and why, for a given reader — its purpose, how it flows, the important details and the traps. Use when asked how something works, what a piece of code does, or to onboard someone to code.\n- incident-response: Lead the response to a live incident — assess impact, stabilise first, find the cause from logs and metrics, communicate status, and keep a timeline. Use when production is down, degraded, or a security incident is under way.\n- log-analysis: Read logs or error output to find what went wrong — the first failure and what followed, patterns and frequencies, correlated events — and point to the cause and the next checks. Use with logs, stack traces, or an error someone pasted.\n- make-deck: Outline and write a slide deck — one message per slide, a story from problem to ask, speaker notes. Use when asked for slides, a presentation or a pitch.\n- meeting-notes: Turn meeting notes or a transcript into minutes — summary, decisions, action items with owners and dates, open questions. Use when given notes, a transcript or a recording's text of a meeting.\n- mr-description: Write a merge or pull request description — what changed, why, how it was tested, risks and what to review first. Use when opening a merge request or pull request.\n- performance-investigation: Find why something is slow — measure first, locate the bottleneck (CPU, memory, I/O, database, network, locks), explain it, and propose fixes with their expected gain, verified by measuring again. Use when a page, query, job or API is slow or uses too much.\n- plan-change: Plan a code change before making it — what it touches, the steps in order, how each is checked, and the risks — grounded in the code as it is. Use before a feature, a migration or any change of several steps.\n- postmortem: Write a blameless postmortem of an incident — summary, impact, timeline, root cause, what went well and badly, and actions with owners. Use after an outage, a security incident or a serious bug in production.\n- privacy-review: Review a feature, data flow or system for personal data — what is collected and why, where it goes and for how long, who can see it, and what GDPR-style rules require (lawful basis, minimisation, retention, rights, transfers) — with the gaps to close. Use before collecting or sharing personal data.\n- proposal: Write a persuasive business or project proposal — the problem and its cost, the proposed solution, alternatives, plan, budget and resources, risks, and the decision asked for. Use to propose a project, a purchase, a hire, or a change of process.\n- refactor: Restructure code without changing what it does — smaller steps, each checked by the tests — to make it clearer or easier to change. Use for cleanup, extracting or renaming, removing duplication, or preparing code for a change.\n- release-notes: Write release notes from the changes since the last release — highlights first, then what is new, fixed and changed, in words its readers use. Use when preparing a release, a changelog entry or an announcement.\n- runbook: Write an operational runbook for a service or a recurring task — what it is, how to check it is healthy, and step-by-step procedures for common alerts and failures, with exact commands. Use for on-call handover, a new service, or an alert without instructions.\n- security-review: Look for security weaknesses in code, configuration or a design (injection, broken access control, secrets, unsafe defaults), each traced from where outside data comes in to where it is used, cited by file and line, and grounded in the security pack's CWE and OWASP pages. Use when asked about security, vulnerabilities, OWASP, a CWE, or before shipping something exposed.\n- sql-explain: Explain what a SQL query does, check it is correct, and make it faster — indexes, rewrites, the plan. Use when given a SQL query that is slow, wrong or hard to read.\n- status-report: Write a concise project or team status report — progress against goals, what was done, what is next, risks and blockers with their owners, and decisions needed — for managers or stakeholders. Use for weekly updates, steering meetings or handovers.\n- summarize: Summarize a document, thread, page or conversation for a given reader — the gist first, then the key points, decisions and open questions. Use when asked for a summary, a TL;DR, or \"what does this say\".\n- test-plan: Write a test plan for a feature or release — what to test and why, the cases (happy paths, edge cases, errors, security, performance, accessibility), the data and environments, and what must pass to ship. Use before a release, for QA handover, or when a change is risky.\n- threat-model: Model the threats to a system or feature with STRIDE — what it protects, who could attack it and how, the controls in place, and what to add, ranked by risk. Use before building or changing something that handles data, money, identities or access.\n- translate: Translate text into another language faithfully — meaning and tone kept, names, code, numbers and formatting untouched, the domain's terms as its people use them. Use when asked to translate or localise text.\n- user-stories: Turn a need or a feature idea into user stories with acceptance criteria (Given, When, Then), split small enough to deliver, with edge cases and questions. Use for planning, backlog grooming, or writing tickets.\n- write-email: Draft a clear email, message or memo for a purpose and reader — the point first, what is asked, and a fitting tone. Use when asked to write, reply to or improve an email, a message or an announcement.\n- write-tests: Write automated tests for code — the behaviour that matters, edge cases and failures — in the project's own test framework and style. Use when asked to add tests, raise coverage, or prove a fix.\n\n# Project memory (.remember/)\n\nThis project has no long memory yet. When you learn what a later session should know (how it builds and tests, a decision and why, where the work stands), keep it with remember_project: it starts .remember/MEMORY.md, in the repository.\n\n<environment>\nSystem: linux\nShell: bash\nWorking directory: /tmp/.tmpOdlnZX\nDate: 2026-12-06\nMode: ask\n</environment>\n"
+    },
+    {
+      "role": "user",
+      "content": "hi"
+    }
+  ],
+  "stream": true,
+  "stream_options": {
+    "include_usage": true
+  },
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "read_file",
+        "description": "Reads a text file, its lines numbered: from offset (else its first line), as many whole lines as fit in one result (2,000 at most, or limit), then the offset to read on from.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "A path relative to the working directory, or a whole path inside the folders the tools may use."
+            },
+            "offset": {
+              "type": "integer",
+              "description": "The first line to read, from 1."
+            },
+            "limit": {
+              "type": "integer",
+              "description": "How many lines to read (2,000 at most)."
+            }
+          },
+          "required": [
+            "path"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "write_file",
+        "description": "Creates a file, or replaces all of one, with the content given; with append, adds the content at its end (a long file is written in parts so). A file that uses Windows line endings keeps them. Prefer edit_file to change part of a file.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "A path relative to the working directory, or a whole path inside the folders the tools may use."
+            },
+            "content": {
+              "type": "string",
+              "description": "The whole new content (with append: what comes next)."
+            },
+            "append": {
+              "type": "boolean",
+              "description": "Add the content at the end of the file instead of replacing it."
+            }
+          },
+          "required": [
+            "path",
+            "content"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "edit_file",
+        "description": "Replaces an exact piece of a file with new text. old_string must match exactly once, whitespace included (or set replace_all). An empty old_string makes a new file. Read the file first.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "A path relative to the working directory, or a whole path inside the folders the tools may use."
+            },
+            "old_string": {
+              "type": "string",
+              "description": "The exact text to replace."
+            },
+            "new_string": {
+              "type": "string",
+              "description": "The text to put in its place."
+            },
+            "replace_all": {
+              "type": "boolean",
+              "description": "Replace every match, not only one."
+            }
+          },
+          "required": [
+            "path",
+            "old_string",
+            "new_string"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "list_dir",
+        "description": "Lists a folder: its folders (with /) first, then its files with their sizes. .git is left out.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "A path relative to the working directory, or a whole path inside the folders the tools may use."
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "glob",
+        "description": "Finds files by name: **/*.rs, src/**/*.{ts,tsx}. Follows .gitignore. Gives paths relative to the working directory.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pattern": {
+              "type": "string",
+              "description": "A glob: * within a name, ** across folders, {a,b} for either."
+            },
+            "path": {
+              "type": "string",
+              "description": "The folder to look in (the working directory when not given)."
+            }
+          },
+          "required": [
+            "pattern"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "grep",
+        "description": "Searches file contents by regular expression (Rust's syntax, no backtracking), with context lines. Follows .gitignore; binary files are skipped. Gives path:line: text.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pattern": {
+              "type": "string",
+              "description": "A regular expression."
+            },
+            "path": {
+              "type": "string",
+              "description": "A folder or a file (the working directory when not given)."
+            },
+            "glob": {
+              "type": "string",
+              "description": "Only files whose name or path matches it: *.rs, src/**/*.ts."
+            },
+            "ignore_case": {
+              "type": "boolean"
+            },
+            "context": {
+              "type": "integer",
+              "description": "Lines to show before and after each match (0 to 10)."
+            }
+          },
+          "required": [
+            "pattern"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "run_shell",
+        "description": "Runs a command line in the shell (bash; on Windows Git's bash, else PowerShell), in the working directory. Its output and exit code come back; a long output is cut in the middle, its error lines listed. 120 s unless timeout says otherwise (at most 600).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "type": "string",
+              "description": "The command line."
+            },
+            "timeout": {
+              "type": "integer",
+              "description": "Seconds before it is stopped (1 to 600)."
+            },
+            "no_time_limit": {
+              "type": "boolean",
+              "description": "For what takes longer than 600 s (a full build, a long test suite): it runs as a job of its own, and you are told when it ends, to carry on then. The turn does not wait for it."
+            },
+            "background": {
+              "type": "boolean",
+              "description": "For what never ends by itself (a dev server, a watcher): it runs until stopped; you get its first output after a few seconds."
+            }
+          },
+          "required": [
+            "command"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "command_output",
+        "description": "The state and the latest output of a command run with no time limit or in the background; with wait, waits for it to end (10 minutes at most).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "job": {
+              "type": "integer"
+            },
+            "wait": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "job"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "stop_command",
+        "description": "Stops a command run with no time limit or in the background, with what it started. It always asks the person first.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "job": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "job"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "git",
+        "description": "Reads the repository with git: status, diff, log, show, blame or branch, with git's own arguments (args: [\"log\", \"-5\", \"--oneline\"]). It changes nothing; commit with run_shell.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The subcommand and its arguments."
+            }
+          },
+          "required": [
+            "args"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "plan",
+        "description": "Your working plan for a task of several steps: a title, a goal and numbered steps. Give only what changes: a step with its number changes it (or remove: true takes it out); one without a number is added at the end; clear: true starts again. Each step says what done means in check (a command whose success shows it, such as `cargo test -p parser`, or what to look at). Mark a step doing as you start it and done when it is: a step whose check is a command is done only once that command passed with run_shell since the step began. One step is doing at a time. depends_on names the steps it waits for. The plan is shown to the person, kept with the session and said again after a compaction. Call it with nothing to read the plan.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "goal": {
+              "type": "string",
+              "description": "What the whole plan achieves."
+            },
+            "clear": {
+              "type": "boolean",
+              "description": "Start again from nothing."
+            },
+            "steps": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "number": {
+                    "type": "integer",
+                    "description": "The step to change; leave out to add one."
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "todo",
+                      "doing",
+                      "blocked",
+                      "done"
+                    ]
+                  },
+                  "check": {
+                    "type": "string",
+                    "description": "What done means: a command, or what to look at."
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "symbols": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "The functions, types or classes it changes."
+                  },
+                  "depends_on": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  },
+                  "notes": {
+                    "type": "string"
+                  },
+                  "remove": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "code_search",
+        "description": "Searches the project's code index by words: the symbols (functions, classes, types, headings) whose names or signatures have them, and the files that use them. Faster than grep for finding where something is; paths are relative to the project's root.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "Words or a name: `run tools`, `RunToolsAsync`, `rta` (its initials)."
+            },
+            "limit": {
+              "type": "integer",
+              "description": "How many symbols and files at most (20 when not given)."
+            }
+          },
+          "required": [
+            "query"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "code_symbol",
+        "description": "Finds a symbol by its name in the project's code index: where it is declared (file and lines), its kind, signature and doc line, and the files that use its name. Read its lines with read_file.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Its name, or its qualified name: `RunToolsAsync`, `Runner.RunToolsAsync`, `car::Car::go`."
+            }
+          },
+          "required": [
+            "name"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "code_outline",
+        "description": "Gives a file's outline from the project's code index: what it imports and its declarations (kind, name, lines, signature, doc line), nested as in the file. Cheaper than reading the whole file to see its shape.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "The file, relative to the working directory."
+            }
+          },
+          "required": [
+            "path"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "vm_list",
+        "description": "Lists the virtual machines of the hypervisors installed here, and whether each runs (VMware lists only the running ones).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "hypervisor": {
+              "type": "string",
+              "enum": [
+                "virtualbox",
+                "vmware",
+                "libvirt",
+                "hyperv"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "vm_power",
+        "description": "Starts a virtual machine (without a window), shuts it down, turns it off at once, resets, pauses or resumes it.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "vm": {
+              "type": "string",
+              "description": "The machine: its name (VirtualBox, libvirt, Hyper-V) or its .vmx file (VMware)."
+            },
+            "hypervisor": {
+              "type": "string",
+              "enum": [
+                "virtualbox",
+                "vmware",
+                "libvirt",
+                "hyperv"
+              ],
+              "description": "Only when more than one is installed: the first found is used otherwise."
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "start",
+                "shutdown",
+                "off",
+                "reset",
+                "pause",
+                "resume"
+              ]
+            }
+          },
+          "required": [
+            "vm",
+            "action"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "vm_snapshot",
+        "description": "Lists a virtual machine's snapshots, takes one, restores one (VirtualBox: the machine must be off) or deletes one.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "vm": {
+              "type": "string",
+              "description": "The machine: its name (VirtualBox, libvirt, Hyper-V) or its .vmx file (VMware)."
+            },
+            "hypervisor": {
+              "type": "string",
+              "enum": [
+                "virtualbox",
+                "vmware",
+                "libvirt",
+                "hyperv"
+              ],
+              "description": "Only when more than one is installed: the first found is used otherwise."
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "list",
+                "take",
+                "restore",
+                "delete"
+              ]
+            },
+            "name": {
+              "type": "string",
+              "description": "The snapshot (not for list)."
+            }
+          },
+          "required": [
+            "vm",
+            "action"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "vm_screenshot",
+        "description": "Saves a running virtual machine's screen as a picture in .code-arena/vm, and says where.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "vm": {
+              "type": "string",
+              "description": "The machine: its name (VirtualBox, libvirt, Hyper-V) or its .vmx file (VMware)."
+            },
+            "hypervisor": {
+              "type": "string",
+              "enum": [
+                "virtualbox",
+                "vmware",
+                "libvirt",
+                "hyperv"
+              ],
+              "description": "Only when more than one is installed: the first found is used otherwise."
+            }
+          },
+          "required": [
+            "vm"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "vm_run",
+        "description": "Runs a command in a running virtual machine's guest, through its shell (/bin/sh, or cmd.exe on Windows; PowerShell on Hyper-V), and gives its output and exit code. The guest's user and password are asked of the person when needed: never ask for them or pass them.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "vm": {
+              "type": "string",
+              "description": "The machine: its name (VirtualBox, libvirt, Hyper-V) or its .vmx file (VMware)."
+            },
+            "hypervisor": {
+              "type": "string",
+              "enum": [
+                "virtualbox",
+                "vmware",
+                "libvirt",
+                "hyperv"
+              ],
+              "description": "Only when more than one is installed: the first found is used otherwise."
+            },
+            "command": {
+              "type": "string",
+              "description": "The command line, as the guest's shell reads it."
+            },
+            "os": {
+              "type": "string",
+              "enum": [
+                "linux",
+                "windows"
+              ],
+              "description": "The guest's system (linux when not said)."
+            }
+          },
+          "required": [
+            "vm",
+            "command"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "vm_copy",
+        "description": "Copies a file into a running virtual machine's guest, or out of it into the workspace (into .code-arena/vm/VM when no folder is said). The file keeps its name in the folder it goes to.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "vm": {
+              "type": "string",
+              "description": "The machine: its name (VirtualBox, libvirt, Hyper-V) or its .vmx file (VMware)."
+            },
+            "hypervisor": {
+              "type": "string",
+              "enum": [
+                "virtualbox",
+                "vmware",
+                "libvirt",
+                "hyperv"
+              ],
+              "description": "Only when more than one is installed: the first found is used otherwise."
+            },
+            "direction": {
+              "type": "string",
+              "enum": [
+                "in",
+                "out"
+              ],
+              "description": "in: from the workspace into the guest; out: from the guest."
+            },
+            "from": {
+              "type": "string",
+              "description": "The file: in the workspace (in), or in the guest (out)."
+            },
+            "to": {
+              "type": "string",
+              "description": "The folder it goes into: in the guest (in), or in the workspace (out)."
+            }
+          },
+          "required": [
+            "vm",
+            "direction",
+            "from"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "vm_test",
+        "description": "Tests in a virtual machine in one go: restores the snapshot (when given), starts the machine, waits for its guest, copies the files in, runs the command, brings back the files and the screen into .code-arena/vm, then puts the machine back at the snapshot.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "vm": {
+              "type": "string",
+              "description": "The machine: its name (VirtualBox, libvirt, Hyper-V) or its .vmx file (VMware)."
+            },
+            "hypervisor": {
+              "type": "string",
+              "enum": [
+                "virtualbox",
+                "vmware",
+                "libvirt",
+                "hyperv"
+              ],
+              "description": "Only when more than one is installed: the first found is used otherwise."
+            },
+            "snapshot": {
+              "type": "string",
+              "description": "The clean snapshot to start from and go back to."
+            },
+            "copy_in": {
+              "type": "array",
+              "description": "Files of the workspace to copy in first.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string",
+                    "description": "The guest's folder."
+                  }
+                },
+                "required": [
+                  "from",
+                  "to"
+                ]
+              }
+            },
+            "command": {
+              "type": "string",
+              "description": "What to run in the guest."
+            },
+            "os": {
+              "type": "string",
+              "enum": [
+                "linux",
+                "windows"
+              ]
+            },
+            "copy_out": {
+              "type": "array",
+              "description": "The guest's files (logs) to bring back.",
+              "items": {
+                "type": "string"
+              }
+            },
+            "screenshot": {
+              "type": "boolean",
+              "description": "Bring back the screen after the command (true when not said)."
+            },
+            "keep": {
+              "type": "boolean",
+              "description": "Leave the machine as the test left it instead of going back to the snapshot."
+            }
+          },
+          "required": [
+            "vm",
+            "command"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "read_result",
+        "description": "Reads a tool result kept aside (r1, r2…: a result too long for the window, or cleared from it): from a line, so many lines, or the lines that hold some text.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "The result's name: r1, r2…"
+            },
+            "from": {
+              "type": "integer",
+              "description": "The first line to give (or to look from), from 1."
+            },
+            "lines": {
+              "type": "integer",
+              "description": "How many lines (200 when not given)."
+            },
+            "find": {
+              "type": "string",
+              "description": "Gives only the lines that hold this text, with their numbers."
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "session_search",
+        "description": "Finds messages of this session that hold every word given, also those a compaction summarized: their numbers (#N) and a line of each. session_read reads them word for word.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "words": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "words"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "session_read",
+        "description": "Reads messages of this session word for word, by their numbers (#N from session_search; up to 20).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "numbers": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            }
+          },
+          "required": [
+            "numbers"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "search_sessions",
+        "description": "Finds what was said in this folder's earlier sessions: the messages that hold every word given.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "words": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "words"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "skill",
+        "description": "Loads a skill's instructions by its name (the skills are listed in the system prompt); with `file`, one of the files beside its SKILL.md.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "file": {
+              "type": "string",
+              "description": "A file beside SKILL.md, by its path in the skill's folder."
+            }
+          },
+          "required": [
+            "name"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "remember_project",
+        "description": "Keep something in the project's long memory (.remember/, in the repository), which every later session reads at its start: add to a section of MEMORY.md (or of a topic file), or replace the section when what it says is out of date. For how to build, test and run; conventions; decisions and why; where the work stands and what is next; lessons. Short facts about the person go to remember instead.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "section": {
+              "type": "string",
+              "description": "The section's heading, e.g. \"How to build, test and run\", \"Decisions\", \"State and next steps\", \"Lessons\"."
+            },
+            "text": {
+              "type": "string",
+              "description": "What to keep: facts, in Markdown."
+            },
+            "file": {
+              "type": "string",
+              "description": "A topic file inside .remember/ (default MEMORY.md), e.g. architecture.md."
+            },
+            "replace": {
+              "type": "boolean",
+              "description": "Replace the section (what it says is out of date) instead of adding to it."
+            }
+          },
+          "required": [
+            "section",
+            "text"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "skill_save",
+        "description": "Keep a way of doing a task as a skill, to do it the same way next time: after working out a procedure worth repeating (several steps: how to release, how to add an endpoint here, how to debug this kind of failure), or a better version of a skill that went wrong. Instructions to an assistant, general enough to reuse (no one-off details). For this project (its .code-arena/skills/, in the repository), or for the person (their skills in Arena, for every project and the web chat).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Its slash name: lowercase letters, digits and dashes (e.g. release-a-version)."
+            },
+            "description": {
+              "type": "string",
+              "description": "When to use it, in a sentence: the model reads it to choose the skill."
+            },
+            "instructions": {
+              "type": "string",
+              "description": "The steps, as instructions to an assistant."
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "project",
+                "person"
+              ],
+              "description": "project (default): this repository's; person: the person's, everywhere."
+            },
+            "why": {
+              "type": "string",
+              "description": "What it was learned from, or what was wrong with the version before."
+            }
+          },
+          "required": [
+            "name",
+            "description",
+            "instructions"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "remember",
+        "description": "Keep something for later sessions: about this project (how to build or test it, a convention, a decision and why, a lesson from something that went wrong), or about the person (a preference for every project, with scope person). One or two short sentences each; not secrets, not what is in the code already. The person sees it and can edit or forget it (/memory, and Memory in Arena).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "memory": {
+              "type": "string",
+              "description": "One or two sentences, as they should be read in a later session."
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "project",
+                "person"
+              ],
+              "description": "project (the default): this project only; person: every project."
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "preference",
+                "fact",
+                "decision",
+                "howto",
+                "lesson"
+              ],
+              "description": "preference (how the person likes things), fact (the default), decision (and why), howto (how something is done here), lesson (what went wrong once, or what the person corrected)."
+            }
+          },
+          "required": [
+            "memory"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "recall",
+        "description": "Search what is remembered (the person's, this project's and the company's memories) for what bears on a question, when what came with the message is not enough: the nearest by meaning.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "What to look for, in a few words or a question."
+            }
+          },
+          "required": [
+            "query"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "search_history",
+        "description": "Find the person's past chats and Code Arena sessions (on every machine, and in the web chat) by what they were about: what was asked, done and decided, the nearest first, each with its id. For \"as we decided last month\" or \"the script from that session\".",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "What the earlier work was about, in a few words or a question."
+            }
+          },
+          "required": [
+            "query"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "open_chat",
+        "description": "Read one of the person's past chats or sessions, by the id search_history gave: its digest, and with query the messages that hold those words (with their numbers), or with from (and to) its messages by number.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "chat": {
+              "type": "string",
+              "description": "The chat's id, as search_history gives it."
+            },
+            "query": {
+              "type": "string",
+              "description": "Words to find in it (optional)."
+            },
+            "from": {
+              "type": "integer",
+              "description": "The first message to read, by number (optional)."
+            },
+            "to": {
+              "type": "integer",
+              "description": "The last (optional)."
+            }
+          },
+          "required": [
+            "chat"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "checklist_check",
+        "description": "Ticks an item of the checklist the person turned on in this session (or takes the tick back), with how it was done or checked.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "item": {
+              "type": "integer",
+              "description": "The item's number (1 is the first)."
+            },
+            "done": {
+              "type": "boolean",
+              "description": "false takes the tick back (default true)."
+            },
+            "note": {
+              "type": "string",
+              "description": "How it was done or checked, or why it does not apply: short, concrete."
+            }
+          },
+          "required": [
+            "item",
+            "note"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "goal_check",
+        "description": "Writes down how the goal the person set will be checked, before you work on it: a command that succeeds only when the goal is met (the tests, a build: its exit code decides), or a condition a fresh reader can judge from the files. Code Arena runs the check after each of your turns, and carries on until it passes.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "command",
+                "condition"
+              ]
+            },
+            "text": {
+              "type": "string",
+              "description": "The command, or the condition in words."
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "task",
+        "description": "Hands a piece of work to a sub-agent, which works in a context of its own and reports back: to search or read widely without filling your window, to review, or to do independent parts at once (several task calls in one answer run together). Give it all it needs in prompt: it does not see this conversation. Its report is what it says at the end. The sub-agents there are (by agent; none: a general one): reviewer: Reviews a change for bugs and risks, reading only; changes nothing..",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": "string",
+              "description": "What it does, in a few words (shown to the person)."
+            },
+            "prompt": {
+              "type": "string",
+              "description": "The task, whole: what to do, where, and what to report."
+            },
+            "agent": {
+              "type": "string",
+              "description": "Which sub-agent (leave out for a general one)."
+            }
+          },
+          "required": [
+            "description",
+            "prompt"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "run_steps",
+        "description": "Runs 2 to 4 steps of your plan at once, those that wait for nothing not done: a step with no files to change goes to a read-only sub-agent; one with files goes to a worker in a git worktree of its own (a copy of the project), which edits there and runs only its step's check, and its change is merged into the project once that check passed (a check of plain words is not run; shell text that is no command here blocks its step). Each step ends done or blocked, with why. Steps that change files run at once only in auto-edit or yolo mode, and their checks run only as a command would: where one would ask, the person is asked once for all of them, and a step whose check is refused is blocked. One call runs at a time.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "steps": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              },
+              "description": "The steps' numbers."
+            }
+          },
+          "required": [
+            "steps"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "run_code",
+        "description": "Run Python in this chat's own interpreter, as a notebook does: variables, imports and data stay from one call to the next (fresh: true starts anew; safe and full runs each have their own). It is the project's .venv when it has one. What it prints comes back, with a last expression's value, an error with its line, and the plots it makes (matplotlib).\n\nA safe run (safe: true; here a call is safe unless it says) reaches no network, writes only in this session's scratch folder (its working folder, home and temporary folder), reads the project read-only and the interpreter's files but nothing else of the person's, calls no tools, and is held to at most 1024 MiB, 120 s of CPU, files of 100 MiB, 64 processes, 256 open files, its scratch folder to 1024 MiB. On Linux it is bubblewrap: where bubblewrap is not installed a safe run is refused, and says how to install it. Use it to compute and explore data.\n\nA full run (safe: false) asks the person first. It runs in the working directory and the session's sandbox, and `import arena` calls this session's tools as functions: arena.tools.search(\"words\") lists them, help(...) tells one's parameters, each call (keyword arguments) returns the tool's result (a dict or list when JSON) or raises arena.ToolError. Each is checked as a direct call is; at most 100 in one run. Ask for a full run only to write the project, reach the network, or make many tool calls whose results you only filter or join. Print only what you need.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "description": "The code to run; print() what you need, or end with the expression to show."
+            },
+            "safe": {
+              "type": "boolean",
+              "description": "true: a safe run (no network, writes only in the scratch folder, no tools); false: a full run, which asks first. Default here: true."
+            },
+            "fresh": {
+              "type": "boolean",
+              "description": "Start a new interpreter first: what the earlier calls made is gone."
+            },
+            "timeout_seconds": {
+              "type": "integer",
+              "description": "Stop it after this long (default 120, at most 600): the interpreter is stopped, and its variables with it."
+            }
+          },
+          "required": [
+            "code"
+          ]
+        }
+      }
+    }
+  ]
+}

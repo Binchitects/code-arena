@@ -1,0 +1,228 @@
+//! What the first request of a session costs, as the real binary sends it: the system message, the tool block (as
+//! compact JSON), their sum, the number of tools and the skills note, each within a ceiling of its own. The
+//! ceilings are the sizes at the head they were set from, plus 5%, so a lane that makes the prefix smaller passes
+//! untouched and one that makes a part grow more than 5% fails here: raise a ceiling on purpose, or say it in
+//! fewer words. Run with `--nocapture` to print the sizes.
+//!
+//! A fake `virsh` is put first on the PATH, so the VM tools are sent as they are on a machine with a hypervisor
+//! (the biggest prefix a person has), whatever the machine the test runs on.
+
+use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
+
+use serde_json::{Value, json};
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// The sizes at the head these ceilings were set from (v0.9.0 plus the diagnostics source), before the 5%.
+const SYSTEM_AT_HEAD: usize = 10_515;
+const TOOLS_AT_HEAD: usize = 26_035;
+const SKILLS_AT_HEAD: usize = 8_760;
+const TOOL_COUNT_AT_HEAD: usize = 37;
+
+/// Each tool's definition as sent (compact JSON), at the head.
+const TOOL_AT_HEAD: &[(&str, usize)] = &[
+    ("read_file", 604),
+    ("write_file", 723),
+    ("edit_file", 717),
+    ("list_dir", 344),
+    ("glob", 456),
+    ("grep", 698),
+    ("run_shell", 940),
+    ("command_output", 331),
+    ("stop_command", 276),
+    ("git", 410),
+    ("plan", 1615),
+    ("code_search", 597),
+    ("code_symbol", 459),
+    ("code_outline", 432),
+    ("vm_list", 314),
+    ("vm_power", 626),
+    ("vm_snapshot", 685),
+    ("vm_screenshot", 513),
+    ("vm_run", 892),
+    ("vm_copy", 955),
+    ("vm_test", 1471),
+    ("read_result", 636),
+    ("session_search", 338),
+    ("session_read", 292),
+    ("search_sessions", 262),
+    ("skill", 392),
+    ("remember_project", 1016),
+    ("skill_save", 1227),
+    ("remember", 1039),
+    ("recall", 406),
+    ("search_history", 503),
+    ("open_chat", 653),
+    ("checklist_check", 547),
+    ("goal_check", 593),
+    ("task", 916),
+    ("run_steps", 942),
+    ("run_code", 2177),
+];
+
+/// Head plus 5%.
+const fn ceiling(at_head: usize) -> usize {
+    at_head + at_head / 20
+}
+
+/// The parts of a first request, in bytes.
+#[derive(Debug)]
+struct Parts {
+    system: usize,
+    tools: usize,
+    tool_count: usize,
+    skills: usize,
+    /// Each tool's definition, by name.
+    each: Vec<(String, usize)>,
+}
+
+fn parts(body: &Value) -> Parts {
+    let messages = body["messages"].as_array().expect("messages");
+    let system = messages.iter().find(|m| m["role"] == "system").expect("a system message");
+    let text = match &system["content"] {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    let tools = body["tools"].as_array().cloned().unwrap_or_default();
+    let skills = text.find("Skills: ways of doing tasks").map_or(0, |at| {
+        let rest = &text[at..];
+        rest.find("\n\n").or_else(|| rest.find("\n<environment>")).map_or(rest.len(), |end| end + 1)
+    });
+    Parts {
+        system: text.len(),
+        tools: serde_json::to_vec(&Value::Array(tools.clone())).expect("json").len(),
+        tool_count: tools.len(),
+        skills,
+        each: tools
+            .iter()
+            .map(|t| {
+                (t["function"]["name"].as_str().unwrap_or("?").to_string(), serde_json::to_vec(t).expect("json").len())
+            })
+            .collect(),
+    }
+}
+
+/// What is over its ceiling (a tool that is no more, or a new one with no figure, is not: they change the totals).
+fn over(p: &Parts) -> Vec<String> {
+    let mut over = Vec::new();
+    let mut check = |what: &str, bytes: usize, at_head: usize| {
+        if bytes > ceiling(at_head) {
+            over.push(format!("{what} is {bytes} B, over {} (the head's {at_head} + 5%)", ceiling(at_head)));
+        }
+    };
+    check("the system message", p.system, SYSTEM_AT_HEAD);
+    check("the tool block", p.tools, TOOLS_AT_HEAD);
+    check("the skills note", p.skills, SKILLS_AT_HEAD);
+    check("system and tools together", p.system + p.tools, SYSTEM_AT_HEAD + TOOLS_AT_HEAD);
+    for (name, bytes) in &p.each {
+        if let Some((_, at_head)) = TOOL_AT_HEAD.iter().find(|(n, _)| n == name) {
+            check(&format!("the tool {name}"), *bytes, *at_head);
+        }
+    }
+    if p.tool_count > TOOL_COUNT_AT_HEAD {
+        over.push(format!("{} tools, over the head's {TOOL_COUNT_AT_HEAD}", p.tool_count));
+    }
+    over
+}
+
+/// The first request body the program sends for `-p hi`, with a hypervisor on the PATH.
+async fn first_request() -> Value {
+    let gateway = MockServer::start().await;
+    let answer = format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        json!({"choices": [{"delta": {"content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+    );
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(answer),
+        )
+        .mount(&gateway)
+        .await;
+
+    let home = tempfile::tempdir().expect("home");
+    let project = tempfile::tempdir().expect("project");
+    std::fs::create_dir(project.path().join(".git")).expect("a repository");
+    let bin = tempfile::tempdir().expect("bin");
+    let virsh = bin.path().join("virsh");
+    std::fs::write(&virsh, "#!/bin/sh\nexit 0\n").expect("virsh");
+    std::fs::set_permissions(&virsh, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let path_var = format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap_or_default());
+
+    let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
+    c.env("CODE_ARENA_HOME", home.path()).env("NO_COLOR", "1").env("NO_PROXY", "127.0.0.1,localhost");
+    for v in ["ARENA_URL", "ARENA_API_KEY", "ARENA_GATEWAY_URL", "ARENA_MCP_URL", "ARENA_MODEL", "CODE_ARENA_MODE"] {
+        c.env_remove(v);
+    }
+    let out = c
+        .args(["-p", "hi", "--output", "json", "-C"])
+        .arg(project.path())
+        .env("PATH", path_var)
+        .env("ARENA_URL", "https://arena.example")
+        .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_GATEWAY_URL", gateway.uri())
+        .env("ARENA_MODEL", "qwen")
+        .output()
+        .expect("runs");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let seen = gateway.received_requests().await.expect("requests");
+    let first = seen.iter().find(|r| r.url.path() == "/v1/chat/completions").expect("a chat request");
+    let body: Value = serde_json::from_slice(&first.body).expect("a json body");
+    // A captured request for scripts/quality/prefix_breakdown.py (set FIRST_REQUEST_OUT to a file).
+    if let Ok(dest) = std::env::var("FIRST_REQUEST_OUT") {
+        std::fs::write(dest, serde_json::to_vec_pretty(&body).expect("json")).expect("written");
+    }
+    body
+}
+
+#[tokio::test]
+async fn the_first_request_stays_within_its_byte_ceilings() {
+    let body = first_request().await;
+    let p = parts(&body);
+    println!(
+        "first request: system {} B, tools {} B ({} tools), together {} B, skills note {} B",
+        p.system,
+        p.tools,
+        p.tool_count,
+        p.system + p.tools,
+        p.skills
+    );
+    println!(
+        "ceilings:      system {} B, tools {} B ({} tools), together {} B, skills note {} B",
+        ceiling(SYSTEM_AT_HEAD),
+        ceiling(TOOLS_AT_HEAD),
+        TOOL_COUNT_AT_HEAD,
+        ceiling(SYSTEM_AT_HEAD + TOOLS_AT_HEAD),
+        ceiling(SKILLS_AT_HEAD)
+    );
+    let over = over(&p);
+    assert!(over.is_empty(), "{}", over.join("\n"));
+}
+
+#[test]
+fn a_tool_or_the_skills_note_that_grows_more_than_five_percent_fails() {
+    let head = Parts {
+        system: SYSTEM_AT_HEAD,
+        tools: TOOLS_AT_HEAD,
+        tool_count: TOOL_COUNT_AT_HEAD,
+        skills: SKILLS_AT_HEAD,
+        each: TOOL_AT_HEAD.iter().map(|(n, b)| (n.to_string(), *b)).collect(),
+    };
+    assert!(over(&head).is_empty());
+    assert_eq!(ceiling(10_000), 10_500);
+
+    // Exactly 5% passes, one byte more fails.
+    let mut grown = Parts { skills: ceiling(SKILLS_AT_HEAD), ..head };
+    assert!(over(&grown).is_empty());
+    grown.skills += 1;
+    assert_eq!(over(&grown).len(), 1, "{:?}", over(&grown));
+    assert!(over(&grown)[0].contains("skills note"));
+
+    // One tool 6% bigger fails on its own, though the block's total (a single tool is small) stays inside.
+    let mut grown = Parts { each: TOOL_AT_HEAD.iter().map(|(n, b)| (n.to_string(), *b)).collect(), ..grown };
+    grown.skills = SKILLS_AT_HEAD;
+    grown.each[0].1 = 604 * 106 / 100;
+    let said = over(&grown);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("read_file"), "{said:?}");
+}
