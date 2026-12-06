@@ -950,8 +950,6 @@ fn choose_session(app: &App, opts: &Opts) -> anyhow::Result<Resume> {
     }
 }
 
-/// Runs one of the chat's commands; false when it is none of them (it goes to the model as typed). The IDE runs
-/// it too, with a `ui` that collects what it says.
 /// A plan an earlier session of this folder left unfinished, offered while this session has none of its own: at the
 /// start, and in the session `/new`, `/fork` or `/resume` moves to (the one left is no longer held here).
 fn offer_plan_left(p: &Prepared, ui: Ui) {
@@ -960,6 +958,8 @@ fn offer_plan_left(p: &Prepared, ui: Ui) {
     }
 }
 
+/// Runs one of the chat's commands; false when it is none of them (it goes to the model as typed). The IDE runs
+/// it too, with a `ui` that collects what it says.
 pub(crate) async fn command(
     line: &str,
     p: &mut Prepared,
