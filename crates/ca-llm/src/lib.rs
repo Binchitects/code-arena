@@ -2,9 +2,11 @@
 
 pub mod fim;
 mod gateway;
+pub mod limits;
 pub mod overflow;
 pub mod providers;
 mod sse;
+mod textcalls;
 pub mod types;
 
 pub use gateway::{Gateway, LlmError, ModelInfo};

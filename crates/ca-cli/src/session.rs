@@ -1931,6 +1931,40 @@ pub fn rewind_to(p: &mut Prepared, n: usize, code: bool, chat: bool) -> anyhow::
 mod tests {
     use super::*;
 
+    /// The gate's lever (`scripts/quality/gate.py`): an `engine-windows.json` entry for a model, made with the
+    /// window the list says, still shortens the window when the list says it from the known-windows table.
+    #[test]
+    fn a_forced_engine_window_still_beats_a_window_known_from_the_table() {
+        let dir = tempfile::tempdir().expect("temp");
+        let app = App {
+            paths: ca_core::Paths::resolve(Some(dir.path().to_path_buf()), None, None),
+            settings: ca_settings::Settings::defaults(ca_settings::Env::default()),
+            connection: ca_settings::Connection::default(),
+            ui: crate::ui::Ui::new(false, true),
+            home: None,
+        };
+        let gateway = ca_llm::Gateway::standalone(vec![], None).expect("gateway");
+        let table = ca_llm::limits::known("qwen3-max").expect("known");
+        let listed = vec![ca_llm::ModelInfo {
+            id: "dash:qwen3-max".into(),
+            context: Some(table.context),
+            max_output: table.max_output,
+            ..Default::default()
+        }];
+        let (window, said) = window_for(&app, &gateway, "dash:qwen3-max", &listed, None);
+        assert_eq!((window.size, said.0), (262_144, 262_144), "the table's window, as the list says it");
+        // What the gate writes for a window of 16384: the window the list said, and what the engine holds.
+        std::fs::create_dir_all(&app.paths.data).expect("data");
+        std::fs::write(windows_file(&app), json!({said.1.clone(): {"said": 262_144, "holds": 16_384}}).to_string())
+            .expect("record");
+        let (forced, _) = window_for(&app, &gateway, "dash:qwen3-max", &listed, None);
+        assert_eq!(forced.size, 16_384);
+        // A record made for another window the list said is not used.
+        std::fs::write(windows_file(&app), json!({said.1: {"said": 32_768, "holds": 16_384}}).to_string())
+            .expect("record");
+        assert_eq!(window_for(&app, &gateway, "dash:qwen3-max", &listed, None).0.size, 262_144);
+    }
+
     #[test]
     fn a_plan_left_is_offered_unfinished_from_a_session_not_open_and_not_set_aside() {
         let store = Store::in_memory().expect("store");

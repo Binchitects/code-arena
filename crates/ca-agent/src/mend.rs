@@ -71,6 +71,19 @@ pub fn mend(name: &str, arguments: &str, tools: &[(String, Value)]) -> Result<Me
         .map_err(|why| Unmendable(format!("{tool}'s arguments are not JSON ({why}). {}", describe(&tool, schema))))?;
     if let Value::Object(map) = &mut args {
         rename_and_type(map, schema, &mut notes);
+        // A string that ended at a quote inside the code leaves the rest of the code as arguments of its own: the call
+        // would run with a cut value, so it is refused with where it went wrong.
+        if notes.iter().any(|n| n == QUOTED)
+            && let Some(props) = schema.get("properties").and_then(Value::as_object)
+            && let Some(stray) = map.keys().find(|k| !props.contains_key(*k))
+        {
+            let at = arguments.find(&format!("\"{stray}\"")).unwrap_or(0);
+            return Err(Unmendable(format!(
+                "{tool}'s arguments are not JSON (a quote inside a string, which should be written \\\", ended it, and the rest was read as an argument named {stray}, which {tool} does not take; around: {}). {}",
+                around_at(arguments, at, 100),
+                describe(&tool, schema)
+            )));
+        }
         let missing: Vec<&str> = schema
             .get("required")
             .and_then(Value::as_array)
@@ -155,13 +168,20 @@ pub fn parse_args(text: &str, notes: &mut Vec<String>) -> Result<Value, String> 
             return Ok(unwrap_string(v, notes));
         }
     }
-    let repaired = repair(&s);
+    let (repaired, quoted) = repair(&s);
     match serde_json::from_str::<Value>(&repaired) {
         Ok(v) => {
             notes.push("arguments that were not quite JSON".into());
+            if quoted {
+                notes.push(QUOTED.into());
+            }
             Ok(unwrap_string(v, notes))
         }
-        Err(e) => Err(e.to_string()),
+        Err(e) => {
+            // Where it went wrong in what the model wrote, not in what was mended of it.
+            let e = serde_json::from_str::<Value>(&s).err().unwrap_or(e);
+            Err(format!("{e}, around: {}", around(&s, e.line(), e.column(), 100)))
+        }
     }
 }
 
@@ -176,11 +196,19 @@ fn unwrap_string(v: Value, notes: &mut Vec<String>) -> Value {
     v
 }
 
-fn repair(s: &str) -> String {
+/// The note of a repair that kept a `"` inside a string, where a string that ends there and one that goes on read the
+/// same to a parser: `mend` checks the result against the tool's parameters before it runs.
+const QUOTED: &str = "a quote inside a string";
+
+/// The text as JSON, and whether a `"` inside a double-quoted string was kept in it.
+fn repair(s: &str) -> (String, bool) {
     let mut out = String::with_capacity(s.len() + 8);
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
     let mut in_str: Option<char> = None;
+    // Whether the string being read is a key of an object.
+    let mut key_pos = false;
+    let mut quoted = false;
     let mut stack: Vec<char> = Vec::new();
     while i < chars.len() {
         let c = chars[i];
@@ -191,10 +219,11 @@ fn repair(s: &str) -> String {
                 i += 2;
                 continue;
             }
-            if c == q {
+            if c == q && (q == '\'' || continues(&chars, i, stack.last().copied(), key_pos)) {
                 in_str = None;
                 out.push('"');
             } else if c == '"' {
+                quoted |= q == '"';
                 out.push_str("\\\"");
             } else if c == '\n' {
                 out.push_str("\\n");
@@ -211,6 +240,8 @@ fn repair(s: &str) -> String {
         match c {
             '"' | '\'' => {
                 in_str = Some(c);
+                // A key opens after `{` or `,` inside an object.
+                key_pos = stack.last() == Some(&'}') && matches!(out.trim_end().chars().last(), Some('{' | ','));
                 out.push('"');
             }
             '{' => {
@@ -256,7 +287,68 @@ fn repair(s: &str) -> String {
     while let Some(close) = stack.pop() {
         out.push(close);
     }
-    out
+    (out, quoted)
+}
+
+/// Whether the `"` at `at`, inside a double-quoted string, ends it: what follows reads as JSON going on. Code is the
+/// usual argument with raw quotes (`print("a, b")`), and a quote that is not followed so is the string's own.
+/// The quote ends the string when followed (white space aside) by the end of the text; by `}` or `]` which is itself
+/// at the end or followed by a closer or a comma; by `:` when the string is a key; or by `,` and then the next
+/// member (`"key":` in an object, a value in an array).
+fn continues(chars: &[char], at: usize, container: Option<char>, key: bool) -> bool {
+    let skip = |mut j: usize| {
+        while chars.get(j).is_some_and(|c| c.is_whitespace()) {
+            j += 1;
+        }
+        j
+    };
+    let j = skip(at + 1);
+    match chars.get(j) {
+        None => true,
+        Some('}' | ']') => chars.get(skip(j + 1)).is_none_or(|c| matches!(c, '}' | ']' | ',')),
+        Some(':') => key,
+        Some(',') => {
+            let k = skip(j + 1);
+            match (container, chars.get(k)) {
+                (_, None) => true,
+                (Some('}'), Some('"')) => {
+                    // `"key":` as a key is written: short, one line, then the colon.
+                    let rest = &chars[k + 1..];
+                    let end = rest.iter().take(65).position(|c| *c == '"' || *c == '\n');
+                    end.is_some_and(|e| {
+                        rest[e] == '"' && rest[e + 1..].iter().find(|c| !c.is_whitespace()) == Some(&':')
+                    })
+                }
+                (Some(']'), Some(c)) => {
+                    matches!(c, '"' | '{' | '[' | '-' | 't' | 'f' | 'n' | 'T' | 'F' | 'N') || c.is_ascii_digit()
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// `text`'s `limit` characters on each side of line `line`, column `column` (a JSON parser's position, 1-based).
+fn around(text: &str, line: usize, column: usize, limit: usize) -> String {
+    let mut at = 0;
+    for (n, l) in text.split_inclusive('\n').enumerate() {
+        if n + 1 == line {
+            at += l.char_indices().nth(column.saturating_sub(1)).map_or(l.len(), |(b, _)| b);
+            break;
+        }
+        at += l.len();
+    }
+    around_at(text, at, limit)
+}
+
+/// `text`'s `limit` characters on each side of the byte `at`, which is marked.
+fn around_at(text: &str, at: usize, limit: usize) -> String {
+    let at = at.min(text.len());
+    let before: Vec<char> = text[..at].chars().rev().take(limit).collect();
+    let before: String = before.into_iter().rev().collect();
+    let after: String = text[at..].chars().take(limit).collect();
+    format!("{before}⟨here⟩{after}")
 }
 
 fn rename_and_type(map: &mut Map<String, Value>, schema: &Value, notes: &mut Vec<String>) {
@@ -393,6 +485,97 @@ mod tests {
         assert_eq!(parse_args("{\"command\": \"echo a\nb\"", &mut n).expect("ok"), json!({"command": "echo a\nb"}));
         assert_eq!(parse_args(r#""{\"path\": \"a\"}""#, &mut n).expect("ok"), json!({"path": "a"}));
         assert_eq!(parse_args("", &mut n).expect("ok"), json!({}));
+    }
+
+    fn mended_args(text: &str) -> Value {
+        parse_args(text, &mut vec![]).unwrap_or_else(|e| panic!("{text}: {e}"))
+    }
+
+    #[test]
+    fn quotes_inside_code_stay_inside_the_string() {
+        // Python's print("a, b"), a quote followed by ', 1', a JS template.
+        assert_eq!(
+            mended_args(r#"{"path": "a.py", "content": "print("a, b")\nx = f("a", 1)\n"}"#),
+            json!({"path": "a.py", "content": "print(\"a, b\")\nx = f(\"a\", 1)\n"})
+        );
+        assert_eq!(
+            mended_args(r#"{"content": "const s = `<a href="${u}">${n}</a>`;"}"#),
+            json!({"content": "const s = `<a href=\"${u}\">${n}</a>`;"})
+        );
+        assert_eq!(mended_args(r#"{"content": "say "hi" now"}"#), json!({"content": "say \"hi\" now"}));
+        // Two arguments, the first holds quotes.
+        assert_eq!(
+            mended_args(r#"{"old_string": "x = "a"", "new_string": "x = "b""}"#),
+            json!({"old_string": "x = \"a\"", "new_string": "x = \"b\""})
+        );
+        // Braces, a key shape and a closer in code.
+        assert_eq!(
+            mended_args(r#"{"content": "d = {"a": 1, "b": [1, 2]}\nif (x) { y("}") }"}"#),
+            json!({"content": "d = {\"a\": 1, \"b\": [1, 2]}\nif (x) { y(\"}\") }"})
+        );
+        // Nested braces in code with no quotes at all.
+        assert_eq!(
+            mended_args(r#"{"content": "fn f() { if a { b() } }"}"#),
+            json!({"content": "fn f() { if a { b() } }"})
+        );
+    }
+
+    #[test]
+    fn json_that_is_right_is_left_alone_by_the_quote_rule() {
+        // Valid JSON never reaches the repair; the repair of a nearly valid one keeps its structure.
+        assert_eq!(
+            mended_args(r#"{"a": "x", "b": ["p", "q"], "c": {"d": "e"}, "f": 1, 'g': True}"#),
+            json!({"a": "x", "b": ["p", "q"], "c": {"d": "e"}, "f": 1, "g": true})
+        );
+        assert_eq!(mended_args("{\"files\": [\"a\", \"b\"],}"), json!({"files": ["a", "b"]}));
+        assert_eq!(mended_args("{\"a\": \"x\"\n,\n\"b\": \"y\"\n}"), json!({"a": "x", "b": "y"}));
+        assert_eq!(mended_args("{\"a\": \"x\", \"b\": \"y\""), json!({"a": "x", "b": "y"}));
+    }
+
+    fn write_tool() -> Vec<(String, Value)> {
+        vec![(
+            "write_file".into(),
+            json!({"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}),
+        )]
+    }
+
+    #[test]
+    fn code_that_reads_as_more_arguments_is_refused_not_written_cut() {
+        // JSON and a Python dict in the content: a quote followed by `, "key":` looks like the string's end.
+        for content in [r#"{"name": "x", "version": "1"}"#, r#"d = {"a": "b", "c": "e"}"#] {
+            let args = format!(r#"{{"path": "p.json", "content": "{content}"}}"#);
+            let err = mend("write_file", &args, &write_tool()).expect_err("not run cut");
+            assert!(err.0.starts_with("write_file's arguments are not JSON (a quote inside a string"), "{}", err.0);
+            assert!(err.0.contains("⟨here⟩") && err.0.contains("write_file takes:"), "{}", err.0);
+        }
+        // Quotes that end nothing early run as written, with the note.
+        let m = mend("write_file", r#"{"path": "a.py", "content": "print("a, b")"}"#, &write_tool()).expect("mended");
+        assert_eq!(m.args, json!({"path": "a.py", "content": "print(\"a, b\")"}));
+        assert!(note(&m).expect("note").contains("a quote inside a string"));
+        // Valid JSON is never in question.
+        let ok =
+            mend("write_file", r#"{"path": "p.json", "content": "{\"name\": \"x\", \"v\": \"1\"}"}"#, &write_tool())
+                .expect("valid");
+        assert_eq!(ok.args["content"], "{\"name\": \"x\", \"v\": \"1\"}");
+        assert_eq!(note(&ok), None);
+    }
+
+    #[test]
+    fn a_string_never_closed_ends_where_the_text_does() {
+        assert_eq!(mended_args(r#"{"content": "abc"#), json!({"content": "abc"}));
+        assert_eq!(mended_args("{\"content\": \"if (a) {\n  b();"), json!({"content": "if (a) {\n  b();"}));
+    }
+
+    #[test]
+    fn an_unparseable_call_says_what_the_tool_takes_and_where_it_went_wrong() {
+        let args = format!("{{\"path\": \"a\", \"limit\": {}, \"x\" @@ {}}}", "1".repeat(150), "y".repeat(300));
+        let err = mend("read_file", &args, &tools()).expect_err("not json");
+        assert!(err.0.starts_with("read_file's arguments are not JSON ("), "{}", err.0);
+        assert!(err.0.contains("read_file takes:") && err.0.contains("For example: {"));
+        let window = err.0.split("around: ").nth(1).and_then(|w| w.split(")").next()).expect("a window");
+        let (before, after) = window.split_once("⟨here⟩").expect("the position");
+        assert!(before.chars().count() <= 100 && after.chars().count() <= 100 + 5, "{window}");
+        assert!(before.ends_with(", \"x\" ") && after.starts_with("@@ yyy"), "{window}");
     }
 
     #[test]

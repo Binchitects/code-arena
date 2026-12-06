@@ -61,8 +61,9 @@ pub struct Gateway {
     /// Providers beside it, each with its key: their models are `name:model`.
     providers: Vec<(Provider, Secret)>,
     http: reqwest::Client,
-    /// Tries for a gateway that is briefly away, before anything was shown.
+    /// Tries for a gateway that is briefly away or overloaded, before anything was shown.
     pub retries: u32,
+    /// The first wait before a try again; each next one is twice the one before (at most `RETRY_CAP`).
     pub retry_delay: Duration,
     /// How long an answer may stay quiet (no first byte, or none between bytes) before it counts as stalled.
     pub stall: Duration,
@@ -89,8 +90,8 @@ impl Gateway {
             primary: true,
             providers: vec![],
             http: ca_net::client(ca)?,
-            retries: 5,
-            retry_delay: Duration::from_secs(3),
+            retries: RETRIES,
+            retry_delay: Duration::from_secs(2),
             stall: Duration::from_secs(15 * 60),
             usage_log: None,
             session: None,
@@ -150,12 +151,18 @@ impl Gateway {
         };
         Ok(ids
             .into_iter()
-            .map(|id| ModelInfo {
-                id: format!("{}:{id}", p.name),
-                context: p.context,
-                tools: true,
-                thinking: true,
-                ..Default::default()
+            .map(|id| {
+                // The window the person gave for the provider, else the one the model is known to have (not for
+                // a local engine, whose window is whatever it was started with).
+                let known = if p.context.is_some() || local_engine(p) { None } else { crate::limits::known(&id) };
+                ModelInfo {
+                    id: format!("{}:{id}", p.name),
+                    context: p.context.or(known.map(|l| l.context)),
+                    max_output: known.and_then(|l| l.max_output),
+                    tools: true,
+                    thinking: true,
+                    ..Default::default()
+                }
             })
             .collect())
     }
@@ -246,9 +253,10 @@ impl Gateway {
             .collect())
     }
 
-    /// One answer, streamed into `sink`; tool calls put together from their pieces. A gateway briefly away (502,
-    /// 503, 504, a refused connection) is tried again while nothing has been shown; a key past its limit is not
-    /// (the minute is not over in a few seconds, and each try counts).
+    /// One answer, streamed into `sink`; tool calls put together from their pieces. A gateway briefly away or
+    /// overloaded (408, 429, 5xx, a refused connection) is tried again while nothing has been shown, after what
+    /// `Retry-After` says or a wait that doubles (`RETRIES` tries, at most a minute each); a refusal that will not
+    /// pass (400, 401, 403, 404, the window's) is not.
     pub async fn complete(&self, request: &Request, sink: &mut dyn Sink) -> Result<Completion, LlmError> {
         let (url, auth, body) = match self.route(&request.model) {
             Some((p, key, model)) => match p.kind {
@@ -280,11 +288,17 @@ impl Gateway {
             }
         };
         let provider = self.route(&request.model).map(|(p, _, _)| p);
+        // The tools a call written as text may name: none when the tools are offered but not to be called.
+        let names: Vec<String> = if request.tool_choice.as_deref() == Some("none") {
+            vec![]
+        } else {
+            request.tools.iter().map(|t| t.name.clone()).collect()
+        };
         let mut tries = 0;
         let mut waiting_since: Option<tokio::time::Instant> = None;
         let mut last_said: Option<tokio::time::Instant> = None;
         loop {
-            match self.stream_once(&url, &auth, &body, sink).await {
+            match self.stream_once(&url, &auth, &body, &names, sink).await {
                 Err(Attempt::Busy { message, again }) => {
                     let since = *waiting_since.get_or_insert_with(tokio::time::Instant::now);
                     if since.elapsed() >= LINE_WAIT {
@@ -299,12 +313,17 @@ impl Gateway {
                     }
                     tokio::time::sleep(again).await;
                 }
-                Err(Attempt::Retry(why)) if tries < self.retries => {
+                Err(Attempt::Retry { why, after }) if tries < self.retries => {
+                    let wait = backoff(self.retry_delay, tries, after, clock_nanos());
                     tries += 1;
-                    sink.notice(&format!("{why}: trying again ({tries} of {})", self.retries));
-                    tokio::time::sleep(self.retry_delay * tries).await;
+                    sink.notice(&format!(
+                        "{why}: trying again in {} s ({tries} of {})",
+                        wait.as_secs_f64().ceil() as u64,
+                        self.retries
+                    ));
+                    tokio::time::sleep(wait).await;
                 }
-                Err(Attempt::Retry(why)) => {
+                Err(Attempt::Retry { why, .. }) => {
                     return Err(LlmError::Refused(format!("{why}, and still after {} tries", self.retries)));
                 }
                 Err(Attempt::Fail(e)) => {
@@ -383,6 +402,7 @@ impl Gateway {
         url: &str,
         auth: &Auth,
         body: &Value,
+        names: &[String],
         sink: &mut dyn Sink,
     ) -> Result<(Completion, Said), Attempt> {
         let url = url.to_string();
@@ -396,26 +416,35 @@ impl Gateway {
         let res = match tokio::time::timeout(self.stall, send).await {
             Err(_) => return Err(Attempt::Fail(LlmError::Stalled(self.stall.as_secs()))),
             Ok(Err(e)) if e.is_connect() => {
-                return Err(Attempt::Retry(format!("the gateway could not be reached ({})", ca_net::explain(&e))));
+                return Err(Attempt::retry(format!("the gateway could not be reached ({})", ca_net::explain(&e))));
             }
             Ok(Err(e)) => return Err(Attempt::Fail(LlmError::Net(ca_net::explain(&e)))),
             Ok(Ok(r)) => r,
         };
         let status = res.status();
         if !status.is_success() {
+            let after = retry_after(res.headers());
             let text = res.text().await.unwrap_or_default();
             if let LlmError::Refused(m) = failure(status, &text, &url)
                 && let Some(again) = busy(&m)
             {
                 return Err(Attempt::Busy { message: m, again });
             }
-            if matches!(status, StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT)
-            {
-                return Err(Attempt::Retry(format!("the gateway answered {}", status.as_u16())));
+            let refusal = failure(status, &text, &url);
+            if !matches!(refusal, LlmError::ContextOverflow { .. }) && transient(status, &text) {
+                let said = match &refusal {
+                    LlmError::Refused(m) | LlmError::Status { message: m, .. } => {
+                        m.chars().take(160).collect::<String>()
+                    }
+                    _ => String::new(),
+                };
+                let why = format!("the gateway answered {}", status.as_u16());
+                let why = if said.trim().is_empty() { why } else { format!("{why} ({})", said.trim()) };
+                return Err(Attempt::Retry { why, after });
             }
-            return Err(Attempt::Fail(failure(status, &text, &url)));
+            return Err(Attempt::Fail(refusal));
         }
-        let mut answer = Assembly::default();
+        let mut answer = Assembly { tool_names: names.to_vec(), ..Default::default() };
         let mut anth = anthropic.then(AnthropicStream::default);
         let mut reader = SseReader::default();
         let mut stream = res.bytes_stream();
@@ -434,7 +463,7 @@ impl Gateway {
                     break;
                 }
                 Some(Err(e)) => {
-                    return Err(Attempt::Retry(format!("the stream broke before it began ({})", ca_net::explain(&e))));
+                    return Err(Attempt::retry(format!("the stream broke before it began ({})", ca_net::explain(&e))));
                 }
             };
             for data in reader.feed(&String::from_utf8_lossy(&chunk)) {
@@ -442,8 +471,14 @@ impl Gateway {
                     Some(a) => answer.take_anthropic(a, &data, sink),
                     None => answer.take(&data, sink),
                 };
-                if took.map_err(Attempt::Fail)? {
-                    shown = true;
+                match took {
+                    Ok(true) => shown = true,
+                    Ok(false) => {}
+                    // An overload said in the stream's first event, before any of the answer.
+                    Err(LlmError::Refused(m)) if !shown && m.to_ascii_lowercase().contains("overloaded") => {
+                        return Err(Attempt::Retry { why: format!("the model is overloaded ({m})"), after: None });
+                    }
+                    Err(e) => return Err(Attempt::Fail(e)),
                 }
             }
         }
@@ -464,6 +499,12 @@ impl Gateway {
         let said = answer.said;
         Ok((answer.done(), said))
     }
+}
+
+/// Ollama (by name or its port): it truncates a prompt past its own `num_ctx` without a word, whatever the model
+/// could hold, so a table's window would be wrong there and nothing would say so.
+fn local_engine(p: &Provider) -> bool {
+    p.name == "ollama" || p.url.contains(":11434")
 }
 
 /// The Anthropic API version Code Arena speaks.
@@ -493,13 +534,55 @@ fn provider_failure(p: &Provider, e: LlmError) -> LlmError {
 }
 
 enum Attempt {
-    Retry(String),
+    /// A failure that may pass: nothing of the answer was shown. `after` is the wait the server asked for.
+    Retry {
+        why: String,
+        after: Option<Duration>,
+    },
     /// The model's line is full: Arena holds the request back, and says when to ask again.
     Busy {
         message: String,
         again: Duration,
     },
     Fail(LlmError),
+}
+
+impl Attempt {
+    fn retry(why: String) -> Self {
+        Attempt::Retry { why, after: None }
+    }
+}
+
+/// Tries for a gateway or provider that is briefly away or overloaded.
+const RETRIES: u32 = 5;
+/// The longest wait before a try again, a server's `Retry-After` included.
+const RETRY_CAP: Duration = Duration::from_secs(60);
+
+/// Whether a refusal may pass by itself: a request timeout, a full line of requests (429, which is not Arena's own
+/// "busy" wait, told apart before), a server error, an overload (529, or the word in the body).
+fn transient(status: StatusCode, body: &str) -> bool {
+    matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504 | 529)
+        || (status.is_server_error() && body.to_ascii_lowercase().contains("overloaded"))
+}
+
+/// A server's `Retry-After`, in seconds (the date form is not read).
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let secs = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim().parse::<u64>().ok()?;
+    Some(Duration::from_secs(secs))
+}
+
+/// The wait before try `n` (from 0): what the server asked, else `base` doubled each time and up to a quarter more
+/// (`nanos` is the clock's, so that requests that failed together do not ask again together); never over `RETRY_CAP`.
+fn backoff(base: Duration, n: u32, after: Option<Duration>, nanos: u32) -> Duration {
+    if let Some(a) = after {
+        return a.min(RETRY_CAP);
+    }
+    let d = base.saturating_mul(2u32.saturating_pow(n)).min(RETRY_CAP);
+    (d + d.mul_f64(0.25 * f64::from(nanos % 1_000_000_000) / 1e9)).min(RETRY_CAP)
+}
+
+fn clock_nanos() -> u32 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0)
 }
 
 /// How long Code Arena waits in a model's line before it gives up, as a person in the web chat would.
@@ -542,6 +625,8 @@ struct Assembly {
     usage: Usage,
     said: Said,
     done: bool,
+    /// The tools the request carried, whose calls written as text are taken for calls.
+    tool_names: Vec<String>,
 }
 
 impl Assembly {
@@ -641,6 +726,18 @@ impl Assembly {
             None if self.done => Finish::Stop,
             None => Finish::Dropped,
         };
+        // A call the model wrote as text, which its engine's parser missed: only from an answer that ended cleanly
+        // with no structured call (those win), and only where its markup ends the answer.
+        if finish == Finish::Stop
+            && self.calls.is_empty()
+            && let Some((visible, mut calls)) = crate::textcalls::recover(&self.text, &self.tool_names)
+        {
+            for c in &mut calls {
+                c.id = fresh_call_id();
+            }
+            self.text = visible;
+            self.calls = calls;
+        }
         let finish = if finish == Finish::Stop && !self.calls.is_empty() { Finish::ToolCalls } else { finish };
         Completion {
             message: Message {
@@ -1055,6 +1152,307 @@ mod tests {
         let c = gateway(&server).complete(&req, &mut sink).await.expect("completes");
         assert_eq!(c.message.content, "ok");
         assert_eq!(sink.notices.len(), 2);
+    }
+
+    /// One request's answer, as the engine streams it, for a request that carries `tools` (each a name).
+    async fn answered(content: &str, finish: &str, tools: &[&str], choice: Option<&str>) -> Completion {
+        let server = MockServer::start().await;
+        let event = serde_json::json!({"choices": [{"delta": {"content": content}, "finish_reason": finish}]});
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&[&event.to_string(), "[DONE]"])))
+            .mount(&server)
+            .await;
+        let tools = tools
+            .iter()
+            .map(|n| crate::ToolDef {
+                name: n.to_string(),
+                description: String::new(),
+                parameters: serde_json::json!({}),
+            })
+            .collect();
+        let req = Request {
+            model: "m".into(),
+            messages: vec![Message::user("hi")],
+            tools,
+            tool_choice: choice.map(str::to_string),
+            ..Default::default()
+        };
+        gateway(&server).complete(&req, &mut Quiet).await.expect("completes")
+    }
+
+    const HERMES: &str =
+        "Reading.\n<tool_call>\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.rs\"}}\n</tool_call>";
+
+    #[tokio::test]
+    async fn a_call_written_as_text_at_the_end_of_a_stopped_answer_is_a_call() {
+        let c = answered(HERMES, "stop", &["read_file"], None).await;
+        assert_eq!(c.finish, Finish::ToolCalls);
+        assert_eq!(c.message.content, "Reading.");
+        assert_eq!(c.message.tool_calls.len(), 1);
+        assert_eq!(c.message.tool_calls[0].name, "read_file");
+        assert!(c.message.tool_calls[0].id.starts_with("call_"));
+        assert_eq!(c.message.tool_calls[0].arguments, r#"{"path":"a.rs"}"#);
+    }
+
+    #[tokio::test]
+    async fn a_call_written_as_text_is_left_alone_where_it_must_not_run() {
+        // Cut at the output limit: the markup may be half of what the model meant.
+        let c = answered(HERMES, "length", &["read_file"], None).await;
+        assert_eq!((c.finish, c.message.tool_calls.len(), c.message.content.as_str()), (Finish::Length, 0, HERMES));
+        // No tools in the request, or the tools offered but not to be called (a summary).
+        for (tools, choice) in [(&[][..], None), (&["read_file"][..], Some("none"))] {
+            let c = answered(HERMES, "stop", tools, choice).await;
+            assert_eq!((c.finish, c.message.tool_calls.len(), c.message.content.as_str()), (Finish::Stop, 0, HERMES));
+        }
+        // A name the request did not carry.
+        let c = answered(HERMES, "stop", &["write_file"], None).await;
+        assert!(c.message.tool_calls.is_empty());
+        // The answer quotes the markup in the middle of prose, and shows it in a listing: both stay words.
+        for quoted in [
+            "The engine reads <tool_call>{\"name\": \"read_file\", \"arguments\": {\"path\": \"a\"}}</tool_call> and runs it, so mind the format.",
+            "tools.md:\n<tool_call>\n<function=read_file>\n<parameter=path>\nx\n</parameter>\n</function>\n</tool_call>\nEnd of the file.",
+            "```\n<tool_call>{\"name\": \"read_file\", \"arguments\": {}}</tool_call>\n```",
+        ] {
+            let c = answered(quoted, "stop", &["read_file"], None).await;
+            assert_eq!((c.finish, c.message.tool_calls.len(), c.message.content.as_str()), (Finish::Stop, 0, quoted));
+        }
+    }
+
+    #[tokio::test]
+    async fn structured_calls_win_over_markup_in_the_text() {
+        let server = MockServer::start().await;
+        let e = serde_json::json!({"choices": [{"delta": {"content": HERMES, "tool_calls": [{"index": 0, "id": "c1", "function": {"name": "read_file", "arguments": "{\"path\":\"b\"}"}}]}, "finish_reason": "stop"}]});
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&[&e.to_string(), "[DONE]"])))
+            .mount(&server)
+            .await;
+        let tools = vec![crate::ToolDef {
+            name: "read_file".into(),
+            description: String::new(),
+            parameters: serde_json::json!({}),
+        }];
+        let req = Request { model: "m".into(), messages: vec![Message::user("hi")], tools, ..Default::default() };
+        let c = gateway(&server).complete(&req, &mut Quiet).await.expect("completes");
+        assert_eq!(c.message.tool_calls.len(), 1);
+        assert_eq!(c.message.tool_calls[0].id, "c1");
+        assert_eq!(c.message.content, HERMES);
+    }
+
+    fn ok_answer() -> ResponseTemplate {
+        ResponseTemplate::new(200)
+            .set_body_string(sse(&[r#"{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#, "[DONE]"]))
+    }
+
+    fn hi() -> Request {
+        Request { model: "m".into(), messages: vec![Message::user("hi")], ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn a_429_with_retry_after_is_waited_for_and_then_succeeds() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("retry-after", "2")
+                    .set_body_json(serde_json::json!({"error": {"message": "slow down"}})),
+            )
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/chat/completions")).respond_with(ok_answer()).mount(&server).await;
+        let mut sink = Collect::default();
+        let began = std::time::Instant::now();
+        let c = gateway(&server).complete(&hi(), &mut sink).await.expect("completes");
+        assert_eq!(c.message.content, "ok");
+        let took = began.elapsed();
+        assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(4), "{took:?}");
+        assert_eq!(sink.notices.len(), 1);
+        assert!(sink.notices[0].contains("answered 429") && sink.notices[0].contains("trying again in 2 s (1 of 5)"));
+    }
+
+    #[tokio::test]
+    async fn overloads_and_server_errors_are_tried_again_with_growing_waits() {
+        for status in [500u16, 529, 408, 504] {
+            let server = MockServer::start().await;
+            Mock::given(path("/v1/chat/completions"))
+                .respond_with(ResponseTemplate::new(status))
+                .up_to_n_times(3)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            Mock::given(path("/v1/chat/completions")).respond_with(ok_answer()).mount(&server).await;
+            let mut sink = Collect::default();
+            let mut g = gateway(&server);
+            g.retry_delay = Duration::from_millis(40);
+            let began = std::time::Instant::now();
+            let c = g.complete(&hi(), &mut sink).await.expect("completes");
+            assert_eq!(c.message.content, "ok", "{status}");
+            // 40 + 80 + 160 ms at least.
+            assert!(began.elapsed() >= Duration::from_millis(280), "{status}: {:?}", began.elapsed());
+            assert_eq!(sink.notices.len(), 3);
+        }
+        // An overload said in the body of another server error.
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(520).set_body_string("{\"type\":\"overloaded_error\"}"))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/chat/completions")).respond_with(ok_answer()).mount(&server).await;
+        assert_eq!(gateway(&server).complete(&hi(), &mut Quiet).await.expect("completes").message.content, "ok");
+    }
+
+    #[tokio::test]
+    async fn an_overload_said_in_the_stream_before_any_answer_is_tried_again() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&[r#"{"error":{"message":"Overloaded"}}"#])))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/chat/completions")).respond_with(ok_answer()).mount(&server).await;
+        assert_eq!(gateway(&server).complete(&hi(), &mut Quiet).await.expect("completes").message.content, "ok");
+    }
+
+    #[tokio::test]
+    async fn refusals_that_will_not_pass_are_not_tried_again() {
+        for (status, body) in [
+            (400u16, r#"{"error":{"message":"bad request"}}"#),
+            (401, r#"{"error":{"message":"no key"}}"#),
+            (403, "{}"),
+            (404, "{}"),
+            (400, r#"{"error":{"message":"overloaded"}}"#),
+            (500, r#"{"error":{"message":"This model's maximum context length is 32768 tokens"}}"#),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(path("/v1/chat/completions"))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body))
+                .mount(&server)
+                .await;
+            let mut sink = Collect::default();
+            assert!(gateway(&server).complete(&hi(), &mut sink).await.is_err(), "{status}");
+            assert!(sink.notices.is_empty(), "{status} {body}");
+            assert_eq!(server.received_requests().await.expect("kept").len(), 1, "{status} {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stream_cut_after_output_began_is_not_tried_again() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(sse(&[r#"{"choices":[{"delta":{"content":"half"}}]}"#])),
+            )
+            .mount(&server)
+            .await;
+        let c = gateway(&server).complete(&hi(), &mut Quiet).await.expect("completes");
+        assert_eq!((c.finish, c.message.content.as_str()), (Finish::Dropped, "half"));
+        assert_eq!(server.received_requests().await.expect("kept").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn tries_that_run_out_say_the_last_status() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(529).set_body_json(serde_json::json!({"error": {"message": "Overloaded"}})),
+            )
+            .mount(&server)
+            .await;
+        let mut g = gateway(&server);
+        g.retry_delay = Duration::from_millis(1);
+        let err = g.complete(&hi(), &mut Quiet).await.expect_err("out of tries");
+        let said = err.to_string();
+        assert!(
+            said.contains("answered 529") && said.contains("Overloaded") && said.ends_with("and still after 5 tries"),
+            "{said}"
+        );
+        assert_eq!(server.received_requests().await.expect("kept").len(), 6);
+    }
+
+    #[test]
+    fn the_wait_grows_by_twice_has_a_little_jitter_and_never_passes_a_minute() {
+        let base = Duration::from_secs(2);
+        let w = |n, after, nanos| backoff(base, n, after, nanos);
+        assert_eq!([0, 1, 2, 3, 4].map(|n| w(n, None, 0)), [2, 4, 8, 16, 32].map(Duration::from_secs));
+        assert!((2_499..=2_500).contains(&w(0, None, 999_999_999).as_millis()));
+        assert_eq!(w(10, None, 999_999_999), Duration::from_secs(60));
+        assert_eq!(w(40, None, 0), Duration::from_secs(60));
+        assert_eq!(w(0, Some(Duration::from_secs(7)), 999_999_999), Duration::from_secs(7));
+        assert_eq!(w(0, Some(Duration::from_secs(3600)), 0), Duration::from_secs(60));
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert(reqwest::header::RETRY_AFTER, "5".parse().expect("value"));
+        assert_eq!(retry_after(&h), Some(Duration::from_secs(5)));
+        h.insert(reqwest::header::RETRY_AFTER, "Wed, 21 Oct 2026 07:28:00 GMT".parse().expect("value"));
+        assert_eq!(retry_after(&h), None);
+    }
+
+    fn provider(name: &str, server: &MockServer, context: Option<u64>) -> (Provider, Secret) {
+        let p = Provider {
+            name: name.into(),
+            kind: Kind::OpenAi,
+            url: server.uri(),
+            models: vec![],
+            context,
+            usage_option: true,
+            effort: false,
+            cache: providers::Cache::None,
+        };
+        (p, Secret::new("sk-p"))
+    }
+
+    async fn lists(ids: &[&str]) -> MockServer {
+        let server = MockServer::start().await;
+        let data: Vec<Value> = ids.iter().map(|i| serde_json::json!({"id": i})).collect();
+        Mock::given(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": data})))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn a_provider_with_no_window_of_its_own_gets_the_one_its_models_are_known_to_have() {
+        let server = lists(&["qwen3-max", "sonnet-4-5-20250929", "my-own-finetune"]).await;
+        let (p, k) = provider("dash", &server, None);
+        let g = Gateway::standalone(vec![(p, k)], None).expect("gateway");
+        let m = g.models().await.expect("models");
+        let w = |i: usize| (m[i].id.as_str(), m[i].context, m[i].max_output);
+        assert_eq!(w(0), ("dash:qwen3-max", Some(262_144), Some(32_768)));
+        assert_eq!(w(1), ("dash:sonnet-4-5-20250929", Some(200_000), Some(64_000)));
+        // Not known: nothing said, and the session's own fallback applies.
+        assert_eq!(w(2), ("dash:my-own-finetune", None, None));
+    }
+
+    #[tokio::test]
+    async fn a_window_the_provider_sets_is_kept_and_a_local_engine_is_not_guessed() {
+        let server = lists(&["qwen3-max"]).await;
+        let (p, k) = provider("dash", &server, Some(32_768));
+        let m = Gateway::standalone(vec![(p, k)], None).expect("gateway").models().await.expect("models");
+        assert_eq!((m[0].context, m[0].max_output), (Some(32_768), None));
+        let (p, k) = provider("ollama", &server, None);
+        let m = Gateway::standalone(vec![(p, k)], None).expect("gateway").models().await.expect("models");
+        assert_eq!((m[0].context, m[0].max_output), (None, None));
+    }
+
+    #[tokio::test]
+    async fn the_windows_arena_lists_are_not_replaced() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": [{"id": "qwen3-max"}]})))
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/model/info"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": [
+                {"model_name": "qwen3-max", "model_info": {"max_input_tokens": 131000}}
+            ]})))
+            .mount(&server)
+            .await;
+        let m = gateway(&server).models().await.expect("models");
+        assert_eq!(m[0].context, Some(131_000));
     }
 
     #[tokio::test]
