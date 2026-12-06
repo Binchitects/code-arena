@@ -874,11 +874,18 @@ pub async fn memory_command(p: &mut Prepared, name: &str, rest: &str, ui: crate:
 /// What the model reads, from the session's store again (after the web's messages came in).
 pub fn reload_history(p: &mut Prepared) {
     let Ok(store) = p.store.lock() else { return };
-    let Ok((history, _)) = model_history(&store, &p.session) else { return };
-    drop(store);
-    p.agent.notes =
+    let _ = read_again(&mut p.agent, &store, &p.session);
+}
+
+/// The agent reads session `id` as `store` keeps it: what the model reads (its summary a note of Code Arena's), and
+/// the ids of every call kept, so that a new call takes none of them.
+fn read_again(agent: &mut Agent, store: &Store, id: &str) -> anyhow::Result<()> {
+    let (history, _) = model_history(store, id)?;
+    agent.call_ids.extend(store.call_ids(id).unwrap_or_default());
+    agent.notes =
         history.iter().enumerate().map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART)).collect();
-    p.agent.history = history;
+    agent.history = history;
+    Ok(())
 }
 
 /// The plan as the terminal shows it.
@@ -1428,6 +1435,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // A provider's prompt cache is keyed by the session (the sub-agents' requests, through its gateway, too).
     gateway.session = Some(session.clone());
     store.set_model(&session, &model, mode.name())?;
+    // The calls the session keeps, the model's summary of them too: a new call is given an id none of them has.
+    let call_ids = store.call_ids(&session).unwrap_or_default();
     let store = Arc::new(Mutex::new(store));
     let notices: Notices = Arc::new(Mutex::new(Vec::new()));
     refresh_arena_skills(app, &notices);
@@ -1505,6 +1514,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
             instructions::system_prompt(&env, &read, style.as_ref(), library.skills_note().as_deref(), &remembered)
         },
         history,
+        call_ids,
         recorder: Some(Box::new(StoreRecorder { store: store.clone(), session: session.clone(), sync: sync.clone() })),
         inbox: None,
         deferred: vec![],
@@ -1794,11 +1804,7 @@ pub fn rewind_to(p: &mut Prepared, n: usize, code: bool, chat: bool) -> anyhow::
     if chat {
         let store = p.store.lock().map_err(|_| anyhow::anyhow!("the session's store"))?;
         store.truncate(&p.session, seq)?;
-        let (history, _) = model_history(&store, &p.session)?;
-        drop(store);
-        p.agent.notes =
-            history.iter().enumerate().map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART)).collect();
-        p.agent.history = history;
+        read_again(&mut p.agent, &store, &p.session)?;
     }
     Ok(out)
 }
@@ -2133,6 +2139,7 @@ mod tests {
             step_budget: None,
             system: "sys".into(),
             history: vec![],
+            call_ids: Default::default(),
             recorder: Some(Box::new(StoreRecorder { store: store.clone(), session: id.to_string(), sync: None })),
             inbox: None,
             window,
@@ -2178,6 +2185,58 @@ mod tests {
         assert!(first.contains("what do the notes say?") && first.contains("it says 42"), "{first}");
         assert!((history.len() as i64) < total, "not the whole turn: {} of {total}", history.len());
         assert_eq!(history.last().map(|m| m.content.as_str()), Some("It is 42."));
+    }
+
+    /// A model that calls read_file as `c1`, the id its first call had, then answers.
+    struct CallsC1Again(std::sync::atomic::AtomicUsize);
+    impl wiremock::Respond for CallsC1Again {
+        fn respond(&self, _r: &wiremock::Request) -> wiremock::ResponseTemplate {
+            let ev = if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}}]}, "finish_reason": "tool_calls"}]})
+            } else {
+                json!({"choices": [{"delta": {"content": "Still 42."}, "finish_reason": "stop"}]})
+            };
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("data: {ev}\n\ndata: [DONE]\n\n"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_taken_up_again_gives_a_call_no_id_a_summarized_call_has() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(ReadsFourTimes(Default::default()))
+            .mount(&server)
+            .await;
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("lock").create("/f", "m", "ask").expect("session");
+        let dir = tempfile::tempdir().expect("temp");
+        std::fs::write(dir.path().join("notes.txt"), "the answer is 42\n".repeat(150)).expect("notes");
+        let window = ca_agent::Window::new(Some(3_000), Some(200), Some(80), 25);
+        let mut agent = kept_agent(&server.uri(), &store, &id, dir.path(), window);
+        agent.turn("what do the notes say?", &mut Quiet).await.expect("turn");
+
+        // Taken up again: the model reads a summary in place of the call c1, and names its next call c1 again.
+        let later = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(CallsC1Again(Default::default()))
+            .mount(&later)
+            .await;
+        // A window the next turn fits in: it does not compact again.
+        let roomy = ca_agent::Window::new(Some(100_000), Some(200), Some(80), 25);
+        let mut agent = kept_agent(&later.uri(), &store, &id, dir.path(), roomy);
+        read_again(&mut agent, &store.lock().expect("lock"), &id).expect("read again");
+        let read = |history: &[Message]| -> Vec<String> {
+            history.iter().flat_map(|m| m.tool_calls.iter().map(|c| c.id.clone())).collect()
+        };
+        assert!(!read(&agent.history).contains(&"c1".to_string()), "summarized: {:?}", read(&agent.history));
+        assert_eq!(agent.turn("and now?", &mut Quiet).await.expect("turn").answer, "Still 42.");
+        let s = store.lock().expect("lock");
+        let page = s.page(&id, 1, None).expect("page");
+        let kept: Vec<Message> = page.messages.into_iter().map(|m| m.message).collect();
+        assert_eq!(read(&kept), ["c1-2"], "the last turn's");
+        assert_eq!(kept.iter().filter_map(|m| m.tool_call_id.as_deref()).collect::<Vec<_>>(), ["c1-2"]);
     }
 
     #[tokio::test]

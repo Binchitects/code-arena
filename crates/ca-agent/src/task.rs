@@ -401,6 +401,7 @@ impl Tool for TaskTool {
             step_budget: None,
             system,
             history: vec![],
+            call_ids: Default::default(),
             recorder: None,
             inbox: None,
             window: crew.window.clone(),

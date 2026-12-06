@@ -388,8 +388,9 @@ Sections used:
   page's "N tool calls · Show" opens the turn's calls in the thread (its Commands link the commands).
 - The web page no longer marks an earlier call failed, as a turn streams, when a call refused before it ran reuses
   its id; it follows a long thread without reading all of it at each streamed word.
-- A call whose id the model used before in the thread, or that the gateway named none, now has an id of its own,
-  so a call refused before it ran no longer marks an earlier one failed once the thread is read back.
+- A call whose id the model used before in the session (before a compaction or a resume too), or that the gateway
+  named none, now has an id of its own, so a call refused before it ran no longer marks an earlier one failed once
+  the thread is read back.
 - The native window's software renderer (no GPU) draws a frame in about half the time under a long thread: its
   clip is no longer made again for each view it paints.
 

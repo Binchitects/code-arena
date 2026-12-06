@@ -818,6 +818,21 @@ impl Store {
         Ok(out)
     }
 
+    /// The ids of every call the session keeps, those a compaction summarized for the model among them: a new call is
+    /// given an id none of them has. Read in the store, whatever the session's length.
+    pub fn call_ids(&self, id: &str) -> Result<std::collections::HashSet<String>> {
+        let mut q = self.db.prepare(
+            "SELECT DISTINCT json_extract(c.value, '$.id') FROM messages m, json_each(m.body, '$.tool_calls') c
+             WHERE m.session = ?1 AND m.role = 'assistant'",
+        )?;
+        let rows = q.query_map([id], |r| r.get::<_, Option<String>>(0))?;
+        let mut out = std::collections::HashSet::new();
+        for row in rows {
+            out.extend(row?);
+        }
+        Ok(out)
+    }
+
     /// The name of the tool a call id belongs to, from the last messages before `seq` (a result's tool, for Arena).
     pub fn call_name(&self, id: &str, before: i64, call: &str) -> Result<Option<String>> {
         let mut q = self.db.prepare(
@@ -1033,6 +1048,22 @@ mod tests {
         s.append(id, &a, false).expect("call");
         s.append(id, &Message::tool(format!("c{n}"), "result"), false).expect("result");
         s.append(id, &Message::assistant(format!("answer {n}")), false).expect("answer");
+    }
+
+    #[test]
+    fn every_call_id_is_read_those_a_compaction_summarized_too() {
+        let s = Store::in_memory().expect("store");
+        let id = s.create("/w", "m", "ask").expect("create");
+        assert!(s.call_ids(&id).expect("ids").is_empty());
+        turn(&s, &id, 1);
+        turn(&s, &id, 2);
+        s.compact(&id, 3, "the first turn").expect("compact");
+        let mut ids: Vec<String> = s.call_ids(&id).expect("ids").into_iter().collect();
+        ids.sort();
+        assert_eq!(ids, ["c1", "c2"]);
+        // Another session's are its own.
+        let other = s.create("/w", "m", "ask").expect("create");
+        assert!(s.call_ids(&other).expect("ids").is_empty());
     }
 
     #[test]
