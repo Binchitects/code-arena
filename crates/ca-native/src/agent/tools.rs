@@ -1613,7 +1613,8 @@ mod tests {
         take(json!({"type": "turn_end", "ok": true}));
         let ids = |c: &[&str]| c.iter().map(|c| c.to_string()).collect::<Vec<_>>();
         // The sub-agent's step has no line to join: the read leads one, and the edit joins it.
-        let live = vec![(ids(&["t1"]), false, 0), (ids(&["c1"]), false, 1), (ids(&["c2"]), true, 0), (ids(&[]), false, 0)];
+        let live =
+            vec![(ids(&["t1"]), false, 0), (ids(&["c1"]), false, 1), (ids(&["c2"]), true, 0), (ids(&[]), false, 0)];
         assert_eq!(lines(ui), live);
         let check = |ui: Ui| {
             let lead = nth_step(ui, 1);
@@ -1623,9 +1624,12 @@ mod tests {
                 choose(ui, m);
                 // Its line (or, hidden, the failure pinned under it) is drawn, and the failed edit is pinned.
                 assert!(draws(ui, a) && drawn(ui, &lead), "the line is drawn ({m:?})");
-                let mut states: Vec<State> = a.tools.with_untracked(|ts| ts.iter().map(|t| calls::state(t, false)).collect());
+                let mut states: Vec<State> =
+                    a.tools.with_untracked(|ts| ts.iter().map(|t| calls::state(t, false)).collect());
                 a.joined.with_untracked(|j| {
-                    j.iter().for_each(|b| b.tools.with_untracked(|ts| states.extend(ts.iter().map(|t| calls::state(t, false)))))
+                    j.iter().for_each(|b| {
+                        b.tools.with_untracked(|ts| states.extend(ts.iter().map(|t| calls::state(t, false))))
+                    })
                 });
                 assert_eq!(calls::pinned_of(&states, calls::shows(m, None).0), [1], "the edit is pinned ({m:?})");
             }

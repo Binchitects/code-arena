@@ -1683,9 +1683,23 @@ mod tests {
         let (lead, follower) = (built(0), built(1));
         assert_eq!(follower, 3, "its box, the place of its views, and nothing");
         assert!(lead > 10, "the step it joins is built whole ({lead} views)");
-        // The turn over, it is its turn's last step, which has what is under a turn under it: built whole.
+        // What is under a turn's last step once it is over (the files changed, the rating), as those places say it.
+        let under: RwSignal<Vec<u64>> = RwSignal::new(vec![]);
+        super::super::slots::add_item(super::super::slots::ItemSlot::AnswerFoot, "under", 99, move |ui, _, i| {
+            let id = i.id;
+            super::super::slots::when(
+                move || super::super::tools::ends(ui).with(|e| e.files.contains(&id) && e.last.contains(&id)),
+                move || {
+                    under.update(|u| u.push(id));
+                    floem::views::empty().into_any()
+                },
+            )
+        });
+        assert_eq!(built(1), 3);
+        // The turn over, it is its turn's last step, which has what is under a turn under it: built whole, with it.
         take(json!({"type": "turn_end", "ok": true}));
         assert!(built(1) > 10, "built whole once drawn");
+        assert_eq!(under.get_untracked(), [step(1).expect("a step").id]);
     }
 
     #[test]
