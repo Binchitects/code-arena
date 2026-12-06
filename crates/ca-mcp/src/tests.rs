@@ -753,6 +753,57 @@ async fn a_resumed_stream_is_read_apart_from_what_the_closed_one_left() {
     assert_eq!(r.text, "resumed");
 }
 
+/// A stream that closed after an event's lines but before its blank line: the event is read once, and the stream
+/// resumed after it, as a server that replays from the id named would not bring it again.
+#[tokio::test]
+async fn an_event_whose_blank_line_was_cut_is_read_once_and_resumed_after() {
+    let progress = |n: u32| json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": "p2", "progress": n}});
+    let (mut m, _server, mut seen) = calls(move |r, b| match (r.method.as_str(), b["method"].as_str()) {
+        ("POST", Some("tools/call")) => ResponseTemplate::new(200)
+            .set_body_raw(format!("id: e1\nretry: 10\ndata:\n\nid: e2\ndata: {}\n", progress(1)), "text/event-stream"),
+        // A server that replays what came after the id named.
+        ("GET", _) => {
+            let done = answer(&json!(2), json!({"content": [{"type": "text", "text": "done"}]}));
+            let replay = match header(r, "last-event-id").as_deref() {
+                Some("e1") => format!("id: e2\ndata: {}\n\n", progress(1)),
+                _ => String::new(),
+            };
+            ResponseTemplate::new(200).set_body_raw(format!("{replay}id: e3\ndata: {done}\n\n"), "text/event-stream")
+        }
+        _ => ResponseTemplate::new(202),
+    })
+    .await;
+    let mut said = Vec::new();
+    let r = m.call_tool("t", json!({}), Duration::from_secs(5), &mut |p| said.push(p.progress)).await.expect("call");
+    assert_eq!((r.text.as_str(), said), ("done", vec![1.0]));
+    assert_eq!(heard(&mut seen).await["body"]["method"], "tools/call");
+    assert_eq!(heard(&mut seen).await["last_event"], "e2");
+}
+
+/// A stream that closed after the first of an event's two data lines: the event is not whole, so its id is not
+/// taken, and the resumed stream brings it whole.
+#[tokio::test]
+async fn an_event_cut_between_its_data_lines_is_brought_whole_by_the_resumed_stream() {
+    let (mut m, _server, mut seen) = calls(|r, b| match (r.method.as_str(), b["method"].as_str()) {
+        ("POST", Some("tools/call")) => ResponseTemplate::new(200).set_body_raw(
+            "id: e1\nretry: 10\ndata:\n\nid: e2\ndata: {\"jsonrpc\": \"2.0\", \"id\": 2,\n",
+            "text/event-stream",
+        ),
+        ("GET", _) if header(r, "last-event-id").as_deref() == Some("e1") => ResponseTemplate::new(200).set_body_raw(
+            "id: e2\ndata: {\"jsonrpc\": \"2.0\", \"id\": 2,\ndata: \"result\": {\"content\": [{\"type\": \"text\", \"text\": \"whole\"}]}}\n\n",
+            "text/event-stream",
+        ),
+        // Past the event: its answer is never brought again.
+        ("GET", _) => ResponseTemplate::new(200).set_body_raw("retry: 10\n\n", "text/event-stream"),
+        _ => ResponseTemplate::new(202),
+    })
+    .await;
+    let r = m.call_tool("t", json!({}), Duration::from_secs(3), &mut |_| {}).await.expect("call");
+    assert_eq!(r.text, "whole");
+    assert_eq!(heard(&mut seen).await["body"]["method"], "tools/call");
+    assert_eq!(heard(&mut seen).await["last_event"], "e1");
+}
+
 /// A transport whose requests never come back, and which says what it was asked to send.
 struct Silent {
     told: Arc<Mutex<Vec<String>>>,

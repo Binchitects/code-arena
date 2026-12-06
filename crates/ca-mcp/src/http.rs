@@ -135,6 +135,24 @@ impl Conn {
         each(v).into_iter().find_map(|msg| self.take(msg, id, progress))
     }
 
+    /// What a stream that ended in the middle of an event left, read on its own (not glued to the next stream's first
+    /// event): the answer to `id`, when it is that. Read only when its data is whole, and its id is then taken, so
+    /// the resumed stream does not bring it again (its progress said twice, a request of the server answered
+    /// twice); else it is let go, for the resumed stream to bring whole.
+    fn answer_in_cut(
+        self: &Arc<Self>,
+        events: &mut Events,
+        id: Option<u64>,
+        progress: &mut Progress<'_>,
+    ) -> Option<Result<Value, McpError>> {
+        let (data, event) = events.cut()?;
+        let v = serde_json::from_str::<Value>(&data).ok()?;
+        if event.is_some() {
+            events.last_id = event;
+        }
+        each(v).into_iter().find_map(|msg| self.take(msg, id, progress))
+    }
+
     /// A request that may have been taken, whose answer cannot come.
     fn lost(&self, why: String) -> McpError {
         McpError::Lost { url: self.url.clone(), why: format!("the connection was lost ({why})"), in_call: true }
@@ -287,6 +305,11 @@ impl Transport for HttpTransport {
             let chunk = match tokio::time::timeout(left, stream.next()).await.map_err(|_| timeout())? {
                 Some(Ok(b)) => b,
                 end => {
+                    if streaming == Some(true)
+                        && let Some(a) = conn.answer_in_cut(&mut events, Some(id), &mut progress)
+                    {
+                        return a;
+                    }
                     // The stream closed or broke before the answer: an event stream with an id is resumed from its
                     // last event, after the wait it asked for. Any other's answer is lost (a JSON body cut short, a
                     // stream that cannot be resumed): the server may have done the work, so it is not sent again.
@@ -296,12 +319,6 @@ impl Transport for HttpTransport {
                             _ => break,
                         }
                     };
-                    // What the stream left cut short is read on its own, not glued to the next stream's first event.
-                    for data in events.cut() {
-                        if let Some(a) = conn.answer_in(&data, Some(id), &mut progress) {
-                            return a;
-                        }
-                    }
                     let wait = Duration::from_millis(events.retry.unwrap_or(1000)).max(least);
                     least = (least * 2).min(MOST_LEAST_WAIT);
                     let left = idle.saturating_sub(news.elapsed());
@@ -451,16 +468,10 @@ async fn listen(conn: Arc<Conn>) {
     let mut events = Events::default();
     let mut backoff = Duration::from_secs(1);
     let mut least = Duration::from_secs(1);
-    let hear = |data: &str| {
-        let mut quiet = |_: &crate::Report| {};
-        let mut p: Progress<'_> = &mut quiet;
-        conn.answer_in(data, None, &mut p);
-    };
+    let mut quiet = |_: &crate::Report| {};
+    let mut p: Progress<'_> = &mut quiet;
     loop {
-        // What the last stream left cut short is read on its own, not glued to the next one's first event.
-        for data in events.cut() {
-            hear(&data);
-        }
+        conn.answer_in_cut(&mut events, None, &mut p);
         let res = match conn.get(events.last_id.as_deref()).send().await {
             Ok(r) => r,
             Err(_) => {
@@ -494,7 +505,7 @@ async fn listen(conn: Arc<Conn>) {
         while let Some(Ok(chunk)) = stream.next().await {
             for data in events.push(&chunk) {
                 heard = true;
-                hear(&data);
+                conn.answer_in(&data, None, &mut p);
             }
         }
         least = if heard || opened.elapsed() >= Duration::from_secs(10) {

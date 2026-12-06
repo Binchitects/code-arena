@@ -49,26 +49,14 @@ impl Events {
 
     /// One whole event's fields taken in; its data, when it has any.
     fn take(&mut self, event: &str) -> Option<String> {
-        let mut data = Vec::new();
-        for line in event.lines() {
-            let (field, value) = match line.split_once(':') {
-                Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
-                None => (line, ""),
-            };
-            match field {
-                "data" => data.push(value),
-                "id" => self.last_id = Some(value.to_string()),
-                "retry" => {
-                    if let Ok(ms) = value.trim().parse() {
-                        self.retry = Some(ms);
-                    }
-                }
-                _ => {}
-            }
+        let (data, id, retry) = fields(event);
+        if id.is_some() {
+            self.last_id = id;
         }
-        // An event with no data, or only empty data (a stream's priming event), gives nothing.
-        let data = data.join("\n");
-        (!data.trim().is_empty()).then_some(data)
+        if retry.is_some() {
+            self.retry = retry;
+        }
+        data
     }
 
     /// What is left that no blank line ended (a server that closed without one).
@@ -77,11 +65,49 @@ impl Events {
         String::from_utf8_lossy(&std::mem::take(&mut self.buf)).into_owned()
     }
 
-    /// What a stream that ended in the middle of an event left: each whole `data:` line of it, on its own. The event
-    /// is let go (its id is not taken), so the next stream starts clean.
-    pub fn cut(&mut self) -> Vec<String> {
-        self.rest().lines().filter_map(|l| l.strip_prefix("data:")).map(|d| d.trim().to_string()).collect()
+    /// What a stream that ended in the middle of an event left, read as far as its lines are whole: its data and
+    /// its id. A data line cut short leaves no data (it is not whole); an id line cut short, no id. The id is not
+    /// taken here: only once the data has been read whole is it [`last_id`](Self::last_id), so that the resumed
+    /// stream does not bring the event again; until then the resumed stream starts before it and brings it whole.
+    pub fn cut(&mut self) -> Option<(String, Option<String>)> {
+        let rest = self.rest();
+        let mut lines: Vec<&str> = rest.lines().collect();
+        if !rest.ends_with(['\n', '\r']) {
+            let last = lines.pop().unwrap_or_default();
+            if last.starts_with("data") || "data".starts_with(last) {
+                return None;
+            }
+        }
+        let (data, id, retry) = fields(&lines.join("\n"));
+        if retry.is_some() {
+            self.retry = retry;
+        }
+        Some((data?, id))
     }
+}
+
+/// An event's fields: its data (none when it has none, or only empty data, as a stream's priming event), its id and
+/// the wait it asks for (`retry`, in ms).
+fn fields(event: &str) -> (Option<String>, Option<String>, Option<u64>) {
+    let (mut data, mut id, mut retry) = (Vec::new(), None, None);
+    for line in event.lines() {
+        let (field, value) = match line.split_once(':') {
+            Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
+            None => (line, ""),
+        };
+        match field {
+            "data" => data.push(value),
+            "id" => id = Some(value.to_string()),
+            "retry" => {
+                if let Ok(ms) = value.trim().parse() {
+                    retry = Some(ms);
+                }
+            }
+            _ => {}
+        }
+    }
+    let data = data.join("\n");
+    ((!data.trim().is_empty()).then_some(data), id, retry)
 }
 
 #[cfg(test)]
@@ -98,6 +124,29 @@ mod tests {
         assert_eq!(e.retry, Some(250));
         assert_eq!(e.push(b": a comment\n\ndata: x\n\ndata: y"), vec!["x".to_string()]);
         assert_eq!(e.rest(), "data: y");
+    }
+
+    #[test]
+    fn an_event_cut_short_gives_what_its_whole_lines_say_and_leaves_its_id_untaken() {
+        let mut e = Events::default();
+        e.push(b"id: e1\ndata:\n\n");
+        // Every line whole: its data and its id, the id not taken yet.
+        e.push(b"id: e2\nretry: 30\ndata: {\"a\": 1}\n");
+        assert_eq!(e.cut(), Some(("{\"a\": 1}".to_string(), Some("e2".to_string()))));
+        assert_eq!((e.last_id.as_deref(), e.retry), (Some("e1"), Some(30)));
+        // A data line cut short: nothing of the event.
+        e.push(b"id: e3\ndata: {\"a\": 1");
+        assert_eq!(e.cut(), None);
+        e.push(b"id: e3\nda");
+        assert_eq!(e.cut(), None);
+        // An id line cut short: no id.
+        e.push(b"data: {}\nid: e");
+        assert_eq!(e.cut(), Some(("{}".to_string(), None)));
+        // Nothing left, or no data: nothing.
+        assert_eq!(e.cut(), None);
+        e.push(b"id: e4\n");
+        assert_eq!(e.cut(), None);
+        assert_eq!(e.last_id.as_deref(), Some("e1"));
     }
 
     #[test]

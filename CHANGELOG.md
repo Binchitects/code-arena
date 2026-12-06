@@ -333,8 +333,9 @@ Sections used:
 - An HTTP MCP session that ends while a call's stream is being resumed loses that call's answer and says so; the
   call is not sent again (it may have done its work), and the next one begins a new session.
 - An MCP call whose connection breaks, or whose stdio server ends, after the server took it is no longer sent again
-  on a new connection: an HTTP stream that breaks is resumed from its last event, and only a call that never
-  reached the server, or a read-only tool's, is sent again.
+  on a new connection: an HTTP stream that breaks is resumed from its last event (one it cut short is read once,
+  not again from the resumed stream), and only a call that never reached the server, or a read-only tool's, is sent
+  again.
 - Persian, CJK and emoji text in an MCP server's streamed answer is no longer cut into U+FFFD where a character
   falls between two network chunks.
 - A long MCP call on a server that answers by closing its stream and being polled is no longer given up after 100
