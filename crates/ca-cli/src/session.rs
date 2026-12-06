@@ -207,6 +207,19 @@ pub async fn ask_account(
     Told { of, listed, providers, compact_at }
 }
 
+/// The VM tools, which are sent where a hypervisor is installed whether or not the task touches a VM: listed in
+/// `load_tools`' roster instead, and loaded when the model names one (about 5 KB less in every request).
+fn defer_vm_tools(agent: &mut Agent) {
+    let (vm, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut agent.tools).into_iter().partition(|t| {
+        let name = t.def().name;
+        VM_TOOLS.contains(&name.as_str())
+    });
+    agent.tools = rest;
+    agent.deferred.extend(vm);
+}
+
+const VM_TOOLS: &[&str] = &["vm_list", "vm_power", "vm_snapshot", "vm_screenshot", "vm_run", "vm_copy", "vm_test"];
+
 /// The window for `model`, as the list describes it and the settings say (when it compacts: as the person set it
 /// here, else as their Arena account says, `account_compact`), and the window the gateway said with where the one the
 /// engine holds is kept.
@@ -1701,6 +1714,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let browser = ca_tools::browser::tools(&agent.ctx.browser, agent.ctx.jobs.clone());
     let browser_note = ca_tools::browser::listed_note(&browser);
     agent.deferred.extend(browser);
+    defer_vm_tools(&mut agent);
     // A resumed session's summary is Code Arena's note, not the person's words.
     agent.notes = agent
         .history
@@ -2372,6 +2386,41 @@ mod tests {
             safe_code: Default::default(),
             refused: vec![],
         }
+    }
+
+    #[test]
+    fn the_vm_tools_are_listed_not_sent_whole() {
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let dir = tempfile::tempdir().expect("temp");
+        let mut agent = kept_agent("http://127.0.0.1:9", &store, "s", dir.path(), ca_agent::Window::default());
+        // Whether this host has a hypervisor or not: start without the VM tools.
+        agent.tools.retain(|t| !t.def().name.starts_with("vm_"));
+        let before = agent.tools.len();
+        agent.tools.extend(ca_tools::vm::all());
+        defer_vm_tools(&mut agent);
+        let names = |ts: &[Arc<dyn ca_tools::Tool>]| ts.iter().map(|t| t.def().name).collect::<Vec<_>>();
+        assert!(names(&agent.tools).iter().all(|n| !n.starts_with("vm_")), "{:?}", names(&agent.tools));
+        assert_eq!(agent.tools.len(), before);
+        assert_eq!(names(&agent.deferred), VM_TOOLS);
+        // Sent: none of them; listed: all seven, for `load_tools` to name.
+        let mode = ca_agent::code_mode::ToolMode::Direct;
+        let sent: Vec<String> =
+            ca_agent::code_mode::offered(mode, &agent.tools, &agent.deferred).into_iter().map(|d| d.name).collect();
+        assert!(sent.iter().all(|n| !n.starts_with("vm_")), "{sent:?}");
+        let listed: Vec<String> =
+            ca_agent::code_mode::loadable(mode, &agent.tools, &agent.deferred).iter().map(|t| t.def().name).collect();
+        for n in VM_TOOLS {
+            assert!(listed.iter().any(|l| l == n), "{n} in {listed:?}");
+        }
+        // Without a hypervisor there are none: nothing moves.
+        let mut bare = kept_agent("http://127.0.0.1:9", &store, "s2", dir.path(), ca_agent::Window::default());
+        bare.tools.retain(|t| !t.def().name.starts_with("vm_"));
+        defer_vm_tools(&mut bare);
+        assert_eq!(bare.tools.len(), before);
+        assert!(bare.deferred.is_empty());
+        // The bytes taken out of the tool block.
+        let bytes: usize = ca_tools::vm::all().iter().map(|t| serde_json::to_string(&t.def()).map_or(0, |s| s.len())).sum();
+        assert!(bytes > 4_000, "{bytes}");
     }
 
     #[test]
