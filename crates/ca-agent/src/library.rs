@@ -11,6 +11,9 @@ use ca_llm::ToolDef;
 use ca_tools::{Context, Kind, Output, Tool};
 use serde_json::{Value, json};
 
+/// The label of the built-in skills' folder.
+const BUILT_IN: &str = "built in";
+
 /// Whose a file is, as `/commands` and `/skills` say it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
@@ -41,7 +44,7 @@ pub fn sources(
     }
     if let Some(d) = data_dir {
         s.push(Source { label: "Arena's".into(), dir: arena_dir(d) });
-        s.push(Source { label: "built in".into(), dir: builtin_dir(d) });
+        s.push(Source { label: BUILT_IN.into(), dir: builtin_dir(d) });
     }
     s
 }
@@ -305,11 +308,47 @@ pub fn load(sources: &[Source]) -> Library {
             });
         }
     }
+    // The built-in commands, read last: a command or a skill of the same name, the project's or yours, wins.
+    for (name, description, hint, prompt) in BUILTIN_COMMANDS {
+        if !lib.commands.iter().any(|c| c.name == *name) && !lib.skills.iter().any(|k| k.name == *name) {
+            lib.commands.push(Command {
+                name: (*name).into(),
+                description: (*description).into(),
+                argument_hint: (*hint).into(),
+                prompt: (*prompt).into(),
+                path: PathBuf::new(),
+                source: BUILT_IN.into(),
+            });
+        }
+    }
     lib
 }
 
+/// The commands that come with Code Arena: name, description, hint for what follows the name, prompt. Commands, not
+/// skills, so they add nothing to the skills' note in every request.
+const BUILTIN_COMMANDS: &[(&str, &str, &str, &str)] =
+    &[("init", "Writes ARENA.md for this project, and starts its memory", "[what to stress]", INIT)];
+
+/// `/init`: what the project's first session writes down, so the next ones do not find it out again.
+const INIT: &str = "Write down how to work in this project, so later sessions do not find it out again.\n\n\
+1. Read only what says how the project is built: manifests (Cargo.toml, package.json, pyproject.toml, go.mod, Makefile, \
+and the like), scripts, CI files (.github/workflows and the like), and the README's headings. Do not read the source \
+beyond a file or two to see its layout.\n\
+2. Find the commands to build, test, lint and run it. Run each one once to check that it works; keep only those that did, \
+and note a command that fails and why.\n\
+3. Write ARENA.md in the repository root, at most 120 lines: the commands, the layout (where things live, one line each), \
+the conventions the code follows and its linter does not enforce, and what not to do. Leave out what the code already says \
+and what any programmer would know. If an ARENA.md is there already, do not overwrite it: show the edits you propose and \
+make them only once they are agreed.\n\
+4. Start the project's memory: .remember/MEMORY.md as a short index, with a topic file .remember/build.md for how it builds \
+and tests (remember_project writes them; write_file where it is off). Never secrets.\n\
+5. End with the files written and the commands you checked.\n\n\
+Never invent a command or a path: write only what you found or ran.";
+
 impl Library {
-    /// The note the model reads of the skills: a line for each, to load with `skill` when a task needs it.
+    /// The note the model reads of the skills: a line for each of the project's and the person's, to load with `skill`
+    /// when a task needs it; the built-in ones as one line of names (the `skill` tool loads any by name, and gives its
+    /// description first), which keeps the note small in every request.
     pub fn skills_note(&self) -> Option<String> {
         if self.skills.is_empty() {
             return None;
@@ -317,8 +356,12 @@ impl Library {
         let mut s = String::from(
             "Skills: ways of doing tasks, written down. When a task matches one, load it with the skill tool first and follow it.\n",
         );
-        for k in &self.skills {
+        for k in self.skills.iter().filter(|k| k.source != BUILT_IN) {
             s.push_str(&format!("- {}: {}\n", k.name, k.description.lines().next().unwrap_or("")));
+        }
+        let built: Vec<&str> = self.skills.iter().filter(|k| k.source == BUILT_IN).map(|k| k.name.as_str()).collect();
+        if !built.is_empty() {
+            s.push_str(&format!("Built-in skills, load with skill: {}\n", built.join(", ")));
         }
         Some(s)
     }
@@ -395,7 +438,15 @@ impl Tool for SkillTool {
             }
         }
         others.sort();
-        let mut out = body.trim().to_string();
+        // A built-in skill is listed by its name alone: its description comes with its instructions.
+        let mut out = String::new();
+        if k.source == BUILT_IN
+            && let Some(first) = k.description.lines().next().filter(|l| !l.is_empty())
+        {
+            out.push_str(first);
+            out.push_str("\n\n");
+        }
+        out.push_str(body.trim());
         if !others.is_empty() {
             out.push_str(&format!("\n\n(Files beside it, to read with skill and file: {}.)", others.join(", ")));
         }
@@ -423,6 +474,89 @@ mod builtin_tests {
         folders.sort();
         let listed: Vec<String> = crate::builtin_skills::ALL.iter().map(|(n, _)| n.to_string()).collect();
         assert_eq!(listed, folders, "run python3 scripts/builtin-skills.py");
+    }
+
+    #[test]
+    fn init_is_a_built_in_command_that_a_commands_of_the_same_name_replaces() {
+        let d = tempfile::tempdir().expect("temp");
+        let (repo, config, data) = (d.path().join("repo"), d.path().join("config"), d.path().join("data"));
+        keep_builtin(&data, &[], true).expect("kept");
+        let srcs = sources(&repo, &config, None, Some(&data), &Default::default());
+        let lib = load(&srcs);
+        let init = lib.commands.iter().find(|c| c.name == "init").expect("init");
+        assert_eq!(init.source, "built in");
+        let said = lib.slash("/init stress the tests").expect("expands");
+        assert_eq!(said, format!("{INIT}\n\nstress the tests"));
+        for part in [
+            "manifests",
+            "Run each one once",
+            "at most 120 lines",
+            ".remember/MEMORY.md",
+            ".remember/build.md",
+            "do not overwrite",
+        ] {
+            assert!(said.contains(part), "{part}");
+        }
+        assert!(!lib.skills_note().expect("note").contains("init"), "{}", lib.skills_note().expect("note"));
+        // Nothing is added to what every request carries.
+        assert!(!lib.skills.iter().any(|k| k.name == "init"));
+        // The project's own command of the name wins.
+        write_command(&repo.join(".code-arena/commands/init.md"), "Ours.");
+        let lib = load(&srcs);
+        assert_eq!(lib.slash("/init").as_deref(), Some("Ours."));
+        assert_eq!(lib.commands.iter().filter(|c| c.name == "init").count(), 1);
+    }
+
+    fn write_command(p: &Path, text: &str) {
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, text).expect("write");
+    }
+
+    #[test]
+    fn the_skills_note_names_the_built_in_skills_and_describes_the_others() {
+        let d = tempfile::tempdir().expect("temp");
+        let (repo, config, data) = (d.path().join("repo"), d.path().join("config"), d.path().join("data"));
+        keep_builtin(&data, &[], true).expect("kept");
+        let lib = load(&sources(&repo, &config, None, Some(&data), &Default::default()));
+        let note = lib.skills_note().expect("note");
+        assert_eq!(lib.skills.len(), crate::builtin_skills::ALL.len());
+        assert!(note.len() < 900, "{} B: {note}", note.len());
+        for (name, _) in crate::builtin_skills::ALL {
+            assert!(note.contains(name), "{name}");
+        }
+        assert!(note.contains("\nBuilt-in skills, load with skill: "), "{note}");
+        assert!(!note.contains("\n- "), "no description line of a built-in: {note}");
+        // A project's skill keeps its description, before the built-in names.
+        std::fs::create_dir_all(repo.join(".code-arena/skills/ship")).expect("mkdir");
+        std::fs::write(
+            repo.join(".code-arena/skills/ship/SKILL.md"),
+            "---\nname: ship\ndescription: How we ship\nmore\n---\nTag it.",
+        )
+        .expect("w");
+        let lib = load(&sources(&repo, &config, None, Some(&data), &Default::default()));
+        let with = lib.skills_note().expect("note");
+        assert!(with.contains("\n- ship: How we ship\nBuilt-in skills, load with skill: "), "{with}");
+        // No skills at all: no note.
+        assert!(Library::default().skills_note().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_skill_tool_gives_a_built_in_skills_description_before_its_body() {
+        let d = tempfile::tempdir().expect("temp");
+        let (repo, config, data) = (d.path().join("repo"), d.path().join("config"), d.path().join("data"));
+        std::fs::create_dir_all(&repo).expect("mkdir");
+        keep_builtin(&data, &[], true).expect("kept");
+        let srcs = sources(&repo, &config, None, Some(&data), &Default::default());
+        let lib = load(&srcs);
+        let k = lib.skills.iter().find(|k| k.name == "debug").expect("debug");
+        let first = k.description.lines().next().expect("description").to_string();
+        let ws = ca_workspace::Workspace::open(&repo, &[]).expect("ws");
+        let ctx = Context::new(Arc::new(ws), None, std::time::Duration::from_secs(5));
+        let o = SkillTool { sources: srcs }.run(json!({"name": "debug"}), &ctx).await;
+        assert!(!o.is_error, "{}", o.text);
+        let text = std::fs::read_to_string(&k.path).expect("read");
+        let (_, body) = front_matter(&text);
+        assert_eq!(o.text, format!("{first}\n\n{}", body.trim()));
     }
 
     #[test]
@@ -517,7 +651,7 @@ mod tests {
         );
         let lib = load(&sources(&repo, &cfg, None, None, &ca_core::compat::Agents::new(&["other".into()])));
         let names: Vec<&str> = lib.commands.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, vec!["review", "git:commit"]);
+        assert_eq!(names, vec!["review", "git:commit", "init"]);
         assert_eq!(lib.commands[0].description, "the project's");
         assert_eq!(lib.slash("/git:commit the fix").as_deref(), Some("Commit the fix"));
         assert!(lib.slash("/release 2.0").expect("skill").contains("Step 1: tag."));

@@ -102,7 +102,10 @@ mod tests {
         assert_eq!(got["type"], "library");
         assert_eq!(
             got["commands"],
-            json!([{"name": "review", "description": "Review the change", "hint": "FILE", "source": "yours"}])
+            json!([
+                {"name": "review", "description": "Review the change", "hint": "FILE", "source": "yours"},
+                {"name": "init", "description": "Writes ARENA.md for this project, and starts its memory", "hint": "[what to stress]", "source": "built in"}
+            ])
         );
         let skills: Vec<&str> =
             got["skills"].as_array().expect("skills").iter().filter_map(|k| k["name"].as_str()).collect();
