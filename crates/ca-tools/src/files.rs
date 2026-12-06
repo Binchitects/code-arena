@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::edit;
 use crate::stamps::Read;
+use crate::syntax;
 use crate::text::{self, Encoding};
 use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 
@@ -170,6 +171,17 @@ fn shown_last(out: &str, first: usize, end: usize) -> usize {
         .map_or(end, |last: usize| last.max(first))
 }
 
+/// What is wrong in a file just written, for the end of the result that wrote it: what the IDE's language servers say
+/// (within two seconds) where there are any, else what the language's own parser finds in a `.json`, `.py` or `.js`.
+async fn feedback(ctx: &Context, real: &Path, shown: &str, after: &str, before: Option<&str>) -> Option<String> {
+    if let Some(d) = &ctx.diagnostics {
+        let said = tokio::time::timeout(syntax::LIMIT, d.after_write(real)).await.ok().flatten()?;
+        let lines: Vec<String> = said.lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect();
+        return (!lines.is_empty()).then(|| syntax::told(shown, &lines));
+    }
+    syntax::problems(real, shown, after, before).await
+}
+
 pub struct ReadFile;
 
 #[async_trait::async_trait]
@@ -274,6 +286,7 @@ impl Tool for WriteFile {
         }
         let append = args.get("append").and_then(Value::as_bool).unwrap_or(false);
         let read = read_text(&real, &shown);
+        let before = read.as_ref().ok().map(|(t, _)| t.clone());
         if let Ok((old, _)) = &read
             && !append
             && !old.is_empty()
@@ -324,6 +337,10 @@ impl Tool for WriteFile {
             _ => "Created",
         };
         let mut o = Output::ok(format!("{did} {shown} ({lines} {plural})."));
+        if let Some(p) = feedback(ctx, &real, &shown, &content, before.as_deref()).await {
+            o.text.push('\n');
+            o.text.push_str(&p);
+        }
         o.wrote.push(real);
         o
     }
@@ -539,6 +556,10 @@ impl Tool for EditFile {
         let mut o = Output::ok(format!("Edited {shown} ({said})."));
         if before == Read::Changed {
             o.text.push_str(" The file changed since you read it: other lines may differ.");
+        }
+        if let Some(p) = feedback(ctx, &real, &shown, &changed, Some(&text)).await {
+            o.text.push('\n');
+            o.text.push_str(&p);
         }
         o.wrote.push(real);
         o
@@ -1023,6 +1044,64 @@ mod tests {
         let sub = ctx.clone();
         ReadFile.run(json!({"path": "s.txt"}), &sub).await;
         assert!(!WriteFile.run(json!({"path": "s.txt", "content": "b\n"}), &ctx).await.is_error);
+    }
+
+    /// A language server's answer: the lines it gives for every file, after a wait.
+    #[derive(Debug)]
+    struct Says(Option<String>, std::time::Duration);
+
+    #[async_trait::async_trait]
+    impl crate::diagnostics::Diagnostics for Says {
+        async fn after_write(&self, _path: &Path) -> Option<String> {
+            tokio::time::sleep(self.1).await;
+            self.0.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn what_is_wrong_in_a_written_file_ends_the_result_and_nothing_is_added_when_nothing_is() {
+        let (d, ctx) = context();
+        let o = WriteFile.run(json!({"path": "ok.json", "content": "{\"a\": 1}\n"}), &ctx).await;
+        assert_eq!(o.text, "Created ok.json (1 line).", "zero bytes on success");
+        let o = WriteFile.run(json!({"path": "bad.json", "content": "{\"a\": }\n"}), &ctx).await;
+        assert!(!o.is_error);
+        assert!(
+            o.text.starts_with("Created bad.json (1 line).\nProblems in bad.json:\nline 1, column 7: "),
+            "{}",
+            o.text
+        );
+        // An edit that breaks a file that parsed says so; one on a file already broken does not.
+        put(d.path(), "c.json", "{\"a\": 1}\n");
+        let o = edit(&ctx, json!({"path": "c.json", "old_string": "1", "new_string": "[1,"})).await;
+        assert!(o.text.starts_with("Edited c.json (lines 1-1).\nProblems in c.json:\nline "), "{}", o.text);
+        let o = edit(&ctx, json!({"path": "c.json", "old_string": "[1,", "new_string": "[2,"})).await;
+        assert_eq!(o.text, "Edited c.json (lines 1-1).", "it was broken before");
+    }
+
+    #[tokio::test]
+    async fn the_language_servers_errors_are_appended_up_to_ten_lines_and_waited_for_two_seconds_at_most() {
+        let (d, mut ctx) = context();
+        let many: String = (1..=14).map(|i| format!("a.rs:{i}: error: no\n")).collect();
+        ctx.diagnostics = Some(std::sync::Arc::new(Says(Some(many), std::time::Duration::ZERO)));
+        put(d.path(), "a.rs", "fn a() {}\n");
+        let o = edit(&ctx, json!({"path": "a.rs", "old_string": "a()", "new_string": "b()"})).await;
+        let told: Vec<&str> = o.text.lines().collect();
+        assert_eq!(told[..2], ["Edited a.rs (lines 1-1).", "Problems in a.rs:"], "{}", o.text);
+        assert_eq!(told.len(), 12, "ten lines of them");
+        // Clean, or nothing to say: nothing is added; the built-in check is not run beside it.
+        ctx.diagnostics = Some(std::sync::Arc::new(Says(None, std::time::Duration::ZERO)));
+        let o = WriteFile.run(json!({"path": "b.json", "content": "{"}), &ctx).await;
+        assert_eq!(o.text, "Created b.json (1 line).");
+        // A server that is too slow is not waited for.
+        ctx.diagnostics = Some(std::sync::Arc::new(Says(Some("late".into()), std::time::Duration::from_secs(30))));
+        let t = std::time::Instant::now();
+        let o = WriteFile.run(json!({"path": "c.rs", "content": "x"}), &ctx).await;
+        assert_eq!(o.text, "Created c.rs (1 line).");
+        assert!(t.elapsed() < std::time::Duration::from_secs(4), "{:?}", t.elapsed());
+        // An edit that makes a new file asks once.
+        ctx.diagnostics = Some(std::sync::Arc::new(Says(Some("x: error".into()), std::time::Duration::ZERO)));
+        let o = edit(&ctx, json!({"path": "n.rs", "old_string": "", "new_string": "fn n() {}\n"})).await;
+        assert_eq!(o.text.matches("Problems in").count(), 1, "{}", o.text);
     }
 
     #[tokio::test]

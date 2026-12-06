@@ -15,6 +15,7 @@ pub mod sandbox;
 mod search;
 mod shell;
 pub mod stamps;
+mod syntax;
 pub mod text;
 pub mod vm;
 
