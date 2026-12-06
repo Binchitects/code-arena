@@ -391,6 +391,8 @@ pub struct TasksState {
     spinning: RwSignal<bool>,
     /// The open task's detail is to be asked for again.
     asking: RwSignal<bool>,
+    /// The session's mode as it was said last.
+    mode: RwSignal<String>,
 }
 
 impl crate::ext::State for TasksState {
@@ -403,6 +405,7 @@ impl crate::ext::State for TasksState {
             spin: ui.scope.create_rw_signal(0),
             spinning: ui.scope.create_rw_signal(false),
             asking: ui.scope.create_rw_signal(false),
+            mode: ui.scope.create_rw_signal(String::new()),
         }
     }
 }
@@ -434,6 +437,20 @@ impl TasksState {
             });
         }
         go(ui, self);
+    }
+
+    /// The session's mode said in `m` changed while a task works ([`moved`]): its tasks are asked for again, and the
+    /// open one's detail.
+    fn ask_on_mode(self, m: &Value, send: &Send) {
+        let mut was = self.mode.get_untracked();
+        let ask = moved(&mut was, m, self.working());
+        if self.mode.with_untracked(|w| *w != was) {
+            self.mode.set(was);
+        }
+        if ask {
+            send(json!({"type": "agent_tasks"}));
+            self.ask_detail(send);
+        }
     }
 
     /// The open task's detail, asked for again once its news has settled a moment.
@@ -1139,12 +1156,23 @@ fn take_modes(ui: Ui, m: &Value) {
     }
 }
 
+/// The session's mode said in `m` (a `status` or a `state`), kept in `was`: whether it changed from one said before
+/// while a task works, whose row shows the mode in force now (made stricter with the session's) and so is asked for
+/// again.
+fn moved(was: &mut String, m: &Value, working: bool) -> bool {
+    let Some(now) = m["mode"].as_str().filter(|n| !n.is_empty() && *n != was.as_str()) else { return false };
+    let before = !was.is_empty();
+    *was = now.to_string();
+    before && working
+}
+
 pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     let st = state(ui);
     match m["type"].as_str().unwrap_or("") {
         // What the session's mode makes of a new task, for the form; the others read these too.
         "status" => {
             take_modes(ui, m);
+            st.ask_on_mode(m, send);
             false
         }
         // Another session: its own tasks.
@@ -1160,6 +1188,10 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                     back(ui);
                 }
                 send(json!({"type": "agent_tasks"}));
+                // The tasks asked for are this session's, in its mode.
+                st.mode.set(text(m, "mode"));
+            } else {
+                st.ask_on_mode(m, send);
             }
             false
         }
@@ -1300,6 +1332,19 @@ mod tests {
         );
         assert_eq!([tokens(800), tokens(3000), tokens(1_250_000)], ["800 tokens", "3k tokens", "1.2M tokens"]);
         assert_eq!(duration(7_380_000), "2 h 3 min");
+    }
+
+    #[test]
+    fn the_tasks_are_asked_for_again_when_the_mode_changes_while_one_works() {
+        let mut was = String::new();
+        let said = |mode: &str| json!({"type": "status", "mode": mode});
+        assert!(!moved(&mut was, &said("yolo"), true), "the first said is the mode they were listed in");
+        assert_eq!(was, "yolo");
+        assert!(!moved(&mut was, &said("yolo"), true), "the same");
+        assert!(!moved(&mut was, &json!({"type": "status"}), true), "none said");
+        assert!(moved(&mut was, &said("ask"), true));
+        assert!(!moved(&mut was, &said("yolo"), false), "none works");
+        assert_eq!(was, "yolo");
     }
 
     #[test]

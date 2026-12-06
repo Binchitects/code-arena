@@ -381,7 +381,8 @@ Sections used:
 - A plan only read after the work no longer spares the turn its send-back; a browser screenshot is not taken for work.
 - A plan carried on in another session is offered only from that one, and a later plan done hides no unfinished one.
 - `run_steps` no longer checks or merges a worker's change once the mode was made stricter than auto-edit while it
-  worked (its step is blocked, its worktree kept), and a worker that changed nothing is not reported as merged.
+  worked (its step is blocked, its worktree kept, and it says whether its check had passed), and a worker that
+  changed nothing is not reported as merged.
 - A command is decided again by a mode changed while Laya read it, and a yes given as the mode changed to plan does
   not run the call.
 - The checklist is no longer reminded of where its tick is refused (plan mode, a kept rule).
@@ -389,7 +390,8 @@ Sections used:
 - A reading tool set to "ask" in Configure Tools now asks; before, it ran unasked.
 - agent.mode set in the IDE's Settings while a turn runs is refused at once where the file would refuse it, is not put
   in force over `--mode` or `CODE_ARENA_MODE`, and set to its default (none) is in force at once too.
-- A `run_code` call read back keeps its own subject, not that of a tool its program called and was asked about.
+- A `run_code` call read back keeps its own subject, not that of a tool its program called and was asked about,
+  marked `[safe]` or `[full]` as it ran.
 - The terminal offers a plan left unfinished after `/new`, `/fork` and `/resume` too, not only at its start.
 - A `-p` run is told nobody can answer among the rules of how to work, not as one of keeping the plan.
 - The status a mode changed mid-turn sends names the model and thinking chosen meanwhile, not those the turn began with.
@@ -398,7 +400,7 @@ Sections used:
   worked in, not as never open.
 - The system prompt no longer tells the model to keep a plan with the plan tool while that tool is off.
 - A task or sub-agent at work, and its job, show the mode in force now (made stricter with the session), not the one
-  it started in.
+  it started in; the Tasks view asks for them again as the mode changes.
 - A long turn's reminders of the plan and the checklist after its first name only the item that stands next, so they
   no longer fill the window and bring compactions sooner.
 
