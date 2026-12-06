@@ -64,10 +64,16 @@ async fn serve() -> (u16, tokio::task::JoinHandle<()>) {
     (port, task)
 }
 
-async fn call(b: &Arc<Browsers>, ctx: &Context, name: &str, args: Value) -> crate::Output {
+/// A tool's call, its answer whatever it is (an error among them: some calls are expected to be refused).
+async fn try_call(b: &Arc<Browsers>, ctx: &Context, name: &str, args: Value) -> crate::Output {
     let t = super::tools(b, None).into_iter().find(|t| t.def().name == name).expect("tool");
     let args = t.given(args);
-    let o = t.run(args, ctx).await;
+    t.run(args, ctx).await
+}
+
+/// A tool's call, which must not fail.
+async fn call(b: &Arc<Browsers>, ctx: &Context, name: &str, args: Value) -> crate::Output {
+    let o = try_call(b, ctx, name, args).await;
     assert!(!o.is_error, "{name}: {}", o.text);
     o
 }
@@ -143,9 +149,14 @@ async fn the_tools_drive_a_real_chrome() {
     let shot = call(&b, &ctx, "browser_screenshot", json!({})).await;
     let png = std::fs::read(&shot.wrote[0]).expect("png");
     assert_eq!(&png[1..4], b"PNG");
-    assert!(shot.text.contains(", 1280×"), "{}", shot.text);
+    // The window's width, less a scrollbar where the system draws one beside the page (Windows: 1264).
+    let width = |text: &str| -> u32 {
+        let (head, _) = text.split_once('×').expect("a size");
+        head.rsplit(", ").next().and_then(|n| n.trim().parse().ok()).expect("a width")
+    };
+    assert!((1264..=1280).contains(&width(&shot.text)), "{}", shot.text);
     let element = call(&b, &ctx, "browser_screenshot", json!({"uid": go})).await;
-    assert!(!element.text.contains(", 1280×"), "{}", element.text);
+    assert!(width(&element.text) < 1200, "{}", element.text);
 
     call(
         &b,
@@ -238,7 +249,7 @@ async fn the_tools_drive_a_real_chrome() {
     let o = tool("browser_screenshot").run(tool("browser_screenshot").given(json!({})), &ctx).await;
     assert!(o.is_error && o.text.contains("outside the folders"), "{}", o.text);
     // Chrome told of the frame's document: nothing of the browser is read, nor gone on with, until it is closed.
-    let o = call(&b, &ctx, "browser_navigate", json!({"url": home})).await;
+    let o = try_call(&b, &ctx, "browser_navigate", json!({"url": home})).await;
     assert!(o.is_error && o.text.contains("outside the folders"), "{}", o.text);
     let last = call(&b, &ctx, "browser_close", json!({})).await;
     assert!(last.text.contains("the browser is closed too"), "{}", last.text);
@@ -280,7 +291,7 @@ async fn the_tools_drive_a_real_chrome() {
     std::fs::write(root.join("scripted.html"), page.replace("NAME", &name)).expect("write");
     std::fs::write(root.join("after.html"), "<script>document.title = location.search</script>").expect("write");
     let scripted = url::Url::from_file_path(root.join("scripted.html")).expect("url").to_string();
-    let went = call(&b, &ctx, "browser_open", json!({"url": scripted})).await;
+    let went = try_call(&b, &ctx, "browser_open", json!({"url": scripted})).await;
     assert!(went.is_error && went.text.contains("outside the folders"), "{}", went.text);
     let asked = b.held(None).expect("page").1.state().requests.iter().any(|r| r.url.contains(&name));
     assert!(asked, "Chrome did not tell of the script's request");
@@ -296,7 +307,7 @@ async fn the_tools_drive_a_real_chrome() {
         ("browser_navigate", json!({"action": "reload"})),
         ("browser_open", json!({"url": home, "new_page": true})),
     ] {
-        let o = call(&b, &ctx, n, args).await;
+        let o = try_call(&b, &ctx, n, args).await;
         assert!(!o.text.contains("not-for-the-model"), "{n}: {}", o.text);
         assert!(n == "browser_pages" || o.text.contains("outside the folders"), "{n}: {}", o.text);
     }

@@ -1437,7 +1437,7 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
             }
             match kept {
                 Ok((file, said)) => {
-                    let mut kept = json!({"type": "setting_kept", "key": key, "value": m["value"], "file": file.display().to_string()});
+                    let mut kept = json!({"type": "setting_kept", "key": key, "value": m["value"], "file": crate::ide_files::person_path(&file)});
                     for echoed in ["lang", "where"] {
                         if m[echoed].is_string() {
                             kept[echoed] = m[echoed].clone();

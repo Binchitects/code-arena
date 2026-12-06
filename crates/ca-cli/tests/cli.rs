@@ -388,7 +388,14 @@ async fn the_agents_commands_run_in_the_sandbox() {
         .expect("runs");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let requests = seen.lock().expect("lock");
-    let result = requests[1]["messages"][3]["content"].as_str().expect("result").to_string();
+    let messages = requests[1]["messages"].as_array().expect("messages");
+    let result = messages
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "tool")
+        .and_then(|m| m["content"].as_str())
+        .unwrap_or_else(|| panic!("the command's result is in the second request: {messages:?}"))
+        .to_string();
     assert!(!result.contains("SECRET-KEY-TEXT"), "{result}");
     assert!(result.contains("done"), "{result}");
     assert!(folder.path().join("made.txt").exists(), "writes inside the folder: {result}");
