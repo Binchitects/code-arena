@@ -23,6 +23,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ca-cli/src/ide_format.rs", "std::env::var_os(\"PATH\")"),
     // Windows' own command shell, the last a terminal falls back to there.
     ("ca-cli/src/ide_files.rs", "std::env::var(\"COMSPEC\")"),
+    // Windows' own folder, where Hyper-V's PowerShell module is looked for: the system's business, not a setting.
+    ("ca-tools/src/vm/mod.rs", "std::env::var_os(\"SystemRoot\")"),
     // Where a Chrome (or Chromium, Edge, Brave) is installed: on PATH, or where the system puts programs.
     ("ca-tools/src/browser/mod.rs", "std::env::var_os(\"PATH\")"),
     ("ca-tools/src/browser/mod.rs", "std::env::var_os(\"HOME\")"),

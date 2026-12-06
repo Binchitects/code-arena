@@ -1760,12 +1760,12 @@ mod tests {
         assert_eq!(check(false).under.len(), 2);
         take(json!({"type": "user", "text": "next", "q": 3}));
         check(true);
-        // A turn begun by a note of Code Arena's own: its files are under its own last step, the rating under the
+        // A turn begun by a note of Code Arena's own that no question counts (a numbered one begins its own): its files are under its own last step, the rating under the
         // last step before the next request.
         take(json!({"type": "turn_start"}));
         take(json!({"type": "text", "delta": "Noted."}));
         take(json!({"type": "turn_end", "ok": true}));
-        take(json!({"type": "user", "text": "(Code Arena) Goal: x", "q": 4, "note": true}));
+        take(json!({"type": "user", "text": "(Code Arena: job 1 ended)", "note": true}));
         take(json!({"type": "turn_start"}));
         take(json!({"type": "text", "delta": "On it."}));
         check(true);
