@@ -46,7 +46,8 @@ CREATE TABLE sessions (
   parent TEXT,
   parent_seq INTEGER,
   held TEXT,
-  plan_left_off TEXT
+  plan_left_off TEXT,
+  plan_taken_by TEXT
 );
 CREATE INDEX sessions_by_folder ON sessions(folder, updated DESC);
 CREATE TABLE messages (
@@ -143,6 +144,9 @@ const ADDED: &[(&str, &str, &str)] = &[
     // A rating a fork took with the messages, untouched since: the session it came from has it in Arena (or sends it
     // there), so the fork never does, even to a chat made after its own was deleted.
     ("messages", "rating_inherited", "INTEGER"),
+    // The session that carried this one's plan on: the plan left here is that session's now, and not offered again
+    // (until this session changes its plan once more).
+    ("sessions", "plan_taken_by", "TEXT"),
 ];
 
 /// What `add_missing` adds beside the columns: their index.
@@ -985,10 +989,11 @@ impl Store {
         Ok(())
     }
 
-    /// The session's working plan changed (JSON; none: cleared): kept, and to be sent to Arena.
+    /// The session's working plan changed (JSON; none: cleared): kept, and to be sent to Arena. A plan carried on
+    /// elsewhere and changed here again is this session's own once more.
     pub fn set_plan(&self, id: &str, plan: Option<&str>) -> Result<()> {
         self.db.execute(
-            "UPDATE sessions SET plan = ?2, plan_sent = 0, updated = ?3 WHERE id = ?1",
+            "UPDATE sessions SET plan = ?2, plan_sent = 0, plan_taken_by = NULL, updated = ?3 WHERE id = ?1",
             params![id, plan, now()],
         )?;
         Ok(())
@@ -1035,10 +1040,11 @@ impl Store {
     }
 
     /// The plans other sessions of the folder left, the latest first (at most [`PLANS_LEFT`]), with what holds
-    /// each session open, for `/plan resume` and the offer of a new session.
+    /// each session open, for `/plan resume` and the offer of a new session. A plan another session carried on is
+    /// that session's: not left here.
     pub fn plans_left(&self, folder: &str, except: &str) -> Result<Vec<PlanLeft>> {
         let mut q = self.db.prepare(
-            "SELECT id, updated, plan, held FROM sessions WHERE folder = ?1 AND id <> ?2 AND plan IS NOT NULL ORDER BY updated DESC LIMIT ?3",
+            "SELECT id, updated, plan, held FROM sessions WHERE folder = ?1 AND id <> ?2 AND plan IS NOT NULL AND plan_taken_by IS NULL ORDER BY updated DESC LIMIT ?3",
         )?;
         let rows = q.query_map(params![folder, except, PLANS_LEFT as i64], |r| {
             Ok(PlanLeft { session: r.get(0)?, updated: r.get(1)?, plan: r.get(2)?, held: r.get(3)? })
@@ -1055,6 +1061,13 @@ impl Store {
         Ok(())
     }
 
+    /// The process `by` let go of the session (it ended, or moved to another): no longer held, unless another holds
+    /// it by now.
+    pub fn let_go(&self, id: &str, by: &str) -> Result<()> {
+        self.db.execute("UPDATE sessions SET held = NULL WHERE id = ?1 AND held = ?2", params![id, by])?;
+        Ok(())
+    }
+
     /// The session whose plan this one set aside, offered as left.
     pub fn plan_left_off(&self, id: &str) -> Result<Option<String>> {
         Ok(self
@@ -1066,6 +1079,13 @@ impl Store {
 
     pub fn set_plan_left_off(&self, id: &str, from: &str) -> Result<()> {
         self.db.execute("UPDATE sessions SET plan_left_off = ?2 WHERE id = ?1", params![id, from])?;
+        Ok(())
+    }
+
+    /// The plan session `from` left was carried on by session `by`: it is no longer offered as left (its row keeps
+    /// it, for `from` resumed).
+    pub fn plan_taken(&self, from: &str, by: &str) -> Result<()> {
+        self.db.execute("UPDATE sessions SET plan_taken_by = ?2 WHERE id = ?1", params![from, by])?;
         Ok(())
     }
 
@@ -1544,10 +1564,26 @@ mod tests {
         s.hold(&c, Some("p1")).expect("hold");
         assert_eq!(s.plans_left("/w", &b).expect("left")[0].held, None);
         s.hold(&c, None).expect("let go");
+        // Let go of by its process only: one that holds it by now keeps it.
+        s.hold(&a, Some("p2")).expect("hold");
+        s.let_go(&a, "p1").expect("not held by p1");
+        assert_eq!(s.plans_left("/w", &b).expect("left")[0].held.as_deref(), Some("p2"));
+        s.let_go(&a, "p2").expect("let go");
+        assert_eq!(s.plans_left("/w", &b).expect("left")[0].held, None);
         // Set aside by a session: kept with it.
         assert_eq!(s.plan_left_off(&b).expect("off"), None);
         s.set_plan_left_off(&b, &a).expect("off");
         assert_eq!(s.plan_left_off(&b).expect("off"), Some(a.clone()));
+        // Carried on by b: b's copy is the one left, a's no longer, even once b clears it.
+        s.plan_taken(&a, &b).expect("taken");
+        s.set_plan(&b, Some("{\"title\":\"T2\"}")).expect("carried");
+        assert_eq!(left(&c), vec![b.clone()]);
+        s.set_plan(&b, None).expect("cleared");
+        assert!(left(&c).is_empty());
+        assert_eq!(s.plan(&a).expect("kept").as_deref(), Some("{\"title\":\"T2\"}"), "a keeps it, for a resumed");
+        // a changes its own plan again: left there once more.
+        s.set_plan(&a, Some("{\"title\":\"T3\"}")).expect("set");
+        assert_eq!(left(&c), vec![a.clone()]);
     }
 
     #[test]

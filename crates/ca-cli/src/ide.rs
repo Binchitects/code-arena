@@ -273,6 +273,14 @@ impl PageEvents {
             sh.kept.of::<CallFacts>().keep_subject(&sh.session, call.id, call.subject);
         }
     }
+
+    /// The same for a question, which may be about a tool a `run_code` program called under the program's call's
+    /// id: kept only where nothing is kept for that id yet (a call asked about before it starts).
+    fn asked_subject(&self, call: &Call<'_>) {
+        if let Some(sh) = &self.tasks {
+            sh.kept.of::<CallFacts>().keep_subject_first(&sh.session, call.id, call.subject);
+        }
+    }
 }
 
 /// What a turn used as the faces show it under its answer, and as the session keeps it: the tokens read (and how
@@ -370,6 +378,15 @@ impl CallFacts {
         Self::put(&self.subjects, session, id, subject.to_string());
     }
 
+    /// As [`Self::keep_subject`], where none is kept for the call yet: a question asked under a call's id that is not
+    /// about the call itself (a tool a `run_code` program called) leaves the call's own.
+    fn keep_subject_first(&self, session: &str, id: &str, subject: &str) {
+        let kept = self.subjects.lock().is_ok_and(|all| all.contains_key(&(session.to_string(), id.to_string())));
+        if !kept {
+            self.keep_subject(session, id, subject);
+        }
+    }
+
     fn subject(&self, session: &str, id: &str) -> Option<String> {
         self.subjects.lock().ok().and_then(|all| all.get(&(session.to_string(), id.to_string())).cloned())
     }
@@ -431,7 +448,18 @@ fn add_subjects(
         let id = c["id"].as_str().unwrap_or("").to_string();
         let result = after.iter().find(|m| m.message.tool_call_id.as_deref() == Some(id.as_str()));
         let kept = result.and_then(|r| details.get(&r.seq)).and_then(|d| d["subject"].as_str().map(str::to_string));
-        if let Some(subject) = kept.or_else(|| of_run(&id)) {
+        // A run_code call's is its program, marked as it was asked: one without the mark was a tool its program
+        // called (kept so before that was told apart). Only its program is taken: the mark kept_calls put, as it
+        // ran, stays.
+        use ca_agent::code_mode::{FULL_MARK, RUN_CODE, SAFE_MARK, without_mark};
+        let code = c["name"] == RUN_CODE;
+        let its_own = |s: &String| !code || s.starts_with(SAFE_MARK) || s.starts_with(FULL_MARK);
+        let Some(subject) = kept.filter(its_own).or_else(|| of_run(&id).filter(its_own)) else { continue };
+        if code {
+            let shown = c["subject"].as_str().unwrap_or("");
+            let mark = [SAFE_MARK, FULL_MARK].into_iter().find(|m| shown.starts_with(m)).unwrap_or("");
+            c["subject"] = json!(format!("{mark}{}", without_mark(&subject)));
+        } else {
             c["subject"] = json!(subject);
         }
     }
@@ -591,7 +619,7 @@ impl Events for PageEvents {
     }
     fn tool_waiting(&mut self, call: &Call<'_>) {
         self.thought_ends(false);
-        self.said_subject(call);
+        self.asked_subject(call);
         send(&self.out, said_call("tool_waiting", call));
     }
     fn tool_start(&mut self, call: &Call<'_>) {
@@ -975,6 +1003,20 @@ pub fn keep_setting(
     layer: ca_settings::Layer,
     language: Option<&str>,
 ) -> Result<(PathBuf, Option<String>), String> {
+    keep_setting_as(app, p, key, value, layer, language, false)
+}
+
+/// As [`keep_setting`]; `mode_kept`: the session's mode is not taken from the file (agent.mode set while a turn ran,
+/// in force since).
+fn keep_setting_as(
+    app: &mut App,
+    p: &mut Prepared,
+    key: &str,
+    value: &Value,
+    layer: ca_settings::Layer,
+    language: Option<&str>,
+    mode_kept: bool,
+) -> Result<(PathBuf, Option<String>), String> {
     let root = p.agent.ctx.workspace.root().to_path_buf();
     let Some(setting) = ca_settings::schema::find(key) else {
         return Err(format!("there is no setting {key}"));
@@ -1009,7 +1051,7 @@ pub fn keep_setting(
     })?;
     let now = files.read(&app.settings);
     let before = std::mem::replace(&mut app.settings, now);
-    Ok((file, session::settings_changed(p, app, &before, Some(layer))))
+    Ok((file, session::settings_changed(p, app, &before, Some(layer), mode_kept)))
 }
 
 /// The colour theme chosen (`workbench.colorTheme`; empty: the system's light or dark).
@@ -1027,13 +1069,45 @@ pub(crate) fn status(p: &Prepared, sh: &Shared) -> Value {
     v
 }
 
-/// On a `set_setting` of agent.mode kept for the turn's end: its mode was in force at once.
+/// On a `set_setting` of agent.mode kept for the turn's end: the mode it put in force at once.
 const MODE_LIVE: &str = "_mode_live";
+/// And the mode in force before it, for a write that fails at the turn's end.
+const MODE_WAS: &str = "_mode_was";
+
+/// agent.mode set from Settings while a turn runs: refused as `keep_setting` would refuse it, before anything is in
+/// force (it is the person's own, for every language, one of the setting's words or none for its default). The mode
+/// to put in force at once; none where a flag or the environment sets the mode for this run, as the file's value
+/// does not change it then.
+fn mode_set_meanwhile(m: &Value, sh: &Shared) -> Result<Option<ca_agent::Mode>, String> {
+    use ca_settings::schema::MODE;
+    let key = MODE.key;
+    if let Some(why) = crate::edition::setting_locked(sh.edition, key) {
+        return Err(why);
+    }
+    if matches!(m["where"].as_str(), Some("project" | "workspace")) {
+        return Err(format!("{key} is yours alone: a project's settings cannot set it"));
+    }
+    if m["lang"].is_string() {
+        return Err(format!("{key} cannot be set for one language"));
+    }
+    let value = if m["value"].is_null() { MODE.default_value() } else { m["value"].clone() };
+    if !MODE.accepts(&value) {
+        return Err(format!("{key} does not take {value}"));
+    }
+    if matches!(
+        sh.settings.resolve(&MODE).1,
+        ca_settings::settings::Source::Flag | ca_settings::settings::Source::Env(_)
+    ) {
+        return Ok(None);
+    }
+    Ok(value.as_str().and_then(ca_agent::Mode::parse))
+}
 
 /// The mode chosen while a turn runs: in force from the turn's next call, in the crew and the sub-agents at work too (a
 /// question that waits is decided again), for this session only. Every face is told by a `status` as the turn's
-/// own: what else it says is as the turn began, and the window is left out (each step says it).
-fn mode_now(sh: &Shared, out: &broadcast::Sender<String>, mode: ca_agent::Mode) {
+/// own: the model and the thinking as last chosen (one chosen meanwhile waits in `later` for the turn's end), the rest
+/// as the turn began, and the window is left out (each step says it).
+fn mode_now(sh: &Shared, out: &broadcast::Sender<String>, mode: ca_agent::Mode, later: &ide_ext::Later) {
     if let Some(live) = &sh.mode {
         live.set(mode);
     }
@@ -1042,8 +1116,12 @@ fn mode_now(sh: &Shared, out: &broadcast::Sender<String>, mode: ca_agent::Mode) 
     {
         c.policy.set_mode(mode);
     }
-    let mut v = json!({"type": "status", "model": sh.was.model, "mode": mode.name(),
-           "task_modes": crate::ide_agents::modes(mode), "thinking": sh.was.thinking, "running": true});
+    let model = later.latest("model").and_then(|m| m["model"].as_str()).filter(|n| !n.is_empty());
+    let thinking =
+        later.latest("thinking").map(|m| thinking_name(&ca_llm::Thinking::parse(m["level"].as_str().unwrap_or(""))));
+    let mut v = json!({"type": "status", "model": model.unwrap_or(&sh.was.model), "mode": mode.name(),
+           "task_modes": crate::ide_agents::modes(mode), "thinking": thinking.unwrap_or_else(|| sh.was.thinking.clone()),
+           "running": true});
     ide_ext::status(sh, None, &mut v);
     send(out, v);
 }
@@ -1345,10 +1423,16 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
                 _ => ca_settings::Layer::User,
             };
             // agent.mode set while the turn ran was in force at once, and the mode may have changed again since (the
-            // pill): writing the file now does not take the session's mode back.
-            let live = (m[MODE_LIVE] == true).then(|| p.agent.policy.mode());
-            let kept = keep_setting(app, p, key, &m["value"], layer, m["lang"].as_str());
-            if let Some(mode) = live {
+            // pill): writing the file now does not take the session's mode back, not even for a moment. A write that
+            // fails takes back the mode it put in force, unless another was chosen since.
+            let live = m[MODE_LIVE].as_str().map(|set| (set.to_string(), p.agent.policy.mode()));
+            let kept = keep_setting_as(app, p, key, &m["value"], layer, m["lang"].as_str(), live.is_some());
+            if let Some((set, now)) = live {
+                let was = m[MODE_WAS].as_str().and_then(ca_agent::Mode::parse);
+                let mode = match was {
+                    Some(was) if kept.is_err() && now.name() == set => was,
+                    _ => now,
+                };
                 session::set_mode(p, mode);
             }
             match kept {
@@ -1529,12 +1613,14 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                     std::thread::sleep(STOP_ASKED_END);
                     ca_tools::browser::kill_all();
                     ca_mcp::kill_all();
+                    crate::session::let_go_all();
                     std::process::exit(128 + first);
                 });
                 tokio::select! {
                     again = asked.recv() => if let Some(sig) = again {
                         ca_tools::browser::kill_all();
                         ca_mcp::kill_all();
+                        crate::session::let_go_all();
                         std::process::exit(128 + sig)
                     },
                     _ = tokio::time::sleep(STOP_ASKED_QUIT) => {
@@ -1547,6 +1633,7 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
             if let Some(sig) = asked.recv().await {
                 ca_tools::browser::kill_all();
                 ca_mcp::kill_all();
+                crate::session::let_go_all();
                 std::process::exit(128 + sig);
             }
         });
@@ -1733,13 +1820,21 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
         return false;
     }
     // agent.mode set from Settings: in force at once, as the pill's choice is; its file is written at the turn's end.
-    if ide_ext::kind(m) == "set_setting"
-        && m["key"] == ca_settings::schema::MODE.key
-        && let Some(mode) = m["value"].as_str().and_then(ca_agent::Mode::parse)
-    {
-        mode_now(sh, &drv.out, mode);
+    // One the file would not take is refused now, and changes nothing.
+    if ide_ext::kind(m) == "set_setting" && m["key"] == ca_settings::schema::MODE.key {
         let mut kept = m.clone();
-        kept[MODE_LIVE] = json!(true);
+        match mode_set_meanwhile(m, sh) {
+            Err(e) => {
+                send(&drv.out, json!({"type": "setting_refused", "key": m["key"], "error": e}));
+                return false;
+            }
+            Ok(Some(mode)) => {
+                kept[MODE_WAS] = json!(sh.mode_now());
+                kept[MODE_LIVE] = json!(mode.name());
+                mode_now(sh, &drv.out, mode, &drv.later);
+            }
+            Ok(None) => {}
+        }
         ide_ext::meanwhile(&kept, &mut drv.later, &drv.out);
         return false;
     }
@@ -1750,7 +1845,7 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
     match ide_ext::kind(m) {
         "mode" => {
             if let Some(mode) = m["mode"].as_str().and_then(ca_agent::Mode::parse) {
-                mode_now(sh, out, mode);
+                mode_now(sh, out, mode, &drv.later);
             }
         }
         "answer" => {
@@ -1776,7 +1871,7 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
             let text = m["text"].as_str().unwrap_or("").trim().to_string();
             // `/mode X` typed is in force at once, as the pill's choice is: it waits for no turn's end.
             if let Some(mode) = text.strip_prefix("/mode ").map(str::trim).and_then(ca_agent::Mode::parse) {
-                mode_now(sh, out, mode);
+                mode_now(sh, out, mode, &drv.later);
                 send(out, json!({"type": "notice", "text": format!("The mode is {}.", mode.name())}));
                 ide_ext::took(out, m);
                 return false;
@@ -2600,6 +2695,80 @@ mod tests {
         keep_subjects_in(&store.lock().expect("lock"), &session, &facts, &tools);
         assert_eq!(subject(&CallFacts::default()), said.as_str());
         drop(fake);
+    }
+
+    #[test]
+    fn a_run_code_call_keeps_its_own_subject_when_a_tool_its_program_called_was_asked_about() {
+        use ca_agent::Recorder;
+        use ca_agent::code_mode::FULL_MARK;
+        use ca_llm::{Message, ToolCall};
+        let rc: Arc<dyn ca_tools::Tool> = Arc::new(ca_agent::code_mode::RunCode::default());
+        let d = rc.def();
+        let tools: Vec<ToolOf> = vec![(d.name, d.parameters, rc.clone())];
+        let args = r#"{"code":"import arena\narena.local.write_file(path='notes.txt', content='x')","safe":false}"#;
+        let said = rc.subject(&serde_json::from_str(args).expect("json"));
+        assert!(said.starts_with(FULL_MARK), "{said}");
+        let dir = tempfile::tempdir().expect("temp");
+        let store = Arc::new(Mutex::new(ca_session::Store::open(&dir.path().join("s.db")).expect("store")));
+        let session = store.lock().expect("lock").create("/w", "qwen", "ask").expect("session");
+        let mut r = crate::session::StoreRecorder { store: store.clone(), session: session.clone(), sync: None };
+        r.record(&Message::user("write the notes"), true);
+        let mut answer = Message::assistant("Writing.");
+        answer.tool_calls = vec![ToolCall { id: "rc".into(), name: "run_code".into(), arguments: args.into() }];
+        r.record(&answer, false);
+        r.record(&Message::tool("rc".to_string(), "Wrote notes.txt."), false);
+        let subject = |facts: &CallFacts| {
+            let s = store.lock().expect("lock");
+            let (page, _, _) = thread_page(&s, &session, None, &tools, facts, &|_| None);
+            page.iter().find_map(|m| m["tool_calls"].get(0).map(|c| c["subject"].clone())).expect("the call")
+        };
+        // As the turn tells it: the run starts, then its program's write is asked about under the run's id.
+        let facts = CallFacts::default();
+        facts.keep_subject(&session, "rc", &said);
+        facts.keep_subject_first(&session, "rc", "notes.txt");
+        assert_eq!(subject(&facts), said.as_str());
+        keep_subjects_in(&store.lock().expect("lock"), &session, &facts, &tools);
+        assert_eq!(subject(&CallFacts::default()), said.as_str());
+        // A session kept before this was told apart, with the program's tool's subject: its own is shown.
+        let stale = CallFacts::default();
+        stale.keep_subject(&session, "rc", "notes.txt");
+        keep_subjects_in(&store.lock().expect("lock"), &session, &stale, &tools);
+        assert_eq!(subject(&CallFacts::default()), said.as_str());
+        assert_eq!(subject(&stale), said.as_str());
+    }
+
+    #[test]
+    fn a_run_code_call_of_this_run_read_back_keeps_the_mark_it_ran_with_not_the_one_asked() {
+        use ca_agent::code_mode::{FULL_MARK, SAFE_MARK, without_mark};
+        let rc: Arc<dyn ca_tools::Tool> = Arc::new(ca_agent::code_mode::RunCode::default());
+        let d = rc.def();
+        let tools: Vec<ToolOf> = vec![(d.name, d.parameters, rc.clone())];
+        let schemas: Vec<(String, Value)> = tools.iter().map(|(n, s, _)| (n.clone(), s.clone())).collect();
+        let args = r#"{"code":"print(1)","safe":false}"#;
+        let asked = rc.subject(&serde_json::from_str(args).expect("json"));
+        assert!(asked.starts_with(FULL_MARK), "{asked}");
+        let message = |v: Value| -> ca_llm::Message { serde_json::from_value(v).expect("a message") };
+        let step =
+            message(json!({"role": "assistant", "tool_calls": [{"id": "rc", "name": "run_code", "arguments": args}]}));
+        let after = [ca_session::Stored {
+            seq: 2,
+            turn: 1,
+            message: message(json!({"role": "tool", "tool_call_id": "rc", "content": "1"})),
+        }];
+        let read = |c: &ca_llm::ToolCall| read_call(c, &tools, &schemas);
+        // A hook made it safe: it ran safe, though the model asked for a full run, and this run kept the subject asked.
+        let fact = |id: &str| (id == "rc").then_some(Fact { ok: true, ms: 3, status: "done", safe: Some(true) });
+        let mut calls = kept_calls(&step, &after, &read, &fact, &HashMap::new());
+        let ran = format!("{SAFE_MARK}{}", without_mark(&asked));
+        assert_eq!(calls[0]["subject"], ran.as_str());
+        let of_run = |id: &str| (id == "rc").then(|| asked.clone());
+        add_subjects(&mut calls, &after, &HashMap::new(), &of_run);
+        assert_eq!(calls[0]["subject"], ran.as_str(), "the mark it ran with stays");
+        // Kept with its result (the program as asked): the same.
+        let details = HashMap::from([(2, json!({"subject": asked, "safe": true}))]);
+        let mut calls = kept_calls(&step, &after, &read, &|_| None, &details);
+        add_subjects(&mut calls, &after, &details, &|_| None);
+        assert_eq!(calls[0]["subject"], ran.as_str());
     }
 
     #[test]

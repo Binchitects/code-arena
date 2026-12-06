@@ -1,6 +1,7 @@
 //! Keeping the plan with the work, as qwen-code keeps its todo list: while the plan or the checklist has items open,
 //! a short reminder of them goes after the tool results of every [`EVERY`]th step (and at the start of a turn the
-//! session begins by itself), and a turn that ends with steps left open, the plan not brought up to date after its
+//! session begins by itself), naming only the first open item of each after the turn's first, so that a long turn's
+//! reminders do not fill the window; and a turn that ends with steps left open, the plan not brought up to date after its
 //! last work, is sent back once to bring it up to date. Only appended, never written into what was sent before: the
 //! requests' start stays the same from one to the next.
 
@@ -12,6 +13,8 @@ use ca_tools::plan::{Checklist, DOING, DONE, PROPOSED, Plan, Step, TODO};
 pub const EVERY: usize = 3;
 /// The open items a reminder names of the plan, and of the checklist; the rest are counted.
 const MOST_ITEMS: usize = 6;
+/// The same in a reminder of what the turn was reminded of already: the item that stands next.
+const MOST_ITEMS_AGAIN: usize = 1;
 /// The characters of an item's title a reminder keeps.
 const ITEM_CHARS: usize = 80;
 /// How a reminder begins (and how a test knows one).
@@ -22,7 +25,8 @@ pub const LIST_REMINDER: &str = "(Code Arena: your checklist";
 const KEEP: &str =
     "Keep it current; one step doing; mark steps done as you finish them; a successful tool call is not the task done.";
 
-/// The calls that change the plan; one refused changes nothing, though the plan tool's refusal shows the plan.
+/// The calls that change the plan; one refused, or one that only reads it, changes nothing, though the plan tool's
+/// result shows the plan either way.
 const PLANS: [&str; 2] = ["plan", "run_steps"];
 /// The checklist's tick: its result shows the checklist.
 const TICK: &str = "checklist_check";
@@ -42,12 +46,20 @@ pub struct Ran {
     pub wrote: bool,
     /// A step's check ran in it, and was recorded on the plan.
     pub checked: bool,
+    /// The plan was changed while it ran (a call that only read it, or gave it back as it was, did not).
+    pub changed: bool,
 }
 
 impl Ran {
-    /// A call that ran, by its result; `checked`: a step's check was recorded while it ran.
-    pub fn of(name: &str, o: &ca_tools::Output, checked: bool) -> Ran {
-        Ran { name: name.into(), ran: true, error: o.is_error, wrote: !o.wrote.is_empty(), checked }
+    /// A call that ran, by its result; `checked`: a step's check was recorded while it ran; `changed`: the plan was
+    /// changed while it ran.
+    pub fn of(name: &str, o: &ca_tools::Output, checked: bool, changed: bool) -> Ran {
+        Ran { name: name.into(), ran: true, error: o.is_error, wrote: !o.wrote.is_empty(), checked, changed }
+    }
+
+    /// A reading call that ran: never work, whatever files it made (a screenshot, a trace).
+    pub fn read(name: &str, o: &ca_tools::Output, changed: bool) -> Ran {
+        Ran { wrote: false, ..Ran::of(name, o, false, changed) }
     }
 
     /// Work the plan should hear of: files written, or a step's check run. Reading, a command that is no step's
@@ -56,12 +68,13 @@ impl Ran {
         !BOOKKEEPING.contains(&self.name.as_str()) && (self.wrote || self.checked)
     }
 
-    /// It changed the plan.
+    /// It changed the plan: a call of the plan's that went well and left it other than it was.
     fn planned(&self) -> bool {
-        self.ran && !self.error && PLANS.contains(&self.name.as_str())
+        self.ran && !self.error && self.changed && PLANS.contains(&self.name.as_str())
     }
 
-    /// Its result shows the plan whole: a change made, or the plan tool's refusal (which says the plan as it was).
+    /// Its result shows the plan whole: a change made, or any call of the plan tool's that ran (one that read it,
+    /// gave it back as it was, or was refused says the plan as it is).
     fn shows_plan(&self) -> bool {
         self.planned() || (self.ran && self.name == "plan")
     }
@@ -80,9 +93,9 @@ fn short(s: &str) -> String {
     }
 }
 
-fn listed(items: Vec<String>) -> String {
-    let more = items.len().saturating_sub(MOST_ITEMS);
-    let mut said: Vec<String> = items.into_iter().take(MOST_ITEMS).collect();
+fn listed(items: Vec<String>, most: usize) -> String {
+    let more = items.len().saturating_sub(most);
+    let mut said: Vec<String> = items.into_iter().take(most).collect();
     if more > 0 {
         said.push(format!("+{more} more"));
     }
@@ -99,6 +112,11 @@ fn open_steps(plan: &Plan) -> Vec<String> {
 /// The reminder of what is open, or none when nothing is (no plan, every step done, no checklist on or every item
 /// ticked). A plan waiting for the person's review is theirs to answer: not reminded of.
 pub fn reminder(plan: Option<&Plan>, list: Option<&Checklist>) -> Option<String> {
+    said(plan, list, (MOST_ITEMS, MOST_ITEMS))
+}
+
+/// A reminder naming at most `most` open items of the plan, and of the checklist.
+fn said(plan: Option<&Plan>, list: Option<&Checklist>, most: (usize, usize)) -> Option<String> {
     let plan = plan.filter(|p| plan_open(p));
     let list_open = list.filter(|c| list_open(c));
     let mut parts = Vec::new();
@@ -108,7 +126,7 @@ pub fn reminder(plan: Option<&Plan>, list: Option<&Checklist>) -> Option<String>
             short(&plan.title),
             plan.done(),
             plan.steps.len(),
-            listed(open_steps(plan))
+            listed(open_steps(plan), most.0)
         ));
     }
     if let Some(c) = list_open {
@@ -119,7 +137,7 @@ pub fn reminder(plan: Option<&Plan>, list: Option<&Checklist>) -> Option<String>
             short(&c.name),
             c.done(),
             c.items.len(),
-            listed(items)
+            listed(items, most.1)
         ));
     }
     if parts.is_empty() {
@@ -176,6 +194,10 @@ pub struct Keeper {
     checked: bool,
     /// Sent back once already.
     sent_back: bool,
+    /// A reminder of this turn named the plan's open steps, and the checklist's open items: later ones name only
+    /// the next.
+    told_plan: bool,
+    told_list: bool,
 }
 
 impl Keeper {
@@ -216,12 +238,15 @@ impl Keeper {
         }
         let plan = (self.since_plan > 0).then_some(plan);
         let list = list.filter(|_| self.since_list > 0);
-        let r = reminder(plan, list)?;
+        let most = |told: bool| if told { MOST_ITEMS_AGAIN } else { MOST_ITEMS };
+        let r = said(plan, list, (most(self.told_plan), most(self.told_list)))?;
         if plan.is_some() {
             self.since_plan = 0;
+            self.told_plan = true;
         }
         if list.is_some() {
             self.since_list = 0;
+            self.told_list = true;
         }
         Some(r)
     }
@@ -292,6 +317,11 @@ mod tests {
 
     fn wrote(name: &str) -> Ran {
         Ran { wrote: true, ..ok(name) }
+    }
+
+    /// A call that went well and changed the plan.
+    fn changed(name: &str) -> Ran {
+        Ran { changed: true, ..ok(name) }
     }
 
     #[test]
@@ -404,12 +434,55 @@ mod tests {
     }
 
     #[test]
+    fn a_long_turns_reminders_after_its_first_name_only_what_stands_next() {
+        let mut open = plan(&["todo"; 12]);
+        open.steps[0].status = DOING.into();
+        for s in &mut open.steps {
+            s.title = format!("{} {}", s.title, "a longer title of a step ".repeat(3));
+        }
+        let list = Checklist {
+            name: "Review".into(),
+            items: (1..=8)
+                .map(|n| ChecklistItem { number: n, text: format!("item {n} {}", "x".repeat(60)), done: false })
+                .collect(),
+        };
+        let mut k = Keeper::new(true, false);
+        let mut said = Vec::new();
+        for _ in 0..45 {
+            k.step(&[wrote("edit_file")]);
+            said.extend(k.due(&open, Some(&list)));
+        }
+        assert_eq!(said.len(), 15, "every third step");
+        let first = &said[0];
+        assert!(first.contains("+6 more") && first.contains("+2 more"), "the first names six of each: {first}");
+        for r in &said[1..] {
+            assert!(r.starts_with(REMINDER), "{r}");
+            assert!(r.contains("1 [doing] step 1") && r.contains("+11 more"), "{r}");
+            assert!(r.contains("1 item 1") && r.contains("+7 more") && r.ends_with("not the task done.)"), "{r}");
+            assert!(r.len() < 500, "{} bytes: {r}", r.len());
+        }
+        let total: usize = said.iter().map(String::len).sum();
+        assert!(total < first.len() + 14 * 500, "{total} bytes in all");
+        // The checklist first said in a later reminder is named whole there.
+        let mut k = Keeper::new(true, false);
+        for _ in 0..3 {
+            k.step(&[ok("read_file")]);
+        }
+        assert!(k.due(&open, None).expect("due").contains("+6 more"));
+        for _ in 0..3 {
+            k.step(&[ok("read_file")]);
+        }
+        let r = k.due(&open, Some(&list)).expect("due");
+        assert!(r.contains("+11 more") && r.contains("+2 more"), "{r}");
+    }
+
+    #[test]
     fn a_turn_is_sent_back_once_when_it_worked_after_the_plan_last_changed() {
         let open = plan(&["done", "doing", "todo"]);
         let none: &[PathBuf] = &[];
         let file = [PathBuf::from("/w/src/a.rs")];
         let mut k = Keeper::new(true, false);
-        k.step(&[ok("plan")]);
+        k.step(&[changed("plan")]);
         k.step(&[wrote("edit_file")]);
         let n = k.end(&open, &file).expect("sent back");
         assert!(n.contains("1 of 3 steps done, step 2 doing, 1 to do"), "{n}");
@@ -417,11 +490,11 @@ mod tests {
 
         // The plan brought up to date last: the turn ends.
         let mut k = Keeper::new(true, false);
-        k.step(&[wrote("edit_file"), ok("plan")]);
+        k.step(&[wrote("edit_file"), changed("plan")]);
         assert_eq!(k.end(&open, &file), None);
         // After the plan's change: reading, a goal's check, a tick or a command that is no step's check is not work.
         let mut k = Keeper::new(true, false);
-        k.step(&[wrote("edit_file"), ok("plan"), ok("checklist_check")]);
+        k.step(&[wrote("edit_file"), changed("plan"), ok("checklist_check")]);
         k.step(&[ok("read_file"), ok("grep")]);
         k.step(&[ok("goal_check")]);
         k.step(&[ok("run_shell")]);
@@ -431,16 +504,37 @@ mod tests {
         assert!(k.end(&open, &file).is_some(), "a step's check after the plan's change");
         // A refused change does not bring the plan up to date.
         let mut k = Keeper::new(true, false);
-        k.step(&[ok("plan"), wrote("edit_file")]);
-        k.step(&[Ran { error: true, ..ok("plan") }]);
+        k.step(&[changed("plan"), wrote("edit_file")]);
+        k.step(&[Ran { error: true, ..changed("plan") }]);
         assert!(k.end(&open, &file).is_some());
+        // Nor does reading it, or a call that gave it back as it was: in the same step as the work, or after it.
+        let mut k = Keeper::new(true, false);
+        k.step(&[changed("plan")]);
+        k.step(&[wrote("edit_file"), ok("plan")]);
+        assert!(k.end(&open, &file).is_some(), "the plan read after the work");
+        let mut k = Keeper::new(true, false);
+        k.step(&[changed("plan")]);
+        k.step(&[wrote("edit_file")]);
+        k.step(&[ok("plan")]);
+        assert!(k.end(&open, &file).is_some(), "the plan read in a step of its own");
+        let mut k = Keeper::new(true, false);
+        k.step(&[changed("plan")]);
+        k.step(&[wrote("edit_file")]);
+        k.step(&[ok("run_steps")]);
+        assert!(k.end(&open, &file).is_some(), "steps run that changed nothing");
+        // A reading call's files (a screenshot) are no work.
+        let mut k = Keeper::new(true, false);
+        k.step(&[changed("plan")]);
+        let shot = ca_tools::Output { wrote: vec![PathBuf::from("/w/shot.png")], ..ca_tools::Output::ok("Saved.") };
+        k.step(&[Ran::read("browser_screenshot", &shot, false)]);
+        assert_eq!(k.end(&open, &file), None, "looking is not working");
         // A turn that only read, the plan untouched: not its business.
         let mut k = Keeper::new(true, true);
         k.step(&[ok("read_file"), ok("run_shell")]);
         assert_eq!(k.end(&open, none), None);
         // Every step done or blocked; a plan for review; no plan.
         let mut k = Keeper::new(true, false);
-        k.step(&[ok("plan"), wrote("edit_file")]);
+        k.step(&[changed("plan"), wrote("edit_file")]);
         assert_eq!(k.end(&plan(&["done", "blocked"]), &file), None);
         let mut proposed = open.clone();
         proposed.review = Some(PROPOSED.into());

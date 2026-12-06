@@ -785,13 +785,17 @@ impl Tool for PlanTool {
         }
         let root = ctx.workspace.root().to_path_buf();
         let is_cmd = move |c: &str| is_command(c, &root);
-        match book.get().apply(&args, &is_cmd) {
+        let was = book.get();
+        match was.apply(&args, &is_cmd) {
             Ok((mut plan, mended)) => {
                 // Made in plan mode: proposed, for the person's review.
                 if ctx.planning && plan.review.is_none() && !plan.is_empty() {
                     plan.review = Some(PROPOSED.into());
                 }
-                book.set(plan.clone());
+                // A call that leaves it as it was (no steps given, a step's status said again) changes nothing.
+                if plan != was {
+                    book.set(plan.clone());
+                }
                 let mut text = plan.text_within(RESULT_CHARS);
                 if !mended.is_empty() {
                     text.push_str(&format!("\n(Read so: {}.)", mended.join("; ")));

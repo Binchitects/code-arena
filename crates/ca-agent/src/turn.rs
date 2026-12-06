@@ -499,6 +499,8 @@ impl Agent {
             }
         }
         let mut out = TurnOutcome::default();
+        // An answer ended and the model was sent on: the next one is a paragraph of its own in the turn's answer.
+        let mut apart = false;
         // Each of these holds only in a row: a step that went well clears it, so a long turn never runs out of them.
         // Answers cut at the output limit, carried on since the last step with tool calls.
         let mut carried = 0;
@@ -703,7 +705,7 @@ impl Agent {
                     ));
                 }
                 // Every third step, what the plan has open goes after the results (appended: what was sent stays).
-                if let Some(r) = keep.due(&self.ctx.plan.get(), self.ctx.plan.checklist().as_ref()) {
+                if let Some(r) = keep.due(&self.ctx.plan.get(), self.checklist_to_keep().as_ref()) {
                     self.note(r);
                 }
                 continue;
@@ -715,12 +717,13 @@ impl Agent {
                     "(Your answer was cut off. Carry on exactly where it stopped, without repeating what you said.)"
                         .into(),
                 );
-                out.answer.push_str(&words);
+                answer_on(&mut out.answer, &words, &mut apart);
                 continue;
             }
-            out.answer.push_str(&words);
+            answer_on(&mut out.answer, &words, &mut apart);
             // A plan proposed in this turn: grounded in Core Intel, and read again before the person's review.
             if self.read_plan_again(&plan_at_start, events).await {
+                apart = true;
                 continue;
             }
             // Steps left open, the plan not brought up to date after the turn's work: sent back once to do so.
@@ -728,6 +731,7 @@ impl Agent {
                 events
                     .notice("The plan has steps left open: the model is asked to bring it up to date before it ends.");
                 self.note(n);
+                apart = true;
                 continue;
             }
             // A Stop hook may send the model on (three times at most a turn).
@@ -745,6 +749,7 @@ impl Agent {
                     stops_blocked += 1;
                     events.notice(&format!("A Stop hook sends the model on: {why}"));
                     self.note(format!("(Code Arena: a hook of the person's says the work is not done: {why})"));
+                    apart = true;
                     continue;
                 }
             }
@@ -1097,7 +1102,19 @@ impl Agent {
 
     /// What the plan and the checklist have open, said short; none when nothing is.
     fn plan_reminder(&self) -> Option<String> {
-        crate::keep_plan::reminder(Some(&self.ctx.plan.get()), self.ctx.plan.checklist().as_ref())
+        crate::keep_plan::reminder(Some(&self.ctx.plan.get()), self.checklist_to_keep().as_ref())
+    }
+
+    /// The checklist on, to be reminded of: none where its tick would be refused (plan mode, a kept rule), since a
+    /// reminder to keep it current would only bring a refusal. One that would ask is kept: the person may say yes.
+    fn checklist_to_keep(&self) -> Option<ca_tools::plan::Checklist> {
+        let list = self.ctx.plan.checklist()?;
+        let tick = self.tools.iter().chain(self.deferred.iter()).find(|t| t.def().name == "checklist_check");
+        let (kind, subject) = tick.map_or((Kind::Shell, String::new()), |t| (t.kind(), t.subject(&Value::Null)));
+        match self.policy.decide("checklist_check", kind, &subject) {
+            Decision::Refuse(_) => None,
+            _ => Some(list),
+        }
     }
 
     /// The steps of the turn running, after the person's message at `from`, summarized but the last ones (within
@@ -1259,14 +1276,21 @@ impl Agent {
                 i += 1;
                 continue;
             }
-            // A run of reading calls, together.
+            // A run of reading calls, together. One the person said to ask about (Configure Tools) goes on its own,
+            // asked as a call that changes something is.
             let mut reads: Vec<(usize, Mended, Arc<dyn Tool>)> = Vec::new();
             let mut j = i;
             while j < calls.len() {
                 let Ok(m) = mend::mend(&calls[j].name, &calls[j].arguments, &schemas) else { break };
                 self.load(&m.name);
                 match self.tool(&m.name) {
-                    Some(t) if t.kind() == Kind::Read => reads.push((j, m, t)),
+                    Some(t)
+                        if t.kind() == Kind::Read
+                            && self.policy.decide(&m.name, Kind::Read, &t.subject(&t.given(m.args.clone())))
+                                != Decision::Ask =>
+                    {
+                        reads.push((j, m, t))
+                    }
                     _ => break,
                 }
                 j += 1;
@@ -1303,7 +1327,8 @@ impl Agent {
                     }
                 }
                 let ctx = self.ctx.clone();
-                // Each read's own time: they run at once, and end together.
+                // Each read's own time: they run at once, and end together. Whether the plan changed while each ran
+                // (the plan tool's change is made within one poll, so another read's is not taken for its own).
                 let runs = ready.iter().map(|(idx, m, t)| {
                     let mut ctx = ctx.clone();
                     ctx.call = Some(calls[*idx].id.clone());
@@ -1311,16 +1336,17 @@ impl Agent {
                     let args = m.args.clone();
                     async move {
                         let began = std::time::Instant::now();
+                        let changes = ctx.plan.changes();
                         let o = t.run(args, &ctx).await;
-                        (o, began.elapsed())
+                        (o, began.elapsed(), ctx.plan.changes() != changes)
                     }
                 });
                 let results = futures_util::future::join_all(runs).await;
-                for ((idx, m, t), (o, took)) in ready.into_iter().zip(results) {
+                for ((idx, m, t), (o, took, changed)) in ready.into_iter().zip(results) {
                     let subject = t.subject(&m.args);
                     let said = Call { id: &calls[idx].id, name: &m.name, subject: &subject, arguments: &m.args };
                     events.tool_end(&said, &o, took);
-                    ran.push(crate::keep_plan::Ran::of(&m.name, &o, false));
+                    ran.push(crate::keep_plan::Ran::read(&m.name, &o, changed));
                     let words = self.post_tool(&m.name, &m.args, &o, events).await;
                     self.push_result(&calls[idx], o, &words, mend::note(&m));
                 }
@@ -1381,14 +1407,19 @@ impl Agent {
                             let began = std::time::Instant::now();
                             let mut ctx = self.ctx.clone();
                             ctx.call = Some(call.id.clone());
-                            let checks = self.ctx.plan.checks();
+                            let (checks, changes) = (self.ctx.plan.checks(), self.ctx.plan.changes());
                             let o = if m.name == crate::code_mode::RUN_CODE {
                                 self.run_code(&call.id, &m.args, events).await
                             } else {
                                 tool.run(m.args.clone(), &ctx).await
                             };
                             events.tool_end(&said, &o, began.elapsed());
-                            ran.push(crate::keep_plan::Ran::of(&m.name, &o, self.ctx.plan.checks() != checks));
+                            let changed = self.ctx.plan.changes() != changes;
+                            ran.push(if kind == Kind::Read {
+                                crate::keep_plan::Ran::read(&m.name, &o, changed)
+                            } else {
+                                crate::keep_plan::Ran::of(&m.name, &o, self.ctx.plan.checks() != checks, changed)
+                            });
                             let words = self.post_tool(&m.name, &m.args, &o, events).await;
                             for w in &o.wrote {
                                 if !out.wrote.contains(w) {
@@ -1417,16 +1448,22 @@ impl Agent {
         // Watched from before it is decided, so that no change of the mode is missed while it waits.
         let changes = self.policy.live().map(|l| l.watch());
         // A hook's "allow" spares the question (not a mode's refusal); its "ask" asks whatever the mode.
-        let decision = match (self.policy.decide(said.name, kind, said.subject), permission) {
+        let decide = |policy: &Policy| match (policy.decide(said.name, kind, said.subject), permission) {
             (Decision::Ask, Some("allow")) => Decision::Run,
             (Decision::Run, Some("ask")) => Decision::Ask,
             (d, _) => d,
         };
+        let decision = decide(&self.policy);
         let forced = permission == Some("ask");
-        // Laya reads a command that is not refused; 60% or more asks whatever the mode.
+        // Laya reads a command that is not refused; 60% or more asks whatever the mode. The mode may change while
+        // it reads: the call is decided again, by the mode in force once it has.
         let risk = match decision {
             Decision::Refuse(_) => None,
             _ => self.policy.risk(said.name, said.subject).await,
+        };
+        let decision = match decision {
+            Decision::Refuse(why) => Decision::Refuse(why),
+            _ => decide(&self.policy),
         };
         let laya_asks = decision == Decision::Run && risk.is_some_and(|r| r.asks());
         let decision = policy::weigh(decision, risk.as_ref());
@@ -1515,25 +1552,37 @@ impl Agent {
         mut changes: Option<tokio::sync::watch::Receiver<crate::policy::Mode>>,
         refuses: impl Fn(&Policy) -> Option<String>,
     ) -> Result<Option<Answer>, String> {
+        let taken_back = |why: String| {
+            let why = format!("The mode changed while this call waited for the person: {why}");
+            let _ = withdrawn.set(why.clone());
+            why
+        };
         let asking = Self::ask(hooks, approver, q);
         tokio::pin!(asking);
-        loop {
-            let Some(c) = changes.as_mut() else { return Ok((&mut asking).await) };
+        let answer = loop {
+            let Some(c) = changes.as_mut() else { break (&mut asking).await };
+            // A change of the mode ready with the answer is taken first.
             tokio::select! {
-                a = &mut asking => return Ok(a),
+                biased;
                 r = c.changed() => {
                     if r.is_err() {
                         changes = None;
                         continue;
                     }
                     if let Some(why) = refuses(policy) {
-                        let why = format!("The mode changed while this call waited for the person: {why}");
-                        let _ = withdrawn.set(why.clone());
-                        return Err(why);
+                        return Err(taken_back(why));
                     }
                 }
+                a = &mut asking => break a,
             }
+        };
+        // A yes given as the mode changed to one that refuses the call does not run it (a no stands as said).
+        if matches!(answer, Some(Answer::Yes | Answer::Always))
+            && let Some(why) = refuses(policy)
+        {
+            return Err(taken_back(why));
         }
+        Ok(answer)
     }
 
     /// The person asked about a call (their Notification hooks told first).
@@ -1823,6 +1872,18 @@ fn own_ids(history: &[Message], used: &mut std::collections::HashSet<String>, ca
         }
         used.insert(c.id.clone());
     }
+}
+
+/// The turn's answer goes on with `words`: where an answer ended before them (`apart`: the model was sent on), as a
+/// paragraph of its own; an answer cut at the output limit goes on where it stopped.
+fn answer_on(answer: &mut String, words: &str, apart: &mut bool) {
+    if *apart && !words.trim().is_empty() {
+        if !answer.trim().is_empty() {
+            answer.push_str("\n\n");
+        }
+        *apart = false;
+    }
+    answer.push_str(words);
 }
 
 #[cfg(test)]
@@ -3573,6 +3634,233 @@ mod tests {
         assert!(sent(&seen, 1).to_string().contains("the person changed the mode to plan"));
     }
 
+    /// Answers the sub-agents of a run_steps call by what each is asked: step 1's research says what it found; step
+    /// 2's worker writes x.txt, and the session's mode is changed to the one given as it writes its answer.
+    #[cfg(unix)]
+    struct Workers(Arc<crate::policy::LiveMode>, Mode);
+
+    #[cfg(unix)]
+    impl Respond for Workers {
+        fn respond(&self, req: &WireRequest) -> ResponseTemplate {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            let results = body["messages"].as_array().map_or(0, |m| m.iter().filter(|x| x["role"] == "tool").count());
+            let answer = if body.to_string().contains("Carry out step 1") {
+                say("Found it.", "stop")
+            } else if results == 0 {
+                call("write_file", WRITE_X)
+            } else {
+                self.0.set(self.1);
+                say("Wrote x.txt.", "stop")
+            };
+            ResponseTemplate::new(200).set_body_string(answer)
+        }
+    }
+
+    /// The agent's folder as a git repository, its files committed: the basis the workers' worktrees are made from.
+    #[cfg(unix)]
+    fn committed(dir: &std::path::Path) {
+        let steps: [&[&str]; 6] = [
+            &["init", "-q"],
+            &["config", "user.email", "t@example.com"],
+            &["config", "user.name", "T"],
+            &["config", "core.autocrlf", "false"],
+            &["add", "."],
+            &["commit", "-qm", "start"],
+        ];
+        for args in steps {
+            let o = std::process::Command::new("git").args(args).current_dir(dir).output().expect("git");
+            assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        }
+    }
+
+    /// Two steps, the second changing x.txt with a check that leaves a mark where it runs.
+    #[cfg(unix)]
+    const TWO_STEPS: &str = r#"{"title":"Two","steps":[{"title":"Read the notes"},{"title":"Write x","files":["x.txt"],"check":"touch checked"}]}"#;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_worker_whose_session_was_made_stricter_while_it_worked_is_neither_checked_nor_merged() {
+        for to in [Mode::Plan, Mode::Ask] {
+            let (server, mut a, d, _) = agent(vec![], Mode::Yolo).await;
+            let live = crate::policy::LiveMode::new(Mode::Yolo);
+            a.policy.follow(live.clone());
+            Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+                .respond_with(Workers(live, to))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            committed(d.path());
+            let planned = ca_tools::plan::PlanTool.run(serde_json::from_str(TWO_STEPS).expect("json"), &a.ctx).await;
+            assert!(!planned.is_error, "{}", planned.text);
+            let steps = crate::steps::RunSteps::new(Arc::new(std::sync::Mutex::new(Some(crew_of(&a)))));
+            let o = steps.run(serde_json::json!({"steps": [1, 2]}), &a.ctx).await;
+            assert!(!o.is_error, "{to:?}: {}", o.text);
+            let said = format!("Step 2 (Write x): blocked. The mode changed to {} while it worked", to.name());
+            assert!(o.text.contains(&said), "{to:?}: {}", o.text);
+            assert!(!d.path().join("x.txt").exists(), "{to:?}: nothing merged into the project");
+            assert_eq!(a.ctx.plan.get().steps[1].status, ca_tools::plan::BLOCKED);
+            // Its worktree is kept, with its change, and its check never ran there.
+            let list = std::process::Command::new("git")
+                .args(["worktree", "list", "--porcelain"])
+                .current_dir(d.path())
+                .output()
+                .expect("git");
+            let tree = String::from_utf8_lossy(&list.stdout)
+                .lines()
+                .filter_map(|l| l.strip_prefix("worktree "))
+                .map(std::path::PathBuf::from)
+                .find(|p| p.ends_with("step-2"))
+                .expect("its worktree kept");
+            assert!(tree.join("x.txt").exists() && !tree.join("checked").exists(), "{to:?}");
+            let _ = std::process::Command::new("git")
+                .args(["worktree", "remove", "--force", &tree.to_string_lossy()])
+                .current_dir(d.path())
+                .output();
+            let _ = tree.parent().map(std::fs::remove_dir);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_worker_whose_session_was_made_stricter_while_its_check_ran_is_told_checked_but_not_merged() {
+        let (server, mut a, d, _) = agent(vec![], Mode::Yolo).await;
+        let live = crate::policy::LiveMode::new(Mode::Yolo);
+        a.policy.follow(live.clone());
+        // The worker leaves the mode as it was: it is changed while its check runs.
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(Workers(live.clone(), Mode::Yolo))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        committed(d.path());
+        // The check says it began, then waits for the mode to be changed (a minute at most).
+        let marks = tempfile::tempdir().expect("temp");
+        let m = marks.path().display();
+        let check = format!(
+            "touch {m}/began; i=0; until [ -e {m}/go ] || [ $i -gt 1200 ]; do sleep 0.05; i=$((i+1)); done; touch checked"
+        );
+        let steps = serde_json::json!({"title": "Two", "steps": [
+            {"title": "Read the notes"},
+            {"title": "Write x", "files": ["x.txt"], "check": check},
+        ]});
+        let planned = ca_tools::plan::PlanTool.run(steps, &a.ctx).await;
+        assert!(!planned.is_error, "{}", planned.text);
+        let flip = {
+            let (live, began, go) = (live.clone(), marks.path().join("began"), marks.path().join("go"));
+            tokio::spawn(async move {
+                for _ in 0..1200 {
+                    if began.exists() {
+                        live.set(Mode::Ask);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                std::fs::write(go, "").expect("go");
+            })
+        };
+        let run = crate::steps::RunSteps::new(Arc::new(std::sync::Mutex::new(Some(crew_of(&a)))));
+        let o = run.run(serde_json::json!({"steps": [1, 2]}), &a.ctx).await;
+        flip.await.expect("flipped");
+        assert!(!o.is_error, "{}", o.text);
+        let said = "Step 2 (Write x): blocked. The mode changed to ask while it worked: its check passed, but its change was not merged";
+        assert!(o.text.contains(said), "{}", o.text);
+        assert!(!d.path().join("x.txt").exists(), "nothing merged into the project");
+        assert_eq!(a.ctx.plan.get().steps[1].status, ca_tools::plan::BLOCKED);
+        // Its worktree is kept, with its change and the mark its check left there.
+        let list = std::process::Command::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(d.path())
+            .output()
+            .expect("git");
+        let tree = String::from_utf8_lossy(&list.stdout)
+            .lines()
+            .filter_map(|l| l.strip_prefix("worktree "))
+            .map(std::path::PathBuf::from)
+            .find(|p| p.ends_with("step-2"))
+            .expect("its worktree kept");
+        assert!(tree.join("x.txt").exists() && tree.join("checked").exists());
+        let _ = std::process::Command::new("git")
+            .args(["worktree", "remove", "--force", &tree.to_string_lossy()])
+            .current_dir(d.path())
+            .output();
+        let _ = tree.parent().map(std::fs::remove_dir);
+    }
+
+    /// Changes the session's mode to the one given, then says yes.
+    struct ChangesTheModeThenYes(Arc<crate::policy::LiveMode>, Mode);
+
+    #[async_trait::async_trait]
+    impl Approver for ChangesTheModeThenYes {
+        async fn ask(&self, _q: &Question<'_>) -> Option<Answer> {
+            self.0.set(self.1);
+            Some(Answer::Yes)
+        }
+    }
+
+    /// Laya that reads every command as harmless, the session's mode changed to the one given while it reads.
+    struct ChangesTheModeWhileItReads(Arc<crate::policy::LiveMode>, Mode);
+
+    #[async_trait::async_trait]
+    impl crate::policy::CommandCheck for ChangesTheModeWhileItReads {
+        async fn check(&self, _command: &str) -> Option<crate::policy::Risk> {
+            self.0.set(self.1);
+            Some(crate::policy::Risk { destructive: 0.01, outside: 0.01, network: 0.0 })
+        }
+    }
+
+    /// The result the model was given last in request `n`.
+    fn last_result(seen: &Arc<std::sync::Mutex<Vec<Value>>>, n: usize) -> String {
+        let m = sent(seen, n);
+        let r = m.as_array().and_then(|m| m.iter().rev().find(|m| m["role"] == "tool")).cloned().unwrap_or_default();
+        r["content"].as_str().unwrap_or("").to_string()
+    }
+
+    #[tokio::test]
+    async fn a_yes_given_as_the_mode_changes_to_plan_does_not_run_the_call() {
+        let (_s, mut a, d, seen) =
+            agent(vec![call("write_file", WRITE_X), say("Not written.", "stop")], Mode::Ask).await;
+        let live = crate::policy::LiveMode::new(Mode::Ask);
+        a.policy.follow(live.clone());
+        a.approver = Arc::new(ChangesTheModeThenYes(live, Mode::Plan));
+        a.turn("write x", &mut Quiet).await.expect("turn");
+        assert!(!d.path().join("x.txt").exists());
+        let r = last_result(&seen, 1);
+        assert!(r.starts_with("The mode changed while this call waited for the person: plan mode"), "{r}");
+    }
+
+    #[tokio::test]
+    async fn a_command_is_decided_again_by_the_mode_changed_while_laya_read_it() {
+        for (to, said) in
+            [(Mode::Plan, "plan mode:"), (Mode::Ask, "This run cannot ask, and run_shell asks in ask mode")]
+        {
+            let answers = vec![call("run_shell", r#"{"command":"echo hi > y.txt"}"#), say("Not run.", "stop")];
+            let (_s, mut a, d, seen) = agent(answers, Mode::Yolo).await;
+            let live = crate::policy::LiveMode::new(Mode::Yolo);
+            a.policy.follow(live.clone());
+            a.policy.laya = Some(crate::policy::Laya(Arc::new(ChangesTheModeWhileItReads(live, to))));
+            a.turn("make y", &mut Quiet).await.expect("turn");
+            assert!(!d.path().join("y.txt").exists(), "{to:?}");
+            let r = last_result(&seen, 1);
+            assert!(r.contains(said), "{to:?}: {r}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn steps_whose_checks_were_said_yes_to_after_the_mode_changed_to_ask_do_not_start() {
+        let (_s, mut a, d, seen) = agent(vec![], Mode::AutoEdit).await;
+        let live = crate::policy::LiveMode::new(Mode::AutoEdit);
+        a.policy.follow(live.clone());
+        a.approver = Arc::new(ChangesTheModeThenYes(live, Mode::Ask));
+        committed(d.path());
+        ca_tools::plan::PlanTool.run(serde_json::from_str(TWO_STEPS).expect("json"), &a.ctx).await;
+        let steps = crate::steps::RunSteps::new(Arc::new(std::sync::Mutex::new(Some(crew_of(&a)))));
+        let o = steps.run(serde_json::json!({"steps": [1, 2]}), &a.ctx).await;
+        assert!(o.is_error && o.text.starts_with("The mode changed to ask while the checks waited"), "{}", o.text);
+        assert!(seen.lock().expect("lock").is_empty(), "no sub-agent started");
+        assert_eq!(a.ctx.plan.get().steps[1].status, ca_tools::plan::TODO);
+    }
+
     /// A plan of three steps, the first doing: what the plan tool's call makes.
     const OPEN_PLAN: &str = r#"{"title":"Tidy","steps":[{"title":"Read the notes","status":"doing"},{"title":"Write the summary"},{"title":"Check it"}]}"#;
 
@@ -3642,12 +3930,62 @@ mod tests {
         let seen = seen.lock().expect("lock").clone();
         assert_eq!(seen.len(), 5, "sent back once, never again");
         assert!(last_text(&seen[3]).contains("make the plan match the work"), "{}", last_text(&seen[3]));
-        assert!(out.answer.ends_with("which I could not run here."), "{}", out.answer);
+        assert_eq!(out.answer, "Written.\n\nStep 1 waits for cargo test, which I could not run here.");
         let p = a.ctx.plan.get();
         assert!(ca_tools::plan::is_command("./check.sh", a.ctx.workspace.root()));
         assert_eq!(p.steps[0].status, "doing", "the check, never run, still holds the step: {p:?}");
         assert!(last_text(&seen[4]).contains("Step 1 is done only once its check passed"), "{}", last_text(&seen[4]));
         assert!(last_text(&seen[4]).contains("The plan is as it was:\nPlan: Tidy"), "{}", last_text(&seen[4]));
+    }
+
+    #[tokio::test]
+    async fn a_reading_tool_the_person_said_to_ask_about_asks() {
+        let answers = vec![call("read_file", r#"{"path":"notes.txt"}"#), say("Not read.", "stop")];
+        let (_s, mut a, _d, seen) = agent(answers, Mode::Yolo).await;
+        a.policy.approvals.insert("read_file".into(), crate::tool_settings::Approval::Ask);
+        let out = a.turn("read the notes", &mut Quiet).await.expect("turn");
+        let r = last_result(&seen, 1);
+        assert!(r.starts_with("This run cannot ask, and read_file asks"), "{r}");
+        assert!(!r.contains("42"), "{r}");
+        assert_eq!(out.refused.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_checklist_whose_tick_the_mode_refuses_is_not_reminded_of() {
+        for (mode, reminded) in [(Mode::Plan, false), (Mode::Ask, true)] {
+            let read = |n: usize| call("grep", &format!(r#"{{"pattern": "answer{n}"}}"#));
+            let mut answers: Vec<String> = (1..=4).map(read).collect();
+            answers.push(say("Read.", "stop"));
+            let (_s, mut a, _d, seen) = agent(answers, mode).await;
+            a.ctx.plan.set_checklist(Some(ca_tools::plan::Checklist {
+                name: "Before a merge".into(),
+                items: vec![ca_tools::plan::ChecklistItem { number: 1, text: "the tests pass".into(), done: false }],
+            }));
+            a.by_itself = true;
+            a.turn("look around", &mut Quiet).await.expect("turn");
+            let seen = seen.lock().expect("lock").clone();
+            let said = seen.iter().any(|r| r.to_string().contains(crate::keep_plan::LIST_REMINDER));
+            assert_eq!(said, reminded, "{mode:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plan_only_read_after_the_work_does_not_spare_the_turn_its_send_back() {
+        let (_s, mut a, _d, seen) = agent(
+            vec![
+                call("plan", OPEN_PLAN),
+                call("write_file", WRITE_X),
+                call("plan", "{}"),
+                say("Done.", "stop"),
+                say("Step 1 is still doing: the summary is not written.", "stop"),
+            ],
+            Mode::AutoEdit,
+        )
+        .await;
+        a.turn("tidy", &mut Quiet).await.expect("turn");
+        let seen = seen.lock().expect("lock").clone();
+        assert_eq!(seen.len(), 5, "sent back once");
+        assert!(last_text(&seen[4]).contains("make the plan match the work"), "{}", last_text(&seen[4]));
     }
 
     #[tokio::test]

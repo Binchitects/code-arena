@@ -312,9 +312,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             None => web(w, &mut p, app, ui).await?,
         }
     }
-    if let Some(left) = session::plan_left(&p) {
-        ui.say(&ui.yellow(&session::plan_left_line(&left)));
-    }
+    offer_plan_left(&p, ui);
     ui.say(&ui.dim("/help for the commands. Ctrl+C stops a turn; Ctrl+D leaves."));
 
     let mut ended = match &p.agent.ctx.jobs {
@@ -952,6 +950,14 @@ fn choose_session(app: &App, opts: &Opts) -> anyhow::Result<Resume> {
     }
 }
 
+/// A plan an earlier session of this folder left unfinished, offered while this session has none of its own: at the
+/// start, and in the session `/new`, `/fork` or `/resume` moves to (the one left is no longer held here).
+fn offer_plan_left(p: &Prepared, ui: Ui) {
+    if let Some(left) = session::plan_left(p) {
+        ui.say(&ui.yellow(&session::plan_left_line(&left)));
+    }
+}
+
 /// Runs one of the chat's commands; false when it is none of them (it goes to the model as typed). The IDE runs
 /// it too, with a `ui` that collects what it says.
 pub(crate) async fn command(
@@ -1022,6 +1028,7 @@ pub(crate) async fn command(
             *p = session::prepare(app, &opts, approver, Resume::New).await?;
             p.agent.inbox = inbox;
             ui.say(&ui.dim(&format!("A new session: {}.", p.session)));
+            offer_plan_left(p, ui);
         }
         "/output-style" => {
             let root = p.agent.ctx.workspace.root().to_path_buf();
@@ -1114,6 +1121,7 @@ pub(crate) async fn command(
                 "In a fork now: {new}{}. {from} stays as it was (/resume {from} goes back); the files are as they are.",
                 if before.is_some() { format!(", from before question {rest}") } else { String::new() }
             )));
+            offer_plan_left(p, ui);
         }
         "/resume" if rest.is_empty() => {
             let list = p.store.lock().map_err(|_| anyhow::anyhow!("the store"))?.list(&p.folder, 20)?;
@@ -1140,6 +1148,7 @@ pub(crate) async fn command(
             p.agent.inbox = inbox;
             ui.say(&ui.dim(&format!("Resumed {}, {}.", p.session, p.resumed.clone().unwrap_or_default())));
             show_last_turns(p, ui);
+            offer_plan_left(p, ui);
         }
         "/mcp" => {
             for line in crate::servers::describe(&p.servers) {

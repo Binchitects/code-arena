@@ -22,15 +22,23 @@ impl Drop for Kill {
     }
 }
 
-/// The IDE started in ask mode on a folder, and a page connected to it.
+/// The IDE started on a folder in ask mode, the settings' default (no flag sets it), and a page connected to it.
 async fn ide(home: &Path, folder: &Path, gateway: &str) -> (Kill, Page) {
+    ide_with(home, folder, gateway, None).await
+}
+
+/// The same with `CODE_ARENA_MODE` set to `mode`, when one is given.
+async fn ide_with(home: &Path, folder: &Path, gateway: &str, mode: Option<&str>) -> (Kill, Page) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
     c.env("CODE_ARENA_HOME", home).env("NO_COLOR", "1").env("NO_PROXY", "127.0.0.1,localhost");
     for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE"] {
         c.env_remove(v);
     }
+    if let Some(m) = mode {
+        c.env("CODE_ARENA_MODE", m);
+    }
     let mut child = c
-        .args(["ide", "--no-open", "--mode", "ask", "-C"])
+        .args(["ide", "--no-open", "-C"])
         .arg(folder)
         .env("ARENA_URL", "https://arena.example")
         .env("ARENA_API_KEY", "sk-test-only")
@@ -233,4 +241,90 @@ async fn a_mode_changed_while_a_question_waits_holds_at_once_and_only_a_stricter
     assert_eq!(st["mode"], "plan", "{st}");
     let settings = std::fs::read_to_string(home.path().join("config/settings.json")).expect("settings");
     assert!(settings.contains("auto-edit"), "{settings}");
+}
+
+/// agent.mode set from Settings while a turn runs as the file would not take it (for the project, for one language,
+/// a word it does not know) is refused at once and changes nothing; set back to its default (none) it is in force at
+/// once, as any other value.
+#[tokio::test]
+async fn a_mode_setting_the_file_would_refuse_changes_nothing_while_a_turn_runs() {
+    let gateway = wiremock::MockServer::start().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(Model(seen.clone()))
+        .mount(&gateway)
+        .await;
+    let home = home();
+    let folder = tempfile::tempdir().expect("folder");
+    let (_child, mut page) = ide(home.path(), folder.path(), &gateway.uri()).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+    say(page, json!({"type": "send", "text": "write a.txt"})).await;
+    let ask = until(page, |v| v["type"] == "ask").await.pop().expect("ask");
+    let set = |more: Value| {
+        let mut m = json!({"type": "set_setting", "key": "agent.mode", "value": "yolo"});
+        for (k, v) in more.as_object().expect("fields") {
+            m[k] = v.clone();
+        }
+        m
+    };
+    for (m, why) in [
+        (set(json!({"where": "project"})), "a project's settings cannot set it"),
+        (set(json!({"lang": "python"})), "cannot be set for one language"),
+        (set(json!({"value": "auto"})), "does not take \"auto\""),
+    ] {
+        say(page, m.clone()).await;
+        let told = until(page, |v| v["type"] == "setting_refused").await;
+        assert!(told.last().expect("refused")["error"].as_str().is_some_and(|e| e.contains(why)), "{m}: {told:?}");
+        assert!(!told.iter().any(|v| v["type"] == "status" || v["type"] == "deferred"), "{m}: {told:?}");
+    }
+    let status = |mode: &'static str| move |v: &Value| v["type"] == "status" && v["mode"] == mode;
+    // A model chosen meanwhile waits for the turn's end; the status a mode's change sends says it, not the turn's.
+    say(page, json!({"type": "model", "model": "qwen-b"})).await;
+    until(page, |v| v["type"] == "deferred" && v["of"] == "model").await;
+    say(page, json!({"type": "mode", "mode": "auto-edit"})).await;
+    let told = until(page, status("auto-edit")).await;
+    assert_eq!(told.last().expect("status")["model"], "qwen-b", "{told:?}");
+    say(page, set(json!({"value": null}))).await;
+    let told = until(page, status("ask")).await;
+    assert_eq!(told.last().expect("status")["running"], true, "{told:?}");
+    say(page, json!({"type": "answer", "id": ask["id"], "answer": "no"})).await;
+    until(page, |v| v["type"] == "turn_end").await;
+    say(page, json!({"type": "state"})).await;
+    let st = until(page, |v| v["type"] == "state").await.pop().expect("state");
+    assert_eq!(st["mode"], "ask", "{st}");
+    let settings = std::fs::read_to_string(home.path().join("config/settings.json")).expect("settings");
+    assert!(!settings.contains("agent.mode"), "{settings}");
+}
+
+/// Where the environment sets the mode for this run, agent.mode set from Settings while a turn runs is written at the
+/// turn's end, as it is between turns, and changes the session's mode neither at once nor then.
+#[tokio::test]
+async fn a_mode_setting_under_the_environments_mode_is_written_but_not_put_in_force() {
+    let gateway = wiremock::MockServer::start().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    wiremock::Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(Model(seen.clone()))
+        .mount(&gateway)
+        .await;
+    let home = home();
+    let folder = tempfile::tempdir().expect("folder");
+    let (_child, mut page) = ide_with(home.path(), folder.path(), &gateway.uri(), Some("ask")).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+    say(page, json!({"type": "send", "text": "write a.txt"})).await;
+    let ask = until(page, |v| v["type"] == "ask").await.pop().expect("ask");
+    say(page, json!({"type": "set_setting", "key": "agent.mode", "value": "yolo"})).await;
+    let told = until(page, |v| v["type"] == "deferred" && v["of"] == "set_setting").await;
+    assert!(!told.iter().any(|v| v["type"] == "status"), "{told:?}");
+    say(page, json!({"type": "answer", "id": ask["id"], "answer": "no"})).await;
+    let end = until(page, |v| v["type"] == "turn_end").await;
+    if !end.iter().any(|v| v["type"] == "setting_kept") {
+        until(page, |v| v["type"] == "setting_kept").await;
+    }
+    say(page, json!({"type": "state"})).await;
+    let st = until(page, |v| v["type"] == "state").await.pop().expect("state");
+    assert_eq!(st["mode"], "ask", "{st}");
+    let settings = std::fs::read_to_string(home.path().join("config/settings.json")).expect("settings");
+    assert!(settings.contains("yolo"), "{settings}");
 }

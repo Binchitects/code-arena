@@ -1282,6 +1282,10 @@ async fn steps_run_at_once_a_worker_in_its_own_worktree_merged_back() {
     git(&["init", "-q"]);
     git(&["config", "user.email", "t@example.com"]);
     git(&["config", "user.name", "T"]);
+    // The worker's change is merged as git checks a file out in this repository: where git turns line ends into
+    // CRLF (Windows' git, by its own config), so would the merge. The file's bytes are this test's, so this repository
+    // keeps them as they are.
+    git(&["config", "core.autocrlf", "false"]);
     std::fs::write(project.path().join("README.md"), "Make b.txt.\n").expect("w");
     git(&["add", "."]);
     git(&["commit", "-qm", "start"]);
@@ -2206,13 +2210,13 @@ async fn what_the_ide_is_asked_while_it_answers_is_answered_kept_for_the_turns_e
         "{meanwhile:?}"
     );
     // The mode is in force at once, from the turn's next call: said as the turn's own status (the model and the
-    // thinking as the turn began), not kept for its end.
+    // thinking as last chosen, though those wait for the turn's end), not kept for its end.
     assert!(at(&meanwhile, &|v| v["type"] == "deferred" && v["of"] == "mode").is_none(), "{meanwhile:?}");
     let statuses: Vec<&Value> = meanwhile.iter().filter(|v| v["type"] == "status").collect();
     assert_eq!(statuses.len(), 1, "{meanwhile:?}");
     assert_eq!(
         (&statuses[0]["mode"], &statuses[0]["running"], &statuses[0]["model"], &statuses[0]["thinking"]),
-        (&json!("auto-edit"), &json!(true), &json!("qwen"), &json!("default")),
+        (&json!("auto-edit"), &json!(true), &json!("qwen-large"), &json!("high")),
         "{meanwhile:?}"
     );
     assert!(at(&meanwhile, &|v| v["type"] == "setting_kept").is_none(), "{meanwhile:?}");

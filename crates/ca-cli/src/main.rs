@@ -387,6 +387,7 @@ fn end_on_hang_up() {
             if heard.recv().await.is_some() {
                 ca_tools::browser::kill_all();
                 ca_mcp::kill_all();
+                session::let_go_all();
                 std::process::exit(128 + kind.as_raw_value());
             }
         });
