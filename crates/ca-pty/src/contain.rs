@@ -234,7 +234,8 @@ pub fn open_named(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     }
 }
 
-/// A Windows Job Object holding a program and what it starts to [`Limits`]: closing it (dropping this) ends them all.
+/// A Windows Job Object holding a program and what it starts (to [`Limits`], or to none): closing it (dropping this)
+/// ends them all.
 #[cfg(windows)]
 pub struct Job(isize);
 
@@ -243,6 +244,32 @@ impl Job {
     /// A job with these limits: the whole job's memory, its CPU time, the processes in it at once; every process
     /// in it ended when it is closed.
     pub fn new(limits: &Limits) -> std::io::Result<Job> {
+        use windows_sys::Win32::System::JobObjects::*;
+        Job::with(|info| {
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY
+                | JOB_OBJECT_LIMIT_JOB_TIME
+                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+                | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+            info.JobMemoryLimit = usize::try_from(limits.memory).unwrap_or(usize::MAX);
+            // In 100-nanosecond ticks.
+            info.BasicLimitInformation.PerJobUserTimeLimit =
+                i64::try_from(limits.cpu_seconds.saturating_mul(10_000_000)).unwrap_or(i64::MAX);
+            info.BasicLimitInformation.ActiveProcessLimit = u32::try_from(limits.processes).unwrap_or(u32::MAX);
+        })
+    }
+
+    /// A job with no limits but one: every process in it ended when it is closed (dropped, or by the system as the
+    /// program holding it ends, however it ends).
+    pub fn kill_on_close() -> std::io::Result<Job> {
+        use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        Job::with(|info| info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    }
+
+    /// A job whose limits `set` writes.
+    fn with(
+        set: impl FnOnce(&mut windows_sys::Win32::System::JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION),
+    ) -> std::io::Result<Job> {
         use windows_sys::Win32::System::JobObjects::*;
         // SAFETY: the job is made with no name or attributes; the structure handed to it is a local, of the size
         // given; a handle that could not be set up is closed again.
@@ -254,16 +281,7 @@ impl Job {
             }
             let job = Job(h as isize);
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY
-                | JOB_OBJECT_LIMIT_JOB_TIME
-                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-                | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
-            info.JobMemoryLimit = usize::try_from(limits.memory).unwrap_or(usize::MAX);
-            // In 100-nanosecond ticks.
-            info.BasicLimitInformation.PerJobUserTimeLimit =
-                i64::try_from(limits.cpu_seconds.saturating_mul(10_000_000)).unwrap_or(i64::MAX);
-            info.BasicLimitInformation.ActiveProcessLimit = u32::try_from(limits.processes).unwrap_or(u32::MAX);
+            set(&mut info);
             let ok = SetInformationJobObject(
                 h,
                 JobObjectExtendedLimitInformation,

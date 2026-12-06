@@ -1,8 +1,9 @@
 //! The session's MCP servers: Arena's tools, Core Intel's, Context7's when `mcp.context7` is on, and the person's
 //! own (`mcpServers`). They connect in the background; a session waits a few seconds for them, and one that answers
-//! later joins when it does. A server that went away is connected again at the next call. A server that says its
-//! tools changed is listed again: what it adds joins as a late server's tools do (after what the model was sent, never
-//! in its place), and the model is told what was added, taken away or changed.
+//! later joins when it does. A server that went away is connected again at the next call; a call is sent again on
+//! the new connection only when it never reached the server, or changes nothing. A server that says its tools changed
+//! is listed again: what it adds joins as a late server's tools do (after what the model was sent, never in its
+//! place), the model is told what was added, taken away or changed, and a changed tool asks or not as it now says.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -75,6 +76,8 @@ pub struct Server {
     found_key: Arc<tokio::sync::OnceCell<Option<Secret>>>,
     /// Woken when the server says its tools changed.
     changed: Arc<Notify>,
+    /// Its tools as it lists them now, by their names on it: whether each asks, and how long it may stay quiet.
+    listed: Arc<Mutex<HashMap<String, (Kind, Duration)>>>,
     conn: Arc<tokio::sync::Mutex<Option<Client>>>,
 }
 
@@ -103,8 +106,30 @@ impl Server {
             find_key: None,
             found_key: Arc::new(tokio::sync::OnceCell::new()),
             changed: Arc::new(Notify::new()),
+            listed: Arc::default(),
             conn: Arc::new(tokio::sync::Mutex::new(None)),
         }
+    }
+
+    /// Whether a tool it lists asks, and how long it may stay quiet: what the server says changes nothing never
+    /// asks, nor a preset's tool known to read only; the rest ask as commands do (a trusted server's run without
+    /// asking by a kept rule, and plan mode still refuses them).
+    fn kind_of(&self, t: &ToolInfo) -> (Kind, Duration) {
+        let kind = if t.read_only || self.reads.contains(&t.name.as_str()) { Kind::Read } else { Kind::Shell };
+        (kind, t.timeout.unwrap_or(ca_mcp::DEADLINE))
+    }
+
+    /// Takes in its tools as it lists them now, all of them.
+    fn listing(&self, tools: &[ToolInfo]) {
+        let now = tools.iter().map(|t| (t.name.clone(), self.kind_of(t))).collect();
+        if let Ok(mut m) = self.listed.lock() {
+            *m = now;
+        }
+    }
+
+    /// How a tool of it is called now; one it no longer lists asks.
+    fn listed_as(&self, remote: &str) -> (Kind, Duration) {
+        self.listed.lock().ok().and_then(|m| m.get(remote).copied()).unwrap_or((Kind::Shell, ca_mcp::DEADLINE))
     }
 
     fn set(&self, s: State) {
@@ -181,12 +206,16 @@ impl Server {
         Ok(opened)
     }
 
-    /// A call, connecting again once when the server went away; its progress reports to `progress`.
+    /// A call; its progress reports to `progress`. When the server went away it is connected again for the next
+    /// call, and this one is sent again once on the new connection when it never reached the server, or when it
+    /// changes nothing (`read_only`): one the server may have taken (its answer lost on the way, a proxy's 502 or 504)
+    /// may have done its work.
     async fn call(
         &self,
         tool: &str,
         args: Value,
         idle: Duration,
+        read_only: bool,
         progress: ca_mcp::Progress<'_>,
     ) -> Result<ca_mcp::CallResult, McpError> {
         for attempt in 0..2 {
@@ -201,10 +230,20 @@ impl Server {
             }
             let Some(c) = guard.as_mut() else { continue };
             match c.call_tool(tool, args.clone(), idle, &mut *progress).await {
-                Err(e) if e.gone() && attempt == 0 => {
+                Err(e) if e.gone() => {
                     *guard = None;
+                    if attempt > 0 || !(e.untaken() || read_only) {
+                        return Err(e);
+                    }
                 }
-                r => return r,
+                r => {
+                    // A server that failed the call and is gone (stuck, and deaf to a ping) is let go now: the next
+                    // call starts a new one.
+                    if r.is_err() && c.gone() {
+                        *guard = None;
+                    }
+                    return r;
+                }
             }
         }
         Err(McpError::Ended(self.name.clone()))
@@ -453,13 +492,12 @@ pub fn configured(
     (out, notes)
 }
 
-/// One server's tool, as the agent calls it.
+/// One server's tool, as the agent calls it: whether it asks, and how long it may stay quiet, as the server lists it
+/// now.
 pub struct McpTool {
     server: Server,
     remote: String,
     def: ToolDef,
-    kind: Kind,
-    idle: Duration,
     media_dir: PathBuf,
     arena_tool: Option<String>,
 }
@@ -473,7 +511,7 @@ impl Tool for McpTool {
         self.def.clone()
     }
     fn kind(&self) -> Kind {
-        self.kind
+        self.server.listed_as(&self.remote).0
     }
     fn subject(&self, args: &Value) -> String {
         let s = args.to_string();
@@ -500,7 +538,8 @@ impl Tool for McpTool {
             (show.0)(id, r.progress, r.total, &r.message);
         };
         // Dropped before its answer (the person stopped it), the call is told to the server as given up.
-        match self.server.call(&self.remote, args, self.idle, &mut report).await {
+        let (kind, idle) = self.server.listed_as(&self.remote);
+        match self.server.call(&self.remote, args, idle, kind == Kind::Read, &mut report).await {
             Err(McpError::Timeout(s)) => Output::error(format!(
                 "{} did not answer for {s} s: the call was given up, and the server told.",
                 self.server.title
@@ -775,6 +814,8 @@ fn watch_tools(
             if change.is_empty() {
                 continue;
             }
+            // A tool that changed asks or not as it says now; one taken away asks.
+            s.listing(&now);
             let added: Vec<ToolInfo> = now.iter().filter(|t| change.added.contains(&t.name)).cloned().collect();
             let made: Vec<Arc<dyn Tool>> =
                 make_tools(&s, added, &names, &media_dir).into_iter().map(|(_, t)| t).collect();
@@ -813,9 +854,9 @@ fn make_tools(
             continue;
         }
         taken.push(name.clone());
-        // What a server says changes nothing never asks, nor a preset's tool known to read only; the rest ask as
-        // commands do (a trusted server's run without asking by a kept rule, and plan mode still refuses them).
-        let kind = if t.read_only || s.reads.contains(&t.name.as_str()) { Kind::Read } else { Kind::Shell };
+        if let Ok(mut m) = s.listed.lock() {
+            m.insert(t.name.clone(), s.kind_of(&t));
+        }
         // Only Arena's own server says which of its chat tools a function is of.
         let arena_tool = if s.name == "arena" { t.arena_tool.clone() } else { None };
         let description = match s.hint {
@@ -830,8 +871,6 @@ fn make_tools(
                 server: s.clone(),
                 remote: t.name,
                 def: ToolDef { name, description, parameters: t.input_schema },
-                kind,
-                idle: t.timeout.unwrap_or(ca_mcp::DEADLINE),
                 media_dir: media_dir.to_path_buf(),
             }),
         ));

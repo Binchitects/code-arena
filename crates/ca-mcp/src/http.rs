@@ -1,12 +1,14 @@
 //! Streamable HTTP: each request a POST, its answer JSON or an event stream read as it comes (so progress reports
-//! arrive while the call runs). A stream the server closes before the answer is resumed by GET from its last event;
-//! the server's own requests on a stream are answered by POST; its session is kept, begun again when it ends, and
-//! ended (DELETE) when Code Arena is done with it. A server that says it tells of its tools' changes is listened to
-//! on its GET stream.
+//! arrive while the call runs). A stream that closes or breaks before the answer is resumed by GET from its last
+//! event, as often as the server asks, until it has said nothing for the call's deadline; a request the server may
+//! have taken is never sent again by the transport. The server's own requests on a stream are answered by POST; its
+//! session is kept, begun again when it ends, and ended (DELETE) when Code Arena is done with it. A server that says
+//! it tells of its tools' changes is listened to on its GET stream, opened again when it ends or brings nothing for
+//! minutes.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ca_core::Secret;
 use futures_util::StreamExt;
@@ -15,11 +17,32 @@ use serde_json::Value;
 use crate::sse::Events;
 use crate::{Canceller, Hub, Incoming, McpError, Progress, RpcError, Transport, classify, each, reply};
 
-/// How many times a stream closed before its answer is resumed.
-const MOST_RESUMES: usize = 100;
+/// The least wait before a call's stream is opened again, whatever `retry` says: doubled each time a stream brings
+/// nothing, up to [`MOST_LEAST_WAIT`], so a server that says `retry: 0` is not asked a hundred times a second.
+const LEAST_WAIT: Duration = Duration::from_millis(10);
+const MOST_LEAST_WAIT: Duration = Duration::from_secs(1);
 
 /// How long the GET stream waits at most before it connects again after a failure.
 const LISTEN_BACKOFF: Duration = Duration::from_secs(60);
+
+/// How long the GET stream may bring nothing at all (not even a comment) before it is taken for a connection that
+/// silently died and opened again from its last event: long, as a server may have nothing to say for hours, and
+/// opening it again costs one request.
+const LISTEN_IDLE: Duration = Duration::from_secs(300);
+
+/// A transport error in words, with what caused it.
+fn words(e: &reqwest::Error) -> String {
+    let mut parts = vec![e.to_string()];
+    let mut cur = std::error::Error::source(e);
+    while let Some(s) = cur {
+        let t = s.to_string();
+        if !parts.iter().any(|p| p.contains(&t)) {
+            parts.push(t);
+        }
+        cur = s.source();
+    }
+    parts.join(": ")
+}
 
 /// What every request to the server is sent with.
 struct Conn {
@@ -106,6 +129,41 @@ impl Conn {
         None
     }
 
+    /// An event's data: the answer to `id`, when it is that (what else it says is taken as [`take`](Self::take)
+    /// does).
+    fn answer_in(
+        self: &Arc<Self>,
+        data: &str,
+        id: Option<u64>,
+        progress: &mut Progress<'_>,
+    ) -> Option<Result<Value, McpError>> {
+        let v = serde_json::from_str::<Value>(data).ok()?;
+        each(v).into_iter().find_map(|msg| self.take(msg, id, progress))
+    }
+
+    /// What a stream that ended in the middle of an event left, read on its own (not glued to the next stream's first
+    /// event): the answer to `id`, when it is that. Read only when its data is whole, and its id is then taken, so
+    /// the resumed stream does not bring it again (its progress said twice, a request of the server answered
+    /// twice); else it is let go, for the resumed stream to bring whole.
+    fn answer_in_cut(
+        self: &Arc<Self>,
+        events: &mut Events,
+        id: Option<u64>,
+        progress: &mut Progress<'_>,
+    ) -> Option<Result<Value, McpError>> {
+        let (data, event) = events.cut()?;
+        let v = serde_json::from_str::<Value>(&data).ok()?;
+        if event.is_some() {
+            events.last_id = event;
+        }
+        each(v).into_iter().find_map(|msg| self.take(msg, id, progress))
+    }
+
+    /// A request that may have been taken, whose answer cannot come.
+    fn lost(&self, why: String) -> McpError {
+        McpError::Lost { url: self.url.clone(), why: format!("the connection was lost ({why})"), in_call: true }
+    }
+
     fn refusal(&self, status: u16, text: &str, had_session: bool, retry_after: Option<&str>) -> McpError {
         let body = serde_json::from_str::<Value>(text).ok();
         let rpc = body.as_ref().filter(|b| b.get("error").is_some_and(Value::is_object)).and_then(RpcError::of);
@@ -158,6 +216,8 @@ impl Conn {
 pub struct HttpTransport {
     conn: Arc<Conn>,
     listener: Option<tokio::task::JoinHandle<()>>,
+    /// How long the GET stream may bring nothing before it is opened again ([`LISTEN_IDLE`]).
+    listen_idle: Duration,
 }
 
 impl HttpTransport {
@@ -178,7 +238,14 @@ impl HttpTransport {
             version: Mutex::new(None),
             hub: Arc::default(),
         };
-        Ok(Self { conn: Arc::new(conn), listener: None })
+        Ok(Self { conn: Arc::new(conn), listener: None, listen_idle: LISTEN_IDLE })
+    }
+
+    /// The same, its GET stream opened again after `idle` with nothing on it.
+    #[cfg(test)]
+    pub(crate) fn listening_idle(mut self, idle: Duration) -> Self {
+        self.listen_idle = idle;
+        self
     }
 }
 
@@ -213,13 +280,18 @@ impl Transport for HttpTransport {
         id: u64,
         message: &Value,
         idle: Duration,
+        _: &mut u64,
         mut progress: Progress<'_>,
     ) -> Result<Value, McpError> {
         let conn = self.conn.clone();
         let had_session = conn.session().is_some();
         let res = match tokio::time::timeout(idle, conn.post(message).send()).await {
             Err(_) => return Err(McpError::Timeout(idle.as_secs())),
-            Ok(r) => r.map_err(|e| McpError::Net(ca_net::explain(&e)))?,
+            // Not connected: the server never had it.
+            Ok(Err(e)) if e.is_connect() => return Err(McpError::Net(ca_net::explain(&e))),
+            // Sent, at least in part, before it failed: the server may have taken it.
+            Ok(Err(e)) => return Err(conn.lost(words(&e))),
+            Ok(Ok(r)) => r,
         };
         let (status, retry_after) = status_of(&conn, &res);
         if !(200..300).contains(&status) {
@@ -233,48 +305,66 @@ impl Transport for HttpTransport {
             .unwrap_or_default()
             .contains("text/event-stream");
         let protocol = |m: &str| McpError::Protocol { url: conn.url.clone(), message: m.to_string() };
+        let timeout = || McpError::Timeout(idle.as_secs());
         let mut stream = res.bytes_stream();
         let mut events = Events::default();
         let mut raw = Vec::new();
         // Whether it is an event stream: by its label, else by its first bytes.
         let mut streaming = labelled.then_some(true);
-        let mut resumes = 0;
+        // The server's last word on the call (a message on its stream, not a comment or a keep-alive): quiet for
+        // `idle` since, across every stream of the call, the call is given up.
+        let mut news = Instant::now();
+        let mut least = LEAST_WAIT;
         loop {
-            let chunk = match tokio::time::timeout(idle, stream.next()).await {
-                Err(_) => return Err(McpError::Timeout(idle.as_secs())),
-                Ok(Some(Err(e))) => return Err(McpError::Net(ca_net::explain(&e))),
-                Ok(Some(Ok(b))) => b,
-                Ok(None) => {
-                    // The stream closed before the answer: resumed from its last event, after the wait it asked for.
+            let left = idle.saturating_sub(news.elapsed());
+            let chunk = match tokio::time::timeout(left, stream.next()).await.map_err(|_| timeout())? {
+                Some(Ok(b)) => b,
+                end => {
                     if streaming == Some(true)
-                        && resumes < MOST_RESUMES
-                        && let Some(last) = events.last_id.clone()
+                        && let Some(a) = conn.answer_in_cut(&mut events, Some(id), &mut progress)
                     {
-                        resumes += 1;
-                        let wait = Duration::from_millis(events.retry.unwrap_or(1000)).min(idle);
-                        tokio::time::sleep(wait).await;
-                        let res = match tokio::time::timeout(idle, conn.get(Some(&last)).send()).await {
-                            Err(_) => return Err(McpError::Timeout(idle.as_secs())),
-                            Ok(r) => r.map_err(|e| McpError::Net(ca_net::explain(&e)))?,
-                        };
-                        let (status, retry_after) = status_of(&conn, &res);
-                        if !(200..300).contains(&status) {
-                            let text = res.text().await.unwrap_or_default();
-                            let had = conn.session().is_some();
-                            // The call was taken: a session that ended meanwhile loses its answer, and the call is
-                            // never sent again (it may have done its work).
-                            return Err(match conn.refusal(status, &text, had, retry_after.as_deref()) {
-                                McpError::SessionEnded { url } => McpError::SessionLost { url },
-                                e => e,
-                            });
-                        }
-                        stream = res.bytes_stream();
-                        continue;
+                        return a;
                     }
-                    break;
+                    // The stream closed or broke before the answer: an event stream with an id is resumed from its
+                    // last event, after the wait it asked for. Any other's answer is lost (a JSON body cut short, a
+                    // stream that cannot be resumed): the server may have done the work, so it is not sent again.
+                    let Some(last) = events.last_id.clone().filter(|_| streaming == Some(true)) else {
+                        match end {
+                            Some(Err(e)) => return Err(conn.lost(words(&e))),
+                            _ => break,
+                        }
+                    };
+                    let wait = Duration::from_millis(events.retry.unwrap_or(1000)).max(least);
+                    least = (least * 2).min(MOST_LEAST_WAIT);
+                    let left = idle.saturating_sub(news.elapsed());
+                    if wait >= left {
+                        tokio::time::sleep(left).await;
+                        return Err(timeout());
+                    }
+                    tokio::time::sleep(wait).await;
+                    let left = idle.saturating_sub(news.elapsed());
+                    let res = match tokio::time::timeout(left, conn.get(Some(&last)).send()).await {
+                        Err(_) => return Err(timeout()),
+                        Ok(Err(e)) => return Err(conn.lost(words(&e))),
+                        Ok(Ok(r)) => r,
+                    };
+                    let (status, retry_after) = status_of(&conn, &res);
+                    if !(200..300).contains(&status) {
+                        let text = res.text().await.unwrap_or_default();
+                        let had = conn.session().is_some();
+                        // The call was taken: a session that ended meanwhile, or a server gone, loses its answer,
+                        // and the call is never sent again (it may have done its work).
+                        return Err(match conn.refusal(status, &text, had, retry_after.as_deref()) {
+                            McpError::SessionEnded { url } => McpError::SessionLost { url },
+                            e if e.gone() => conn.lost(e.to_string()),
+                            e => e,
+                        });
+                    }
+                    stream = res.bytes_stream();
+                    continue;
                 }
             };
-            if streaming.is_none() {
+            let data = if streaming.is_none() {
                 raw.extend_from_slice(&chunk);
                 let start = String::from_utf8_lossy(&raw).trim_start().to_string();
                 if start.is_empty() {
@@ -286,42 +376,25 @@ impl Transport for HttpTransport {
                     continue;
                 }
                 let first = std::mem::take(&mut raw);
-                for data in events.push(&first) {
-                    let Ok(v) = serde_json::from_str::<Value>(&data) else { continue };
-                    for msg in each(v) {
-                        if let Some(a) = conn.take(msg, Some(id), &mut progress) {
-                            return a;
-                        }
-                    }
-                }
-                continue;
-            }
-            if streaming == Some(false) {
+                events.push(&first)
+            } else if streaming == Some(false) {
                 raw.extend_from_slice(&chunk);
                 continue;
+            } else {
+                events.push(&chunk)
+            };
+            if !data.is_empty() {
+                news = Instant::now();
+                least = LEAST_WAIT;
             }
-            for data in events.push(&chunk) {
-                let Ok(v) = serde_json::from_str::<Value>(&data) else { continue };
-                for msg in each(v) {
-                    if let Some(a) = conn.take(msg, Some(id), &mut progress) {
-                        return a;
-                    }
+            for data in data {
+                if let Some(a) = conn.answer_in(&data, Some(id), &mut progress) {
+                    return a;
                 }
             }
         }
-        // A JSON answer, or what was left of a stream.
-        let rest = if streaming == Some(true) { events.rest() } else { String::from_utf8_lossy(&raw).to_string() };
-        let rest = rest.trim();
-        let candidates: Vec<Value> = if rest.starts_with('{') || rest.starts_with('[') {
-            serde_json::from_str::<Value>(rest).map(each).unwrap_or_default()
-        } else {
-            rest.lines()
-                .filter_map(|l| l.strip_prefix("data:"))
-                .filter_map(|d| serde_json::from_str(d.trim()).ok())
-                .flat_map(each)
-                .collect()
-        };
-        for msg in candidates {
+        // A JSON answer (what an event stream left as it ended was read above).
+        for msg in serde_json::from_slice::<Value>(&raw).map(each).unwrap_or_default() {
             if let Some(a) = conn.take(msg, Some(id), &mut progress) {
                 return a;
             }
@@ -378,7 +451,7 @@ impl Transport for HttpTransport {
             return;
         }
         let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
-        self.listener = Some(rt.spawn(listen(self.conn.clone())));
+        self.listener = Some(rt.spawn(listen(self.conn.clone(), self.listen_idle)));
     }
 
     async fn close(&mut self) {
@@ -389,13 +462,22 @@ impl Transport for HttpTransport {
     }
 }
 
-/// The server's GET stream: what it says unasked (its tools changed, a ping), until it has no such stream (405 or
-/// another refusal: said nowhere, as it is no fault) or Code Arena is done with it. A stream that ends is opened
-/// again from its last event after the wait it asked for; one that fails, after a longer wait each time.
-async fn listen(conn: Arc<Conn>) {
+/// The server's GET stream: what it says unasked (its tools changed, a ping), until it has no such stream (405, or
+/// another refusal that does not pass with time: said nowhere, as it is no fault) or Code Arena is done with it. A
+/// stream that ends is opened again from its last event after the wait it asked for, and at least a second later,
+/// more each time one ends soon with nothing in it; one that fails, or is refused for now (credentials that may pass,
+/// busy, later), after a longer wait each time. A stream that brings nothing at all for `idle` (its connection may
+/// have died silently, past what TCP's keep-alive finds, as behind a proxy) is let go and opened again at once from
+/// its last event. Any other refusal (400, 404 for a session that ended, 405) ends listening: it does not pass with
+/// time, and the next call that finds the session ended begins a new one, listened to again.
+async fn listen(conn: Arc<Conn>, idle: Duration) {
     let mut events = Events::default();
     let mut backoff = Duration::from_secs(1);
+    let mut least = Duration::from_secs(1);
+    let mut nobody = |_: &crate::Report| {};
+    let mut p: Progress<'_> = &mut nobody;
     loop {
+        conn.answer_in_cut(&mut events, None, &mut p);
         let res = match conn.get(events.last_id.as_deref()).send().await {
             Ok(r) => r,
             Err(_) => {
@@ -411,7 +493,10 @@ async fn listen(conn: Arc<Conn>) {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .contains("text/event-stream");
-        if (400..500).contains(&status) || ((200..300).contains(&status) && !labelled) {
+        // Credentials refused for now (a key or a header that changes while the client lives), a timeout, a stream
+        // not yet let go, too many requests: asked again later.
+        let later = matches!(status, 401 | 403 | 408 | 409 | 429);
+        if ((400..500).contains(&status) && !later) || ((200..300).contains(&status) && !labelled) {
             return;
         }
         if !(200..300).contains(&status) {
@@ -420,17 +505,29 @@ async fn listen(conn: Arc<Conn>) {
             continue;
         }
         backoff = Duration::from_secs(1);
+        let opened = Instant::now();
+        let mut heard = false;
         let mut stream = res.bytes_stream();
-        while let Some(Ok(chunk)) = stream.next().await {
-            for data in events.push(&chunk) {
-                let Ok(v) = serde_json::from_str::<Value>(&data) else { continue };
-                for msg in each(v) {
-                    let mut quiet = |_: &crate::Report| {};
-                    let mut p: Progress<'_> = &mut quiet;
-                    conn.take(msg, None, &mut p);
+        let quiet = loop {
+            match tokio::time::timeout(idle, stream.next()).await {
+                Ok(Some(Ok(chunk))) => {
+                    for data in events.push(&chunk) {
+                        heard = true;
+                        conn.answer_in(&data, None, &mut p);
+                    }
                 }
+                Ok(_) => break false,
+                Err(_) => break true,
             }
+        };
+        least = if heard || opened.elapsed() >= Duration::from_secs(10) {
+            Duration::from_secs(1)
+        } else {
+            (least * 2).min(LISTEN_BACKOFF)
+        };
+        // One the server ended is opened again after the wait it asked for; one let go as quiet, at once.
+        if !quiet {
+            tokio::time::sleep(Duration::from_millis(events.retry.unwrap_or(2000)).max(least)).await;
         }
-        tokio::time::sleep(Duration::from_millis(events.retry.unwrap_or(2000)).max(Duration::from_millis(100))).await;
     }
 }
