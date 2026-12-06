@@ -276,7 +276,10 @@ async fn a_mode_setting_the_file_would_refuse_changes_nothing_while_a_turn_runs(
         say(page, m.clone()).await;
         let told = until(page, |v| v["type"] == "setting_refused").await;
         assert!(told.last().expect("refused")["error"].as_str().is_some_and(|e| e.contains(why)), "{m}: {told:?}");
-        assert!(!told.iter().any(|v| v["type"] == "status" || v["type"] == "deferred"), "{m}: {told:?}");
+        // The account's own question, asked as the window opens, is deferred during a turn whenever it comes: not the
+        // setting's.
+        let setting_waited = |v: &Value| v["type"] == "deferred" && v["of"] != "_account";
+        assert!(!told.iter().any(|v| v["type"] == "status" || setting_waited(v)), "{m}: {told:?}");
     }
     let status = |mode: &'static str| move |v: &Value| v["type"] == "status" && v["mode"] == mode;
     // A model chosen meanwhile waits for the turn's end; the status a mode's change sends says it, not the turn's.
