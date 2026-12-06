@@ -442,7 +442,9 @@ mod tests {
         }
         let list = Checklist {
             name: "Review".into(),
-            items: (1..=8).map(|n| ChecklistItem { number: n, text: format!("item {n} {}", "x".repeat(60)), done: false }).collect(),
+            items: (1..=8)
+                .map(|n| ChecklistItem { number: n, text: format!("item {n} {}", "x".repeat(60)), done: false })
+                .collect(),
         };
         let mut k = Keeper::new(true, false);
         let mut said = Vec::new();

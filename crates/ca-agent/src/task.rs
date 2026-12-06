@@ -103,7 +103,7 @@ pub struct Begun {
     pub edits: bool,
     /// Its own policy, whose mode is the one it works in now (a loop's run, a plan's step: not always the session's;
     /// one forced is made stricter by the session's at once).
-    pub policy: crate::policy::Policy,
+    pub policy: Box<crate::policy::Policy>,
     /// Asked, it stops where it is.
     pub stop: Arc<Stop>,
 }
@@ -433,7 +433,7 @@ impl Tool for TaskTool {
                 tools: sub.tools.iter().map(|t| t.def().name).collect(),
                 model: sub.model.clone(),
                 edits: sub.tools.iter().any(|t| t.kind() != Kind::Read),
-                policy: sub.policy.clone(),
+                policy: Box::new(sub.policy.clone()),
                 stop: stop.clone(),
             }));
         }

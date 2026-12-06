@@ -133,7 +133,7 @@ pub struct Task {
     /// One of the person's own tasks, not the agent's.
     yours: bool,
     /// Its policy: the mode it works in is that policy's, while it works.
-    policy: ca_agent::policy::Policy,
+    policy: Box<ca_agent::policy::Policy>,
     /// The mode it worked in as it ended (`plan`, `auto-edit`, ...).
     mode: String,
 }
@@ -489,7 +489,7 @@ fn asked_of(m: &Value) -> Result<Asked, String> {
 }
 
 /// The person's own task put in the book as it was asked for, so that it is listed (and opens) before its
-/// sub-agent begins, in the mode it will work in as the session's policy (`session`) stands; or why it may not start.
+/// sub-agent begins, in the mode it will work in as the session's policy (`policy`) stands; or why it may not start.
 fn admit(
     book: &mut Vec<Task>,
     session: &str,
@@ -513,7 +513,7 @@ fn admit(
             tools: vec![],
             model: String::new(),
             edits: asked.edits,
-            policy,
+            policy: Box::new(policy),
             stop: Arc::default(),
         },
         session,
@@ -755,7 +755,7 @@ mod tests {
             tools: vec!["read_file".into(), "grep".into()],
             model: "qwen".into(),
             edits: false,
-            policy: in_mode(ca_agent::Mode::Plan),
+            policy: Box::new(in_mode(ca_agent::Mode::Plan)),
             stop: Arc::default(),
         })
     }
@@ -933,7 +933,7 @@ mod tests {
             [("loop-run", ca_agent::Mode::AutoEdit, "auto-edit"), ("c1-step-1", ca_agent::Mode::Plan, "plan")]
         {
             let SubEvent::Started(mut begun) = started(call) else { unreachable!() };
-            begun.policy = in_mode(mode);
+            begun.policy = Box::new(in_mode(mode));
             let e = hear(&mut b, "s1", SubEvent::Started(begun)).expect("told");
             assert_eq!(e["mode"], name, "{call}");
         }
@@ -952,10 +952,12 @@ mod tests {
         admit(&mut b, "s1", "yours-1", &edits, &session).expect("admitted");
         // The model's sub-agent: in the session's mode, whichever it is.
         let SubEvent::Started(mut begun) = started("c1") else { unreachable!() };
-        begun.policy = session.clone();
+        begun.policy = Box::new(session.clone());
         hear(&mut b, "s1", SubEvent::Started(begun)).expect("told");
         let modes = |b: &[Task]| {
-            b.iter().map(|t| (row(t)["mode"].as_str().unwrap_or("").to_string(), job_of(t, "/w").scope.mode)).collect::<Vec<_>>()
+            b.iter()
+                .map(|t| (row(t)["mode"].as_str().unwrap_or("").to_string(), job_of(t, "/w").scope.mode))
+                .collect::<Vec<_>>()
         };
         let both = |a: &str, c: &str| vec![(a.to_string(), a.to_string()), (c.to_string(), c.to_string())];
         assert_eq!(modes(&b), both("auto-edit", "yolo"));
@@ -965,7 +967,11 @@ mod tests {
         assert_eq!(modes(&b), both("auto-edit", "yolo"));
         // Ended in plan: it says plan from then on, whatever the session's mode.
         live.set(Mode::Plan);
-        hear(&mut b, "s1", SubEvent::Ended { call: "c1".into(), end: End { status: "done", report: "Done.".into(), error: None } });
+        hear(
+            &mut b,
+            "s1",
+            SubEvent::Ended { call: "c1".into(), end: End { status: "done", report: "Done.".into(), error: None } },
+        );
         live.set(Mode::Yolo);
         assert_eq!(modes(&b), both("auto-edit", "plan"));
     }

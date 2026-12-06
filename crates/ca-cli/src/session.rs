@@ -2030,7 +2030,8 @@ mod tests {
             let s = store.lock().expect("lock");
             let ids = (s.create("/w", "m", "ask").expect("a"), s.create("/w", "m", "ask").expect("b"));
             let other = s.create("/w", "m", "ask").expect("other");
-            s.set_plan(&ids.0, Some(r#"{"title":"T","steps":[{"number":1,"title":"s","status":"doing"}]}"#)).expect("plan");
+            s.set_plan(&ids.0, Some(r#"{"title":"T","steps":[{"number":1,"title":"s","status":"doing"}]}"#))
+                .expect("plan");
             (ids.0, ids.1, other)
         };
         let held = || {

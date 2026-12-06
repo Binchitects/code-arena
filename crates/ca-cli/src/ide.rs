@@ -2694,7 +2694,8 @@ mod tests {
         let asked = rc.subject(&serde_json::from_str(args).expect("json"));
         assert!(asked.starts_with(FULL_MARK), "{asked}");
         let message = |v: Value| -> ca_llm::Message { serde_json::from_value(v).expect("a message") };
-        let step = message(json!({"role": "assistant", "tool_calls": [{"id": "rc", "name": "run_code", "arguments": args}]}));
+        let step =
+            message(json!({"role": "assistant", "tool_calls": [{"id": "rc", "name": "run_code", "arguments": args}]}));
         let after = [ca_session::Stored {
             seq: 2,
             turn: 1,
