@@ -426,6 +426,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         session::begin_turn(&mut p, ui, &message).await;
         // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
         crate::goals::budget_turn(&mut p);
+        p.memory.end_capture();
         session::before_message(&mut p, &message).await;
         let started = Instant::now();
         let mut progress = Progress::new(ui, true);
@@ -496,6 +497,13 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             Some(Ok(out)) => {
                 session_usage.add(out.usage);
                 p.nudge = out.steps >= 8;
+                // What the turn taught is kept in the background, and said at the next prompt.
+                let notices = p.notices.clone();
+                crate::ide_memory::capture_after(&p, &message, &out, move |line| {
+                    if let Ok(mut n) = notices.lock() {
+                        n.push((false, line));
+                    }
+                });
                 ui.say(&ui.dim(&format!("{} · {}", usage_line(&out, took), context_line(&p.agent))));
                 if took.as_secs() > 10 {
                     ui::out("\x07");

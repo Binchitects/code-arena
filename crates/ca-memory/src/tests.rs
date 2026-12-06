@@ -537,3 +537,248 @@ async fn without_arena_at_the_start_the_cached_list_is_listed_and_forgotten_from
     assert!(local::Cache::read(&m.files.cache).memories.is_empty());
     assert_eq!(m.forget(1).await, Ok("Local one".into()));
 }
+
+// Automatic capture, with a scripted gateway.
+
+fn gateway(server: &MockServer) -> ca_llm::Gateway {
+    ca_llm::Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gateway")
+}
+
+/// A gateway that answers every request with `reply` as the model's words.
+async fn model_saying(reply: &str) -> MockServer {
+    let server = MockServer::start().await;
+    let chunk = json!({"choices": [{"delta": {"content": reply}}]}).to_string();
+    let body = format!(
+        "data: {chunk}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 300, "completion_tokens": 40}})
+    );
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(body),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn asked(server: &MockServer) -> Vec<serde_json::Value> {
+    server
+        .received_requests()
+        .await
+        .expect("requests")
+        .iter()
+        .map(|r| serde_json::from_slice(&r.body).expect("json"))
+        .collect()
+}
+
+fn long_turn() -> auto::Turn {
+    auto::Turn {
+        persons: vec![
+            "Fix the failing parser test".into(),
+            "No, run the tests with cargo nextest, not cargo test".into(),
+        ],
+        answer: "Fixed: the tab handling was off by one. The tests pass with cargo nextest run.".into(),
+        wrote: vec!["src/parser.rs".into(), "src/lexer.rs".into()],
+        tool_calls: 7,
+        window: 32_768,
+    }
+}
+
+const REPLY: &str = "commands | Test | The tests run with cargo nextest run, not cargo test.\nconventions | Style | Tabs are kept in the lexer's fixtures.\n";
+
+#[tokio::test]
+async fn capture_asks_one_short_question_and_keeps_what_is_answered_in_remember() {
+    let (_d, config, data, repo) = dirs();
+    let server = model_saying(REPLY).await;
+    let m = Memory::new(None, &repo, &config, &data, None);
+    let said = m.capture(&gateway(&server), "qwen", &long_turn()).await.expect("kept");
+    assert_eq!(
+        said,
+        "Remembered: The tests run with cargo nextest run, not cargo test; Tabs are kept in the lexer's fixtures (in .remember/commands.md, .remember/conventions.md)"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".remember/commands.md")).expect("file"),
+        "# commands\n\n## Test\n\n- The tests run with cargo nextest run, not cargo test.\n"
+    );
+    assert!(repo.join(".remember/conventions.md").exists());
+    // One request, with exactly this system text and this user message, and no tools.
+    let reqs = asked(&server).await;
+    assert_eq!(reqs.len(), 1);
+    let msgs = &reqs[0]["messages"];
+    assert_eq!(msgs[0], json!({"role": "system", "content": auto::request("m", &long_turn()).messages[0].content}));
+    assert_eq!(
+        msgs[1]["content"],
+        "The person said:\n- No, run the tests with cargo nextest, not cargo test\n- Fix the failing parser test\n\nThe answer ended:\nFixed: the tab handling was off by one. The tests pass with cargo nextest run.\n\nFiles changed: src/parser.rs, src/lexer.rs\n"
+    );
+    assert!(msgs[0]["content"].as_str().expect("s").starts_with("You keep a project's long memory."));
+    assert!(reqs[0].get("tools").is_none());
+    assert_eq!(reqs[0]["max_tokens"], 400);
+    assert_eq!(reqs[0]["model"], "qwen");
+    // The prompt's total is small: system and user together under 2,000 characters for a turn this size.
+    let total: usize = msgs.as_array().expect("a").iter().map(|m| m["content"].as_str().unwrap_or("").len()).sum();
+    assert!(total < 1_400, "{total}");
+}
+
+#[tokio::test]
+async fn what_is_kept_already_is_not_kept_again_even_reworded() {
+    let (_d, config, data, repo) = dirs();
+    let server = model_saying(REPLY).await;
+    let m = Memory::new(None, &repo, &config, &data, None);
+    assert!(m.capture(&gateway(&server), "q", &long_turn()).await.is_some());
+    let before = std::fs::read_to_string(repo.join(".remember/commands.md")).expect("file");
+    assert_eq!(m.capture(&gateway(&server), "q", &long_turn()).await, None);
+    assert_eq!(std::fs::read_to_string(repo.join(".remember/commands.md")).expect("file"), before);
+    // The same fact, written by hand in another file and other words.
+    std::fs::write(
+        repo.join(".remember/MEMORY.md"),
+        "# Project memory\n\n- Run tests with cargo nextest run, never cargo test\n",
+    )
+    .expect("w");
+    let other = model_saying("commands | Test | Tests run with cargo nextest run, never cargo test.").await;
+    std::fs::remove_file(repo.join(".remember/commands.md")).expect("rm");
+    assert_eq!(m.capture(&gateway(&other), "q", &long_turn()).await, None);
+}
+
+#[test]
+fn entries_are_few_short_and_without_secrets() {
+    let reply = "NONE\nSome chatter about the weather\n1. decisions | Storage | SQLite for sessions because one file with WAL is simple.\n- lessons | | Never run cargo test, it hangs on the pty tests.\nweird | #Odd heading | Kept under lessons when the topic is unknown ok\ncommands | Env | the api key = abc123 goes in .env\ncommands | Env | token: sk-abcdefabcdefabcdefabcd\ncommands | Short | tiny\ncommands | Run | One.\ncommands | Run | Two is long enough.\ncommands | Run | Three is long enough.\ncommands | Run | Four is long enough.";
+    let e = auto::parse(reply);
+    assert_eq!(e.len(), auto::MAX_ENTRIES);
+    assert_eq!(
+        e[0],
+        auto::Entry {
+            topic: "decisions".into(),
+            section: "Storage".into(),
+            text: "SQLite for sessions because one file with WAL is simple.".into()
+        }
+    );
+    assert_eq!((e[1].topic.as_str(), e[1].section.as_str()), ("lessons", "Lessons and corrections"));
+    assert_eq!((e[2].topic.as_str(), e[2].section.as_str()), ("lessons", "Odd heading"));
+    assert!(e.iter().all(|e| !e.text.contains("abc123") && !e.text.contains("sk-")));
+    assert!(auto::parse("NONE").is_empty() && auto::parse("nothing worth keeping.").is_empty());
+    let long = format!("commands | Run | {}", "word ".repeat(100));
+    let e = auto::parse(&long);
+    assert!(e[0].text.chars().count() <= auto::ENTRY_CHARS && e[0].text.ends_with('…'));
+}
+
+#[tokio::test]
+async fn the_caps_hold_per_file_and_in_all() {
+    let (_d, config, data, repo) = dirs();
+    let server = model_saying(REPLY).await;
+    let m = Memory::new(None, &repo, &config, &data, None);
+    // The commands file is full: that fact is not added, the other file's is.
+    std::fs::create_dir_all(repo.join(".remember")).expect("dir");
+    std::fs::write(
+        repo.join(".remember/commands.md"),
+        format!("# commands\n\n## Old\n\n{}", "- an older fact that fills the file\n".repeat(230)),
+    )
+    .expect("w");
+    assert!(std::fs::metadata(repo.join(".remember/commands.md")).expect("m").len() as usize > auto::FILE_CAP - 100);
+    let said = m.capture(&gateway(&server), "q", &long_turn()).await.expect("one kept");
+    assert!(
+        said.contains("Tabs are kept")
+            && !said.contains("cargo nextest run, not")
+            && said.ends_with("(in .remember/conventions.md)"),
+        "{said}"
+    );
+    // The folder is full: nothing is added.
+    std::fs::write(repo.join(".remember/big.md"), "x".repeat(auto::TOTAL_CAP)).expect("w");
+    std::fs::remove_file(repo.join(".remember/conventions.md")).expect("rm");
+    assert_eq!(m.capture(&gateway(&server), "q", &long_turn()).await, None);
+    assert!(!repo.join(".remember/conventions.md").exists());
+}
+
+#[tokio::test]
+async fn short_turns_small_windows_and_memory_off_are_not_asked() {
+    let (_d, config, data, repo) = dirs();
+    let server = model_saying(REPLY).await;
+    let m = Memory::new(None, &repo, &config, &data, None);
+    let g = gateway(&server);
+    let short = auto::Turn { tool_calls: 2, persons: vec!["Rename the helper".into()], ..long_turn() };
+    assert_eq!(m.capture_skip(&short), Some(auto::Skip::Short));
+    assert_eq!(m.capture(&g, "q", &short).await, None);
+    // A correction makes a short turn count.
+    let corrected = auto::Turn { persons: vec!["No, use tabs here".into()], ..short.clone() };
+    assert_eq!(m.capture_skip(&corrected), None);
+    let tight = auto::Turn { window: 16_384, ..long_turn() };
+    assert_eq!(m.capture_skip(&tight), Some(auto::Skip::Window));
+    assert_eq!(m.capture_skip(&auto::Turn { window: 16_385, ..long_turn() }), None);
+    assert_eq!(m.capture(&g, "q", &tight).await, None);
+    assert!(asked(&server).await.is_empty(), "no request for any of them");
+    m.set_project_memory(false);
+    assert_eq!(m.capture_skip(&long_turn()), Some(auto::Skip::Off));
+    m.set_project_memory(true);
+    m.deny();
+    assert_eq!(m.capture_skip(&long_turn()), Some(auto::Skip::Off));
+    assert_eq!(m.capture(&g, "q", &long_turn()).await, None);
+    assert!(asked(&server).await.is_empty());
+    assert!(!repo.join(".remember").exists());
+}
+
+#[tokio::test]
+async fn an_arena_that_did_not_answer_is_not_asked_about_and_none_is_none() {
+    let (_d, config, data, repo) = dirs();
+    let dead = ArenaClient::new("http://127.0.0.1:9", Some(Secret::new("sk-test")), None).expect("client");
+    let m = Memory::new(Some(dead), &repo, &config, &data, None);
+    m.start(&|_| {}).await;
+    assert_eq!(m.capture_skip(&long_turn()), Some(auto::Skip::Unreachable));
+    // Reachable, and the model has nothing to keep: nothing is written, nothing said.
+    let (_d2, config2, data2, repo2) = dirs();
+    let server = model_saying("NONE").await;
+    let m2 = Memory::new(None, &repo2, &config2, &data2, None);
+    assert_eq!(m2.capture(&gateway(&server), "q", &long_turn()).await, None);
+    assert_eq!(asked(&server).await.len(), 1);
+    assert!(!repo2.join(".remember").exists());
+}
+
+#[test]
+fn corrections_are_told_by_the_persons_words() {
+    for yes in [
+        "No, use pnpm",
+        "don't touch the lockfile",
+        "Actually it should be tabs",
+        "I said the other file",
+        "always run fmt first",
+    ] {
+        assert!(auto::correction(yes), "{yes}");
+    }
+    for no in ["Add a test for the parser", "know the notes", "what does this do?", "Rename it to Parser"] {
+        assert!(!auto::correction(no), "{no}");
+    }
+}
+
+#[tokio::test]
+async fn a_capture_runs_in_the_background_says_its_line_and_ends_when_the_next_turn_begins() {
+    let (_d, config, data, repo) = dirs();
+    let server = model_saying(REPLY).await;
+    let m = Arc::new(Memory::new(None, &repo, &config, &data, None));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let said = tx.clone();
+    m.capture_later(gateway(&server), "q".into(), long_turn(), move |l| {
+        let _ = said.send(l);
+    });
+    let line = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("in time").expect("line");
+    assert!(line.starts_with("Remembered: "));
+    // A slow model, and the next turn begins: the request ends, nothing is kept or said.
+    let slow = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("data: [DONE]\n\n").set_delay(Duration::from_secs(5)))
+        .mount(&slow)
+        .await;
+    std::fs::remove_dir_all(repo.join(".remember")).expect("rm");
+    let said = tx.clone();
+    m.capture_later(gateway(&slow), "q".into(), long_turn(), move |l| {
+        let _ = said.send(l);
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    m.end_capture();
+    drop(tx);
+    assert!(tokio::time::timeout(Duration::from_secs(1), rx.recv()).await.expect("closed").is_none());
+    assert!(!repo.join(".remember").exists());
+    // A turn that is skipped starts nothing.
+    let short = auto::Turn { tool_calls: 0, persons: vec!["hi".into()], ..long_turn() };
+    m.capture_later(gateway(&slow), "q".into(), short, |_| panic!("said"));
+    assert_eq!(slow.received_requests().await.expect("r").len(), 1);
+}

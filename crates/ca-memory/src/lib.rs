@@ -4,6 +4,7 @@
 //! the files on this machine, which go to Arena when it next answers. And the project's own long memory in the
 //! repository (`.remember/`). An Arena that denies the person `feature.memory` gets nothing remembered or recalled.
 
+pub mod auto;
 pub mod keys;
 pub mod local;
 pub mod project;
@@ -104,6 +105,8 @@ pub struct Memory {
     /// The repository's root, where `.remember/` is.
     pub root: PathBuf,
     state: Arc<Mutex<State>>,
+    /// The capture after the last turn, while it runs (`auto`).
+    capture: Mutex<Option<tokio::task::AbortHandle>>,
 }
 
 /// Arena's note as the prompt carries it: at most [`NOTE_CHARS`], cut on a line, with where the rest is.
@@ -127,6 +130,7 @@ impl Memory {
             files: local::Files::new(config, data, home, &root),
             root,
             state: Arc::new(Mutex::new(State::default())),
+            capture: Mutex::new(None),
         }
     }
 
@@ -139,6 +143,11 @@ impl Memory {
 
     pub fn denied(&self) -> bool {
         self.state.lock().map(|s| s.denied).unwrap_or(false)
+    }
+
+    /// Whether the project's `.remember/` is on (the setting `memory.project`).
+    pub fn project_memory(&self) -> bool {
+        self.state.lock().map(|s| s.project).unwrap_or(false)
     }
 
     pub fn online(&self) -> bool {

@@ -117,6 +117,29 @@ pub fn file_of(root: &Path, name: Option<&str>) -> Result<PathBuf, String> {
     Ok(root.join(FOLDER).join(file))
 }
 
+/// A write to `.remember/` ready to make: the file, its name and its text after.
+pub struct Prepared {
+    pub file: PathBuf,
+    pub name: String,
+    pub after: String,
+}
+
+/// A section of a memory file added to or replaced, checked against the sizes a section and a file may have: what the
+/// `remember_project` tool and the automatic capture both write.
+pub fn prepare(root: &Path, file: Option<&str>, section: &str, text: &str, replace: bool) -> Result<Prepared, String> {
+    if text.len() > SECTION_CHARS {
+        return Err(format!("A section holds at most {SECTION_CHARS} characters: put details in a topic file."));
+    }
+    let file = file_of(root, file)?;
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let existing = std::fs::read_to_string(&file).unwrap_or_default();
+    let after = keep(&existing, &name, section, text, replace);
+    if after.len() > FILE_CHARS {
+        return Err(format!("{name} would pass {FILE_CHARS} characters: move details into a topic file."));
+    }
+    Ok(Prepared { file, name, after })
+}
+
 /// A section of a memory file added to (or replaced): the file and the section made when they are not there yet. The
 /// file's text after.
 pub fn keep(existing: &str, file_name: &str, section: &str, text: &str, replace: bool) -> String {
