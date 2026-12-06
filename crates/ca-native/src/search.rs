@@ -810,6 +810,13 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     let st = state(ui);
     match m["type"].as_str().unwrap_or("") {
         "state" => restore(ui, &m["view_state"]["search"], send),
+        // A search whose answer never came (asked while the link to a host was down, or as it dropped, or its answer
+        // passed by a window fallen behind) is asked again: what answers it is the driver the window has now.
+        "behind" => {
+            if let Some(asked) = st.waiting.get_untracked() {
+                send(asked.message("search"));
+            }
+        }
         "search" => {
             let asked = Asked::of(m);
             if st.waiting.with_untracked(|w| w.as_ref() != Some(&asked)) {
@@ -908,6 +915,27 @@ mod tests {
         fresh.take(&reply(true), &send);
         let hits = fresh.search.with_untracked(|r| r.as_ref().map(|r| r.hits.clone()).unwrap_or_default());
         assert_eq!((hits.len(), hits[0].col, hits[0].len), (1, 4, 4));
+    }
+
+    #[test]
+    fn a_search_whose_answer_never_came_is_asked_again_when_the_window_is_behind() {
+        let ui = Ui::new();
+        let (send, said) = sender();
+        ui.search_query.set("cart".into());
+        search_now(ui, &send);
+        // Its answer never came (the link to the host dropped): asked again of the next driver.
+        said.borrow_mut().clear();
+        ui.take(&json!({"type": "behind"}), &send);
+        let again: Vec<Value> = said.borrow().iter().filter(|m| m["type"] == "search").cloned().collect();
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert_eq!(Asked::of(&again[0]), asked_now(ui));
+        // Answered, nothing is asked again.
+        let mut reply = asked_now(ui).message("search");
+        reply["hits"] = json!([]);
+        ui.take(&reply, &send);
+        said.borrow_mut().clear();
+        ui.take(&json!({"type": "behind"}), &send);
+        assert!(said.borrow().iter().all(|m| m["type"] != "search"), "{:?}", said.borrow());
     }
 
     #[test]

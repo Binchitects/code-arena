@@ -838,6 +838,15 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 me.busy.set(None);
             }
         }
+        // A fetch, pull, push or sync asked of a host whose link dropped is not answered (its driver went with the
+        // link), nor one whose answer may be among what a host fell behind on: the sync item stops turning (and an
+        // automatic fetch can run again).
+        "remote_link"
+            if matches!(m["state"].as_str(), Some("lost" | "failed")) && me.busy.with_untracked(Option::is_some) =>
+        {
+            me.busy.set(None)
+        }
+        "behind" if crate::remote::is_on_host(ui) && me.busy.with_untracked(Option::is_some) => me.busy.set(None),
         "git_committed" => {
             let then = me.after_commit.get_untracked();
             if then.is_some() {
@@ -966,5 +975,35 @@ mod tests {
         assert!(!quick::is_open(ui));
         take(ui, &json!({"type": "git_branches", "repo": "", "key": "checkout:0", "items": []}), &send);
         assert!(!quick::is_open(ui));
+    }
+
+    #[test]
+    fn a_fetch_a_host_s_link_down_leaves_unanswered_lets_the_sync_item_rest_and_an_automatic_one_says_nothing() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let ui = Ui::new();
+        let sent: Rc<RefCell<Vec<Value>>> = Rc::default();
+        let into = sent.clone();
+        let send: Send = Rc::new(move |m| into.borrow_mut().push(m));
+        crate::remote::take(ui, &json!({"type": "remote_link", "host": "dev@box", "state": "lost"}), &send);
+        network(ui, &send, json!({"type": "git_fetch", "auto": true}));
+        assert_eq!(state(ui).busy.get_untracked().as_deref(), Some("git_fetch"));
+        // As the window on a host answers it while the link is down.
+        let down = json!({"type": "git_done", "repo": "", "op": "git_fetch", "ok": false, "auto": true,
+            "error": "the link to dev@box is down: do it again once it is up."});
+        take(ui, &down, &send);
+        assert_eq!(state(ui).busy.get_untracked(), None);
+        assert_eq!(toast::count(ui), 0, "an automatic fetch says nothing");
+        // One asked as the link dropped is never answered: the link said lost lets go of it, and so does a
+        // `behind` (its answer may be among what the host fell behind on).
+        network(ui, &send, json!({"type": "git_fetch"}));
+        assert_eq!(state(ui).busy.get_untracked().as_deref(), Some("git_fetch"));
+        take(ui, &json!({"type": "remote_link", "host": "dev@box", "state": "lost", "retry_in": 4}), &send);
+        assert_eq!(state(ui).busy.get_untracked(), None);
+        network(ui, &send, json!({"type": "git_push"}));
+        take(ui, &json!({"type": "remote_link", "host": "dev@box", "state": "up"}), &send);
+        assert_eq!(state(ui).busy.get_untracked().as_deref(), Some("git_push"), "a link made keeps it");
+        take(ui, &json!({"type": "behind"}), &send);
+        assert_eq!(state(ui).busy.get_untracked(), None);
     }
 }

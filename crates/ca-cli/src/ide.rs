@@ -1635,7 +1635,11 @@ pub async fn run(app: &mut App, args: IdeArgs) -> anyhow::Result<i32> {
                         ide_ext::command(&mut ctx, &mut sent).await;
                         settled(&mut sh, &p, app, &drv, &side);
                     }
-                    if !sent.done {
+                    if sent.done {
+                        if !sent.took {
+                            ide_ext::took(&out, &msg);
+                        }
+                    } else {
                         turn(&mut w, &mut p, app, &mut drv, &mut side, &mut sh, sent, How::Typed).await;
                     }
                 }
@@ -1771,6 +1775,7 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
             if let Some(mode) = text.strip_prefix("/mode ").map(str::trim).and_then(ca_agent::Mode::parse) {
                 mode_now(sh, out, mode);
                 send(out, json!({"type": "notice", "text": format!("The mode is {}.", mode.name())}));
+                ide_ext::took(out, m);
                 return false;
             }
             if !text.is_empty() {
@@ -1790,6 +1795,8 @@ fn during(m: &Value, sh: &Shared, drv: &mut Driver, pending: &Asks) -> bool {
                 } else if !sent.done {
                     crate::ide_chat::queue::wait(sh, &mut sent, false);
                     send(out, sent.with_fields(json!({"type": "queued", "text": sent.shown})));
+                } else {
+                    ide_ext::took(out, m);
                 }
             }
         }

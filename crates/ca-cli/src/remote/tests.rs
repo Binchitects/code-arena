@@ -46,6 +46,23 @@ pub fn host() -> Host {
     Host { dir, ssh: Ssh { program } }
 }
 
+/// A host of the test's whose shell finds none of `tools` (each there fails as a missing program does).
+pub fn host_without(tools: &[&str]) -> Host {
+    let h = host();
+    let bin = h.dir.path().join("without");
+    for t in tools {
+        write_program(&bin.join(t), "#!/bin/sh\nexit 127\n");
+    }
+    let program = h.dir.path().join("ssh-without");
+    let script = format!(
+        "#!/bin/sh\nPATH={}:\"$PATH\" exec {} \"$@\"\n",
+        quote(&bin.display().to_string()),
+        quote(&h.ssh.program.display().to_string())
+    );
+    write_program(&program, &script);
+    Host { ssh: Ssh { program }, dir: h.dir }
+}
+
 /// An executable file, written by a program of its own: a file this process held open for writing would be had
 /// by any program another test starts at that moment (until it runs), and running the file would fail then
 /// ("text file busy").
@@ -122,10 +139,47 @@ async fn a_probe_finds_the_code_arena_of_this_version_and_names_the_others() {
     write_program(&ours, &says_version(ca_core::VERSION));
     let p = h.ssh.probe(&target()).await.expect("probe");
     assert_eq!(p.program.as_deref(), Some(ours.display().to_string().as_str()));
+    // Its mark is of what is there: another build put at its path, of the same length, has another.
+    let mark = p.mark.clone().expect("a mark");
+    assert_eq!(h.ssh.probe(&target()).await.expect("probe").mark.as_deref(), Some(mark.as_str()));
+    let same_length = says_version(ca_core::VERSION).replace("\"$1\" = --version", "--version = \"$1\"");
+    assert_eq!(same_length.len(), says_version(ca_core::VERSION).len());
+    assert_ne!(same_length, says_version(ca_core::VERSION));
+    write_program(&ours, &same_length);
+    let other = h.ssh.probe(&target()).await.expect("probe");
+    assert_eq!(other.program, p.program);
+    assert!(other.mark.is_some() && other.mark != p.mark, "{:?} {:?}", other.mark, p.mark);
     // Every run asks nothing of the person (BatchMode) and names the host after `--`.
     for run in h.runs().lines() {
         assert!(run.contains("BatchMode=yes") && run.contains("-- dev@box"), "{run}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_without_cksum_marks_its_code_arena_by_another_means() {
+    let ours = |h: &Host| h.home().join(format!(".code-arena/bin/code-arena-{}", ca_core::VERSION));
+    // Its SHA-256: another build of the same length has another.
+    let h = host_without(&["cksum"]);
+    write_program(&ours(&h), &says_version(ca_core::VERSION));
+    let p = h.ssh.probe(&target()).await.expect("probe");
+    let mark = p.mark.clone().expect("a mark");
+    assert!(mark.len() >= 64, "{mark}");
+    let same_length = says_version(ca_core::VERSION).replace("\"$1\" = --version", "--version = \"$1\"");
+    write_program(&ours(&h), &same_length);
+    let other = h.ssh.probe(&target()).await.expect("probe");
+    assert!(other.mark.is_some() && other.mark != p.mark, "{:?} {:?}", other.mark, p.mark);
+    // With no sum at all, its size and time: another put there since has another.
+    let h = host_without(&["cksum", "sha256sum", "shasum"]);
+    write_program(&ours(&h), &says_version(ca_core::VERSION));
+    let made = std::process::Command::new("touch").args(["-t", "202001010000"]).arg(ours(&h)).status();
+    assert!(made.expect("touch").success());
+    let p = h.ssh.probe(&target()).await.expect("probe");
+    assert_eq!(p.program.as_deref(), Some(ours(&h).display().to_string().as_str()));
+    let mark = p.mark.clone().expect("a mark");
+    assert_eq!(h.ssh.probe(&target()).await.expect("probe").mark.as_deref(), Some(mark.as_str()));
+    write_program(&ours(&h), &same_length);
+    let other = h.ssh.probe(&target()).await.expect("probe");
+    assert!(other.mark.is_some() && other.mark != p.mark, "{:?} {:?}", other.mark, p.mark);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -347,4 +401,57 @@ async fn a_file_of_the_host_s_is_fetched_and_a_folder_or_a_large_file_is_not() {
     assert!(e.contains("is a folder on dev@box"), "{e}");
     let e = h.ssh.fetch(&target(), &whole("chart.png"), &to, 4).await.expect_err("large");
     assert!(e.contains("is larger than"), "{e}");
+    assert_eq!(std::fs::read(&to).expect("copy"), b"\x89PNG data", "a fetch that failed leaves the copy before");
+    let beside = |dir: &Path, of: &str| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .expect("dir")
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.starts_with(&format!(".{of}.")))
+            .collect()
+    };
+    assert_eq!(beside(h.dir.path(), "copy.png"), Vec::<String>::new(), "nothing is left beside it");
+    // Two fetches of one file at once (opened twice while it comes): each copies to its own part, both whole.
+    std::fs::write(h.home().join("big.bin"), vec![9u8; 4 << 20]).expect("file");
+    let big = h.dir.path().join("big.bin");
+    let (t, path) = (target(), whole("big.bin"));
+    let (a, b) = tokio::join!(h.ssh.fetch(&t, &path, &big, 8 << 20), h.ssh.fetch(&t, &path, &big, 8 << 20));
+    assert_eq!((a, b), (Ok(()), Ok(())));
+    assert_eq!(std::fs::read(&big).expect("copy").len(), 4 << 20);
+    assert_eq!(beside(h.dir.path(), "big.bin"), Vec::<String>::new());
+    // A copy that cannot be put in place (a folder of the person's is there) leaves nothing beside it.
+    let taken = h.dir.path().join("taken.png");
+    std::fs::create_dir_all(taken.join("inside")).expect("folder");
+    let e = h.ssh.fetch(&target(), &whole("chart.png"), &taken, 1024).await.expect_err("a folder is there");
+    assert!(e.starts_with(&taken.display().to_string()), "{e}");
+    assert_eq!(beside(h.dir.path(), "taken.png"), Vec::<String>::new(), "the part is taken away");
+}
+
+#[test]
+fn each_fetch_copies_to_a_part_of_its_own_beside_the_copy() {
+    let to = Path::new("/c/copies/chart.png");
+    let (a, b) = (part_of(to), part_of(to));
+    assert_ne!(a, b);
+    for p in [&a, &b] {
+        assert_eq!(p.parent(), to.parent());
+        let name = p.file_name().and_then(|n| n.to_str()).expect("name");
+        assert!(name.starts_with(".chart.png.") && name.ends_with(".part"), "{name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_is_never_larger_than_its_most_nor_waits_for_a_host_that_stopped_sending() {
+    let dir = tempfile::tempdir().expect("dir");
+    let to = dir.path().join("copy");
+    // A host that says more than it said it would (the size its own script checked is its word alone).
+    let said = vec![7u8; 3000];
+    let cut = copy_most(&said[..], &to, 1024, Duration::from_secs(5)).await;
+    assert!(matches!(cut, Err(Cut::Large)), "{cut:?}");
+    assert!(!to.exists(), "what was copied of it is taken away");
+    // One that stops sending without ending.
+    let (_kept_open, quiet) = tokio::io::duplex(64);
+    let cut = copy_most(quiet, &to, 1024, Duration::from_millis(100)).await;
+    assert!(matches!(cut, Err(Cut::Idle)), "{cut:?}");
+    assert!(!to.exists());
+    copy_most(&said[..1024], &to, 1024, Duration::from_secs(5)).await.expect("as much as the most");
+    assert_eq!(std::fs::read(&to).expect("copy").len(), 1024);
 }

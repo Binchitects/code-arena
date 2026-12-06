@@ -11,7 +11,8 @@
 //! the driver each refuse the other when their protocol or version differ (`remote_refused{error}` and an exit),
 //! with words that say which is which. The window's hello may carry `arena{url, key, gateway}`, the Arena key it
 //! forwards to this host (an opt-in of the person's, per host): it is used for this run only, in memory, never
-//! written down, and kept out of the log. The driver's hello says its home folder (`home`).
+//! written down, and kept out of the log. The driver's hello says its home folder (`home`). The driver says it is
+//! there (`alive`) every 5 s after it: the window takes a link that says nothing for 15 s as dropped.
 //!
 //! `--folders` (the window's remote folder picker): no session; `folders{path, files, key}` and
 //! `recent_folders{key}` are answered as the session answers them, until the window goes.
@@ -31,11 +32,15 @@ use std::io::{BufRead, Write};
 use serde_json::{Value, json};
 
 /// The messages' protocol: one more whenever a window and a driver of different numbers could not work together.
-pub const PROTOCOL: u64 = 1;
+/// 2: the driver says `alive` every [`ALIVE_EVERY`], and the window takes a link it hears nothing on for a while as
+/// dropped (a build of 1 would be cut off at every quiet while).
+pub const PROTOCOL: u64 = 2;
 /// The hello's name.
 pub const HELLO: &str = "remote_hello";
 /// How many lines a side reads before it gives up on the other's hello (a host's login may print some first).
 pub const MOST_BEFORE_HELLO: usize = 200;
+/// How often the driver says it is there (`alive`), whatever the session says or does.
+pub const ALIVE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A side's hello: its protocol and version, and what else it says (`home`, `arena`).
 pub fn hello(protocol: u64, version: &str, mut extra: Value) -> Value {
@@ -60,9 +65,11 @@ pub fn check(theirs: &Value, protocol: u64, version: &str, we_are: &str, they_ar
     if their_protocol == protocol && their_version == version {
         return Ok(());
     }
+    // Builds of one version made at different times may speak different protocols.
+    let same = if their_version == version { "build" } else { "version" };
     Err(format!(
         "The {they_are} runs Code Arena {their_version} (protocol {their_protocol}) and the {we_are} Code Arena \
-         {version} (protocol {protocol}): they do not work together. Both must be the same version."
+         {version} (protocol {protocol}): they do not work together. Both must be the same {same}."
     ))
 }
 
@@ -377,8 +384,9 @@ pub fn lines_in(input: impl BufRead, to_driver: tokio::sync::mpsc::UnboundedSend
     let _ = to_driver.send((0, json!({"type": "quit"})));
 }
 
-/// The session's messages (those for this face) become lines, flushed whenever none waits; a message the line
-/// fell behind on is `behind` (the window asks for the state again). A write that fails (the link went) is `quit`.
+/// The session's messages (those for this face) become lines, flushed whenever none waits, to its `bye`; a message
+/// the line fell behind on is `behind` (the window asks for the state again). A write that fails (the link went) is
+/// `quit`.
 /// `seen` is shown each message first, and may give a line to say after it.
 pub fn lines_out(
     mut from_driver: tokio::sync::broadcast::Receiver<String>,
@@ -403,8 +411,46 @@ pub fn lines_out(
             let _ = to_driver.send((0, json!({"type": "quit"})));
             return;
         }
+        // The session's last word: nothing said after it (the driver's `alive`) is the window's.
+        if begins_as(&text, "bye") {
+            break;
+        }
     }
     let _ = out.flush();
+}
+
+/// The window is told the driver is there (`alive`, to it alone) every `every`, whatever the session does: by a
+/// thread of its own, not the session's loop (busy with a command, it reads nothing meanwhile). Held weakly: it
+/// ends with the session's messages.
+pub fn alive(to_ui: tokio::sync::broadcast::WeakSender<String>, every: std::time::Duration) {
+    let line = ca_server::to_face(0, json!({"type": "alive"})).to_string();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(every);
+            let Some(to_ui) = to_ui.upgrade() else { break };
+            if to_ui.send(line.clone()).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+/// `work` done, the window told the driver is there (`alive`) on `out` every `every` meanwhile: before the session's
+/// messages are said, a wait (for the driver before to end) is not taken for a link that dropped.
+pub fn saying_alive<T: Send>(out: &mut impl Write, every: std::time::Duration, work: impl FnOnce() -> T + Send) -> T {
+    let line = ca_server::to_face(0, json!({"type": "alive"})).to_string();
+    std::thread::scope(|s| {
+        let working = s.spawn(work);
+        let mut said = std::time::Instant::now();
+        while !working.is_finished() {
+            if said.elapsed() >= every {
+                let _ = write_line(out, &line).and_then(|()| out.flush());
+                said = std::time::Instant::now();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20).min(every));
+        }
+        working.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+    })
 }
 
 /// `--folders`: the window's folder picker answered, with no session, until the window goes.
@@ -487,7 +533,9 @@ pub async fn serve(
     };
     let held = match &resume {
         crate::session::Resume::Id(id) if !folders_only => {
-            match tokio::task::block_in_place(|| take_over(&data, id, TAKE_OVER_WAIT)) {
+            // The driver before may take a while to end: the window hears this one is there meanwhile.
+            let taking = || saying_alive(&mut output, ALIVE_EVERY, || take_over(&data, id, TAKE_OVER_WAIT));
+            match tokio::task::block_in_place(taking) {
                 Ok(d) => vec![d],
                 Err(e) => return refuse(Box::new(output), e),
             }
@@ -523,6 +571,7 @@ pub async fn serve(
         lines_out(recv, output, quit, seen);
         let _ = wrote.send(());
     });
+    alive(to_ui.downgrade(), ALIVE_EVERY);
     // Another window took the session up: this one is told so, then the session ends as `quit` ends it (the process
     // ends by itself a while later all the same, so its lock goes). Held weakly: the lines end with the session.
     #[cfg(unix)]
@@ -591,12 +640,47 @@ mod tests {
         let e = check(&got, PROTOCOL, "1.2.4", "window", "host").expect_err("versions differ");
         assert_eq!(
             e,
-            "The host runs Code Arena 1.2.3 (protocol 1) and the window Code Arena 1.2.4 (protocol 1): they do not \
-             work together. Both must be the same version."
+            format!(
+                "The host runs Code Arena 1.2.3 (protocol {PROTOCOL}) and the window Code Arena 1.2.4 (protocol \
+                 {PROTOCOL}): they do not work together. Both must be the same version."
+            )
         );
-        let e = check(&got, PROTOCOL + 1, "1.2.3", "window", "host").expect_err("protocols differ");
+        // A build of this version made before the driver said `alive` (protocol 1): refused, as another build.
+        let older = hello(1, "1.2.3", json!({}));
+        let e = check(&older, PROTOCOL, "1.2.3", "window", "host").expect_err("protocols differ");
         assert!(e.contains("(protocol 1) and the window Code Arena 1.2.3 (protocol 2)"), "{e}");
+        assert!(e.ends_with("Both must be the same build."), "{e}");
+        assert!(check(&got, 1, "1.2.3", "host", "window").is_err(), "a window of protocol 1 is refused by a host too");
         assert!(read_hello(&mut std::io::Cursor::new(b"motd\n".to_vec())).is_err());
+    }
+
+    #[test]
+    fn the_driver_says_it_is_there_to_its_window_alone_until_the_session_s_messages_end() {
+        use tokio::sync::broadcast::error::RecvError;
+        let (to_ui, mut rx) = tokio::sync::broadcast::channel::<String>(8);
+        alive(to_ui.downgrade(), std::time::Duration::from_millis(20));
+        let line = rx.blocking_recv().expect("alive");
+        assert!(begins_as(&line, "alive") && ca_server::is_for(&line, 0) && !ca_server::is_for(&line, 1), "{line}");
+        // It holds the messages weakly: they end when the session's last sender goes.
+        drop(to_ui);
+        while let Ok(_) | Err(RecvError::Lagged(_)) = rx.blocking_recv() {}
+    }
+
+    #[test]
+    fn a_wait_before_the_session_s_messages_still_says_the_driver_is_there() {
+        let mut out = Vec::new();
+        let every = std::time::Duration::from_millis(30);
+        let done = saying_alive(&mut out, every, || {
+            std::thread::sleep(every * 8);
+            7
+        });
+        assert_eq!(done, 7);
+        let lines: Vec<&str> = std::str::from_utf8(&out).expect("text").lines().collect();
+        assert!(!lines.is_empty() && lines.iter().all(|l| begins_as(l, "alive")), "{lines:?}");
+        // Work done within the while says nothing.
+        let mut out = Vec::new();
+        saying_alive(&mut out, std::time::Duration::from_secs(60), || ());
+        assert!(out.is_empty());
     }
 
     #[test]
@@ -644,6 +728,21 @@ mod tests {
             .map(|l| serde_json::from_str::<Value>(l).expect("json")["type"].as_str().unwrap_or("").to_string())
             .collect();
         assert_eq!(kinds, ["behind", "mine"]);
+    }
+
+    #[test]
+    fn nothing_is_said_after_the_session_s_bye() {
+        let (to_ui, _) = tokio::sync::broadcast::channel::<String>(8);
+        let recv = to_ui.subscribe();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        to_ui.send(ca_server::to_face(0, json!({"type": "bye"})).to_string()).expect("bye");
+        // The driver's `alive`, by its own thread, as the session ends.
+        to_ui.send(ca_server::to_face(0, json!({"type": "alive"})).to_string()).expect("alive");
+        drop(to_ui);
+        let out = Shared::default();
+        lines_out(recv, out.clone(), tx, |_| None);
+        let text = String::from_utf8(out.0.lock().expect("lock").clone()).expect("utf-8");
+        assert!(text.lines().count() == 1 && begins_as(&text, "bye"), "{text}");
     }
 
     /// The output of a link that went.

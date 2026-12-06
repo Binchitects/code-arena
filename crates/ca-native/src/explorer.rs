@@ -1506,7 +1506,15 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         "deleted" => {
             let path = s("path");
             match m["error"].as_str() {
-                Some(e) => said_wrong(ui, &format!("Could not delete {path}: {e}")),
+                Some(e) => {
+                    // Not deleted from this window: a later delete of it by another is not offered to put back here.
+                    if x.asked.with_untracked(|a| a.contains(&path)) {
+                        x.asked.update(|a| {
+                            a.remove(&path);
+                        });
+                    }
+                    said_wrong(ui, &format!("Could not delete {path}: {e}"));
+                }
                 None => {
                     follow(ui, &path, None);
                     ui.gone(&path);
@@ -1997,6 +2005,15 @@ mod tests {
         assert_eq!(toast::count(ui), 1);
         ui.take(&json!({"type": "deleted", "path": "src/a.rs", "kept": "/k/2/src/a.rs"}), &send);
         assert_eq!(toast::count(ui), 1, "another window's delete");
+        // This window's delete refused (the link to a host down): deleted later by another, it is not offered here.
+        me(ui).asked.update(|a| {
+            a.insert("b.txt".into());
+        });
+        ui.take(&json!({"type": "deleted", "path": "b.txt", "error": "the link to dev@box is down"}), &send);
+        assert_eq!(toast::count(ui), 2, "why it was not deleted");
+        assert!(!me(ui).asked.get_untracked().contains("b.txt"));
+        ui.take(&json!({"type": "deleted", "path": "b.txt", "kept": "/k/3/b.txt"}), &send);
+        assert_eq!(toast::count(ui), 2);
     }
 
     #[test]

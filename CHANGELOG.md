@@ -407,6 +407,26 @@ Sections used:
 - A safe run on Linux can no longer make System V shared memory, message queues or semaphores, which outlived it.
 - A safe run no longer reaches a Unix socket a server bound in a folder it reads by a relative name (`tmp/app.sock`).
 - On Windows a safe run's folder is named without `\\?\`, so a command it runs through `cmd` works in it.
+- A window on an SSH host follows the host's disk again once its link is made again: the open files and the
+  Explorer's open folders are watched, and what changed while the link was down is shown.
+- A message sent to a host's session while an answer runs, not read yet when the link drops, goes back into the
+  chat's box (several: one after the other, after what was typed there meanwhile) instead of being lost; a
+  `!command` that ran is never given back.
+- A file dropped from this computer on the Explorer of a window on a host says it cannot be copied there, instead
+  of the host looking for a file of that path among its own (and copying its own in when it had one).
+- A window on a host notices a link that died unheard within 15 s through a `ControlMaster` connection of yours
+  too: the host's driver says it is there every 5 s; an earlier build of this version there is refused with words
+  and this build offered in its place, and one put right there by hand is taken at the next Reconnect (on a host
+  without `cksum` too).
+- A window on a host makes a link that was up a while and dropped again at once; a save the drop left unanswered
+  says so (and no save answered is said failed), a request made while the link is down says why it was not done,
+  and a search left unanswered is asked again.
+- Source Control's sync item in a window on a host stops turning, and automatic fetches go on, after a fetch asked
+  while the link is down or cut off by a drop.
+- Hot exit's texts of a window on a host that closes just as the link drops are kept on this computer for the
+  next window on that folder.
+- A file of a host's opened here is never copied past its limit, nor waited for after a minute with nothing from
+  the host, whatever the host says of it; a copy that fails leaves the one before as it was.
 
 ## v0.8.1 (2026-12-04)
 
