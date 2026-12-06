@@ -384,7 +384,7 @@ async fn an_arena_out_of_reach_a_moment_is_asked_again_at_a_later_turn_though_no
         .await;
     // The start's check found Arena out of reach (as `start_checked` says it), and nothing waits to be sent, so no
     // send gets through to say Arena answers again.
-    sync.fail("error sending request".into());
+    sync.failed_try("error sending request".into(), Some(Some(std::time::Instant::now())));
     assert!(sync.trouble().is_some());
     // A turn begun at once does not ask Arena.
     let taken = sync.begin_turn(None, "").await;
@@ -401,7 +401,7 @@ async fn an_arena_out_of_reach_a_moment_is_asked_again_at_a_later_turn_though_no
 }
 
 #[tokio::test]
-async fn an_arena_that_reads_and_holds_but_refuses_sends_is_not_said_to_be_back_at_each_turn() {
+async fn an_arena_that_reads_and_holds_but_refuses_sends_is_read_and_held_at_each_turn_and_not_said_to_be_back() {
     let (server, _) = arena().await;
     let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
     let id = session(&store.lock().expect("store"));
@@ -424,13 +424,16 @@ async fn an_arena_that_reads_and_holds_but_refuses_sends_is_not_said_to_be_back_
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"until": "2026-11-26T10:00:00Z"})))
         .mount(&server)
         .await;
+    // Arena answered the send with an error of its own: it is in reach, so a turn begun at once reads and holds the
+    // chat, as each turn begun right after another refused send does.
     assert!(matches!(sync.push().await, Pushed::Retry(_)));
-    for _ in 0..2 {
-        tokio::time::sleep(UNREACHED_FOR + Duration::from_millis(100)).await;
-        sync.begin_turn(None, "").await;
-        assert!(matches!(sync.push().await, Pushed::Retry(_)));
-    }
+    assert!(!sync.out_of_reach());
+    sync.begin_turn(None, "").await;
+    assert_eq!(read_and_held(&server).await, (1, 1));
+    assert!(matches!(sync.push().await, Pushed::Retry(_)));
+    sync.begin_turn(None, "").await;
     assert_eq!(read_and_held(&server).await, (2, 2));
+    assert!(matches!(sync.push().await, Pushed::Retry(_)));
     assert_eq!(said.lock().expect("said").len(), 1, "{:?}", said.lock().expect("said"));
     assert!(sync.trouble().is_some_and(|t| t.contains("500")), "{:?}", sync.trouble());
 }
@@ -462,15 +465,14 @@ async fn a_flush_just_after_a_failed_send_sends_when_arena_answers_again() {
     let (sync, _) = sync(&server, &store, &id);
     sync.start();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !sync.out_of_reach() {
+        while sync.trouble().is_none() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .expect("the first send failed");
     assert_eq!(sync.pending(), 4);
-    // The background waits a second before it tries again; the flush has it tried now, and waits for that try (half a
-    // second at most).
+    // The background waits a second before it tries again; the flush has it tried now, and waits for that try.
     assert!(sync.flush(Duration::from_secs(10)).await);
     assert_eq!(sync.pending(), 0);
     assert_eq!(seen.lock().expect("seen").len(), 1);

@@ -383,8 +383,9 @@ Sections used:
   request while the system prompt and tools, or what is kept, pass the threshold; that nothing older can be
   summarized is said once a turn.
 - Windows builds carry the built-in skills, templates and themes with LF line ends, as the other systems' do.
-- An Arena out of reach no longer holds a one-shot run for seconds on Windows, and a session started while it was
-  out of reach sends its chat once Arena answers instead of taking it for one that does not keep chats.
+- An Arena out of reach holds a one-shot run on Windows about half as long as before (it is asked once for the
+  account and its memory together), and a session started while it was out of reach sends its chat once Arena
+  answers instead of taking it for one that does not keep chats.
 - Windows: what a `run_code` program prints reaches the model with LF line ends, not CR LF.
 - Windows: `browser_open` opens a bare path (`C:\…`) as a file, and finds a server on 127.0.0.1 asked for as
   `localhost`.

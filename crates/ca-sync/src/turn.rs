@@ -206,8 +206,8 @@ impl ChatSync {
         if let Some(e) = ending {
             let _ = e.await;
         }
-        // Out of reach (a try failed a moment ago): the turn does not wait for Arena, and its messages go when it
-        // answers. A turn begun later asks it again.
+        // Out of reach (a try got no answer a moment ago): the turn does not wait for Arena, and its messages go when
+        // it answers. A turn begun later asks it again.
         if self.out_of_reach() {
             self.poke();
             return Taken::default();
