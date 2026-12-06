@@ -242,7 +242,11 @@ impl Tool for ReadFile {
         let end = (offset - 1 + limit).min(total);
         let more = (end < total).then(|| format!("… {} more lines: read on with offset {}.", total - end, end + 1));
         let shown_text = lines_within(&lines, (offset, end), ctx.result_chars, more, "offset", numbered_line);
-        ctx.reads.read(&real, (offset, shown_last(&shown_text, offset, end)), total);
+        // A line cut at LONG_LINE is not seen whole: a rewrite from this read would lose its tail.
+        let last = shown_last(&shown_text, offset, end);
+        if !lines[offset - 1..last].iter().any(|l| l.chars().count() > LONG_LINE) {
+            ctx.reads.read(&real, (offset, last), total);
+        }
         Output::ok(shown_text)
     }
 }
@@ -969,6 +973,16 @@ mod tests {
     fn touch(path: &Path, secs: u64) {
         let f = std::fs::File::options().write(true).open(path).expect("open");
         f.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)).expect("mtime");
+    }
+
+    #[tokio::test]
+    async fn a_read_that_cut_a_long_line_does_not_license_a_rewrite() {
+        let (d, ctx) = context();
+        put(d.path(), "min.js", format!("{}\nb\n", "x".repeat(LONG_LINE + 50)));
+        let r = ReadFile.run(json!({"path": "min.js"}), &ctx).await;
+        assert!(r.text.contains("line cut at"), "{}", r.text);
+        let o = WriteFile.run(json!({"path": "min.js", "content": "new\n"}), &ctx).await;
+        assert!(o.is_error, "{}", o.text);
     }
 
     #[tokio::test]
