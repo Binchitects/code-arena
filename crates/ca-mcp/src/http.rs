@@ -247,6 +247,7 @@ impl Transport for HttpTransport {
         id: u64,
         message: &Value,
         idle: Duration,
+        _: &mut u64,
         mut progress: Progress<'_>,
     ) -> Result<Value, McpError> {
         let conn = self.conn.clone();

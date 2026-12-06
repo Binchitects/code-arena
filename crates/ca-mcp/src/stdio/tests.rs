@@ -432,7 +432,7 @@ async fn a_pipe_that_breaks_under_a_waiting_call_ends_it() {
     drop(gone);
     let mut t = StdioTransport::over("fake", cr, dead);
     let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}});
-    let r = tokio::time::timeout(Duration::from_secs(2), t.request(1, &msg, DEADLINE, &mut |_| {})).await;
+    let r = tokio::time::timeout(Duration::from_secs(2), t.request(1, &msg, DEADLINE, &mut 2, &mut |_| {})).await;
     let e = r.expect("at once").expect_err("ended");
     assert!(e.gone(), "{e}");
     drop(sw);
@@ -444,14 +444,47 @@ async fn a_quiet_call_whose_server_answers_a_ping_is_given_up_and_the_server_kep
     let (r, ()) = tokio::join!(c.initialize(), f.begin(LATEST, json!({})));
     r.expect("init");
     let server = async {
+        let call = f.next().await;
+        assert_eq!(call["method"], "tools/call");
+        let ping = f.next().await;
+        assert_eq!(ping["method"], "ping");
+        // The session's next id, as small as the call's.
+        assert_eq!(ping["id"], json!(call["id"].as_u64().expect("an id") + 1));
+        f.say(json!({"jsonrpc": "2.0", "id": ping["id"], "result": {}})).await;
+        assert_eq!(f.next().await["method"], "notifications/cancelled");
+        ping["id"].as_u64().expect("an id")
+    };
+    let mut quiet = |_: &Report| {};
+    let (r, ping) = tokio::join!(c.call_tool("slow", json!({}), Duration::from_secs(1), &mut quiet), server);
+    assert!(matches!(r, Err(McpError::Timeout(1))), "{r:?}");
+    assert!(!c.gone());
+    // The next request does not take the ping's id again.
+    let server = async {
+        let call = f.next().await;
+        assert_eq!(call["id"], json!(ping + 1));
+        f.say(json!({"jsonrpc": "2.0", "id": call["id"], "result": {"content": []}})).await;
+    };
+    let (r, ()) = tokio::join!(c.call_tool("fast", json!({}), DEADLINE, &mut quiet), server);
+    r.expect("answered");
+}
+
+#[tokio::test]
+async fn a_quiet_call_to_a_server_whose_ids_are_32_bits_wide_is_given_up_and_the_server_kept() {
+    let (mut c, mut f) = pair();
+    let (r, ()) = tokio::join!(c.initialize(), f.begin(LATEST, json!({})));
+    r.expect("init");
+    let server = async {
         assert_eq!(f.next().await["method"], "tools/call");
         let ping = f.next().await;
         assert_eq!(ping["method"], "ping");
-        f.say(json!({"jsonrpc": "2.0", "id": ping["id"], "result": {}})).await;
-        assert_eq!(f.next().await["method"], "notifications/cancelled");
+        // An id it cannot read is never answered.
+        if ping["id"].as_u64().is_some_and(|id| u32::try_from(id).is_ok()) {
+            f.say(json!({"jsonrpc": "2.0", "id": ping["id"], "result": {}})).await;
+        }
     };
     let mut quiet = |_: &Report| {};
     let (r, ()) = tokio::join!(c.call_tool("slow", json!({}), Duration::from_secs(1), &mut quiet), server);
+    // Only past its deadline: given up and told, not ended as stuck.
     assert!(matches!(r, Err(McpError::Timeout(1))), "{r:?}");
     assert!(!c.gone());
 }
@@ -463,7 +496,7 @@ async fn a_server_that_no_longer_reads_what_is_sent_is_ended_at_its_calls_deadli
     let (cw, _reads_nothing) = tokio::io::duplex(16);
     let mut t = StdioTransport::over("deaf", cr, cw);
     let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "x", "arguments": {}}});
-    let r = tokio::time::timeout(Duration::from_secs(10), t.request(1, &msg, Duration::from_secs(1), &mut |_| {}))
+    let r = tokio::time::timeout(Duration::from_secs(10), t.request(1, &msg, Duration::from_secs(1), &mut 2, &mut |_| {}))
         .await
         .expect("at its deadline");
     let e = r.expect_err("ended");
@@ -476,7 +509,7 @@ async fn a_server_that_no_longer_reads_what_is_sent_is_ended_at_its_calls_deadli
     assert!(t.gone());
     // The next call is not sent to it: it fails at once, for a new server to take.
     let msg = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {}});
-    let r = tokio::time::timeout(Duration::from_secs(2), t.request(2, &msg, DEADLINE, &mut |_| {})).await;
+    let r = tokio::time::timeout(Duration::from_secs(2), t.request(2, &msg, DEADLINE, &mut 3, &mut |_| {})).await;
     let e = r.expect("at once").expect_err("ended");
     assert!(e.gone() && e.untaken(), "{e}");
 }

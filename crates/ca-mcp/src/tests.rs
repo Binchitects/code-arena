@@ -760,7 +760,14 @@ struct Silent {
 
 #[async_trait::async_trait]
 impl Transport for Silent {
-    async fn request(&mut self, _: u64, _: &Value, idle: Duration, _: Progress<'_>) -> Result<Value, McpError> {
+    async fn request(
+        &mut self,
+        _: u64,
+        _: &Value,
+        idle: Duration,
+        _: &mut u64,
+        _: Progress<'_>,
+    ) -> Result<Value, McpError> {
         Err(McpError::Timeout(idle.as_secs()))
     }
 

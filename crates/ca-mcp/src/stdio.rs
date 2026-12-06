@@ -9,7 +9,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,10 +34,6 @@ pub struct StdioSpec {
 
 /// How long a server quiet for a call's whole wait has to answer a ping (at most the call's wait itself).
 const PING_WAIT: Duration = Duration::from_secs(10);
-
-/// The first id of the pings sent to a quiet server: far above the calls' own, and below 2^53, so a server in
-/// JavaScript gives it back whole.
-const FIRST_PING: u64 = 1 << 40;
 
 /// The servers this program started and has not ended yet, by their process ids (their groups' too): what
 /// [`kill_all`] ends.
@@ -76,8 +72,6 @@ pub struct StdioTransport {
     stderr: Arc<Mutex<VecDeque<String>>>,
     /// Becomes true when its stderr has ended (none: it has no stderr kept), so why it ended is read whole.
     stderr_done: Option<watch::Receiver<bool>>,
-    /// The id of the next ping.
-    pings: AtomicU64,
     hub: Arc<Hub>,
     /// The tasks that write to it, read from it and keep its stderr, the writer first: ended with the transport, so
     /// none holds its pipes open.
@@ -251,7 +245,6 @@ impl StdioTransport {
             ended,
             stderr: Arc::new(Mutex::new(VecDeque::new())),
             stderr_done: None,
-            pings: AtomicU64::new(FIRST_PING),
             hub,
             tasks: vec![writer, reader],
             child: None,
@@ -271,9 +264,8 @@ impl StdioTransport {
         }
     }
 
-    /// Whether it answers a ping within `within`: an error is an answer too.
-    async fn answers_ping(&self, within: Duration) -> bool {
-        let id = self.pings.fetch_add(1, Ordering::SeqCst);
+    /// Whether it answers a ping, sent as request `id`, within `within`: an error is an answer too.
+    async fn answers_ping(&self, id: u64, within: Duration) -> bool {
         let (tx, rx) = oneshot::channel();
         let (ptx, _reports) = mpsc::unbounded_channel();
         if let Ok(mut m) = self.waiting.lock() {
@@ -329,6 +321,7 @@ impl Transport for StdioTransport {
         id: u64,
         message: &Value,
         idle: Duration,
+        ids: &mut u64,
         progress: Progress<'_>,
     ) -> Result<Value, McpError> {
         let (tx, mut rx) = oneshot::channel();
@@ -363,7 +356,10 @@ impl Transport for StdioTransport {
                     if let Ok(mut m) = self.waiting.lock() {
                         m.remove(&id);
                     }
-                    if self.answers_ping(idle.min(PING_WAIT)).await {
+                    // The ping's id is the session's next, as small as every id the server has taken.
+                    let ping = *ids;
+                    *ids += 1;
+                    if self.answers_ping(ping, idle.min(PING_WAIT)).await {
                         return Err(McpError::Timeout(idle.as_secs()));
                     }
                     // Quiet for the call's whole wait and deaf to a ping: it no longer reads what is sent to it, or

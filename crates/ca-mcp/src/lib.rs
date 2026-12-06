@@ -201,12 +201,15 @@ pub type Canceller = Arc<dyn Fn(u64, Value) + Send + Sync>;
 /// One way of reaching a server.
 #[async_trait::async_trait]
 pub trait Transport: Send {
-    /// Sends a request and waits for its answer (`result`), each progress report starting the wait again.
+    /// Sends a request and waits for its answer (`result`), each progress report starting the wait again. `ids` is
+    /// the session's next free id: a request the transport sends of its own while it waits (a ping) takes it and
+    /// moves it on, so its id is as small as the client's own and never one of theirs.
     async fn request(
         &mut self,
         id: u64,
         message: &Value,
         idle: Duration,
+        ids: &mut u64,
         progress: Progress<'_>,
     ) -> Result<Value, McpError>;
     async fn notify(&mut self, message: &Value) -> Result<(), McpError>;
@@ -303,7 +306,7 @@ impl Client {
         // A request dropped before its answer (the person stopped the call) is given up and the server told; never
         // `initialize`, which may not be.
         let guard = (method != "initialize").then(|| Cancel { tell: self.transport.canceller(), id, armed: true });
-        let r = self.transport.request(id, &msg, idle, progress).await;
+        let r = self.transport.request(id, &msg, idle, &mut self.next_id, progress).await;
         if let Some(mut g) = guard {
             g.armed = false;
         }

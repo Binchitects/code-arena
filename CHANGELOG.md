@@ -344,8 +344,8 @@ Sections used:
   started (on Linux and macOS), also when a closed terminal or a signal ends Code Arena, and a line on its stdout
   that is not UTF-8 no longer ends it.
 - A stdio MCP server that no longer reads what is sent to it, or is stuck, is ended at a call's deadline when it
-  does not answer a ping either, and started again for the next call; the call that stuck it, read-only or not, is
-  not sent again.
+  does not answer a ping either (whose id is the session's next, so a server with 32-bit ids reads it), and started
+  again for the next call; the call that stuck it, read-only or not, is not sent again.
 - A stdio MCP server that ends as it starts is said to have ended, with its last words, not to have lost a call.
 - An MCP tool whose server withdraws its read-only hint asks again before it runs.
 - An MCP server's listening stream refused for a while (401, 403, 408, 409, 429) is opened again, and one that
