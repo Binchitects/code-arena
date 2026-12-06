@@ -393,7 +393,7 @@ Sections used:
   says so (and no save answered is said failed), a request made while the link is down says why it was not done,
   and a search left unanswered is asked again.
 - Source Control's sync item in a window on a host stops turning, and automatic fetches go on, after a fetch asked
-  while the link was down or left unanswered by a drop.
+  while the link is down or cut off by a drop.
 - Hot exit's texts of a window on a host that closes just as the link drops are kept on this computer for the
   next window on that folder.
 - A file of a host's opened here is never copied past its limit, nor waited for after a minute with nothing from
