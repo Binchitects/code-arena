@@ -459,25 +459,36 @@ pub fn hidden_line(n: usize) -> String {
 }
 
 /// What an item of the thread is, to the line its calls are in: a step (an answer), whether it says something of
-/// its own (words or thinking), whether it made calls, and whether it is passed over (the agent's question, a notice
-/// of its own: the session does not keep them in the thread it gives back, so a line goes on past them).
+/// its own (words or thinking), whether it made calls, whether it has a line of its own (a call that is not a
+/// sub-agent's: `lines`), and whether it is passed over (the agent's question, a notice of its own: the session does
+/// not keep them in the thread it gives back, so a line goes on past them).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shape {
     pub step: bool,
     pub says: bool,
     pub calls: bool,
+    pub line: bool,
     pub passed: bool,
 }
 
+/// Whether a step's calls make a line of its own: one of them is not a sub-agent's (those are lines of their own,
+/// never in the step's). By the calls' names, not where they stand, so a step reads the same live and read back.
+pub fn lines(tools: &[Tool]) -> bool {
+    tools.iter().any(|t| t.name != "task")
+}
+
 /// For each item, the item whose line its calls join (none: it leads a line of its own, or makes none): a step that
-/// says nothing and made calls, right after a step that made calls (nothing between them but what is passed over:
-/// no request or compaction), joins that step's line, and so a run of such steps is one line.
+/// says nothing and made calls, right after a step that has a line (its own, or one it joins; nothing between them
+/// but what is passed over: no request or compaction), joins that line, and so a run of such steps is one line. A
+/// step whose calls are all sub-agents' has no line to join.
 pub fn leads(shapes: &[Shape]) -> Vec<Option<usize>> {
     let mut out: Vec<Option<usize>> = Vec::with_capacity(shapes.len());
     let mut before: Option<usize> = None;
     for (n, s) in shapes.iter().enumerate() {
         out.push(match before {
-            Some(b) if s.step && !s.says && s.calls && shapes[b].step && shapes[b].calls => Some(out[b].unwrap_or(b)),
+            Some(b) if s.step && !s.says && s.calls && shapes[b].step && (shapes[b].line || out[b].is_some()) => {
+                Some(out[b].unwrap_or(b))
+            }
             _ => None,
         });
         if !s.passed {
@@ -1005,7 +1016,7 @@ mod tests {
 
     #[test]
     fn steps_of_calls_only_join_the_line_before_them() {
-        let step = |says: bool, calls: bool| Shape { step: true, says, calls, passed: false };
+        let step = |says: bool, calls: bool| Shape { step: true, says, calls, line: calls, passed: false };
         let other = Shape::default();
         let ask = Shape { passed: true, ..Shape::default() };
         // A request, a step with words and calls, two steps of calls only, a step with words, a compaction, a step
@@ -1034,6 +1045,11 @@ mod tests {
         );
         // A turn's first step that says nothing has no line before it.
         assert_eq!(leads(&[step(false, true), step(false, true)]), [None, Some(0)]);
+        // A step whose calls are all sub-agents' has no line: a step of calls only after it leads its own.
+        let crew = |says: bool| Shape { line: false, ..step(says, true) };
+        assert_eq!(leads(&[other, crew(true), step(false, true), step(false, true)]), [None, None, None, Some(2)]);
+        // One that joins a line passes it on: a step of calls only after it joins the same line.
+        assert_eq!(leads(&[other, step(true, true), crew(false), step(false, true)]), [None, None, Some(1), Some(1)]);
     }
 
     #[test]

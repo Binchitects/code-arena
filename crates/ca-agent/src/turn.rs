@@ -283,6 +283,10 @@ pub struct Agent {
     pub step_budget: Option<usize>,
     pub system: String,
     pub history: Vec<Message>,
+    /// The ids of the session's calls that `history` may not hold: those of this run's steps (a compaction takes
+    /// them out of the history) and, for a session taken up again, those its store keeps. A step's call is given an
+    /// id that neither this nor `history` holds.
+    pub call_ids: std::collections::HashSet<String>,
     /// Where each message goes as it is added (the session's store); none for a run that keeps nothing.
     pub recorder: Option<Box<dyn Recorder>>,
     /// Messages the person sent while the turn worked: read at its next step, as theirs.
@@ -580,7 +584,7 @@ impl Agent {
                     self.gateway.complete(&request, &mut sink).await
                 }
             };
-            let c = match answered {
+            let mut c = match answered {
                 // llama.cpp's cache, shared by the requests it runs at once, was full (others filled it): asked
                 // again after two seconds as it is, compacted only if refused again.
                 Err(LlmError::ContextOverflow { overflow, .. }) if overflow.shared_cache && !shared_waited => {
@@ -628,6 +632,7 @@ impl Agent {
             } + c.usage.completion;
             events.step_window(used, self.window.size, self.window.compact_at);
             events.step_end();
+            own_ids(&self.history, &mut self.call_ids, &mut c.message.tool_calls);
             let calls = c.message.tool_calls.clone();
             let finish = c.finish;
             let words = c.message.content.clone();
@@ -1799,6 +1804,27 @@ fn fallback_summary(older: &[Message], notes: &[bool]) -> String {
     s
 }
 
+/// Gives each of a step's calls an id no other call of the session has: a model may number each answer's calls from
+/// the same start, and a call refused before it runs is told to the faces, and kept, by its id alone, so an id used
+/// again would name the earlier call. The ids taken are those of `history` and of `used` (the calls a compaction took
+/// out of the history, or that came before the run); one used again is told apart by a number after it. The step's
+/// ids are added to `used`.
+fn own_ids(history: &[Message], used: &mut std::collections::HashSet<String>, calls: &mut [ToolCall]) {
+    let read: std::collections::HashSet<&str> =
+        history.iter().flat_map(|m| m.tool_calls.iter().map(|t| t.id.as_str())).collect();
+    for c in calls {
+        let taken = |id: &str, used: &std::collections::HashSet<String>| used.contains(id) || read.contains(id);
+        if taken(&c.id, used) {
+            let mut n = 2;
+            while taken(&format!("{}-{n}", c.id), used) {
+                n += 1;
+            }
+            c.id = format!("{}-{n}", c.id);
+        }
+        used.insert(c.id.clone());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1876,6 +1902,7 @@ mod tests {
             step_budget: None,
             system: "sys".into(),
             history: vec![],
+            call_ids: Default::default(),
             recorder: None,
             inbox: None,
             deferred: vec![],
@@ -1916,6 +1943,30 @@ mod tests {
         assert!(content.contains("the answer is 42"), "{content}");
         assert!(content.contains("Read → read_file"), "{content}");
         assert_eq!(second["messages"][0]["content"], "sys");
+    }
+
+    #[tokio::test]
+    async fn a_call_id_used_again_is_a_call_of_its_own() {
+        // The model numbers each answer's calls from the same id: the second read is told apart from the first, and
+        // each result answers its own call.
+        let read = call("read_file", r#"{"path": "notes.txt"}"#);
+        let (_s, mut a, _d, seen) = agent(vec![read.clone(), read, say("It is 42.", "stop")], Mode::Ask).await;
+        a.turn("what is the answer?", &mut Quiet).await.expect("turn");
+        let ids: Vec<String> = a.history.iter().flat_map(|m| m.tool_calls.iter().map(|t| t.id.clone())).collect();
+        assert_eq!(ids, ["c-read_file", "c-read_file-2"]);
+        let answered: Vec<&str> = a.history.iter().filter_map(|m| m.tool_call_id.as_deref()).collect();
+        assert_eq!(answered, ["c-read_file", "c-read_file-2"]);
+        let third = &seen.lock().expect("lock")[2];
+        let asked: Vec<&Value> = third["messages"].as_array().expect("messages").iter().collect();
+        let said = |m: &&Value| m["tool_calls"].as_array().map(|t| t[0]["id"].clone());
+        assert_eq!(asked.iter().filter_map(said).collect::<Vec<_>>(), ["c-read_file", "c-read_file-2"]);
+        // Within one answer too.
+        let mut two = vec![
+            ToolCall { id: "x".into(), name: "a".into(), arguments: "{}".into() },
+            ToolCall { id: "x".into(), name: "b".into(), arguments: "{}".into() },
+        ];
+        own_ids(&[], &mut Default::default(), &mut two);
+        assert_eq!(two.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["x", "x-2"]);
     }
 
     #[tokio::test]
@@ -2867,8 +2918,9 @@ mod tests {
         assert!(bodies[1].contains("\"enable_thinking\":false"), "{}", bodies[1]);
     }
 
-    /// A model that reads four times, then answers; asked for a summary (no tools to call), it gives one.
-    struct Steps(AtomicUsize, Arc<std::sync::Mutex<Vec<Value>>>);
+    /// A model that reads notes.txt four times, then answers; asked for a summary (no tools to call), it gives one.
+    /// The bool: it names each call `c` (else `c1`, `c2`…).
+    struct Steps(AtomicUsize, Arc<std::sync::Mutex<Vec<Value>>>, bool);
     impl wiremock::Respond for Steps {
         fn respond(&self, r: &wiremock::Request) -> wiremock::ResponseTemplate {
             let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
@@ -2876,7 +2928,7 @@ mod tests {
             let ev = if body["tool_choice"] == "none" {
                 serde_json::json!({"choices": [{"delta": {"content": "Read notes.txt four times: it says 42."}, "finish_reason": "stop"}]})
             } else if self.0.fetch_add(1, Ordering::SeqCst) < 4 {
-                serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": format!("c{}", self.0.load(Ordering::SeqCst)), "function": {"name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}}]}, "finish_reason": "tool_calls"}]})
+                serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": if self.2 { "c".to_string() } else { format!("c{}", self.0.load(Ordering::SeqCst)) }, "function": {"name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}}]}, "finish_reason": "tool_calls"}]})
             } else {
                 serde_json::json!({"choices": [{"delta": {"content": "It is 42."}, "finish_reason": "stop"}]})
             };
@@ -2891,7 +2943,7 @@ mod tests {
         let server = MockServer::start().await;
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         Mock::given(wiremock::matchers::path("/v1/chat/completions"))
-            .respond_with(Steps(AtomicUsize::new(0), seen.clone()))
+            .respond_with(Steps(AtomicUsize::new(0), seen.clone(), false))
             .mount(&server)
             .await;
         let (_s, mut a, d, _) = agent(vec![], Mode::Ask).await;
@@ -2921,10 +2973,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_calls_id_used_before_its_turns_steps_were_compacted_stays_taken() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(Steps(AtomicUsize::new(0), Arc::default(), true))
+            .mount(&server)
+            .await;
+        let (_s, mut a, d, _) = agent(vec![], Mode::Ask).await;
+        a.gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
+        std::fs::write(d.path().join("notes.txt"), "the answer is 42\n".repeat(150)).expect("big");
+        a.window = Window::new(Some(3_000), Some(200), Some(80), 25);
+        let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+        a.recorder = Some(Box::new(Records(kept.clone())));
+        assert_eq!(a.turn("what do the notes say?", &mut Quiet).await.expect("turn").answer, "It is 42.");
+        assert!(a.history.iter().any(|m| m.content.starts_with(STEPS_PART)), "the turn's steps were compacted");
+        let read: Vec<&str> = a.history.iter().flat_map(|m| m.tool_calls.iter().map(|t| t.id.as_str())).collect();
+        assert!(read.len() < 4, "a compaction took calls out of the history between two of them: {read:?}");
+        // Each of the four calls, all named `c`, has an id of its own as the session keeps it, the calls the history
+        // no longer holds counted too.
+        let kept = kept.lock().expect("lock");
+        let ids: Vec<&str> = kept.iter().flat_map(|m| m.tool_calls.iter().map(|t| t.id.as_str())).collect();
+        assert_eq!(ids, ["c", "c-2", "c-3", "c-4"]);
+        let answered: Vec<&str> = kept.iter().filter_map(|m| m.tool_call_id.as_deref()).collect();
+        assert_eq!(answered, ids);
+    }
+
+    #[tokio::test]
+    async fn a_calls_id_used_before_a_compaction_stays_taken() {
+        let read = call("read_file", r#"{"path": "notes.txt"}"#);
+        let answers = vec![
+            read.clone(),
+            say("It is 42.", "stop"),
+            say("Hello.", "stop"),
+            say("## Goal\nread the notes", "stop"),
+            read,
+            say("Still 42.", "stop"),
+        ];
+        let (_s, mut a, _d, _) = agent(answers, Mode::Ask).await;
+        a.turn("what is the answer?", &mut Quiet).await.expect("turn");
+        a.turn("hi", &mut Quiet).await.expect("turn");
+        assert!(a.compact(&mut Quiet, true).await.expect("compacted").is_some());
+        let ids = |a: &Agent| -> Vec<String> {
+            a.history.iter().flat_map(|m| m.tool_calls.iter().map(|t| t.id.clone())).collect()
+        };
+        assert!(ids(&a).is_empty(), "the first call was summarized: {:?}", ids(&a));
+        a.turn("and again?", &mut Quiet).await.expect("turn");
+        assert_eq!(ids(&a), ["c-read_file-2"]);
+        let answered: Vec<&str> = a.history.iter().filter_map(|m| m.tool_call_id.as_deref()).collect();
+        assert_eq!(answered, ["c-read_file-2"]);
+    }
+
+    #[tokio::test]
     async fn a_long_turns_kept_summary_carries_the_summary_before_it_without_its_old_plan() {
         let server = MockServer::start().await;
         Mock::given(wiremock::matchers::path("/v1/chat/completions"))
-            .respond_with(Steps(AtomicUsize::new(0), Arc::default()))
+            .respond_with(Steps(AtomicUsize::new(0), Arc::default(), false))
             .mount(&server)
             .await;
         let (_s, mut a, d, _) = agent(vec![], Mode::Ask).await;

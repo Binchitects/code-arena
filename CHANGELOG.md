@@ -457,6 +457,21 @@ Sections used:
 - The web page read again keeps a turn a job's end or a goal began apart, with its own time and rating.
 - The rating box offers to share the chat with the admins only while the chat is kept in Arena.
 - A turn stopped after it read a message sent meanwhile keeps its time under its last answer, as read again.
+- The native window: steps of calls only after a step that only started sub-agents are their own line again;
+  before, their calls (failed ones too) were drawn nowhere.
+- The native window no longer lets go of what is on screen (the turn's own request among it) under a long run of
+  steps of calls only joined in one line; those steps are no longer built while they take no room.
+- The native window's Show in chat from the Commands list stays at the step shown when the thread is built again
+  for it, while a turn runs too; before, it went back to the thread's end.
+- Hidden calls: a step of calls only that draws nothing takes no empty row in the native window, and the web
+  page's "N tool calls · Show" opens the turn's calls in the thread (its Commands link the commands).
+- The web page no longer marks an earlier call failed, as a turn streams, when a call refused before it ran reuses
+  its id; it follows a long thread without reading all of it at each streamed word.
+- A call whose id the model used before in the session (before a compaction or a resume too), or that the gateway
+  named none, now has an id of its own, so a call refused before it ran no longer marks an earlier one failed once
+  the thread is read back.
+- The native window's software renderer (no GPU) draws a frame in about half the time under a long thread: its
+  clip is no longer made again for each view it paints.
 
 ## v0.8.1 (2026-12-04)
 

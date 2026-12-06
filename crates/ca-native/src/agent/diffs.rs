@@ -307,7 +307,9 @@ pub fn turn_span(marks: &[Mark], at: usize) -> Option<std::ops::Range<usize>> {
 }
 
 /// Whether the answer at `id` is the last of its turn ([`crate::model::turn_of`]: a message read meanwhile is within
-/// it), of a turn that is over: not the last one while a turn runs (`busy`).
+/// it), of a turn that is over: not the last one while a turn runs (`busy`). The thread works it out for all its
+/// steps in one walk (`tools::Ends::files`); this is what that walk must say of each.
+#[cfg(test)]
 pub(super) fn last_answer(items: &[Item], id: u64, busy: bool) -> bool {
     let Some(at) = items.iter().position(|i| i.id == id) else { return false };
     let turn = crate::model::turn_of(items, at);
@@ -439,9 +441,8 @@ pub fn register(_ui: Ui, _send: &Send) {
     // Built under a turn's last answer only, once that turn is over (the running turn's steps build none).
     slots::add_item(ItemSlot::AnswerFoot, "files-changed", 10, |ui, send, item| {
         let (id, item) = (item.id, item.clone());
-        let running = ui.running;
         slots::when(
-            move || ui.items.with(|l| last_answer(l, id, running.get())),
+            move || super::tools::ends(ui).with(|e| e.files.contains(&id)),
             move || changed(ui, send.clone(), &item),
         )
     });

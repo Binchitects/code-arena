@@ -1,8 +1,8 @@
 // Workflow mode: the conversation in one column, the box, one status line. A turn's tool calls fold into a line, and
 // the questions the agent asks are cards in the thread. Coding mode (`coder.tsx`) has the same chat in its workbench.
-import { For, Match, Show, Suspense, Switch, createEffect, createRoot, createSignal, lazy, onCleanup, onMount } from "solid-js";
+import { For, Match, Show, Suspense, Switch, createEffect, createMemo, createRoot, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import { produce } from "solid-js/store";
-import { type Command, commandWords, commands, groups, lineOf, liveLine, pinned, stateOf, summary, turnCalls } from "./calls";
+import { type Command, commandWords, commands, groups, lineOf, liveLine, pinned, stateOf, summary, turnCalls, turnHidden, turnSteps } from "./calls";
 import { REASONS, footerLine, footerTip, rateRequest, runningWords } from "./answer";
 import { editorStatus } from "./editor-status";
 import { allThemes, choice, custom, pickerOpen, setChoice, setPickerOpen, setPreview } from "./theme-store";
@@ -236,7 +236,7 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
   const turn = () => session.running;
   const parts = () => groups(props.item.tools, turn());
   const line = () => parts().line.map((i) => props.item.tools[i]);
-  // Opened by the person, else as the setting says: hidden draws no line until opened from the Commands list.
+  // Opened by the person, else as the setting says: hidden draws no line until opened by the turn's Show.
   const open = () => props.item.open ?? toolCalls() === "expanded";
   const drawn = () => toolCalls() !== "hidden" || props.item.open === true;
   // A line of one call that failed says so itself ("Ran make · exit 2"), as the native window's: pinned only hidden.
@@ -250,6 +250,16 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
     props.item.q !== undefined &&
     (!!props.item.rating || (lastOfQuestion(items, props.index) && (!!props.item.usage || !session.running)));
   const listId = `calls-${props.index}`;
+  // Whether the turn ran a command: the hidden line then also opens the Commands list.
+  const turnCommands = (index: number) =>
+    commands(
+      turnSteps(items, index).flatMap((i) => {
+        const x = items[i];
+        return x.kind === "assistant" ? [x.tools] : [];
+      }),
+      [],
+      false,
+    ).length > 0;
   return (
     <div class="assistant">
       <Show when={line().length && drawn()}>
@@ -301,12 +311,31 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
           <For each={parts().alone.map((i) => props.item.tools[i])}>{(t) => <li><CallHead tool={t} running={turn()} /></li>}</For>
         </ul>
       </Show>
-      <Show when={toolCalls() === "hidden" && props.item.open !== true && lastOfTurn(items, props.index) && turnCalls(items, props.index)}>
+      <Show when={toolCalls() === "hidden" && lastOfTurn(items, props.index) && turnCalls(items, props.index) && turnHidden(items, props.index)}>
         <div class="muted hidden-calls">
           {turnCalls(items, props.index) === 1 ? "1 tool call" : `${turnCalls(items, props.index)} tool calls`} ·{" "}
-          <button class="link" onClick={() => setCommandsOpen(true)}>
+          <button
+            class="link"
+            onClick={() =>
+              setItems(
+                produce((l) => {
+                  for (const i of turnSteps(l, props.index)) {
+                    const x = l[i];
+                    if (x.kind === "assistant") x.open = true;
+                  }
+                }),
+              )
+            }
+          >
             Show
           </button>
+          <Show when={turnCommands(props.index)}>
+            {" "}
+            ·{" "}
+            <button class="link" onClick={() => setCommandsOpen(true)}>
+              Commands
+            </button>
+          </Show>
         </div>
       </Show>
       <Show when={props.item.text}>
@@ -598,11 +627,16 @@ function Status() {
 /** The conversation, kept at its end while the person is there. */
 function Thread() {
   let thread!: HTMLDivElement;
+  let column!: HTMLDivElement;
   let stick = true;
-  createEffect(() => {
-    // Read on each change of the thread.
-    JSON.stringify(items);
-    if (stick) queueMicrotask(() => (thread.scrollTop = thread.scrollHeight));
+  // Followed as what it draws grows (words streamed, a call, a line opened), told by the column's size: not by
+  // reading the whole thread at each change, which grows with it.
+  onMount(() => {
+    const grown = new ResizeObserver(() => {
+      if (stick) thread.scrollTop = thread.scrollHeight;
+    });
+    grown.observe(column);
+    onCleanup(() => grown.disconnect());
   });
   return (
     <main
@@ -611,7 +645,7 @@ function Thread() {
       onScroll={() => (stick = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 60)}
       aria-live="polite"
     >
-      <div class="column">
+      <div class="column" ref={column}>
         <Show when={!items.length}>
           <div class="empty">
             <h1>Code Arena</h1>
@@ -769,12 +803,18 @@ function Bars() {
 /** "Commands · 3, 1 running" over the box: the commands the agent ran, each opening to its output. Only commands:
  * the other calls are in the thread. */
 function Commands() {
-  const all = () =>
+  // Worked out once per change, and its rows kept by their key: a call's event draws again only what it changed.
+  const all = createMemo(() =>
     commands(
       items.flatMap((x) => (x.kind === "assistant" ? [x.tools] : [])),
       tasks.jobs,
       session.running,
-    );
+    ),
+  );
+  const keys = createMemo(() => all().map((c) => c.key), undefined, {
+    equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]),
+  });
+  const byKey = createMemo(() => new Map(all().map((c) => [c.key, c])));
   const runningCount = () => all().filter((c) => c.state === "running").length;
   const [openRow, setOpenRow] = createSignal<string | undefined>(undefined);
   const mark = (c: Command) => ({ done: "✓", failed: "✗", denied: "⊘", interrupted: "⊘", waiting: "?", running: "" })[c.state];
@@ -792,30 +832,35 @@ function Commands() {
         </button>
         <Show when={commandsOpen()}>
           <ul class="commands">
-            <For each={all()}>
-              {(c) => (
-                <li classList={{ failed: c.state === "failed" }}>
-                  <button
-                    class="command"
-                    aria-expanded={openRow() === c.key}
-                    onClick={() => {
-                      const opening = openRow() !== c.key;
-                      setOpenRow(opening ? c.key : undefined);
-                      // A job's output is the session's: its end asked for as it is opened.
-                      if (opening && c.job) send({ type: "job_output", id: c.job.id });
-                    }}
-                  >
-                    <Show when={c.state === "running"} fallback={<span class="mark" aria-hidden="true">{mark(c)}</span>}>
-                      <span class="spinner" aria-hidden="true" />
+            <For each={keys()}>
+              {(key) => {
+                // The row's command as it is now; as it was last while its row goes (its key gone).
+                const c = createMemo<Command>((was) => byKey().get(key) ?? was, byKey().get(key) as Command);
+                return (
+                  <li classList={{ failed: c().state === "failed" }}>
+                    <button
+                      class="command"
+                      aria-expanded={openRow() === key}
+                      onClick={() => {
+                        const opening = openRow() !== key;
+                        setOpenRow(opening ? key : undefined);
+                        // A job's output is the session's: its end asked for as it is opened.
+                        const job = c().job;
+                        if (opening && job) send({ type: "job_output", id: job.id });
+                      }}
+                    >
+                      <Show when={c().state === "running"} fallback={<span class="mark" aria-hidden="true">{mark(c())}</span>}>
+                        <span class="spinner" aria-hidden="true" />
+                      </Show>
+                      <code class="subject">{c().command}</code>
+                      <span class="muted">{commandWords(c())}</span>
+                    </button>
+                    <Show when={openRow() === key && (c().job ? (jobOutput[String(c().job?.id)] ?? c().text) : c().text)}>
+                      {(text) => <pre class="result">{text()}</pre>}
                     </Show>
-                    <code class="subject">{c.command}</code>
-                    <span class="muted">{commandWords(c)}</span>
-                  </button>
-                  <Show when={openRow() === c.key && (c.job ? (jobOutput[String(c.job.id)] ?? c.text) : c.text)}>
-                    {(text) => <pre class="result">{text()}</pre>}
-                  </Show>
-                </li>
-              )}
+                  </li>
+                );
+              }}
             </For>
           </ul>
         </Show>

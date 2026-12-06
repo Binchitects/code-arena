@@ -284,10 +284,31 @@ export function turnCalls(list: readonly { kind: string; tools?: Tool[] }[], ind
   return n;
 }
 
+/** The places of the answers of the turn of the item at `index` that made calls (from after its request to the next,
+ * as `turnCalls` counts them): what the hidden line's Show opens, so that the turn's calls are drawn where they are,
+ * their lines open. */
+export function turnSteps(list: readonly { kind: string; tools?: Tool[] }[], index: number): number[] {
+  let start = index;
+  while (start > 0 && list[start - 1].kind !== "user") start--;
+  const out: number[] = [];
+  for (let i = start; i < list.length && list[i].kind !== "user"; i++) {
+    if (list[i].kind === "assistant" && list[i].tools?.length) out.push(i);
+  }
+  return out;
+}
+
+/** Whether the hidden line under the turn of the item at `index` offers Show: one of its answers that made calls is
+ * not opened (a line closed after Show is hidden again, and Show offered again). */
+export function turnHidden(list: readonly { kind: string; tools?: Tool[]; open?: boolean }[], index: number): boolean {
+  return turnSteps(list, index).some((i) => list[i].open !== true);
+}
+
 /** The call a message of a call (`tool_start`, `tool_end`) is about, among the thread's answers' calls (`answers`, the
- * one being written last): the one of its id not ended; for an end, else the last one of its id (an end said again
- * changes it, and makes no second one). For a session that does not number its calls, the last one of its name and
- * subject in the answer being written not ended (for a start, one that waited). None: a call of its own. */
+ * one being written last): the one of its id not ended. An id is not a call's alone in a session (a gateway numbers
+ * the calls of each completion that numbers none, from `call_0`), and a call refused before it ran is told by its end
+ * alone: an end of an id whose calls all ended is a call of its own, as the native window takes it. For a session
+ * that does not number its calls, the last one of its name and subject in the answer being written not ended (for a
+ * start, one that waited). None: a call of its own. */
 export function callOf(answers: Tool[][], m: { id?: string; name?: string; subject?: string }, end: boolean): Tool | undefined {
   const last = <T>(l: readonly T[], f: (x: T) => boolean): T | undefined => {
     for (let i = l.length - 1; i >= 0; i--) if (f(l[i])) return l[i];
@@ -296,11 +317,6 @@ export function callOf(answers: Tool[][], m: { id?: string; name?: string; subje
   if (m.id) {
     for (const tools of [...answers].reverse()) {
       const t = tools.find((t) => t.id === m.id && !t.done);
-      if (t) return t;
-    }
-    if (!end) return undefined;
-    for (const tools of [...answers].reverse()) {
-      const t = last(tools, (t) => t.id === m.id);
       if (t) return t;
     }
     return undefined;

@@ -72,11 +72,15 @@ pub(crate) fn mode(ui: Ui) -> Memo<Mode> {
 }
 
 /// The steps of the thread's turns that have something under them, worked out once in a walk of the thread as it
-/// changes, not by each step drawn (each would walk it): `under`, those with what is under a turn (its last step once
-/// it is over, as `diffs::last_answer` and `rating::last_of_turn` say); `feet`, each turn's last step drawn as a step
-/// of its own (no step after it but those that join a line), which has the hidden line under it.
+/// changes, not by each step drawn (each would walk it): `files`, each turn's last step once it is over (as
+/// `diffs::last_answer` says: the files its edits changed are under it); `last`, each turn's last step, a note not
+/// ending one (as `rating::last_of_turn` says: the one rated); `under`, those with what is under a turn (`files`, and
+/// `last` while no turn runs); `feet`, each turn's last step drawn as a step of its own (no step after it but those
+/// that join a line), which has the hidden line under it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Ends {
+    pub files: std::collections::HashSet<u64>,
+    pub last: std::collections::HashSet<u64>,
     pub under: std::collections::HashSet<u64>,
     pub feet: std::collections::HashSet<u64>,
 }
@@ -96,7 +100,14 @@ impl Ends {
                 rated = false;
             }
             let Kind::Assistant(a) = &i.kind else { continue };
-            if (!answer && (!busy || !last_turn)) || (!busy && !rated) {
+            let files = !answer && (!busy || !last_turn);
+            if files {
+                ends.files.insert(i.id);
+            }
+            if !rated {
+                ends.last.insert(i.id);
+            }
+            if files || (!busy && !rated) {
                 ends.under.insert(i.id);
             }
             if !lead && !a.follows.get() {
@@ -220,16 +231,18 @@ pub(super) fn draws(ui: Ui, answer: Answer) -> bool {
     })
 }
 
-/// Whether an item of the thread is drawn at all: every one but a step whose calls are all in the line of the step
-/// before it, that says nothing itself and draws no call by itself (its views would be an empty row and a gap). The
-/// agent's question (an approval) and a call that waits are always drawn, in every mode. A step that joins a line
-/// and is its turn's last, once the turn is over, is drawn too: what is under a turn (the files it changed, its
-/// rating) is under it.
+/// Whether an item of the thread is drawn at all: every one but a step of calls only that says nothing itself and
+/// draws no call (its views would be an empty row and a gap): one whose calls are all in the line of the step before
+/// it, or (hidden) one whose line is not drawn and pins nothing. The agent's question (an approval) and a call that
+/// waits are always drawn, in every mode. A step of calls only that is its turn's last, once the turn is over, is
+/// drawn too: what is under a turn (the files it changed, its rating) is under it; and (hidden) a turn's last step
+/// drawn as a step of its own, which has the line of the turn's calls under it.
 pub(super) fn drawn(ui: Ui, item: &Item) -> bool {
     let Kind::Assistant(a) = &item.kind else { return true };
-    // Read first: a step that joins none (any step being written) reads nothing more, so its words streamed are not
-    // followed here.
-    if !a.follows.get() {
+    // Read first: a step that joins none and made no call (a step being written, its words first) reads nothing more,
+    // so its words streamed are not followed here.
+    let follows = a.follows.get();
+    if !follows && a.tools.with(Vec::is_empty) {
         return true;
     }
     let says = a.text.with(|t| !t.trim().is_empty())
@@ -239,7 +252,7 @@ pub(super) fn drawn(ui: Ui, item: &Item) -> bool {
     if says || draws(ui, *a) {
         return true;
     }
-    ends(ui).with(|e| e.under.contains(&item.id))
+    ends(ui).with(|e| e.under.contains(&item.id) || (!follows && e.feet.contains(&item.id)))
 }
 
 /// Whether a step says anything of its own (words, thinking): one that says nothing may join the line of the step
@@ -256,7 +269,7 @@ fn passed_over(i: &Item) -> bool {
 }
 
 /// The step whose line the calls of a step that says nothing at `at` would join: the step before it (past what the
-/// session does not keep) when that one made calls, or the step it joins.
+/// session does not keep) when that one has a line of its own (`calls::lines`), or the step it joins.
 pub(super) fn lead_before(items: &[Item], at: usize) -> Option<usize> {
     let mut lead = items[..at].iter().rposition(|i| !passed_over(i))?;
     loop {
@@ -265,7 +278,7 @@ pub(super) fn lead_before(items: &[Item], at: usize) -> Option<usize> {
             return None;
         }
         if !b.follows.get_untracked() {
-            return Some(lead);
+            return b.tools.with_untracked(|ts| calls::lines(ts)).then_some(lead);
         }
         lead = items[..lead].iter().rposition(|i| !passed_over(i))?;
     }
@@ -282,6 +295,7 @@ pub(super) fn join_all(items: &[Item]) {
                 step: true,
                 says: says(a),
                 calls: a.tools.with_untracked(|t| !t.is_empty()),
+                line: a.tools.with_untracked(|t| calls::lines(t)),
                 passed: false,
             },
             _ => calls::Shape { passed: passed_over(i), ..calls::Shape::default() },
@@ -1578,6 +1592,90 @@ mod tests {
     }
 
     #[test]
+    fn a_step_of_calls_only_after_a_step_of_sub_agents_only_leads_its_own_line_and_pins_its_failures() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "go", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "text", "delta": "Asking a helper."}));
+        take(json!({"type": "step_end"}));
+        take(json!({"type": "tool_start", "id": "t1", "name": "task", "subject": "survey"}));
+        take(json!({"type": "tool_end", "id": "t1", "name": "task", "ok": true, "text": "found it"}));
+        take(json!({"type": "step_end"}));
+        // Two steps of calls only: a read, then an edit that fails.
+        take(json!({"type": "tool_start", "id": "c1", "name": "read_file", "subject": "a.rs"}));
+        take(json!({"type": "tool_end", "id": "c1", "name": "read_file", "ok": true, "text": "a"}));
+        take(json!({"type": "step_end"}));
+        take(json!({"type": "tool_start", "id": "c2", "name": "edit_file", "subject": "a.rs"}));
+        take(json!({"type": "tool_end", "id": "c2", "name": "edit_file", "ok": false, "text": "no match"}));
+        take(json!({"type": "text", "delta": "Done."}));
+        take(json!({"type": "turn_end", "ok": true}));
+        let ids = |c: &[&str]| c.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        // The sub-agent's step has no line to join: the read leads one, and the edit joins it.
+        let live =
+            vec![(ids(&["t1"]), false, 0), (ids(&["c1"]), false, 1), (ids(&["c2"]), true, 0), (ids(&[]), false, 0)];
+        assert_eq!(lines(ui), live);
+        let check = |ui: Ui| {
+            let lead = nth_step(ui, 1);
+            let Kind::Assistant(a) = lead.kind.clone() else { panic!("a step") };
+            assert_eq!(calls::groups(&a.tools.get_untracked(), false, a.follows.get_untracked()), [Group::Line]);
+            for m in [Mode::Collapsed, Mode::Expanded, Mode::Hidden] {
+                choose(ui, m);
+                // Its line (or, hidden, the failure pinned under it) is drawn, and the failed edit is pinned.
+                assert!(draws(ui, a) && drawn(ui, &lead), "the line is drawn ({m:?})");
+                let mut states: Vec<State> =
+                    a.tools.with_untracked(|ts| ts.iter().map(|t| calls::state(t, false)).collect());
+                a.joined.with_untracked(|j| {
+                    j.iter().for_each(|b| {
+                        b.tools.with_untracked(|ts| states.extend(ts.iter().map(|t| calls::state(t, false))))
+                    })
+                });
+                assert_eq!(calls::pinned_of(&states, calls::shows(m, None).0), [1], "the edit is pinned ({m:?})");
+            }
+            choose(ui, Mode::Collapsed);
+        };
+        check(ui);
+        // Read back after a restart: the same.
+        let kept = |text: &str, id: &str, name: &str, ok: bool| json!({"role": "assistant", "text": text, "tool_calls": [{"id": id, "name": name, "done": true, "ok": ok}]});
+        take(json!({"type": "state", "messages": [
+            {"role": "user", "text": "go", "q": 1}, kept("Asking a helper.", "t1", "task", true),
+            kept("", "c1", "read_file", true), kept("", "c2", "edit_file", false), {"role": "assistant", "text": "Done."},
+        ]}));
+        assert_eq!(lines(ui), live);
+        check(ui);
+    }
+
+    #[test]
+    fn hidden_a_step_of_calls_only_that_leads_a_line_takes_no_room_unless_it_pins_a_call_or_ends_the_turn() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "go", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        // The turn begins with calls and no words: a line of their own, then a step with words.
+        take(json!({"type": "tool_start", "id": "c1", "name": "read_file", "subject": "a.rs"}));
+        take(json!({"type": "tool_end", "id": "c1", "name": "read_file", "ok": true, "text": "a"}));
+        take(json!({"type": "step_end"}));
+        let lead = nth_step(ui, 0);
+        let Kind::Assistant(a) = lead.kind.clone() else { panic!("a step") };
+        assert!(!a.follows.get_untracked());
+        choose(ui, Mode::Hidden);
+        assert!(drawn(ui, &lead), "the turn's last step so far: the line under the turn is under it");
+        take(json!({"type": "text", "delta": "Read it."}));
+        assert!(!drawn(ui, &lead), "hidden, its line is not drawn and pins nothing: no empty row");
+        // In the other modes its line is drawn.
+        for m in [Mode::Collapsed, Mode::Expanded] {
+            choose(ui, m);
+            assert!(drawn(ui, &lead), "{m:?}");
+        }
+        // Hidden, a call of it that failed is pinned: drawn.
+        choose(ui, Mode::Hidden);
+        a.tools.update(|ts| ts[0].ok = false);
+        assert!(drawn(ui, &lead));
+    }
+
+    #[test]
     fn a_turns_lines_are_the_same_live_and_read_back_with_an_approval_and_a_notice_in_it() {
         let ui = Ui::new();
         let send: Send = std::rc::Rc::new(|_| {});
@@ -1624,9 +1722,11 @@ mod tests {
             ui.items.with_untracked(|l| {
                 for (at, i) in l.iter().enumerate() {
                     let Kind::Assistant(a) = &i.kind else { continue };
-                    let under = super::super::diffs::last_answer(l, i.id, busy)
-                        || (!busy && super::super::rating::last_of_turn(l, i.id));
-                    assert_eq!(ends.under.contains(&i.id), under, "under {at} (busy {busy})");
+                    let files = super::super::diffs::last_answer(l, i.id, busy);
+                    let last = super::super::rating::last_of_turn(l, i.id);
+                    assert_eq!(ends.files.contains(&i.id), files, "files {at} (busy {busy})");
+                    assert_eq!(ends.last.contains(&i.id), last, "last {at} (busy {busy})");
+                    assert_eq!(ends.under.contains(&i.id), files || (!busy && last), "under {at} (busy {busy})");
                     let lead = |i: &Item| matches!(&i.kind, Kind::Assistant(a) if !a.follows.get_untracked());
                     let foot =
                         !a.follows.get_untracked() && !l[at + 1..crate::model::turn_of(l, at).end].iter().any(lead);
@@ -1660,5 +1760,17 @@ mod tests {
         assert_eq!(check(false).under.len(), 2);
         take(json!({"type": "user", "text": "next", "q": 3}));
         check(true);
+        // A turn begun by a note of Code Arena's own: its files are under its own last step, the rating under the
+        // last step before the next request.
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "text", "delta": "Noted."}));
+        take(json!({"type": "turn_end", "ok": true}));
+        take(json!({"type": "user", "text": "(Code Arena) Goal: x", "q": 4, "note": true}));
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "text", "delta": "On it."}));
+        check(true);
+        take(json!({"type": "turn_end", "ok": true}));
+        let ended = check(false);
+        assert!(ended.files.len() > ended.last.len(), "the note's turn ends a turn's files, not its rating");
     }
 }

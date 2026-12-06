@@ -209,6 +209,7 @@ async fn a_long_turns_requests_extend_each_other_but_where_counted() {
         step_budget: None,
         system: "You are a coding agent. Work in small steps.".into(),
         history: vec![],
+        call_ids: Default::default(),
         recorder: None,
         inbox: None,
         // A 131K window, where nothing is cleared or summarized in 12 steps.
@@ -357,6 +358,7 @@ async fn a_plans_reminders_only_add_to_what_was_sent() {
         step_budget: None,
         system: "You are a coding agent. Work in small steps.".into(),
         history: vec![],
+        call_ids: Default::default(),
         recorder: None,
         inbox: None,
         window: Window::new(Some(131_000), Some(32_768), Some(80), 25),

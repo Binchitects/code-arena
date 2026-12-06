@@ -340,7 +340,12 @@ pub fn on_screen(items: &[Item], now: usize, px: f64, height: impl Fn(&Item) -> 
     }
     let mut sum = 0.0;
     for n in (now..items.len()).rev() {
-        sum += height(&items[n]) + GAP;
+        // One laid out nowhere (not laid out yet, or taking no room: a step whose calls are in the line before it)
+        // takes no gap either.
+        let h = height(&items[n]);
+        if h > 0.0 {
+            sum += h + GAP;
+        }
         if sum >= px {
             return step_at(items, n).max(now);
         }
@@ -548,13 +553,13 @@ impl Follow {
     /// again, the view moved or docked elsewhere): a new viewport at the top of a list laid out anew, while this state
     /// still holds where the old one was. What the person left is resumed, not taken from that first viewport:
     /// followed, the thread goes to its end and follows on; read back, it goes back to where it was read ([`restore`])
-    /// as the new view is laid out. Nothing is kept from what was put above (its layout is gone), nor an item being gone
-    /// to (its pan is lost with the old view).
+    /// as the new view is laid out. Nothing is kept from what was put above (its layout is gone). An item being gone to
+    /// still is (Show in chat reveals the thread and goes to a step in one press, before the view is built again): the
+    /// new view is flashed and pans to it once laid out, which is not taken for a move back to the end.
     fn rebuilt(self) {
         let (stick, top) = (self.stick.get_untracked(), self.top.get_untracked());
         change(self.above, None);
         change(self.pending, false);
-        change(self.going, false);
         // Laid out anew: its first height is told as new, and its first viewport as the first.
         self.content.set(0.0);
         self.seen.set(0.0);
@@ -731,9 +736,11 @@ fn scrolled_to(ui: Ui, r: Rect, size: Option<floem::kurbo::Size>, hand: bool) {
         f.restore.set(None);
     }
     // An item drawn already being gone to, and the scroll view pans to it away from the end: the thread follows no
-    // more, so it is not taken back to the end from what the person asked to read.
+    // more, so it is not taken back to the end from what the person asked to read. Not a scroll view's first viewport
+    // (built again, at its top before it is sent to the end): that is no pan.
     if !hand
         && f.going.get_untracked()
+        && f.seen.get_untracked() > 0.0
         && (r.y0 - f.top.get_untracked()).abs() >= 0.5
         && !near_end(r.y0, r.height(), laid)
     {
@@ -998,13 +1005,25 @@ fn item(ui: Ui, i: Item, send: Send) -> impl IntoView {
             super::actions::hovering(ui, i.id, around)
         }
         Kind::Assistant(answer) => {
-            let own = super::question::flashable(ui, i.id, super::answer::view(ui, answer, send.clone()).into_any());
-            let all = around_item(ui, &send, ItemSlot::AnswerTop, with_menu(ui, i.id, own), ItemSlot::AnswerFoot, &i);
             // A step whose calls are all in the line of the step before it, and that says nothing, takes no room (but
-            // the last of a turn that is over, which has what is under a turn under it).
+            // the last of a turn that is over, which has what is under a turn under it), and has no views of its own
+            // meanwhile: a run of hundreds of such steps is one step of the thread, never let go while it is the last,
+            // so each would keep its views. What is open in it is its signals', so it is built as it was left.
             let me = i.clone();
             let drawn = floem::reactive::create_memo(move |_| super::tools::drawn(ui, &me));
-            floem::views::container(all)
+            let views = dyn_container(
+                move || drawn.get(),
+                move |drawn| {
+                    if !drawn {
+                        return floem::views::empty().into_any();
+                    }
+                    let flashed = super::answer::view(ui, answer, send.clone()).into_any();
+                    let own = super::question::flashable(ui, i.id, flashed);
+                    around_item(ui, &send, ItemSlot::AnswerTop, with_menu(ui, i.id, own), ItemSlot::AnswerFoot, &i)
+                },
+            )
+            .style(|s| s.width_full().min_width(0.0));
+            floem::views::container(views)
                 .style(move |s| s.width_full().min_width(0.0).apply_if(!drawn.get(), |s| s.hide()))
                 .into_any()
         }
@@ -1607,6 +1626,80 @@ mod tests {
         assert_eq!(trim_to(&l, 0, 620.0, |i| if i.id == 12 { 5000.0 } else { 40.0 }), 8);
         // Short steps: those covering 1240 px are kept, though they weigh more than the most.
         assert_eq!(trim_to(&l, 0, 620.0, |_| 200.0), 6);
+    }
+
+    #[test]
+    fn steps_that_join_a_line_and_take_no_room_do_not_count_as_on_screen() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        // A request, a step's words and its call, then 120 steps of calls only that join its line (each weighs over
+        // 5 KB: together far more than the most drawn), then a step with words.
+        take(json!({"type": "user", "text": "go", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "text", "delta": "Looking."}));
+        take(json!({"type": "step_end"}));
+        for s in 0..=120 {
+            let id = format!("c{s}");
+            take(json!({"type": "tool_start", "id": id, "name": "run_shell", "subject": "ls"}));
+            take(json!({"type": "tool_end", "id": id, "name": "run_shell", "ok": true, "text": "o".repeat(4096)}));
+            take(json!({"type": "step_end"}));
+        }
+        take(json!({"type": "text", "delta": "Next."}));
+        let l = ui.items.get_untracked();
+        let follows = |i: &Item| matches!(&i.kind, Kind::Assistant(a) if a.follows.get_untracked());
+        assert_eq!(l.iter().filter(|i| follows(i)).count(), 120);
+        // Laid out: the steps that join the line take no room (they are not drawn); the others are 60 high.
+        let height = |i: &Item| if follows(i) { 0.0 } else { 60.0 };
+        // A viewport 800 high: the whole thread is less than a screen, so all of it stays, the request too.
+        assert_eq!(on_screen(&l, 0, 1600.0, height), 0);
+        assert_eq!(trim_to(&l, 0, 800.0, height), 0);
+    }
+
+    /// How many views `id` and those in it are.
+    fn views_in(id: ViewId) -> usize {
+        1 + id.children().into_iter().map(views_in).sum::<usize>()
+    }
+
+    #[test]
+    fn a_step_that_joins_a_line_and_takes_no_room_builds_no_views_until_it_is_drawn() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "go", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "text", "delta": "Reading."}));
+        take(json!({"type": "step_end"}));
+        take(json!({"type": "tool_start", "id": "c1", "name": "read_file", "subject": "a.rs"}));
+        take(json!({"type": "tool_end", "id": "c1", "name": "read_file", "ok": true, "text": "a"}));
+        take(json!({"type": "step_end"}));
+        take(json!({"type": "tool_start", "id": "c2", "name": "grep", "subject": "x"}));
+        take(json!({"type": "tool_end", "id": "c2", "name": "grep", "ok": true, "text": "b"}));
+        let step = |n: usize| {
+            ui.items.with_untracked(|l| l.iter().filter(|i| matches!(i.kind, Kind::Assistant(_))).nth(n).cloned())
+        };
+        let built = |n: usize| views_in(item(ui, step(n).expect("a step"), send.clone()).into_any().id());
+        // While the turn runs, the step of calls only is in the line before it: its box and nothing in it.
+        let (lead, follower) = (built(0), built(1));
+        assert_eq!(follower, 3, "its box, the place of its views, and nothing");
+        assert!(lead > 10, "the step it joins is built whole ({lead} views)");
+        // What is under a turn's last step once it is over (the files changed, the rating), as those places say it.
+        let under: RwSignal<Vec<u64>> = RwSignal::new(vec![]);
+        super::super::slots::add_item(super::super::slots::ItemSlot::AnswerFoot, "under", 99, move |ui, _, i| {
+            let id = i.id;
+            super::super::slots::when(
+                move || super::super::tools::ends(ui).with(|e| e.files.contains(&id) && e.last.contains(&id)),
+                move || {
+                    under.update(|u| u.push(id));
+                    floem::views::empty().into_any()
+                },
+            )
+        });
+        assert_eq!(built(1), 3);
+        // The turn over, it is its turn's last step, which has what is under a turn under it: built whole, with it.
+        take(json!({"type": "turn_end", "ok": true}));
+        assert!(built(1) > 10, "built whole once drawn");
+        assert_eq!(under.get_untracked(), [step(1).expect("a step").id]);
     }
 
     #[test]
@@ -2394,6 +2487,43 @@ mod tests {
         assert!(f.stick.get_untracked());
         draw_item(ui, 2);
         assert!(!f.stick.get_untracked());
+    }
+
+    #[test]
+    fn a_step_gone_to_as_the_thread_is_built_again_is_read_where_it_is_panned_to() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        // Show in chat from the Commands list, while the thread is not on screen (the Tasks view in its dock group):
+        // a step drawn already is gone to, then the thread is built again, sent to its end, and panned to the step.
+        let shown_in_chat = |phase: Phase| {
+            read_at_its_end(ui, &send, 3000.0);
+            f.phase.set(phase);
+            draw_item(ui, 12);
+            let _again = thread(ui, send.clone()).into_view();
+            scrolled_to(ui, viewport(0.0, 600.0), laid_out(3000.0), false);
+            assert!(f.stick.get_untracked(), "a new viewport at its top is no pan");
+            list_laid(ui, 3000.0);
+            scrolled_to(ui, viewport(2400.0, 600.0), laid_out(3000.0), false);
+            assert!(f.stick.get_untracked());
+        };
+        for phase in [Phase::Writing, Phase::Idle] {
+            shown_in_chat(phase);
+            let (n, _) = f.to.get_untracked();
+            scrolled_to(ui, viewport(1200.0, 600.0), laid_out(3000.0), false);
+            assert_eq!((f.stick.get_untracked(), sent_since(f, n)), (false, None), "read where panned to ({phase:?})");
+            // More is laid out (words wrap, more streams): it stays where it is read.
+            list_laid(ui, 3100.0);
+            assert_eq!(sent_since(f, n), None, "{phase:?}");
+            follow(ui);
+        }
+        // A step in view at the end: nothing pans, and once it is flashed the thread still follows.
+        shown_in_chat(Phase::Writing);
+        gone_to(ui);
+        let (n, _) = f.to.get_untracked();
+        list_laid(ui, 3100.0);
+        assert_eq!((f.stick.get_untracked(), sent_since(f, n)), (true, Some(3100.0)));
     }
 
     #[test]

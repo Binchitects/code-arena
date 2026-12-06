@@ -16,6 +16,8 @@ import {
   storedCalls,
   summary,
   turnCalls,
+  turnHidden,
+  turnSteps,
 } from "./calls.ts";
 
 const done = (name: string, subject: string, more: Partial<Tool> = {}): Tool => ({ name, subject, done: true, ok: true, ...more });
@@ -118,6 +120,19 @@ test("the line under a turn whose calls are hidden counts all its calls, its ans
   assert.equal(turnCalls(list, 1), 5);
   assert.equal(turnCalls(list, 5), 1);
   assert.equal(turnCalls([answer(0)], 0), 0);
+  // Its Show opens every answer of that turn that made calls (one with no commands too), and none of another turn.
+  const words = { kind: "assistant", tools: [] as Tool[] };
+  const turn: { kind: string; tools?: Tool[]; open?: boolean }[] = [...list.slice(0, 4), words, ...list.slice(4)];
+  assert.deepEqual(turnSteps(turn, 4), [1, 3]);
+  assert.deepEqual(turnSteps(turn, 6), [6]);
+  assert.deepEqual(turnSteps([answer(0)], 0), []);
+  // Show offered, then shown (every such answer opened), then one line closed: offered again.
+  assert.equal(turnHidden(turn, 4), true);
+  for (const i of turnSteps(turn, 4)) turn[i].open = true;
+  assert.equal(turnHidden(turn, 4), false);
+  turn[3].open = false;
+  assert.equal(turnHidden(turn, 4), true);
+  assert.equal(turnHidden(turn, 6), true, "another turn's is its own");
 });
 
 test("a stopped job is said stopped, not failed", () => {
@@ -129,7 +144,7 @@ test("a stopped job is said stopped, not failed", () => {
   assert.equal(jobState({ ...job, running: true, status: "running" }), "running");
 });
 
-test("a call's messages find the call they are about, and an end said again makes no second call", () => {
+test("a call's messages find the call they are about, and an id used again is a call of its own", () => {
   const waited = { id: "c1", name: "run_shell", subject: "rm x", done: false, status: "waiting" };
   const earlier: Tool[] = [waited];
   const now: Tool[] = [];
@@ -137,7 +152,8 @@ test("a call's messages find the call they are about, and an end said again make
   const ended = { ...done("run_shell", "ls"), id: "c2" };
   now.push(ended);
   assert.equal(callOf([earlier, now], { id: "c2" }, false), undefined, "a start of an id ended is a call of its own");
-  assert.equal(callOf([earlier, now], { id: "c2" }, true), ended, "an end of it again changes it");
+  // A gateway that numbers no call: `call_0` again in a later step, refused before it ran (its end alone is told).
+  assert.equal(callOf([earlier, now], { id: "c2" }, true), undefined, "an end of an id ended is a call of its own");
   // No ids: the call that waited is the one that starts and ends.
   const plain: Tool = { name: "run_shell", subject: "make", done: false, status: "waiting" };
   assert.equal(callOf([[plain]], { name: "run_shell", subject: "make" }, false), plain);
