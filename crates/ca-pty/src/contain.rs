@@ -39,7 +39,23 @@ impl Default for Limits {
 #[cfg(unix)]
 pub fn limit(cmd: &mut std::process::Command, limits: &Limits, processes: Option<u64>) {
     use std::os::unix::process::CommandExt;
-    let l = *limits;
+    // Each limit no higher than the hard one the program would have: a person's own lower limit holds, and the
+    // program starts (raising a hard limit is refused). Read here, so the child only sets them.
+    let hard = |resource| {
+        let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: getrlimit writes only the rlimit it is given, which lives for the call.
+        #[allow(unsafe_code)]
+        let read = unsafe { libc::getrlimit(resource, &mut r) } == 0;
+        if read { r.rlim_max } else { libc::RLIM_INFINITY }
+    };
+    let l = Limits {
+        memory: limits.memory.min(hard(libc::RLIMIT_AS)),
+        cpu_seconds: limits.cpu_seconds.min(hard(libc::RLIMIT_CPU)),
+        file_size: limits.file_size.min(hard(libc::RLIMIT_FSIZE)),
+        processes: limits.processes,
+        open_files: limits.open_files.min(hard(libc::RLIMIT_NOFILE)),
+    };
+    let processes = processes.map(|n| n.min(hard(libc::RLIMIT_NPROC)));
     // SAFETY: between fork and exec only async-signal-safe calls may run; setrlimit is a plain system call, and the
     // closure allocates nothing (its values are copied in).
     #[allow(unsafe_code)]
@@ -211,6 +227,30 @@ mod tests {
         // ulimit -f counts blocks of 512 bytes (of 1024 in macOS' sh).
         let blocks = if cfg!(target_os = "macos") { "4" } else { "8" };
         assert_eq!(text.lines().collect::<Vec<_>>(), [blocks, "32", "0", "held"], "{text}");
+    }
+
+    /// A limit past the hard one the program would have is held to that one: the program starts.
+    #[test]
+    fn a_limit_past_the_hard_one_is_held_to_it() {
+        let hard = |resource| {
+            let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            #[allow(unsafe_code)]
+            // SAFETY: getrlimit writes only the rlimit it is given.
+            let read = unsafe { libc::getrlimit(resource, &mut r) } == 0;
+            assert!(read, "getrlimit");
+            r.rlim_max
+        };
+        let (files, processes) = (hard(libc::RLIMIT_NOFILE), hard(libc::RLIMIT_NPROC));
+        if files == libc::RLIM_INFINITY || processes == libc::RLIM_INFINITY {
+            return;
+        }
+        let limits = Limits { open_files: files + 1000, ..Limits::default() };
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "ulimit -n; ulimit -u"]);
+        limit(&mut cmd, &limits, Some(processes + 1000));
+        let out = cmd.output().expect("started");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(text.lines().collect::<Vec<_>>(), [files.to_string(), processes.to_string()], "{text}");
     }
 
     /// A file named by a contained program is opened only where it is a regular file: a pipe is refused at once
