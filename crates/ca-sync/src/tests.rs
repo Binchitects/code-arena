@@ -351,6 +351,98 @@ async fn nothing_new_on_the_web_changes_nothing() {
     assert!(!sync.take_in().await.any());
 }
 
+/// How often the chat was read, and held.
+async fn read_and_held(server: &MockServer) -> (usize, usize) {
+    let reqs = server.received_requests().await.unwrap_or_default();
+    let n = |m: &str, p: &str| reqs.iter().filter(|r| r.method.as_str() == m && r.url.path() == p).count();
+    (n("GET", "/api/code-arena/chats/chat-1"), n("POST", "/api/code-arena/chats/chat-1/turn"))
+}
+
+#[tokio::test]
+async fn an_arena_out_of_reach_a_moment_is_asked_again_at_a_later_turn_though_nothing_waits_to_go() {
+    let (server, _) = arena().await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let (id, sync) = sent_session(&server, &store).await;
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/chats/chat-1"))
+        .respond_with(read_answer(
+            Some(format!("a{id}:3")),
+            false,
+            json!([{"role": "user", "content": "from the web", "id": "w4"}]),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/turn"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"until": "2026-11-26T10:00:00Z"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/code-arena/chats/chat-1/turn"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    // The start's check found Arena out of reach (as `start_checked` says it), and nothing waits to be sent, so no
+    // send gets through to say Arena answers again.
+    sync.fail("error sending request".into());
+    assert!(sync.trouble().is_some());
+    // A turn begun at once does not ask Arena.
+    let taken = sync.begin_turn(None, "").await;
+    assert!(!taken.any());
+    assert_eq!(read_and_held(&server).await, (0, 0));
+    sync.end_turn().await;
+    // Arena answers again: a later turn takes in what the web added and holds the chat.
+    tokio::time::sleep(UNREACHED_FOR + Duration::from_millis(100)).await;
+    let taken = sync.begin_turn(None, "").await;
+    assert_eq!(taken.added.iter().map(|m| m.content.as_str()).collect::<Vec<_>>(), ["from the web"]);
+    assert_eq!(read_and_held(&server).await, (1, 1));
+    assert!(sync.trouble().is_none(), "{:?}", sync.trouble());
+    assert!(!sync.out_of_reach());
+    sync.end_turn().await;
+}
+
+#[tokio::test]
+async fn a_flush_just_after_a_failed_send_sends_when_arena_answers_again() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "chat-1", "created": true})))
+        .mount(&server)
+        .await;
+    // Arena fails the first send, and takes the next.
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/messages"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({"error": "Restarting."})))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/messages"))
+        .respond_with(Takes(Arc::clone(&seen)))
+        .mount(&server)
+        .await;
+    let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+    let id = session(&store.lock().expect("store"));
+    let (sync, _) = sync(&server, &store, &id);
+    sync.start();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !sync.out_of_reach() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the first send failed");
+    assert_eq!(sync.pending(), 4);
+    // The background waits a second before it tries again; the flush has it tried now, and waits for that try.
+    let asked = std::time::Instant::now();
+    assert!(sync.flush(Duration::from_secs(10)).await);
+    assert!(asked.elapsed() < FLUSH_UNREACHED, "{:?}", asked.elapsed());
+    assert_eq!(sync.pending(), 0);
+    assert_eq!(seen.lock().expect("seen").len(), 1);
+}
+
 #[tokio::test]
 async fn a_turn_holds_the_chat_takes_the_webs_queue_and_lets_it_go() {
     let (server, _) = arena().await;

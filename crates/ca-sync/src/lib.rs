@@ -26,6 +26,13 @@ pub use watch::News;
 pub const BATCH: usize = 200;
 /// The longest wait between tries while Arena cannot be reached.
 const RETRY_AT_MOST: Duration = Duration::from_secs(10);
+/// How long after a failed try Arena is taken to be out of reach: a turn's start does not ask it meanwhile, and a
+/// flush waits for one more try only briefly. Past it Arena is asked again as ever, so one that answers again is
+/// found even when nothing waits to be sent.
+const UNREACHED_FOR: Duration = if cfg!(test) { Duration::from_secs(1) } else { Duration::from_secs(5) };
+/// How long a flush waits for one more try while Arena is out of reach: enough for an Arena that answers again, not
+/// for a refused connection (which takes seconds on Windows).
+const FLUSH_UNREACHED: Duration = Duration::from_millis(500);
 
 /// What the session tells the person: a line, and whether it is a problem.
 pub type Notice = Arc<dyn Fn(bool, String) + Send + Sync>;
@@ -40,6 +47,8 @@ struct State {
     behind: Option<SyncRead>,
     /// "Arena cannot be reached" was said: not again until a send gets through.
     said_unreachable: bool,
+    /// When the last try failed, until Arena answers again.
+    failed_at: Option<std::time::Instant>,
     /// The last error, for `/sync`.
     last_error: Option<String>,
     /// What was sent, for `/sync`.
@@ -220,20 +229,16 @@ impl ChatSync {
         self.chat_id()
     }
 
-    /// Waits at most `limit` for what the session kept to reach Arena (a one-shot run, before it ends). Not at all
-    /// when the last send failed and none got through since: Arena is out of reach, and each try would wait as long
-    /// to fail (a refused connection takes seconds on Windows); the rest goes with the next run.
+    /// Waits at most `limit` for what the session kept to reach Arena (a one-shot run, before it ends), giving up at
+    /// the first try that fails: the rest goes with the next run. Half a second at most when a try failed just now: an Arena that
+    /// answers again has it by then, while a refused connection would take seconds to fail (on Windows).
     pub async fn flush(&self, limit: Duration) -> bool {
+        let limit = if self.out_of_reach() { limit.min(FLUSH_UNREACHED) } else { limit };
         let deadline = tokio::time::Instant::now() + limit;
         let failed = self.state.lock().map(|s| s.failed).unwrap_or(0);
         loop {
             if self.pending() == 0 {
                 return true;
-            }
-            if self.out_of_reach() {
-                // Tried again now in the background, all the same: it may answer again.
-                self.poke();
-                return false;
             }
             let idle = self.idle.notified();
             self.poke();
@@ -247,9 +252,9 @@ impl ChatSync {
         }
     }
 
-    /// The last send failed and none got through since: Arena is out of reach for now.
+    /// A try failed a moment ago and none got through since: Arena is out of reach for now.
     pub(crate) fn out_of_reach(&self) -> bool {
-        self.state.lock().map(|s| s.said_unreachable).unwrap_or(false)
+        self.state.lock().ok().and_then(|s| s.failed_at).is_some_and(|at| at.elapsed() < UNREACHED_FOR)
     }
 
     /// How many messages Arena does not have yet, the ratings of its answers it lacks counted with them.
@@ -347,6 +352,7 @@ impl ChatSync {
             .lock()
             .map(|mut s| {
                 s.failed += 1;
+                s.failed_at = Some(std::time::Instant::now());
                 s.last_error = Some(words.clone());
                 !std::mem::replace(&mut s.said_unreachable, true)
             })
@@ -360,12 +366,14 @@ impl ChatSync {
         Pushed::Retry(Duration::from_secs(1))
     }
 
-    fn reached(&self) {
+    /// Arena answered: it is kept up again.
+    pub(crate) fn reached(&self) {
         if let Ok(mut s) = self.state.lock() {
             if s.said_unreachable {
                 (self.notice)(false, "Arena is reached again: the chat is kept up.".into());
             }
             s.said_unreachable = false;
+            s.failed_at = None;
             s.last_error = None;
         }
     }
@@ -413,6 +421,7 @@ impl ChatSync {
         };
         match self.arena.make_chat(&new).await {
             Ok(made) => {
+                self.reached();
                 self.scoped(made.scope_id.as_deref());
                 if let Ok(s) = self.store.lock() {
                     let _ = s.link_chat(&self.session, &made.id);
