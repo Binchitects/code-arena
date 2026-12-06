@@ -359,7 +359,7 @@ done
         let mut c = Client::over(Box::new(t));
         c.initialize().await.expect("init");
         let e = c.call_tool("echo", json!({}), Duration::from_secs(1), &mut |_| {}).await.expect_err("stuck");
-        assert!(matches!(e, McpError::Lost { .. }) && e.gone(), "{e}");
+        assert!(matches!(e, McpError::Stuck { .. }), "{e}");
         assert!(c.gone());
         // Ended with what it started, while its client is still held.
         let pid = said.lock().ok().and_then(|k| k.front().cloned()).expect("the pid it said");
@@ -467,8 +467,12 @@ async fn a_server_that_no_longer_reads_what_is_sent_is_ended_at_its_calls_deadli
         .await
         .expect("at its deadline");
     let e = r.expect_err("ended");
-    assert!(matches!(e, McpError::Lost { in_call: true, .. }) && e.gone() && !e.untaken(), "{e}");
-    assert!(e.to_string().contains("not even a ping"), "{e}");
+    // Given up, not to be sent again; the transport is gone, so the next call goes to a new server.
+    assert!(matches!(e, McpError::Stuck { secs: 1, in_call: true, .. }) && !e.gone() && !e.untaken(), "{e}");
+    assert!(e.to_string().contains("not even a ping") && e.to_string().contains("not sent again"), "{e}");
+    // Under `initialize` or `tools/list` it speaks of no call.
+    let said = crate::unanswered(e).to_string();
+    assert!(said.ends_with("not even a ping, and was ended") && !said.contains("call"), "{said}");
     assert!(t.gone());
     // The next call is not sent to it: it fails at once, for a new server to take.
     let msg = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {}});

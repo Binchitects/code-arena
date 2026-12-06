@@ -372,11 +372,16 @@ async fn chat(app: &mut app::App, opts: &session::Opts, first: Option<String>, c
     chat::run(app, args).await
 }
 
-/// The conversation ended by a closed terminal (a HUP) or a TERM (Ctrl+C is its own key): the browser the agent opened
-/// and the stdio MCP servers, each in a process group of its own, are ended with it, as the end of `main` would.
+/// The conversation ended by a closed terminal (a HUP), a TERM or an INT (Ctrl+C is its own key while the editor
+/// reads; an INT comes only from outside it): the browser the agent opened and the stdio MCP servers, each in a
+/// process group of its own, are ended with it, as the end of `main` would.
 fn end_on_hang_up() {
     #[cfg(unix)]
-    for kind in [tokio::signal::unix::SignalKind::hangup(), tokio::signal::unix::SignalKind::terminate()] {
+    for kind in [
+        tokio::signal::unix::SignalKind::hangup(),
+        tokio::signal::unix::SignalKind::terminate(),
+        tokio::signal::unix::SignalKind::interrupt(),
+    ] {
         let Ok(mut heard) = tokio::signal::unix::signal(kind) else { continue };
         tokio::spawn(async move {
             if heard.recv().await.is_some() {

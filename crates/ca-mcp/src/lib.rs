@@ -77,6 +77,15 @@ pub enum McpError {
     Ended(String),
     #[error("no answer for {0} s: the call was given up and the server told")]
     Timeout(u64),
+    /// A stdio server quiet for a request's whole wait answered no ping either: it was ended, and the next request
+    /// starts a new one. A call (`in_call`) is not sent again (it may have been taken, and may be what stuck it);
+    /// what is not a call (`initialize`, `tools/list`) is said without speaking of one.
+    #[error("{url} answered nothing for {secs} s, not even a ping, {}", if *in_call {
+        "and was ended: the call was given up and not sent again; the next call starts the server again"
+    } else {
+        "and was ended"
+    })]
+    Stuck { url: String, secs: u64, in_call: bool },
 }
 
 impl McpError {
@@ -443,11 +452,12 @@ impl Client {
     }
 }
 
-/// What lost the answer to a request that is not a call (`initialize`, `tools/list`), said as such: it is sent again
-/// by whoever connects again.
+/// What lost the answer to a request that is not a call (`initialize`, `tools/list`), or ended a server stuck in one,
+/// said as such: it is sent again by whoever connects again.
 fn unanswered(e: McpError) -> McpError {
     match e {
         McpError::Lost { url, why, .. } => McpError::Lost { url, why, in_call: false },
+        McpError::Stuck { url, secs, .. } => McpError::Stuck { url, secs, in_call: false },
         e => e,
     }
 }

@@ -287,11 +287,14 @@ impl StdioTransport {
         answered
     }
 
-    /// Ends a server that no longer answers: every call waiting lets go, nothing more is sent, and what it started
-    /// ends with it.
-    fn stop(&self) {
+    /// Ends a server that no longer answers: every call waiting lets go, nothing more is sent, and the server ends,
+    /// with what it started where it leads a process group (Unix).
+    fn stop(&mut self) {
         end(&self.ended, &self.waiting);
         kill_group(self.child.as_ref().and_then(tokio::process::Child::id));
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.start_kill();
+        }
     }
 
     /// The last lines of its stderr, for why it ended.
@@ -364,10 +367,9 @@ impl Transport for StdioTransport {
                         return Err(McpError::Timeout(idle.as_secs()));
                     }
                     // Quiet for the call's whole wait and deaf to a ping: it no longer reads what is sent to it, or
-                    // is stuck. It is ended, so the next call starts it again; this one may have been taken.
+                    // is stuck. It is ended, so the next call starts it again; this one is not sent again.
                     self.stop();
-                    let why = format!("it stopped answering (nothing for {} s, not even a ping)", idle.as_secs());
-                    return Err(McpError::Lost { url: self.name.clone(), why, in_call: true });
+                    return Err(McpError::Stuck { url: self.name.clone(), secs: idle.as_secs(), in_call: true });
                 }
             }
         }

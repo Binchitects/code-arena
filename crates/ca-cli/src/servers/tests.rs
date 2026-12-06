@@ -432,3 +432,43 @@ done
     let written = std::fs::read_to_string(&calls).expect("calls");
     assert_eq!(written.lines().collect::<Vec<_>>(), vec!["dies", "once", "once"]);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_only_call_that_sticks_its_server_is_given_up_once_and_the_next_call_goes_to_a_new_one() {
+    // `hang` (read-only, a second to answer) stops the server reading anything more; `echo` answers.
+    const SERVER: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"s"}}}\n' "$id" ;;
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"hang","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true},"_meta":{"timeoutSeconds":1}},{"name":"echo","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *'"hang"'*) echo hang >> "$CALLS"; sleep 1000 ;;
+    *'"echo"'*) echo echo >> "$CALLS"
+                printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done"}]}}\n' "$id" ;;
+  esac
+done
+"#;
+    let dir = tempfile::tempdir().expect("dir");
+    let calls = dir.path().join("calls");
+    let spec = StdioSpec {
+        name: "s".into(),
+        command: "sh".into(),
+        args: vec!["-c".into(), SERVER.into()],
+        env: vec![("CALLS".into(), Some(calls.display().to_string()))],
+        cwd: None,
+    };
+    let s = Server::new("s", "s", Spec::Stdio(spec), true, false);
+    let conn = s.conn.clone();
+    let (first, _later, tmp) = joined(vec![s]).await;
+    let ctx = context(&tmp);
+    let (hang, echo) = (first[0].tools[0].clone(), first[0].tools[1].clone());
+    assert_eq!(hang.kind(), Kind::Read);
+    let out = tokio::time::timeout(Duration::from_secs(20), hang.run(json!({}), &ctx)).await.expect("given up");
+    assert!(out.is_error && out.text.contains("not even a ping"), "{}", out.text);
+    // The ended server is let go at once, not held until the next call.
+    assert!(conn.lock().await.is_none());
+    assert_eq!(echo.run(json!({}), &ctx).await.text, "done");
+    let written = std::fs::read_to_string(&calls).expect("calls");
+    assert_eq!(written.lines().collect::<Vec<_>>(), vec!["hang", "echo"]);
+}

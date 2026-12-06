@@ -236,7 +236,14 @@ impl Server {
                         return Err(e);
                     }
                 }
-                r => return r,
+                r => {
+                    // A server that failed the call and is gone (stuck, and deaf to a ping) is let go now: the next
+                    // call starts a new one.
+                    if r.is_err() && c.gone() {
+                        *guard = None;
+                    }
+                    return r;
+                }
             }
         }
         Err(McpError::Ended(self.name.clone()))
