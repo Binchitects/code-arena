@@ -197,6 +197,8 @@ pub struct Probe {
     pub home: String,
     /// The Code Arena there of this version, by its path.
     pub program: Option<String>,
+    /// What tells that program from another put at its path: its CRC and size, as `cksum` says them.
+    pub mark: Option<String>,
     /// The others found, each "path: what its --version said".
     pub others: Vec<String>,
 }
@@ -234,7 +236,8 @@ impl Ssh {
              for c in \"$HOME/.code-arena/bin/code-arena-{v}\" \"$HOME/.code-arena/bin/code-arena\" \
              \"$(command -v code-arena 2>/dev/null)\"; do \
              if [ -n \"$c\" ] && [ -f \"$c\" ] && [ -x \"$c\" ]; then \
-             printf 'ca_found=%s\\t%s\\n' \"$c\" \"$(\"$c\" --version 2>/dev/null | head -n 1)\"; fi; done; \
+             printf 'ca_found=%s\\t%s\\t%s\\n' \"$c\" \"$(\"$c\" --version 2>/dev/null | head -n 1)\" \
+             \"$(cksum < \"$c\" 2>/dev/null)\"; fi; done; \
              echo ca_done=1"
         );
         let out = tokio::time::timeout(PROBE_WAIT, self.command(t, &script).output())
@@ -569,10 +572,13 @@ fn probe_of(text: &str) -> Probe {
         } else if let Some(v) = line.strip_prefix("ca_home=") {
             p.home = v.to_string();
         } else if let Some(v) = line.strip_prefix("ca_found=") {
-            let (path, said) = v.split_once('\t').unwrap_or((v, ""));
+            let mut parts = v.splitn(3, '\t');
+            let (path, said) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            let mark = parts.next().map(str::trim).filter(|m| !m.is_empty());
             let version = said.split_whitespace().nth(1).unwrap_or("");
             if version == ca_core::VERSION && p.program.is_none() {
                 p.program = Some(path.to_string());
+                p.mark = mark.map(str::to_string);
             } else if p.program.as_deref() != Some(path) {
                 let said = if said.is_empty() { "it did not say its version" } else { said };
                 p.others.push(format!("{path}: {said}"));

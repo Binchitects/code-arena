@@ -17,17 +17,20 @@
 //!   `failed` (it waits for the person, `remote_reconnect`: a key or a host key refused, no Code Arena there, one of
 //!   another version, ssh missing here; trying again by itself would only sign in again). A Code Arena there of
 //!   this version that speaks another protocol (another build of it) is passed over by the next probe, which offers
-//!   this computer's build (`install`) to take its place. A link that drops ends
+//!   this computer's build (`install`) to take its place, until another is put at its path (by hand: the probe's
+//!   `cksum` of it is another), which is taken as it is. A link that drops ends
 //!   the host's session; the next resumes it (`--resume`, the session the last `state` named, in the mode, model and
 //!   thinking the window last showed), the terminals of the one before ended (`term_exit`), and the window is told
 //!   `behind` (it asks for the state, its terminals, and starts its language servers again; it tells the new
 //!   driver what to watch, and has its open files and folders looked at again).
 //! - While the link is down, a `save` is answered `saved{error}`, and a `send` `refused{of: "send", key}` (its words
-//!   go back into the box); hot exit's wait for the next link, and the rest is answered as the driver answers what
-//!   it does not take, `refused{of, reason}` with the request's key (a part waiting on one lets go; the window's
-//!   banner says the link is down, and the next link's `behind` asks again for what the window shows, a search
-//!   still unanswered too). A `save` written to a link that drops before the host answered it is answered
-//!   `saved{error}` at the drop.
+//!   go back into the box); the Explorer's (`create`, `rename`, `delete`, `copy`, `restore_deleted`) and Source
+//!   Control's acts are answered in their own replies' shape with an `error` (`git_failed` for a `git_*` that is
+//!   not one of its reads); hot exit's wait for the next link, and the rest is answered as the driver answers what
+//!   it does not take, `refused{of, reason, down: true}` with the request's key (a part waiting on one lets go, and
+//!   the window says the reason of one the person asked for; the banner says the link is down, and the next link's
+//!   `behind` asks again for what the window shows, a search still unanswered too). A `save` written to a link that
+//!   drops before the host answered it is answered `saved{error}` at the drop.
 //! - A link may drop unheard: what is written to it then is lost until that is noticed, 15 s at most (the host's
 //!   driver says `alive` every 5 s, and a link the host says nothing on for 15 s is taken as dropped, whether ssh
 //!   noticed or not: it does not when it shares a connection the person's own ssh made, `ControlMaster`). So a
@@ -88,6 +91,8 @@ pub struct Ctx {
     short_link: Duration,
     /// The hosts probed: the Code Arena each has of this version.
     ready: Mutex<HashMap<String, String>>,
+    /// The mark of each host's Code Arena as it was probed ([`crate::remote::Probe::mark`]).
+    marks: Mutex<HashMap<String, String>>,
     /// The hosts whose Code Arena of this version said another protocol at its hello (see [`Stale`]).
     stale: Mutex<HashMap<String, Stale>>,
     /// The hosts this window's process put its build on.
@@ -99,9 +104,10 @@ pub struct Ctx {
 /// A host's Code Arena that says this version and speaks another protocol (a build of it made before or after this
 /// one's): the next probe passes over it, so this computer's build is offered to put there (it takes its place).
 /// One put there by this process and refused all the same is not offered again: this computer's build is not
-/// this window's either.
+/// this window's either. Another build put at that path (by hand: its mark is another) is taken as it is.
 struct Stale {
     path: String,
+    mark: Option<String>,
     protocol: u64,
     after_upload: bool,
 }
@@ -124,6 +130,7 @@ impl Ctx {
             silent_most: SILENT_MOST,
             short_link: SHORT_LINK,
             ready: Mutex::default(),
+            marks: Mutex::default(),
             stale: Mutex::default(),
             uploaded: Mutex::default(),
             pickers: Mutex::default(),
@@ -144,6 +151,7 @@ impl Ctx {
             silent_most: Duration::from_secs(600),
             short_link: SHORT_LINK,
             ready: Mutex::default(),
+            marks: Mutex::default(),
             stale: Mutex::default(),
             uploaded: Mutex::default(),
             pickers: Mutex::default(),
@@ -163,7 +171,8 @@ impl Ctx {
             return e;
         }
         let after_upload = lock(&self.uploaded).contains(host);
-        lock(&self.stale).insert(host.to_string(), Stale { path: program.to_string(), protocol, after_upload });
+        let mark = lock(&self.marks).get(host).cloned();
+        lock(&self.stale).insert(host.to_string(), Stale { path: program.to_string(), mark, protocol, after_upload });
         if after_upload { e } else { format!("{e} Connect again to put this computer's build there.") }
     }
 
@@ -324,22 +333,28 @@ async fn reach(ctx: &Ctx, to_ui: &broadcast::Sender<String>, typed: &str, step: 
     };
     say(to_ui, reply("probing", json!({})));
     let mut probe = ctx.ssh.probe(&t).await?;
-    if let Some(s) = lock(&ctx.stale).get(&host)
-        && probe.program.as_deref() == Some(s.path.as_str())
+    let stale = lock(&ctx.stale)
+        .get(&host)
+        .filter(|s| probe.program.as_deref() == Some(s.path.as_str()))
+        .map(|s| (s.path.clone(), s.mark.clone(), s.protocol, s.after_upload));
+    // Another build put there since it was refused (by hand) is taken as it is: its hello says whether it is this one.
+    if let Some((_, mark, ..)) = &stale
+        && *mark != probe.mark
     {
+        lock(&ctx.stale).remove(&host);
+    } else if let Some((path, _, protocol, after_upload)) = stale {
         let v = ca_core::VERSION;
-        if s.after_upload {
+        if after_upload {
             return Err(Failed::new(
                 Why::NoProgram,
                 format!(
-                    "The build put on {host} speaks protocol {} and this window protocol {PROTOCOL}: it is not this \
-                     window's build. Install this window's build of Code Arena {v} on {host} yourself, as \
+                    "The build put on {host} speaks protocol {protocol} and this window protocol {PROTOCOL}: it is \
+                     not this window's build. Install this window's build of Code Arena {v} on {host} yourself, as \
                      ~/.code-arena/bin/code-arena-{v}.",
-                    s.protocol
                 ),
             ));
         }
-        probe.others.push(format!("{}: Code Arena {v} of protocol {}, another build", s.path, s.protocol));
+        probe.others.push(format!("{path}: Code Arena {v} of protocol {protocol}, another build"));
         probe.program = None;
     }
     let rid = crate::remote::static_rid(&probe.os, &probe.arch);
@@ -379,6 +394,10 @@ async fn reach(ctx: &Ctx, to_ui: &broadcast::Sender<String>, typed: &str, step: 
     if let Ok(mut r) = ctx.ready.lock() {
         r.insert(host.clone(), program);
     }
+    match probe.mark {
+        Some(m) => lock(&ctx.marks).insert(host.clone(), m),
+        None => lock(&ctx.marks).remove(&host),
+    };
     remember(&ctx.data, &host);
     Ok(reply("ready", json!({"home": probe.home})))
 }
@@ -880,7 +899,8 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// The host answered a save: the first waiting, as the host answers them in the order written (its answer names
-/// the file as the host shows it, `src/a.rs` for a `./src/a.rs` saved, so it is not paired by its path).
+/// the file as the host shows it, `src/a.rs` for a `./src/a.rs` saved, so it is not paired by its path). A
+/// `saved` the host did not say (it fell behind) is not waited for: its `behind` lets go of those written before.
 fn answered(saving: &Mutex<Vec<String>>) {
     let mut saving = lock(saving);
     if !saving.is_empty() {
@@ -889,31 +909,42 @@ fn answered(saving: &Mutex<Vec<String>>) {
 }
 
 /// A message of the window's while the link is down: a save is refused with words, a message to the session goes
-/// back into the box, hot exit's wait in `hot`, and the rest is refused as the driver refuses what it does not take
-/// (`refused{of, reason}`, with the request's key): a part of the window waiting on one lets go of it.
+/// back into the box, hot exit's wait in `hot`; what the Explorer and Source Control ask is answered in their own
+/// replies' shape with an `error` (each says it where it is seen), and the rest as the driver refuses what it does
+/// not take, `refused{of, reason, down: true}` with the request's key: a part of the window waiting on one lets go
+/// of it, and the window says the reason of one the person asked for.
 fn down(link: &Link, to_ui: &broadcast::Sender<String>, kind: &str, m: &Value) {
-    let reason = |what: &str| format!("The link to {} is down: {what}", link.target.label());
-    match kind {
-        "save" => say(
-            to_ui,
-            json!({"type": "saved", "path": m["path"],
-                   "error": format!("the link to {} is down: save it again once it is up.", link.target.label())}),
+    let host = link.target.label();
+    let reason = |what: &str| format!("The link to {host} is down: {what}");
+    let error = format!("the link to {host} is down: do it again once it is up.");
+    let reply = match kind {
+        "save" => json!({"type": "saved", "path": m["path"],
+                         "error": format!("the link to {host} is down: save it again once it is up.")}),
+        "send" if m["key"].is_string() => {
+            json!({"type": "refused", "of": "send", "key": m["key"], "reason": reason("it was not sent.")})
+        }
+        "send" | "backup" | "backup_drop" => return,
+        "create" => json!({"type": "created", "path": m["path"], "dir": m["dir"], "error": error}),
+        "rename" => json!({"type": "renamed", "path": m["path"], "to": m["to"], "error": error}),
+        "delete" => json!({"type": "deleted", "path": m["path"], "error": error}),
+        "copy" => json!({"type": "copied", "path": m["path"], "asked": m["to"], "error": error}),
+        "restore_deleted" => json!({"type": "restored", "kept": m["kept"], "to": m["to"], "error": error}),
+        // What Source Control does (the reads of the window's own are refused below, with no words).
+        k if k.starts_with("git_") && !GIT_READS.contains(&k) && m["auto"] != true => {
+            let repo = m["repo"].as_str().unwrap_or("");
+            crate::ide_ext::with_key(json!({"type": "git_failed", "repo": repo, "of": k, "error": error}), m)
+        }
+        _ => crate::ide_ext::with_key(
+            json!({"type": "refused", "of": kind, "reason": reason("ask again once it is up."), "down": true}),
+            m,
         ),
-        "send" if m["key"].is_string() => say(
-            to_ui,
-            json!({"type": "refused", "of": "send", "key": m["key"],
-                   "reason": reason("it was not sent.")}),
-        ),
-        "send" | "backup" | "backup_drop" => {}
-        _ => say(
-            to_ui,
-            crate::ide_ext::with_key(
-                json!({"type": "refused", "of": kind, "reason": reason("ask again once it is up.")}),
-                m,
-            ),
-        ),
-    }
+    };
+    say(to_ui, reply);
 }
+
+/// What Source Control asks to show, by itself as often as by the person: refused with no words while the link is
+/// down (the next link's `behind` asks for them again).
+const GIT_READS: &[&str] = &["git_status", "git_log", "git_show", "git_branches", "git_merge_info", "git_repositories"];
 
 /// What the window asks that is this computer's to do: true when `m` was one, done off the window's way.
 fn here(
@@ -1611,6 +1642,11 @@ fn follow(link: &Link, line: &str) {
         }
     } else if begins_as(line, "saved") {
         answered(&link.saving);
+    } else if begins_as(line, "behind") {
+        // The host's driver fell behind and said `behind` for what it did not say: a `saved` among them would leave
+        // one save too many waiting, and each answer after it would let go of the save before its own. What was
+        // written so far is let go: answered or not, the window heard what the host said of it.
+        lock(&link.saving).clear();
     } else if begins_as(line, "bye") {
         link.bye_heard.store(true, Ordering::SeqCst);
     } else if begins_as(line, "attach_limits") {
@@ -2058,6 +2094,30 @@ mod tests {
         let failed = until(&mut rx, |v| link_is("failed")(v) || v["status"] == "install").await;
         let e = failed["error"].as_str().unwrap_or("");
         assert!(e.contains("it is not this window's build"), "{failed}");
+        // The person puts this window's build there by hand, as they are told: the next Reconnect links.
+        installed(&h, &driver(ca_core::VERSION));
+        send.send((0, json!({"type": "remote_reconnect"}))).expect("send");
+        until(&mut rx, link_is("up")).await;
+        waited(&h, "hellos", "remote_hello");
+        send.send((0, json!({"type": "quit"}))).expect("quit");
+        task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_build_put_right_by_hand_is_taken_at_the_next_reconnect() {
+        let h = host();
+        installed(&h, &older_build());
+        // This computer has no build for the host: a build passed over would leave it with none.
+        let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
+        let (to_ui, mut rx) = broadcast::channel::<String>(256);
+        let (send, _link, task) =
+            remote(ctx, Target::parse("dev@box").expect("t"), None, None, Start::default(), to_ui, Guards::default());
+        until(&mut rx, link_is("failed")).await;
+        installed(&h, &driver(ca_core::VERSION));
+        send.send((0, json!({"type": "remote_reconnect"}))).expect("send");
+        let next = until(&mut rx, |v| link_is("up")(v) || link_is("failed")(v)).await;
+        assert_eq!(next["state"], "up", "{next}");
+        waited(&h, "hellos", "remote_hello");
         send.send((0, json!({"type": "quit"}))).expect("quit");
         task.abort();
     }
@@ -2202,6 +2262,44 @@ mod tests {
         let refused = until(&mut rx, |v| v["type"] == "refused").await;
         assert_eq!((refused["of"].as_str(), refused["key"].as_str()), (Some("compact"), Some("c1")), "{refused}");
         assert!(refused["reason"].as_str().is_some_and(|r| r.contains("The link to dev@box is down")), "{refused}");
+        assert_eq!(refused["down"], true, "{refused}");
+        // The Explorer's and Source Control's are answered in their own replies' shape, which say it where it is
+        // seen; what Source Control shows is refused with no words.
+        let asked = [
+            (
+                json!({"type": "rename", "path": "a.rs", "to": "b.rs"}),
+                json!({"type": "renamed", "path": "a.rs", "to": "b.rs"}),
+            ),
+            (
+                json!({"type": "create", "path": "n.rs", "dir": false}),
+                json!({"type": "created", "path": "n.rs", "dir": false}),
+            ),
+            (json!({"type": "delete", "path": "z.rs"}), json!({"type": "deleted", "path": "z.rs"})),
+            (
+                json!({"type": "copy", "path": "a.rs", "to": "d/a.rs"}),
+                json!({"type": "copied", "path": "a.rs", "asked": "d/a.rs"}),
+            ),
+            (
+                json!({"type": "restore_deleted", "kept": "/k/1", "to": "z.rs"}),
+                json!({"type": "restored", "kept": "/k/1", "to": "z.rs"}),
+            ),
+            (
+                json!({"type": "git_push", "repo": "", "key": "p1"}),
+                json!({"type": "git_failed", "repo": "", "of": "git_push", "key": "p1"}),
+            ),
+            (json!({"type": "git_status", "repo": ""}), json!({"type": "refused", "of": "git_status", "down": true})),
+            (
+                json!({"type": "git_fetch", "repo": "", "auto": true}),
+                json!({"type": "refused", "of": "git_fetch", "down": true}),
+            ),
+        ];
+        for (ask, reply) in asked {
+            send.send((0, ask.clone())).expect("ask");
+            let mut got = until(&mut rx, |v| v["type"] == reply["type"]).await;
+            let words = got.as_object_mut().and_then(|o| o.remove("error").or_else(|| o.remove("reason")));
+            assert!(words.is_some_and(|w| w.as_str().is_some_and(|w| w.contains("link to dev@box is down"))), "{ask}");
+            assert_eq!(got, reply, "{ask}");
+        }
         for text in ["first", "last"] {
             send.send((0, json!({"type": "backup", "path": "a.rs", "text": text}))).expect("backup");
         }
@@ -2490,6 +2588,38 @@ mod tests {
         let e = saved["error"].as_str().unwrap_or("");
         assert!(e.contains("the link to dev@box dropped before it said it was saved"), "{saved}");
         until(&mut rx, link_is("lost")).await;
+        send.send((0, json!({"type": "quit"}))).expect("quit");
+        task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_save_whose_answer_the_host_fell_behind_on_does_not_make_a_later_answered_one_said_failed() {
+        let h = host();
+        // Its `saved` of a.rs is lost (it says `behind` in its place), it answers b.rs, and drops at c.rs.
+        let body = r#"case $line in *'a.rs"'*) echo '{"type":"behind"}' ;;
+                      *'b.rs"'*) echo '{"type":"saved","path":"b.rs","modified":1}' ;;
+                      *'"type":"save"'*) exit 0 ;; esac"#;
+        installed(&h, &driver_doing(body));
+        let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
+        let (to_ui, mut rx) = broadcast::channel::<String>(256);
+        let t = Target::parse("dev@box").expect("t");
+        let (send, _link, task) = remote(ctx, t, None, None, Start::default(), to_ui, Guards::default());
+        until(&mut rx, link_is("up")).await;
+        send.send((0, json!({"type": "save", "path": "a.rs", "text": "a"}))).expect("save");
+        until(&mut rx, |v| v["type"] == "behind").await;
+        send.send((0, json!({"type": "save", "path": "b.rs", "text": "b"}))).expect("save");
+        let saved = until(&mut rx, |v| v["type"] == "saved").await;
+        assert_eq!((saved["path"].as_str(), saved["error"].is_null()), (Some("b.rs"), true), "{saved}");
+        send.send((0, json!({"type": "save", "path": "c.rs", "text": "c"}))).expect("save");
+        let mut failed = Vec::new();
+        loop {
+            let v = until(&mut rx, |v| v["type"] == "saved" || link_is("lost")(v)).await;
+            if v["type"] != "saved" {
+                break;
+            }
+            failed.push(v["path"].clone());
+        }
+        assert_eq!(failed, [json!("c.rs")], "only the save the host never answered is said failed");
         send.send((0, json!({"type": "quit"}))).expect("quit");
         task.abort();
     }

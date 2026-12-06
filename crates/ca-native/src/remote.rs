@@ -66,7 +66,79 @@ struct Remote {
     home: RwSignal<Option<String>>,
     /// The toast that says what Connect to Host… is doing, taken away when it is done.
     working: RwSignal<Option<u64>>,
+    /// The toast of the last request of the person's refused while the link is down.
+    refusal: RwSignal<Option<u64>>,
 }
+
+/// What the person asks for (a click, a key) that no part of the window answers when the window's process refuses
+/// it while the link is down (`refused{down}`): its reason is said in a toast, one at a time. The Explorer's, Source
+/// Control's and a save are answered in their own replies' shape; the window's own asks (what it shows, watches or
+/// keeps, its language servers', its completions) are let go with no words, the banner saying the link is down.
+const ASKED_BY_THE_PERSON: &[&str] = &[
+    "open",
+    "folder_open",
+    "folders_add",
+    "folders_remove",
+    "workspace_open",
+    "workspace_save_as",
+    "workspace_close",
+    "changes_accept",
+    "changes_accept_text",
+    "changes_revert",
+    "media_save",
+    "format",
+    "task_run",
+    "task_stop",
+    "run_start",
+    "debug_start",
+    "debug_stop",
+    "nb_execute",
+    "set_setting",
+    "trust_set",
+    "permission_set",
+    "hooks_trust",
+    "ext_install",
+    "ext_uninstall",
+    "ext_enable",
+    "plugin_install",
+    "plugin_remove",
+    "plugin_set",
+    "memory_remember",
+    "memory_forget",
+    "skill_new",
+    "skill_export",
+    "snippet_new",
+    "session_new",
+    "session_resume",
+    "session_fork",
+    "queue_edit",
+    "queue_cancel",
+    "queue_clear",
+    "answer",
+    "skip",
+    "stop",
+    "job_stop",
+    "stop_job",
+    "loop_add",
+    "loop_stop",
+    "checklist_tick",
+    "checklist_save",
+    "checklist_delete",
+    "schedule_save",
+    "schedule_remove",
+    "review_start",
+    "review_stop",
+    "security_review",
+    "project_new",
+    "project_set",
+    "project_put_session",
+    "project_export",
+    "provider_remove",
+    "assistant_set",
+    "feedback",
+    "test_save",
+    "vscode_import",
+];
 
 impl State for Remote {
     fn new(ui: Ui) -> Self {
@@ -79,6 +151,7 @@ impl State for Remote {
             picker: s.create_rw_signal(None),
             home: s.create_rw_signal(None),
             working: s.create_rw_signal(None),
+            refusal: s.create_rw_signal(None),
         }
     }
 }
@@ -513,6 +586,14 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
             let path = m["path"].as_str().unwrap_or("");
             toast::error(ui, &format!("Could not save {path}: {}", m["error"].as_str().unwrap_or("")));
         }
+        // A request of the person's the window's process refused while the link is down: why, where it is seen.
+        "refused" if m["down"] == true && m["of"].as_str().is_some_and(|o| ASKED_BY_THE_PERSON.contains(&o)) => {
+            if let Some(id) = me.refusal.get_untracked() {
+                toast::dismiss(ui, id);
+            }
+            let reason = m["reason"].as_str().unwrap_or("The link to the host is down.");
+            me.refusal.set(Some(toast::warning_of(reason).source("Remote - SSH").show_in(ui)));
+        }
         // What this computer could not show of the host's (a folder in the file manager, a file it has no program
         // for) is said where it is seen, not only in the status bar.
         "media_open" | "diagram_open" if me.host.with_untracked(Option::is_some) => {
@@ -596,6 +677,31 @@ mod tests {
         let refused = json!({"type": "saved", "path": "a.rs", "error": "the link to dev@box is down."});
         assert!(!take(ui, &refused, &send), "the save's own part takes it too");
         assert!(me(ui).link.get_untracked().was_up);
+    }
+
+    #[test]
+    fn a_request_of_the_person_s_refused_while_the_link_is_down_says_why_and_the_window_s_own_say_nothing() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let toasts = || toast::count(ui);
+        let down = |of: &str| {
+            json!({"type": "refused", "of": of, "reason": format!("The link to dev@box is down: ask again ({of})."),
+                   "down": true})
+        };
+        // The window's own asks: no words.
+        for of in ["ls", "stat", "watch", "state", "keep_view_state", "lsp_send", "complete", "git_status"] {
+            take(ui, &down(of), &send);
+        }
+        assert_eq!(toasts(), 0);
+        // The person's: one toast, the last one's reason in place of the one before.
+        take(ui, &down("open"), &send);
+        assert_eq!(toasts(), 1);
+        take(ui, &down("task_run"), &send);
+        assert_eq!(toasts(), 1);
+        // One the host's driver refused says it in the thread already.
+        let by_the_driver = json!({"type": "refused", "of": "open", "reason": "Not now."});
+        take(ui, &by_the_driver, &send);
+        assert_eq!(toasts(), 1);
     }
 
     #[test]

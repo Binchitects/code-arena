@@ -122,6 +122,16 @@ async fn a_probe_finds_the_code_arena_of_this_version_and_names_the_others() {
     write_program(&ours, &says_version(ca_core::VERSION));
     let p = h.ssh.probe(&target()).await.expect("probe");
     assert_eq!(p.program.as_deref(), Some(ours.display().to_string().as_str()));
+    // Its mark is of what is there: another build put at its path, of the same length, has another.
+    let mark = p.mark.clone().expect("a mark");
+    assert_eq!(h.ssh.probe(&target()).await.expect("probe").mark.as_deref(), Some(mark.as_str()));
+    let same_length = says_version(ca_core::VERSION).replace("\"$1\" = --version", "--version = \"$1\"");
+    assert_eq!(same_length.len(), says_version(ca_core::VERSION).len());
+    assert_ne!(same_length, says_version(ca_core::VERSION));
+    write_program(&ours, &same_length);
+    let other = h.ssh.probe(&target()).await.expect("probe");
+    assert_eq!(other.program, p.program);
+    assert!(other.mark.is_some() && other.mark != p.mark, "{:?} {:?}", other.mark, p.mark);
     // Every run asks nothing of the person (BatchMode) and names the host after `--`.
     for run in h.runs().lines() {
         assert!(run.contains("BatchMode=yes") && run.contains("-- dev@box"), "{run}");

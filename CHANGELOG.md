@@ -387,9 +387,10 @@ Sections used:
   of the host looking for a file of that path among its own (and copying its own in when it had one).
 - A window on a host notices a link that died unheard within 15 s through a `ControlMaster` connection of yours
   too: the host's driver says it is there every 5 s; an earlier build of this version there is refused with words
-  and this build offered in its place.
+  and this build offered in its place, and one put right there by hand is taken at the next Reconnect.
 - A window on a host makes a link that was up a while and dropped again at once; a save the drop left unanswered
-  says so, a request made while the link is down is refused, and a search left unanswered is asked again.
+  says so (and no save answered is said failed), a request made while the link is down says why it was not done,
+  and a search left unanswered is asked again.
 - Hot exit's texts of a window on a host that closes just as the link drops are kept on this computer for the
   next window on that folder.
 - A file of a host's opened here is never copied past its limit, nor waited for after a minute with nothing from
