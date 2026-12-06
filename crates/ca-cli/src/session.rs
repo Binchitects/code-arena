@@ -1115,16 +1115,27 @@ pub fn dismiss_plan_left(store: &Store, session: &str, from: &str) -> Result<(),
     store.set_plan_left_off(session, from).map_err(|e| e.to_string())
 }
 
+/// The plan an earlier session of `folder` left, taken by `session` (its own plan `own` empty): not offered again
+/// there, and the session that left it no longer offers it, since the copy `session` keeps is the plan from now on.
+pub fn take_plan_left(
+    store: &Store,
+    folder: &str,
+    session: &str,
+    own: &ca_tools::plan::Plan,
+    runs: &dyn Fn(&str) -> bool,
+) -> Result<Left, String> {
+    let left = plan_left_in(store, folder, session, own, false, runs)?;
+    store.plan_taken(&left.session, session).map_err(|e| format!("The plan left could not be taken: {e}"))?;
+    dismiss_plan_left(store, session, &left.session)?;
+    Ok(left)
+}
+
 /// `/plan resume`, `code-arena --plan`: the plan an earlier session of this folder left, carried on here; the agent is
-/// told where it stands and to see what that session changed before going on. Carried on, it is not offered again
-/// here, and the session that left it no longer offers it: this session's copy is the plan from now on.
+/// told where it stands and to see what that session changed before going on.
 pub fn resume_plan(p: &mut Prepared) -> Result<String, String> {
     let left = {
         let s = p.store.lock().map_err(|_| "The session store is not to be read now.".to_string())?;
-        let left = plan_left_in(&s, &p.folder, &p.session, &p.agent.ctx.plan.get(), false, &holder_runs)?;
-        let _ = dismiss_plan_left(&s, &p.session, &left.session);
-        let _ = s.plan_taken(&left.session, &p.session);
-        left
+        take_plan_left(&s, &p.folder, &p.session, &p.agent.ctx.plan.get(), &holder_runs)?
     };
     let (plan, updated) = (left.plan, left.updated);
     let when = chrono::DateTime::from_timestamp_millis(updated)
@@ -1890,14 +1901,19 @@ mod tests {
         let runs = |h: &str| h == "running";
         let a = store.create("/w", "m", "ask").expect("a");
         store.set_plan(&a, Some(&plan("Tidy", &["done", "doing", "todo"]))).expect("left");
-        // s carries it on (as resume_plan does) and works on, open in a running process.
+        // s carries it on and works on, open in a running process: a's row is no longer left, for s or another.
         let s = store.create("/w", "m", "ask").expect("s");
-        let l = plan_left_in(&store, "/w", &s, &own, false, &runs).expect("left");
-        dismiss_plan_left(&store, &s, &l.session).expect("dismiss");
-        store.plan_taken(&l.session, &s).expect("taken");
+        let l = take_plan_left(&store, "/w", &s, &own, &runs).expect("taken");
+        assert_eq!(l.session, a);
+        let t = store.create("/w", "m", "ask").expect("t");
+        assert!(store.plans_left("/w", &t).expect("left").is_empty(), "a's plan is s's now");
+        assert_eq!(
+            take_plan_left(&store, "/w", &s, &own, &runs).map(|l| l.session),
+            Err("No earlier session of this folder left a plan.".into()),
+            "nor taken twice"
+        );
         store.set_plan(&s, Some(&plan("Tidy", &["done", "done", "doing"]))).expect("carried");
         store.hold(&s, Some("running")).expect("hold");
-        let t = store.create("/w", "m", "ask").expect("t");
         let left = |offer: bool| plan_left_in(&store, "/w", &t, &own, offer, &runs).map(|l| l.plan.done());
         assert_eq!(left(true), Err("The plan left here is in a session open now: carry it on there.".into()));
         assert_eq!(left(false), Err("The plan left here is in a session open now: carry it on there.".into()));
