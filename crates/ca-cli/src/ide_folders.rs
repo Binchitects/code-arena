@@ -601,7 +601,8 @@ mod tests {
         let home = whole("/home/me");
         assert_eq!(workspace_path("~/w/team", Some(&home)).expect("ok"), whole("/home/me/w/team.code-workspace"));
         let named = whole("/x/a.code-workspace");
-        assert_eq!(workspace_path(&named.to_string_lossy(), None).expect("ok"), named);        assert!(workspace_path("rel", None).is_err());
+        assert_eq!(workspace_path(&named.to_string_lossy(), None).expect("ok"), named);
+        assert!(workspace_path("rel", None).is_err());
         assert!(workspace_path(" ", None).is_err());
     }
 

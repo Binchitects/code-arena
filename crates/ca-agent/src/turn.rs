@@ -2805,7 +2805,9 @@ mod tests {
                 (threshold - tools - 1_000, format!("what do the notes say? {}", "x".repeat(1_500)))
             };
             a.system = "s".repeat(system);
-            let earlier = format!("{EARLIER_PART}, messages 1 to 4, is summarized here; every message is kept.)\n\nThey said hi.");
+            let earlier = format!(
+                "{EARLIER_PART}, messages 1 to 4, is summarized here; every message is kept.)\n\nThey said hi."
+            );
             a.note(earlier.clone());
             let done = Arc::new(std::sync::Mutex::new(vec![]));
             a.recorder = Some(Box::new(Compactions(done.clone())));
