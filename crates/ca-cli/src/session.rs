@@ -393,12 +393,15 @@ fn sandbox(app: &App, ws: &Workspace) -> Result<Option<ca_tools::sandbox::Sandbo
 /// value changed, so that keeping another setting leaves a mode chosen for this session as it is. The rules the
 /// person said in the session stay, and so does a deny rule a project's file took away ([`denies_held`]) until the
 /// next session, unless the person took it away there themselves: `own` is the layer the person just kept a setting
-/// in (none: a file was read again). What to tell the person, when a change could not take effect.
+/// in (none: a file was read again). `mode_kept`: the session's mode stays as it is, whatever the file now says (one
+/// put in force while a turn ran, its file written at the turn's end: the running copies never see the file's value
+/// for a moment). What to tell the person, when a change could not take effect.
 pub fn settings_changed(
     p: &mut Prepared,
     app: &App,
     before: &ca_settings::Settings,
     own: Option<ca_settings::Layer>,
+    mode_kept: bool,
 ) -> Option<String> {
     let now = &app.settings;
     let changed = |s: &ca_settings::schema::Setting| before.value(s) != now.value(s);
@@ -420,7 +423,8 @@ pub fn settings_changed(
             ));
         }
     }
-    if changed(&schema::MODE)
+    if !mode_kept
+        && changed(&schema::MODE)
         && let Some(mode) = now.string(&schema::MODE).as_deref().and_then(Mode::parse)
     {
         set_mode(p, mode);

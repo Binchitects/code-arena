@@ -998,6 +998,20 @@ pub fn keep_setting(
     layer: ca_settings::Layer,
     language: Option<&str>,
 ) -> Result<(PathBuf, Option<String>), String> {
+    keep_setting_as(app, p, key, value, layer, language, false)
+}
+
+/// As [`keep_setting`]; `mode_kept`: the session's mode is not taken from the file (agent.mode set while a turn ran,
+/// in force since).
+fn keep_setting_as(
+    app: &mut App,
+    p: &mut Prepared,
+    key: &str,
+    value: &Value,
+    layer: ca_settings::Layer,
+    language: Option<&str>,
+    mode_kept: bool,
+) -> Result<(PathBuf, Option<String>), String> {
     let root = p.agent.ctx.workspace.root().to_path_buf();
     let Some(setting) = ca_settings::schema::find(key) else {
         return Err(format!("there is no setting {key}"));
@@ -1032,7 +1046,7 @@ pub fn keep_setting(
     })?;
     let now = files.read(&app.settings);
     let before = std::mem::replace(&mut app.settings, now);
-    Ok((file, session::settings_changed(p, app, &before, Some(layer))))
+    Ok((file, session::settings_changed(p, app, &before, Some(layer), mode_kept)))
 }
 
 /// The colour theme chosen (`workbench.colorTheme`; empty: the system's light or dark).
@@ -1404,10 +1418,10 @@ async fn own_idle(m: &Value, p: &mut Prepared, app: &mut App, sh: &Shared) -> Ow
                 _ => ca_settings::Layer::User,
             };
             // agent.mode set while the turn ran was in force at once, and the mode may have changed again since (the
-            // pill): writing the file now does not take the session's mode back. A write that fails takes back the
-            // mode it put in force, unless another was chosen since.
+            // pill): writing the file now does not take the session's mode back, not even for a moment. A write that
+            // fails takes back the mode it put in force, unless another was chosen since.
             let live = m[MODE_LIVE].as_str().map(|set| (set.to_string(), p.agent.policy.mode()));
-            let kept = keep_setting(app, p, key, &m["value"], layer, m["lang"].as_str());
+            let kept = keep_setting_as(app, p, key, &m["value"], layer, m["lang"].as_str(), live.is_some());
             if let Some((set, now)) = live {
                 let was = m[MODE_WAS].as_str().and_then(ca_agent::Mode::parse);
                 let mode = match was {
