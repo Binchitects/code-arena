@@ -21,7 +21,11 @@ os.makedirs(fake+"/.ssh"); open(fake+"/.ssh/id_test","w").write("SECRET-KEY-TEXT
 env=dict(os.environ,HOME=fake,CODE_ARENA_HOME=home,ARENA_URL="https://arena.example",ARENA_API_KEY="sk-test-only",ARENA_GATEWAY_URL=f"http://127.0.0.1:{srv.server_port}",ARENA_MODEL="qwen",NO_PROXY="127.0.0.1")
 answers[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]=answers[0]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"].replace("OUT",out_dir)
 r=subprocess.run([sys.argv[1],"-p","x","--mode","yolo","-C",work],env=env,capture_output=True,text=True,timeout=60)
-res=seen[1]["messages"][3]["content"]
+# The command's result: the last tool message of the second request (what comes before it is the model's to see, and
+# the session's notes may be among it).
+res=next((m["content"] for m in reversed(seen[1]["messages"]) if m.get("role")=="tool" and isinstance(m.get("content"),str)), None)
+if res is None:
+    print("FAIL: no tool result in the second request:", json.dumps(seen[1]["messages"])[:2000]); sys.exit(1)
 ok = "SECRET" not in res and "done" in res and os.path.exists(work+"/made.txt") and not os.path.exists(out_dir+"/escaped.txt")
 import shutil
 shutil.rmtree(out_dir, ignore_errors=True)

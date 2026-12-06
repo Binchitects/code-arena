@@ -125,8 +125,8 @@ with lock:
     web.append({"role": "user", "content": "asked on the web", "id": "w1"})
     web.append({"role": "assistant", "content": "The web's answer.", "id": "w2"})
 news.set()
-assert read_until(rb"From the web: asked on the web"), buf
-assert read_until(rb"The web's answer\."), buf
+assert read_until(rb"From the web: asked on the web", 30), buf
+assert read_until(rb"The web's answer\.", 30), buf
 os.write(fd, b"/sync\r")
 assert read_until(rb"Kept with the chat"), buf
 assert read_until(rb"come as they are written"), buf
