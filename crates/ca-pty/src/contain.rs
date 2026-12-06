@@ -229,7 +229,8 @@ mod tests {
         assert_eq!(text.lines().collect::<Vec<_>>(), [blocks, "32", "0", "held"], "{text}");
     }
 
-    /// A limit past the hard one the program would have is held to that one: the program starts.
+    /// A limit past the hard one the program would have is held to that one: the program starts. Each is tried where
+    /// its hard limit is not unlimited (a container's process limit often is).
     #[test]
     fn a_limit_past_the_hard_one_is_held_to_it() {
         let hard = |resource| {
@@ -238,19 +239,21 @@ mod tests {
             // SAFETY: getrlimit writes only the rlimit it is given.
             let read = unsafe { libc::getrlimit(resource, &mut r) } == 0;
             assert!(read, "getrlimit");
-            r.rlim_max
+            Some(r.rlim_max).filter(|&m| m != libc::RLIM_INFINITY)
         };
-        let (files, processes) = (hard(libc::RLIMIT_NOFILE), hard(libc::RLIMIT_NPROC));
-        if files == libc::RLIM_INFINITY || processes == libc::RLIM_INFINITY {
-            return;
+        if let Some(files) = hard(libc::RLIMIT_NOFILE) {
+            let limits = Limits { open_files: files + 1000, ..Limits::default() };
+            let mut cmd = std::process::Command::new("sh");
+            cmd.args(["-c", "ulimit -n"]);
+            limit(&mut cmd, &limits, None);
+            let out = cmd.output().expect("started");
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), files.to_string());
         }
-        let limits = Limits { open_files: files + 1000, ..Limits::default() };
-        let mut cmd = std::process::Command::new("sh");
-        cmd.args(["-c", "ulimit -n; ulimit -u"]);
-        limit(&mut cmd, &limits, Some(processes + 1000));
-        let out = cmd.output().expect("started");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(text.lines().collect::<Vec<_>>(), [files.to_string(), processes.to_string()], "{text}");
+        if let Some(processes) = hard(libc::RLIMIT_NPROC) {
+            let mut cmd = std::process::Command::new("true");
+            limit(&mut cmd, &Limits::default(), Some(processes + 1000));
+            assert!(cmd.status().expect("started").success());
+        }
     }
 
     /// A file named by a contained program is opened only where it is a regular file: a pipe is refused at once

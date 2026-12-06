@@ -387,6 +387,8 @@ Sections used:
   and its memory are asked together) and one for its chat, and a session started while it was out of reach sends
   its chat once Arena answers instead of taking it for one that does not keep chats.
 - Windows: what a `run_code` program prints reaches the model with LF line ends, not CR LF.
+- A safe `run_code` starts where the system's hard limit is below one of its own (on macOS, the person's
+  processes and the run's 64 past their process limit): it is held to the system's.
 - Windows: `browser_open` opens a bare path (`C:\…`) as a file, and finds a server on 127.0.0.1 asked for as
   `localhost`.
 - macOS: `browser_press` with Meta+A, C, X, V and Z selects, copies, cuts, pastes and undoes in the page; Control
