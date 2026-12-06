@@ -421,6 +421,19 @@ pub fn anthropic_body(body: &Value, model: &str, thinking: &crate::Thinking) -> 
             c.push(json!({"type": "text", "text": "(nothing)"}));
         }
     }
+    // Rolling cache marks: the last message (what the next request extends) and the user message before it (what
+    // this one's request extended), so a step re-reads the conversation from the cache, not at full price. With the
+    // system block's, three of the four marks a request may carry.
+    let last = messages.len().checked_sub(1);
+    let before =
+        last.and_then(|l| messages.iter().take(l).rposition(|m| m.get("role").and_then(Value::as_str) == Some("user")));
+    for at in [last, before].into_iter().flatten() {
+        if let Some(Value::Array(c)) = messages[at].get_mut("content")
+            && let Some(Value::Object(block)) = c.last_mut()
+        {
+            block.insert("cache_control".into(), json!({"type": "ephemeral"}));
+        }
+    }
     let max = body["max_tokens"].as_u64().unwrap_or(16_000);
     let mut req = json!({"model": model, "max_tokens": max, "messages": messages, "stream": true});
     if !system.is_empty() {
@@ -783,6 +796,71 @@ mod tests {
         assert_eq!(a["max_tokens"], 10240);
     }
 
+    /// The indexes of the messages that carry a mark on their last block, and how many marks the request has.
+    fn marked(a: &Value) -> (Vec<usize>, usize) {
+        let ms = a["messages"].as_array().expect("messages");
+        let at = ms
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                m["content"].as_array().and_then(|c| c.last()).is_some_and(|b| b.get("cache_control").is_some())
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let total = serde_json::to_string(a).expect("json").matches("cache_control").count();
+        (at, total)
+    }
+
+    #[test]
+    fn the_last_message_and_the_user_message_before_it_carry_cache_marks_beside_the_system_block() {
+        let call = |id: &str| json!({"role": "assistant", "content": "", "tool_calls": [{"id": id, "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]});
+        let body = json!({"messages": [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "task"},
+            call("c1"),
+            {"role": "tool", "tool_call_id": "c1", "content": "one"},
+            call("c2"),
+            {"role": "tool", "tool_call_id": "c2", "content": "two"},
+            call("c3"),
+            {"role": "tool", "tool_call_id": "c3", "content": "three"}
+        ], "tools": [{"type": "function", "function": {"name": "read_file", "description": "Reads", "parameters": {"type": "object"}}}]});
+        let a = anthropic_body(&body, "m", &Thinking::Default);
+        // user(task), assistant, user(one), assistant, user(two), assistant, user(three): the last, and the user before.
+        assert_eq!(a["messages"].as_array().expect("messages").len(), 7);
+        assert_eq!(marked(&a), (vec![4, 6], 3));
+        assert_eq!(a["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(a["messages"][6]["content"][0]["cache_control"], json!({"type": "ephemeral"}));
+        assert!(a["tools"][0].get("cache_control").is_none());
+        // Only what carries the mark changed: without the marks the body is the one a request had before.
+        let mut plain = a.clone();
+        for m in plain["messages"].as_array_mut().expect("messages") {
+            for b in m["content"].as_array_mut().expect("content") {
+                b.as_object_mut().expect("block").remove("cache_control");
+            }
+        }
+        assert_eq!(plain["messages"][6]["content"][0]["content"], "three");
+        // A conversation ending on the assistant marks it and the user message before it.
+        let mut ends = body.clone();
+        ends["messages"].as_array_mut().expect("messages").push(json!({"role": "assistant", "content": "done"}));
+        assert_eq!(marked(&anthropic_body(&ends, "m", &Thinking::Default)), (vec![6, 7], 3));
+        // One message: marked once, with the system's mark: two.
+        let one = json!({"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "hi"}]});
+        assert_eq!(marked(&anthropic_body(&one, "m", &Thinking::Default)), (vec![0], 2));
+        // No system: the messages' marks alone. Never more than four.
+        let bare = json!({"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"}]});
+        assert_eq!(marked(&anthropic_body(&bare, "m", &Thinking::Default)), (vec![0, 2], 2));
+        assert!(marked(&a).1 <= 4);
+        // The OpenAI-kind paths are not touched by this: their own tests above hold their marks.
+    }
+
+    #[test]
+    fn anthropics_usage_still_reads_cache_reads_beside_the_marks() {
+        let mut s = AnthropicStream::default();
+        s.read(r#"{"type":"message_start","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":900,"cache_creation_input_tokens":40}}}"#)
+            .expect("read");
+        assert_eq!(s.cached, 900);
+    }
+
     #[test]
     fn a_picture_goes_to_anthropic_as_an_image_block_after_the_words() {
         let body = json!({"messages": [{"role": "user", "content": [
@@ -794,7 +872,7 @@ mod tests {
         assert_eq!(c[0]["text"], "what is this?");
         assert_eq!(
             c[1],
-            json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}})
+            json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}, "cache_control": {"type": "ephemeral"}})
         );
     }
 
