@@ -19,6 +19,16 @@ const HOOK_WORDS: usize = 4_000;
 const HOOK_KEPT: usize = 512 * 1024;
 /// Times in a row an answer cut at the output limit, or by a dropped stream, is carried on.
 const CARRY_ON: usize = 8;
+/// Used results are condensed only once the request is past this share of the threshold (percent).
+const CONDENSE_FROM: u64 = 60;
+/// A turn's results are cleared until the request is under this share of the threshold (percent), if that frees at
+/// least a tenth of the window; the newest three results and a quarter of the window are kept, and so is what the
+/// last five steps wrote.
+const CLEAR_TO: u64 = 85;
+const CLEAR_AT_LEAST: u64 = 10;
+const KEEP_RESULTS: usize = 3;
+const KEEP_OF_WINDOW: u64 = 25;
+const WRITTEN_STEPS: usize = 5;
 
 /// How the note of a compaction's summary begins (the session's own, read back, says which messages it covers).
 pub const EARLIER_PART: &str = "(Code Arena: the earlier part of this conversation";
@@ -897,9 +907,13 @@ impl Agent {
     }
 
     /// Results the model has used (two answers or more have followed them) go to it condensed from now on: their
-    /// key lines and the handle that reads them whole. A pass that would free little waits, so the start of the
-    /// requests the engine has cached does not change for a little.
+    /// key lines and the handle that reads them whole. Only under pressure (the request past three fifths of where
+    /// it compacts: a window with room keeps what it sent, and the engine's cache with it), and a pass that would
+    /// free little waits, so the start of the requests the engine has cached does not change for a little.
     fn condense_used_results(&mut self) {
+        if self.context_used() * 100 <= self.window.threshold() * CONDENSE_FROM {
+            return;
+        }
         let mut answers_after = 0;
         let mut candidates = Vec::new();
         for i in (0..self.history.len()).rev() {
@@ -915,7 +929,15 @@ impl Agent {
             }
         }
         let freed: usize = candidates.iter().map(|&i| self.history[i].content.len()).sum();
-        if freed < 6_000 {
+        // Each pass rewrites the request from its first result on, which the engine's cache then reads again: in
+        // the room above 85% of the threshold a pass waits for a tenth of the window to free, below it for 6,000
+        // characters.
+        let batch = if self.context_used() * 100 > self.window.threshold() * CLEAR_TO {
+            6_000
+        } else {
+            ((self.window.size / 10) as f64 * self.window.chars_per_token) as usize
+        };
+        if freed < batch.max(6_000) {
             return;
         }
         for i in candidates {
@@ -984,6 +1006,17 @@ impl Agent {
                 return;
             }
         }
+        // Inside one long turn, which is where an agent's run is spent: its older results go before any summary.
+        let freed = self.clear_turn_results();
+        if freed > 0 {
+            events.notice(&format!(
+                "Cleared this turn's older tool results (~{} tokens) to make room.",
+                self.window.tokens(freed)
+            ));
+            if !force && self.context_used() <= self.window.threshold() {
+                return;
+            }
+        }
         // A compaction that left the request over the threshold (a prefix that cannot shrink): the next waits for
         // the request to grow.
         if !force && !pressure.may_compact(&self.window, self.context_used()) {
@@ -1033,6 +1066,80 @@ impl Agent {
                 freed += full.len().saturating_sub(line.len());
                 self.history[i].content = line;
             }
+        }
+        freed
+    }
+
+    /// The turn's own results cleared, the newest of those that may go first (the older start of the request, which
+    /// the engine has cached, stays as it was), until the request is under [`CLEAR_TO`] percent of the threshold.
+    /// Kept: the newest [`KEEP_RESULTS`] results and a [`KEEP_OF_WINDOW`] percent share of the window, and the
+    /// results of the files the last [`WRITTEN_STEPS`] steps wrote. A pass that would free less than a tenth of the
+    /// window does nothing. Gives the characters freed.
+    fn clear_turn_results(&mut self) -> usize {
+        let used = self.context_used();
+        let target = self.window.threshold() * CLEAR_TO / 100;
+        if used <= target {
+            return 0;
+        }
+        // The newest results and share of the window, from the end.
+        let tail_chars = (self.window.size * KEEP_OF_WINDOW / 100) as f64 * self.window.chars_per_token;
+        let (mut results, mut chars, mut kept_from) = (0, 0usize, self.history.len());
+        for i in (0..self.history.len()).rev() {
+            if results >= KEEP_RESULTS && chars as f64 >= tail_chars {
+                break;
+            }
+            chars += context::message_chars(&self.history[i]);
+            results += usize::from(self.history[i].role == ca_llm::Role::Tool);
+            kept_from = i;
+        }
+        // The files the last steps wrote, and the calls that name them.
+        let mut written = std::collections::HashSet::new();
+        let last_steps = self
+            .history
+            .iter()
+            .rev()
+            .filter(|m| m.role == ca_llm::Role::Assistant && !m.tool_calls.is_empty())
+            .take(WRITTEN_STEPS);
+        for m in last_steps {
+            for c in m.tool_calls.iter().filter(|c| matches!(c.name.as_str(), "write_file" | "edit_file")) {
+                if let Some(p) = call_path(&c.arguments) {
+                    written.insert(p);
+                }
+            }
+        }
+        let mut paths_of: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+        for c in self.history.iter().flat_map(|m| m.tool_calls.iter()) {
+            if let Some(p) = call_path(&c.arguments) {
+                paths_of.insert(c.id.as_str(), p);
+            }
+        }
+        let mut pick = Vec::new();
+        let mut would_free = 0usize;
+        for i in (0..kept_from).rev() {
+            let m = &self.history[i];
+            if m.role != ca_llm::Role::Tool || m.content.len() <= 1_000 || m.content.starts_with(context::CLEARED) {
+                continue;
+            }
+            if m.tool_call_id.as_deref().and_then(|id| paths_of.get(id)).is_some_and(|p| written.contains(p)) {
+                continue;
+            }
+            let freed = m.content.len().saturating_sub(context::cleared(m.content.len(), Some("r999")).len());
+            pick.push(i);
+            would_free += freed;
+            if used.saturating_sub(self.window.tokens(would_free)) <= target {
+                break;
+            }
+        }
+        if self.window.tokens(would_free) * 100 < self.window.size * CLEAR_AT_LEAST {
+            return 0;
+        }
+        let mut freed = 0;
+        for i in pick {
+            let full = std::mem::take(&mut self.history[i].content);
+            let (handle, _) = self.handle_for(&full);
+            let line = context::cleared(full.len(), handle.as_deref());
+            freed += full.len().saturating_sub(line.len());
+            self.history[i].content = line;
         }
         freed
     }
@@ -1908,6 +2015,12 @@ impl Agent {
         }
         self.add(Message::tool(call.id.clone(), text), false);
     }
+}
+
+/// The path a call's arguments name (`path` or `file_path`).
+fn call_path(arguments: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(arguments).ok()?;
+    ["path", "file_path"].iter().find_map(|k| v.get(k).and_then(Value::as_str)).map(str::to_string)
 }
 
 /// What each of `n` reads that run together may give, within one result budget and a half in all.
@@ -4358,5 +4471,92 @@ mod tests {
         let o = a.run_code("c2", &serde_json::json!({"code": "print(2)", "safe": true}), &mut Quiet).await;
         assert!(o.text.starts_with("(Its scratch folder had grown past its 8 MiB (20 MiB)"), "{}", o.text);
         assert!(o.text.contains("\n2\n"), "{}", o.text);
+    }
+
+    /// A step of the turn: an answer that calls `name` on `path`, and its result of `chars` characters.
+    fn step_of(a: &mut Agent, n: usize, name: &str, path: &str, chars: usize) {
+        let mut m = Message::assistant("");
+        m.tool_calls =
+            vec![ToolCall { id: format!("k{n}"), name: name.into(), arguments: format!(r#"{{"path": "{path}"}}"#) }];
+        a.history.push(m);
+        a.history.push(Message::tool(format!("k{n}"), format!("{n}:{}", "r".repeat(chars - 3))));
+        a.sync_notes();
+    }
+
+    fn cleared_at(a: &Agent) -> Vec<usize> {
+        (0..a.history.len()).filter(|&i| a.history[i].content.starts_with(context::CLEARED)).collect()
+    }
+
+    #[tokio::test]
+    async fn a_turns_older_results_are_cleared_newest_first_down_to_under_85_percent_and_the_tail_stays() {
+        let (_s, mut a, _d, _) = agent(vec![], Mode::Ask).await;
+        a.aside = Some(Box::new(Kept(Arc::new(std::sync::Mutex::new(vec![])))));
+        a.window = Window::new(Some(32_768), Some(4_096), Some(80), 25);
+        a.history.push(Message::user("read everything"));
+        a.sync_notes();
+        for n in 0..24 {
+            step_of(&mut a, n, "read_file", &format!("f{n}.rs"), 6_000);
+        }
+        let (threshold, before) = (a.window.threshold(), a.context_used());
+        assert!(before > threshold, "{before} past {threshold}");
+        let freed = a.clear_turn_results();
+        let after = a.context_used();
+        assert!(freed > 0 && after <= threshold * 85 / 100, "{before} -> {after}, 85% is {}", threshold * 85 / 100);
+        let cleared = cleared_at(&a);
+        // Results are at 2, 4, 6 ...: the newest of those that may go are cleared first, the oldest stay as they were.
+        assert!(!cleared.is_empty() && cleared.iter().all(|i| i % 2 == 0));
+        let (first, last) = (*cleared.first().expect("some"), *cleared.last().expect("some"));
+        assert_eq!(cleared.len(), (last - first) / 2 + 1, "one run of them, no gap: {cleared:?}");
+        assert!(first > 2 && !a.history[2].content.starts_with(context::CLEARED), "the oldest stay: {first}");
+        // The newest three results and a quarter of the window (about 28,600 characters: five of them) are kept.
+        let results = 24 * 2;
+        assert!(last + 2 * 5 <= results + 1, "the tail is kept: last cleared {last} of {results}");
+        assert!(a.history[results - 6..].iter().all(|m| !m.content.starts_with(context::CLEARED)));
+        // What is cleared names its handle.
+        assert!(a.history[last].content.contains("read_result"), "{}", a.history[last].content);
+        // Under 85% already: nothing more.
+        assert_eq!(a.clear_turn_results(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_pass_that_would_free_under_a_tenth_of_the_window_does_nothing() {
+        let (_s, mut a, _d, _) = agent(vec![], Mode::Ask).await;
+        a.window = Window::new(Some(32_768), Some(4_096), Some(80), 25);
+        a.history.push(Message::user("read"));
+        a.sync_notes();
+        let target = a.window.threshold() * 85 / 100;
+        let mut n = 0;
+        // Results until the request is just past the 85%, by 1,500 characters at most.
+        while a.context_used() <= target {
+            step_of(&mut a, n, "read_file", &format!("f{n}.rs"), 1_500);
+            n += 1;
+        }
+        let over = a.context_used() - target;
+        assert!(over < 1_000, "{over}");
+        let before = a.history.clone();
+        assert_eq!(a.clear_turn_results(), 0, "a few results would free less than a tenth of the window");
+        assert_eq!(a.history, before);
+    }
+
+    #[tokio::test]
+    async fn the_result_of_a_file_written_in_the_last_five_steps_is_not_cleared() {
+        let (_s, mut a, _d, _) = agent(vec![], Mode::Ask).await;
+        a.window = Window::new(Some(32_768), Some(4_096), Some(80), 25);
+        a.history.push(Message::user("fix a.rs"));
+        a.sync_notes();
+        // Forty steps of reads, a.rs read at the tenth; it is edited at the thirty-eighth.
+        for n in 0..40 {
+            match n {
+                10 => step_of(&mut a, n, "read_file", "a.rs", 6_000),
+                37 => step_of(&mut a, n, "edit_file", "a.rs", 40),
+                _ => step_of(&mut a, n, "read_file", &format!("f{n}.rs"), 6_000),
+            }
+        }
+        assert!(a.context_used() > a.window.threshold());
+        assert!(a.clear_turn_results() > 0);
+        // Step n's result is the message 2 + 2n.
+        let cleared = cleared_at(&a);
+        assert!(cleared.contains(&24) && cleared.contains(&26), "its neighbours go: {cleared:?}");
+        assert!(!cleared.contains(&22), "a.rs, edited in the last five steps, stays as it was read");
     }
 }
