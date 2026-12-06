@@ -998,7 +998,8 @@ pub enum Over {
     /// files are not Code Arena's to read.
     Hid,
     /// A folder in its scratch folder could not be listed, or what it lists looked at: the run took away their
-    /// permissions, or nested them deeper than a path can name, so what they hold could not be counted.
+    /// permissions, or nested them deeper than a path can name, or every look at it failed [`UNSEEN_LOOKS`] times in
+    /// a row (a run can make it so, swapping a folder for a link that loops), so what they hold could not be counted.
     Closed,
 }
 
@@ -1007,7 +1008,8 @@ pub enum Over {
 /// files deleted (or never named: `memfd`), added up; once past the most, or once a living process of it hides
 /// what it holds open (whichever it is: one that hands what it holds to a child and ends is no other), the
 /// interpreter is stopped whole. A look that fails for another reason than the run's ([`Unseen::Failed`]) is
-/// skipped, [`UNSEEN_LOOKS`] of them in a row at most. Its task ends with the interpreter.
+/// skipped, [`UNSEEN_LOOKS`] of them in a row at most, though not for a process that hides what it holds
+/// ([`looked_over`]). Its task ends with the interpreter.
 struct Watch {
     task: tokio::task::JoinHandle<()>,
     /// Why it was stopped; `None` while it is not.
@@ -2079,7 +2081,8 @@ impl Agent {
                     }
                     Over::Hid => "One of its processes had hidden from Code Arena what it held open".to_string(),
                     Over::Closed => "A folder in its scratch folder could not be looked at by Code Arena (its \
-                                     permissions taken away, or nested deeper than a path can name)"
+                                     permissions taken away, nested deeper than a path can name, or every look at \
+                                     it failing)"
                         .to_string(),
                 };
                 anew = format!(
@@ -2208,7 +2211,7 @@ impl Agent {
                 emptied_or_not(emptied)
             )),
             Some(Over::Closed) => text.push_str(&format!(
-                "\n[a folder in its scratch folder could not be looked at by Code Arena (it took away its permissions, or nested it deeper than a path can name), so what it held could not be counted: the interpreter was stopped and {}]",
+                "\n[a folder in its scratch folder could not be looked at by Code Arena (it took away its permissions, nested it deeper than a path can name, or kept every look at it failing), so what it held could not be counted: the interpreter was stopped and {}]",
                 emptied_or_not(emptied)
             )),
             None => {}
