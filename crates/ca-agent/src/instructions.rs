@@ -74,6 +74,9 @@ fn first_of(paths: &[PathBuf]) -> Option<Instruction> {
     })
 }
 
+/// The rule for a run nobody can answer (`-p`).
+const HEADLESS: &str = "- Nobody can answer a question in this run: do the task as asked, and end with the answer.\n";
+
 /// What the model is told of where it works.
 #[derive(Debug, Clone)]
 pub struct Environment {
@@ -98,7 +101,7 @@ pub fn system_prompt(
     skills: Option<&str>,
     remembered: &str,
 ) -> String {
-    let coding = String::from(
+    let mut coding = String::from(
         "You are Code Arena, Farzan Arena's coding agent. You work in the person's project on their machine: you read and change \
 its code, and run commands, with the tools given.\n\n\
 How to work:\n\
@@ -108,8 +111,14 @@ only for new files or a whole rewrite.\n\
 - Check your work: run the project's tests or build with run_shell when there are some, and say what you ran and what it gave.\n\
 - Calls that only read can go together in one answer; calls that change things run in the order given.\n\
 - When a tool is refused, do not try to get around it: say what you would have done, or find another way.\n\
-- Cite code as path:line. Be brief: say what you did and what is left, not every step.\n\n\
-Task management:\n\
+- Cite code as path:line. Be brief: say what you did and what is left, not every step.\n",
+    );
+    // A run nobody can answer: a rule of how to work, in that list.
+    if !env.interactive {
+        coding.push_str(HEADLESS);
+    }
+    coding.push_str(
+        "\nTask management:\n\
 - For work of several steps, keep a plan with the plan tool: a few steps in order, each saying what done means.\n\
 - Keep it current as you work: one step doing at a time; mark each step done as you finish it (steps that finish \
 together in one call); change the plan when the approach changes.\n\
@@ -117,15 +126,19 @@ together in one call); change the plan when the approach changes.\n\
     );
     let mut s = match style.filter(|st| !st.text.is_empty()) {
         Some(st) if st.keep_coding => format!("{coding}\n# Output style: {}\n{}\n", st.name, st.text),
-        Some(st) => format!(
-            "You are Code Arena, an agent in the person's project on their machine, with the tools given.\n\n# Output style: {}\n{}\n",
-            st.name, st.text
-        ),
+        // In the coding instructions' place, the output style's text: the line said after it.
+        Some(st) => {
+            let mut s = format!(
+                "You are Code Arena, an agent in the person's project on their machine, with the tools given.\n\n# Output style: {}\n{}\n",
+                st.name, st.text
+            );
+            if !env.interactive {
+                s.push_str(HEADLESS);
+            }
+            s
+        }
         None => coding,
     };
-    if !env.interactive {
-        s.push_str("- Nobody can answer a question in this run: do the task as asked, and end with the answer.\n");
-    }
     for i in instructions {
         s.push_str(&format!("\n<instructions from=\"{}\">\n{}\n", i.path.display(), i.text.trim_end()));
         if i.cut {
@@ -220,6 +233,9 @@ mod tests {
         assert!(s.contains("Nobody can answer"));
         // From what changes least to what changes most: the instructions, the skills, the memory, then where it is.
         let at = |part: &str| s.find(part).unwrap_or_else(|| panic!("{part} in {s}"));
+        // A rule of how to work, not of keeping the plan.
+        assert!(at("- Cite code as path:line") < at("Nobody can answer"));
+        assert!(at("Nobody can answer") < at("Task management:"));
         assert!(at("Nobody can answer") < at("<instructions from"));
         assert!(at("</instructions>") < at("Skills: ways") && at("- release") < at("<memory>"));
         assert!(at("</memory>") < at("<environment>"));
