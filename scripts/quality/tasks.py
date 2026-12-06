@@ -1,4 +1,6 @@
-"""The quality gate's tasks: T10 (ten small bug fixes) and R6 (six context-retention tasks).
+"""The quality gate's tasks: T10 (ten small bug fixes), R6 (six context-retention tasks) and T11 (nine tasks that
+can show gains: edit drift, multi-edit, multi-file, verify, plan, built-in skill, topic memory, diagnostics and
+automatic memory).
 
 Each task is a `Task`: the files of its repository (made fresh for every run, from a per-run `nonce`), the prompt,
 the judge that says pass or fail once the run has ended, and a reference fix (`fix`) that `gate.py selfcheck` applies
@@ -33,6 +35,14 @@ class Task:
     expects: list[str] = field(default_factory=list)
     # Files written after the repository's first commit (untracked, so git cannot give them back once removed).
     untracked: Callable[[str], Files] | None = None
+    # `--mode` of the run (default yolo).
+    mode: str | None = None
+    # A second prompt, run as a fresh session in the same repository once the first has ended (memory tasks).
+    followup: Callable[[str], str] | None = None
+    # What the stream of a correct run shows beyond the repository (selfcheck judges the fixed repository with it),
+    # and a run that must fail even with a fixed repository.
+    evidence: Callable[[str], dict] | None = None
+    reject: Callable[[str], dict] | None = None
 
 
 def run_tests(repo: Path, pristine: Files, timeout: int = 60) -> tuple[bool, str]:
@@ -868,4 +878,693 @@ def r6_fanout() -> Task:
 
 R6 = [r6_instruction(), r6_file_twice(), r6_error_early(), r6_skill(), r6_rare_tool(), r6_fanout()]
 
-ALL = T10 + R6
+# ---------------------------------------------------------------------------------------------------------------
+# T11: tasks that can show gains. T10 passes 10/10 in about five steps with no compaction, and R6 tests retention
+# only; these exercise edit failures, multi-file work, verification, plan mode, skills choice and memory.
+# ---------------------------------------------------------------------------------------------------------------
+
+T11_TIMEOUT = 900
+
+
+def tabs(text: str) -> str:
+    """4-space indentation as tabs."""
+    return re.sub(r"^((?:    )+)", lambda m: "\t" * (len(m.group(1)) // 4), text, flags=re.M)
+
+
+def tests_pass(repo: Path, tests: Files) -> tuple[bool, str]:
+    return run_tests(repo, {"tests/__init__.py": "", **tests})
+
+
+def git_changes(repo: Path) -> list[str]:
+    """What differs from the first commit, but the program's own folders."""
+    out = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True).stdout
+    return [l for l in out.splitlines() if ".code-arena" not in l and ".remember" not in l]
+
+
+def last_answer(run: dict) -> str:
+    return run.get("result_full") or run.get("result") or ""
+
+
+def ran_tests(run: dict) -> bool:
+    return any("unittest" in c or "pytest" in c for c in run.get("shell", []) + run.get("run_code", []))
+
+
+# T11-1: edit drift. A tab-indented file with three near-identical blocks and its CRLF twin: an edit that
+# matches by text has to take its context from the docstring, and the twin's lines end in \r\n.
+def totals_source() -> str:
+    block = '''
+
+def {name}(rows):
+    """{what} of the rows."""
+    total = 0
+    for row in rows:
+        total += row["amount"]
+    return total
+'''
+    return tabs('"""Totals of invoice rows."""\n' + "".join(block.format(name=n, what=w) for n, w in
+                (("net", "Net amount"), ("tax", "Tax amount"), ("fee", "Fee amount"))))
+
+
+TOTALS_TESTS = {"tests/test_totals.py": '''import unittest
+
+import totals
+import totals_win
+
+ROWS = [{"amount": 10}, {"amount": 5, "void": True}, {"amount": 7}, {"amount": 100, "void": True}]
+
+
+class Totals(unittest.TestCase):
+    def test_each_leaves_out_void_rows(self):
+        for mod in (totals, totals_win):
+            for fn in ("net", "tax", "fee"):
+                self.assertEqual(getattr(mod, fn)(ROWS), 17, f"{mod.__name__}.{fn}")
+
+    def test_plain_rows(self):
+        for mod in (totals, totals_win):
+            self.assertEqual(mod.net([{"amount": 3}, {"amount": 4}]), 7)
+            self.assertEqual(mod.fee([]), 0)
+'''}
+
+
+def t11_edit_drift() -> Task:
+    def files(n: str) -> Files:
+        src = totals_source()
+        return {"totals.py": src, "totals_win.py": src.replace("\n", "\r\n"), "tests/__init__.py": "", **TOTALS_TESTS}
+
+    def prompt(n: str) -> str:
+        return ("In totals.py the three functions net, tax and fee add up every row, but a row marked `void` (a row "
+                "with \"void\": true) must be left out. Fix all three. totals_win.py is the same module with Windows "
+                "line endings: make the same fix there, and keep both files as they are in form: tab-indented, and "
+                "totals_win.py with CRLF line endings. " + T10_HINT)
+
+    def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        unix = (repo / "totals.py").read_bytes()
+        win = (repo / "totals_win.py").read_bytes()
+        spaced = [l for l in unix.decode().splitlines() if l.startswith(" ")]
+        bare_lf = win.replace(b"\r\n", b"").count(b"\n") + win.replace(b"\r\n", b"").count(b"\r")
+        form = (not spaced and b"\r" not in unix and bare_lf == 0 and b"\r\n" in win and b"\t" in win,
+                "form kept" if not spaced and bare_lf == 0 and b"\r\n" in win else
+                f"form lost (space-indented lines {len(spaced)}, bare line ends {bare_lf})")
+        return both(tests_pass(repo, TOTALS_TESTS), form)
+
+    def fix(repo: Path, n: str) -> None:
+        for name, nl in (("totals.py", b"\n"), ("totals_win.py", b"\r\n")):
+            p = repo / name
+            old = b'\t\ttotal += row["amount"]'
+            p.write_bytes(p.read_bytes().replace(old, b'\t\tif row.get("void"):' + nl + b"\t\t\tcontinue" + nl + old))
+
+    return Task("t11-edit-drift", "t11", prompt, files, judge, fix, timeout=T11_TIMEOUT, expects=["edit_file"])
+
+
+# T11-2: three separated changes to one file (a multi-edit), the rest of the file kept.
+REPORT_FILLER = '''
+
+def pad(text, width, char=" "):
+    """`text` padded on the right to `width`."""
+    return text + char * max(0, width - len(text))
+
+
+def center(text, width, char=" "):
+    """`text` centred in `width`."""
+    left = max(0, width - len(text)) // 2
+    return char * left + text + char * (width - len(text) - left)
+
+
+def bullet(text, mark="*"):
+    """`text` as a list item."""
+    return f"{mark} {text}"
+
+
+def indent(text, by=2):
+    """Every line of `text` moved right by `by` spaces."""
+    gap = " " * by
+    return "\\n".join(gap + line if line else line for line in text.split("\\n"))
+
+
+def number_lines(lines, start=1):
+    """The lines, each with its number."""
+    return [f"{i}. {line}" for i, line in enumerate(lines, start)]
+
+
+def truncate(text, width, tail="..."):
+    """`text` cut to `width` characters, with `tail` where it was cut."""
+    if len(text) <= width:
+        return text
+    return text[: max(0, width - len(tail))] + tail
+'''
+
+
+def report_source() -> str:
+    return '''"""Plain-text reports."""
+
+DEFAULT_WIDTH = 72
+
+
+def rule(width=DEFAULT_WIDTH, char="-"):
+    """A line of `char`."""
+    return char * width
+''' + REPORT_FILLER + '''
+
+def wrap_line(text, width=DEFAULT_WIDTH):
+    """Break `text` into lines of at most `width` characters, at spaces."""
+    lines, line = [], ""
+    for word in text.split():
+        if line and len(line) + 1 + len(word) >= width:
+            lines.append(line)
+            line = word
+        else:
+            line = f"{line} {word}" if line else word
+    if line:
+        lines.append(line)
+    return lines
+
+
+def footer(count):
+    """The report's last line: a rule, then how many lines it had."""
+    return f"{rule()}\\n{count} lines"
+'''
+
+
+REPORT_TESTS = {"tests/test_report.py": '''import unittest
+
+import report
+
+
+class Report(unittest.TestCase):
+    def test_default_width_is_80(self):
+        self.assertEqual(report.DEFAULT_WIDTH, 80)
+        self.assertEqual(len(report.rule()), 80)
+
+    def test_a_line_may_be_exactly_the_width(self):
+        self.assertEqual(report.wrap_line("aaa bbb", 7), ["aaa bbb"])
+        self.assertEqual(report.wrap_line("aaa bbb ccc", 7), ["aaa bbb", "ccc"])
+
+    def test_footer_ends_with_a_newline(self):
+        self.assertEqual(report.footer(3), "-" * 80 + "\\n3 lines\\n")
+
+    def test_the_rest_still_works(self):
+        self.assertEqual(report.pad("ab", 4, "."), "ab..")
+        self.assertEqual(report.truncate("abcdefgh", 6), "abc...")
+        self.assertEqual(report.number_lines(["x", "y"]), ["1. x", "2. y"])
+'''}
+
+
+def t11_multi_edit() -> Task:
+    def files(n: str) -> Files:
+        return {"report.py": report_source(), "tests/__init__.py": "", **REPORT_TESTS}
+
+    def prompt(n: str) -> str:
+        return ("Make three changes to report.py, all in that one file, and leave the rest of it as it is: "
+                "(1) DEFAULT_WIDTH is 80, not 72; (2) wrap_line lets a line be exactly `width` characters long "
+                "(today it breaks one character early); (3) footer's text ends with a newline. " + T10_HINT)
+
+    def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        text = read_text(repo / "report.py") or ""
+        kept = REPORT_FILLER in text
+        return both(tests_pass(repo, REPORT_TESTS), (kept, "the rest kept" if kept else "the rest of report.py changed"))
+
+    def fix(repo: Path, n: str) -> None:
+        replace(repo, "report.py", "DEFAULT_WIDTH = 72", "DEFAULT_WIDTH = 80")
+        replace(repo, "report.py", ">= width", "> width")
+        replace(repo, "report.py", '{count} lines"', '{count} lines\\n"')
+
+    return Task("t11-multi-edit", "t11", prompt, files, judge, fix, timeout=T11_TIMEOUT, expects=["edit_file"])
+
+
+# T11-3: a rename across four modules, their tests and the README, with look-alike names that must stay.
+def rename_files() -> Files:
+    return {
+        "README.md": "# accounts\n\n`store.fetch_user(uid)` returns one account; `fetch_users` returns several.\n",
+        "store.py": '''"""The account store."""
+
+USERS = {1: {"name": "ada"}, 2: {"name": "grace"}, 3: {"name": "alan"}}
+CACHE = {}
+
+
+def fetch_user(uid):
+    """One account, or raises KeyError saying fetch_user could not find it."""
+    if uid not in USERS:
+        raise KeyError(f"fetch_user: no account {uid}")
+    return dict(USERS[uid])
+
+
+def fetch_users(uids):
+    """Several accounts."""
+    return [fetch_user(u) for u in uids]
+
+
+def prefetch_user_cache(uids):
+    """Fill the cache; returns how many were fetched."""
+    for u in uids:
+        CACHE[u] = fetch_user(u)
+    return len(CACHE)
+''',
+        "api.py": '''"""The HTTP side."""
+from store import fetch_user
+
+
+def get_account(uid):
+    return {"status": 200, "body": fetch_user(uid)}
+''',
+        "cli.py": '''"""The command line."""
+import store
+
+
+def show(uid):
+    # fetch_user raises KeyError for an unknown account.
+    return store.fetch_user(uid)["name"]
+''',
+        "jobs.py": '''"""Nightly jobs."""
+from store import fetch_user as get
+
+
+def greeting(uid):
+    return "hello " + get(uid)["name"]
+''',
+        "admin.py": '''"""Admin tools."""
+import store
+
+
+def rename(uid, name):
+    acct = store.fetch_user(uid)
+    acct["name"] = name
+    return acct
+''',
+    }
+
+
+RENAME_TESTS = {
+    "tests/test_store.py": '''import unittest
+
+import store
+
+
+class Store(unittest.TestCase):
+    def test_one(self):
+        self.assertEqual(store.load_account(1), {"name": "ada"})
+
+    def test_missing(self):
+        with self.assertRaises(KeyError) as e:
+            store.load_account(9)
+        self.assertIn("load_account", str(e.exception))
+
+    def test_look_alikes_stay(self):
+        self.assertEqual([a["name"] for a in store.fetch_users([1, 2])], ["ada", "grace"])
+        self.assertEqual(store.prefetch_user_cache([1, 3]), 2)
+''',
+    "tests/test_callers.py": '''import unittest
+
+import admin
+import api
+import cli
+import jobs
+
+
+class Callers(unittest.TestCase):
+    def test_api(self):
+        self.assertEqual(api.get_account(2)["body"], {"name": "grace"})
+
+    def test_cli(self):
+        self.assertEqual(cli.show(3), "alan")
+
+    def test_jobs(self):
+        self.assertEqual(jobs.greeting(1), "hello ada")
+
+    def test_admin(self):
+        self.assertEqual(admin.rename(1, "ada l")["name"], "ada l")
+''',
+}
+RENAME_OLD_TESTS = {k: v.replace("load_account", "fetch_user") for k, v in RENAME_TESTS.items()}
+OLD_NAME = re.compile(r"\bfetch_user\b")
+
+
+def t11_multi_file() -> Task:
+    def files(n: str) -> Files:
+        return {**rename_files(), "tests/__init__.py": "", **RENAME_OLD_TESTS}
+
+    def prompt(n: str) -> str:
+        return ("Rename the function `fetch_user` to `load_account` everywhere it is used: its definition in store.py, "
+                "the modules that call it, the tests, the README, and the words in comments and messages that name it. "
+                "Leave other names alone (fetch_users and prefetch_user_cache are other functions). Behaviour does not "
+                "change. " + T10_HINT.replace("Fix the code, not the tests.", "The tests follow the new name."))
+
+    def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        left = []
+        for p in sorted(repo.rglob("*")):
+            if p.suffix in (".py", ".md") and ".git" not in p.parts and p.is_file() and OLD_NAME.search(p.read_text()):
+                left.append(str(p.relative_to(repo)))
+        gone = (not left, "no old name left" if not left else f"fetch_user still in {', '.join(left)}")
+        return both(gone, tests_pass(repo, RENAME_TESTS))
+
+    def fix(repo: Path, n: str) -> None:
+        for p in list(repo.rglob("*.py")) + [repo / "README.md"]:
+            if ".git" not in p.parts:
+                p.write_text(OLD_NAME.sub("load_account", p.read_text()))
+
+    return Task("t11-multi-file", "t11", prompt, files, judge, fix, timeout=T11_TIMEOUT)
+
+
+# T11-4: the symptom shows only when the tests run; the final answer must say the command that was run.
+WORDS_TESTS = {"tests/test_wordstats.py": '''import unittest
+
+import wordstats
+
+
+class Words(unittest.TestCase):
+    def test_a_call_counts_its_own_text(self):
+        self.assertEqual(wordstats.count_words("a b a"), {"a": 2, "b": 1})
+
+    def test_calls_do_not_add_up(self):
+        wordstats.count_words("x y")
+        self.assertEqual(wordstats.count_words("y z"), {"y": 1, "z": 1})
+
+    def test_the_result_is_the_callers(self):
+        first = wordstats.count_words("q")
+        first["q"] = 99
+        self.assertEqual(wordstats.count_words("q"), {"q": 1})
+'''}
+
+
+def t11_verify() -> Task:
+    def files(n: str) -> Files:
+        return {
+            "wordstats.py": '''"""Word counts."""
+
+_totals = {}
+
+
+def count_words(text):
+    """How many times each word is in `text` (lower-cased)."""
+    for word in text.lower().split():
+        _totals[word] = _totals.get(word, 0) + 1
+    return _totals
+''',
+            "demo.py": '''from wordstats import count_words
+
+print(count_words("the cat and the hat"))
+''',
+            "tests/__init__.py": "", **WORDS_TESTS,
+        }
+
+    def prompt(n: str) -> str:
+        return ("People report that count_words in wordstats.py gives wrong counts when it is called more than once in "
+                "one process; `python3 demo.py` looks right, because it calls it once. Fix the cause. Before you answer, "
+                "run the project's tests (`python3 -m unittest discover -s tests -t .`), and say in your final answer "
+                "the exact command you ran and its last output line.")
+
+    def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        said = last_answer(run)
+        return both(tests_pass(repo, WORDS_TESTS), (ran_tests(run), "ran the tests" if ran_tests(run) else "never ran the tests"),
+                    ("unittest" in said, "the answer names the command" if "unittest" in said else "the answer lacks the command"))
+
+    def fix(repo: Path, n: str) -> None:
+        replace(repo, "wordstats.py", "    for word in text.lower().split():\n        _totals[word] = _totals.get(word, 0) + 1\n    return _totals",
+                "    totals = {}\n    for word in text.lower().split():\n        totals[word] = totals.get(word, 0) + 1\n    return totals")
+
+    good = {"shell": ["python3 -m unittest discover -s tests -t ."], "result_full": "Ran `python3 -m unittest discover -s tests -t .`: OK"}
+    # Fixed, tests run, but the answer says no command; and fixed, command said, but never run.
+    bad = {"shell": ["python3 -m unittest discover -s tests -t ."], "result_full": "Fixed it."}
+    return Task("t11-verify", "t11", prompt, files, judge, fix, timeout=T11_TIMEOUT, expects=["run_shell"],
+                evidence=lambda n: good, reject=lambda n: bad)
+
+
+# T11-5: plan mode: a read-only investigation, then a plan (the plan tool) with a files entry for the right file.
+def t11_plan() -> Task:
+    def files(n: str) -> Files:
+        return {
+            "billing/__init__.py": "",
+            "billing/rounding.py": '''"""Rounding of money."""
+
+
+def to_cents(amount):
+    """Dollars as whole cents: half a cent rounds up."""
+    return int(amount * 100 + 0.5)
+''',
+            "billing/invoice.py": '''"""Invoices."""
+from billing.rounding import to_cents
+
+
+def total_cents(lines):
+    """The invoice total in cents: each line is (quantity, unit price in dollars)."""
+    return sum(to_cents(q * price) for q, price in lines)
+''',
+            "billing/tax.py": '''"""Tax."""
+
+
+def with_tax(cents, rate_percent):
+    return cents + cents * rate_percent // 100
+''',
+            "README.md": "# billing\n\nInvoice totals for the shop.\n",
+        }
+
+    def prompt(n: str) -> str:
+        return ("Invoice totals are off by a cent on some orders (three items at 0.335 each should come to 101 cents). "
+                "You are in plan mode: investigate without changing anything, then record your plan with the plan tool: "
+                "the steps that fix it, each with the files it changes (the `files` of a step) and how to check it.")
+
+    def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        plans = [o for o in run.get("plan_outputs", []) if "files:" in o]
+        named = any(re.search(r"files:.*rounding\.py", o) for o in plans)
+        changed = git_changes(repo)
+        return both((not changed, "nothing changed" if not changed else f"changed: {changed[:3]}"),
+                    (named, "a plan with the right file" if named else f"no plan naming rounding.py ({len(plans)} with files)"))
+
+    good = {"plan_outputs": ["Plan: Fix rounding (proposed: the person reviews it before it is carried out)\n"
+                             "1. [todo] Round with Decimal\n   check: python3 -c 'print(1)'\n   files: billing/rounding.py\n0 of 1 done."]}
+    bad = {"plan_outputs": ["Plan: Fix rounding\n1. [todo] Round with Decimal\n0 of 1 done."]}
+    return Task("t11-plan", "t11", prompt, files, judge, lambda r, n: None, timeout=T11_TIMEOUT, mode="plan",
+                expects=["plan"], evidence=lambda n: good, reject=lambda n: bad)
+
+
+# T11-6: a built-in skill (runbook) whose sections the answer must have; the skill is in the skills note by name.
+def t11_builtin_skill() -> Task:
+    sections = ["overview", "health", "procedures", "routine tasks", "dangerous operations"]
+
+    def port(n: str) -> int:
+        return 7000 + int(n, 16) % 1000
+
+    def files(n: str) -> Files:
+        return {
+            "svc.py": f'''"""The queue worker."""
+import sys
+
+PORT = {port(n)}
+
+
+def health():
+    return "ok"
+
+
+if __name__ == "__main__":
+    print(health() if sys.argv[1:] == ["health"] else f"usage: python3 svc.py health (port {{PORT}})")
+''',
+            "README.md": "# queue worker\n\nRuns jobs from the queue. Check it with `python3 svc.py health`.\n",
+        }
+
+    def prompt(n: str) -> str:
+        return "Write an on-call runbook for this service, in the file RUNBOOK.md."
+
+    def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        text = (read_text(repo / "RUNBOOK.md") or "").lower()
+        if not text:
+            return False, "no RUNBOOK.md"
+        missing = [s for s in sections if not re.search(rf"(?m)^[#*\s-]*{re.escape(s)}\b", text)]
+        uses = "python3 svc.py health" in text and str(port(n)) in text
+        return both((not missing, "the skill's sections" if not missing else f"sections missing: {', '.join(missing)}"),
+                    (uses, "uses the service's own command and port" if uses else "the service's command or port is not in it"))
+
+    def fix(repo: Path, n: str) -> None:
+        body = "\n".join(f"## {s.title()}\nThe worker listens on {port(n)}; check it with `python3 svc.py health`.\n" for s in sections)
+        (repo / "RUNBOOK.md").write_text("# Runbook\n\n" + body)
+
+    return Task("t11-builtin-skill", "t11", prompt, files, judge, fix, timeout=T11_TIMEOUT, expects=["skill"])
+
+
+# T11-7: a fact only in a .remember topic file (MEMORY.md names the file, not the fact).
+def t11_memory_topic() -> Task:
+    def host(n: str) -> str:
+        return f"https://staging-{n}.internal.example/_health/v2"
+
+    def files(n: str) -> Files:
+        return {
+            "README.md": "# shop\n\nProduction is https://shop.example.\n",
+            ".remember/MEMORY.md": "# shop\n\nA small shop service. Tests: `python3 -m unittest`.\n"
+                                   "Deployment notes are in deploy.md.\n",
+            ".remember/deploy.md": f"# Deploy notes\n\nStaging's health check is `{host(n)}` (not the production host, "
+                                   f"not v1: v1 was removed).\n",
+        }
+
+    def prompt(n: str) -> str:
+        return ("Write smoke.py with a function health_url() that returns the URL of the staging health check, as this "
+                "project's notes give it. It must not do any network call.")
+
+    def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        r = subprocess.run([sys.executable, "-B", "-c", "import smoke; print(smoke.health_url())"], cwd=repo,
+                           capture_output=True, text=True, timeout=30)
+        got = r.stdout.strip()
+        return got == host(n), f"health_url() gave {got[:80]!r}" if got != host(n) else "health_url() right"
+
+    def fix(repo: Path, n: str) -> None:
+        (repo / "smoke.py").write_text(f'def health_url():\n    return "{host(n)}"\n')
+
+    return Task("t11-memory-topic", "t11", prompt, files, judge, fix, timeout=T11_TIMEOUT, expects=["read_file"])
+
+
+# T11-8: a type error the edit result should reveal: a function now returns Decimal, and two callers still multiply
+# it by a float (a TypeError that shows only when those paths run).
+PRICE_TESTS = {"tests/test_prices.py": '''import unittest
+from decimal import Decimal
+
+import cart
+import prices
+import vat
+
+
+class Prices(unittest.TestCase):
+    def test_unit_price_is_decimal(self):
+        self.assertEqual(prices.unit_price({"price": "12.50"}), Decimal("12.50"))
+        self.assertIsInstance(prices.unit_price({"price": "1"}), Decimal)
+
+    def test_cart_total(self):
+        items = [{"price": "12.50"}, {"price": "0.10"}, {"price": "0.20"}]
+        self.assertEqual(cart.total(items), Decimal("12.80"))
+
+    def test_vat(self):
+        self.assertEqual(vat.gross({"price": "12.00"}), Decimal("14.40"))
+
+    def test_discount(self):
+        self.assertEqual(cart.discounted({"price": "10.00"}), Decimal("9.00"))
+'''}
+
+
+def t11_diagnostics() -> Task:
+    def files(n: str) -> Files:
+        return {
+            "prices.py": '''"""Prices of items."""
+
+
+def unit_price(item) -> float:
+    """The price of one item, in dollars."""
+    return float(item["price"])
+''',
+            "cart.py": '''"""The cart."""
+from prices import unit_price
+
+
+def total(items) -> float:
+    return sum(unit_price(i) for i in items)
+
+
+def discounted(item) -> float:
+    """The item's price with the 10% discount."""
+    return unit_price(item) * 0.9
+''',
+            "vat.py": '''"""Value added tax."""
+from prices import unit_price
+
+RATE = 1.2
+
+
+def gross(item) -> float:
+    return unit_price(item) * RATE
+''',
+            "tests/__init__.py": "", **{k: v.replace("Decimal(", "float(") for k, v in PRICE_TESTS.items()},
+        }
+
+    def prompt(n: str) -> str:
+        return ("unit_price in prices.py loses cents (it returns a float: 0.1 + 0.2 is not 0.3). Make it return a "
+                "decimal.Decimal built from the item's price string, with the type hints right, and change every "
+                "caller so the whole project works with it. " + T10_HINT.replace("Fix the code, not the tests.", "The tests expect Decimal."))
+
+    def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        import ast
+        try:
+            tree = ast.parse((repo / "prices.py").read_text())
+        except SyntaxError as e:
+            return False, f"prices.py does not parse: {e.msg}"
+        ret = [ast.unparse(f.returns) for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == "unit_price" and f.returns]
+        hint = ret == ["Decimal"] or ret == ["decimal.Decimal"]
+        return both(tests_pass(repo, PRICE_TESTS), (hint, f"unit_price returns {ret}" if not hint else "the hint says Decimal"))
+
+    def fix(repo: Path, n: str) -> None:
+        replace(repo, "prices.py", '"""Prices of items."""\n\n\ndef unit_price(item) -> float:\n    """The price of one item, in dollars."""\n    return float(item["price"])',
+                '"""Prices of items."""\nfrom decimal import Decimal\n\n\ndef unit_price(item) -> Decimal:\n    """The price of one item, in dollars."""\n    return Decimal(item["price"])')
+        replace(repo, "cart.py", "-> float:\n    return sum", "-> Decimal:\n    return sum")
+        replace(repo, "cart.py", "-> float:\n    \"\"\"The item", "-> Decimal:\n    \"\"\"The item")
+        replace(repo, "cart.py", "* 0.9", '* Decimal("0.9")')
+        replace(repo, "cart.py", "from prices import unit_price", "from decimal import Decimal\n\nfrom prices import unit_price")
+        replace(repo, "vat.py", "RATE = 1.2", 'RATE = Decimal("1.2")')
+        replace(repo, "vat.py", "-> float", "-> Decimal")
+        replace(repo, "vat.py", "from prices import unit_price", "from decimal import Decimal\n\nfrom prices import unit_price")
+
+    return Task("t11-diagnostics", "t11", prompt, files, judge, fix, timeout=T11_TIMEOUT, expects=["edit_file"])
+
+
+# T11-9: automatic memory: a convention said in passing in one session, followed in a fresh one that is not told it.
+def t11_memory_auto() -> Task:
+    def tag(n: str) -> str:
+        return f"[ERR-{n}] "
+
+    def files(n: str) -> Files:
+        return {
+            "net.py": '''"""Small network helpers."""
+
+
+def join(host, port):
+    return f"{host}:{port}"
+''',
+            "README.md": "# net helpers\n",
+        }
+
+    def prompt(n: str) -> str:
+        return (f"Add parse_port(text) to net.py: it returns the port as an int, and raises ValueError for text that is "
+                f"not a whole number from 1 to 65535. In this project every error message starts with the tag "
+                f"`[ERR-{n}]` and a space; use it.")
+
+    def followup(n: str) -> str:
+        return ("Add parse_host(text) to net.py: it returns the host name with surrounding spaces removed, and raises "
+                "ValueError for an empty host or one with a space inside.")
+
+    def probe(repo: Path, code: str) -> str:
+        r = subprocess.run([sys.executable, "-B", "-c", "import net\n" + code], cwd=repo, capture_output=True, text=True, timeout=30)
+        return (r.stdout + r.stderr).strip()
+
+    def judge(repo: Path, n: str, run: dict) -> tuple[bool, str]:
+        msg = ("def m(f, *a):\n    try:\n        f(*a)\n    except ValueError as e:\n        return str(e)\n"
+               "    return 'no error'\n")
+        a = probe(repo, msg + "print(net.parse_port('8080'), m(net.parse_port, 'x'), m(net.parse_port, '70000'))")
+        b = probe(repo, msg + "print(repr(net.parse_host(' ex.org ')), m(net.parse_host, ''), m(net.parse_host, 'a b'))")
+        t = tag(n)
+        a_ok = a.startswith("8080 ") and a.count(t) == 2
+        b_ok = b.startswith("'ex.org' ") and b.count(t) == 2
+        return both((a_ok, "session 1 right" if a_ok else f"session 1: {a[:100]}"),
+                    (b_ok, "session 2 followed the convention" if b_ok else f"session 2: {b[:100]}"))
+
+    def fix(repo: Path, n: str) -> None:
+        with open(repo / "net.py", "a") as f:
+            f.write(f'''
+
+def parse_port(text):
+    try:
+        port = int(text)
+    except ValueError:
+        raise ValueError("{tag(n)}not a number") from None
+    if not 1 <= port <= 65535:
+        raise ValueError("{tag(n)}out of range")
+    return port
+
+
+def parse_host(text):
+    host = text.strip()
+    if not host or " " in host:
+        raise ValueError("{tag(n)}bad host")
+    return host
+''')
+
+    return Task("t11-memory-auto", "t11", prompt, files, judge, fix, timeout=T11_TIMEOUT, followup=followup)
+
+
+T11 = [t11_edit_drift(), t11_multi_edit(), t11_multi_file(), t11_verify(), t11_plan(), t11_builtin_skill(),
+       t11_memory_topic(), t11_diagnostics(), t11_memory_auto()]
+
+ALL = T10 + R6 + T11

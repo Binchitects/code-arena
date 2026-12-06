@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The quality gate: runs T10 and R6 against a built `code-arena`, as the person's own setup runs it.
 
-    BIN=/path/to/code-arena python3 scripts/quality/gate.py run [--suite t10|r6|all] [--runs N] \
+    BIN=/path/to/code-arena python3 scripts/quality/gate.py run [--suite t10|t11|r6|all] [--runs N] \
         [--windows 16384,32768] [--tasks NAME,...] [--out DIR]
     python3 scripts/quality/gate.py selfcheck      # offline: each judge fails as made, passes once fixed
     python3 scripts/quality/gate.py summary --out DIR
@@ -127,9 +127,39 @@ def supports_usage_log(bin_: str) -> bool:
         return b"CODE_ARENA_USAGE_LOG" in f.read()
 
 
+# The texts the program writes that the failure signals are counted from (crates/ca-agent/src/{mend,turn}.rs).
+MENDED_NOTE = "This call was mended before it ran"
+REPEAT_NOTE = "The model made the same calls with the same results"
+
+
+def merge_streams(a: dict, b: dict) -> dict:
+    """Two sessions of one task as one run: counts added, the second's answer and usage last."""
+    out = dict(b)
+    for k in ("requests", "compactions", "clearings", "compact_noop", "mended", "repeats"):
+        out[k] = a[k] + b[k]
+    for k in ("tools", "tool_errors"):
+        out[k] = {n: a[k].get(n, 0) + b[k].get(n, 0) for n in {**a[k], **b[k]}}
+    for k in ("run_code", "plan_outputs", "shell"):
+        out[k] = a[k] + b[k]
+    for k in ("prompt", "cached", "completion"):
+        out[k] = None if a[k] is None and b[k] is None else (a[k] or 0) + (b[k] or 0)
+    return out
+
+
+def failure_signals(s: dict) -> dict:
+    """The record's EV3 fields, from a parsed stream."""
+    errs = s["tool_errors"]
+    return {"tool_errors": errs, "tool_error_total": sum(errs.values()),
+            "edit_errors": errs.get("edit_file", 0) + errs.get("write_file", 0), "mended": s["mended"],
+            "repeats": s["repeats"]}
+
+
 def parse_stream(path: Path) -> dict:
     r = {"model": None, "edition": None, "requests": 0, "compactions": 0, "clearings": 0, "compact_noop": 0,
-         "tools": {}, "run_code": [], "session": None, "result": None, "is_error": None, "prompt": None, "cached": None, "completion": None}
+         "tools": {}, "run_code": [], "session": None, "result": None, "is_error": None, "prompt": None, "cached": None, "completion": None,
+         # What the failure signals are counted from (EV3): tool errors by tool, mended calls, repeat notes, and what
+         # the t11 judges read: the plan tool's results, the shell commands, the whole final answer.
+         "tool_errors": {}, "mended": 0, "repeats": 0, "plan_outputs": [], "shell": [], "result_full": None}
     for line in path.read_text(errors="replace").splitlines():
         try:
             v = json.loads(line)
@@ -148,13 +178,26 @@ def parse_stream(path: Path) -> dict:
                 r["clearings"] += 1
             elif text.startswith("Nothing older to summarize") or text.startswith("The conversation could not be"):
                 r["compact_noop"] += 1
+            elif text.startswith(REPEAT_NOTE):
+                r["repeats"] += 1
         elif t == "tool_start":
             r["tools"][v.get("name")] = r["tools"].get(v.get("name"), 0) + 1
             if v.get("name") == "run_code":
                 r["run_code"].append((v.get("subject") or "")[:200])
+            elif v.get("name") == "run_shell":
+                r["shell"].append((v.get("subject") or "")[:300])
+        elif t == "tool_end":
+            out = v.get("output") or ""
+            if v.get("is_error"):
+                r["tool_errors"][v.get("name")] = r["tool_errors"].get(v.get("name"), 0) + 1
+            if MENDED_NOTE in out:
+                r["mended"] += 1
+            if v.get("name") == "plan" and not v.get("is_error"):
+                r["plan_outputs"].append(out)
         elif t == "result":
             u = v.get("usage") or {}
             r["result"] = (v.get("result") or "")[:300]
+            r["result_full"] = (v.get("result") or "")[:4000]
             r["is_error"] = v.get("is_error")
             r["prompt"], r["cached"], r["completion"] = u.get("input_tokens"), u.get("cached_tokens"), u.get("output_tokens")
     return r
@@ -199,30 +242,43 @@ def run_one(bin_: str, sha: str, task: T.Task, n: int, window: int | None, out: 
     if data_home:
         env["XDG_DATA_HOME"] = str(data_home)
     limit = int(task.timeout * timeout_scale)
-    cmd = [bin_, "-p", task.prompt(nonce), "--mode", "yolo", "--output", "stream-json", "-C", str(repo)]
     started = time.monotonic()
-    with open(run_dir / "stream.jsonl", "wb") as so, open(run_dir / "stderr.txt", "wb") as se:
-        p = subprocess.Popen(cmd, stdout=so, stderr=se, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
-        timed_out = False
-        try:
-            code = p.wait(timeout=limit)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            os.killpg(p.pid, signal.SIGTERM)
+    # One session, or two: a task with a follow-up runs it as a fresh session in the same repository once the first
+    # has ended (the usage log is appended to by both; each has its own stream).
+    prompts = [task.prompt(nonce)] + ([task.followup(nonce)] if task.followup else [])
+    timed_out, code = False, 0
+    for i, text in enumerate(prompts):
+        suffix = "" if i == 0 else str(i + 1)
+        cmd = [bin_, "-p", text, "--mode", task.mode or "yolo", "--output", "stream-json", "-C", str(repo)]
+        with open(run_dir / f"stream{suffix}.jsonl", "wb") as so, open(run_dir / f"stderr{suffix}.txt", "wb") as se:
+            p = subprocess.Popen(cmd, stdout=so, stderr=se, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
             try:
-                code = p.wait(timeout=15)
+                code = p.wait(timeout=limit)
             except subprocess.TimeoutExpired:
-                os.killpg(p.pid, signal.SIGKILL)
-                code = p.wait()
+                timed_out = True
+                os.killpg(p.pid, signal.SIGTERM)
+                try:
+                    code = p.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    code = p.wait()
+        if timed_out:
+            break
     wall = round(time.monotonic() - started, 1)
     s = parse_stream(run_dir / "stream.jsonl")
+    for i in range(2, len(prompts) + 1):
+        if (run_dir / f"stream{i}.jsonl").exists():
+            s = merge_streams(s, parse_stream(run_dir / f"stream{i}.jsonl"))
     record = {"task": task.name, "suite": task.suite, "window": window, "run": n, "sha256": sha, "nonce": nonce}
     passed, detail = task.judge(repo, nonce, s)
     record.update({
         # `judged`: the repository's state alone; `pass` also needs the run to have ended within its limit.
         "pass": bool(passed) and not timed_out, "judged": bool(passed), "detail": detail, "exit": code, "timed_out": timed_out,
-        "limit_s": limit, "wall_s": wall, **s,
+        "limit_s": limit, "wall_s": wall, **s, **failure_signals(s),
     })
+    # The judge's own evidence (the plan's text, the whole answer) is in the stream file: a record keeps it short.
+    record["plan_outputs"] = [o[:300] for o in s["plan_outputs"]][:3]
+    record["result_full"] = (s["result_full"] or "")[:300]
     u = parse_usage_log(run_dir / "usage.jsonl")
     record["usage_log"] = u is not None
     if u:
@@ -267,6 +323,35 @@ def latest_runs(rows: list[dict], sha: str | None, legacy: str | None) -> list[d
         if sha is not None and r.get("sha256", legacy) == sha and not r.get("no_engine"):
             last[(r["task"], r["window"], r["run"])] = r
     return list(last.values())
+
+
+def signals_table(groups: dict, logged: bool) -> list[str]:
+    """The failure signals beside the pass columns (EV3): sums over a row's runs, but the peak prompt (the largest) and
+    tokens per solved task (the row's prompt and completion tokens over its passes)."""
+    lines = ["Failure signals, summed over the runs of a row: `tool errors` are the tool calls that came back as "
+             "errors, by tool (edit_file+write_file / all others); `mended` the calls the program mended; `repeats` the "
+             "notes that asked the model to try another way; `summary share` the share of prompt tokens the summary "
+             "requests took; `tokens/solved` prompt and completion tokens over the passes.\n",
+             "| task | window | requests | tool errors edit+write / other | mended | repeats | compactions "
+             "| summary share | peak prompt | tokens/solved |", "|---|---|---|---|---|---|---|---|---|---|"]
+    for (suite, task, window), rs in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2] or 0)):
+        def tot(k):
+            return sum(int(r.get(k) or 0) for r in rs)
+        edit = tot("edit_errors")
+        other = tot("tool_error_total") - edit
+        prompt = tot("log_prompt") if logged else tot("prompt")
+        summary = tot("log_summary_prompt")
+        peak = max((r.get("log_peak_prompt") or 0) for r in rs) if logged else 0
+        spent = prompt + (tot("log_completion") if logged else tot("completion"))
+        passes = sum(bool(r["pass"]) for r in rs)
+        if not any("tool_error_total" in r for r in rs):  # a row written before these were counted
+            edit = other = "-"
+        lines.append(f"| {task} | {window or 'as listed'} | {tot('requests')} | {edit} / {other} "
+                     f"| {tot('mended') if edit != '-' else '-'} | {tot('repeats') if edit != '-' else '-'} "
+                     f"| {tot('compactions')} "
+                     f"| {f'{summary * 100 / prompt:.0f}%' if logged and prompt else '-'} "
+                     f"| {fmt(peak) if logged else '-'} | {fmt(spent // passes) if passes and spent else '-'} |")
+    return lines
 
 
 def summarize(out: Path) -> str:
@@ -326,6 +411,8 @@ def summarize(out: Path) -> str:
             lines.append(head + f"| {mean('requests')} | {fmt(mean('prompt'))} | {fmt(mean('cached'))} "
                          f"| {fmt(mean('completion'))} " + tail)
     lines.append("")
+    lines += signals_table(groups, logged)
+    lines.append("")
     for (suite, window), (p, n, pr, ca, co, comp) in sorted(totals.items(), key=lambda kv: (kv[0][0], kv[0][1] or 0)):
         line = f"- {suite.upper()}{f' at {window}' if window else ''}: {p}/{n} passed"
         if logged:
@@ -340,8 +427,55 @@ def summarize(out: Path) -> str:
 
 # ------------------------------------------------------------------------------------------------------ commands
 
-def pick(args) -> list[T.Task]:
-    chosen = [t for t in T.ALL if args.suite in ("all", t.suite)]
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def selfcheck_metrics() -> int:
+    """Replays the recorded stream and usage log in fixtures/ through the extraction and the summary, offline, and
+    the prefix breakdown through its fixture request; returns how many checks failed."""
+    bad = 0
+
+    def check(what: str, got, want) -> None:
+        nonlocal bad
+        ok = got == want
+        bad += not ok
+        print(f"{'ok  ' if ok else 'BAD '} metrics: {what}: {got!r}" + ("" if ok else f" (wanted {want!r})"))
+    s = parse_stream(FIXTURES / "stream_edit_errors.jsonl")
+    sig = failure_signals(s)
+    check("tool errors by tool", sig["tool_errors"], {"edit_file": 2, "write_file": 1, "grep": 1})
+    check("edit_file and write_file errors", sig["edit_errors"], 3)
+    check("mended-call notices", sig["mended"], 1)
+    check("repeat notes", sig["repeats"], 1)
+    check("requests (step_end lines)", s["requests"], 4)
+    check("compactions and clearings", (s["compactions"], s["clearings"]), (1, 1))
+    check("shell commands", s["shell"], ["python3 -m unittest discover -s tests -t ."])
+    check("stream tokens", (s["prompt"], s["cached"], s["completion"]), (30000, 20000, 900))
+    u = parse_usage_log(FIXTURES / "usage_log.jsonl") or {}
+    check("usage log: requests by purpose", (u.get("log_main_requests"), u.get("log_summary_requests")), (3, 1))
+    check("usage log: prompt tokens", u.get("log_prompt"), 33000)
+    check("usage log: summary prompt, peak prompt", (u.get("log_summary_prompt"), u.get("log_peak_prompt")), (13000, 13000))
+    check("usage log: answers cut at their length", u.get("log_cut"), 1)
+    # The summary: one passing run built from the fixtures prints the new columns.
+    out = Path(tempfile.mkdtemp(prefix="gate-selfcheck-"))
+    try:
+        row = {"task": "t11-edit-drift", "suite": "t11", "window": None, "run": 1, "sha256": "x", "pass": True,
+               "judged": True, "wall_s": 10.0, "timed_out": False, "usage_log": True, "no_engine": False, **s, **sig, **u}
+        (out / "results.jsonl").write_text(json.dumps(row) + "\n")
+        (out / "meta.json").write_text(json.dumps({"sha256": "x", "bin": "fixture", "usage_log": True}))
+        text = summarize(out)
+        want = "| t11-edit-drift | as listed | 4 | 3 / 1 | 1 | 1 | 1 | 39% | 13.0k | 34.6k |"
+        check("summary row", want in text.splitlines(), True)
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+    import prefix_breakdown as P
+    b = P.breakdown(json.loads((FIXTURES / "first_request.json").read_text()))
+    check("prefix breakdown: tools and sizes", (b["tool_count"], b["system_bytes"] > 5000, b["tools_bytes"] > 10000), (37, True, True))
+    check("prefix breakdown: skills note is a part", "skills note" in dict(b["system"]), True)
+    return bad
+
+def pick(args, everything: bool = False) -> list[T.Task]:
+    """The tasks of --suite; `all` is T10 and R6 (so earlier runs stay comparable), `everything` (selfcheck) all."""
+    chosen = [t for t in T.ALL if everything or args.suite == t.suite or (args.suite == "all" and t.suite != "t11")]
     if args.tasks:
         names = set(args.tasks.split(","))
         chosen = [t for t in T.ALL if t.name in names]
@@ -381,7 +515,7 @@ def cmd_run(args) -> int:
     done = {(r["task"], r["window"], r["run"]) for r in latest_runs(read_results(out), sha, kept.get("sha256"))}
     chosen = pick(args)
     # T10 first, then R6 one window at a time (in the order given), each window's runs one after another.
-    groups = [(None, [t for t in chosen if t.suite == "t10"])]
+    groups = [(None, [t for t in chosen if t.suite == "t10"]), (None, [t for t in chosen if t.suite == "t11"])]
     groups += [(w, [t for t in chosen if t.suite == "r6"]) for w in windows]
     halted = []
     with open(out / "results.jsonl", "a") as results:
@@ -418,26 +552,33 @@ def cmd_run(args) -> int:
 
 def cmd_selfcheck(args) -> int:
     bad = 0
-    for t in pick(args):
+    for t in pick(args, everything=True):
         nonce = secrets.token_hex(4)
         repo = make_repo(t, nonce)
         fake = {"tools": {k: 9 for k in t.expects}}
         before, why_before = t.judge(repo, nonce, fake)
         t.fix(repo, nonce)
-        after, why_after = t.judge(repo, nonce, fake)
+        good = {**fake, **(t.evidence(nonce) if t.evidence else {})}
+        after, why_after = t.judge(repo, nonce, good)
         ok = not before and after
+        if t.reject:
+            # A fixed repository with a run that shows the wrong thing must not pass.
+            wrong, why_wrong = t.judge(repo, nonce, {**fake, **t.reject(nonce)})
+            ok = ok and not wrong
+            print(f"      with a run that shows the wrong thing: {wrong} ({why_wrong})")
         bad += not ok
         print(f"{'ok  ' if ok else 'BAD '} {t.name}: as made {before} ({why_before}); fixed {after} ({why_after})")
         size = sum(len(x) for x in t.files(nonce).values())
         print(f"      {size} bytes in the repository")
         shutil.rmtree(repo, ignore_errors=True)
+    bad += selfcheck_metrics()
     return 1 if bad else 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["run", "selfcheck", "summary"])
-    ap.add_argument("--suite", choices=["t10", "r6", "all"], default="all")
+    ap.add_argument("--suite", choices=["t10", "t11", "r6", "all"], default="all")
     ap.add_argument("--tasks", help="only these tasks (comma-separated names)")
     ap.add_argument("--runs", type=int, default=1, help="runs per task (and per window for R6)")
     ap.add_argument("--windows", default="16384,32768", help="R6's windows, in tokens")
