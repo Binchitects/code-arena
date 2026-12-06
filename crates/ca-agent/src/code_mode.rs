@@ -745,6 +745,36 @@ fn safe_env(
     env
 }
 
+/// A path `std::fs::canonicalize` gave, as programs name it: on Windows a drive's path loses the `\\?\` that
+/// canonicalize puts before it, which `cmd` cannot work in (it falls back to the Windows folder) and other programs
+/// may not take. Only where the plain name says the same: a network share's (`\\?\UNC\`), one of `MAX_PATH` or
+/// longer, and one with a part that a plain name would read otherwise (a device's name, `CON`; one ending in a dot
+/// or a space) are kept as they are. Elsewhere the path itself.
+fn plain(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(rest) = p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        let b = rest.as_bytes();
+        let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+        let devices = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+        let reads_otherwise = |part: &str| {
+            let stem = part.split('.').next().unwrap_or(part).trim_end().to_ascii_uppercase();
+            // COM1 to LPT9, and with a superscript digit (`COM¹`).
+            let numbered = (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.chars().count() == 4
+                && !stem.ends_with(|c: char| c.is_ascii_alphabetic());
+            part.is_empty()
+                || part.ends_with(['.', ' '])
+                || part.contains('/')
+                || devices.contains(&stem.as_str())
+                || numbered
+        };
+        if drive && rest.len() < 260 && !rest[3..].split('\\').filter(|s| !s.is_empty()).any(reads_otherwise) {
+            return PathBuf::from(rest);
+        }
+    }
+    p
+}
+
 /// Where a program named without a folder (`python3`) is, on this process's `PATH`.
 fn on_path(name: &str) -> Option<PathBuf> {
     let p = Path::new(name);
@@ -1062,7 +1092,8 @@ fn held_deleted(leader: u32) -> Held {
     // size, is 0), where a living one that hides what it holds has its own.
     let ended = |task: &Path| {
         std::fs::read_to_string(task.join("stat")).ok().is_none_or(|s| {
-            let fields: Vec<&str> = s.rsplit_once(')').map(|(_, rest)| rest.split_whitespace().collect()).unwrap_or_default();
+            let fields: Vec<&str> =
+                s.rsplit_once(')').map(|(_, rest)| rest.split_whitespace().collect()).unwrap_or_default();
             let zombie = fields.first().is_none_or(|state| matches!(*state, "Z" | "X" | "x"));
             zombie || fields.get(20).is_none_or(|size| *size == "0")
         })
@@ -1171,9 +1202,10 @@ impl Kernel {
         // Its seccomp filter (System V's IPC refused): a file bubblewrap reads it from, kept open in it alone.
         #[cfg(target_os = "linux")]
         let filter = match ca_tools::sandbox::ipc_filter() {
-            Some(bytes) => Some(filter_file(&bytes).map_err(|e| {
-                format!("Could not make the safe sandbox's filter ({e}): nothing was run.")
-            })?),
+            Some(bytes) => Some(
+                filter_file(&bytes)
+                    .map_err(|e| format!("Could not make the safe sandbox's filter ({e}): nothing was run."))?,
+            ),
             None => None,
         };
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1580,7 +1612,7 @@ impl SafeCode {
             self.folder = Some(Removed(d));
         }
         let d = self.folder.as_ref().map(|d| d.0.path().to_path_buf()).unwrap_or_default();
-        Ok(std::fs::canonicalize(&d).unwrap_or(d))
+        Ok(std::fs::canonicalize(&d).map(plain).unwrap_or(d))
     }
 
     /// Why its watch stopped the kept interpreter, if it did.
@@ -1767,7 +1799,8 @@ fn keep_plot(
 ) -> Result<(String, u64), String> {
     use std::io::{Read, Write};
     let real = std::fs::canonicalize(named).map_err(|e| e.to_string())?;
-    if !real.starts_with(scratch) {
+    // The scratch folder is named plainly ([`plain`]); the file is read by the name canonicalize gave.
+    if !plain(real.clone()).starts_with(scratch) {
         return Err("not in the scratch folder".into());
     }
     #[cfg(unix)]
@@ -2525,7 +2558,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let closed = dir.path().join("closed");
         std::fs::create_dir(&closed).expect("dir");
-        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0)).expect("close");
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).expect("close");
         let hold = std::fs::read_dir(&closed).is_err();
         std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).expect("open");
         if !hold {
@@ -2724,6 +2757,95 @@ mod tests {
             Step::Done(r) => r,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// Whether a safe run can be tried on Windows, where a Job Object holds it to its limits (it is not isolated):
+    /// it needs a Python on `PATH`, found as a safe run finds it. Without one the test says it skipped, but fails
+    /// where `SAFE_TESTS_REQUIRED` is set and not `0` (Windows CI sets it).
+    #[cfg(windows)]
+    fn can_run_limited(test: &str) -> bool {
+        let must = std::env::var("SAFE_TESTS_REQUIRED").ok().is_some_and(|v| v != "0");
+        let found = on_path("python");
+        let runs = found
+            .as_ref()
+            .is_some_and(|p| std::process::Command::new(p).args(["-c", "pass"]).status().is_ok_and(|s| s.success()));
+        match (runs, must) {
+            (true, _) => {
+                said(&format!("RAN {test} in a Job Object, with {found:?}"));
+                true
+            }
+            (false, false) => {
+                said(&format!("SKIPPED {test}: no Python on PATH ({found:?})"));
+                false
+            }
+            (false, true) => panic!("{test} cannot run: no Python on PATH ({found:?})"),
+        }
+    }
+
+    /// Whether the process with this id still runs (Windows' `tasklist`).
+    #[cfg(windows)]
+    fn running(pid: u32) -> bool {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .expect("tasklist");
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    }
+
+    /// A safe interpreter on Windows runs in its scratch folder, named plainly (no `\\?\`), so that its temporary
+    /// folder is there and a command it runs through `cmd` works there too; what it starts is in its Job Object,
+    /// and ends when the interpreter is stopped.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_safe_run_on_windows_works_in_its_scratch_and_its_job_ends_what_it_started() {
+        if !can_run_limited("a_safe_run_on_windows_works_in_its_scratch_and_its_job_ends_what_it_started") {
+            return;
+        }
+        let mut h = home();
+        let scratch = h.safe.scratch().expect("scratch");
+        let named = scratch.display().to_string();
+        assert!(!named.starts_with(r"\\?\"), "{named}");
+        let mut k = h.start();
+        let r = run(&mut k, "print(1 + 1)", 30).await;
+        assert_eq!((r.output.trim(), r.ok), ("2", true), "{r:?}");
+        let code = "import os, subprocess, tempfile\nprint(os.getcwd())\nprint(tempfile.gettempdir())\nprint(subprocess.run('cd', shell=True, capture_output=True, text=True).stdout.strip())";
+        let r = run(&mut k, code, 30).await;
+        let lines: Vec<String> = r.output.lines().map(str::to_lowercase).collect();
+        let at = named.to_lowercase();
+        assert_eq!(lines, [at.clone(), format!("{at}\\tmp"), at], "{r:?}");
+        // A program it starts, in its job: stopped with the interpreter.
+        let code = "import subprocess\np = subprocess.Popen(['ping', '-n', '30', '127.0.0.1'], stdout=subprocess.DEVNULL)\nprint(p.pid)";
+        let r = run(&mut k, code, 30).await;
+        let pid: u32 = r.output.trim().parse().unwrap_or_else(|_| panic!("its id: {r:?}"));
+        assert!(running(pid), "it runs");
+        drop(k);
+        let until = Instant::now() + Duration::from_secs(10);
+        while running(pid) {
+            assert!(Instant::now() < until, "{pid} still runs after the interpreter was stopped");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// A path canonicalize gave is named plainly where the plain name says the same, and kept as it is elsewhere.
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_path_is_named_plainly_where_that_says_the_same() {
+        let p = |s: &str| plain(PathBuf::from(s)).display().to_string();
+        assert_eq!(p(r"\\?\C:\Users\me\AppData\Local\Temp\x"), r"C:\Users\me\AppData\Local\Temp\x");
+        assert_eq!(p(r"C:\plain"), r"C:\plain");
+        for kept in [
+            r"\\?\UNC\server\share\x",
+            r"\\?\C:\dir\CON",
+            r"\\?\C:\dir\nul.txt",
+            r"\\?\C:\dir\COM1",
+            r"\\?\C:\dir\ends.",
+            r"\\?\C:\dir\ends ",
+            r"\\?\Volume{0}\x",
+        ] {
+            assert_eq!(p(kept), kept);
+        }
+        let long = format!(r"\\?\C:\{}", "a".repeat(300));
+        assert_eq!(p(&long), long);
     }
 
     /// The sandbox works (the project reads, the scratch folder writes), and in it no secret can be read nor

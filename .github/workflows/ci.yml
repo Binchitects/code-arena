@@ -99,6 +99,13 @@ jobs:
             exit 1
           fi
           echo "SAFE_TESTS_REQUIRED=1" >> "$GITHUB_ENV"
+      # On Windows a safe run is held by a Job Object, with the Python first on PATH: its test must run, not skip.
+      - name: run_code's safe-mode test must run (Windows)
+        if: startsWith(matrix.name, 'win-')
+        shell: bash
+        run: |
+          python -c "import sys; print(sys.executable, sys.version)"
+          echo "SAFE_TESTS_REQUIRED=1" >> "$GITHUB_ENV"
       - run: cargo test --workspace --locked --no-fail-fast
       - name: The program runs
         shell: bash

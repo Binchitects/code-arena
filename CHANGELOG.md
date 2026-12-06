@@ -378,19 +378,13 @@ Sections used:
   to its end and follows on, or, read back, to where it was read, however late what is above it is laid out. A box
   that takes the keys while no turn runs (an Edit box under a long answer) stays seen until the thread grows. Going
   to a quote's answer the thread moves to still keeps the person there; one already in view leaves it following.
-- With a kept rule that keeps files from being read, "Always" is no longer offered on a safe run's question in a
-  sandbox with no network: before, it covered full runs too, and an "Always" for full runs let safe runs go unasked.
-- `run_code`'s Python ends a printed line with a newline alone on Windows too, as elsewhere (before: CR LF).
-- A safe run whose undumpable process hands what it holds to a child and ends, again and again, is stopped at the
-  first look that finds one hiding; before, only one seen hiding twice in a row was, so such a chain held deleted
-  files and `memfd`s past the scratch folder's 1 GiB unseen.
-- A safe run that closes a folder in its scratch folder (takes away the permission to list it) is stopped, as one
-  past the folder's 1 GiB is: what it wrote there was not counted. Such folders are opened up again before the
-  scratch folder is emptied, removed at the session's end or swept, which each failed on them, leaving them behind.
-- A safe run on Linux can no longer make System V shared memory, message queues or semaphores (a seccomp filter
-  refuses them): a segment stays in memory after every process of the run has let it go, so a run could hold the
-  machine's memory past all its limits.
+- Under a kept read-deny rule in a closed sandbox, "Always" no longer carries over between safe and full runs.
+- `run_code`'s Python ends a printed line with a newline alone on Windows too (before: CR LF).
+- A safe run whose undumpable processes hand what they hold on from child to child is stopped at the first look.
+- A safe run that takes away a scratch folder's permissions is stopped, and the folder is still emptied and removed.
+- A safe run on Linux can no longer make System V shared memory, message queues or semaphores, which outlived it.
 - A safe run no longer reaches a Unix socket a server bound in a folder it reads by a relative name (`tmp/app.sock`).
+- On Windows a safe run's folder is named without `\\?\`, so a command it runs through `cmd` works in it.
 
 ## v0.8.1 (2026-12-04)
 

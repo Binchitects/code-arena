@@ -305,3 +305,47 @@ mod tests {
         assert!(processes_now().is_some_and(|n| n >= 1));
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// A long-lived program, put in `job`.
+    fn in_job(job: &Job) -> std::process::Child {
+        let child = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("ping");
+        job.assign(child.id()).expect("in the job");
+        child
+    }
+
+    /// Waits up to 10 s for `child` to end: whether it did.
+    fn ends(child: &mut std::process::Child) -> bool {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < until {
+            if child.try_wait().expect("its state").is_some() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// A program in a job is ended when the job is killed, and when it is closed (dropped).
+    #[test]
+    fn a_job_ends_its_programs_when_killed_and_when_closed() {
+        let job = Job::new(&Limits::default()).expect("a job");
+        let mut child = in_job(&job);
+        assert!(child.try_wait().expect("its state").is_none(), "it runs");
+        job.kill();
+        assert!(ends(&mut child), "killed");
+
+        let job = Job::new(&Limits::default()).expect("a job");
+        let mut child = in_job(&job);
+        assert!(child.try_wait().expect("its state").is_none(), "it runs");
+        drop(job);
+        assert!(ends(&mut child), "closed");
+    }
+}
