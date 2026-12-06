@@ -349,8 +349,9 @@ Sections used:
   again for the next call; the call that stuck it, read-only or not, is not sent again.
 - A stdio MCP server that ends as it starts is said to have ended, with its last words, not to have lost a call.
 - An MCP tool whose server withdraws its read-only hint asks again before it runs.
-- An MCP server's listening stream refused for a while (401, 403, 408, 409, 429) is opened again, and one that
-  closes at once is not reopened ten times a second.
+- An MCP server's listening stream refused for a while (401, 403, 408, 409, 429) is opened again, one that
+  closes at once is not reopened ten times a second, and one that brings nothing for five minutes (its connection
+  may have died without a word) is opened again from its last event.
 
 - **A call that was refused, denied or failed reads back so.** A thread read back after a start drew such a call
   (one plan mode or a kept rule refused, a safe run with no sandbox, a tool that failed) as done, with a check:

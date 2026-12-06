@@ -582,6 +582,14 @@ fn write_chunk(conn: &mut std::net::TcpStream, data: &str) -> std::io::Result<()
 fn by_hand(
     answer: impl Fn(&Value, &mut std::net::TcpStream) -> std::io::Result<()> + Send + Sync + 'static,
 ) -> (String, mpsc::UnboundedReceiver<Value>) {
+    by_hand_saying(init_result(LATEST), answer)
+}
+
+/// [`by_hand`], its `initialize` answered with `init`.
+fn by_hand_saying(
+    init: Value,
+    answer: impl Fn(&Value, &mut std::net::TcpStream) -> std::io::Result<()> + Send + Sync + 'static,
+) -> (String, mpsc::UnboundedReceiver<Value>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("address"));
     let (seen, rx) = mpsc::unbounded_channel();
@@ -589,13 +597,13 @@ fn by_hand(
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             let Ok(mut conn) = conn else { return };
-            let (answer, seen) = (answer.clone(), seen.clone());
+            let (answer, seen, init) = (answer.clone(), seen.clone(), init.clone());
             std::thread::spawn(move || {
                 let Some(req) = read_request(&mut conn) else { return };
                 let _ = seen.send(req.clone());
                 let _ = match req["body"]["method"].as_str() {
                     Some("initialize") => {
-                        let body = answer_text(&req["body"]["id"], init_result(LATEST));
+                        let body = answer_text(&req["body"]["id"], init);
                         write_head(
                             &mut conn,
                             "200 OK",
@@ -917,6 +925,40 @@ async fn a_listening_stream_refused_for_now_is_opened_again() {
         tokio::time::timeout(Duration::from_secs(10), changed.notified()).await.expect("told");
         assert_eq!(*gets.lock().expect("gets"), 2, "after {refused}");
     }
+}
+
+#[tokio::test]
+async fn a_listening_stream_that_brings_nothing_for_too_long_is_opened_again_from_its_last_event() {
+    let init = json!({"protocolVersion": LATEST, "capabilities": {"tools": {"listChanged": true}}});
+    let (url, mut seen) = by_hand_saying(init, |req, conn| match req["http"].as_str() {
+        Some("GET") => {
+            write_head(conn, "200 OK", STREAM)?;
+            if req["headers"]["last-event-id"] == "a" {
+                let changed = json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+                write_chunk(conn, &format!("id: b\ndata: {changed}\n\n"))?;
+            } else {
+                write_chunk(conn, "id: a\ndata:\n\n")?;
+            }
+            // Then nothing, its connection open: as one that died without a word.
+            std::thread::sleep(Duration::from_secs(30));
+            Ok(())
+        }
+        _ => write_head(conn, "202 Accepted", "Content-Length: 0\r\n"),
+    });
+    let t = http::HttpTransport::new(&url, None, vec![], None, None)
+        .expect("transport")
+        .listening_idle(Duration::from_millis(500));
+    let mut m = Client::over(Box::new(t));
+    let changed = Arc::new(Notify::new());
+    m.on_tools_changed(changed.clone());
+    m.initialize().await.expect("init");
+    tokio::time::timeout(Duration::from_secs(10), changed.notified()).await.expect("told");
+    let gets: Vec<Value> = requests(&mut seen)
+        .into_iter()
+        .filter(|r| r["http"] == "GET")
+        .map(|r| r["headers"]["last-event-id"].clone())
+        .collect();
+    assert_eq!(gets.get(..2), Some(&[Value::Null, json!("a")][..]), "{gets:?}");
 }
 
 #[tokio::test]

@@ -3,7 +3,8 @@
 //! event, as often as the server asks, until it has said nothing for the call's deadline; a request the server may
 //! have taken is never sent again by the transport. The server's own requests on a stream are answered by POST; its
 //! session is kept, begun again when it ends, and ended (DELETE) when Code Arena is done with it. A server that says
-//! it tells of its tools' changes is listened to on its GET stream.
+//! it tells of its tools' changes is listened to on its GET stream, opened again when it ends or brings nothing for
+//! minutes.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -23,6 +24,11 @@ const MOST_LEAST_WAIT: Duration = Duration::from_secs(1);
 
 /// How long the GET stream waits at most before it connects again after a failure.
 const LISTEN_BACKOFF: Duration = Duration::from_secs(60);
+
+/// How long the GET stream may bring nothing at all (not even a comment) before it is taken for a connection that
+/// silently died and opened again from its last event: long, as a server may have nothing to say for hours, and
+/// opening it again costs one request.
+const LISTEN_IDLE: Duration = Duration::from_secs(300);
 
 /// A transport error in words, with what caused it.
 fn words(e: &reqwest::Error) -> String {
@@ -210,6 +216,8 @@ impl Conn {
 pub struct HttpTransport {
     conn: Arc<Conn>,
     listener: Option<tokio::task::JoinHandle<()>>,
+    /// How long the GET stream may bring nothing before it is opened again ([`LISTEN_IDLE`]).
+    listen_idle: Duration,
 }
 
 impl HttpTransport {
@@ -230,7 +238,14 @@ impl HttpTransport {
             version: Mutex::new(None),
             hub: Arc::default(),
         };
-        Ok(Self { conn: Arc::new(conn), listener: None })
+        Ok(Self { conn: Arc::new(conn), listener: None, listen_idle: LISTEN_IDLE })
+    }
+
+    /// The same, its GET stream opened again after `idle` with nothing on it.
+    #[cfg(test)]
+    pub(crate) fn listening_idle(mut self, idle: Duration) -> Self {
+        self.listen_idle = idle;
+        self
     }
 }
 
@@ -447,7 +462,7 @@ impl Transport for HttpTransport {
             return;
         }
         let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
-        self.listener = Some(rt.spawn(listen(self.conn.clone())));
+        self.listener = Some(rt.spawn(listen(self.conn.clone(), self.listen_idle)));
     }
 
     async fn close(&mut self) {
@@ -462,14 +477,16 @@ impl Transport for HttpTransport {
 /// another refusal that does not pass with time: said nowhere, as it is no fault) or Code Arena is done with it. A
 /// stream that ends is opened again from its last event after the wait it asked for, and at least a second later,
 /// more each time one ends soon with nothing in it; one that fails, or is refused for now (credentials that may pass,
-/// busy, later), after a longer wait each time. A stream that goes quiet because its connection silently died is
-/// found out by the client's TCP keep-alive (`ca_net::client`) and opened again.
-async fn listen(conn: Arc<Conn>) {
+/// busy, later), after a longer wait each time. A stream that brings nothing at all for `idle` (its connection may
+/// have died silently, past what TCP's keep-alive finds, as behind a proxy) is let go and opened again at once from
+/// its last event. Any other refusal (400, 404 for a session that ended, 405) ends listening: it does not pass with
+/// time, and the next call that finds the session ended begins a new one, listened to again.
+async fn listen(conn: Arc<Conn>, idle: Duration) {
     let mut events = Events::default();
     let mut backoff = Duration::from_secs(1);
     let mut least = Duration::from_secs(1);
-    let mut quiet = |_: &crate::Report| {};
-    let mut p: Progress<'_> = &mut quiet;
+    let mut nobody = |_: &crate::Report| {};
+    let mut p: Progress<'_> = &mut nobody;
     loop {
         conn.answer_in_cut(&mut events, None, &mut p);
         let res = match conn.get(events.last_id.as_deref()).send().await {
@@ -502,17 +519,26 @@ async fn listen(conn: Arc<Conn>) {
         let opened = Instant::now();
         let mut heard = false;
         let mut stream = res.bytes_stream();
-        while let Some(Ok(chunk)) = stream.next().await {
-            for data in events.push(&chunk) {
-                heard = true;
-                conn.answer_in(&data, None, &mut p);
+        let quiet = loop {
+            match tokio::time::timeout(idle, stream.next()).await {
+                Ok(Some(Ok(chunk))) => {
+                    for data in events.push(&chunk) {
+                        heard = true;
+                        conn.answer_in(&data, None, &mut p);
+                    }
+                }
+                Ok(_) => break false,
+                Err(_) => break true,
             }
-        }
+        };
         least = if heard || opened.elapsed() >= Duration::from_secs(10) {
             Duration::from_secs(1)
         } else {
             (least * 2).min(LISTEN_BACKOFF)
         };
-        tokio::time::sleep(Duration::from_millis(events.retry.unwrap_or(2000)).max(least)).await;
+        // One the server ended is opened again after the wait it asked for; one let go as quiet, at once.
+        if !quiet {
+            tokio::time::sleep(Duration::from_millis(events.retry.unwrap_or(2000)).max(least)).await;
+        }
     }
 }
