@@ -120,44 +120,105 @@ pub fn try_lock(f: &std::fs::File) -> bool {
     r == 0
 }
 
-/// How many folders deep [`open_up`] goes: each level holds a descriptor while the walk is under it.
+/// How many steps [`clear`] takes at most (an entry removed, a folder gone into or come back from): a process still
+/// ending that makes entries as fast as they go cannot hold it for ever.
 #[cfg(unix)]
-const OPEN_UP_DEPTH: usize = 128;
+const CLEAR_STEPS: u64 = 1 << 24;
 
-/// Gives `dir` and the folders in it back to their owner (`0700`) where a contained program took their permissions
-/// away, from the top down (what is in a closed folder is found once it is open), so that they can be listed and
-/// removed. `dir` is named by its path, its last part not a link (what holds it is the caller's, out of the
-/// program's reach); each folder in it is reached from the one holding it by a descriptor, and no link is followed
-/// at any step, so a program still running that puts a link in a folder's place never sends the walk out of `dir`.
-/// What is at most [`OPEN_UP_DEPTH`] folders deep is opened up; a folder closed again behind the walk stays closed.
+/// Removes what is in `dir`, and `dir` itself where `itself` is set, however deep, where a contained program took
+/// the permissions of the folders in it away: each is given back to its owner (`0700`) before it is listed. `dir`
+/// is named by its path, its last part not a link (what holds it is the caller's, out of the program's reach); each
+/// folder in it is reached from the one holding it by a descriptor, and no link is followed at any step, so a
+/// program still running that puts a link in a folder's place never sends the walk out of `dir`. Only the folder the
+/// walk is in is held open: it goes back up by `..`, and only to the very folder it came from. Whether all of it is
+/// gone (a `dir` not there is): not where an entry could not be removed, a folder moved under the walk, or a program
+/// still ending kept making entries past [`CLEAR_STEPS`].
 #[cfg(unix)]
-pub fn open_up(dir: &std::path::Path) {
-    use nix::dir::Dir;
+pub fn clear(dir: &std::path::Path, itself: bool) -> bool {
+    use nix::dir::{Dir, Type};
+    use nix::errno::Errno;
     use nix::fcntl::{AT_FDCWD, OFlag};
-    use nix::sys::stat::{FchmodatFlags, Mode, fchmodat};
-    fn walk(parent: &mut Dir, depth: usize) {
-        if depth == 0 {
-            return;
-        }
-        let names: Vec<std::ffi::CString> = parent
-            .iter()
-            .flatten()
-            .filter(|e| !matches!(e.file_name().to_bytes(), b"." | b".."))
-            .filter(|e| e.file_type().is_none_or(|t| t == nix::dir::Type::Directory))
-            .map(|e| e.file_name().to_owned())
-            .collect();
-        for name in names {
-            let _ = fchmodat(&*parent, name.as_c_str(), Mode::S_IRWXU, FchmodatFlags::NoFollowSymlink);
-            if let Ok(mut d) = Dir::openat(&*parent, name.as_c_str(), FOLDER, Mode::empty()) {
-                walk(&mut d, depth - 1);
+    use nix::sys::stat::{FchmodatFlags, Mode, fchmodat, fstat};
+    use nix::unistd::{UnlinkatFlags, unlinkat};
+    const FOLDER: OFlag = OFlag::O_RDONLY.union(OFlag::O_DIRECTORY).union(OFlag::O_NOFOLLOW).union(OFlag::O_CLOEXEC);
+    // How many entries are listed at once, the rest found when the folder is listed again.
+    const AT_ONCE: usize = 1024;
+    let open = |at: &Dir, name: &std::ffi::CStr| {
+        let _ = fchmodat(at, name, Mode::S_IRWXU, FchmodatFlags::NoFollowSymlink);
+        Dir::openat(at, name, FOLDER, Mode::empty())
+    };
+    let id = |d: &Dir| fstat(d).ok().map(|s| (s.st_dev, s.st_ino));
+    let _ = fchmodat(AT_FDCWD, dir, Mode::S_IRWXU, FchmodatFlags::NoFollowSymlink);
+    let mut here = match Dir::open(dir, FOLDER, Mode::empty()) {
+        Ok(d) => d,
+        Err(Errno::ENOENT) => return true,
+        Err(_) => return false,
+    };
+    // The folders above the one the walk is in, from `dir` down: each the one it went into's name and its own id.
+    let mut above: Vec<(std::ffi::CString, Option<(libc::dev_t, libc::ino_t)>)> = Vec::new();
+    let mut steps = CLEAR_STEPS;
+    loop {
+        let mut names = Vec::new();
+        for e in here.iter() {
+            let Ok(e) = e else { return false };
+            if !matches!(e.file_name().to_bytes(), b"." | b"..") {
+                names.push((e.file_name().to_owned(), e.file_type()));
+            }
+            if names.len() == AT_ONCE {
+                break;
             }
         }
+        if names.is_empty() {
+            // This folder is empty: back to the one holding it, and it goes.
+            let Some((name, up_id)) = above.pop() else { break };
+            let Ok(up) = Dir::openat(&here, c"..", FOLDER, Mode::empty()) else { return false };
+            if up_id.is_none() || id(&up) != up_id {
+                return false;
+            }
+            here = up;
+            // Refilled meanwhile (a program still ending): listed again.
+            if let Err(e) = unlinkat(&here, name.as_c_str(), UnlinkatFlags::RemoveDir)
+                && !matches!(e, Errno::ENOENT | Errno::ENOTEMPTY | Errno::EEXIST)
+            {
+                return false;
+            }
+            steps = steps.saturating_sub(1);
+            continue;
+        }
+        let mut into = None;
+        for (name, kind) in names {
+            steps = match steps.checked_sub(1) {
+                Some(s) => s,
+                None => return false,
+            };
+            // A folder's kind may not be told: it is then found by unlink refusing it (macOS says EPERM).
+            if kind != Some(Type::Directory) {
+                match unlinkat(&here, name.as_c_str(), UnlinkatFlags::NoRemoveDir) {
+                    Ok(()) | Err(Errno::ENOENT) => continue,
+                    Err(Errno::EISDIR | Errno::EPERM) => {}
+                    Err(_) => return false,
+                }
+            }
+            match unlinkat(&here, name.as_c_str(), UnlinkatFlags::RemoveDir) {
+                Ok(()) | Err(Errno::ENOENT) => {}
+                Err(Errno::ENOTEMPTY | Errno::EEXIST) => {
+                    into = Some(name);
+                    break;
+                }
+                Err(_) => return false,
+            }
+        }
+        if let Some(name) = into {
+            let Ok(down) = open(&here, name.as_c_str()) else { return false };
+            above.push((name, id(&here)));
+            here = down;
+        }
     }
-    const FOLDER: OFlag = OFlag::O_RDONLY.union(OFlag::O_DIRECTORY).union(OFlag::O_NOFOLLOW).union(OFlag::O_CLOEXEC);
-    let _ = fchmodat(AT_FDCWD, dir, Mode::S_IRWXU, FchmodatFlags::NoFollowSymlink);
-    if let Ok(mut top) = Dir::open(dir, FOLDER, Mode::empty()) {
-        walk(&mut top, OPEN_UP_DEPTH);
-    }
+    drop(here);
+    !itself
+        || std::fs::remove_dir(dir)
+            .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+            .is_ok()
 }
 
 /// Opens a file a contained program named, to read: only a regular file, its last part not a link, and never
@@ -292,10 +353,10 @@ mod tests {
         drop(other);
     }
 
-    /// Closed folders are opened up to their owner, each in the one before it; a link is neither followed nor
+    /// Closed folders are opened up and removed, each from the one before it; a link is removed, never followed nor
     /// entered, at the top or below it: what a link names keeps its permissions, and what is in it too.
     #[test]
-    fn closed_folders_are_opened_up_and_a_link_is_never_followed() {
+    fn closed_folders_are_removed_and_a_link_is_never_followed() {
         use std::os::unix::fs::PermissionsExt;
         let mode = |p: &std::path::Path| std::fs::symlink_metadata(p).expect("there").permissions().mode() & 0o777;
         let set = |p: &std::path::Path, m: u32| {
@@ -304,6 +365,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let (top, outside) = (dir.path().join("top"), dir.path().join("outside"));
         std::fs::create_dir_all(top.join("a/b")).expect("dir");
+        std::fs::write(top.join("a/b/f"), "x").expect("file");
         std::fs::create_dir_all(outside.join("x")).expect("dir");
         std::os::unix::fs::symlink(&outside, top.join("a/link")).expect("link");
         std::os::unix::fs::symlink(&outside, dir.path().join("link")).expect("link");
@@ -312,14 +374,50 @@ mod tests {
         set(&top.join("a/b"), 0o000);
         set(&top.join("a"), 0o300);
         set(&top, 0o000);
-        open_up(&top);
-        for d in [&top, &top.join("a"), &top.join("a/b")] {
-            assert_eq!(mode(d), 0o700, "{}", d.display());
-        }
-        open_up(&dir.path().join("link"));
+        assert!(clear(&top, false), "emptied");
+        assert_eq!(mode(&top), 0o700);
+        assert_eq!(std::fs::read_dir(&top).expect("top").count(), 0, "emptied");
+        assert!(!clear(&dir.path().join("link"), true), "a link is not a folder");
+        assert!(dir.path().join("link").exists(), "nor removed in its place");
         assert_eq!(mode(&outside), 0o755, "what a link names");
         assert_eq!(mode(&outside.join("x")), 0o000, "what is in it");
         set(&outside.join("x"), 0o700);
+        assert!(clear(&top, true), "removed");
+        assert!(!top.exists(), "removed");
+        assert!(clear(&top, true), "a folder not there is cleared");
+    }
+
+    /// Folders far deeper than a path may name, closed at their bottom and on their way down, are removed all the same.
+    #[test]
+    fn folders_deeper_than_a_path_names_are_removed() {
+        use nix::dir::Dir;
+        use nix::fcntl::OFlag;
+        use nix::sys::stat::{FchmodatFlags, Mode, fchmodat, mkdirat};
+        use std::io::Write;
+        let dir = tempfile::tempdir().expect("dir");
+        let top = dir.path().join("top");
+        std::fs::create_dir(&top).expect("dir");
+        let folder = OFlag::O_RDONLY | OFlag::O_DIRECTORY;
+        let mut here = Dir::open(&top, folder, Mode::empty()).expect("top");
+        let depth = 3000;
+        for level in 0..depth {
+            mkdirat(&here, c"d", Mode::S_IRWXU).expect("mkdir");
+            let down = Dir::openat(&here, c"d", folder, Mode::empty()).expect("down");
+            if level == depth / 2 {
+                // Written into and gone through, not listed.
+                fchmodat(&here, c"d", Mode::S_IWUSR | Mode::S_IXUSR, FchmodatFlags::FollowSymlink).expect("mode");
+            }
+            if level == depth - 1 {
+                let f = nix::fcntl::openat(&down, c"f", OFlag::O_CREAT | OFlag::O_WRONLY, Mode::S_IRWXU).expect("f");
+                std::fs::File::from(f).write_all(&[0u8; 4096]).expect("write");
+                fchmodat(&here, c"d", Mode::empty(), FchmodatFlags::FollowSymlink).expect("close");
+            }
+            here = down;
+        }
+        drop(here);
+        assert!(clear(&top, false), "emptied");
+        assert_eq!(std::fs::read_dir(&top).expect("top").count(), 0, "emptied");
+        assert!(clear(&top, true) && !top.exists(), "removed");
     }
 
     /// A file named by a contained program is opened only where it is a regular file: a pipe is refused at once

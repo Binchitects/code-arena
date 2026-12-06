@@ -752,27 +752,33 @@ fn safe_env(
 /// or a space) are kept as they are. Elsewhere the path itself.
 fn plain(p: PathBuf) -> PathBuf {
     #[cfg(windows)]
-    if let Some(rest) = p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
-        let b = rest.as_bytes();
-        let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
-        let devices = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
-        let reads_otherwise = |part: &str| {
-            let stem = part.split('.').next().unwrap_or(part).trim_end().to_ascii_uppercase();
-            // COM1 to LPT9, and with a superscript digit (`COM¹`).
-            let numbered = (stem.starts_with("COM") || stem.starts_with("LPT"))
-                && stem.chars().count() == 4
-                && !stem.ends_with(|c: char| c.is_ascii_alphabetic());
-            part.is_empty()
-                || part.ends_with(['.', ' '])
-                || part.contains('/')
-                || devices.contains(&stem.as_str())
-                || numbered
-        };
-        if drive && rest.len() < 260 && !rest[3..].split('\\').filter(|s| !s.is_empty()).any(reads_otherwise) {
-            return PathBuf::from(rest);
-        }
+    if let Some(rest) = p.to_str().and_then(plain_name) {
+        return PathBuf::from(rest);
     }
     p
+}
+
+/// A Windows path canonicalize gave as [`plain`] names it, where the plain name says the same; `None` elsewhere.
+/// Its text alone, so that it is told on every system.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn plain_name(p: &str) -> Option<&str> {
+    let rest = p.strip_prefix(r"\\?\")?;
+    let b = rest.as_bytes();
+    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+    let devices = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    let reads_otherwise = |part: &str| {
+        let stem = part.split('.').next().unwrap_or(part).trim_end().to_ascii_uppercase();
+        // COM1 to LPT9, and with a superscript digit (`COM¹`).
+        let numbered = (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.chars().count() == 4
+            && !stem.ends_with(|c: char| c.is_ascii_alphabetic());
+        part.is_empty()
+            || part.ends_with(['.', ' '])
+            || part.contains('/')
+            || devices.contains(&stem.as_str())
+            || numbered
+    };
+    (drive && rest.len() < 260 && !rest[3..].split('\\').filter(|s| !s.is_empty()).any(reads_otherwise)).then_some(rest)
 }
 
 /// Where a program named without a folder (`python3`) is, on this process's `PATH`.
@@ -992,7 +998,7 @@ pub enum Over {
     /// files are not Code Arena's to read.
     Hid,
     /// A folder in its scratch folder could not be listed, or what it lists looked at: the run took away their
-    /// permissions, so what they hold could not be counted.
+    /// permissions, or nested them deeper than a path can name, so what they hold could not be counted.
     Closed,
 }
 
@@ -1000,7 +1006,8 @@ pub enum Over {
 /// processes it left go on): every [`SCRATCH_EVERY`], what the folder holds and what its processes hold open of
 /// files deleted (or never named: `memfd`), added up; once past the most, or once a living process of it hides
 /// what it holds open (whichever it is: one that hands what it holds to a child and ends is no other), the
-/// interpreter is stopped whole. Its task ends with the interpreter.
+/// interpreter is stopped whole. A look that fails for another reason than the run's ([`Unseen::Failed`]) is
+/// skipped, [`UNSEEN_LOOKS`] of them in a row at most. Its task ends with the interpreter.
 struct Watch {
     task: tokio::task::JoinHandle<()>,
     /// Why it was stopped; `None` while it is not.
@@ -1022,6 +1029,7 @@ impl Watch {
         let task = runtime.spawn(async move {
             let mut every = tokio::time::interval(SCRATCH_EVERY);
             every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut failed = 0;
             loop {
                 every.tick().await;
                 let (f, w) = (folder.clone(), whole.clone());
@@ -1032,12 +1040,8 @@ impl Watch {
                 })
                 .await;
                 let Ok((leader, size, hidden)) = looked else { continue };
-                let why = match size {
-                    None => Over::Closed,
-                    Some(size) if size > most => Over::Grew(size),
-                    _ if !hidden.is_empty() => Over::Hid,
-                    _ => continue,
-                };
+                failed = if size == Err(Unseen::Failed) { failed + 1 } else { 0 };
+                let Some(why) = looked_over(size, !hidden.is_empty(), failed, most) else { continue };
                 if let Ok(mut w) = whole.lock() {
                     // Only the interpreter it looked at, not yet waited for: once it is, its id may be another's.
                     if w.group != leader {
@@ -1052,6 +1056,20 @@ impl Watch {
             }
         });
         Some(Watch { task, over })
+    }
+}
+
+/// Why a watch's look stops the interpreter, if it does: what its scratch folder holds (`size`, with what is held
+/// open of deleted files, or why it was not counted), whether a living process of it hides what it holds (`hid`),
+/// and how many looks in a row, this one included, failed for another reason than the run's (`failed`). A look that
+/// fails so still stops it for a process that hides what it holds.
+fn looked_over(size: Result<u64, Unseen>, hid: bool, failed: u32, most: u64) -> Option<Over> {
+    match size {
+        Err(Unseen::Closed) => Some(Over::Closed),
+        Ok(size) if size > most => Some(Over::Grew(size)),
+        _ if hid => Some(Over::Hid),
+        Err(Unseen::Failed) if failed >= UNSEEN_LOOKS => Some(Over::Closed),
+        _ => None,
     }
 }
 
@@ -1659,29 +1677,51 @@ pub fn sweep(place: &Path) {
             Err(_) => m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 24 * 3600),
         };
         if gone {
-            open_up(&dir);
-            let _ = std::fs::remove_dir_all(&dir);
+            clear(&dir, true);
         }
     }
 }
 
-/// A session's own folder, removed with the session: what its runs closed in it opened up first.
+/// A session's own folder, removed with the session, however deep and whatever its runs closed in it ([`clear`]).
 struct Removed(tempfile::TempDir);
 
 impl Drop for Removed {
     fn drop(&mut self) {
-        open_up(self.0.path());
+        clear(self.0.path(), true);
     }
 }
 
-/// Gives the folders in `dir`, and itself, back to their owner where a run took their permissions away, so that
-/// they can be listed and removed, never following a link a process of the run may still put in a folder's place
-/// ([`ca_pty::contain::open_up`]). Nothing elsewhere: only Unix's permissions keep their owner out.
-fn open_up(dir: &Path) {
-    #[cfg(unix)]
-    ca_pty::contain::open_up(dir);
-    #[cfg(not(unix))]
-    let _ = dir;
+/// Removes what is in `dir`, and `dir` itself where `itself` is set: the folders in it given back to their owner
+/// where a run took their permissions away, however deep, never following a link a process of the run may still put
+/// in a folder's place ([`ca_pty::contain::clear`]). Whether all of it is gone.
+#[cfg(unix)]
+fn clear(dir: &Path, itself: bool) -> bool {
+    ca_pty::contain::clear(dir, itself)
+}
+
+/// Removes what is in `dir`, and `dir` itself where `itself` is set, its links not followed. Whether all of it is
+/// gone.
+#[cfg(not(unix))]
+fn clear(dir: &Path, itself: bool) -> bool {
+    let gone = |r: std::io::Result<()>| {
+        r.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }).is_ok()
+    };
+    if itself {
+        return gone(std::fs::remove_dir_all(dir));
+    }
+    let mut all = true;
+    for e in std::fs::read_dir(dir).into_iter().flatten() {
+        let Ok(e) = e else {
+            all = false;
+            continue;
+        };
+        let p = e.path();
+        all &= gone(match std::fs::symlink_metadata(&p) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&p),
+            _ => std::fs::remove_file(&p),
+        });
+    }
+    all
 }
 
 /// The most a safe run's scratch folder may hold, with what its processes hold open of files deleted from it: an
@@ -1694,25 +1734,53 @@ pub const SHM_MOST: u64 = 256 * 1024 * 1024;
 /// How often the scratch folder's size is looked at while a safe interpreter lives.
 const SCRATCH_EVERY: Duration = Duration::from_millis(500);
 
+/// How many looks in a row at a scratch folder may fail ([`Unseen::Failed`]) before the interpreter is stopped as
+/// for a folder closed to Code Arena: a run that makes every look fail is not left uncounted.
+const UNSEEN_LOOKS: u32 = 20;
+
+/// Why what a scratch folder holds was not counted ([`folder_size`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unseen {
+    /// A folder in it could not be listed, or what it lists looked at: a run took away their permissions, or nested
+    /// them deeper than a path can name. Looked at again, it is the same.
+    Closed,
+    /// Something else kept this look from counting it (Code Arena itself short of descriptors, say): the next look
+    /// counts it.
+    Failed,
+}
+
+/// Why `e` kept a look at a scratch folder from counting it: nothing where what was looked at is gone meanwhile (a
+/// run removes its own files as it goes), or something else is in its place (a file where a folder was).
+fn unseen(e: &std::io::Error) -> Option<Unseen> {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::NotFound | ErrorKind::NotADirectory => None,
+        ErrorKind::PermissionDenied | ErrorKind::InvalidFilename => Some(Unseen::Closed),
+        _ => Some(Unseen::Failed),
+    }
+}
+
 /// What a folder holds, its links not followed: each file's size and a block for every entry (so that many empty
-/// files count too); once past `most`, what was counted so far. `None` where a folder in it cannot be listed, or
-/// what it lists cannot be looked at (a run took away their permissions): what they hold cannot be counted. What
-/// is gone meanwhile (a run removes its own files as it goes) counts nothing.
-fn folder_size(dir: &Path, most: u64) -> Option<u64> {
-    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+/// files count too); once past `most`, what was counted so far. What is gone meanwhile counts nothing; otherwise
+/// why it could not be counted ([`unseen`]).
+fn folder_size(dir: &Path, most: u64) -> Result<u64, Unseen> {
     let mut total = 0u64;
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
         let entries = match std::fs::read_dir(&d) {
             Ok(entries) => entries,
-            Err(e) if gone(&e) => continue,
-            Err(_) => return None,
+            Err(e) => match unseen(&e) {
+                None => continue,
+                Some(why) => return Err(why),
+            },
         };
         for e in entries {
             let m = match e.and_then(|e| std::fs::symlink_metadata(e.path()).map(|m| (e.path(), m))) {
                 Ok(m) => m,
-                Err(e) if gone(&e) => continue,
-                Err(_) => return None,
+                Err(e) => match unseen(&e) {
+                    None => continue,
+                    Some(why) => return Err(why),
+                },
             };
             total = total.saturating_add(4096);
             if m.1.is_dir() {
@@ -1721,23 +1789,22 @@ fn folder_size(dir: &Path, most: u64) -> Option<u64> {
                 total = total.saturating_add(m.1.len());
             }
             if total > most {
-                return Some(total);
+                return Ok(total);
             }
         }
     }
-    Some(total)
+    Ok(total)
 }
 
-/// Empties a scratch folder: what is in it goes, its links not followed, folders a run closed opened up first.
-fn empty(dir: &Path) {
-    open_up(dir);
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let p = e.path();
-        let _ = match std::fs::symlink_metadata(&p) {
-            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&p),
-            _ => std::fs::remove_file(&p),
-        };
-    }
+/// Empties a scratch folder: what is in it goes, its links not followed, folders a run closed opened up first
+/// ([`clear`]). Whether it is empty.
+fn empty(dir: &Path) -> bool {
+    clear(dir, false)
+}
+
+/// What became of a scratch folder [`empty`] was called on, as a run's result says it.
+fn emptied_or_not(emptied: bool) -> &'static str {
+    if emptied { "the folder emptied" } else { "the folder emptied as far as it could be (the rest is tried again)" }
 }
 
 /// The most a safe run's plot may weigh to be kept in the project.
@@ -1756,11 +1823,14 @@ const PAST_ROOM: &str = "past what the plots may weigh together";
 /// bytes together ([`PLOTS_BYTES`] at most), each file once however often or by whatever name the run names it.
 /// Their paths from the project's top, what they weigh, and whether one was left for want of room.
 fn keep_plots(named: &[String], scratch: &Path, root: &Path, room: u64) -> (Vec<String>, u64, bool) {
+    // Where it really is, by the name canonicalize gives a plot in it too (on Windows `\\?\` and all: the plain
+    // name it is given may not be a long path's start).
+    let Ok(scratch) = std::fs::canonicalize(scratch) else { return (vec![], 0, false) };
     let mut seen = Vec::new();
     let mut left = room.min(PLOTS_BYTES);
     let (mut kept, mut short) = (Vec::new(), false);
     for (n, p) in named.iter().take(PLOTS_MOST).enumerate() {
-        match keep_plot(p, scratch, root, n, &mut seen, left) {
+        match keep_plot(p, &scratch, root, n, &mut seen, left) {
             Ok((path, size)) => {
                 left = left.saturating_sub(size);
                 kept.push(path);
@@ -1787,8 +1857,7 @@ fn keep_plot(
 ) -> Result<(String, u64), String> {
     use std::io::{Read, Write};
     let real = std::fs::canonicalize(named).map_err(|e| e.to_string())?;
-    // The scratch folder is named plainly ([`plain`]); the file is read by the name canonicalize gave.
-    if !plain(real.clone()).starts_with(scratch) {
+    if !real.starts_with(scratch) {
         return Err("not in the scratch folder".into());
     }
     #[cfg(unix)]
@@ -1994,27 +2063,28 @@ impl Agent {
         // holds more already) is emptied, and the run starts in a new interpreter: nothing is refused for good.
         if let Some(dir) = &scratch {
             let d = dir.clone();
-            let held = tokio::task::spawn_blocking(move || folder_size(&d, most)).await.unwrap_or(Some(0));
+            let held = tokio::task::spawn_blocking(move || folder_size(&d, most)).await.unwrap_or(Ok(0));
             let found = match held {
-                None => Some(Over::Closed),
-                Some(held) => (held > most).then_some(Over::Grew(held)),
+                Err(Unseen::Closed) => Some(Over::Closed),
+                Err(Unseen::Failed) => None,
+                Ok(held) => (held > most).then_some(Over::Grew(held)),
             };
             if let Some(why) = was_over.or(found) {
                 kernel = None;
                 let d = dir.clone();
-                let _ = tokio::task::spawn_blocking(move || empty(&d)).await;
+                let emptied = tokio::task::spawn_blocking(move || empty(&d)).await.unwrap_or(false);
                 let had = match why {
                     Over::Grew(size) => {
                         format!("Its scratch folder had grown past its {} MiB ({} MiB)", most >> 20, size >> 20)
                     }
                     Over::Hid => "One of its processes had hidden from Code Arena what it held open".to_string(),
-                    Over::Closed => {
-                        "A folder in its scratch folder had been closed to Code Arena (its permissions taken away)"
-                            .to_string()
-                    }
+                    Over::Closed => "A folder in its scratch folder could not be looked at by Code Arena (its \
+                                     permissions taken away, or nested deeper than a path can name)"
+                        .to_string(),
                 };
                 anew = format!(
-                    "({had}: the interpreter was stopped and the folder emptied. This is a new interpreter, and what the earlier calls made is gone.)\n"
+                    "({had}: the interpreter was stopped and {}. This is a new interpreter, and what the earlier calls made is gone.)\n",
+                    emptied_or_not(emptied)
                 );
             }
         }
@@ -2085,10 +2155,13 @@ impl Agent {
         let exit_code = if ran.ended { kernel.ended().flatten() } else { None };
         // Its watch stopped it: its scratch folder grew past its most. It is emptied now.
         let over = kernel.over();
-        if let (Some(_), Some(dir)) = (over, &scratch) {
-            let d = dir.clone();
-            let _ = tokio::task::spawn_blocking(move || empty(&d)).await;
-        }
+        let emptied = match (over, &scratch) {
+            (Some(_), Some(dir)) => {
+                let d = dir.clone();
+                tokio::task::spawn_blocking(move || empty(&d)).await.unwrap_or(false)
+            }
+            _ => true,
+        };
         let root = self.ctx.workspace.root().to_path_buf();
         // Whether a plot was left because the session's plots weigh their most already.
         let mut session_full = false;
@@ -2125,16 +2198,19 @@ impl Agent {
         let mut text = result_text(&anew, &ran, &shown, &calls, secs, exit_code);
         match over {
             Some(Over::Grew(size)) => text.push_str(&format!(
-                "\n[its scratch folder grew past {} MiB ({} MiB, with what it held open of deleted files): the interpreter was stopped and the folder emptied]",
+                "\n[its scratch folder grew past {} MiB ({} MiB, with what it held open of deleted files): the interpreter was stopped and {}]",
                 most >> 20,
-                size >> 20
+                size >> 20,
+                emptied_or_not(emptied)
             )),
-            Some(Over::Hid) => text.push_str(
-                "\n[one of its processes hid what it held open (it made itself undumpable), so what it kept on disk could not be counted: the interpreter was stopped and the folder emptied]",
-            ),
-            Some(Over::Closed) => text.push_str(
-                "\n[it closed a folder in its scratch folder to Code Arena (took away its permissions), so what it held could not be counted: the interpreter was stopped and the folder emptied]",
-            ),
+            Some(Over::Hid) => text.push_str(&format!(
+                "\n[one of its processes hid what it held open (it made itself undumpable), so what it kept on disk could not be counted: the interpreter was stopped and {}]",
+                emptied_or_not(emptied)
+            )),
+            Some(Over::Closed) => text.push_str(&format!(
+                "\n[a folder in its scratch folder could not be looked at by Code Arena (it took away its permissions, or nested it deeper than a path can name), so what it held could not be counted: the interpreter was stopped and {}]",
+                emptied_or_not(emptied)
+            )),
             None => {}
         }
         if session_full {
@@ -2578,7 +2654,7 @@ mod tests {
             let d = work.join("d");
             fill(&d);
             mode(&d, m);
-            assert_eq!(folder_size(&work, u64::MAX), None, "{m:o}");
+            assert_eq!(folder_size(&work, u64::MAX), Err(Unseen::Closed), "{m:o}");
             empty(&work);
             assert_eq!(std::fs::read_dir(&work).expect("work").count(), 0, "{m:o}: emptied");
         }
@@ -2586,14 +2662,14 @@ mod tests {
         fill(&work.join("d"));
         mode(&work.join("d/inner"), 0o500);
         mode(&work.join("d"), 0o500);
-        assert!(folder_size(&work, u64::MAX).is_some_and(|s| s > 1024 * 1024));
+        assert!(folder_size(&work, u64::MAX).is_ok_and(|s| s > 1024 * 1024));
         empty(&work);
         assert_eq!(std::fs::read_dir(&work).expect("work").count(), 0, "read-only: emptied");
         // The scratch folder itself.
         fill(&work.join("d"));
         mode(&work.join("d"), 0);
         mode(&work, 0);
-        assert_eq!(folder_size(&work, u64::MAX), None);
+        assert_eq!(folder_size(&work, u64::MAX), Err(Unseen::Closed));
         empty(&work);
         assert_eq!(std::fs::read_dir(&work).expect("work").count(), 0, "itself: emptied");
 
@@ -2615,6 +2691,109 @@ mod tests {
         mode(&scratch.join("d"), 0o300);
         drop(session);
         assert!(!folder.exists(), "removed with the session");
+    }
+
+    /// A folder a run closed far down a long chain of folders (deeper than a walk that holds each level could go) is
+    /// still emptied, swept and removed with the session, and what it holds cannot be counted.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_a_run_closed_far_down_is_still_emptied_swept_and_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        if !permissions_hold("a_folder_a_run_closed_far_down_is_still_emptied_swept_and_removed") {
+            return;
+        }
+        let mode = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).expect("mode");
+        // Two hundred folders down, the last closed with a file in it, and one half way written into, not listed.
+        let fill = |d: &Path| {
+            let chain: Vec<PathBuf> = (1..=200).map(|n| d.join(vec!["d"; n].join("/"))).collect();
+            std::fs::create_dir_all(&chain[199]).expect("dir");
+            std::fs::write(chain[199].join("f"), vec![0u8; 4096]).expect("write");
+            mode(&chain[199], 0);
+            mode(&chain[99], 0o300);
+        };
+        let data = tempfile::tempdir().expect("data");
+        let work = std::fs::canonicalize(data.path()).expect("data").join("work");
+        fill(&work);
+        assert_eq!(folder_size(&work, u64::MAX), Err(Unseen::Closed));
+        assert!(empty(&work), "emptied");
+        assert_eq!(std::fs::read_dir(&work).expect("work").count(), 0, "emptied");
+        assert_eq!(folder_size(&work, u64::MAX), Ok(0), "counted again");
+        // Left behind by a session: swept.
+        let place = std::fs::canonicalize(data.path()).expect("data").join("safe");
+        let left = place.join(format!("{SAFE_PREFIX}left"));
+        fill(&left.join("work"));
+        std::fs::write(left.join("lock"), "").expect("its lock, no longer held");
+        sweep(&place);
+        assert!(!left.exists(), "swept");
+        // The session's own: removed when it ends.
+        let mut session = SafeCode { place: Some(place.clone()), ..SafeCode::default() };
+        let scratch = session.scratch().expect("scratch");
+        let folder = scratch.parent().expect("its folder").to_path_buf();
+        fill(&scratch);
+        drop(session);
+        assert!(!folder.exists(), "removed with the session");
+    }
+
+    /// A folder nested deeper than a path can name cannot be counted, as a closed one cannot; it is emptied all the
+    /// same. It is made by moving one chain of folders into the bottom of another: neither is too deep alone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_nested_past_what_a_path_names_cannot_be_counted_and_is_still_emptied() {
+        let long = "d".repeat(255);
+        let chain = |at: &Path, n: usize| {
+            let p = (0..n).fold(at.to_path_buf(), |p, _| p.join(&long));
+            std::fs::create_dir_all(&p).expect("chain");
+            p
+        };
+        let data = tempfile::tempdir().expect("data");
+        let top = std::fs::canonicalize(data.path()).expect("data");
+        let work = top.join("work");
+        let bottom = chain(&work, 12);
+        let end = chain(&top.join("piece"), 6);
+        std::fs::write(end.join("f"), vec![0u8; 4096]).expect("write");
+        std::fs::rename(top.join("piece"), bottom.join("piece")).expect("moved down");
+        assert_eq!(folder_size(&work, u64::MAX), Err(Unseen::Closed));
+        assert!(empty(&work), "emptied");
+        assert_eq!(std::fs::read_dir(&work).expect("work").count(), 0, "emptied");
+    }
+
+    /// A look at a scratch folder stops the run only for what the run did: a folder closed or nested too deep. One
+    /// gone, or a file in a folder's place, counts nothing; what else fails (Code Arena short of descriptors) only
+    /// this look. A file where a folder is looked for is passed over.
+    #[test]
+    fn only_what_a_run_did_keeps_its_folder_from_being_counted() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(unseen(&Error::from(ErrorKind::NotFound)), None);
+        assert_eq!(unseen(&Error::from(ErrorKind::NotADirectory)), None);
+        assert_eq!(unseen(&Error::from(ErrorKind::PermissionDenied)), Some(Unseen::Closed));
+        assert_eq!(unseen(&Error::from(ErrorKind::InvalidFilename)), Some(Unseen::Closed));
+        assert_eq!(unseen(&Error::other("short of descriptors")), Some(Unseen::Failed));
+        // EMFILE, ENAMETOOLONG and ENOTDIR, by their numbers on Linux.
+        #[cfg(target_os = "linux")]
+        for (code, kind) in [(24, Some(Unseen::Failed)), (36, Some(Unseen::Closed)), (20, None)] {
+            assert_eq!(unseen(&Error::from_raw_os_error(code)), kind, "{code}");
+        }
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("f");
+        std::fs::write(&file, "x").expect("write");
+        assert_eq!(folder_size(&file, u64::MAX), Ok(0));
+    }
+
+    /// A watch's look stops the interpreter for a folder closed, grown past its most, or a process that hides what
+    /// it holds, this last whether or not the folder could be counted; a look that failed otherwise only after
+    /// [`UNSEEN_LOOKS`] in a row.
+    #[test]
+    fn a_look_that_fails_skips_only_itself_and_still_sees_what_hides() {
+        let most = 100;
+        let over = |size, hid, failed| looked_over(size, hid, failed, most);
+        assert_eq!(over(Ok(50), false, 0), None);
+        assert_eq!(over(Ok(150), false, 0), Some(Over::Grew(150)));
+        assert_eq!(over(Ok(50), true, 0), Some(Over::Hid));
+        assert_eq!(over(Err(Unseen::Closed), false, 0), Some(Over::Closed));
+        assert_eq!(over(Err(Unseen::Failed), false, 1), None);
+        assert_eq!(over(Err(Unseen::Failed), false, UNSEEN_LOOKS - 1), None);
+        assert_eq!(over(Err(Unseen::Failed), false, UNSEEN_LOOKS), Some(Over::Closed));
+        assert_eq!(over(Err(Unseen::Failed), true, 1), Some(Over::Hid), "hidden, though the folder was not counted");
     }
 
     /// A safe run is refused before it is asked where there is no sandbox to contain it; nothing else is.
@@ -2815,10 +2994,9 @@ mod tests {
     }
 
     /// A path canonicalize gave is named plainly where the plain name says the same, and kept as it is elsewhere.
-    #[cfg(windows)]
     #[test]
     fn a_verbatim_path_is_named_plainly_where_that_says_the_same() {
-        let p = |s: &str| plain(PathBuf::from(s)).display().to_string();
+        let p = |s: &str| plain_name(s).unwrap_or(s).to_string();
         assert_eq!(p(r"\\?\C:\Users\me\AppData\Local\Temp\x"), r"C:\Users\me\AppData\Local\Temp\x");
         assert_eq!(p(r"C:\plain"), r"C:\plain");
         for kept in [
@@ -3264,6 +3442,21 @@ mod tests {
         assert_eq!(std::fs::read(root.join(own.0)).expect("kept"), b"\x89PNG\r\n\x1a\nown");
     }
 
+    /// A plot with a long name is kept from the scratch folder named plainly, as a run is given it: on Windows its
+    /// own name is a long path's, which canonicalize keeps verbatim (`\\?\`).
+    #[test]
+    fn a_plot_with_a_long_name_is_kept() {
+        let project = tempfile::tempdir().expect("project");
+        let root = std::fs::canonicalize(project.path()).expect("project");
+        std::fs::create_dir(root.join("scratch")).expect("scratch");
+        let scratch = plain(root.join("scratch"));
+        let plot = scratch.join(format!("{}.png", "p".repeat(230)));
+        std::fs::write(&plot, b"\x89PNG\r\n\x1a\nlong").expect("write");
+        let (kept, _, _) = keep_plots(&[plot.display().to_string()], &scratch, &root, PLOTS_BYTES);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(std::fs::read(root.join(&kept[0])).expect("kept"), b"\x89PNG\r\n\x1a\nlong");
+    }
+
     /// A forged done message that names one PNG a thousand times, by its name and by a hard link to it, keeps it
     /// once; twenty-five PNGs keep the first twenty, within what plots may weigh together.
     #[cfg(unix)]
@@ -3346,7 +3539,7 @@ mod tests {
             matches!(k.over(), Some(Over::Grew(o)) if o > h.safe.most) && r.ended && !r.output.contains("wrote all"),
             "{r:?}"
         );
-        assert!(folder_size(&scratch, u64::MAX).is_some_and(|s| s < 60 * 1024 * 1024));
+        assert!(folder_size(&scratch, u64::MAX).is_ok_and(|s| s < 60 * 1024 * 1024));
     }
 
     /// Waits until the kernel's watch stopped it (within `secs`): why.
@@ -3397,7 +3590,7 @@ mod tests {
         // Stopped: no writer is left, and what it wrote is bounded by what it may write before the watch looks.
         assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok("closed"), "the thread was stopped");
         let written = folder_size(&scratch, u64::MAX);
-        assert!(written.is_some_and(|w| w < 100 * 1024 * 1024), "{written:?}");
+        assert!(written.is_ok_and(|w| w < 100 * 1024 * 1024), "{written:?}");
     }
 
     /// A file deleted while the run holds it open is counted, and so is a `memfd`: no folder names them, but they

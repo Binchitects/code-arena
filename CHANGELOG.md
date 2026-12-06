@@ -381,7 +381,7 @@ Sections used:
 - Under a kept read-deny rule in a closed sandbox, "Always" no longer carries over between safe and full runs.
 - `run_code`'s Python ends a printed line with a newline alone on Windows too (before: CR LF).
 - A safe run whose undumpable processes hand what they hold on from child to child is stopped at the first look.
-- A safe run that takes away a scratch folder's permissions is stopped, and the folder is still emptied and removed.
+- A safe run that closes a folder in its scratch folder, however deep, is stopped, and the folder emptied and removed.
 - A safe run on Linux can no longer make System V shared memory, message queues or semaphores, which outlived it.
 - A safe run no longer reaches a Unix socket a server bound in a folder it reads by a relative name (`tmp/app.sock`).
 - On Windows a safe run's folder is named without `\\?\`, so a command it runs through `cmd` works in it.
