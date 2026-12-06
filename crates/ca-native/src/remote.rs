@@ -86,7 +86,6 @@ const ASKED_BY_THE_PERSON: &[&str] = &[
     "changes_accept_text",
     "changes_revert",
     "media_save",
-    "format",
     "task_run",
     "task_stop",
     "run_start",

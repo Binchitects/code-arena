@@ -25,12 +25,13 @@
 //!   driver what to watch, and has its open files and folders looked at again).
 //! - While the link is down, a `save` is answered `saved{error}`, and a `send` `refused{of: "send", key}` (its words
 //!   go back into the box); the Explorer's (`create`, `rename`, `delete`, `copy`, `restore_deleted`) and Source
-//!   Control's acts are answered in their own replies' shape with an `error` (`git_failed` for a `git_*` that is
-//!   not one of its reads); hot exit's wait for the next link, and the rest is answered as the driver answers what
+//!   Control's acts are answered in their own replies' shape with an `error` (`git_committed` for a commit,
+//!   `git_failed` for another `git_*` that is not one of its reads); hot exit's wait for the next link, and the rest is answered as the driver answers what
 //!   it does not take, `refused{of, reason, down: true}` with the request's key (a part waiting on one lets go, and
 //!   the window says the reason of one the person asked for; the banner says the link is down, and the next link's
 //!   `behind` asks again for what the window shows, a search still unanswered too). A `save` written to a link that
-//!   drops before the host answered it is answered `saved{error}` at the drop.
+//!   drops before the host answered it is answered `saved{error}` at the drop, unless it was written before the host
+//!   said `behind` (which lets go of those: their answers may be among what it did not say).
 //! - A link may drop unheard: what is written to it then is lost until that is noticed, 15 s at most (the host's
 //!   driver says `alive` every 5 s, and a link the host says nothing on for 15 s is taken as dropped, whether ssh
 //!   noticed or not: it does not when it shares a connection the person's own ssh made, `ControlMaster`). So a
@@ -929,6 +930,9 @@ fn down(link: &Link, to_ui: &broadcast::Sender<String>, kind: &str, m: &Value) {
         "delete" => json!({"type": "deleted", "path": m["path"], "error": error}),
         "copy" => json!({"type": "copied", "path": m["path"], "asked": m["to"], "error": error}),
         "restore_deleted" => json!({"type": "restored", "kept": m["kept"], "to": m["to"], "error": error}),
+        // A commit is answered as one that failed: Source Control stops waiting, and a push or sync after it is not
+        // made.
+        "git_commit" => json!({"type": "git_committed", "repo": m["repo"].as_str().unwrap_or(""), "error": error}),
         // What Source Control does (the reads of the window's own are refused below, with no words).
         k if k.starts_with("git_") && !GIT_READS.contains(&k) && m["auto"] != true => {
             let repo = m["repo"].as_str().unwrap_or("");
@@ -2287,6 +2291,7 @@ mod tests {
                 json!({"type": "git_push", "repo": "", "key": "p1"}),
                 json!({"type": "git_failed", "repo": "", "of": "git_push", "key": "p1"}),
             ),
+            (json!({"type": "git_commit", "repo": "", "message": "Fix"}), json!({"type": "git_committed", "repo": ""})),
             (json!({"type": "git_status", "repo": ""}), json!({"type": "refused", "of": "git_status", "down": true})),
             (
                 json!({"type": "git_fetch", "repo": "", "auto": true}),
