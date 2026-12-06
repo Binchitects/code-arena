@@ -156,16 +156,20 @@ impl Cdp {
         params: Value,
         limit: Duration,
     ) -> Result<Value, String> {
-        if self.is_closed() {
-            return Err("the browser closed".into());
-        }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut m = json!({"id": id, "method": method, "params": params});
         if let Some(s) = session {
             m["sessionId"] = json!(s);
         }
         let (tx, rx) = oneshot::channel();
-        held(&self.waiting).insert(id, tx);
+        {
+            // Under the lock [`ended`] fails the waiting calls under: a call is failed there, or sees the close.
+            let mut waiting = held(&self.waiting);
+            if self.is_closed() {
+                return Err("the browser closed".into());
+            }
+            waiting.insert(id, tx);
+        }
         if self.out.send(Message::text(m.to_string())).is_err() {
             held(&self.waiting).remove(&id);
             return Err("the browser closed".into());
@@ -222,8 +226,9 @@ impl Cdp {
 
 /// The connection ended: every call waiting is told, and those after fail at once.
 fn ended(waiting: &Waiting, closed: &AtomicBool) {
+    let mut waiting = held(waiting);
     closed.store(true, Ordering::SeqCst);
-    for (_, w) in held(waiting).drain() {
+    for (_, w) in waiting.drain() {
         let _ = w.send(Err("the browser closed".into()));
     }
 }
@@ -311,6 +316,20 @@ mod tests {
         assert_eq!(cdp.waiting(), 0);
         let r = cdp.call(None, "Fail.now", json!({}), Duration::from_secs(5)).await;
         assert_eq!(r, Err("Fail.now failed".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_call_made_as_the_browser_goes_fails_at_once() {
+        // Its pipe ends while the call is made: the call is failed with the others, or sees the close.
+        for _ in 0..500 {
+            let (from, theirs) = std::io::pipe().expect("pipe");
+            let (_read, to) = std::io::pipe().expect("pipe");
+            let cdp = Cdp::over_pipe(from, to);
+            drop(theirs);
+            let call = cdp.call(None, "Browser.getVersion", json!({}), Duration::from_secs(30));
+            let r = tokio::time::timeout(Duration::from_secs(5), call).await;
+            assert_eq!(r, Ok(Err("the browser closed".to_string())));
+        }
     }
 
     #[tokio::test]

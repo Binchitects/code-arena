@@ -747,7 +747,9 @@ mod tests {
         c.profile = d.path().join("profile");
         // Where the system keeps it: macOS has no /bin/false.
         let program = ["/usr/bin/false", "/bin/false"].into_iter().map(Path::new).find(|p| p.is_file()).expect("false");
-        let e = Chrome::start(program, &c).await.err().expect("fails");
+        // At once: its DevTools' pipe closes with it, and the call made as it does is failed.
+        let started = tokio::time::timeout(Duration::from_secs(10), Chrome::start(program, &c)).await;
+        let e = started.expect("said at once").err().expect("fails");
         assert!(e.contains("did not start: it ended"), "{e}");
     }
 }

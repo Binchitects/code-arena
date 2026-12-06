@@ -322,6 +322,8 @@ Sections used:
   go on the page; on Linux the browser no longer ends with the runtime thread that happened to start it.
 - Once a page loads a file outside the workspace (a script, a picture, a style sheet), nothing of the browser is read
   until it is closed, the document it went to included; a busy page no longer fails a read for its many events.
+- A browser that ends as it starts is said at once, not after 30 seconds (a call made as its connection closed waited
+  out its deadline).
 - A `browser.args` flag that opens the DevTools written with one dash (or `/` on Windows) is left out too, and a code
   review's reviewer is no longer offered the browser's tools that act.
 - **Security advisories in two libraries** (GitHub's Dependabot): the zip library is 9 (GHSA-m665-v7pm-7grj critical,
