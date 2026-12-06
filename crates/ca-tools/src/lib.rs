@@ -4,6 +4,7 @@ pub mod browser;
 pub mod checkpoints;
 pub mod code_index;
 pub mod commits;
+pub mod diagnostics;
 mod files;
 pub mod formatters;
 pub mod git;
@@ -137,6 +138,8 @@ pub struct Context {
     pub browser: Arc<browser::Browsers>,
     /// Who shows a running call's progress on it (an MCP server's reports); `None` where nobody shows it.
     pub progress: Option<Reporter>,
+    /// Who tells what is wrong in a file the agent wrote; `None` where nothing checks code (`-p`).
+    pub diagnostics: Option<Arc<dyn diagnostics::Diagnostics>>,
 }
 
 /// What shows a call's progress: given the call's id, so much done, of how much when known, and its words.
@@ -178,6 +181,7 @@ impl Context {
             owner: Owner::default(),
             browser: Arc::default(),
             progress: None,
+            diagnostics: None,
         }
     }
 }
