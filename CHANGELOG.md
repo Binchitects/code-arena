@@ -399,6 +399,8 @@ Sections used:
 - The system prompt no longer tells the model to keep a plan with the plan tool while that tool is off.
 - A task or sub-agent at work, and its job, show the mode in force now (made stricter with the session), not the one
   it started in.
+- A long turn's reminders of the plan and the checklist after its first name only the item that stands next, so they
+  no longer fill the window and bring compactions sooner.
 
 ## v0.8.1 (2026-12-04)
 

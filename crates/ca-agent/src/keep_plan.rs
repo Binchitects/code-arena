@@ -1,6 +1,7 @@
 //! Keeping the plan with the work, as qwen-code keeps its todo list: while the plan or the checklist has items open,
 //! a short reminder of them goes after the tool results of every [`EVERY`]th step (and at the start of a turn the
-//! session begins by itself), and a turn that ends with steps left open, the plan not brought up to date after its
+//! session begins by itself), naming only the first open item of each after the turn's first, so that a long turn's
+//! reminders do not fill the window; and a turn that ends with steps left open, the plan not brought up to date after its
 //! last work, is sent back once to bring it up to date. Only appended, never written into what was sent before: the
 //! requests' start stays the same from one to the next.
 
@@ -12,6 +13,8 @@ use ca_tools::plan::{Checklist, DOING, DONE, PROPOSED, Plan, Step, TODO};
 pub const EVERY: usize = 3;
 /// The open items a reminder names of the plan, and of the checklist; the rest are counted.
 const MOST_ITEMS: usize = 6;
+/// The same in a reminder of what the turn was reminded of already: the item that stands next.
+const MOST_ITEMS_AGAIN: usize = 1;
 /// The characters of an item's title a reminder keeps.
 const ITEM_CHARS: usize = 80;
 /// How a reminder begins (and how a test knows one).
@@ -90,9 +93,9 @@ fn short(s: &str) -> String {
     }
 }
 
-fn listed(items: Vec<String>) -> String {
-    let more = items.len().saturating_sub(MOST_ITEMS);
-    let mut said: Vec<String> = items.into_iter().take(MOST_ITEMS).collect();
+fn listed(items: Vec<String>, most: usize) -> String {
+    let more = items.len().saturating_sub(most);
+    let mut said: Vec<String> = items.into_iter().take(most).collect();
     if more > 0 {
         said.push(format!("+{more} more"));
     }
@@ -109,6 +112,11 @@ fn open_steps(plan: &Plan) -> Vec<String> {
 /// The reminder of what is open, or none when nothing is (no plan, every step done, no checklist on or every item
 /// ticked). A plan waiting for the person's review is theirs to answer: not reminded of.
 pub fn reminder(plan: Option<&Plan>, list: Option<&Checklist>) -> Option<String> {
+    said(plan, list, (MOST_ITEMS, MOST_ITEMS))
+}
+
+/// A reminder naming at most `most` open items of the plan, and of the checklist.
+fn said(plan: Option<&Plan>, list: Option<&Checklist>, most: (usize, usize)) -> Option<String> {
     let plan = plan.filter(|p| plan_open(p));
     let list_open = list.filter(|c| list_open(c));
     let mut parts = Vec::new();
@@ -118,7 +126,7 @@ pub fn reminder(plan: Option<&Plan>, list: Option<&Checklist>) -> Option<String>
             short(&plan.title),
             plan.done(),
             plan.steps.len(),
-            listed(open_steps(plan))
+            listed(open_steps(plan), most.0)
         ));
     }
     if let Some(c) = list_open {
@@ -129,7 +137,7 @@ pub fn reminder(plan: Option<&Plan>, list: Option<&Checklist>) -> Option<String>
             short(&c.name),
             c.done(),
             c.items.len(),
-            listed(items)
+            listed(items, most.1)
         ));
     }
     if parts.is_empty() {
@@ -186,6 +194,10 @@ pub struct Keeper {
     checked: bool,
     /// Sent back once already.
     sent_back: bool,
+    /// A reminder of this turn named the plan's open steps, and the checklist's open items: later ones name only
+    /// the next.
+    told_plan: bool,
+    told_list: bool,
 }
 
 impl Keeper {
@@ -226,12 +238,15 @@ impl Keeper {
         }
         let plan = (self.since_plan > 0).then_some(plan);
         let list = list.filter(|_| self.since_list > 0);
-        let r = reminder(plan, list)?;
+        let most = |told: bool| if told { MOST_ITEMS_AGAIN } else { MOST_ITEMS };
+        let r = said(plan, list, (most(self.told_plan), most(self.told_list)))?;
         if plan.is_some() {
             self.since_plan = 0;
+            self.told_plan = true;
         }
         if list.is_some() {
             self.since_list = 0;
+            self.told_list = true;
         }
         Some(r)
     }
@@ -416,6 +431,47 @@ mod tests {
         k.step(&[ok("checklist_check")]);
         let r = k.due(&open, Some(&list)).expect("due");
         assert!(r.starts_with(REMINDER) && !r.contains("checklist"), "{r}");
+    }
+
+    #[test]
+    fn a_long_turns_reminders_after_its_first_name_only_what_stands_next() {
+        let mut open = plan(&["todo"; 12]);
+        open.steps[0].status = DOING.into();
+        for s in &mut open.steps {
+            s.title = format!("{} {}", s.title, "a longer title of a step ".repeat(3));
+        }
+        let list = Checklist {
+            name: "Review".into(),
+            items: (1..=8).map(|n| ChecklistItem { number: n, text: format!("item {n} {}", "x".repeat(60)), done: false }).collect(),
+        };
+        let mut k = Keeper::new(true, false);
+        let mut said = Vec::new();
+        for _ in 0..45 {
+            k.step(&[wrote("edit_file")]);
+            said.extend(k.due(&open, Some(&list)));
+        }
+        assert_eq!(said.len(), 15, "every third step");
+        let first = &said[0];
+        assert!(first.contains("+6 more") && first.contains("+2 more"), "the first names six of each: {first}");
+        for r in &said[1..] {
+            assert!(r.starts_with(REMINDER), "{r}");
+            assert!(r.contains("1 [doing] step 1") && r.contains("+11 more"), "{r}");
+            assert!(r.contains("1 item 1") && r.contains("+7 more") && r.ends_with("not the task done.)"), "{r}");
+            assert!(r.len() < 500, "{} bytes: {r}", r.len());
+        }
+        let total: usize = said.iter().map(String::len).sum();
+        assert!(total < first.len() + 14 * 500, "{total} bytes in all");
+        // The checklist first said in a later reminder is named whole there.
+        let mut k = Keeper::new(true, false);
+        for _ in 0..3 {
+            k.step(&[ok("read_file")]);
+        }
+        assert!(k.due(&open, None).expect("due").contains("+6 more"));
+        for _ in 0..3 {
+            k.step(&[ok("read_file")]);
+        }
+        let r = k.due(&open, Some(&list)).expect("due");
+        assert!(r.contains("+11 more") && r.contains("+2 more"), "{r}");
     }
 
     #[test]
