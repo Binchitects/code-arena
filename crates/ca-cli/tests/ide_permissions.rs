@@ -120,7 +120,20 @@ impl wiremock::Respond for Model {
         let messages = body["messages"].as_array().cloned().unwrap_or_default();
         let last = messages.last().cloned().unwrap_or_default();
         let asked = last["content"].as_str().unwrap_or("").to_string();
+        let call = |id: &str, tool: &str, args: Value| {
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": id, "function":
+                   {"name": tool, "arguments": args.to_string()}}]}, "finish_reason": "tool_calls"}]})
+        };
         let event = match asked.split_once("write ") {
+            // A file that exists is read before it is replaced, as the refusal says.
+            _ if last["role"] == "tool" && asked.contains(" exists and has not been read") => {
+                let name = asked.trim_matches('"').split(" exists").next().unwrap_or("");
+                call(&format!("read:{name}"), "read_file", json!({"path": name}))
+            }
+            _ if last["tool_call_id"].as_str().is_some_and(|i| i.starts_with("read:")) => {
+                let name = last["tool_call_id"].as_str().unwrap_or("").trim_start_matches("read:");
+                call(&format!("again:{name}"), "write_file", json!({"path": name, "content": "hi\n"}))
+            }
             Some((_, name)) if last["role"] == "user" => {
                 let name = name.trim();
                 let args = json!({"path": name, "content": "hi\n"}).to_string();

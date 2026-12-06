@@ -264,7 +264,7 @@ async fn a_long_turns_requests_extend_each_other_but_where_counted() {
     // that step. A change that keeps more of the start of each request lowers it here.
     assert_eq!(
         breaks,
-        vec![(4, 2, "condensed"), (5, 4, "condensed"), (6, 6, "condensed"), (9, 12, "condensed")],
+        vec![(4, 2, "condensed"), (5, 4, "condensed"), (9, 6, "condensed"), (9, 12, "condensed")],
         "the messages each step's request rewrote"
     );
 }
