@@ -9,7 +9,7 @@ rust-version.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-nix = { version = "0.30", default-features = false, features = ["term", "process", "signal"] }
+nix = { version = "0.30", default-features = false, features = ["dir", "term", "process", "signal"] }
 
 # Windows' own pseudo-terminal (ConPTY), its pipes and processes, a window without a console, and the Job Objects
 # that hold a contained program to its limits.

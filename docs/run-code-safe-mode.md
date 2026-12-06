@@ -31,11 +31,12 @@ Safe and full runs each have their own interpreter: what one defines the other d
   unprivileged program can set a disk quota, so a run may pass the limit by what it writes in half a second
   before it is stopped (at most 100 MiB a file), and what it maps of a deleted file without holding it open is
   not counted (its memory limit bounds it). A living process of it that hides what it holds open from Code Arena
-  (it makes itself undumpable, `prctl(PR_SET_DUMPABLE, 0)`, which the processes it starts inherit) is taken as over
-  the limit at the first look that finds it: the interpreter is stopped whole the same way. A process that is
-  ending (it has let its memory go) or a zombie hides nothing. So is a folder in the scratch folder that the run
-  closes (takes away the permission to list it, or to look at what it lists), whose size cannot be told; Code
-  Arena gives such folders back to the person before it empties or removes the scratch folder.
+  (it makes itself undumpable, `prctl(PR_SET_DUMPABLE, 0)`, which a process it forks keeps until it runs another
+  program) is taken as over the limit at the first look that finds it: the interpreter is stopped whole the same
+  way. A process that is ending (it has let its memory go) or a zombie hides nothing. So is a folder in the
+  scratch folder that the run closes (takes away the permission to list it, or to look at what it lists), whose
+  size cannot be told; Code Arena gives such folders back to the person before it empties or removes the scratch
+  folder, never following a link a process of the run still ending may put in a folder's place.
 - **Its plots are kept in the project, as a full run's are.** Code Arena copies each one into `.code-arena/plots`
   (also in plan mode) and the result names it there: only a PNG of at most 20 MiB that really is in the scratch
   folder, never a link out of it, nor a pipe it names (Code Arena never waits on one). The file read is the one

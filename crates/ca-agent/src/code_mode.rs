@@ -988,8 +988,8 @@ pub enum Over {
     /// its most.
     Grew(u64),
     /// One of its processes kept the watch from seeing what it holds open: it made itself undumpable
-    /// (`prctl(PR_SET_DUMPABLE, 0)`, which the processes it starts inherit), so its open files are not Code Arena's
-    /// to read.
+    /// (`prctl(PR_SET_DUMPABLE, 0)`, which a process it forks keeps until it runs another program), so its open
+    /// files are not Code Arena's to read.
     Hid,
     /// A folder in its scratch folder could not be listed, or what it lists looked at: the run took away their
     /// permissions, so what they hold could not be counted.
@@ -1543,7 +1543,8 @@ pub struct SafeCode {
     plots_kept: u64,
     kernel: Option<Kernel>,
     /// The session's own folder, which no run sees: the scratch folder (`work`) in it, and its lock. After the
-    /// interpreter (fields are dropped in order), so that nothing of the run is left to change it as it is removed.
+    /// interpreter (fields are dropped in order), so that it is stopped before the folder is removed (what it left
+    /// may still be ending then: the removal follows no link it puts in place).
     folder: Option<Removed>,
     /// The lock that says the folder is this session's, held while it lives (a folder no session holds is swept).
     #[cfg(unix)]
@@ -1673,25 +1674,12 @@ impl Drop for Removed {
     }
 }
 
-/// Gives the folders in `dir`, and itself, back to their owner where a run took their permissions away (`0700`),
-/// from the top down (what is in a closed folder is found once it is open), so that they can be listed and removed.
-/// Links are not followed. Nothing elsewhere: only Unix's permissions keep their owner out.
+/// Gives the folders in `dir`, and itself, back to their owner where a run took their permissions away, so that
+/// they can be listed and removed, never following a link a process of the run may still put in a folder's place
+/// ([`ca_pty::contain::open_up`]). Nothing elsewhere: only Unix's permissions keep their owner out.
 fn open_up(dir: &Path) {
     #[cfg(unix)]
-    {
-        let mut todo = vec![dir.to_path_buf()];
-        while let Some(d) = todo.pop() {
-            if !std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir()) {
-                continue;
-            }
-            let _ = ca_pty::contain::open_up(&d);
-            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-                if e.file_type().is_ok_and(|t| t.is_dir()) {
-                    todo.push(e.path());
-                }
-            }
-        }
-    }
+    ca_pty::contain::open_up(dir);
     #[cfg(not(unix))]
     let _ = dir;
 }

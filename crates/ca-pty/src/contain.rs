@@ -120,18 +120,44 @@ pub fn try_lock(f: &std::fs::File) -> bool {
     r == 0
 }
 
-/// Gives a folder a contained program may have closed (its permissions taken away) back to its owner, who may then
-/// list it and remove what is in it (`0700`). A link is never followed: only a folder itself is changed.
+/// How many folders deep [`open_up`] goes: each level holds a descriptor while the walk is under it.
 #[cfg(unix)]
-pub fn open_up(dir: &std::path::Path) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(dir.as_os_str().as_bytes())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    // SAFETY: fchmodat reads the path, a NUL-ended copy owned for the call, and touches no other memory. With
-    // AT_SYMLINK_NOFOLLOW it fails on a link instead of changing what the link names.
-    #[allow(unsafe_code)]
-    let r = unsafe { libc::fchmodat(libc::AT_FDCWD, path.as_ptr(), 0o700 as libc::mode_t, libc::AT_SYMLINK_NOFOLLOW) };
-    if r == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+const OPEN_UP_DEPTH: usize = 128;
+
+/// Gives `dir` and the folders in it back to their owner (`0700`) where a contained program took their permissions
+/// away, from the top down (what is in a closed folder is found once it is open), so that they can be listed and
+/// removed. `dir` is named by its path, its last part not a link (what holds it is the caller's, out of the
+/// program's reach); each folder in it is reached from the one holding it by a descriptor, and no link is followed
+/// at any step, so a program still running that puts a link in a folder's place never sends the walk out of `dir`.
+/// What is at most [`OPEN_UP_DEPTH`] folders deep is opened up; a folder closed again behind the walk stays closed.
+#[cfg(unix)]
+pub fn open_up(dir: &std::path::Path) {
+    use nix::dir::Dir;
+    use nix::fcntl::{AT_FDCWD, OFlag};
+    use nix::sys::stat::{FchmodatFlags, Mode, fchmodat};
+    fn walk(parent: &mut Dir, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        let names: Vec<std::ffi::CString> = parent
+            .iter()
+            .flatten()
+            .filter(|e| !matches!(e.file_name().to_bytes(), b"." | b".."))
+            .filter(|e| e.file_type().is_none_or(|t| t == nix::dir::Type::Directory))
+            .map(|e| e.file_name().to_owned())
+            .collect();
+        for name in names {
+            let _ = fchmodat(&*parent, name.as_c_str(), Mode::S_IRWXU, FchmodatFlags::NoFollowSymlink);
+            if let Ok(mut d) = Dir::openat(&*parent, name.as_c_str(), FOLDER, Mode::empty()) {
+                walk(&mut d, depth - 1);
+            }
+        }
+    }
+    const FOLDER: OFlag = OFlag::O_RDONLY.union(OFlag::O_DIRECTORY).union(OFlag::O_NOFOLLOW).union(OFlag::O_CLOEXEC);
+    let _ = fchmodat(AT_FDCWD, dir, Mode::S_IRWXU, FchmodatFlags::NoFollowSymlink);
+    if let Ok(mut top) = Dir::open(dir, FOLDER, Mode::empty()) {
+        walk(&mut top, OPEN_UP_DEPTH);
+    }
 }
 
 /// Opens a file a contained program named, to read: only a regular file, its last part not a link, and never
@@ -266,22 +292,34 @@ mod tests {
         drop(other);
     }
 
-    /// A closed folder is opened up to its owner; a link is not followed.
+    /// Closed folders are opened up to their owner, each in the one before it; a link is neither followed nor
+    /// entered, at the top or below it: what a link names keeps its permissions, and what is in it too.
     #[test]
-    fn a_closed_folder_is_opened_up_and_a_link_is_not_followed() {
+    fn closed_folders_are_opened_up_and_a_link_is_never_followed() {
         use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::symlink_metadata(p).expect("there").permissions().mode() & 0o777;
+        let set = |p: &std::path::Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).expect("mode");
+        };
         let dir = tempfile::tempdir().expect("dir");
-        let (closed, file, link) = (dir.path().join("c"), dir.path().join("f"), dir.path().join("l"));
-        std::fs::create_dir(&closed).expect("dir");
-        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).expect("close");
-        std::fs::write(&file, "x").expect("write");
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("mode");
-        std::os::unix::fs::symlink(&file, &link).expect("link");
-        open_up(&closed).expect("opened up");
-        assert_eq!(std::fs::metadata(&closed).expect("dir").permissions().mode() & 0o777, 0o700);
-        // Linux refuses to change a link; macOS changes the link's own mode. Neither changes what it names.
-        let _ = open_up(&link);
-        assert_eq!(std::fs::metadata(&file).expect("file").permissions().mode() & 0o777, 0o644, "what it names");
+        let (top, outside) = (dir.path().join("top"), dir.path().join("outside"));
+        std::fs::create_dir_all(top.join("a/b")).expect("dir");
+        std::fs::create_dir_all(outside.join("x")).expect("dir");
+        std::os::unix::fs::symlink(&outside, top.join("a/link")).expect("link");
+        std::os::unix::fs::symlink(&outside, dir.path().join("link")).expect("link");
+        set(&outside.join("x"), 0o000);
+        set(&outside, 0o755);
+        set(&top.join("a/b"), 0o000);
+        set(&top.join("a"), 0o300);
+        set(&top, 0o000);
+        open_up(&top);
+        for d in [&top, &top.join("a"), &top.join("a/b")] {
+            assert_eq!(mode(d), 0o700, "{}", d.display());
+        }
+        open_up(&dir.path().join("link"));
+        assert_eq!(mode(&outside), 0o755, "what a link names");
+        assert_eq!(mode(&outside.join("x")), 0o000, "what is in it");
+        set(&outside.join("x"), 0o700);
     }
 
     /// A file named by a contained program is opened only where it is a regular file: a pipe is refused at once
