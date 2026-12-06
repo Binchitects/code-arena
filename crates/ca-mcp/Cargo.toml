@@ -20,6 +20,10 @@ tokio.workspace = true
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
 
+# The Job Object that ends what a stdio server started with it: the system's calls, which only ca-pty may make.
+[target.'cfg(windows)'.dependencies]
+ca-pty.workspace = true
+
 [dev-dependencies]
 wiremock.workspace = true
 

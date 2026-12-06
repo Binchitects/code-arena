@@ -496,9 +496,10 @@ async fn a_server_that_no_longer_reads_what_is_sent_is_ended_at_its_calls_deadli
     let (cw, _reads_nothing) = tokio::io::duplex(16);
     let mut t = StdioTransport::over("deaf", cr, cw);
     let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "x", "arguments": {}}});
-    let r = tokio::time::timeout(Duration::from_secs(10), t.request(1, &msg, Duration::from_secs(1), &mut 2, &mut |_| {}))
-        .await
-        .expect("at its deadline");
+    let r =
+        tokio::time::timeout(Duration::from_secs(10), t.request(1, &msg, Duration::from_secs(1), &mut 2, &mut |_| {}))
+            .await
+            .expect("at its deadline");
     let e = r.expect_err("ended");
     // Given up, not to be sent again; the transport is gone, so the next call goes to a new server.
     assert!(matches!(e, McpError::Stuck { secs: 1, in_call: true, .. }) && !e.gone() && !e.untaken(), "{e}");
@@ -512,4 +513,67 @@ async fn a_server_that_no_longer_reads_what_is_sent_is_ended_at_its_calls_deadli
     let r = tokio::time::timeout(Duration::from_secs(2), t.request(2, &msg, DEADLINE, &mut 3, &mut |_| {})).await;
     let e = r.expect("at once").expect_err("ended");
     assert!(e.gone() && e.untaken(), "{e}");
+}
+
+#[cfg(windows)]
+mod windows_child {
+    use super::*;
+
+    /// Whether the process with this id still runs, as `tasklist` tells it.
+    fn runs(pid: &str) -> bool {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .expect("tasklist");
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    }
+
+    /// What a wrapper starts is ended with it, whether it was dropped or closed: its Job Object ends them all.
+    #[tokio::test]
+    async fn what_a_wrapper_started_ends_with_the_client() {
+        for close in [false, true] {
+            let spec = StdioSpec {
+                name: "wrapped".into(),
+                command: "powershell".into(),
+                // Neither the wrapper nor what it starts reads its stdin: a closed stdin ends neither.
+                args: vec![
+                    "-NoProfile".into(),
+                    "-NonInteractive".into(),
+                    "-Command".into(),
+                    "$ProgressPreference = 'SilentlyContinue'; \
+                     $p = Start-Process -FilePath ping -ArgumentList '-n','1000','127.0.0.1' -NoNewWindow -PassThru; \
+                     [Console]::Error.WriteLine($p.Id); $p.WaitForExit()"
+                        .into(),
+                ],
+                ..Default::default()
+            };
+            let mut t = StdioTransport::start(spec).await.expect("start");
+            assert!(t.job.is_some(), "in a job");
+            let mut pid = None;
+            for _ in 0..120 {
+                // Its first line of digits: PowerShell may say other things on its stderr before it.
+                pid = t.stderr.lock().ok().and_then(|k| {
+                    k.iter()
+                        .find(|l| !l.is_empty() && l.trim().chars().all(|c| c.is_ascii_digit()))
+                        .map(|l| l.trim().to_string())
+                });
+                if pid.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            let pid = pid.expect("the wrapper said its child's id");
+            assert!(runs(&pid), "{pid} runs");
+            if close {
+                tokio::time::timeout(Duration::from_secs(10), t.close()).await.expect("closed in time");
+            }
+            drop(t);
+            let mut waited = 0;
+            while runs(&pid) && waited < 40 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                waited += 1;
+            }
+            assert!(!runs(&pid), "{pid} still runs (closed: {close})");
+        }
+    }
 }

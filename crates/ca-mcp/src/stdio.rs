@@ -1,8 +1,10 @@
 //! A server run as a child process, speaking MCP as JSON lines on its stdin and stdout. Its stderr is kept (the
 //! last lines) for when it fails. One task reads what it says (answers, progress for the call it names, its own
-//! requests, which are answered), one writes what is sent to it, so neither waits on the other. On Unix it leads its
-//! own process group, so what a wrapper (npx, uvx, sh -c) starts ends with it: when the transport is dropped or
-//! closed, or by [`kill_all`] on a way out of the program that drops nothing. A call quiet for its whole wait is
+//! requests, which are answered), one writes what is sent to it, so neither waits on the other. What a wrapper (npx,
+//! uvx, sh -c) starts ends with it when the transport is dropped or closed: on Unix the server leads its own process
+//! group, ended whole (also by [`kill_all`] on a way out of the program that drops nothing); on Windows it is put in
+//! a Job Object as soon as it starts, ended whole, and by the system when the program ends however it ends (what it
+//! starts in the moment before it is put there is not held). A call quiet for its whole wait is
 //! followed by a ping: a server that answers neither (it no longer reads its stdin, or is stuck) is ended, so the
 //! next call starts it again.
 
@@ -52,7 +54,8 @@ fn forget(pid: Option<u32>) {
 
 /// Ends every stdio server this program started and has not ended, with what each started: for a way out of the
 /// program that drops nothing (`std::process::exit`), which would leave them running in their own process groups
-/// (Unix). Elsewhere a server shares the program's console, and is ended with it as it was before.
+/// (Unix). On Windows there is nothing to do: the system closes each server's Job Object as the program ends, and
+/// that ends everything in it.
 pub fn kill_all() {
     for pid in started().drain(..) {
         kill_group(Some(pid));
@@ -77,6 +80,10 @@ pub struct StdioTransport {
     /// none holds its pipes open.
     tasks: Vec<tokio::task::JoinHandle<()>>,
     child: Option<tokio::process::Child>,
+    /// The Job Object the server and what it starts are in (Windows): closing it, as dropping the transport does,
+    /// ends them all.
+    #[cfg(windows)]
+    job: Option<ca_pty::contain::Job>,
 }
 
 impl Drop for StdioTransport {
@@ -91,7 +98,7 @@ impl Drop for StdioTransport {
 }
 
 /// Ends the process group a server leads, everything it started with it (Unix). Called while the server is held
-/// unreaped, or just after it was reaped, so its id is still its group's.
+/// unreaped, or just after it was reaped, so its id is still its group's. On Windows its Job Object does this.
 fn kill_group(pid: Option<u32>) {
     #[cfg(unix)]
     if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()) {
@@ -152,6 +159,14 @@ impl StdioTransport {
         if let Some(pid) = child.id() {
             started().push(pid);
         }
+        // Put in a job of its own, so what it starts is ended with it; a server that cannot be (the system refused)
+        // still runs, ended alone as before.
+        #[cfg(windows)]
+        let job = child.id().and_then(|pid| {
+            let job = ca_pty::contain::Job::kill_on_close().ok()?;
+            job.assign(pid).ok()?;
+            Some(job)
+        });
         let stdin = child.stdin.take().ok_or_else(|| McpError::Spawn(spec.name.clone(), "no stdin".into()))?;
         let stdout = child.stdout.take().ok_or_else(|| McpError::Spawn(spec.name.clone(), "no stdout".into()))?;
         let stderr_pipe = child.stderr.take();
@@ -174,6 +189,10 @@ impl StdioTransport {
             }));
         }
         t.child = Some(child);
+        #[cfg(windows)]
+        {
+            t.job = job;
+        }
         Ok(t)
     }
 
@@ -248,6 +267,8 @@ impl StdioTransport {
             hub,
             tasks: vec![writer, reader],
             child: None,
+            #[cfg(windows)]
+            job: None,
         }
     }
 
@@ -284,6 +305,10 @@ impl StdioTransport {
     fn stop(&mut self) {
         end(&self.ended, &self.waiting);
         kill_group(self.child.as_ref().and_then(tokio::process::Child::id));
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.kill();
+        }
         if let Some(child) = self.child.as_mut() {
             let _ = child.start_kill();
         }
@@ -412,6 +437,10 @@ impl Transport for StdioTransport {
         let pid = child.id();
         let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
         kill_group(pid);
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.kill();
+        }
         forget(pid);
     }
 }

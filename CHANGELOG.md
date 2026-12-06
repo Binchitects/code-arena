@@ -342,8 +342,8 @@ Sections used:
   polls: it ends only when the server has said nothing for the call's deadline, and the server is told.
 - An MCP call kept waiting only by a stream's keep-alive comments now ends at its deadline.
 - A stdio MCP server started through a wrapper (npx, uvx, sh -c) ends with Code Arena's client, with what it
-  started (on Linux and macOS), also when a closed terminal or a signal ends Code Arena, and a line on its stdout
-  that is not UTF-8 no longer ends it.
+  started (on Windows in a Job Object), also when a closed terminal or a signal ends Code Arena, and a line on its
+  stdout that is not UTF-8 no longer ends it.
 - A stdio MCP server that no longer reads what is sent to it, or is stuck, is ended at a call's deadline when it
   does not answer a ping either (whose id is the session's next, so a server with 32-bit ids reads it), and started
   again for the next call; the call that stuck it, read-only or not, is not sent again.
