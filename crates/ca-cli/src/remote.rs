@@ -207,9 +207,10 @@ impl Ssh {
         Ssh { program: PathBuf::from(env.get("CODE_ARENA_SSH").unwrap_or("ssh")) }
     }
 
-    /// ssh with what every run here has: no terminal, no question asked, a time to connect, and a link that says
-    /// within 15 s when the host stops answering (what the window writes to a link that dropped unheard is lost until
-    /// then).
+    /// ssh with what every run here has: no terminal, no question asked, a time to connect, and a link that ends
+    /// within 15 s when the host stops answering. Through a connection the person's own ssh shares
+    /// (`ControlMaster`) the keep-alive is that connection's, not this: a window's link also notices a host that
+    /// says nothing by itself (`remote_window`).
     fn base(&self) -> Command {
         let mut c = Command::new(&self.program);
         c.args(["-T", "-o", "BatchMode=yes", "-o", &format!("ConnectTimeout={CONNECT_TIMEOUT}")]);
@@ -411,22 +412,57 @@ impl Ssh {
     }
 
     /// A file of the host's copied to `to` here, `most` bytes at most, readable by the person only; a folder says so.
+    /// The host's word for its size is not taken for it: no more than `most` is read, nor waited for longer than
+    /// [`FETCH_IDLE`] between two pieces; a copy there before is replaced only by a whole one.
     pub async fn fetch(&self, t: &Target, path: &str, to: &Path, most: u64) -> Result<(), String> {
+        use tokio::io::AsyncReadExt;
         let p = quote(path);
         let script = format!(
             "if [ -d {p} ]; then exit 4; fi; s=$(wc -c < {p}) || exit 5; if [ \"$s\" -gt {most} ]; then exit 6; fi; \
              exec cat -- {p}"
         );
-        let out = self.command(t, &script).output().await.map_err(|e| self.not_started(&e).text)?;
-        match out.status.code() {
-            Some(0) => write_private(to, &out.stdout).map_err(|e| format!("{}: {e}", to.display())),
-            Some(4) => {
-                Err(format!("{path} is a folder on {}: this computer's file manager cannot show it.", t.label()))
-            }
-            Some(5) => Err(format!("{path} could not be read on {}.", t.label())),
-            Some(6) => Err(format!("{path} is larger than {} MB: it is not copied here.", most / (1024 * 1024))),
-            code => Err(why_not(t, code, &String::from_utf8_lossy(&out.stderr)).text),
+        let mut child = self.command(t, &script).spawn().map_err(|e| self.not_started(&e).text)?;
+        let (Some(out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
+            return Err(format!("ssh gave no output for {path}."));
+        };
+        // Its words read meanwhile (a host that filled its stderr would stop its output), a little of them kept.
+        let words = tokio::spawn(async move {
+            let mut said = Vec::new();
+            let _ = (&mut err).take(64 * 1024).read_to_end(&mut said).await;
+            let _ = tokio::io::copy(&mut err, &mut tokio::io::sink()).await;
+            said
+        });
+        // Copied beside it first: a copy there before is replaced only by a whole one.
+        let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let part = to.with_file_name(format!(".{name}.part"));
+        let copied = copy_most(out, &part, most, FETCH_IDLE).await;
+        if copied.is_err() {
+            let _ = child.start_kill();
         }
+        let code = match tokio::time::timeout(FETCH_IDLE, child.wait()).await {
+            Ok(Ok(s)) => s.code(),
+            _ => {
+                let _ = child.start_kill();
+                None
+            }
+        };
+        let large = || format!("{path} is larger than {} MB: it is not copied here.", most / (1024 * 1024));
+        let failed = match (code, copied) {
+            (Some(0), Ok(())) => return std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display())),
+            (Some(4), _) => {
+                format!("{path} is a folder on {}: this computer's file manager cannot show it.", t.label())
+            }
+            (Some(5), _) => format!("{path} could not be read on {}.", t.label()),
+            (Some(6), _) | (_, Err(Cut::Large)) => large(),
+            (_, Err(Cut::Idle)) => format!("{} stopped sending {path}: it is not copied here.", t.label()),
+            (_, Err(Cut::Io(e))) => format!("{}: {e}", part.display()),
+            (code, Ok(())) => {
+                let said = words.await.unwrap_or_default();
+                why_not(t, code, &String::from_utf8_lossy(&said)).text
+            }
+        };
+        let _ = std::fs::remove_file(&part);
+        Err(failed)
     }
 }
 
@@ -662,6 +698,57 @@ const FORWARD_TRIES: usize = 3;
 fn free_port(wanted: u16) -> Option<u16> {
     let free = |p: u16| std::net::TcpListener::bind(("127.0.0.1", p)).ok().and_then(|l| l.local_addr().ok());
     free(wanted).or_else(|| free(0)).map(|a| a.port())
+}
+
+/// The longest a fetch waits for the host's next piece of a file.
+pub const FETCH_IDLE: Duration = Duration::from_secs(60);
+
+/// Why a copy stopped before its end.
+#[derive(Debug)]
+pub(crate) enum Cut {
+    /// More than the most was said.
+    Large,
+    /// Nothing was said for the while given.
+    Idle,
+    Io(std::io::Error),
+}
+
+/// What `from` says written to a new file at `to` (one there before taken away), readable by the person only:
+/// `most` bytes at most, each piece within `idle` of the one before. A copy cut short is taken away.
+pub(crate) async fn copy_most(
+    mut from: impl tokio::io::AsyncRead + Unpin,
+    to: &Path,
+    most: u64,
+    idle: Duration,
+) -> Result<(), Cut> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let copied = async {
+        let _ = tokio::fs::remove_file(to).await;
+        let mut open = tokio::fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        open.mode(0o600);
+        let mut file = open.open(to).await.map_err(Cut::Io)?;
+        let mut piece = vec![0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = tokio::time::timeout(idle, from.read(&mut piece)).await.map_err(|_| Cut::Idle)?.map_err(Cut::Io)?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > most {
+                return Err(Cut::Large);
+            }
+            file.write_all(&piece[..n]).await.map_err(Cut::Io)?;
+        }
+        file.flush().await.map_err(Cut::Io)
+    }
+    .await;
+    if copied.is_err() {
+        let _ = tokio::fs::remove_file(to).await;
+    }
+    copied
 }
 
 /// `bytes` written to a new file at `to` (one there before taken away), readable by the person only.

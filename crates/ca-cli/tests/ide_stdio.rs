@@ -464,3 +464,19 @@ async fn a_sign_out_of_the_key_a_window_forwarded_leaves_the_host_s_own_login() 
     host.say(json!({"type": "quit"}));
     host.until(|v| v["type"] == "bye");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_the_session_answers_itself_is_said_taken_and_a_quiet_host_still_says_it_is_there() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    let mut host = start(home.path(), folder.path(), &gw.uri(), &[]);
+    begun(&mut host);
+    // A `!command` runs with no turn: its key is said taken all the same, so a window whose link drops later does
+    // not give its words back to be run a second time.
+    host.say(json!({"type": "send", "text": "!echo hi", "key": "w-1"}));
+    assert_eq!(host.until(|v| v["type"] == "took")["key"], "w-1");
+    // With nothing else to say, the driver says it is there: the window tells a quiet link from a dead one by it.
+    host.until(|v| v["type"] == "alive");
+    host.say(json!({"type": "quit"}));
+    host.until(|v| v["type"] == "bye");
+}

@@ -18,20 +18,27 @@
 //!   another version, ssh missing here; trying again by itself would only sign in again). A link that drops ends
 //!   the host's session; the next resumes it (`--resume`, the session the last `state` named, in the mode, model and
 //!   thinking the window last showed), the terminals of the one before ended (`term_exit`), and the window is told
-//!   `behind` (it asks for the state, its terminals, and starts its language servers again).
+//!   `behind` (it asks for the state, its terminals, and starts its language servers again; it tells the new
+//!   driver what to watch, and has its open files and folders looked at again).
 //! - While the link is down, a `save` is answered `saved{error}`, and a `send` `refused{of: "send", key}` (its words
 //!   go back into the box); the rest is not sent (the window's banner says the link is down).
-//! - A link may drop unheard: what is written to it then is lost until ssh notices (15 s at most). So a `send` is
-//!   kept until the host says it took it (its `user`, `queued` or `refused` with that key, or one of a later
-//!   `send`'s), and a link that drops before is answered `refused` for it; and the last `backup` or `backup_drop` of
-//!   each file is said again on each new link (saying it again changes nothing). A window that leaves while its host
-//!   does not answer its `quit` (no `bye`) keeps hot exit's lines here, by host and folder, for the next link on
+//! - A link may drop unheard: what is written to it then is lost until that is noticed, 15 s at most (the host's
+//!   driver says `alive` every 5 s, and a link the host says nothing on for 15 s is taken as dropped, whether ssh
+//!   noticed or not: it does not when it shares a connection the person's own ssh made, `ControlMaster`). So a
+//!   `send` is kept until the host says it took it (its `user`, `queued`, `took` or `refused` with that key, or one
+//!   of a later `send`'s), one it queued behind a running turn until the turn reads it (`took_in`, or the `user` of
+//!   a turn of its own) or the person takes it back (`queue`), and a link that drops before is answered `refused`
+//!   for it (the next driver has no queue; one read just as the link dropped unheard is given back all the same,
+//!   rather than lost); and the last `backup` or `backup_drop` of each file is said again on each new link (saying
+//!   it again changes nothing). A window that leaves without its host answering a `quit` written to it (no `bye`:
+//!   the link dropped unheard, or was down) keeps hot exit's lines here, by host and folder, for the next link on
 //!   that folder.
 //! - `remote_forward{url}`: a link to the host's localhost opened here through `ssh -L` (`remote_forward{url,
 //!   local, error?}`).
 //! - What would act on the host's desktop, or read a path of this computer there, is done here: `attach{from}` is
 //!   sent with the file's bytes, `attach_pick` is this computer's dialog, `media_open` opens a copy fetched here
-//!   (a folder cannot be), `diagram_open` and the updates say why not.
+//!   (a folder cannot be), `diagram_open` and the updates say why not, and so does `import` (a file of this
+//!   computer's dropped on the Explorer: the host would look for its path among its own files).
 //!
 //! The host is not trusted with this computer's files: a file is read for `attach{from}` only when this process's
 //! own dialog gave its path (once) or the window says it was dropped or pasted there (`dropped`), never larger
@@ -68,6 +75,9 @@ pub struct Ctx {
     pub send_key: Vec<String>,
     /// Where a host's build is looked for (`remote::build_dirs`).
     pub builds: Vec<PathBuf>,
+    /// A link whose host says nothing for this long is taken as dropped (its driver says it is there every
+    /// [`crate::remote_face::ALIVE_EVERY`]).
+    silent_most: Duration,
     /// The hosts probed: the Code Arena each has of this version.
     ready: Mutex<HashMap<String, String>>,
     /// The folder pickers open, by host.
@@ -89,6 +99,7 @@ impl Ctx {
             arena,
             send_key: app.settings.strings(&ca_settings::schema::REMOTE_SEND_KEY),
             builds: crate::remote::build_dirs(&app.paths.data, app.settings.env()),
+            silent_most: SILENT_MOST,
             ready: Mutex::default(),
             pickers: Mutex::default(),
         })
@@ -104,6 +115,8 @@ impl Ctx {
             arena: None,
             send_key: Vec::new(),
             builds,
+            // The test's hosts say nothing of their own: a test that wants one taken as dropped says when.
+            silent_most: Duration::from_secs(600),
             ready: Mutex::default(),
             pickers: Mutex::default(),
         }
@@ -407,7 +420,7 @@ async fn why(t: &Target, child: &mut tokio::process::Child, e: String) -> String
 }
 
 /// The other side's hello, lines before it passed over, a minute at most.
-async fn their_hello(lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>) -> Result<Value, String> {
+async fn their_hello(lines: &mut tokio::io::Lines<impl tokio::io::AsyncBufRead + Unpin>) -> Result<Value, String> {
     let read = async {
         for _ in 0..crate::remote_face::MOST_BEFORE_HELLO {
             match lines.next_line().await {
@@ -515,6 +528,8 @@ pub struct Link {
     hot: Mutex<HashMap<String, String>>,
     /// The keys of the `send`s written to this link that the host has not said it took, in order.
     unacked: Mutex<Vec<String>>,
+    /// The `send`s the host queued behind a running turn and has not read yet: their keys and numbers, in order.
+    queued: Mutex<Vec<(String, u64)>>,
     /// `quit` was written to the link, and the host's `bye` heard on it.
     quit_written: AtomicBool,
     bye_heard: AtomicBool,
@@ -689,6 +704,7 @@ pub fn remote(
         wire: Mutex::default(),
         hot: Mutex::default(),
         unacked: Mutex::default(),
+        queued: Mutex::default(),
         quit_written: AtomicBool::new(false),
         bye_heard: AtomicBool::new(false),
         quitting: AtomicBool::new(false),
@@ -821,6 +837,7 @@ fn here(
             | "diagram_open"
             | "update_check"
             | "update_install"
+            | "import"
     ) || (kind == "attach" && m["from"].is_string());
     if !ours {
         return false;
@@ -894,6 +911,14 @@ fn here(
             &to_ui,
             json!({"type": "diagram_open", "id": m["id"],
                    "error": format!("The folder is on {host}: its diagrams open in the window only.")}),
+        ),
+        // A file or a folder of this computer's dropped on the Explorer: the host would look for its path among its
+        // own files (and copy one of the same path in, were there one).
+        "import" => say(
+            &to_ui,
+            json!({"type": "imported", "from": m["from"], "to": m["to"],
+                   "error": format!("it is on this computer and the folder is on {host}: copy it there outside \
+                                     the editor.")}),
         ),
         "update_check" | "update_install" => say(
             &to_ui,
@@ -1102,7 +1127,8 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
         crate::remote::why_not(&t, code, &text)
     };
     // The host's hello is heard first: ours (which may carry the Arena key) goes only to a host of this version.
-    let mut lines = BufReader::new(stdout).lines();
+    let said = Arc::new(Said::new());
+    let mut lines = BufReader::new(Heard { inner: stdout, said: said.clone() }).lines();
     let theirs = match their_hello(&mut lines).await {
         Ok(v) => v,
         Err(e) => {
@@ -1187,11 +1213,25 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
     }
     let mut refused = None;
     let mut forged = false;
+    let mut silent = false;
     loop {
-        match lines.next_line().await {
+        // A host that says nothing at all (not even its `alive`) for `silent_most` is taken as gone: ssh may not
+        // notice (through a connection it shares with another, whose keep-alive is not this link's). A long line
+        // is heard as it comes, byte by byte.
+        let next = match tokio::time::timeout(LOOK_EVERY.min(ctx.silent_most), lines.next_line()).await {
+            Ok(next) => next,
+            Err(_) if said.quiet() >= ctx.silent_most => {
+                silent = true;
+                break;
+            }
+            Err(_) => continue,
+        };
+        match next {
             // The host's process asked to stop (a TERM or a HUP there: sshd going, the host shutting down) would
             // close an in-process window; this one keeps its place, and is connected again once the session ends.
             Ok(Some(l)) if begins_as(&l, "stop_asked") => {}
+            // Its driver says it is there: the window has nothing to do with it.
+            Ok(Some(l)) if begins_as(&l, "alive") => {}
             // The driver would not take the session up (its driver before did not end): the person asks again.
             Ok(Some(l)) if begins_as(&l, "remote_refused") => {
                 refused = serde_json::from_str::<Value>(&l).ok().and_then(|v| v["error"].as_str().map(str::to_string));
@@ -1213,12 +1253,18 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
     }
     lock(&link.wire).writer = None;
     writer.abort();
-    // What the window sent that the host never said it took goes back to the window (its words into the box).
-    for key in std::mem::take(&mut *lock(&link.unacked)) {
+    if silent {
+        crate::log::line(&format!("{} said nothing for {} s: the link is taken as gone", t.label(), quiet_s(ctx)));
+        let _ = child.start_kill();
+    }
+    // What the window sent that the host never said it took, or queued and never read (the next driver has no
+    // queue), goes back to the window (its words into the box), in the order sent: those queued came first.
+    let queued = std::mem::take(&mut *lock(&link.queued)).into_iter().map(|(key, _)| key);
+    for key in queued.chain(std::mem::take(&mut *lock(&link.unacked))) {
         say(
             to_ui,
             json!({"type": "refused", "of": "send", "key": key,
-                   "reason": format!("The link to {} dropped before the session took it.", t.label())}),
+                   "reason": format!("The link to {} dropped before the session read it.", t.label())}),
         );
     }
     let code = match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
@@ -1230,6 +1276,13 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
     };
     if let Some(e) = refused {
         return Err(Down::Wait(e));
+    }
+    if silent {
+        return Err(Down::Retry(format!(
+            "{} said nothing for {} s: the link to it is taken as dropped.",
+            t.label(),
+            quiet_s(ctx)
+        )));
     }
     // A host whose session ends as soon as it begins (a folder that is not there, say) is not started again at
     // once: it waits as a host that cannot be reached does, and says why.
@@ -1250,6 +1303,60 @@ async fn heard_all(heard: &mut Option<tokio::task::JoinHandle<()>>) {
 
 /// A link up for less than this, then dropped, is connected again after a wait.
 const SHORT_LINK: Duration = Duration::from_secs(10);
+
+/// A link whose host says nothing for this long is taken as dropped: three of its driver's `alive` missed.
+const SILENT_MOST: Duration = Duration::from_secs(15);
+
+/// How often a link waiting for its host's next line looks at how long the host has said nothing.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+fn quiet_s(ctx: &Ctx) -> u64 {
+    ctx.silent_most.as_secs().max(1)
+}
+
+/// When the host last said anything on a link (a byte is enough).
+struct Said {
+    since: std::time::Instant,
+    /// Milliseconds after `since`.
+    at: std::sync::atomic::AtomicU64,
+}
+
+impl Said {
+    fn new() -> Said {
+        Said { since: std::time::Instant::now(), at: std::sync::atomic::AtomicU64::new(0) }
+    }
+
+    fn now(&self) {
+        let ms = u64::try_from(self.since.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.at.store(ms, Ordering::Relaxed);
+    }
+
+    /// How long the host has said nothing.
+    fn quiet(&self) -> Duration {
+        self.since.elapsed().saturating_sub(Duration::from_millis(self.at.load(Ordering::Relaxed)))
+    }
+}
+
+/// The host's output, each byte that comes in heard (`Said`): a long line is heard as it comes, not once it ends.
+struct Heard<R> {
+    inner: R,
+    said: Arc<Said>,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Heard<R> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let read = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        if buf.filled().len() > before {
+            self.said.now();
+        }
+        read
+    }
+}
 
 /// The key a window on a host claims the desktop's guard with (`instance`): its host and its folder (`~`: the
 /// host's home, before the host has said where that is).
@@ -1366,6 +1473,7 @@ fn follow(link: &Link, line: &str) {
         if let Some(most) = v["attach"]["most_bytes"].as_u64() {
             link.most.store(most, Ordering::Relaxed);
         }
+        waits(link, &v);
         if let (Some(f), Ok(mut k)) = (v["folder"].as_str(), link.folder.lock())
             && k.as_deref() != Some(f)
         {
@@ -1389,8 +1497,22 @@ fn follow(link: &Link, line: &str) {
                 st.carry_plan = false;
             }
         }
-    } else if begins_as(line, "user") || begins_as(line, "queued") || begins_as(line, "refused") {
+    } else if begins_as(line, "user")
+        || begins_as(line, "queued")
+        || begins_as(line, "refused")
+        || begins_as(line, "took")
+    {
         took(link, line);
+        // Read whole only while one is queued (a `user` is read for the numbers it was queued under).
+        let tracked = begins_as(line, "queued") || !lock(&link.queued).is_empty();
+        if tracked && let Ok(v) = serde_json::from_str::<Value>(line) {
+            waits(link, &v);
+        }
+    } else if begins_as(line, "took_in") || begins_as(line, "queue") {
+        let tracked = !lock(&link.queued).is_empty();
+        if tracked && let Ok(v) = serde_json::from_str::<Value>(line) {
+            waits(link, &v);
+        }
     } else if begins_as(line, "bye") {
         link.bye_heard.store(true, Ordering::SeqCst);
     } else if begins_as(line, "attach_limits") {
@@ -1408,8 +1530,41 @@ fn follow(link: &Link, line: &str) {
     }
 }
 
-/// The host took a `send` (it said its `user`, `queued` or `refused` with its key): that one and those before it
-/// (the host reads them in order) are no longer kept.
+/// What the host says of the `send`s it queued behind a running turn: one queued (its key and number kept), one
+/// the turn read (`took_in`, or the `user` of a turn of its own, whose `queued` numbers it), and what still waits
+/// (`queue`'s items, `state`'s `queued`: the others were taken back or read).
+fn waits(link: &Link, v: &Value) {
+    let mut queued = lock(&link.queued);
+    let number = |i: &Value| i.as_u64().or_else(|| i["id"].as_u64());
+    match v["type"].as_str().unwrap_or("") {
+        "queued" => {
+            if let (Some(key), Some(id)) = (v["key"].as_str(), v["id"].as_u64()) {
+                queued.push((key.to_string(), id));
+                if queued.len() > MOST_QUEUED {
+                    queued.remove(0);
+                }
+            }
+        }
+        "took_in" => queued.retain(|(_, id)| v["id"].as_u64() != Some(*id)),
+        "user" => {
+            if let Some(read) = v["queued"].as_array() {
+                queued.retain(|(_, id)| !read.iter().any(|r| number(r) == Some(*id)));
+            }
+        }
+        kind @ ("queue" | "state") => {
+            if let Some(items) = v[if kind == "queue" { "items" } else { "queued" }].as_array() {
+                queued.retain(|(_, id)| items.iter().any(|i| number(i) == Some(*id)));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The most `send`s kept as queued on the host (more than a host keeps for a turn's end).
+const MOST_QUEUED: usize = 256;
+
+/// The host took a `send` (it said its `user`, `queued`, `took` or `refused` with its key): that one and those
+/// before it (the host reads them in order) are no longer kept.
 fn took(link: &Link, line: &str) {
     #[derive(serde::Deserialize)]
     struct Head {
@@ -1486,7 +1641,10 @@ async fn gone(link: &Arc<Link>, send: &mpsc::UnboundedSender<Msg>, task: tokio::
     link.guards.let_go();
     let _ = send.send((0, json!({"type": "quit"})));
     let _ = tokio::time::timeout(Duration::from_secs(15), task).await;
-    if link.quit_written.load(Ordering::SeqCst) && !link.bye_heard.load(Ordering::SeqCst) {
+    // Unless the host answered the `quit` written to it (its `bye` on that link), hot exit's last lines may not
+    // have reached it: the link dropped unheard, or the window left while the link was down (said `bye` here,
+    // before the window was told the link went, its hot exit's lines were never written).
+    if !(link.quit_written.load(Ordering::SeqCst) && link.bye_heard.load(Ordering::SeqCst)) {
         keep_aside(link);
     }
     let forwards: Vec<Forward> = lock(&link.forwards).drain().map(|(_, f)| f).collect();
@@ -2017,6 +2175,111 @@ mod tests {
         assert!(back["reason"].as_str().is_some_and(|r| r.contains("is down")), "{back}");
         send.send((0, json!({"type": "quit"}))).expect("quit");
         task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_queued_behind_a_turn_and_not_read_yet_goes_back_to_the_box_when_the_link_drops() {
+        let h = host();
+        // It queues each message (`queued`, numbered) as a running turn would; at the second, the turn reads the
+        // first (`took_in`). It drops the link at "drop", the host down from then on.
+        let body = "k=$(printf '%s' \"$line\" | sed -n 's/.*\"key\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+                    case $line in *'\"text\":\"drop\"'*) touch \"$HOME/../down\"; exit 0 ;; \
+                    *'\"text\":\"q'* | *'\"text\":\"/'*) n=$((${n:-0} + 1)); \
+                    printf '{\"type\":\"queued\",\"key\":\"%s\",\"id\":%s,\"text\":\"q\"}\\n' \"$k\" \"$n\"; \
+                    [ \"$n\" = 2 ] && printf '{\"type\":\"took_in\",\"id\":1,\"q\":1,\"text\":\"q\"}\\n' ;; esac";
+        installed(&h, &driver_doing(body));
+        let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
+        let (to_ui, mut rx) = broadcast::channel::<String>(256);
+        let t = Target::parse("dev@box").expect("t");
+        let (send, _link, task) = remote(ctx, t, None, None, Start::default(), to_ui, Guards::default());
+        until(&mut rx, link_is("up")).await;
+        send.send((0, json!({"type": "send", "text": "q-read", "key": "w-1"}))).expect("send");
+        assert_eq!(until(&mut rx, |v| v["type"] == "queued").await["key"], "w-1");
+        // A command waits for the turn's end the same way.
+        send.send((0, json!({"type": "send", "text": "/explain", "key": "w-2"}))).expect("send");
+        assert_eq!(until(&mut rx, |v| v["type"] == "queued").await["key"], "w-2");
+        until(&mut rx, |v| v["type"] == "took_in").await;
+        send.send((0, json!({"type": "send", "text": "drop", "key": "w-3"}))).expect("send");
+        let mut back = Vec::new();
+        loop {
+            let v = until(&mut rx, |v| v["type"] == "refused" || link_is("lost")(v)).await;
+            if v["type"] != "refused" {
+                break;
+            }
+            back.push(v["key"].as_str().unwrap_or("").to_string());
+        }
+        // The one the turn read is the session's; the one still waiting goes back, before the one never taken.
+        assert_eq!(back, ["w-2", "w-3"]);
+        send.send((0, json!({"type": "quit"}))).expect("quit");
+        task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_dropped_on_the_explorer_is_never_looked_for_on_the_host() {
+        let h = host();
+        installed(&h, &driver(ca_core::VERSION));
+        // The first run drops at once: the test's link is the second.
+        std::fs::write(h.home().join("runs"), "an earlier run\n").expect("runs");
+        let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
+        let (to_ui, mut rx) = broadcast::channel::<String>(64);
+        let t = Target::parse("dev@box").expect("t");
+        let (send, _link, task) = remote(ctx, t, None, None, Start::default(), to_ui, Guards::default());
+        until(&mut rx, link_is("up")).await;
+        let here = h.dir.path().join("todo.md").display().to_string();
+        send.send((0, json!({"type": "import", "from": here, "to": "todo.md", "replace": false}))).expect("send");
+        let said = until(&mut rx, |v| v["type"] == "imported").await;
+        // Answered with what the Explorer asked by, so it says why.
+        assert_eq!((said["from"].as_str(), said["to"].as_str()), (Some(here.as_str()), Some("todo.md")));
+        assert!(said["error"].as_str().is_some_and(|e| e.contains("on this computer")), "{said}");
+        send.send((0, json!({"type": "send", "text": "after"}))).expect("send");
+        let got = waited(&h, "got", "after");
+        assert!(!got.contains("\"import\""), "the host was asked to copy a path of this computer's: {got}");
+        send.send((0, json!({"type": "quit"}))).expect("quit");
+        let _ = tokio::time::timeout(Duration::from_secs(30), task).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_that_says_nothing_for_too_long_is_taken_as_dropped_whatever_ssh_says() {
+        let h = host();
+        // It hears the window and never says a word (a link that died unheard, through a connection ssh shares
+        // with another, whose keep-alive is not this link's).
+        installed(&h, &driver_doing(":"));
+        let mut ctx = Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]);
+        ctx.silent_most = Duration::from_secs(2);
+        let (to_ui, mut rx) = broadcast::channel::<String>(256);
+        let t = Target::parse("dev@box").expect("t");
+        let (send, _link, task) = remote(Arc::new(ctx), t, None, None, Start::default(), to_ui, Guards::default());
+        until(&mut rx, link_is("up")).await;
+        send.send((0, json!({"type": "send", "text": "unheard", "key": "w-1"}))).expect("send");
+        waited(&h, "got", "unheard");
+        let back = until(&mut rx, |v| v["type"] == "refused" || link_is("lost")(v)).await;
+        assert_eq!((back["type"].as_str(), back["key"].as_str()), (Some("refused"), Some("w-1")), "{back}");
+        let lost = until(&mut rx, link_is("lost")).await;
+        assert!(lost["error"].as_str().is_some_and(|e| e.contains("said nothing")), "{lost}");
+        send.send((0, json!({"type": "quit"}))).expect("quit");
+        task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn hot_exit_s_texts_are_kept_here_when_the_window_leaves_before_its_quit_reached_the_host() {
+        let h = host();
+        // The host goes down as its first run drops the link: the link stays down.
+        let first_drop = "{ echo '{\"type\":\"bye\"}'; exit 0; }";
+        installed(&h, &driver(ca_core::VERSION).replace(first_drop, "{ touch \"$HOME/../down\"; exit 0; }"));
+        let data = h.dir.path().join("data");
+        let ctx = Arc::new(Ctx::for_test(&data, h.ssh.clone(), vec![]));
+        let (to_ui, mut rx) = broadcast::channel::<String>(256);
+        let t = Target::parse("dev@box").expect("t");
+        let (send, link, task) = remote(ctx, t.clone(), None, None, Start::default(), to_ui, Guards::default());
+        until(&mut rx, link_is("up")).await;
+        until(&mut rx, link_is("lost")).await;
+        // Hot exit's text said as the window left, while the window did not know yet the link was down.
+        send.send((0, json!({"type": "backup", "path": "a.rs", "text": "unsaved"}))).expect("backup");
+        send.send((0, json!({"type": "quit"}))).expect("quit");
+        until(&mut rx, |v| v["type"] == "bye").await;
+        gone(&link, &send, task).await;
+        let kept = std::fs::read_to_string(kept_file(&data, &t, "/work/app")).unwrap_or_default();
+        assert!(kept.contains("unsaved"), "hot exit's text is lost: {kept:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

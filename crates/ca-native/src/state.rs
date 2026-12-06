@@ -810,7 +810,13 @@ impl Ui {
                 self.themes.set(all);
                 self.apply_theme();
             }
-            "behind" | crate::inbox::THREAD_BEHIND => send(json!({"type": "state"})),
+            "behind" => {
+                send(json!({"type": "state"}));
+                if self.loaded.get_untracked() {
+                    crate::look_again(*self, send);
+                }
+            }
+            crate::inbox::THREAD_BEHIND => send(json!({"type": "state"})),
             _ => {}
         }
         crate::ext::taken(*self, m, send);

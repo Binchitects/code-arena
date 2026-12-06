@@ -11,7 +11,8 @@
 //! the driver each refuse the other when their protocol or version differ (`remote_refused{error}` and an exit),
 //! with words that say which is which. The window's hello may carry `arena{url, key, gateway}`, the Arena key it
 //! forwards to this host (an opt-in of the person's, per host): it is used for this run only, in memory, never
-//! written down, and kept out of the log. The driver's hello says its home folder (`home`).
+//! written down, and kept out of the log. The driver's hello says its home folder (`home`). The driver says it is
+//! there (`alive`) every 5 s after it: the window takes a link that says nothing for 15 s as dropped.
 //!
 //! `--folders` (the window's remote folder picker): no session; `folders{path, files, key}` and
 //! `recent_folders{key}` are answered as the session answers them, until the window goes.
@@ -36,6 +37,8 @@ pub const PROTOCOL: u64 = 1;
 pub const HELLO: &str = "remote_hello";
 /// How many lines a side reads before it gives up on the other's hello (a host's login may print some first).
 pub const MOST_BEFORE_HELLO: usize = 200;
+/// How often the driver says it is there (`alive`), whatever the session says or does.
+pub const ALIVE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A side's hello: its protocol and version, and what else it says (`home`, `arena`).
 pub fn hello(protocol: u64, version: &str, mut extra: Value) -> Value {
@@ -407,6 +410,22 @@ pub fn lines_out(
     let _ = out.flush();
 }
 
+/// The window is told the driver is there (`alive`, to it alone) every `every`, whatever the session does: by a
+/// thread of its own, not the session's loop (busy with a command, it reads nothing meanwhile). Held weakly: it
+/// ends with the session's messages.
+pub fn alive(to_ui: tokio::sync::broadcast::WeakSender<String>, every: std::time::Duration) {
+    let line = ca_server::to_face(0, json!({"type": "alive"})).to_string();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(every);
+            let Some(to_ui) = to_ui.upgrade() else { break };
+            if to_ui.send(line.clone()).is_err() {
+                break;
+            }
+        }
+    });
+}
+
 /// `--folders`: the window's folder picker answered, with no session, until the window goes.
 pub fn folders(input: impl BufRead, mut out: impl Write, data: &std::path::Path, home: Option<&std::path::Path>) {
     for line in input.lines() {
@@ -523,6 +542,7 @@ pub async fn serve(
         lines_out(recv, output, quit, seen);
         let _ = wrote.send(());
     });
+    alive(to_ui.downgrade(), ALIVE_EVERY);
     // Another window took the session up: this one is told so, then the session ends as `quit` ends it (the process
     // ends by itself a while later all the same, so its lock goes). Held weakly: the lines end with the session.
     #[cfg(unix)]
@@ -597,6 +617,23 @@ mod tests {
         let e = check(&got, PROTOCOL + 1, "1.2.3", "window", "host").expect_err("protocols differ");
         assert!(e.contains("(protocol 1) and the window Code Arena 1.2.3 (protocol 2)"), "{e}");
         assert!(read_hello(&mut std::io::Cursor::new(b"motd\n".to_vec())).is_err());
+    }
+
+    #[test]
+    fn the_driver_says_it_is_there_to_its_window_alone_until_the_session_s_messages_end() {
+        use tokio::sync::broadcast::error::RecvError;
+        let (to_ui, mut rx) = tokio::sync::broadcast::channel::<String>(8);
+        alive(to_ui.downgrade(), std::time::Duration::from_millis(20));
+        let line = rx.blocking_recv().expect("alive");
+        assert!(begins_as(&line, "alive") && ca_server::is_for(&line, 0) && !ca_server::is_for(&line, 1), "{line}");
+        // It holds the messages weakly: they end when the session's last sender goes.
+        drop(to_ui);
+        loop {
+            match rx.blocking_recv() {
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            }
+        }
     }
 
     #[test]

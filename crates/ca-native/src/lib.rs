@@ -232,17 +232,38 @@ fn keep_view_state_by(ui: Ui, send: Send, later: Later) {
 /// (the session says when one changes, and lists a changed folder again).
 fn watch_disk(ui: Ui, send: Send) {
     create_effect(move |_| {
-        // A picture's tab is watched for its file too: it is drawn again when the file changes.
-        let files: Vec<String> = ui.tabs.with(|t| {
-            t.iter().filter(|t| t.is_file() || t.kind == Some(media::KIND)).map(|t| t.file.clone()).collect()
-        });
-        let mut folders: Vec<String> = ui.expanded.with(|e| e.iter().cloned().collect());
-        folders.sort();
-        folders.insert(0, String::new());
+        let (files, folders) = on_screen(ui);
         if ui.loaded.get() {
             send(json!({"type": "watch", "files": files, "folders": folders}));
         }
     });
+}
+
+/// What is watched on disk: the open files (a picture's tab too: it is drawn again when its file changes), and the
+/// Explorer's open folders, its top first.
+fn on_screen(ui: Ui) -> (Vec<String>, Vec<String>) {
+    let files: Vec<String> = ui
+        .tabs
+        .with(|t| t.iter().filter(|t| t.is_file() || t.kind == Some(media::KIND)).map(|t| t.file.clone()).collect());
+    let mut folders: Vec<String> = ui.expanded.with(|e| e.iter().cloned().collect());
+    folders.sort();
+    folders.insert(0, String::new());
+    (files, folders)
+}
+
+/// A driver the window fell behind on (a new one, once the link to the host is made again, knows nothing of the
+/// window) is told what to watch, then asked how what is shown is now: the open files' stamps and the open
+/// folders' lists (the top is listed again by the state). What changed before the watch is found by the asking,
+/// what changes after it by the watch.
+pub(crate) fn look_again(ui: Ui, send: &Send) {
+    let (files, folders) = on_screen(ui);
+    send(json!({"type": "watch", "files": files, "folders": folders}));
+    if !files.is_empty() {
+        send(json!({"type": "stat", "paths": files}));
+    }
+    for f in folders.iter().filter(|f| !f.is_empty()) {
+        send(json!({"type": "ls", "path": f}));
+    }
 }
 
 /// Each message that comes in is taken in, once, a slice of them a frame (`inbox`): the window is called by a trigger
@@ -548,6 +569,35 @@ mod tests {
         ui.take(&json!({"type": "behind"}), &send);
         let all = kinds(&said);
         assert!(all.contains(&"state".to_string()) && all.contains(&"terms".to_string()), "{all:?}");
+    }
+
+    /// A driver the window fell behind on (a new one, once the link to the host is made again) is told what to
+    /// watch, and what is shown is looked at again: the open files and the open folders, as they are now.
+    #[test]
+    fn a_driver_fallen_behind_on_is_told_what_to_watch_and_what_is_shown_is_looked_at_again() {
+        let ui = Ui::new();
+        let said = Rc::new(RefCell::new(Vec::<Value>::new()));
+        let send: Send = {
+            let to = said.clone();
+            Rc::new(move |v: Value| to.borrow_mut().push(v))
+        };
+        ui.take(&json!({"type": "file", "path": "a.rs", "text": "a\n", "modified": 5}), &send);
+        ui.expanded.update(|e| {
+            e.insert("src".to_string());
+        });
+        ui.loaded.set(true);
+        said.borrow_mut().clear();
+        ui.take(&json!({"type": "behind"}), &send);
+        let all = said.borrow().clone();
+        let at = |is: &dyn Fn(&Value) -> bool| all.iter().position(is);
+        let watch = at(&|v| v["type"] == "watch").unwrap_or_else(|| panic!("no watch: {all:?}"));
+        assert_eq!(all[watch]["files"], json!(["a.rs"]));
+        assert_eq!(all[watch]["folders"], json!(["", "src"]));
+        // Asked after the watch: what changed before it is found by the asking, what changes after by the watch.
+        let stat = at(&|v| v["type"] == "stat").unwrap_or_else(|| panic!("no stat: {all:?}"));
+        assert_eq!(all[stat]["paths"], json!(["a.rs"]));
+        let ls = at(&|v| v["type"] == "ls" && v["path"] == "src").unwrap_or_else(|| panic!("src not listed: {all:?}"));
+        assert!(watch < stat && stat < ls, "{all:?}");
     }
 
     /// What a slice leaves waits for the next frame drawn, not for a timer that comes due while the slice is laid

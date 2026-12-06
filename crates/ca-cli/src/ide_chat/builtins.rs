@@ -237,6 +237,9 @@ pub async fn command(ctx: &mut Ctx<'_>, sent: &mut Sent) {
     let line = sent.model.trim().to_string();
     if let Some(cmd) = line.strip_prefix('!') {
         sent.done = true;
+        // Said before it runs: a link to a host that drops while it runs gives no words back to run it again.
+        sent.took = true;
+        crate::ide_ext::took(&ctx.sh.out, &sent.msg);
         shell(ctx, cmd.trim()).await;
         return;
     }

@@ -121,13 +121,14 @@ const MOST_WAITING: usize = 32;
 /// How long after the last key what is typed is kept for the folder.
 const KEEP_AFTER: Duration = Duration::from_millis(800);
 
-/// A message sent and not yet answered: its key, what was typed for it (empty: nothing of the box's), and the
-/// message as it went.
+/// A message sent and not yet answered: its key, what was typed for it (empty: nothing of the box's), the message
+/// as it went, and, once the session queued it behind a running answer, its number there and its words as queued.
 #[derive(Clone, Debug, PartialEq)]
 struct Waiting {
     key: String,
     typed: String,
     msg: Value,
+    queued: Option<(u64, String)>,
 }
 
 /// The box's own state.
@@ -153,8 +154,10 @@ pub struct Composer {
     older: RwSignal<Rc<Vec<String>>>,
     /// When the folder's history was last asked for.
     asked: RwSignal<Option<Instant>>,
-    /// The messages sent that the session has not answered yet.
+    /// The messages sent that the session has not answered yet, or has queued and not read yet.
     waiting: RwSignal<Vec<Waiting>>,
+    /// What the box holds as words given back left it: more given back then is put after them.
+    given_back: RwSignal<String>,
     /// The number of the next message sent, and what tells this window's messages from another's.
     next: RwSignal<u64>,
     window: RwSignal<u64>,
@@ -183,6 +186,7 @@ impl crate::ext::State for Composer {
             older: s.create_rw_signal(Rc::new(Vec::new())),
             asked: s.create_rw_signal(None),
             waiting: s.create_rw_signal(Vec::new()),
+            given_back: s.create_rw_signal(String::new()),
             next: s.create_rw_signal(1),
             window: s.create_rw_signal(window & 0xff_ffff),
             kept: s.create_rw_signal(String::new()),
@@ -389,7 +393,7 @@ fn say(ui: Ui, send: &Send, words: &str, typed: &str) -> bool {
     }
     me.next.set(n + 1);
     me.waiting.update(|w| {
-        w.push(Waiting { key, typed: typed.to_string(), msg: msg.clone() });
+        w.push(Waiting { key, typed: typed.to_string(), msg: msg.clone(), queued: None });
         if w.len() > MOST_WAITING {
             w.remove(0);
         }
@@ -1021,20 +1025,55 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 me.older.set(Rc::new(items));
             }
         }
-        // The session took the message: as a question, or to be read while it answers.
-        "user" | "queued" if !key.is_empty() => {
-            if me.waiting.with_untracked(|w| w.iter().any(|w| w.key == key)) {
-                me.waiting.update(|w| w.retain(|w| w.key != key));
+        // The session took the message: as a question (one it queued too, as a turn of its own), or it answered it
+        // itself (`took`: a `!command`, a command of the chat's).
+        "user" | "took" => {
+            let read: Vec<u64> = m["queued"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+            let taken = |w: &Waiting| {
+                (!key.is_empty() && w.key == key) || w.queued.as_ref().is_some_and(|q| read.contains(&q.0))
+            };
+            if me.waiting.with_untracked(|w| w.iter().any(taken)) {
+                me.waiting.update(|w| w.retain(|w| !taken(w)));
             }
         }
-        // It did not: the words go back into the box (unless more was typed since), and what the chat's parts sent
-        // with them to each.
+        // It waits for the answer to read it: kept until it is read or taken back, so a link to a host that drops
+        // first gives its words back.
+        "queued" if !key.is_empty() => {
+            if let Some(at) = me.waiting.with_untracked(|w| w.iter().position(|w| w.key == key)) {
+                let words = m["text"].as_str().unwrap_or("").to_string();
+                me.waiting.update(|w| match m["id"].as_u64() {
+                    Some(id) => w[at].queued = Some((id, words)),
+                    None => {
+                        w.remove(at);
+                    }
+                });
+            }
+        }
+        // The answer read one at its step (`took_in`), or what waits now (`queue`: the others were taken back, or
+        // read as a turn of their own); one whose words were changed meanwhile gives back the words as changed.
+        "took_in" | "queue" => {
+            if me.waiting.with_untracked(|w| w.iter().any(|w| w.queued.is_some())) {
+                let read = m["id"].as_u64().filter(|_| m["type"] == "took_in");
+                let items = m["items"].as_array().filter(|_| m["type"] == "queue");
+                me.waiting.update(|w| w.retain_mut(|w| still_queued(w, read, items)));
+            }
+        }
+        // It did not: the words go back into the box (unless more was typed since; after words given back before
+        // them, as they were sent), and what the chat's parts sent with them to each.
         "refused" if m["of"] == "send" && !key.is_empty() => {
             let back = me.waiting.with_untracked(|w| w.iter().find(|w| w.key == key).cloned());
             if let Some(back) = back {
                 me.waiting.update(|w| w.retain(|w| w.key != key));
-                if !back.typed.is_empty() && text(ui).is_empty() {
-                    set_text(ui, &back.typed);
+                let now = text(ui);
+                let given = match back.typed.as_str() {
+                    "" => None,
+                    typed if now.is_empty() => Some(typed.to_string()),
+                    typed if now == me.given_back.get_untracked() => Some(format!("{now}\n\n{typed}")),
+                    _ => None,
+                };
+                if let Some(given) = given {
+                    set_text(ui, &given);
+                    me.given_back.set(given);
                 }
                 chat_bridge::came_back(ui, &back.msg);
             }
@@ -1042,6 +1081,21 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
         _ => {}
     }
     false
+}
+
+/// Whether a message sent still waits once the answer read the queued one numbered `read`, or once `items` is what
+/// waits; one still queued whose words were changed there gives back the words as changed.
+fn still_queued(w: &mut Waiting, read: Option<u64>, items: Option<&Vec<Value>>) -> bool {
+    let Some((id, words)) = &w.queued else { return true };
+    if read == Some(*id) {
+        return false;
+    }
+    let Some(items) = items else { return true };
+    let Some(item) = items.iter().find(|i| i["id"].as_u64() == Some(*id)) else { return false };
+    if let Some(now) = item["text"].as_str().filter(|t| t != words) {
+        w.typed = now.to_string();
+    }
+    true
 }
 
 #[cfg(test)]
@@ -1273,6 +1327,37 @@ mod tests {
         ui.draft.set(String::new());
         submit(ui, &send);
         assert_eq!(said.borrow().len(), 4);
+    }
+
+    #[test]
+    fn a_message_queued_behind_the_answer_comes_back_when_it_is_refused_before_the_answer_read_it() {
+        let ui = Ui::new();
+        let (send, said) = sender();
+        for words in ["and the tests", "then commit", "read already"] {
+            ui.draft.set(words.into());
+            submit(ui, &send);
+        }
+        let keys: Vec<Value> = said.borrow().iter().map(|m| m["key"].clone()).collect();
+        for (n, k) in keys.iter().enumerate() {
+            take(ui, &json!({"type": "queued", "text": "x", "key": k, "id": n + 1}), &send);
+        }
+        // The answer reads the third at its next step; the second's words are changed while it waits.
+        take(ui, &json!({"type": "took_in", "id": 3, "q": 1, "text": "read already"}), &send);
+        let items = json!([{"id": 1, "text": "and the tests"}, {"id": 2, "text": "then commit and push"}]);
+        take(ui, &json!({"type": "queue", "id": 2, "items": items}), &send);
+        // The link to the host drops: what was not read comes back, in order, and nothing of what was.
+        for k in &keys {
+            take(ui, &json!({"type": "refused", "of": "send", "key": k}), &send);
+        }
+        assert_eq!(ui.draft.get_untracked(), "and the tests\n\nthen commit and push");
+        // One taken back from the queue is the person's doing: it does not come back.
+        ui.draft.set("gone".into());
+        submit(ui, &send);
+        let k = said.borrow().last().map(|m| m["key"].clone()).unwrap_or_default();
+        take(ui, &json!({"type": "queued", "text": "gone", "key": k, "id": 4}), &send);
+        take(ui, &json!({"type": "queue", "id": 4, "items": []}), &send);
+        take(ui, &json!({"type": "refused", "of": "send", "key": k}), &send);
+        assert!(ui.draft.get_untracked().is_empty());
     }
 
     #[test]

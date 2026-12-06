@@ -138,6 +138,7 @@ pub const TAKEN: &[&str] = &[
     "answered",
     "queued",
     "took_in",
+    "took",
     "queue",
     "queue_error",
     "context_detail",
@@ -166,6 +167,7 @@ pub const TAKEN: &[&str] = &[
     "problems",
     "ui_action",
     "status_line",
+    "alive",
 ];
 
 /// The most messages kept for a turn's end; what comes after is refused.
@@ -206,6 +208,14 @@ fn with_key(mut reply: Value, m: &Value) -> Value {
         }
     }
     reply
+}
+
+/// Tells the faces a `send` the session answers with no question of its own (a `!command`, a command of the chat's,
+/// the words of a session with no model) was taken: `took{key}`, as a question's `user` says it with its key.
+pub fn took(out: &broadcast::Sender<String>, m: &Value) {
+    if m["key"].is_string() || m["key"].is_number() {
+        send(out, json!({"type": "took", "key": m["key"]}));
+    }
 }
 
 /// Tells the faces a message was not taken, and why: a line in the thread and `refused{of, reason}`.
@@ -521,6 +531,8 @@ pub struct Sent {
     pub later: bool,
     /// Set by an area that answered it itself: nothing goes to the model.
     pub done: bool,
+    /// The faces were told it was taken ([`took`]), before it was answered.
+    pub took: bool,
     /// More fields for the `user` (or `queued`) message the faces get.
     pub fields: Map<String, Value>,
     /// The files attached to it, as the model reads them after the words (the turn takes them).
@@ -536,6 +548,7 @@ impl Sent {
             meanwhile,
             later: false,
             done: false,
+            took: false,
             fields: Map::new(),
             attached: ca_agent::Attached::default(),
         }

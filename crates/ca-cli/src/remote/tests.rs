@@ -347,4 +347,24 @@ async fn a_file_of_the_host_s_is_fetched_and_a_folder_or_a_large_file_is_not() {
     assert!(e.contains("is a folder on dev@box"), "{e}");
     let e = h.ssh.fetch(&target(), &whole("chart.png"), &to, 4).await.expect_err("large");
     assert!(e.contains("is larger than"), "{e}");
+    assert_eq!(std::fs::read(&to).expect("copy"), b"\x89PNG data", "a fetch that failed leaves the copy before");
+    assert!(!h.dir.path().join(".copy.png.part").exists(), "nothing is left beside it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_is_never_larger_than_its_most_nor_waits_for_a_host_that_stopped_sending() {
+    let dir = tempfile::tempdir().expect("dir");
+    let to = dir.path().join("copy");
+    // A host that says more than it said it would (the size its own script checked is its word alone).
+    let said = vec![7u8; 3000];
+    let cut = copy_most(&said[..], &to, 1024, Duration::from_secs(5)).await;
+    assert!(matches!(cut, Err(Cut::Large)), "{cut:?}");
+    assert!(!to.exists(), "what was copied of it is taken away");
+    // One that stops sending without ending.
+    let (_kept_open, quiet) = tokio::io::duplex(64);
+    let cut = copy_most(quiet, &to, 1024, Duration::from_millis(100)).await;
+    assert!(matches!(cut, Err(Cut::Idle)), "{cut:?}");
+    assert!(!to.exists());
+    copy_most(&said[..1024], &to, 1024, Duration::from_secs(5)).await.expect("as much as the most");
+    assert_eq!(std::fs::read(&to).expect("copy").len(), 1024);
 }

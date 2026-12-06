@@ -378,6 +378,18 @@ Sections used:
   to its end and follows on, or, read back, to where it was read, however late what is above it is laid out. A box
   that takes the keys while no turn runs (an Edit box under a long answer) stays seen until the thread grows. Going
   to a quote's answer the thread moves to still keeps the person there; one already in view leaves it following.
+- A window on an SSH host follows the host's disk again once its link is made again: the open files and the
+  Explorer's open folders are watched, and what changed while the link was down is shown.
+- A message sent to a host's session while an answer runs, not read yet when the link drops, goes back into the
+  chat's box (several: one after the other) instead of being lost; a `!command` that ran is never given back.
+- A file dropped from this computer on the Explorer of a window on a host says it cannot be copied there, instead
+  of the host looking for a file of that path among its own (and copying its own in when it had one).
+- A window on a host notices a link that died unheard within 15 s through a `ControlMaster` connection of yours
+  too: the host's driver says it is there every 5 s.
+- Hot exit's texts of a window on a host that closes just as the link drops are kept on this computer for the
+  next window on that folder.
+- A file of a host's opened here is never copied past its limit, nor waited for after a minute with nothing from
+  the host, whatever the host says of it; a copy that fails leaves the one before as it was.
 
 ## v0.8.1 (2026-12-04)
 
