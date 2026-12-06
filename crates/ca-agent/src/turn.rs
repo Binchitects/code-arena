@@ -3418,6 +3418,72 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_worker_whose_session_was_made_stricter_while_its_check_ran_is_told_checked_but_not_merged() {
+        let (server, mut a, d, _) = agent(vec![], Mode::Yolo).await;
+        let live = crate::policy::LiveMode::new(Mode::Yolo);
+        a.policy.follow(live.clone());
+        // The worker leaves the mode as it was: it is changed while its check runs.
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(Workers(live.clone(), Mode::Yolo))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        committed(d.path());
+        // The check says it began, then waits for the mode to be changed (a minute at most).
+        let marks = tempfile::tempdir().expect("temp");
+        let m = marks.path().display();
+        let check = format!(
+            "touch {m}/began; i=0; until [ -e {m}/go ] || [ $i -gt 1200 ]; do sleep 0.05; i=$((i+1)); done; touch checked"
+        );
+        let steps = serde_json::json!({"title": "Two", "steps": [
+            {"title": "Read the notes"},
+            {"title": "Write x", "files": ["x.txt"], "check": check},
+        ]});
+        let planned = ca_tools::plan::PlanTool.run(steps, &a.ctx).await;
+        assert!(!planned.is_error, "{}", planned.text);
+        let flip = {
+            let (live, began, go) = (live.clone(), marks.path().join("began"), marks.path().join("go"));
+            tokio::spawn(async move {
+                for _ in 0..1200 {
+                    if began.exists() {
+                        live.set(Mode::Ask);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                std::fs::write(go, "").expect("go");
+            })
+        };
+        let run = crate::steps::RunSteps::new(Arc::new(std::sync::Mutex::new(Some(crew_of(&a)))));
+        let o = run.run(serde_json::json!({"steps": [1, 2]}), &a.ctx).await;
+        flip.await.expect("flipped");
+        assert!(!o.is_error, "{}", o.text);
+        let said = "Step 2 (Write x): blocked. The mode changed to ask while it worked: its check passed, but its change was not merged";
+        assert!(o.text.contains(said), "{}", o.text);
+        assert!(!d.path().join("x.txt").exists(), "nothing merged into the project");
+        assert_eq!(a.ctx.plan.get().steps[1].status, ca_tools::plan::BLOCKED);
+        // Its worktree is kept, with its change and the mark its check left there.
+        let list = std::process::Command::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(d.path())
+            .output()
+            .expect("git");
+        let tree = String::from_utf8_lossy(&list.stdout)
+            .lines()
+            .filter_map(|l| l.strip_prefix("worktree "))
+            .map(std::path::PathBuf::from)
+            .find(|p| p.ends_with("step-2"))
+            .expect("its worktree kept");
+        assert!(tree.join("x.txt").exists() && tree.join("checked").exists());
+        let _ = std::process::Command::new("git")
+            .args(["worktree", "remove", "--force", &tree.to_string_lossy()])
+            .current_dir(d.path())
+            .output();
+        let _ = tree.parent().map(std::fs::remove_dir);
+    }
+
     /// Changes the session's mode to the one given, then says yes.
     struct ChangesTheModeThenYes(Arc<crate::policy::LiveMode>, Mode);
 

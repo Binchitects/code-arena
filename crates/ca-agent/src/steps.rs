@@ -368,7 +368,7 @@ async fn worker(crew: &Crew, plan: &Plan, step: &Step, root: &Path, base: &str, 
         }
         // The session made stricter while it worked: what it left is not checked nor merged (its edits after the
         // change were refused, so its change may be half made).
-        if let Some(why) = mode_changed(crew) {
+        if let Some(why) = mode_changed(crew, "its check was not run, nor its change merged") {
             keep = true;
             return (false, format!("{why}; its worktree is kept: {}.", tree.display()), o.text);
         }
@@ -389,7 +389,8 @@ async fn worker(crew: &Crew, plan: &Plan, step: &Step, root: &Path, base: &str, 
             }
         }
         // Again before the merge: its check may have run for minutes.
-        if let Some(why) = mode_changed(crew) {
+        let unmerged = if check.is_some() { "its check passed, but its change was not merged" } else { "its change was not merged" };
+        if let Some(why) = mode_changed(crew, unmerged) {
             keep = true;
             return (false, format!("{why}; its worktree is kept: {}.", tree.display()), o.text);
         }
@@ -429,12 +430,12 @@ async fn worker(crew: &Crew, plan: &Plan, step: &Step, root: &Path, base: &str, 
     ran
 }
 
-/// The session's mode, not a worker's forced copy, when it no longer lets steps change files at once: why.
-fn mode_changed(crew: &Crew) -> Option<String> {
+/// The session's mode, not a worker's forced copy, when it no longer lets steps change files at once: why, with
+/// what was left undone (`left`) as the step stood.
+fn mode_changed(crew: &Crew, left: &str) -> Option<String> {
     let mode = crew.policy.mode();
-    (!matches!(mode, Mode::AutoEdit | Mode::Yolo)).then(|| {
-        format!("The mode changed to {} while it worked: its check was not run, nor its change merged", mode.name())
-    })
+    (!matches!(mode, Mode::AutoEdit | Mode::Yolo))
+        .then(|| format!("The mode changed to {} while it worked: {left}", mode.name()))
 }
 
 /// The worker's change, from the basis, applied to the project (each file kept for `/rewind` first): whether there
