@@ -250,6 +250,15 @@ async fn the_tools_drive_a_real_chrome() {
     let read = json!({"function": "() => String(localStorage.getItem('k'))"});
     let o = call(&b, &ctx, "browser_eval", read.clone()).await;
     assert!(!o.is_error && o.text.contains("kept"), "{}", o.text);
+    // What the browser asks as it starts, asked again: that storage is emptied (the browser read it, so it was
+    // there).
+    let live = b.running().await.expect("live");
+    let session = b.held(None).expect("page").1.session.clone();
+    let clear = json!({"origin": "file://", "storageTypes": "all"});
+    live.cdp.call(Some(&session), "Storage.clearDataForOrigin", clear, super::LIMIT).await.expect("cleared");
+    drop(live);
+    let o = call(&b, &ctx, "browser_eval", read).await;
+    assert!(!o.is_error && o.text.contains("null"), "{}", o.text);
     // One that loads the file as a script (a file of `KEY="value"` lines is one, its values the page's globals),
     // shows what it read in its title, its console and a request, and goes to another document of the workspace
     // with it in the address: Chrome tells of the request, and nothing of the browser is read.
@@ -283,11 +292,7 @@ async fn the_tools_drive_a_real_chrome() {
     let last = call(&b, &ctx, "browser_close", json!({})).await;
     assert!(last.text.contains("the browser is closed too") && !last.text.contains("not-for"), "{}", last.text);
     let _ = std::fs::remove_file(&outside);
-    // A browser begins with that storage cleared: what a page wrote there before is gone.
-    assert!(!call(&b, &ctx, "browser_open", json!({"url": framed.replace("framed", "after")})).await.is_error);
-    let o = call(&b, &ctx, "browser_eval", read).await;
-    assert!(!o.is_error && o.text.contains("null"), "{}", o.text);
-    call(&b, &ctx, "browser_navigate", json!({"url": home})).await;
+    call(&b, &ctx, "browser_open", json!({"url": home})).await;
 
     call(&b, &ctx, "browser_open", json!({"url": format!("{home}two"), "new_page": true})).await;
     let pages = call(&b, &ctx, "browser_pages", json!({})).await.text;

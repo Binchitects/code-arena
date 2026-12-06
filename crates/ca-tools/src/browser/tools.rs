@@ -820,6 +820,10 @@ async fn on_page(b: &Browsers, which: Which, args: &Value, ctx: &Context) -> Res
 const FRAMES_UNREAD: &str = "The page's frames could not be read: a page that is not on the web is read only when each of its frames is \
      known to be inside the folders this workspace allows.";
 
+/// What is said of a file page one of whose frames shows a file outside the workspace's folders.
+const FRAME_OUTSIDE: &str = "A frame of the page shows a file outside the folders this workspace allows: a page \
+     that is not on the web is read only when each of its frames is inside them.";
+
 /// Refused when a frame of the page (an iframe, an object, a frame) shows a file outside the folders the workspace
 /// allows: a file page may hold another file, which the tools that read the page would hand over. A web page is not
 /// looked at: the browser loads no file into one.
@@ -832,8 +836,9 @@ async fn frames_inside(live: &Live, page: &Page, ctx: &Context) -> Result<(), St
     let mut seen = 0;
     while let Some(node) = nodes.pop() {
         let frame = &node["frame"];
+        // The file is not named: a page may name one after what it read.
         for u in [frame["url"].as_str(), frame["unreachableUrl"].as_str()].into_iter().flatten() {
-            file_inside(u, ctx)?;
+            file_inside(u, ctx).map_err(|_| FRAME_OUTSIDE.to_string())?;
         }
         seen += usize::from(frame["url"].is_string());
         nodes.extend(node["childFrames"].as_array().into_iter().flatten());
@@ -2016,8 +2021,10 @@ mod tests {
         // Closed, it is a browser of its own again.
         let closed = call(&b, &ctx, "browser_close", json!({})).await;
         assert!(closed.text.contains("the browser is closed too"), "{closed:?}");
-        let o = call(&b, &ctx, "browser_open", json!({"url": "https://example.com/", "new_page": true})).await;
-        assert!(!o.is_error, "{o:?}");
+        // (The fake's first page is still at the file: a page already elsewhere is not taken, a blank one is made.)
+        let o = call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
+        assert!(o.text.starts_with("Page 1 is at https://example.com/"), "{o:?}");
+        assert_eq!(b.now().pages.len(), 1);
     }
 
     /// Every event the fake sent before now is taken into the pages.
@@ -2169,6 +2176,8 @@ mod tests {
         std::fs::write(&one, "<script src=\"../../.env\"></script>").expect("write");
         let one = url::Url::from_file_path(one.canonicalize().expect("real")).expect("url").to_string();
         let two = format!("{}?d=placeholder-value", one.replace("page1.html", "page2.html"));
+        let named =
+            url::Url::from_file_path(std::env::temp_dir().join("placeholder-value.png")).expect("url").to_string();
         let outside = url::Url::from_file_path(std::env::temp_dir().join("elsewhere-than-the-workspace.env"))
             .expect("url")
             .to_string();
@@ -2196,12 +2205,19 @@ mod tests {
                 json!({"requestId": "R-png", "type": "Image",
                        "request": {"method": "GET", "url": "file:///w/x.png?d=placeholder-value", "headers": {}}}),
             ));
+            // A file named after it, outside the workspace too: the refusal names no file.
+            fake.event(on(
+                "Network.requestWillBeSent",
+                json!({"requestId": "R-named", "type": "Image",
+                       "request": {"method": "GET", "url": named, "headers": {}}}),
+            ));
             fake.event(on("Page.frameNavigated", json!({"frame": {"id": "F", "url": two}})));
             fake.event(json!({"method": "Target.targetInfoChanged", "params": {"targetInfo": {"targetId": "T0",
                        "type": "page", "url": two, "title": "placeholder-value"}}}));
             fake.release("Target.getTargetInfo");
         });
         assert!(o.is_error && o.text.contains("outside the folders"), "{o:?}");
+        assert!(!o.text.contains("placeholder-value") && !o.text.contains("page2"), "{o:?}");
         let page = b.held(None).expect("page").1;
         assert_eq!(page.url(), two, "the page went on");
         // Nothing of the earlier document, nor of the one it went to.

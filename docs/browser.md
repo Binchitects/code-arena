@@ -46,8 +46,9 @@ A file (`file://`, a path, `view-source:` of one) is opened only inside the fold
 it there, or it loaded one as a frame, a script (a file of `KEY="value"` lines is one, its values the page's
 globals), a picture or a style sheet), nothing of the browser is read until it is closed: what that file held may
 have gone anywhere in it (the address or title of the document the page went to, its console and requests, its
-`window.name`, a page it opened, the storage file pages share). Every call but `browser_close` is refused,
-`browser_pages` lists the pages by number only, and closing the last page closes the browser. Each request a page
+`window.name`, a page it opened, the storage file pages share). Every call on a page but `browser_close` is
+refused, as is `browser_open`; `browser_pages` and `browser_select_page` say the pages by number only, and closing
+the last page closes the browser. The refusal names no file, as a page may name one after what it read. Each request a page
 makes is looked at, as are its frames before and after each call that shows it, and what a refused call made is
 not kept. A page not on the web that a page not on the web opened (`window.open`, a link's new tab) is not read
 while it is open, wherever it goes, since what it loaded before Code Arena saw it is not known; nor, from then until

@@ -232,6 +232,11 @@ pub const TOO_MANY_FILES: &str = "The browser's pages loaded more files than can
      when each file its browser loaded is known to be inside the folders this workspace allows. Nothing of the \
      browser is read until it is closed (browser_close each page: the last one closes the browser).";
 
+/// What is said once a page of the browser loaded a file outside the workspace's folders.
+pub const OUTSIDE: &str = "A page of the browser loaded a file outside the folders this workspace allows. What it \
+     held may have gone to any page of it (an address, a title, the console, the storage file pages share): nothing \
+     of the browser is read until it is closed (browser_close each page: the last one closes the browser).";
+
 /// What is said of a page a page not on the web opened before what it loaded could be seen.
 pub const LOADS_UNSEEN: &str = "This page was opened by a page that is not on the web before Code Arena saw what it \
      loaded: it is not read while it is open, whatever it goes to (browser_close closes it).";
@@ -358,18 +363,9 @@ impl Live {
     }
 
     fn marked_in(h: &mut Held, inside: impl Fn(&str) -> Result<(), String>) -> Result<(), String> {
-        if h.outside.is_none() {
-            for f in std::mem::take(&mut h.files) {
-                if let Err(e) = inside(&f) {
-                    h.outside = Some(format!(
-                        "A page of the browser loaded a file outside the folders this workspace allows ({e}) What \
-                         it held may have gone to any page of it (an address, a title, the console, the storage \
-                         file pages share): nothing of the browser is read until it is closed (browser_close each \
-                         page: the last one closes the browser)."
-                    ));
-                    break;
-                }
-            }
+        // The file is not named: a page may name one after what it read (`file:///…/<a secret>.png`).
+        if h.outside.is_none() && std::mem::take(&mut h.files).iter().any(|f| inside(f).is_err()) {
+            h.outside = Some(OUTSIDE.into());
         }
         match &h.outside {
             Some(why) => Err(why.clone()),
@@ -547,15 +543,16 @@ impl Browsers {
         cdp.call(None, "Target.setDiscoverTargets", json!({"discover": true}), LIMIT).await?;
         // A page writes no file: a download would go outside the workspace (the person's own downloads folder).
         cdp.call(None, "Browser.setDownloadBehavior", json!({"behavior": "deny"}), LIMIT).await?;
-        // The page it began with (headless Chrome opens one), else a new one.
+        // The page it began with (Chrome is started at about:blank), else a new one: a page already elsewhere (a
+        // browser connected to) may have loaded what was not seen.
         let targets = cdp.call(None, "Target.getTargets", json!({}), LIMIT).await?;
         let first =
             targets["targetInfos"].as_array().into_iter().flatten().find(|t| t["type"] == "page").map(|t| {
                 (t["targetId"].as_str().unwrap_or("").to_string(), t["url"].as_str().unwrap_or("").to_string())
             });
         let (target, url) = match first {
-            Some(t) => t,
-            None => (create(&cdp, "about:blank").await?, "about:blank".to_string()),
+            Some(t) if matches!(t.1.as_str(), "" | "about:blank") => t,
+            _ => (create(&cdp, "about:blank").await?, "about:blank".to_string()),
         };
         let n = attach(&cdp, &self.common, &target, &url, None).await?;
         // File pages share one storage, kept in the profile: what a page that loaded a file outside the workspace's
