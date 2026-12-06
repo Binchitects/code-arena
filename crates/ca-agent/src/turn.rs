@@ -554,8 +554,12 @@ impl Agent {
                     self.add(Message::user(text), false);
                 }
             }
+            // What the last request held, as it was sent, for a summary request to extend (what condensing and clearing
+            // rewrite next is kept here): only where there is pressure, which is where they rewrite.
+            let sent =
+                (self.context_used() * 100 > self.window.threshold() * CONDENSE_FROM).then(|| self.history.clone());
             self.condense_used_results();
-            self.make_room(events, false, &mut pressure).await;
+            self.make_room(events, false, &mut pressure, sent.as_deref()).await;
             let defs = self.defs();
             let mut request = self.request(defs.clone(), stopping.then_some("none"));
             // Skipped: this turn thinks no more.
@@ -636,7 +640,7 @@ impl Agent {
                     overflowed = true;
                     events
                         .notice(&format!("The window refused the request ({message}): compacting, then asking again."));
-                    self.make_room(events, true, &mut pressure).await;
+                    self.make_room(events, true, &mut pressure, None).await;
                     continue;
                 }
                 r => r?,
@@ -973,7 +977,13 @@ impl Agent {
 
     /// Room in the window for the next request: earlier results cleared first, then the older part of the
     /// conversation summarized. `force`: the window refused a request, whatever the threshold says.
-    async fn make_room(&mut self, events: &mut dyn Events, force: bool, pressure: &mut context::Pressure) {
+    async fn make_room(
+        &mut self,
+        events: &mut dyn Events,
+        force: bool,
+        pressure: &mut context::Pressure,
+        sent: Option<&[Message]>,
+    ) {
         let prefix = self.prefix_tokens();
         if self.window.prefix_heavy(prefix) && !std::mem::replace(&mut pressure.said_heavy, true) {
             events.notice(&format!(
@@ -1022,7 +1032,7 @@ impl Agent {
         if !force && !pressure.may_compact(&self.window, self.context_used()) {
             return;
         }
-        match self.compact(events, force).await {
+        match self.compact_from(events, force, sent).await {
             Ok(Some(_)) => pressure.compacted(&self.window, self.context_used()),
             Ok(None) if force || !std::mem::replace(&mut self.nothing_older_said, true) => {
                 events.notice("Nothing older to summarize: the turn goes on as it is.")
@@ -1030,6 +1040,24 @@ impl Agent {
             Ok(None) => {}
             Err(e) => events.notice(&format!("The conversation could not be summarized ({e}): it goes on as it is.")),
         }
+    }
+
+    /// The request that asks for a summary: the instructions, the tools, `prefix` and `ask`, with no tool to call.
+    fn summary_request(&self, prefix: &[Message], ask: &str, allowed: u64) -> Request {
+        let mut request = self.request(self.defs(), Some("none"));
+        request.messages.truncate(1);
+        request.messages.extend(prefix.iter().cloned());
+        request.messages.push(Message::user(ask));
+        request.max_tokens = Some(allowed as u32);
+        request
+    }
+
+    /// A summary asked for. `None` when what came back is no summary (empty, a loop, cut at its limit).
+    async fn summary_of(&mut self, request: Request, allowed: u64) -> Result<Option<String>, LlmError> {
+        let c = self.gateway.complete(&request, &mut ca_llm::Quiet).await?;
+        let fine =
+            !c.message.content.trim().is_empty() && !context::looped(&c.message.content) && c.finish != Finish::Length;
+        Ok(fine.then(|| context::summary_within(c.message.content, allowed, self.window.chars_per_token)))
     }
 
     /// What a compaction keeps and writes now, from the room above the fixed prefix (the target share of the window
@@ -1160,6 +1188,17 @@ impl Agent {
     /// the window, from a message of the person's). The session keeps every message; only what the model reads
     /// changes. Gives the summary, or `None` when there is nothing older to summarize.
     pub async fn compact(&mut self, events: &mut dyn Events, force: bool) -> Result<Option<String>, LlmError> {
+        self.compact_from(events, force, None).await
+    }
+
+    /// [`compact`](Self::compact), the summary asked for as an extension of the request last sent: `sent` holds the
+    /// history as that request had it, before this step's condensing and clearing rewrote it.
+    async fn compact_from(
+        &mut self,
+        events: &mut dyn Events,
+        force: bool,
+        sent: Option<&[Message]>,
+    ) -> Result<Option<String>, LlmError> {
         let budget_chars = (self.budgets().kept as f64 * self.window.chars_per_token) as usize;
         // From the end back, as far as the target allows, then on back to a message of the person's.
         let mut kept_from = self.history.len();
@@ -1185,9 +1224,10 @@ impl Agent {
         if kept_from == last_persons && turn_chars > budget_chars && (only_notes_before || force) {
             // Earlier turns not summarized yet (the window refused a request): they are first, so that what the
             // session keeps of this turn's steps reads on from a summary of all before it.
-            let earlier = if only_notes_before { None } else { self.summarize(events, last_persons, force).await? };
+            let earlier =
+                if only_notes_before { None } else { self.summarize(events, last_persons, force, sent).await? };
             let from = (0..self.history.len()).rev().find(|&i| self.is_persons(i)).unwrap_or(0);
-            return Ok(self.compact_steps(events, from, budget_chars).await?.or(earlier));
+            return Ok(self.compact_steps(events, from, budget_chars, force, sent).await?.or(earlier));
         }
         // Only earlier summaries before what is kept: nothing older to summarize at the threshold, which what is
         // kept, or the system prompt and the tools, keep passing. Any other note (a `!` command's output, a hook's)
@@ -1197,7 +1237,7 @@ impl Agent {
         if kept_from == 0 || only_summaries && !force {
             return Ok(None);
         }
-        self.summarize(events, kept_from, force).await
+        self.summarize(events, kept_from, force, sent).await
     }
 
     /// The conversation before `kept_from` (a message of the person's) summarized, and kept so with the session.
@@ -1206,6 +1246,7 @@ impl Agent {
         events: &mut dyn Events,
         kept_from: usize,
         force: bool,
+        sent: Option<&[Message]>,
     ) -> Result<Option<String>, LlmError> {
         let _ = self
             .hooks
@@ -1217,21 +1258,23 @@ impl Agent {
             .await;
         events.notice("Compacting: the older part of the conversation is being summarized.");
         let older: Vec<Message> = self.history[..kept_from].to_vec();
-        let mut ask = self.request(self.defs(), Some("none"));
-        ask.messages.truncate(1);
-        ask.messages.extend(older.iter().cloned());
-        ask.messages.push(Message::user(context::SUMMARY_ASK));
         let allowed = self.budgets().summary;
-        ask.max_tokens = Some(allowed as u32);
-        let summary = match self.gateway.complete(&ask, &mut ca_llm::Quiet).await {
-            Ok(c)
-                if !c.message.content.trim().is_empty()
-                    && !context::looped(&c.message.content)
-                    && c.finish != Finish::Length =>
-            {
-                context::summary_within(c.message.content, allowed, self.window.chars_per_token)
+        // The request that extends the one last sent: what it held, as it was (before this step's rewrites), then
+        // the ask. When the window refuses that, the history as it is now.
+        let now = self.summary_request(&older, context::SUMMARY_ASK, allowed);
+        let tried = match sent.filter(|_| !force) {
+            Some(sent) => {
+                let asked = self.summary_request(&as_sent(&older, sent), context::SUMMARY_ASK, allowed);
+                match self.summary_of(asked, allowed).await {
+                    Err(LlmError::ContextOverflow { .. }) => self.summary_of(now, allowed).await,
+                    r => r,
+                }
             }
-            Ok(_) | Err(_) => fallback_summary(&older, &self.notes[..kept_from.min(self.notes.len())]),
+            None => self.summary_of(now, allowed).await,
+        };
+        let summary = match tried {
+            Ok(Some(text)) => text,
+            Ok(None) | Err(_) => fallback_summary(&older, &self.notes[..kept_from.min(self.notes.len())]),
         };
         let kept_recorded =
             (kept_from..self.history.len()).filter(|&i| !self.notes.get(i).copied().unwrap_or(false)).count();
@@ -1308,6 +1351,8 @@ impl Agent {
         events: &mut dyn Events,
         from: usize,
         budget_chars: usize,
+        force: bool,
+        sent: Option<&[Message]>,
     ) -> Result<Option<String>, LlmError> {
         self.sync_notes();
         let mut keep_from = self.history.len();
@@ -1333,24 +1378,25 @@ impl Agent {
         }
         events.notice("Compacting this turn's earlier steps: the work so far is summarized, your message kept.");
         let older: Vec<Message> = self.history[from + 1..keep_from].to_vec();
-        let mut ask = self.request(self.defs(), Some("none"));
-        ask.messages.truncate(1);
-        ask.messages.push(self.history[from].clone());
-        ask.messages.extend(older.iter().cloned());
-        ask.messages.push(Message::user(
-            "(Code Arena: summarize the steps above, of the task this message gave you, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers.)",
-        ));
         let allowed = self.budgets().summary;
-        ask.max_tokens = Some(allowed as u32);
-        let summary = match self.gateway.complete(&ask, &mut ca_llm::Quiet).await {
-            Ok(c)
-                if !c.message.content.trim().is_empty()
-                    && !context::looped(&c.message.content)
-                    && c.finish != Finish::Length =>
-            {
-                context::summary_within(c.message.content, allowed, self.window.chars_per_token)
+        // The request that extends the one last sent: the history up to the steps kept (the notes before the
+        // person's message too), as it was sent. Where the window refuses that, or refused the last request: the
+        // person's message and the steps alone.
+        let alone = self.summary_request(&self.history[from..keep_from], STEPS_ASK, allowed);
+        let tried = if force {
+            self.summary_of(alone, allowed).await
+        } else {
+            let whole = &self.history[..keep_from];
+            let prefix = sent.map_or_else(|| whole.to_vec(), |sent| as_sent(whole, sent));
+            let asked = self.summary_request(&prefix, STEPS_ASK, allowed);
+            match self.summary_of(asked, allowed).await {
+                Err(LlmError::ContextOverflow { .. }) => self.summary_of(alone, allowed).await,
+                r => r,
             }
-            Ok(_) | Err(_) => fallback_summary(&older, &vec![false; older.len()]),
+        };
+        let summary = match tried {
+            Ok(Some(text)) => text,
+            Ok(None) | Err(_) => fallback_summary(&older, &vec![false; older.len()]),
         };
         // Kept with the session too, so that a session taken up again reads the summary, not the whole turn. What the
         // session keeps reads from its last summary on, so this one carries the summary before it (not the plan that
@@ -2015,6 +2061,24 @@ impl Agent {
         }
         self.add(Message::tool(call.id.clone(), text), false);
     }
+}
+
+/// The request that asks for a summary of a turn's earlier steps.
+const STEPS_ASK: &str = "(Code Arena: summarize the steps above, of the task this message gave you, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers.)";
+
+/// `messages` as the last request held them: where the same message (its place, its kind and the call it answers)
+/// was sent as `sent` has it, its words, which condensing or clearing may have rewritten since.
+fn as_sent(messages: &[Message], sent: &[Message]) -> Vec<Message> {
+    messages
+        .iter()
+        .enumerate()
+        .map(|(i, m)| match sent.get(i) {
+            Some(old) if old.role == m.role && old.tool_call_id == m.tool_call_id => {
+                Message { content: old.content.clone(), ..m.clone() }
+            }
+            _ => m.clone(),
+        })
+        .collect()
 }
 
 /// The path a call's arguments name (`path` or `file_path`).
@@ -4558,5 +4622,23 @@ mod tests {
         let cleared = cleared_at(&a);
         assert!(cleared.contains(&24) && cleared.contains(&26), "its neighbours go: {cleared:?}");
         assert!(!cleared.contains(&22), "a.rs, edited in the last five steps, stays as it was read");
+    }
+
+    #[test]
+    fn a_summary_asks_about_the_messages_as_they_were_sent_where_they_are_the_same_message() {
+        let sent = vec![Message::user("q"), Message::assistant("a"), Message::tool("c1", "the whole result")];
+        let now = vec![
+            Message::user("q"),
+            Message::assistant("a"),
+            Message::tool("c1", "(Cleared to make room in the window: …)"),
+            Message::tool("c2", "newer"),
+        ];
+        let asked = as_sent(&now, &sent);
+        assert_eq!(asked[2].content, "the whole result", "what was sent, not what was cleared since");
+        assert_eq!(asked[3].content, "newer", "past what was sent: as it is");
+        assert_eq!(asked[2].tool_call_id.as_deref(), Some("c1"));
+        // A message that is not the one sent there (another call's result) is as it is.
+        let other = vec![Message::user("q"), Message::assistant("a"), Message::tool("c9", "x")];
+        assert_eq!(as_sent(&other, &sent)[2].content, "x");
     }
 }

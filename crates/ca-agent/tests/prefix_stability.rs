@@ -615,3 +615,165 @@ async fn one_load_of_a_listed_tool_changes_the_tools_array_exactly_once() {
         assert!(rendered[n].messages.starts_with(&rendered[n - 1].messages), "request {n}");
     }
 }
+
+/// An agent over `server` in `root` with three file tools, in `window`.
+fn small_agent(server: &MockServer, root: &std::path::Path, window: Window) -> Agent {
+    let ws = ca_workspace::Workspace::open(root, &[]).expect("ws");
+    Agent {
+        gateway: Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw"),
+        model: "m".into(),
+        thinking: Thinking::Default,
+        max_tokens: None,
+        tools: vec![Arc::new(ca_tools::ReadFile), Arc::new(ca_tools::ListDir), Arc::new(ca_tools::Grep)],
+        deferred: vec![],
+        joins: None,
+        ctx: Context::new(Arc::new(ws), None, Duration::from_secs(30)),
+        policy: Policy::new(Mode::Yolo, Rules::default()),
+        approver: Arc::new(NoAsking),
+        step_budget: None,
+        system: "You are a coding agent. Work in small steps.".into(),
+        history: vec![],
+        call_ids: Default::default(),
+        recorder: None,
+        inbox: None,
+        window,
+        aside: Some(Box::new(Kept::default())),
+        notes: vec![],
+        streamed: Default::default(),
+        tags: vec![],
+        skip: Arc::default(),
+        second_reading: false,
+        nothing_older_said: false,
+        repo_key: None,
+        hooks: Arc::default(),
+        attached: Default::default(),
+        by_itself: false,
+        tool_mode: ca_agent::code_mode::ToolMode::Direct,
+        kernel: None,
+        safe_code: Default::default(),
+        refused: vec![],
+    }
+}
+
+/// The request the model was sent before each summary request, and the summary request: for each, whether the
+/// summary request starts with the bytes of the one before it up to where the kept part begins (the messages it
+/// asks about: all but the system prompt and its own ask), and how many messages it asks about.
+fn summaries_extend(seen: &[(String, Value)]) -> Vec<(bool, usize, String)> {
+    let mut out = Vec::new();
+    for (n, (raw, body)) in seen.iter().enumerate() {
+        if body["tool_choice"] != "none" {
+            continue;
+        }
+        let before = (0..n).rev().find(|&i| seen[i].1["tool_choice"] != "none").expect("a request before it");
+        let (prev, ask) = (Rendered::of(&seen[before].0, &seen[before].1), Rendered::of(raw, body));
+        let asked = ask.messages.len() - 1;
+        // The messages it asks about that the request before it held too must be those bytes; the rest (the last
+        // step's results and notes, which came after) follow them.
+        let held = asked.min(prev.messages.len());
+        let same =
+            ask.system == prev.system && ask.tools == prev.tools && ask.messages[..held] == prev.messages[..held];
+        let first: String = body["messages"].as_array().expect("m").last().expect("ask")["content"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(40)
+            .collect();
+        out.push((same && asked - held <= 3, asked, first));
+    }
+    out
+}
+
+async fn long_run(window: Window, steps: usize, per_read: usize, seed: bool) -> Vec<(String, Value)> {
+    let dir = tempfile::tempdir().expect("temp");
+    for f in 0..8 {
+        std::fs::write(dir.path().join(format!("m{f}.rs")), lines(&format!("m{f}"), 270)).expect("write");
+    }
+    let mut answers: Vec<String> = (0..steps)
+        .map(|n| {
+            call(
+                n + 1,
+                "read_file",
+                json!({"path": format!("m{}.rs", n % 8), "offset": 1 + 5 * (n / 8), "limit": per_read}),
+            )
+        })
+        .collect();
+    answers.push(say("Read them all."));
+    let server = MockServer::start().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(Script { answers, at: AtomicUsize::new(0), seen: seen.clone() })
+        .mount(&server)
+        .await;
+    let mut agent = small_agent(&server, dir.path(), window);
+    if seed {
+        agent.note(format!("{EARLIER_PART}, messages 1 to 4, is summarized here; every message is kept.)\n\n## Goal\nThey asked about the modules."));
+    }
+    agent.turn("Read every module, part by part.", &mut Quiet).await.expect("turn");
+    let kept = seen.lock().expect("lock").clone();
+    drop(agent);
+    kept
+}
+
+/// Three turns of 12 reads each, one after the other in the same session.
+async fn three_turns(window: Window, per_read: usize) -> Vec<(String, Value)> {
+    let dir = tempfile::tempdir().expect("temp");
+    for f in 0..8 {
+        std::fs::write(dir.path().join(format!("m{f}.rs")), lines(&format!("m{f}"), 270)).expect("write");
+    }
+    let mut answers = Vec::new();
+    for t in 0..3 {
+        for n in 0..12 {
+            let at = t * 12 + n;
+            answers.push(call(
+                at + 1,
+                "read_file",
+                json!({"path": format!("m{}.rs", at % 8), "offset": 1 + 5 * (at / 8), "limit": per_read}),
+            ));
+        }
+        answers.push(say(&format!("Turn {t} done.")));
+    }
+    let server = MockServer::start().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(Script { answers, at: AtomicUsize::new(0), seen: seen.clone() })
+        .mount(&server)
+        .await;
+    let mut agent = small_agent(&server, dir.path(), window);
+    for t in 0..3 {
+        agent.turn(&format!("Turn {t}: read the next modules."), &mut Quiet).await.expect("turn");
+    }
+    let kept = seen.lock().expect("lock").clone();
+    drop(agent);
+    kept
+}
+
+/// A summary request, on either path, is the request before it as it was sent, up to where the kept part begins,
+/// and then its ask: the engine reads the cache it has up to there, not the whole prompt again.
+#[tokio::test]
+async fn a_summary_of_a_turns_steps_extends_the_request_before_it_with_a_summary_note_before_the_message() {
+    let seen = long_run(Window::new(Some(8_000), Some(1_000), Some(80), 25), 60, 14, true).await;
+    let r = summaries_extend(&seen);
+    assert!(r.len() >= 2, "{r:?}");
+    for (extends, asked, ask) in &r {
+        assert!(*extends, "a summary request of {asked} messages does not extend the request before it");
+        assert!(ask.starts_with("(Code Arena: summarize the steps above"), "{ask}");
+    }
+    // The note before the person's message is in what it asks about, where it was.
+    let summary = seen.iter().find(|(_, b)| b["tool_choice"] == "none").expect("a summary request");
+    assert!(
+        summary.1["messages"][1]["content"].as_str().expect("t").starts_with(EARLIER_PART),
+        "{}",
+        summary.1["messages"][1]
+    );
+}
+
+#[tokio::test]
+async fn a_summary_of_earlier_turns_extends_the_request_before_it() {
+    let seen = three_turns(Window::new(Some(8_000), Some(1_000), Some(80), 25), 14).await;
+    let r = summaries_extend(&seen);
+    assert!(!r.is_empty(), "the third turn compacts the first two");
+    for (extends, asked, ask) in &r {
+        assert!(*extends, "a summary request of {asked} messages does not extend the request before it");
+        assert!(ask.starts_with("Summarize the conversation so far"), "{ask}");
+    }
+}
