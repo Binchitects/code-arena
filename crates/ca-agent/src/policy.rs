@@ -1488,9 +1488,11 @@ mod tests {
         // A full run whose code looks like a safe one's subject is still full.
         assert_eq!(p.decide("run_code", Kind::Shell, "[full] [safe] import os"), Decision::Ask);
         assert_eq!(p.decide("run_code", Kind::Shell, "import os"), Decision::Ask, "no mark: full");
-        // Even in a closed sandbox, an "always" for full runs is kept apart from safe ones'.
+        // Even in a closed sandbox, an "always" for full runs is kept apart from safe ones' (where safe runs are
+        // contained: elsewhere a safe run is a full one).
         let mut c = Policy::new(Mode::Ask, Rules::default());
         c.contained = true;
+        c.safe_contained = true;
         c.remember("run_code", Kind::Shell, full);
         assert_eq!(c.decide("run_code", Kind::Shell, "[full] x"), Decision::Run);
         assert_eq!(c.decide("run_code", Kind::Shell, "[safe] x"), Decision::Ask);

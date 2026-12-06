@@ -542,7 +542,9 @@ mod tests {
         let d = tempfile::tempdir().expect("temp");
         let mut c = config(true);
         c.profile = d.path().join("profile");
-        let e = Chrome::start(Path::new("/bin/false"), &c).await.err().expect("fails");
+        // macOS has it in /usr/bin only.
+        let quits = ["/usr/bin/false", "/bin/false"].into_iter().map(Path::new).find(|p| p.exists()).expect("false");
+        let e = Chrome::start(quits, &c).await.err().expect("fails");
         assert!(e.contains("did not start: it ended"), "{e}");
     }
 }

@@ -1284,6 +1284,9 @@ async fn steps_run_at_once_a_worker_in_its_own_worktree_merged_back() {
     git(&["init", "-q"]);
     git(&["config", "user.email", "t@example.com"]);
     git(&["config", "user.name", "T"]);
+    // The file is checked out as it was written, whatever the machine's git says of line ends (Windows' runners
+    // turn LF into CR LF).
+    git(&["config", "core.autocrlf", "false"]);
     std::fs::write(project.path().join("README.md"), "Make b.txt.\n").expect("w");
     git(&["add", "."]);
     git(&["commit", "-qm", "start"]);

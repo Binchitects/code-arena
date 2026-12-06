@@ -208,8 +208,9 @@ mod tests {
         limit(&mut cmd, &limits, None);
         let out = cmd.output().expect("sh");
         let text = String::from_utf8_lossy(&out.stdout);
-        // ulimit -f counts blocks of 512 bytes.
-        assert_eq!(text.lines().collect::<Vec<_>>(), ["8", "32", "0", "held"], "{text}");
+        // ulimit -f counts blocks of 512 bytes (of 1024 in macOS' sh).
+        let blocks = if cfg!(target_os = "macos") { "4" } else { "8" };
+        assert_eq!(text.lines().collect::<Vec<_>>(), [blocks, "32", "0", "held"], "{text}");
     }
 
     /// A file named by a contained program is opened only where it is a regular file: a pipe is refused at once
