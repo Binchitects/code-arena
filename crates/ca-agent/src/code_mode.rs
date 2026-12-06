@@ -436,6 +436,8 @@ null = os.open(os.devnull, os.O_RDONLY)
 os.dup2(null, 0)
 sys.stdin = open(os.devnull, encoding="utf-8")
 os.dup2(1, 2)
+# A printed line ends with LF on every system, as the model reads it (Windows' text mode would write CR LF).
+sys.stdout.reconfigure(newline="\n")
 sys.stderr = sys.stdout
 MARK = os.environ.pop("ARENA_MARK")
 PLOTS = os.environ.get("ARENA_PLOTS")
@@ -2309,8 +2311,8 @@ mod tests {
         k.begin("x = 40\nprint('hi')\nx + 2", &t).await.expect("the kernel");
         let mut out = Bounded::new(1000);
         let Step::Done(r) = k.next(until, &mut out).await else { panic!("a call") };
-        // Windows' Python ends a printed line with CR LF.
-        assert_eq!((r.output.replace("\r\n", "\n").as_str(), r.ok), ("hi\n42", true));
+        // A printed line ends with LF on Windows too.
+        assert_eq!((r.output.as_str(), r.ok), ("hi\n42", true));
         k.begin("import arena\nr = arena.arena.web_search('cats', limit=2)\nprint(r['echo']['query'])", &t)
             .await
             .expect("the kernel");

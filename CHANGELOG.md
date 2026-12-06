@@ -385,6 +385,7 @@ Sections used:
 - Windows builds carry the built-in skills, templates and themes with LF line ends, as the other systems' do.
 - An Arena out of reach no longer holds a one-shot run for seconds on Windows, and a session started while it was
   out of reach sends its chat once Arena answers instead of taking it for one that does not keep chats.
+- Windows: what a `run_code` program prints reaches the model with LF line ends, not CR LF.
 
 ## v0.8.1 (2026-12-04)
 
