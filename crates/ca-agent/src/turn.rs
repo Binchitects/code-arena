@@ -944,6 +944,12 @@ impl Agent {
         freed
     }
 
+    /// One of Code Arena's summaries: of the earlier part of the conversation, or of a turn's earlier steps.
+    fn is_summary(&self, i: usize) -> bool {
+        let c = &self.history[i].content;
+        self.notes.get(i).copied().unwrap_or(false) && (c.starts_with(EARLIER_PART) || c.starts_with(STEPS_PART))
+    }
+
     /// A message the person typed (not a tool's result, not one of Code Arena's notes).
     fn is_persons(&self, i: usize) -> bool {
         let m = &self.history[i];
@@ -984,11 +990,12 @@ impl Agent {
             let from = (0..self.history.len()).rev().find(|&i| self.is_persons(i)).unwrap_or(0);
             return Ok(self.compact_steps(events, from, budget_chars).await?.or(earlier));
         }
-        // Only Code Arena's notes before what is kept (an earlier summary, at the most): nothing older to summarize
-        // at the threshold, which what is kept, or the system prompt and the tools, keep passing. When the window
-        // refused a request, the earlier summary is summarized shorter still.
-        let only_notes = (0..kept_from).all(|i| self.notes.get(i).copied().unwrap_or(false));
-        if kept_from == 0 || only_notes && !force {
+        // Only earlier summaries before what is kept: nothing older to summarize at the threshold, which what is
+        // kept, or the system prompt and the tools, keep passing. Any other note (a `!` command's output, a hook's)
+        // is summarized as a message is. When the window refused a request, the earlier summary is summarized
+        // shorter still.
+        let only_summaries = (0..kept_from).all(|i| self.is_summary(i));
+        if kept_from == 0 || only_summaries && !force {
             return Ok(None);
         }
         self.summarize(events, kept_from, force).await
@@ -2822,6 +2829,32 @@ mod tests {
             let nothing = said.0.iter().filter(|n| n.starts_with("Nothing older to summarize")).count();
             assert_eq!(nothing, 1, "said once in the turn, not before each request: {:?}", said.0);
         }
+    }
+
+    #[tokio::test]
+    async fn a_long_note_before_the_persons_message_is_summarized_at_the_threshold() {
+        // The person's own `!` command's long output, a note of Code Arena's but not a summary: past the threshold it
+        // is summarized as a message is, once, and the turn reads on from the summary.
+        let answers = vec![say("They listed the folder.", "stop"), say("It is 42.", "stop")];
+        let (_s, mut a, _d, seen) = agent(answers, Mode::Ask).await;
+        let tools = context::request_chars("", &[], &a.defs());
+        a.window = Window::new(Some(((tools + 2_000) as f64 / 2.8).ceil() as u64), Some(200), Some(80), 25);
+        let threshold = (a.window.threshold() as f64 * a.window.chars_per_token) as usize;
+        a.system = "s".repeat(threshold - tools - 1_000);
+        let ran = format!("I ran `ls -R` myself:\n{}", "src/main.rs\n".repeat(150));
+        a.note(ran.clone());
+        let done = Arc::new(std::sync::Mutex::new(vec![]));
+        a.recorder = Some(Box::new(Compactions(done.clone())));
+        let out = a.turn("what do the notes say?", &mut Quiet).await.expect("turn");
+        assert_eq!(out.answer, "It is 42.");
+        let seen = seen.lock().expect("seen");
+        assert_eq!(seen.len(), 2, "one summary, then the turn's request");
+        assert_eq!(seen[0]["tool_choice"], "none", "the note is summarized first");
+        assert_eq!(seen[0]["messages"][1]["content"], ran.as_str(), "the note is what is summarized");
+        let last = seen[1]["messages"].to_string();
+        assert!(last.contains("They listed the folder.") && !last.contains("src/main.rs"), "{last}");
+        assert!(last.contains("what do the notes say?"), "the person's message is kept: {last}");
+        assert_eq!(done.lock().expect("lock").len(), 1, "the session keeps the summary");
     }
 
     #[tokio::test]
