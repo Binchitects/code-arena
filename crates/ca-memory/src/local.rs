@@ -118,42 +118,273 @@ impl Files {
         }
     }
 
-    /// The memories that share words with a question, best first (what recall is without Arena).
+    /// The memories that share words with a question, best first (what recall is without Arena): each line is a section
+    /// of its own for the ranker.
     pub fn find(&self, query: &str, besides: &[String], most: usize) -> Vec<String> {
-        let q = words(query);
+        let q = Query::new(query);
         let mut scored: Vec<(f64, String)> = self
             .read(true)
             .into_iter()
             .chain(self.read(false))
             .filter(|m| !besides.contains(m))
-            .map(|m| (score(&q, &words(&m)), m))
-            .filter(|(s, _)| *s >= 0.2)
+            .filter_map(|m| {
+                let lower = m.to_lowercase();
+                let mut hit = Hit::default();
+                q.scan(&lower, false, &mut hit);
+                q.score(&hit, m.len()).map(|s| (s, m))
+            })
             .collect();
         scored.sort_by(|a, b| b.0.total_cmp(&a.0));
         scored.into_iter().take(most).map(|(_, m)| m).collect()
     }
 }
 
+/// What Arena last gave this project: its note, the ids the note holds and every memory it may read, so that a start
+/// without Arena prompts and lists what Arena would.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Cache {
+    pub note: Option<String>,
+    pub in_note: Vec<String>,
+    pub memories: Vec<ca_arena::memory::Memory>,
+}
+
+impl Cache {
+    pub fn read(path: &Path) -> Cache {
+        let Some(v) =
+            std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        else {
+            return Cache::default();
+        };
+        let text = |m: &serde_json::Value, k: &str| m[k].as_str().unwrap_or_default().to_string();
+        Cache {
+            note: v["note"].as_str().filter(|n| !n.trim().is_empty()).map(str::to_string),
+            in_note: v["in_note"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|i| i.as_str().map(str::to_string)).collect())
+                .unwrap_or_default(),
+            memories: v["memories"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|m| ca_arena::memory::Memory {
+                            id: text(m, "id"),
+                            text: text(m, "text"),
+                            scope: text(m, "scope"),
+                            kind: text(m, "kind"),
+                            project: m["project"].as_str().map(str::to_string),
+                            pinned: m["pinned"].as_bool().unwrap_or(false),
+                            mine: m["mine"].as_bool().unwrap_or(false),
+                        })
+                        .filter(|m| !m.id.is_empty() && !m.text.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn write(&self, path: &Path) {
+        if let Some(d) = path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let memories: Vec<serde_json::Value> = self
+            .memories
+            .iter()
+            .map(|m| {
+                serde_json::json!({"id": m.id, "text": m.text, "scope": m.scope, "kind": m.kind, "project": m.project,
+                    "pinned": m.pinned, "mine": m.mine})
+            })
+            .collect();
+        let _ = std::fs::write(
+            path,
+            serde_json::json!({"note": self.note, "in_note": self.in_note, "memories": memories}).to_string(),
+        );
+    }
+}
+
+/// The most a section's snippet has, its label included.
+pub const SNIPPET_CHARS: usize = 400;
+
+/// The words of a question, as stems, for ranking sections.
+pub struct Query {
+    stems: Vec<String>,
+}
+
+/// What one section holds of a question's stems.
+#[derive(Default)]
+struct Hit {
+    /// Bit `i`: stem `i` is in the section's text.
+    text: u64,
+    /// Bit `i`: stem `i` is in its heading.
+    head: u64,
+    /// Words of the section that are stems of the question.
+    count: usize,
+}
+
+impl Query {
+    pub fn new(question: &str) -> Self {
+        let mut stems: Vec<String> = Vec::new();
+        for w in words(question) {
+            let s = stem(&w).to_string();
+            if !stems.contains(&s) && stems.len() < 64 {
+                stems.push(s);
+            }
+        }
+        stems.sort();
+        Query { stems }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.stems.is_empty()
+    }
+
+    /// Adds what `lower` (lower case) holds of the stems to `hit`.
+    fn scan(&self, lower: &str, heading: bool, hit: &mut Hit) {
+        for w in lower.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-')) {
+            if w.len() < 2 {
+                continue;
+            }
+            if let Ok(i) = self.stems.binary_search_by(|s| s.as_str().cmp(stem(w))) {
+                hit.text |= 1 << i;
+                if heading {
+                    hit.head |= 1 << i;
+                }
+                hit.count += 1;
+            }
+        }
+    }
+
+    /// A section's score, `None` when it is not about the question: both terms before one, the heading's words
+    /// counting more, and a short section before a long one.
+    fn score(&self, hit: &Hit, len: usize) -> Option<f64> {
+        let matched = hit.text.count_ones() as usize;
+        let head = hit.head.count_ones() as usize;
+        if matched == 0 || (matched * 2 < self.stems.len() && head == 0) {
+            return None;
+        }
+        let both = if matched >= 2 { 5.0 } else { 0.0 };
+        Some(
+            matched as f64 * 10.0
+                + both
+                + head as f64 * 4.0
+                + hit.count.min(5) as f64 * 0.1
+                + 1.0 / (1.0 + (1.0 + len as f64 / 200.0).ln()),
+        )
+    }
+}
+
+/// A word without its ending (s, es, ed, ing, ion, ment, ly), when three letters or more are left.
+pub fn stem(w: &str) -> &str {
+    for suffix in ["ing", "ions", "ion", "ment", "ed", "es", "ly", "s"] {
+        if let Some(r) = w.strip_suffix(suffix)
+            && r.chars().count() >= 3
+            && (suffix != "es" || ["s", "x", "z", "ch", "sh"].iter().any(|e| r.ends_with(e)))
+        {
+            // "running" and "stopped" lose their doubled letter too.
+            if matches!(suffix, "ing" | "ed") {
+                let mut c = r.chars().rev();
+                if let (Some(a), Some(b)) = (c.next(), c.next())
+                    && a == b
+                    && !matches!(a, 'l' | 's' | 'e' | 'o')
+                    && r.chars().count() >= 4
+                {
+                    return &r[..r.len() - a.len_utf8()];
+                }
+            }
+            return r;
+        }
+    }
+    w
+}
+
+/// The sections of `.remember/` (not MEMORY.md while the prompt holds it whole) that bear on a question, best first, as
+/// `file § heading: its words` snippets of at most [`SNIPPET_CHARS`], not those `besides` already given.
+pub fn search_sections(
+    folder: &Path,
+    main_whole: bool,
+    question: &str,
+    besides: &[String],
+    most: usize,
+) -> Vec<String> {
+    let q = Query::new(question);
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut found: Vec<(f64, String)> = Vec::new();
+    for file in crate::project::markdown_files(folder) {
+        let rel = file.strip_prefix(folder).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        if main_whole && rel == crate::project::MAIN {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let lines: Vec<&str> = text.lines().collect();
+        let mut start = 0;
+        let mut head = rel.clone();
+        let mut hit = Hit::default();
+        let mut len = 0;
+        let finish = |from: usize, to: usize, head: &str, hit: &Hit, len: usize, found: &mut Vec<(f64, String)>| {
+            let Some(score) = q.score(hit, len) else { return };
+            let snippet = snippet(&rel, head, &lines[from..to], &q);
+            if !besides.contains(&snippet) {
+                found.push((score, snippet));
+            }
+        };
+        for (i, line) in lines.iter().enumerate() {
+            if line.starts_with('#') {
+                finish(start, i, &head, &hit, len, &mut found);
+                hit = Hit::default();
+                len = 0;
+                start = i + 1;
+                head = line.trim_start_matches('#').trim().to_string();
+                q.scan(&head.to_lowercase(), true, &mut hit);
+            } else {
+                q.scan(&line.to_lowercase(), false, &mut hit);
+                len += line.len() + 1;
+            }
+        }
+        finish(start, lines.len(), &head, &hit, len, &mut found);
+    }
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    found.into_iter().take(most).map(|(_, s)| s).collect()
+}
+
+/// `file § heading: words`, from the section's first line that holds a word asked for, cut at the limit.
+fn snippet(file: &str, heading: &str, body: &[&str], q: &Query) -> String {
+    let label = if heading == file {
+        format!("{}/{file}", crate::project::FOLDER)
+    } else {
+        format!("{}/{file} § {heading}", crate::project::FOLDER)
+    };
+    let first = body
+        .iter()
+        .position(|l| {
+            let mut h = Hit::default();
+            q.scan(&l.to_lowercase(), false, &mut h);
+            h.text != 0
+        })
+        .unwrap_or(0);
+    let words: String = body[first..].iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+    let room = SNIPPET_CHARS.saturating_sub(label.chars().count() + 2);
+    if words.chars().count() <= room {
+        return format!("{label}: {words}");
+    }
+    let cut: String = words.chars().take(room.saturating_sub(1)).collect();
+    format!("{label}: {cut}…")
+}
+
 const COMMON: &[&str] = &[
     "the", "and", "for", "with", "that", "this", "from", "what", "which", "how", "are", "was", "were", "has", "have",
     "its", "into", "about", "when", "where", "who", "why", "does", "did", "can", "not", "but", "you", "your", "they",
-    "their", "there", "our", "all", "use", "please",
+    "their", "there", "our", "all", "use", "please", "is", "it", "to", "of", "in", "on", "we", "do", "be", "as", "at",
+    "by", "an", "or", "if", "so", "no", "me", "my", "us", "up", "he", "ok", "am",
 ];
 
 /// The words that carry meaning, in lower case.
 pub fn words(text: &str) -> HashSet<String> {
     text.to_lowercase()
         .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
-        .filter(|w| w.chars().count() >= 3 && !COMMON.contains(w))
+        .filter(|w| w.chars().count() >= 2 && !COMMON.contains(w))
         .map(str::to_string)
         .collect()
-}
-
-fn score(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    a.iter().filter(|w| b.contains(*w)).count() as f64 / ((a.len() * b.len()) as f64).sqrt()
 }
 
 #[cfg(test)]

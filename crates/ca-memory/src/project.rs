@@ -8,15 +8,30 @@ use std::path::{Path, PathBuf};
 pub const FOLDER: &str = ".remember";
 pub const MAIN: &str = "MEMORY.md";
 /// What of MEMORY.md the prompt takes, and how many topic files it lists.
-const PROMPT_CHARS: usize = 24_000;
+pub const PROMPT_CHARS: usize = 12_000;
 const MOST_LISTED: usize = 40;
 /// The most one section may hold, and a whole file.
 pub const SECTION_CHARS: usize = 20_000;
 pub const FILE_CHARS: usize = 200_000;
 
-const INSTRUCTIONS: &str = "This project keeps its long memory in .remember/, in the repository: what a session learns, the next one starts from. MEMORY.md is read at every session's start. Keep it current with remember_project as you work, not at the end: how to build, test and run it, conventions, decisions and why, where the work stands and what is next, lessons (what went wrong, what the person corrected). Keep MEMORY.md short, an index of a few hundred lines: put details in topic files (.remember/<topic>.md, e.g. architecture.md) and name them there. Write facts, not a diary; replace what is out of date (replace: true). Never secrets, keys or passwords.";
+const INSTRUCTIONS: &str = "This project keeps its long memory in .remember/, in the repository; MEMORY.md is read at every session's start. Keep it current with remember_project as you work: how to build, test and run, conventions, decisions and why, where the work stands, lessons (what the person corrected). MEMORY.md is a short index: details go in topic files (.remember/<topic>.md). Facts, not a diary; replace what is out of date (replace: true). Never secrets.";
 
 const NONE_YET: &str = "This project has no long memory yet. When you learn what a later session should know (how it builds and tests, a decision and why, where the work stands), keep it with remember_project: it starts .remember/MEMORY.md, in the repository.";
+
+/// `text` cut to at most `max` bytes, on a line boundary (the last line that fits whole).
+pub fn cut_lines(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut at = max;
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let head = &text[..at];
+    // A line cut in two is dropped, unless it is all there is.
+    let end = if text[at..].starts_with('\n') { at } else { head.rfind('\n').unwrap_or(at) };
+    text[..end].trim_end().to_string()
+}
 
 /// Where a folder's project memory is: at its repository's root (a session in a subfolder shares it), else the folder.
 pub fn root(folder: &Path) -> PathBuf {
@@ -33,8 +48,7 @@ pub fn for_prompt(root: &Path) -> String {
     let mut text = text.trim().to_string();
     if text.len() > PROMPT_CHARS {
         let total = text.len();
-        let cut = text.char_indices().take_while(|(i, _)| *i < PROMPT_CHARS).last().map(|(i, _)| i).unwrap_or(0);
-        text.truncate(cut);
+        text = cut_lines(&text, PROMPT_CHARS);
         text.push_str(&format!("\n\n[… MEMORY.md goes on ({total} characters): read_file {FOLDER}/{MAIN} for the rest, and keep it shorter: move details into topic files.]"));
     }
     let mut md = format!(
@@ -53,8 +67,8 @@ pub fn for_prompt(root: &Path) -> String {
     md
 }
 
-/// The topic files: each with its first line.
-fn topics(folder: &Path, main: &Path) -> Vec<String> {
+/// The Markdown files of `.remember/` (MEMORY.md too), by path.
+pub fn markdown_files(folder: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = Vec::new();
     let mut stack = vec![folder.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -63,12 +77,18 @@ fn topics(folder: &Path, main: &Path) -> Vec<String> {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
-            } else if p.extension().is_some_and(|x| x == "md") && p != main {
+            } else if p.extension().is_some_and(|x| x == "md") {
                 files.push(p);
             }
         }
     }
     files.sort();
+    files
+}
+
+/// The topic files: each with its first line.
+fn topics(folder: &Path, main: &Path) -> Vec<String> {
+    let files: Vec<PathBuf> = markdown_files(folder).into_iter().filter(|p| p != main).collect();
     files
         .iter()
         .map(|f| {

@@ -82,12 +82,8 @@ impl Tool for Recall {
         s(a, "query").unwrap_or_default().to_string()
     }
     async fn run(&self, a: Value, _ctx: &Context) -> Output {
-        match self.memory.recall(s(&a, "query").unwrap_or_default(), 6_000).await {
-            Some(note) => {
-                // The memories without the note's heading and its closing bracket.
-                let body = note.split_once('\n').map(|(_, b)| b).unwrap_or(&note);
-                Output::ok(body.strip_suffix(')').unwrap_or(body).to_string())
-            }
+        match self.memory.recall_for_tool(s(&a, "query").unwrap_or_default(), 6_000).await {
+            Some(body) => Output::ok(body),
             None => Output::ok("Nothing remembered bears on that."),
         }
     }

@@ -28,9 +28,16 @@ impl Area for Here {
     const MESSAGES: &'static [(&'static str, Rule)] =
         &[("memory", Rule::Turn), ("memory_remember", Rule::Turn), ("memory_forget", Rule::Turn)];
 
+    fn start(sh: &Shared) {
+        follow_setting(sh);
+    }
+
     fn shared(sh: &Shared, m: &Value) -> bool {
         match kind(m) {
-            "memory" => send(&sh.out, listed(sh, &m["key"])),
+            "memory" => {
+                follow_setting(sh);
+                send(&sh.out, listed(sh, &m["key"]))
+            }
             "memory_remember" => {
                 let (sh, text, project) =
                     (sh.clone(), m["text"].as_str().unwrap_or("").to_string(), m["project"].as_bool());
@@ -61,6 +68,12 @@ impl Area for Here {
         }
         true
     }
+}
+
+/// What recall reads of `.remember/` follows the setting `memory.project`, as the prompt's part does. The list the view
+/// shows is the memory's own: what Arena answered after the start is in it when the view is next opened.
+fn follow_setting(sh: &Shared) {
+    sh.memory.set_project_memory(sh.settings.bool(&ca_settings::schema::PROJECT_MEMORY));
 }
 
 /// The `memory` reply.
