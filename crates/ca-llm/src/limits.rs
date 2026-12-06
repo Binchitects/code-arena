@@ -18,7 +18,7 @@ pub struct Limits {
 const K: u64 = 1024;
 
 /// Model-id patterns, the first that matches wins: the more particular ones come first. Ids are matched in lower
-/// case, anywhere in the id, so `dash:qwen3-max`, `qwen/qwen3-coder` and `claude-sonnet-4-5-20250929` all read.
+/// case, anywhere in the id, so `dash:qwen3-max`, `qwen/qwen3-coder` and a dated id all read.
 const TABLE: &[(&str, u64, Option<u64>)] = &[
     // Qwen
     (r"qwen3-coder", 256 * K, Some(64 * K)),
@@ -31,12 +31,13 @@ const TABLE: &[(&str, u64, Option<u64>)] = &[
     // DeepSeek
     (r"deepseek.*(reasoner|-r1)", 128 * K, Some(64 * K)),
     (r"deepseek", 128 * K, Some(8 * K)),
-    // Claude
-    (r"claude-(opus-4(-0|-1|-2025)|4-opus|opus-4$)", 200_000, Some(32_000)),
-    (r"claude-(opus|sonnet|haiku)-[4-9]|claude-[4-9]|claude-3-7", 200_000, Some(64_000)),
-    (r"claude-3-5", 200_000, Some(8_192)),
-    (r"claude-3", 200_000, Some(4_096)),
-    (r"claude", 200_000, None),
+    // Anthropic's, by the names of its models
+    (r"opus-4(-0|-1|-2025)|4-opus|opus-4$", 200_000, Some(32_000)),
+    (r"3-7-sonnet", 200_000, Some(64_000)),
+    (r"3-5-(sonnet|haiku)", 200_000, Some(8_192)),
+    (r"(opus|sonnet|haiku)-[4-9]|[4-9]-(opus|sonnet|haiku)", 200_000, Some(64_000)),
+    (r"3-(opus|sonnet|haiku)", 200_000, Some(4_096)),
+    (r"opus|sonnet|haiku", 200_000, None),
     // OpenAI
     (r"gpt-5", 400_000, Some(128_000)),
     (r"gpt-4\.1", 1_047_576, Some(32_768)),
@@ -104,9 +105,9 @@ mod tests {
             ("qwen/qwen3-32b", Some((131_072, Some(32_768)))),
             ("deepseek-chat", Some((131_072, Some(8_192)))),
             ("deepseek:deepseek-reasoner", Some((131_072, Some(65_536)))),
-            ("claude-sonnet-4-5-20250929", Some((200_000, Some(64_000)))),
-            ("claude-opus-4-1-20250805", Some((200_000, Some(32_000)))),
-            ("claude-3-5-sonnet-20241022", Some((200_000, Some(8_192)))),
+            ("sonnet-4-5-20250929", Some((200_000, Some(64_000)))),
+            ("anthropic:opus-4-1-20250805", Some((200_000, Some(32_000)))),
+            ("3-5-sonnet-20241022", Some((200_000, Some(8_192)))),
             ("openai:gpt-4.1-mini", Some((1_047_576, Some(32_768)))),
             ("gpt-4o-2024-08-06", Some((128_000, Some(16_384)))),
             ("gpt-5-codex", Some((400_000, Some(128_000)))),

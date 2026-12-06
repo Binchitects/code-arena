@@ -71,6 +71,19 @@ pub fn mend(name: &str, arguments: &str, tools: &[(String, Value)]) -> Result<Me
         .map_err(|why| Unmendable(format!("{tool}'s arguments are not JSON ({why}). {}", describe(&tool, schema))))?;
     if let Value::Object(map) = &mut args {
         rename_and_type(map, schema, &mut notes);
+        // A string that ended at a quote inside the code leaves the rest of the code as arguments of its own: the call
+        // would run with a cut value, so it is refused with where it went wrong.
+        if notes.iter().any(|n| n == QUOTED)
+            && let Some(props) = schema.get("properties").and_then(Value::as_object)
+            && let Some(stray) = map.keys().find(|k| !props.contains_key(*k))
+        {
+            let at = arguments.find(&format!("\"{stray}\"")).unwrap_or(0);
+            return Err(Unmendable(format!(
+                "{tool}'s arguments are not JSON (a quote inside a string, which should be written \\\", ended it, and the rest was read as an argument named {stray}, which {tool} does not take; around: {}). {}",
+                around_at(arguments, at, 100),
+                describe(&tool, schema)
+            )));
+        }
         let missing: Vec<&str> = schema
             .get("required")
             .and_then(Value::as_array)
@@ -155,10 +168,13 @@ pub fn parse_args(text: &str, notes: &mut Vec<String>) -> Result<Value, String> 
             return Ok(unwrap_string(v, notes));
         }
     }
-    let repaired = repair(&s);
+    let (repaired, quoted) = repair(&s);
     match serde_json::from_str::<Value>(&repaired) {
         Ok(v) => {
             notes.push("arguments that were not quite JSON".into());
+            if quoted {
+                notes.push(QUOTED.into());
+            }
             Ok(unwrap_string(v, notes))
         }
         Err(e) => {
@@ -180,13 +196,19 @@ fn unwrap_string(v: Value, notes: &mut Vec<String>) -> Value {
     v
 }
 
-fn repair(s: &str) -> String {
+/// The note of a repair that kept a `"` inside a string, where a string that ends there and one that goes on read the
+/// same to a parser: `mend` checks the result against the tool's parameters before it runs.
+const QUOTED: &str = "a quote inside a string";
+
+/// The text as JSON, and whether a `"` inside a double-quoted string was kept in it.
+fn repair(s: &str) -> (String, bool) {
     let mut out = String::with_capacity(s.len() + 8);
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
     let mut in_str: Option<char> = None;
     // Whether the string being read is a key of an object.
     let mut key_pos = false;
+    let mut quoted = false;
     let mut stack: Vec<char> = Vec::new();
     while i < chars.len() {
         let c = chars[i];
@@ -201,6 +223,7 @@ fn repair(s: &str) -> String {
                 in_str = None;
                 out.push('"');
             } else if c == '"' {
+                quoted |= q == '"';
                 out.push_str("\\\"");
             } else if c == '\n' {
                 out.push_str("\\n");
@@ -264,7 +287,7 @@ fn repair(s: &str) -> String {
     while let Some(close) = stack.pop() {
         out.push(close);
     }
-    out
+    (out, quoted)
 }
 
 /// Whether the `"` at `at`, inside a double-quoted string, ends it: what follows reads as JSON going on. Code is the
@@ -316,6 +339,11 @@ fn around(text: &str, line: usize, column: usize, limit: usize) -> String {
         }
         at += l.len();
     }
+    around_at(text, at, limit)
+}
+
+/// `text`'s `limit` characters on each side of the byte `at`, which is marked.
+fn around_at(text: &str, at: usize, limit: usize) -> String {
     let at = at.min(text.len());
     let before: Vec<char> = text[..at].chars().rev().take(limit).collect();
     let before: String = before.into_iter().rev().collect();
@@ -502,6 +530,34 @@ mod tests {
         assert_eq!(mended_args("{\"files\": [\"a\", \"b\"],}"), json!({"files": ["a", "b"]}));
         assert_eq!(mended_args("{\"a\": \"x\"\n,\n\"b\": \"y\"\n}"), json!({"a": "x", "b": "y"}));
         assert_eq!(mended_args("{\"a\": \"x\", \"b\": \"y\""), json!({"a": "x", "b": "y"}));
+    }
+
+    fn write_tool() -> Vec<(String, Value)> {
+        vec![(
+            "write_file".into(),
+            json!({"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}),
+        )]
+    }
+
+    #[test]
+    fn code_that_reads_as_more_arguments_is_refused_not_written_cut() {
+        // JSON and a Python dict in the content: a quote followed by `, "key":` looks like the string's end.
+        for content in [r#"{"name": "x", "version": "1"}"#, r#"d = {"a": "b", "c": "e"}"#] {
+            let args = format!(r#"{{"path": "p.json", "content": "{content}"}}"#);
+            let err = mend("write_file", &args, &write_tool()).expect_err("not run cut");
+            assert!(err.0.starts_with("write_file's arguments are not JSON (a quote inside a string"), "{}", err.0);
+            assert!(err.0.contains("⟨here⟩") && err.0.contains("write_file takes:"), "{}", err.0);
+        }
+        // Quotes that end nothing early run as written, with the note.
+        let m = mend("write_file", r#"{"path": "a.py", "content": "print("a, b")"}"#, &write_tool()).expect("mended");
+        assert_eq!(m.args, json!({"path": "a.py", "content": "print(\"a, b\")"}));
+        assert!(note(&m).expect("note").contains("a quote inside a string"));
+        // Valid JSON is never in question.
+        let ok =
+            mend("write_file", r#"{"path": "p.json", "content": "{\"name\": \"x\", \"v\": \"1\"}"}"#, &write_tool())
+                .expect("valid");
+        assert_eq!(ok.args["content"], "{\"name\": \"x\", \"v\": \"1\"}");
+        assert_eq!(note(&ok), None);
     }
 
     #[test]

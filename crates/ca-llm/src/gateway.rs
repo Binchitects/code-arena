@@ -253,9 +253,10 @@ impl Gateway {
             .collect())
     }
 
-    /// One answer, streamed into `sink`; tool calls put together from their pieces. A gateway briefly away (502,
-    /// 503, 504, a refused connection) is tried again while nothing has been shown; a key past its limit is not
-    /// (the minute is not over in a few seconds, and each try counts).
+    /// One answer, streamed into `sink`; tool calls put together from their pieces. A gateway briefly away or
+    /// overloaded (408, 429, 5xx, a refused connection) is tried again while nothing has been shown, after what
+    /// `Retry-After` says or a wait that doubles (`RETRIES` tries, at most a minute each); a refusal that will not
+    /// pass (400, 401, 403, 404, the window's) is not.
     pub async fn complete(&self, request: &Request, sink: &mut dyn Sink) -> Result<Completion, LlmError> {
         let (url, auth, body) = match self.route(&request.model) {
             Some((p, key, model)) => match p.kind {
@@ -1415,13 +1416,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_provider_with_no_window_of_its_own_gets_the_one_its_models_are_known_to_have() {
-        let server = lists(&["qwen3-max", "claude-sonnet-4-5-20250929", "my-own-finetune"]).await;
+        let server = lists(&["qwen3-max", "sonnet-4-5-20250929", "my-own-finetune"]).await;
         let (p, k) = provider("dash", &server, None);
         let g = Gateway::standalone(vec![(p, k)], None).expect("gateway");
         let m = g.models().await.expect("models");
         let w = |i: usize| (m[i].id.as_str(), m[i].context, m[i].max_output);
         assert_eq!(w(0), ("dash:qwen3-max", Some(262_144), Some(32_768)));
-        assert_eq!(w(1), ("dash:claude-sonnet-4-5-20250929", Some(200_000), Some(64_000)));
+        assert_eq!(w(1), ("dash:sonnet-4-5-20250929", Some(200_000), Some(64_000)));
         // Not known: nothing said, and the session's own fallback applies.
         assert_eq!(w(2), ("dash:my-own-finetune", None, None));
     }
