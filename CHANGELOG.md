@@ -142,8 +142,8 @@ Sections used:
   browser closes at once and the tools refuse. A call runs on the page it was asked about, at the address it was
   asked about (put in by Code Arena, never by the model), or is refused. "Always" spares a browser tool's questions on
   one site (scheme, host and port), and is not offered for a file or a call with no page. A file is opened and read
-  only inside the workspace's folders, and a file page that loaded a file outside them (a frame, a script, a
-  picture, a style sheet) is not read until it goes to another document. On Linux
+  only inside the workspace's folders, and once a page loaded a file outside them (a frame, a script, a picture, a
+  style sheet) nothing of the browser is read until it is closed. On Linux
   and macOS the DevTools are a pipe only Code Arena holds (no port a sandboxed command could reach); on Windows a port
   Chrome chooses. Downloads are refused, and the page's own address is said without its secrets. The page tools take
   a `page` number; `back` and `forward` stay within the site asked about; an action that opens a dialog says so at
@@ -320,8 +320,8 @@ Sections used:
 - `browser_press` with `Meta+A` (and copy, cut, paste, undo, redo) acts on macOS.
 - A drag in the IDE's Browser view drags on the page (a slider, a selection), and a button let go off the picture is let
   go on the page; on Linux the browser no longer ends with the runtime thread that happened to start it.
-- A file page that loads a file outside the workspace as a script, a picture or a style sheet is not read (its console
-  and requests too) until it goes to another document, and a busy page no longer fails a read for its many events.
+- Once a page loads a file outside the workspace (a script, a picture, a style sheet), nothing of the browser is read
+  until it is closed, the document it went to included; a busy page no longer fails a read for its many events.
 - A `browser.args` flag that opens the DevTools written with one dash (or `/` on Windows) is left out too, and a code
   review's reviewer is no longer offered the browser's tools that act.
 - **Security advisories in two libraries** (GitHub's Dependabot): the zip library is 9 (GHSA-m665-v7pm-7grj critical,

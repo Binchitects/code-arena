@@ -42,14 +42,18 @@ in the same answer as `browser_select_page`, after it, was given its page alread
 asked about by that.
 
 A file (`file://`, a path, `view-source:` of one) is opened only inside the folders the workspace allows, as
-`read_file` reads them; a page that a link or a script took to a file outside them is not read, only left. A page
-that is not on the web (a file's, `about:`, `data:`) that loaded a file outside them is not read either, whether as
-a frame (an iframe, an object), a script (a file of `KEY="value"` lines is one, its values the page's globals), a
-picture or a style sheet: every call on it but `browser_navigate` and `browser_close` is refused (its console and
-its requests too), and `browser_pages` leaves out its title, until it goes to another document. Each request the
-page makes is looked at, as are its frames before and after each call that shows it, and what a refused call made is
-not kept. A page another opened (`window.open`) is read only once it went to another document, since what it loaded
-before Code Arena saw it is not known. An action that opens an alert, a confirm or a prompt says so at once, and
+`read_file` reads them. Once a page of the browser loaded a file outside them, in any way (a link or a script took
+it there, or it loaded one as a frame, a script (a file of `KEY="value"` lines is one, its values the page's
+globals), a picture or a style sheet), nothing of the browser is read until it is closed: what that file held may
+have gone anywhere in it (the address or title of the document the page went to, its console and requests, its
+`window.name`, a page it opened, the storage file pages share). Every call but `browser_close` is refused,
+`browser_pages` lists the pages by number only, and closing the last page closes the browser. Each request a page
+makes is looked at, as are its frames before and after each call that shows it, and what a refused call made is
+not kept. A page not on the web that a page not on the web opened (`window.open`, a link's new tab) is not read
+while it is open, wherever it goes, since what it loaded before Code Arena saw it is not known; nor, from then until
+the browser is closed, is any other page not on the web, as they share their storage. A web page's popup is read.
+The browser clears the storage file pages share each time it starts: what a page wrote there in an earlier browser
+is not read by the next. An action that opens an alert, a confirm or a prompt says so at once, and
 `browser_dialog` answers it.
 
 The page's address is said without what an address names as a secret (a sign-in's `code`, an `#access_token=`, a

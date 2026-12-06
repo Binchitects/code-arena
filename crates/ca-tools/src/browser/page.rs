@@ -87,22 +87,14 @@ pub struct State {
     pub uids_nav: u64,
     /// A performance trace records.
     pub tracing: bool,
-    /// The files of this machine (`file:` addresses, whole) its document asked for or showed in a frame since they
-    /// were last looked at ([`State::files`]): a file page can load a file outside the workspace's folders as a
-    /// script or a picture, which the tools that read the page would then hand over.
+    /// The files of this machine (`file:` addresses, whole) it asked for or showed in a frame since they were last
+    /// taken ([`State::files`]): handed to the browser's own list at once, to be looked at before anything of its
+    /// pages is read ([`super::Live::readable`]).
     files: HashSet<String>,
-    /// Why its document is not read: it loaded a file outside the workspace's folders, or more files than are kept
-    /// to be looked at.
-    pub outside: Option<String>,
-    /// What its document loaded before it was attached to was not seen (a page another opened): until it goes to
-    /// another document, a page that is not on the web is not read.
+    /// What it loaded before it was attached to was not seen (a page a page not on the web opened): it is not read
+    /// while it is open, whatever document it goes to.
     pub unseen: bool,
 }
-
-/// What is said of a document that asked for more files than are kept to be looked at.
-pub const TOO_MANY_FILES: &str = "The page loaded more files than can be looked at: a page that is not on the web is \
-     read only when each file it loaded is known to be inside the folders this workspace allows. Go to it again \
-     (browser_navigate) once it loads fewer.";
 
 impl State {
     pub fn said(&mut self, level: &str, text: String, at: String) {
@@ -114,26 +106,20 @@ impl State {
         }
     }
 
-    /// An address the document loaded: kept to be looked at when it is a file of this machine.
+    /// An address it loaded: kept to be handed over when it is a file of this machine.
     fn loaded(&mut self, url: &str) {
         // Its query and fragment say nothing of which file it is (a `?` of the path is written `%3F`).
         let u = url.trim_start().split(['?', '#']).next().unwrap_or("");
         let file =
             ["file:", "view-source:"].iter().any(|p| u.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)));
-        if !file || self.outside.is_some() || self.files.contains(u) {
-            return;
+        if file && !self.files.contains(u) {
+            self.files.insert(u.to_string());
         }
-        if self.files.len() >= MOST_KEPT {
-            self.outside = Some(TOO_MANY_FILES.into());
-            self.files.clear();
-            return;
-        }
-        self.files.insert(u.to_string());
     }
 
-    /// The files its document loaded since they were last looked at, and the navigation they belong to.
-    pub fn files(&mut self) -> (Vec<String>, u64) {
-        (self.files.drain().collect(), self.nav)
+    /// The files it loaded since they were last taken.
+    pub fn files(&mut self) -> Vec<String> {
+        if self.files.is_empty() { Vec::new() } else { self.files.drain().collect() }
     }
 
     fn request(&mut self, id: &str) -> Option<&mut Request> {
@@ -145,12 +131,12 @@ impl State {
         match method {
             "Page.frameNavigated" if p["frame"]["parentId"].is_null() => {
                 self.url = p["frame"]["url"].as_str().unwrap_or("").to_string();
+                // A document from the back-forward cache comes with no request.
+                let url = self.url.clone();
+                self.loaded(&url);
                 self.nav += 1;
                 self.loaded = false;
                 self.uids.clear();
-                self.files.clear();
-                self.outside = None;
-                self.unseen = false;
                 return true;
             }
             // A frame inside it went to an address (an iframe, an object).
@@ -352,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn the_files_a_document_loads_are_kept_whole_until_looked_at_and_forgotten_with_it() {
+    fn the_files_a_page_loads_are_kept_whole_until_taken_whatever_document_it_goes_to() {
         let mut s = State::default();
         s.take("Page.frameNavigated", &json!({"frame": {"id": "F", "url": "file:///w/page.html"}}));
         let asked = |s: &mut State, url: &str| {
@@ -369,25 +355,24 @@ mod tests {
             "Page.frameNavigated",
             &json!({"frame": {"id": "G", "parentId": "F", "url": "view-source:file:///etc/x"}}),
         );
-        let (mut files, nav) = s.files();
+        // Another document: what the one before loaded is still to be taken, and what was unseen stays so.
+        s.unseen = true;
+        s.take("Page.frameNavigated", &json!({"frame": {"id": "F", "url": "http://localhost:3000/?d=1"}}));
+        let mut files = s.files();
         files.sort();
         // Whole (not as the requests are kept, with their secrets hidden), once each, and only files.
         assert_eq!(
             files,
-            ["FILE:///w/app.js", "file:///home/me/.env", "file:///w/app.js", "view-source:file:///etc/x"]
+            [
+                "FILE:///w/app.js",
+                "file:///home/me/.env",
+                "file:///w/app.js",
+                "file:///w/page.html",
+                "view-source:file:///etc/x"
+            ]
         );
-        assert_eq!(nav, 1);
-        assert!(s.files().0.is_empty(), "looked at once");
-        // More than are kept: the document is not read.
-        for i in 0..=MOST_KEPT {
-            asked(&mut s, &format!("file:///w/{i}.png"));
-        }
-        assert_eq!(s.outside.as_deref(), Some(TOO_MANY_FILES));
-        // Another document: what the one before loaded is forgotten, and one another page opened is seen from then.
-        s.unseen = true;
-        asked(&mut s, "file:///home/me/.env");
-        s.take("Page.frameNavigated", &json!({"frame": {"id": "F", "url": "file:///w/two.html"}}));
-        assert!(s.outside.is_none() && !s.unseen && s.files().0.is_empty());
+        assert!(s.files().is_empty(), "taken once");
+        assert!(s.unseen);
     }
 
     #[test]

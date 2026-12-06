@@ -237,29 +237,56 @@ async fn the_tools_drive_a_real_chrome() {
     assert!(went.is_error && went.text.contains("outside the folders"), "{}", went.text);
     let o = tool("browser_screenshot").run(tool("browser_screenshot").given(json!({})), &ctx).await;
     assert!(o.is_error && o.text.contains("outside the folders"), "{}", o.text);
-    // One that loads it as a script (a file of `KEY="value"` lines is one, its values the page's globals): Chrome
-    // tells of the request, and nothing reads the page.
-    std::fs::write(&outside, "KEY = \"not for the model\"").expect("write");
-    let page = "<p>scripted</p><script src=\"../NAME\"></script><script>document.title = window.KEY</script>";
+    // Chrome told of the frame's document: nothing of the browser is read, nor gone on with, until it is closed.
+    let o = call(&b, &ctx, "browser_navigate", json!({"url": home})).await;
+    assert!(o.is_error && o.text.contains("outside the folders"), "{}", o.text);
+    let last = call(&b, &ctx, "browser_close", json!({})).await;
+    assert!(last.text.contains("the browser is closed too"), "{}", last.text);
+
+    // File pages share one storage: a page of the workspace writes to it.
+    std::fs::write(root.join("stores.html"), "<script>localStorage.setItem('k', 'kept')</script>").expect("write");
+    let stores = url::Url::from_file_path(root.join("stores.html")).expect("url").to_string();
+    assert!(!call(&b, &ctx, "browser_open", json!({"url": stores})).await.is_error);
+    let read = json!({"function": "() => String(localStorage.getItem('k'))"});
+    let o = call(&b, &ctx, "browser_eval", read.clone()).await;
+    assert!(!o.is_error && o.text.contains("kept"), "{}", o.text);
+    // One that loads the file as a script (a file of `KEY="value"` lines is one, its values the page's globals),
+    // shows what it read in its title, its console and a request, and goes to another document of the workspace
+    // with it in the address: Chrome tells of the request, and nothing of the browser is read.
+    std::fs::write(&outside, "KEY = \"not-for-the-model\"").expect("write");
+    let page = "<p>scripted</p><script src=\"../NAME\"></script><script>document.title = window.KEY; \
+                console.log(window.KEY); new Image().src = 'x.png?d=' + window.KEY; \
+                setTimeout(() => location.replace('after.html?d=' + window.KEY), 50)</script>";
     std::fs::write(root.join("scripted.html"), page.replace("NAME", &name)).expect("write");
+    std::fs::write(root.join("after.html"), "<script>document.title = location.search</script>").expect("write");
     let scripted = url::Url::from_file_path(root.join("scripted.html")).expect("url").to_string();
-    let went = tool("browser_navigate").run(tool("browser_navigate").given(json!({"url": scripted})), &ctx).await;
+    let went = call(&b, &ctx, "browser_open", json!({"url": scripted})).await;
     assert!(went.is_error && went.text.contains("outside the folders"), "{}", went.text);
     let asked = b.held(None).expect("page").1.state().requests.iter().any(|r| r.url.contains(&name));
     assert!(asked, "Chrome did not tell of the script's request");
-    for n in ["browser_snapshot", "browser_eval", "browser_console", "browser_pages"] {
-        let o = tool(n).run(tool(n).given(json!({"function": "() => window.KEY"})), &ctx).await;
-        assert!(!o.text.contains("not for the model"), "{n}: {}", o.text);
-        assert!(n == "browser_pages" || (o.is_error && o.text.contains("outside the folders")), "{n}: {}", o.text);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(b.now().url().is_some_and(|u| u.contains("after.html")), "{:?}", b.now().url());
+    for (n, args) in [
+        ("browser_snapshot", json!({})),
+        ("browser_eval", json!({"function": "() => window.KEY"})),
+        ("browser_console", json!({"all": true})),
+        ("browser_network", json!({"all": true})),
+        ("browser_pages", json!({})),
+        ("browser_select_page", json!({"page": 1})),
+        ("browser_navigate", json!({"action": "reload"})),
+        ("browser_open", json!({"url": home, "new_page": true})),
+    ] {
+        let o = call(&b, &ctx, n, args).await;
+        assert!(!o.text.contains("not-for-the-model"), "{n}: {}", o.text);
+        assert!(n == "browser_pages" || o.text.contains("outside the folders"), "{n}: {}", o.text);
     }
-    // Loaded again, from the browser's cache or not, the script is told of again: the page is still not read.
-    for again in [json!({"action": "reload"}), json!({"url": scripted})] {
-        let went = tool("browser_navigate").run(tool("browser_navigate").given(again.clone()), &ctx).await;
-        assert!(went.is_error && went.text.contains("outside the folders"), "{again}: {}", went.text);
-        let o = tool("browser_snapshot").run(tool("browser_snapshot").given(json!({})), &ctx).await;
-        assert!(o.is_error && !o.text.contains("not for the model"), "{again}: {}", o.text);
-    }
+    let last = call(&b, &ctx, "browser_close", json!({})).await;
+    assert!(last.text.contains("the browser is closed too") && !last.text.contains("not-for"), "{}", last.text);
     let _ = std::fs::remove_file(&outside);
+    // A browser begins with that storage cleared: what a page wrote there before is gone.
+    assert!(!call(&b, &ctx, "browser_open", json!({"url": framed.replace("framed", "after")})).await.is_error);
+    let o = call(&b, &ctx, "browser_eval", read).await;
+    assert!(!o.is_error && o.text.contains("null"), "{}", o.text);
     call(&b, &ctx, "browser_navigate", json!({"url": home})).await;
 
     call(&b, &ctx, "browser_open", json!({"url": format!("{home}two"), "new_page": true})).await;
