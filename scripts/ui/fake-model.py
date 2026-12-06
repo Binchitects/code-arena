@@ -225,13 +225,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         text = last.get("content") or ""
         if isinstance(text, list):
             text = " ".join(p.get("text", "") for p in text if isinstance(p, dict))
-        # The plan's reminder (a note after a step's results) is no new request: what is answered is the result before
-        # it, so a scripted turn goes on with its next step.
-        if last["role"] == "user" and text.startswith(("(Code Arena: your plan", "(Code Arena: your checklist")):
-            results = [m for m in body["messages"] if m["role"] == "tool"]
-            if results:
-                last = results[-1]
-                text = last.get("content") if isinstance(last.get("content"), str) else ""
+        # The plan's reminder (a note after a step's results, or after the person's message at a turn's start) is no
+        # new request: what is answered is the message before it, so a scripted turn goes on with its next step.
+        def reminder(m):
+            c = m.get("content")
+            return m["role"] == "user" and isinstance(c, str) and c.startswith(
+                ("(Code Arena: your plan", "(Code Arena: your checklist"))
+
+        k = len(body["messages"]) - 1
+        while k > 0 and reminder(body["messages"][k]):
+            k -= 1
+        if k < len(body["messages"]) - 1:
+            last = body["messages"][k]
+            text = last.get("content") or ""
+            if isinstance(text, list):
+                text = " ".join(p.get("text", "") for p in text if isinstance(p, dict))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
