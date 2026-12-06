@@ -508,12 +508,136 @@ pub fn condensed(text: &str, handle: Option<&str>, of_view: bool) -> String {
     out
 }
 
-/// The request that asks for a summary of the older part of the conversation.
-pub const SUMMARY_ASK: &str = "Summarize the conversation so far for yourself, to carry on the work from your summary alone: the \
-person's goals, the decisions made and why, the files read and changed, the commands run and what they gave, the \
-errors met, and where the work stands. Write it in these sections: ## Goal, ## Constraints and preferences, \
-## Decisions, ## Files, ## Commands, ## Errors met, ## State, ## Next steps. Be complete but brief; quote exact \
-names, paths and commands. Do not call any tool.";
+/// The most paths a summary lists as read, and as modified.
+pub const MOST_PATHS: usize = 30;
+const READ_OPEN: &str = "<read-files>";
+const READ_CLOSE: &str = "</read-files>";
+const MODIFIED_OPEN: &str = "<modified-files>";
+const MODIFIED_CLOSE: &str = "</modified-files>";
+
+/// The words a summary of `tokens` tokens may hold, said to the model.
+fn words_in(tokens: u64) -> u64 {
+    (tokens * 55 / 100 / 10 * 10).max(100)
+}
+
+/// The sections a summary has, as the model that carries on from it reads them.
+const SECTIONS: &str = "Write exactly these sections, as terse bullets, and leave out a section that has nothing in it:
+## Goal
+## Constraints and preferences
+## Decisions (what was decided, and why)
+## Progress
+### Done
+### In progress
+### Blocked
+## Next steps (in order)
+## Critical context (what you would need again: exact names, values, errors)
+Keep exact paths, commands and error messages. Each section is at most eight bullets.";
+
+/// The request that asks for a summary of the older part of the conversation, in about `tokens` tokens.
+pub fn summary_ask(tokens: u64) -> String {
+    format!(
+        "Summarize the conversation so far for yourself, to carry on the work from your summary alone. {SECTIONS} In all, within about {} words. Do not call any tool.",
+        words_in(tokens)
+    )
+}
+
+/// The same where the conversation begins with an earlier summary: the new one updates it.
+pub fn merge_ask(tokens: u64) -> String {
+    format!(
+        "Summarize the conversation so far again, as an update of the earlier summary at its start: keep what it says that still holds, add what happened since, move what was In progress to Done when it was finished, and drop what no longer matters. {SECTIONS} In all, within about {} words. Do not call any tool.",
+        words_in(tokens)
+    )
+}
+
+/// The request that asks for a summary of a turn's earlier steps, in about `tokens` tokens; `merge`: the steps
+/// begin with an earlier summary of steps, which the new one updates.
+pub fn steps_ask(tokens: u64, merge: bool) -> String {
+    let (again, update) = if merge {
+        (
+            " again",
+            ", as an update of the summary of earlier steps at their start (what still holds, kept; what was in progress and is done, moved to done)",
+        )
+    } else {
+        ("", "")
+    };
+    format!(
+        "(Code Arena: summarize the steps above{again}, of the task this message gave you{update}, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Within about {} words.)",
+        words_in(tokens)
+    )
+}
+
+/// The paths a call's arguments name, as the tools take them (`path`, or `file_path`).
+fn path_of(arguments: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    ["path", "file_path"].iter().find_map(|k| v.get(k).and_then(|p| p.as_str())).map(str::to_string)
+}
+
+/// The files read and the files changed by the calls in `messages`, each most recent first, without repeats.
+fn files_of(messages: &[Message]) -> (Vec<String>, Vec<String>) {
+    let (mut read, mut modified) = (Vec::new(), Vec::new());
+    for c in messages.iter().rev().flat_map(|m| m.tool_calls.iter().rev()) {
+        let list = match c.name.as_str() {
+            "read_file" => &mut read,
+            "edit_file" | "write_file" => &mut modified,
+            _ => continue,
+        };
+        if let Some(p) = path_of(&c.arguments)
+            && !list.contains(&p)
+        {
+            list.push(p);
+        }
+    }
+    (read, modified)
+}
+
+/// The lines a block of a summary holds between its tags.
+fn block<'a>(text: &'a str, open: &str, close: &str) -> Vec<&'a str> {
+    let Some((_, rest)) = text.split_once(&format!("{open}\n")) else { return vec![] };
+    let Some((inside, _)) = rest.split_once(&format!("\n{close}")) else { return vec![] };
+    inside.lines().filter(|l| !l.trim().is_empty()).collect()
+}
+
+/// `text` without its lists of files (a model that updates a summary may copy them).
+pub fn without_file_lists(text: &str) -> String {
+    let mut out = text.to_string();
+    for (open, close) in [(READ_OPEN, READ_CLOSE), (MODIFIED_OPEN, MODIFIED_CLOSE)] {
+        while let Some((before, rest)) = out.split_once(open) {
+            let Some((_, after)) = rest.split_once(close) else { break };
+            out = format!("{}{}", before.trim_end(), after);
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// The lists of files a summary ends with: the files the calls in `messages` read and changed, then those the
+/// `earlier` summary lists (cumulative across compactions), each at most [`MOST_PATHS`], most recent first.
+/// Empty when there are none.
+pub fn file_lists(messages: &[Message], earlier: Option<&str>) -> String {
+    let (read, modified) = files_of(messages);
+    let merged = |new: Vec<String>, open: &str, close: &str| -> Vec<String> {
+        let mut all = new;
+        for p in earlier.map(|t| block(t, open, close)).unwrap_or_default() {
+            if !all.iter().any(|a| a == p) {
+                all.push(p.to_string());
+            }
+        }
+        all.truncate(MOST_PATHS);
+        all
+    };
+    let read = merged(read, READ_OPEN, READ_CLOSE);
+    let modified = merged(modified, MODIFIED_OPEN, MODIFIED_CLOSE);
+    let mut out = String::new();
+    if !read.is_empty() {
+        out.push_str(&format!("\n\n{READ_OPEN}\n{}\n{READ_CLOSE}", read.join("\n")));
+    }
+    if !modified.is_empty() {
+        out.push_str(&format!("\n{MODIFIED_OPEN}\n{}\n{MODIFIED_CLOSE}", modified.join("\n")));
+        if read.is_empty() {
+            out.insert(0, '\n');
+        }
+    }
+    out
+}
 
 /// Whether a summary went round in a loop (the same few words again and again).
 pub fn looped(text: &str) -> bool {
@@ -800,5 +924,80 @@ mod tests {
     fn a_summary_in_a_loop_is_seen() {
         assert!(looped(&"and then ".repeat(150)));
         assert!(!looped(&(0..300).map(|i| format!("word{i}")).collect::<Vec<_>>().join(" ")));
+    }
+
+    #[test]
+    fn what_a_summary_is_asked_for_is_pinned() {
+        let ask = summary_ask(1_007);
+        assert!(ask.starts_with("Summarize the conversation so far for yourself, to carry on the work from your summary alone. Write exactly these sections"));
+        for h in [
+            "## Goal",
+            "## Constraints and preferences",
+            "## Decisions (what was decided, and why)",
+            "## Progress",
+            "### Done",
+            "### In progress",
+            "### Blocked",
+            "## Next steps (in order)",
+            "## Critical context",
+        ] {
+            assert!(ask.contains(&format!("\n{h}")), "{h}");
+        }
+        assert!(ask.ends_with("In all, within about 550 words. Do not call any tool."), "{ask}");
+        let merge = merge_ask(1_007);
+        assert!(merge.starts_with("Summarize the conversation so far again, as an update of the earlier summary at its start: keep what it says that still holds"));
+        assert!(
+            merge.contains("move what was In progress to Done")
+                && merge.ends_with("within about 550 words. Do not call any tool.")
+        );
+        assert_eq!(
+            steps_ask(512, false),
+            "(Code Arena: summarize the steps above, of the task this message gave you, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Within about 280 words.)"
+        );
+        assert!(steps_ask(512, true).starts_with("(Code Arena: summarize the steps above again, of the task this message gave you, as an update of the summary of earlier steps"));
+    }
+
+    fn calling(name: &str, path: &str) -> Message {
+        let mut m = Message::assistant("");
+        m.tool_calls =
+            vec![ca_llm::ToolCall { id: "c".into(), name: name.into(), arguments: format!(r#"{{"path":"{path}"}}"#) }];
+        m
+    }
+
+    #[test]
+    fn the_files_read_and_changed_are_listed_most_recent_first_each_once_and_go_on_in_the_next() {
+        let history = vec![
+            calling("read_file", "a.rs"),
+            calling("read_file", "b.rs"),
+            calling("edit_file", "a.rs"),
+            calling("read_file", "a.rs"),
+            calling("grep", "ignored"),
+            calling("write_file", "n.rs"),
+        ];
+        let lists = file_lists(&history, None);
+        assert_eq!(
+            lists,
+            "\n\n<read-files>\na.rs\nb.rs\n</read-files>\n<modified-files>\nn.rs\na.rs\n</modified-files>"
+        );
+        // A second summary: the new calls first, then those of the first, without repeats.
+        let first = format!("## Goal\nx{lists}\n\nYour working plan as it stands:\n1. y");
+        let later = vec![calling("read_file", "c.rs"), calling("read_file", "b.rs")];
+        assert_eq!(
+            file_lists(&later, Some(&first)),
+            "\n\n<read-files>\nb.rs\nc.rs\na.rs\n</read-files>\n<modified-files>\nn.rs\na.rs\n</modified-files>"
+        );
+        // At most 30 of each, the newest kept.
+        let many: Vec<Message> = (0..40).map(|i| calling("read_file", &format!("f{i}.rs"))).collect();
+        let paths = file_lists(&many, None);
+        assert_eq!(paths.lines().filter(|l| l.ends_with(".rs")).count(), 30);
+        assert!(paths.contains("\nf39.rs\n") && paths.contains("\nf10.rs\n") && !paths.contains("\nf9.rs\n"));
+        // Nothing read or changed: no lists. A model's copy of the lists is dropped.
+        assert_eq!(file_lists(&[Message::user("hi")], None), "");
+        assert_eq!(without_file_lists(&format!("## Goal\nx{lists}")), "## Goal\nx");
+        assert_eq!(only_modified(), "\n\n<modified-files>\nz.rs\n</modified-files>");
+    }
+
+    fn only_modified() -> String {
+        file_lists(&[calling("edit_file", "z.rs")], None)
     }
 }

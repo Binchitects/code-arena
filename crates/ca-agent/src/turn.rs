@@ -1060,6 +1060,12 @@ impl Agent {
         Ok(fine.then(|| context::summary_within(c.message.content, allowed, self.window.chars_per_token)))
     }
 
+    /// A model's summary within what it may take less the lists of files that follow it, and without lists of its own.
+    fn words_within(&self, text: &str, allowed: u64, lists: &str) -> String {
+        let cap = allowed.saturating_sub(self.window.tokens(lists.len())).max(allowed / 2);
+        context::summary_within(context::without_file_lists(text), cap, self.window.chars_per_token)
+    }
+
     /// What a compaction keeps and writes now, from the room above the fixed prefix (the target share of the window
     /// and the answer's reserve where the prefix leaves none to size from).
     fn budgets(&self) -> context::Budgets {
@@ -1261,10 +1267,15 @@ impl Agent {
         let allowed = self.budgets().summary;
         // The request that extends the one last sent: what it held, as it was (before this step's rewrites), then
         // the ask. When the window refuses that, the history as it is now.
-        let now = self.summary_request(&older, context::SUMMARY_ASK, allowed);
+        // Where the conversation begins with an earlier summary, the new one updates it; the files read and changed
+        // are listed from the calls, and the earlier summary's lists go on in it.
+        let merge = kept_from > 0 && self.is_summary(0);
+        let lists = context::file_lists(&older, merge.then(|| self.history[0].content.as_str()));
+        let ask = if merge { context::merge_ask(allowed) } else { context::summary_ask(allowed) };
+        let now = self.summary_request(&older, &ask, allowed);
         let tried = match sent.filter(|_| !force) {
             Some(sent) => {
-                let asked = self.summary_request(&as_sent(&older, sent), context::SUMMARY_ASK, allowed);
+                let asked = self.summary_request(&as_sent(&older, sent), &ask, allowed);
                 match self.summary_of(asked, allowed).await {
                     Err(LlmError::ContextOverflow { .. }) => self.summary_of(now, allowed).await,
                     r => r,
@@ -1272,10 +1283,11 @@ impl Agent {
             }
             None => self.summary_of(now, allowed).await,
         };
-        let summary = match tried {
-            Ok(Some(text)) => text,
+        let body = match tried {
+            Ok(Some(text)) => self.words_within(&text, allowed, &lists),
             Ok(None) | Err(_) => fallback_summary(&older, &self.notes[..kept_from.min(self.notes.len())]),
         };
+        let summary = format!("{body}{lists}");
         let kept_recorded =
             (kept_from..self.history.len()).filter(|&i| !self.notes.get(i).copied().unwrap_or(false)).count();
         // What the session keeps is counted from its end: once this turn's steps were summarized, fewer of them are
@@ -1382,22 +1394,26 @@ impl Agent {
         // The request that extends the one last sent: the history up to the steps kept (the notes before the
         // person's message too), as it was sent. Where the window refuses that, or refused the last request: the
         // person's message and the steps alone.
-        let alone = self.summary_request(&self.history[from..keep_from], STEPS_ASK, allowed);
+        let merge = self.is_summary(from + 1) && self.history[from + 1].content.starts_with(STEPS_PART);
+        let lists = context::file_lists(&older, merge.then(|| self.history[from + 1].content.as_str()));
+        let ask = context::steps_ask(allowed, merge);
+        let alone = self.summary_request(&self.history[from..keep_from], &ask, allowed);
         let tried = if force {
             self.summary_of(alone, allowed).await
         } else {
             let whole = &self.history[..keep_from];
             let prefix = sent.map_or_else(|| whole.to_vec(), |sent| as_sent(whole, sent));
-            let asked = self.summary_request(&prefix, STEPS_ASK, allowed);
+            let asked = self.summary_request(&prefix, &ask, allowed);
             match self.summary_of(asked, allowed).await {
                 Err(LlmError::ContextOverflow { .. }) => self.summary_of(alone, allowed).await,
                 r => r,
             }
         };
-        let summary = match tried {
-            Ok(Some(text)) => text,
+        let body = match tried {
+            Ok(Some(text)) => self.words_within(&text, allowed, &lists),
             Ok(None) | Err(_) => fallback_summary(&older, &vec![false; older.len()]),
         };
+        let summary = format!("{body}{lists}");
         // Kept with the session too, so that a session taken up again reads the summary, not the whole turn. What the
         // session keeps reads from its last summary on, so this one carries the summary before it (not the plan that
         // went with it then: the plan is the session's own) and the person's message (its words, cut when they are
@@ -2062,9 +2078,6 @@ impl Agent {
         self.add(Message::tool(call.id.clone(), text), false);
     }
 }
-
-/// The request that asks for a summary of a turn's earlier steps.
-const STEPS_ASK: &str = "(Code Arena: summarize the steps above, of the task this message gave you, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers.)";
 
 /// `messages` as the last request held them: where the same message (its place, its kind and the call it answers)
 /// was sent as `sent` has it, its words, which condensing or clearing may have rewritten since.

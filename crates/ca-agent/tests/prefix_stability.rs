@@ -777,3 +777,88 @@ async fn a_summary_of_earlier_turns_extends_the_request_before_it() {
         assert!(ask.starts_with("Summarize the conversation so far"), "{ask}");
     }
 }
+
+/// The paths between two tags of a summary note.
+fn listed(note: &str, tag: &str) -> Vec<String> {
+    let open = format!("<{tag}>\n");
+    let Some((_, rest)) = note.split_once(&open) else { return vec![] };
+    rest.split_once(&format!("\n</{tag}>")).expect("closed").0.lines().map(str::to_string).collect()
+}
+
+/// 45 steps over 45 files and two edits, in a window of 8K: the turn compacts its steps more than once.
+#[tokio::test]
+async fn the_second_summary_updates_the_first_and_lists_every_file_read_and_changed_most_recent_first() {
+    let dir = tempfile::tempdir().expect("temp");
+    for f in 0..45 {
+        std::fs::write(dir.path().join(format!("f{f}.rs")), lines(&format!("f{f}"), 12)).expect("write");
+    }
+    let mut answers = Vec::new();
+    for n in 0..45 {
+        answers.push(call(n + 1, "read_file", json!({"path": format!("f{n}.rs")})));
+        if n == 4 || n == 11 {
+            let f = if n == 4 { 3 } else { 4 };
+            answers.push(call(
+                100 + n,
+                "edit_file",
+                json!({"path": format!("f{f}.rs"), "old_string": format!("f{f} line 0001"), "new_string": format!("f{f} LINE 0001")}),
+            ));
+        }
+    }
+    answers.push(say("Read them all."));
+    let server = MockServer::start().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(Script { answers, at: AtomicUsize::new(0), seen: seen.clone() })
+        .mount(&server)
+        .await;
+    let mut agent = small_agent(&server, dir.path(), Window::new(Some(8_000), Some(1_000), Some(80), 25));
+    agent.tools.push(Arc::new(ca_tools::EditFile));
+    agent.turn("Read every file and fix the first lines of f3 and f4.", &mut Quiet).await.expect("turn");
+    let seen = seen.lock().expect("lock").clone();
+    let asks: Vec<String> = seen
+        .iter()
+        .filter(|(_, b)| b["tool_choice"] == "none")
+        .map(|(_, b)| {
+            b["messages"].as_array().expect("m").last().expect("ask")["content"].as_str().expect("t").to_string()
+        })
+        .collect();
+    assert!(asks.len() >= 2, "two compactions at least: {}", asks.len());
+    assert!(
+        asks[0].starts_with("(Code Arena: summarize the steps above, of the task this message gave you, for"),
+        "{}",
+        asks[0]
+    );
+    for later in &asks[1..] {
+        assert!(
+            later.starts_with(
+                "(Code Arena: summarize the steps above again, of the task this message gave you, as an update"
+            ),
+            "{later}"
+        );
+    }
+    // The second request asks about the first summary, which it begins with after the person's message.
+    let second = seen.iter().filter(|(_, b)| b["tool_choice"] == "none").nth(1).expect("second");
+    let ms = second.1["messages"].as_array().expect("m");
+    assert!(
+        ms[2]["content"].as_str().expect("t").contains("the earlier steps of this turn are summarized"),
+        "{}",
+        ms[2]
+    );
+    // The latest summary note carries every file the calls before it read, newest first, once, at most 30.
+    let note = agent
+        .history
+        .iter()
+        .rfind(|m| m.content.contains("the earlier steps of this turn are summarized"))
+        .expect("a note")
+        .content
+        .clone();
+    let read = listed(&note, "read-files");
+    let nums: Vec<usize> =
+        read.iter().map(|p| p.trim_start_matches('f').trim_end_matches(".rs").parse().expect("n")).collect();
+    assert!(nums.len() > 10 && nums.len() <= 30, "{nums:?}");
+    assert!(nums.windows(2).all(|w| w[0] > w[1]), "most recent first, each once: {nums:?}");
+    assert!(*nums.first().expect("one") >= 20, "the later steps are in it: {nums:?}");
+    assert_eq!(listed(&note, "modified-files"), vec!["f4.rs", "f3.rs"], "{note}");
+    // The first note's lists go on in the second: every path of the first is in the second, or was pushed out by 30 newer.
+    assert_eq!(note.matches("<read-files>").count(), 1, "one list, not two: {note}");
+}
