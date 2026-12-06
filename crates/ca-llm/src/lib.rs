@@ -2,6 +2,7 @@
 
 pub mod fim;
 mod gateway;
+pub mod limits;
 pub mod overflow;
 pub mod providers;
 mod sse;

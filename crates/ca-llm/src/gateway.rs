@@ -151,12 +151,18 @@ impl Gateway {
         };
         Ok(ids
             .into_iter()
-            .map(|id| ModelInfo {
-                id: format!("{}:{id}", p.name),
-                context: p.context,
-                tools: true,
-                thinking: true,
-                ..Default::default()
+            .map(|id| {
+                // The window the person gave for the provider, else the one the model is known to have (not for
+                // a local engine, whose window is whatever it was started with).
+                let known = if p.context.is_some() || local_engine(p) { None } else { crate::limits::known(&id) };
+                ModelInfo {
+                    id: format!("{}:{id}", p.name),
+                    context: p.context.or(known.map(|l| l.context)),
+                    max_output: known.and_then(|l| l.max_output),
+                    tools: true,
+                    thinking: true,
+                    ..Default::default()
+                }
             })
             .collect())
     }
@@ -492,6 +498,12 @@ impl Gateway {
         let said = answer.said;
         Ok((answer.done(), said))
     }
+}
+
+/// Ollama (by name or its port): it truncates a prompt past its own `num_ctx` without a word, whatever the model
+/// could hold, so a table's window would be wrong there and nothing would say so.
+fn local_engine(p: &Provider) -> bool {
+    p.name == "ollama" || p.url.contains(":11434")
 }
 
 /// The Anthropic API version Code Arena speaks.
@@ -1375,6 +1387,71 @@ mod tests {
         assert_eq!(retry_after(&h), Some(Duration::from_secs(5)));
         h.insert(reqwest::header::RETRY_AFTER, "Wed, 21 Oct 2026 07:28:00 GMT".parse().expect("value"));
         assert_eq!(retry_after(&h), None);
+    }
+
+    fn provider(name: &str, server: &MockServer, context: Option<u64>) -> (Provider, Secret) {
+        let p = Provider {
+            name: name.into(),
+            kind: Kind::OpenAi,
+            url: server.uri(),
+            models: vec![],
+            context,
+            usage_option: true,
+            effort: false,
+            cache: providers::Cache::None,
+        };
+        (p, Secret::new("sk-p"))
+    }
+
+    async fn lists(ids: &[&str]) -> MockServer {
+        let server = MockServer::start().await;
+        let data: Vec<Value> = ids.iter().map(|i| serde_json::json!({"id": i})).collect();
+        Mock::given(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": data})))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn a_provider_with_no_window_of_its_own_gets_the_one_its_models_are_known_to_have() {
+        let server = lists(&["qwen3-max", "claude-sonnet-4-5-20250929", "my-own-finetune"]).await;
+        let (p, k) = provider("dash", &server, None);
+        let g = Gateway::standalone(vec![(p, k)], None).expect("gateway");
+        let m = g.models().await.expect("models");
+        let w = |i: usize| (m[i].id.as_str(), m[i].context, m[i].max_output);
+        assert_eq!(w(0), ("dash:qwen3-max", Some(262_144), Some(32_768)));
+        assert_eq!(w(1), ("dash:claude-sonnet-4-5-20250929", Some(200_000), Some(64_000)));
+        // Not known: nothing said, and the session's own fallback applies.
+        assert_eq!(w(2), ("dash:my-own-finetune", None, None));
+    }
+
+    #[tokio::test]
+    async fn a_window_the_provider_sets_is_kept_and_a_local_engine_is_not_guessed() {
+        let server = lists(&["qwen3-max"]).await;
+        let (p, k) = provider("dash", &server, Some(32_768));
+        let m = Gateway::standalone(vec![(p, k)], None).expect("gateway").models().await.expect("models");
+        assert_eq!((m[0].context, m[0].max_output), (Some(32_768), None));
+        let (p, k) = provider("ollama", &server, None);
+        let m = Gateway::standalone(vec![(p, k)], None).expect("gateway").models().await.expect("models");
+        assert_eq!((m[0].context, m[0].max_output), (None, None));
+    }
+
+    #[tokio::test]
+    async fn the_windows_arena_lists_are_not_replaced() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": [{"id": "qwen3-max"}]})))
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/model/info"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": [
+                {"model_name": "qwen3-max", "model_info": {"max_input_tokens": 131000}}
+            ]})))
+            .mount(&server)
+            .await;
+        let m = gateway(&server).models().await.expect("models");
+        assert_eq!(m[0].context, Some(131_000));
     }
 
     #[tokio::test]
