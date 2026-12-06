@@ -386,6 +386,10 @@ Sections used:
 - An Arena out of reach no longer holds a one-shot run for seconds on Windows, and a session started while it was
   out of reach sends its chat once Arena answers instead of taking it for one that does not keep chats.
 - Windows: what a `run_code` program prints reaches the model with LF line ends, not CR LF.
+- Windows: `browser_open` opens a bare path (`C:\…`) as a file, and finds a server on 127.0.0.1 asked for as
+  `localhost`.
+- macOS: `browser_press` with Control+A (or Command+A), C, X, V and Z selects, copies, cuts, pastes and undoes in
+  the page.
 
 ## v0.8.1 (2026-12-04)
 

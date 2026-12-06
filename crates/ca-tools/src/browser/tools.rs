@@ -390,6 +390,12 @@ pub(super) fn with_scheme(url: &str) -> String {
     if u.starts_with('/') {
         return format!("file://{u}");
     }
+    // A Windows path (`C:\…`, `\\server\…`): a file too.
+    if std::path::Path::new(u).is_absolute()
+        && let Ok(file) = url::Url::from_file_path(u)
+    {
+        return file.to_string();
+    }
     let local =
         u.starts_with("localhost") || u.starts_with("127.") || u.starts_with("[::1]") || u.starts_with("0.0.0.0");
     format!("{}://{u}", if local { "http" } else { "https" })
@@ -492,9 +498,7 @@ async fn listening(url: &str, ctx: &Context) -> Result<(), String> {
     let host = if host == "0.0.0.0" || host == "::" { "localhost".to_string() } else { host };
     let began = std::time::Instant::now();
     loop {
-        let tried =
-            tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect((host.as_str(), port))).await;
-        if matches!(tried, Ok(Ok(_))) {
+        if answers(&host, port).await {
             return Ok(());
         }
         let starting = ctx.jobs.as_ref().is_some_and(|j| j.list().iter().any(|i| i.running));
@@ -513,6 +517,25 @@ async fn listening(url: &str, ctx: &Context) -> Result<(), String> {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+}
+
+/// Whether something listens at `host` and `port`, on any of the addresses the name has, each tried at once for two
+/// seconds at most: a refused connection takes seconds on Windows, and `localhost` is `::1` before `127.0.0.1`
+/// there, so the next address would not be tried in time one after another.
+async fn answers(host: &str, port: u16) -> bool {
+    let Ok(addresses) = tokio::net::lookup_host((host, port)).await else { return false };
+    let mut tries = tokio::task::JoinSet::new();
+    for a in addresses {
+        tries.spawn(async move {
+            matches!(tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(a)).await, Ok(Ok(_)))
+        });
+    }
+    while let Some(tried) = tries.join_next().await {
+        if tried.unwrap_or(false) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Waits for one of these events of the page (none came within `limit`: false).
@@ -1047,9 +1070,29 @@ fn key_of(name: &str) -> Option<(String, String, u64, Option<String>)> {
     Some((c.to_string(), code, n, Some(c.to_string())))
 }
 
+/// The editing command a shortcut is on macOS (Command and A selects all...), with these modifiers' bits. There the
+/// browser leaves them to the system, which a key sent through the protocol does not reach: the press names its
+/// command too.
+fn mac_editing(name: &str, bits: u64) -> Option<&'static str> {
+    match (name.to_ascii_lowercase().as_str(), bits) {
+        ("a", 4) => Some("selectAll"),
+        ("c", 4) => Some("copy"),
+        ("x", 4) => Some("cut"),
+        ("v", 4) => Some("paste"),
+        ("z", 4) => Some("undo"),
+        ("z", 12) => Some("redo"),
+        _ => None,
+    }
+}
+
 /// A key's press (`down`) or release as the protocol dispatches it, with these modifiers' bits (Alt 1, Control 2,
 /// Meta 4, Shift 8); none for a key it does not know.
 pub(super) fn key_event(name: &str, bits: u64, down: bool) -> Option<Value> {
+    key_event_on(name, bits, down, cfg!(target_os = "macos"))
+}
+
+/// [`key_event`] on macOS (`mac`), where an editing shortcut's press names its command, or elsewhere.
+fn key_event_on(name: &str, bits: u64, down: bool, mac: bool) -> Option<Value> {
     let (key, code, n, text) = key_of(name)?;
     if !down {
         return Some(json!({"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": n,
@@ -1063,7 +1106,17 @@ pub(super) fn key_event(name: &str, bits: u64, down: bool) -> Option<Value> {
         e["text"] = json!(t);
         e["unmodifiedText"] = json!(t);
     }
+    if let Some(c) = mac_editing(name, bits).filter(|_| mac) {
+        e["commands"] = json!([c]);
+    }
     Some(e)
+}
+
+/// The modifiers of a combination the model pressed, as this system has them: on macOS (`mac`) an editing shortcut
+/// with Control (Control+A, as on the other systems) is the one with Command.
+fn pressed_bits(name: &str, bits: u64, mac: bool) -> u64 {
+    let command = bits & !2 | 4;
+    if mac && bits & 6 == 2 && mac_editing(name, command).is_some() { command } else { bits }
 }
 
 async fn press(live: &Live, page: &Page, combo: &str) -> Result<String, String> {
@@ -1079,6 +1132,7 @@ async fn press(live: &Live, page: &Page, combo: &str) -> Result<String, String> 
             other => return Err(format!("{other} is not a modifier: Control, Shift, Alt or Meta.")),
         };
     }
+    let bits = pressed_bits(last, bits, cfg!(target_os = "macos"));
     let unknown = || format!("{last} is not a key the tool knows: Enter, Tab, Escape, an arrow, a letter...");
     let down = key_event(last, bits, true).ok_or_else(unknown)?;
     let up = key_event(last, bits, false).ok_or_else(unknown)?;
@@ -1919,15 +1973,34 @@ mod tests {
         assert!(c.is_error && c.text.contains("take a browser_snapshot first"), "{c:?}");
     }
 
+    /// On macOS an editing shortcut names its command, and the model's Control+A is Command and A there; elsewhere
+    /// the keys go as they are.
+    #[test]
+    fn an_editing_shortcut_on_macos_names_its_command() {
+        let down = key_event_on("a", 4, true, true).expect("a");
+        assert_eq!((down["commands"].clone(), down["modifiers"].as_u64()), (json!(["selectAll"]), Some(4)));
+        assert_eq!(key_event_on("Z", 12, true, true).expect("z")["commands"], json!(["redo"]));
+        assert!(key_event_on("a", 4, false, true).expect("up").get("commands").is_none());
+        assert!(key_event_on("a", 4, true, false).expect("elsewhere").get("commands").is_none());
+        assert!(key_event_on("a", 2, true, true).expect("control").get("commands").is_none());
+        assert_eq!(pressed_bits("a", 2, true), 4);
+        assert_eq!(pressed_bits("z", 10, true), 12);
+        assert_eq!(pressed_bits("a", 2, false), 2);
+        assert_eq!(pressed_bits("k", 2, true), 2, "not an editing shortcut");
+        assert_eq!(pressed_bits("a", 3, true), 3, "with Alt too");
+    }
+
     #[tokio::test]
     async fn keys_text_and_scripts_are_sent_as_the_protocol_has_them() {
         let (fake, b, _d, ctx) = with_fake().await;
         call(&b, &ctx, "browser_open", json!({"url": "https://example.com/"})).await;
         assert_eq!(call(&b, &ctx, "browser_press", json!({"key": "Control+a"})).await.text, "Pressed Control+a.");
         let keys = fake.of("Input.dispatchKeyEvent");
+        // Command and A on macOS.
+        let control = if cfg!(target_os = "macos") { 4 } else { 2 };
         assert_eq!(
             (keys[0]["type"].as_str(), keys[0]["modifiers"].as_u64(), keys[0]["code"].as_str()),
-            (Some("rawKeyDown"), Some(2), Some("KeyA"))
+            (Some("rawKeyDown"), Some(control), Some("KeyA"))
         );
         assert_eq!(keys[1]["type"], "keyUp");
         call(&b, &ctx, "browser_type", json!({"text": "hello", "submit": true})).await;
@@ -2121,11 +2194,13 @@ mod tests {
         let open = tools(&b, Some(jobs.clone())).into_iter().find(|t| t.def().name == "browser_open").expect("open");
         let o = call(&b, &ctx, "browser_open", json!({})).await;
         assert!(o.is_error && o.text.contains("no command printed a local address"), "{o:?}");
-        // A command that prints its address in colour, as Vite does.
+        // A command that prints its address in colour, as Vite does, in the shell a command runs in (Git's bash on
+        // Windows).
         let line = format!("printf '  Local:   \\033[36mhttp://localhost:\\033[1m{port}\\033[22m/\\033[39m\\n'");
-        let args = vec!["-c".to_string(), line.clone()];
+        let (shell, mut args) = crate::shell_for(None);
+        args.push(line.clone());
         let id =
-            jobs.start(&line, "/bin/sh", &args, ctx.workspace.cwd(), &[], true, &crate::Owner::default()).expect("job");
+            jobs.start(&line, &shell, &args, ctx.workspace.cwd(), &[], true, &crate::Owner::default()).expect("job");
         jobs.wait(id, Duration::from_secs(10)).await;
         // The address is put in before the question, so the question names it and a kept rule reads it.
         let given = open.given(json!({}));
@@ -2142,6 +2217,27 @@ mod tests {
         let shut = call(&b, &ctx, "browser_open", json!({"url": format!("http://127.0.0.1:{port}/")})).await;
         assert!(shut.is_error && shut.text.contains(&format!("Nothing listens at 127.0.0.1:{port}")), "{shut:?}");
         drop(held);
+    }
+
+    #[test]
+    fn an_address_without_its_scheme_is_given_one_and_a_path_is_a_file() {
+        assert_eq!(with_scheme("localhost:3000"), "http://localhost:3000");
+        assert_eq!(with_scheme("example.com"), "https://example.com");
+        assert_eq!(with_scheme("/tmp/a.html"), "file:///tmp/a.html");
+        #[cfg(windows)]
+        assert_eq!(with_scheme(r"C:\Users\a b.html"), "file:///C:/Users/a%20b.html");
+    }
+
+    /// An address listens when one of the addresses its name has does (`localhost` is `::1` and `127.0.0.1`).
+    #[tokio::test]
+    async fn a_name_answers_on_any_of_its_addresses() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        assert!(answers("localhost", port).await);
+        // A port bound but not listened on: refused, and held, so no other test's server takes it meanwhile.
+        let held = tokio::net::TcpSocket::new_v4().expect("socket");
+        held.bind("127.0.0.1:0".parse().expect("addr")).expect("bind");
+        assert!(!answers("localhost", held.local_addr().expect("addr").port()).await);
     }
 
     #[test]
