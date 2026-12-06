@@ -380,8 +380,9 @@ pub fn lines_in(input: impl BufRead, to_driver: tokio::sync::mpsc::UnboundedSend
     let _ = to_driver.send((0, json!({"type": "quit"})));
 }
 
-/// The session's messages (those for this face) become lines, flushed whenever none waits; a message the line
-/// fell behind on is `behind` (the window asks for the state again). A write that fails (the link went) is `quit`.
+/// The session's messages (those for this face) become lines, flushed whenever none waits, to its `bye`; a message
+/// the line fell behind on is `behind` (the window asks for the state again). A write that fails (the link went) is
+/// `quit`.
 /// `seen` is shown each message first, and may give a line to say after it.
 pub fn lines_out(
     mut from_driver: tokio::sync::broadcast::Receiver<String>,
@@ -406,6 +407,10 @@ pub fn lines_out(
             let _ = to_driver.send((0, json!({"type": "quit"})));
             return;
         }
+        // The session's last word: nothing said after it (the driver's `alive`) is the window's.
+        if begins_as(&text, "bye") {
+            break;
+        }
     }
     let _ = out.flush();
 }
@@ -424,6 +429,24 @@ pub fn alive(to_ui: tokio::sync::broadcast::WeakSender<String>, every: std::time
             }
         }
     });
+}
+
+/// `work` done, the window told the driver is there (`alive`) on `out` every `every` meanwhile: before the session's
+/// messages are said, a wait (for the driver before to end) is not taken for a link that dropped.
+pub fn saying_alive<T: Send>(out: &mut impl Write, every: std::time::Duration, work: impl FnOnce() -> T + Send) -> T {
+    let line = ca_server::to_face(0, json!({"type": "alive"})).to_string();
+    std::thread::scope(|s| {
+        let working = s.spawn(work);
+        let mut said = std::time::Instant::now();
+        while !working.is_finished() {
+            if said.elapsed() >= every {
+                let _ = write_line(out, &line).and_then(|()| out.flush());
+                said = std::time::Instant::now();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20).min(every));
+        }
+        working.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+    })
 }
 
 /// `--folders`: the window's folder picker answered, with no session, until the window goes.
@@ -506,7 +529,9 @@ pub async fn serve(
     };
     let held = match &resume {
         crate::session::Resume::Id(id) if !folders_only => {
-            match tokio::task::block_in_place(|| take_over(&data, id, TAKE_OVER_WAIT)) {
+            // The driver before may take a while to end: the window hears this one is there meanwhile.
+            let taking = || saying_alive(&mut output, ALIVE_EVERY, || take_over(&data, id, TAKE_OVER_WAIT));
+            match tokio::task::block_in_place(taking) {
                 Ok(d) => vec![d],
                 Err(e) => return refuse(Box::new(output), e),
             }
@@ -628,12 +653,24 @@ mod tests {
         assert!(begins_as(&line, "alive") && ca_server::is_for(&line, 0) && !ca_server::is_for(&line, 1), "{line}");
         // It holds the messages weakly: they end when the session's last sender goes.
         drop(to_ui);
-        loop {
-            match rx.blocking_recv() {
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
-            }
-        }
+        while let Ok(_) | Err(RecvError::Lagged(_)) = rx.blocking_recv() {}
+    }
+
+    #[test]
+    fn a_wait_before_the_session_s_messages_still_says_the_driver_is_there() {
+        let mut out = Vec::new();
+        let every = std::time::Duration::from_millis(30);
+        let done = saying_alive(&mut out, every, || {
+            std::thread::sleep(every * 8);
+            7
+        });
+        assert_eq!(done, 7);
+        let lines: Vec<&str> = std::str::from_utf8(&out).expect("text").lines().collect();
+        assert!(lines.len() >= 3 && lines.iter().all(|l| begins_as(l, "alive")), "{lines:?}");
+        // Work done at once says nothing.
+        let mut out = Vec::new();
+        saying_alive(&mut out, every, || ());
+        assert!(out.is_empty());
     }
 
     #[test]
@@ -681,6 +718,21 @@ mod tests {
             .map(|l| serde_json::from_str::<Value>(l).expect("json")["type"].as_str().unwrap_or("").to_string())
             .collect();
         assert_eq!(kinds, ["behind", "mine"]);
+    }
+
+    #[test]
+    fn nothing_is_said_after_the_session_s_bye() {
+        let (to_ui, _) = tokio::sync::broadcast::channel::<String>(8);
+        let recv = to_ui.subscribe();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        to_ui.send(ca_server::to_face(0, json!({"type": "bye"})).to_string()).expect("bye");
+        // The driver's `alive`, by its own thread, as the session ends.
+        to_ui.send(ca_server::to_face(0, json!({"type": "alive"})).to_string()).expect("alive");
+        drop(to_ui);
+        let out = Shared::default();
+        lines_out(recv, out.clone(), tx, |_| None);
+        let text = String::from_utf8(out.0.lock().expect("lock").clone()).expect("utf-8");
+        assert!(text.lines().count() == 1 && begins_as(&text, "bye"), "{text}");
     }
 
     /// The output of a link that went.

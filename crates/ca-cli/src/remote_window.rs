@@ -1217,8 +1217,8 @@ async fn up(ctx: &Arc<Ctx>, link: &Arc<Link>, to_ui: &broadcast::Sender<String>)
     loop {
         // A host that says nothing at all (not even its `alive`) for `silent_most` is taken as gone: ssh may not
         // notice (through a connection it shares with another, whose keep-alive is not this link's). A long line
-        // is heard as it comes, byte by byte.
-        let next = match tokio::time::timeout(LOOK_EVERY.min(ctx.silent_most), lines.next_line()).await {
+        // is heard as it comes, byte by byte (waiting for a line is cut short safely: what came of it is kept).
+        let next = match tokio::time::timeout(ctx.silent_most.saturating_sub(said.quiet()), lines.next_line()).await {
             Ok(next) => next,
             Err(_) if said.quiet() >= ctx.silent_most => {
                 silent = true;
@@ -1306,9 +1306,6 @@ const SHORT_LINK: Duration = Duration::from_secs(10);
 
 /// A link whose host says nothing for this long is taken as dropped: three of its driver's `alive` missed.
 const SILENT_MOST: Duration = Duration::from_secs(15);
-
-/// How often a link waiting for its host's next line looks at how long the host has said nothing.
-const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 fn quiet_s(ctx: &Ctx) -> u64 {
     ctx.silent_most.as_secs().max(1)
@@ -1591,15 +1588,23 @@ fn kept_file(data: &Path, t: &Target, folder: &str) -> PathBuf {
 }
 
 /// The window went and its host did not answer its `quit` (no `bye`): hot exit's lines, the last of each file, are
-/// kept here for the next link on its folder (they may not have reached the host).
+/// kept here for the next link on its folder (they may not have reached the host). Those an earlier window kept
+/// there, of other files, stay with them (a window whose link never came up never said them to the host).
 #[cfg_attr(not(any(feature = "native", test)), allow(dead_code))]
 fn keep_aside(link: &Link) {
     let Some(folder) = lock(&link.folder).clone() else { return };
-    let lines: Vec<String> = lock(&link.hot).values().cloned().collect();
-    if lines.is_empty() {
+    let hot = lock(&link.hot).clone();
+    if hot.is_empty() {
         return;
     }
     let file = kept_file(&link.data, &link.target, &folder);
+    let before: Vec<String> =
+        std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let path_of =
+        |line: &str| serde_json::from_str::<Value>(line).ok().and_then(|v| v["path"].as_str().map(String::from));
+    let mut lines: Vec<String> =
+        before.into_iter().filter(|l| path_of(l).is_some_and(|p| !hot.contains_key(&p))).collect();
+    lines.extend(hot.into_values());
     let wrote = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
         crate::remote::write_private(&file, serde_json::to_string(&lines).unwrap_or_default().as_bytes())
     });
@@ -2273,13 +2278,24 @@ mod tests {
         let (send, link, task) = remote(ctx, t.clone(), None, None, Start::default(), to_ui, Guards::default());
         until(&mut rx, link_is("up")).await;
         until(&mut rx, link_is("lost")).await;
+        // Another window on the folder kept its own here meanwhile: one of a file this one says nothing of, and one
+        // of a file this one has newer.
+        let file = kept_file(&data, &t, "/work/app");
+        let earlier = [
+            json!({"type": "backup", "path": "b.rs", "text": "the other's"}).to_string(),
+            json!({"type": "backup", "path": "a.rs", "text": "older"}).to_string(),
+        ];
+        std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
+        std::fs::write(&file, serde_json::to_string(&earlier).expect("json")).expect("kept");
         // Hot exit's text said as the window left, while the window did not know yet the link was down.
         send.send((0, json!({"type": "backup", "path": "a.rs", "text": "unsaved"}))).expect("backup");
         send.send((0, json!({"type": "quit"}))).expect("quit");
         until(&mut rx, |v| v["type"] == "bye").await;
         gone(&link, &send, task).await;
-        let kept = std::fs::read_to_string(kept_file(&data, &t, "/work/app")).unwrap_or_default();
+        let kept = std::fs::read_to_string(&file).unwrap_or_default();
         assert!(kept.contains("unsaved"), "hot exit's text is lost: {kept:?}");
+        assert!(kept.contains("the other's"), "the other window's text is lost: {kept:?}");
+        assert!(!kept.contains("older"), "{kept:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
