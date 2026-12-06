@@ -118,7 +118,7 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
                 answer.thought.set(Some(Thought { ms: 0, cut_short: m["ok"] != true }));
             }
             // Its time however it ended: on its answer, else (the model said nothing) on the line saying it ended.
-            let answer = last_answer(ui);
+            let answer = turn_answer(ui);
             if let Some(answer) = answer {
                 finished(answer, &m["usage"], m["model"].as_str());
             }
@@ -165,6 +165,17 @@ pub(super) fn end_line(ended: &str, error: Option<&str>, after: Option<u64>) -> 
 fn last_answer(ui: Ui) -> Option<Answer> {
     ui.items.with_untracked(|l| {
         l.iter().rev().take_while(|i| !matches!(i.kind, Kind::User(_))).find_map(|i| match i.kind {
+            Kind::Assistant(a) => Some(a),
+            _ => None,
+        })
+    })
+}
+
+/// The last turn's last answer, where the driver keeps its time: a message the turn read after it (taken in) is
+/// within the turn; none when a request comes after it.
+fn turn_answer(ui: Ui) -> Option<Answer> {
+    ui.items.with_untracked(|l| {
+        l.iter().rev().take_while(|i| !matches!(&i.kind, Kind::User(q) if !q.taken_in)).find_map(|i| match i.kind {
             Kind::Assistant(a) => Some(a),
             _ => None,
         })
@@ -745,6 +756,27 @@ mod tests {
         let a = last_answer(ui).expect("an answer");
         let line = a.usage.get_untracked().map(|u| footer_line(&a.model.get_untracked(), &u)).unwrap_or_default();
         (a.reasoning.get_untracked(), a.thought.get_untracked(), line)
+    }
+
+    #[test]
+    fn a_turn_stopped_after_it_read_a_message_keeps_its_time_under_its_last_answer_as_read_again() {
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "hi", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "text", "delta": "Looking."}));
+        take(json!({"type": "queued", "id": "w1", "text": "and the tests"}));
+        take(json!({"type": "step_end"}));
+        take(json!({"type": "took_in", "id": "w1", "q": 1, "text": "and the tests"}));
+        take(json!({"type": "turn_end", "ok": false, "stopped": true, "usage": {"ms": 12_000}}));
+        let l = ui.items.get_untracked();
+        let used = l.iter().find_map(|i| match &i.kind {
+            Kind::Assistant(a) => a.usage.get_untracked().map(|u| u.ms),
+            _ => None,
+        });
+        assert_eq!(used, Some(12_000), "under the answer, as the driver keeps it");
+        assert!(matches!(&l[l.len() - 1].kind, Kind::Notice(t) if t == "Stopped."), "the footer says the time");
     }
 
     #[test]
