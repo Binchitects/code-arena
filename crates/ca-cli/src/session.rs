@@ -588,8 +588,15 @@ fn network_held(now: &ca_settings::Settings, running: Option<bool>) -> bool {
 /// Lines to say at the next prompt: each with whether it is a problem.
 pub type Notices = Arc<Mutex<Vec<(bool, String)>>>;
 
+/// How the plan is kept is told in the system prompt only while the plan tool is on, as the tools stand now.
+fn tell_plan_kept(agent: &mut Agent) {
+    let plan = agent.tools.iter().chain(&agent.deferred).any(|t| t.def().name == "plan");
+    instructions::keep_task_management(&mut agent.system, plan);
+}
+
 /// Before a turn: what the web added comes in (said, and read again by the model), and the chat is held.
 pub async fn begin_turn(p: &mut Prepared, ui: crate::ui::Ui, words: &str) {
+    tell_plan_kept(&mut p.agent);
     refresh_crew(p, ui);
     let Some(sync) = p.sync.clone() else { return };
     let taken = sync.begin_turn(p.agent.inbox.clone(), words).await;
@@ -2330,6 +2337,34 @@ mod tests {
             safe_code: Default::default(),
             refused: vec![],
         }
+    }
+
+    #[test]
+    fn the_system_prompt_tells_how_the_plan_is_kept_only_while_the_plan_tool_is_on() {
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let dir = tempfile::tempdir().expect("temp");
+        let mut agent = kept_agent("http://127.0.0.1:9", &store, "s", dir.path(), ca_agent::Window::default());
+        let env = Environment {
+            os: "linux".into(),
+            shell: "bash".into(),
+            cwd: "/w".into(),
+            branch: None,
+            date: "2026-12-06".into(),
+            mode: "ask".into(),
+            interactive: true,
+        };
+        let whole = instructions::system_prompt(&env, &[], None, None, "");
+        agent.system = whole.clone();
+        tell_plan_kept(&mut agent);
+        assert_eq!(agent.system, whole);
+        // Turned off (Configure Tools, /tools off): left out; deferred, or back, it is told again.
+        let (off, on): (Vec<_>, Vec<_>) = agent.tools.drain(..).partition(|t| t.def().name == "plan");
+        agent.tools = on;
+        tell_plan_kept(&mut agent);
+        assert!(!agent.system.contains("Task management:"), "{}", agent.system);
+        agent.deferred = off;
+        tell_plan_kept(&mut agent);
+        assert_eq!(agent.system, whole);
     }
 
     #[tokio::test]

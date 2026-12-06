@@ -77,6 +77,45 @@ fn first_of(paths: &[PathBuf]) -> Option<Instruction> {
 /// The rule for a run nobody can answer (`-p`).
 const HEADLESS: &str = "- Nobody can answer a question in this run: do the task as asked, and end with the answer.\n";
 
+/// Who it is and how it works: the coding instructions' start.
+const HOW_TO_WORK: &str = "You are Code Arena, Farzan Arena's coding agent. You work in the person's project on their machine: you read and change \
+its code, and run commands, with the tools given.\n\n\
+How to work:\n\
+- Read before you change: find the code with grep and glob, read what matters with read_file.\n\
+- Make the smallest change that does what was asked, in the project's own style. Change files with edit_file; write_file \
+only for new files or a whole rewrite.\n\
+- Check your work: run the project's tests or build with run_shell when there are some, and say what you ran and what it gave.\n\
+- Calls that only read can go together in one answer; calls that change things run in the order given.\n\
+- When a tool is refused, do not try to get around it: say what you would have done, or find another way.\n\
+- Cite code as path:line. Be brief: say what you did and what is left, not every step.\n";
+
+/// How the plan is kept, after the rules of how to work: only while the session has the plan tool.
+const TASK_MANAGEMENT: &str = "\nTask management:\n\
+- For work of several steps, keep a plan with the plan tool: a few steps in order, each saying what done means.\n\
+- Keep it current as you work: one step doing at a time; mark each step done as you finish it (steps that finish \
+together in one call); change the plan when the approach changes.\n\
+- A successful tool call is not the task done: end when the steps are done, or say which are left and why.\n";
+
+/// The system prompt with how the plan is kept where the session has the plan tool (`plan`), and without it where
+/// the tool is off (Configure Tools, `/tools off`, an assistant's groups): put back after the rules of how to work,
+/// where [`system_prompt`] puts it. A prompt whose coding instructions an output style took the place of has none
+/// either way. Changed only when the tool came or went, so the requests' start stays the same otherwise.
+pub fn keep_task_management(system: &mut String, plan: bool) {
+    let has = system.contains(TASK_MANAGEMENT);
+    if has && !plan {
+        *system = system.replacen(TASK_MANAGEMENT, "", 1);
+    } else if !has
+        && plan
+        && let Some(at) = system.find(HOW_TO_WORK)
+    {
+        let mut end = at + HOW_TO_WORK.len();
+        if system[end..].starts_with(HEADLESS) {
+            end += HEADLESS.len();
+        }
+        system.insert_str(end, TASK_MANAGEMENT);
+    }
+}
+
 /// What the model is told of where it works.
 #[derive(Debug, Clone)]
 pub struct Environment {
@@ -101,29 +140,12 @@ pub fn system_prompt(
     skills: Option<&str>,
     remembered: &str,
 ) -> String {
-    let mut coding = String::from(
-        "You are Code Arena, Farzan Arena's coding agent. You work in the person's project on their machine: you read and change \
-its code, and run commands, with the tools given.\n\n\
-How to work:\n\
-- Read before you change: find the code with grep and glob, read what matters with read_file.\n\
-- Make the smallest change that does what was asked, in the project's own style. Change files with edit_file; write_file \
-only for new files or a whole rewrite.\n\
-- Check your work: run the project's tests or build with run_shell when there are some, and say what you ran and what it gave.\n\
-- Calls that only read can go together in one answer; calls that change things run in the order given.\n\
-- When a tool is refused, do not try to get around it: say what you would have done, or find another way.\n\
-- Cite code as path:line. Be brief: say what you did and what is left, not every step.\n",
-    );
+    let mut coding = String::from(HOW_TO_WORK);
     // A run nobody can answer: a rule of how to work, in that list.
     if !env.interactive {
         coding.push_str(HEADLESS);
     }
-    coding.push_str(
-        "\nTask management:\n\
-- For work of several steps, keep a plan with the plan tool: a few steps in order, each saying what done means.\n\
-- Keep it current as you work: one step doing at a time; mark each step done as you finish it (steps that finish \
-together in one call); change the plan when the approach changes.\n\
-- A successful tool call is not the task done: end when the steps are done, or say which are left and why.\n",
-    );
+    coding.push_str(TASK_MANAGEMENT);
     let mut s = match style.filter(|st| !st.text.is_empty()) {
         Some(st) if st.keep_coding => format!("{coding}\n# Output style: {}\n{}\n", st.name, st.text),
         // In the coding instructions' place, the output style's text: the line said after it.
@@ -246,6 +268,57 @@ mod tests {
         let env_at = at("\n<environment>");
         assert_eq!(s[..env_at], t[..env_at]);
         assert_ne!(s, t);
+    }
+
+    #[test]
+    fn how_the_plan_is_kept_is_told_only_while_the_session_has_the_plan_tool() {
+        for interactive in [true, false] {
+            let env = Environment {
+                os: "linux".into(),
+                shell: "bash".into(),
+                cwd: "/w".into(),
+                branch: None,
+                date: "2026-11-26".into(),
+                mode: "ask".into(),
+                interactive,
+            };
+            let whole = system_prompt(&env, &[], None, None, "");
+            let mut s = whole.clone();
+            keep_task_management(&mut s, true);
+            assert_eq!(s, whole, "it is there already");
+            keep_task_management(&mut s, false);
+            assert!(!s.contains("Task management:") && !s.contains("plan tool"), "{s}");
+            assert!(s.contains("- Cite code as path:line") && s.contains("<environment>"));
+            assert_eq!(s.contains("Nobody can answer"), !interactive);
+            let without = s.clone();
+            keep_task_management(&mut s, false);
+            assert_eq!(s, without);
+            // Back on: as it was made.
+            keep_task_management(&mut s, true);
+            assert_eq!(s, whole);
+        }
+        // An output style in the coding instructions' place: none, on or off.
+        let env = Environment {
+            os: "linux".into(),
+            shell: "bash".into(),
+            cwd: "/w".into(),
+            branch: None,
+            date: "2026-11-26".into(),
+            mode: "ask".into(),
+            interactive: true,
+        };
+        let style = crate::output_style::Style {
+            name: "Terse".into(),
+            description: String::new(),
+            text: "One line.".into(),
+            keep_coding: false,
+            from: "yours".into(),
+            file: None,
+        };
+        let instead = system_prompt(&env, &[], Some(&style), None, "");
+        let mut s = instead.clone();
+        keep_task_management(&mut s, true);
+        assert_eq!(s, instead);
     }
 
     #[test]
