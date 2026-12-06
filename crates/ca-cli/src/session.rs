@@ -1571,7 +1571,18 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let (shell, _) = ca_tools::shell_for(shell_setting.as_deref());
     let agents = app.agents();
     let person = instructions::person_candidates(&app.paths.config, app.home.as_deref(), &agents);
-    let read = instructions::read_all(&person, ws.root(), ws.cwd(), &agents);
+    let read = instructions::read_all(&person, ws.root(), ws.cwd(), &agents, window.size);
+    // What was cut to fit the window, said once at the start.
+    let cut: Vec<String> = read
+        .iter()
+        .filter(|i| i.more > 0)
+        .map(|i| format!("{} ({} more characters)", i.path.display(), i.more))
+        .collect();
+    if !cut.is_empty() {
+        ui.say(
+            &ui.dim(&format!("Instructions cut to fit the window, the model can read the rest: {}.", cut.join(", "))),
+        );
+    }
     // The built-in skills, as this version has them; Arena's, as it last gave them (refreshed below).
     let _ = ca_agent::library::keep_builtin(
         &app.paths.data,
@@ -2420,7 +2431,8 @@ mod tests {
         assert_eq!(bare.tools.len(), before);
         assert!(bare.deferred.is_empty());
         // The bytes taken out of the tool block.
-        let bytes: usize = ca_tools::vm::all().iter().map(|t| serde_json::to_string(&t.def()).map_or(0, |s| s.len())).sum();
+        let bytes: usize =
+            ca_tools::vm::all().iter().map(|t| serde_json::to_string(&t.def()).map_or(0, |s| s.len())).sum();
         assert!(bytes > 4_000, "{bytes}");
     }
 
