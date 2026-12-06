@@ -196,9 +196,10 @@ fn add_missing(db: &mut Connection) -> Result<()> {
 
 /// A fork made before ratings were sent by the sync holds its parent's ratings as they were then, shared or not, and
 /// none marked as sent: each is marked as Arena having it (the parent sends it, or it was sent to the fork's chat when
-/// it was given there), and one the parent has as it is, or whose parent message is gone, is the parent's (inherited)
-/// and shares no chat, as a fork made now takes it. One the parent's message holds otherwise, or not at all, is the
-/// fork's own, as it was given.
+/// it was given there), and one the parent has as it is, or whose parent message is gone, is the parent's (inherited),
+/// as a fork made now takes it. One the parent's message holds otherwise, or not at all, is the fork's own, sent again
+/// to a chat made after the fork's was deleted. None shares a chat: one the fork's own only by the look of it may be
+/// the parent's, changed or taken back there since the fork, which the person never offered to share from the fork.
 fn forks_keep_their_parents_ratings(db: &Connection) -> Result<()> {
     let rows: Vec<(String, i64, String, bool, Option<String>)> = {
         let mut q = db.prepare(
@@ -213,7 +214,7 @@ fn forks_keep_their_parents_ratings(db: &Connection) -> Result<()> {
     for (session, seq, rating, gone, parents) in rows {
         let inherited = gone || parents.as_ref() == Some(&rating);
         let kept = match serde_json::from_str::<serde_json::Value>(&rating) {
-            Ok(mut r) if inherited && r.is_object() => {
+            Ok(mut r) if r.is_object() && (inherited || r.get("share") == Some(&serde_json::Value::Bool(true))) => {
                 r["share"] = serde_json::Value::Bool(false);
                 r.to_string()
             }
@@ -317,10 +318,11 @@ impl Store {
             let _ = std::fs::create_dir_all(dir);
         }
         let mut db = Connection::open(path)?;
+        // Before all else: another process may be opening the store at the same time.
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "foreign_keys", "ON")?;
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version == 0 {
             db.execute_batch(CREATE)?;
@@ -1200,18 +1202,20 @@ mod tests {
         assert_eq!(s.ratings_unsent(&id).expect("unsent"), [], "not in Arena from here yet");
     }
 
-    #[test]
-    fn a_fork_made_before_ratings_were_synced_sends_none_it_took_and_shares_no_chat_after_the_upgrade() {
-        let mut s = Store::in_memory().expect("store");
+    /// A store at `path` as it was before ratings were sent by the sync, holding a session and a fork of it made then:
+    /// the fork took the parent's ratings (shared) as they were, none marked. Since, the fork changed the rating at 7,
+    /// and the parent took back the one at 11, changed the one at 15, and lost its last answer (19). The session and
+    /// the fork.
+    fn store_with_a_fork_from_before_the_sync(path: &Path) -> (String, String) {
+        let s = Store::open(path).expect("store");
         let id = s.create("/w", "m", "ask").expect("create");
-        for n in 1..=4 {
+        for n in 1..=5 {
             turn(&s, &id, n);
         }
         let shared = serde_json::json!({"up": true, "share": true});
-        for seq in [3, 7, 11, 15] {
+        for seq in [3, 7, 11, 15, 19] {
             s.set_rating(&id, seq, Some(&shared)).expect("rate");
         }
-        // As a fork was made before: the ratings copied as they were, none marked.
         let fork = s.fork(&id, None).expect("fork");
         s.db.execute(
             "UPDATE messages SET rating = (SELECT p.rating FROM messages p WHERE p.session = ?2 AND p.seq = messages.seq),
@@ -1219,37 +1223,91 @@ mod tests {
             params![fork, id],
         )
         .expect("as before");
-        // Changed in the fork then (sent to its chat when it was given), taken back in the parent since, and the
-        // parent's last answer gone since.
-        let changed = serde_json::json!({"up": false, "share": true});
         s.db.execute(
             "UPDATE messages SET rating = ?2 WHERE session = ?1 AND seq = 7",
-            params![fork, changed.to_string()],
+            params![fork, serde_json::json!({"up": false, "share": true}).to_string()],
         )
-        .expect("changed");
+        .expect("changed in the fork");
         s.set_rating(&id, 11, None).expect("taken back");
-        s.truncate(&id, 12).expect("parent rewound");
+        s.set_rating(&id, 15, Some(&serde_json::json!({"up": false, "share": true}))).expect("changed in the parent");
+        s.truncate(&id, 16).expect("parent rewound");
+        s.mark_sent(&fork, &[3, 7, 11, 15, 19].map(|n| (n, format!("f{n}")))).expect("sent");
+        s.mark_sent(&id, &[3, 7, 11, 15].map(|n| (n, format!("p{n}")))).expect("sent");
         s.db.execute_batch(
             "ALTER TABLE messages DROP COLUMN rating_inherited; ALTER TABLE messages DROP COLUMN rating_sent;",
         )
         .expect("the store before");
-        s.mark_sent(&fork, &[(3, "f3".into()), (7, "f7".into()), (11, "f11".into()), (15, "f15".into())])
-            .expect("sent");
-        s.mark_sent(&id, &[(3, "p3".into()), (7, "p7".into()), (11, "p11".into())]).expect("sent");
-        add_missing(&mut s.db).expect("upgrade");
-        assert_eq!(s.ratings_unsent(&fork).expect("unsent"), [], "the fork sends none it took");
-        let kept = s.ratings(&fork, 0).expect("ratings");
-        assert_eq!(kept[&3], serde_json::json!({"up": true, "share": false}));
-        assert_eq!(kept[&7], changed, "the fork's own, as it was given");
-        assert_eq!(kept[&11], shared, "the parent's message holds none: the fork's own, as it was given");
-        assert_eq!(kept[&15], serde_json::json!({"up": true, "share": false}), "its parent's gone: the parent's still");
+        (id, fork)
+    }
+
+    /// What the upgrade made of the fork of [`store_with_a_fork_from_before_the_sync`]: none of its ratings sent, none
+    /// shared, and after its chat is deleted and made again only its own go to the new one, none shared.
+    fn the_fork_keeps_its_parents_ratings(s: &Store, id: &str, fork: &str) {
+        assert_eq!(s.ratings_unsent(fork).expect("unsent"), [], "the fork sends none it took");
+        let kept = s.ratings(fork, 0).expect("ratings");
+        let up = serde_json::json!({"up": true, "share": false});
+        let down = serde_json::json!({"up": false, "share": false});
+        assert_eq!(kept[&3], up, "the parent's");
+        assert_eq!(kept[&7], down, "the fork's own");
+        assert_eq!(kept[&11], up, "the parent's message holds none: the fork's own");
+        assert_eq!(kept[&15], up, "the parent's message holds another: the fork's own");
+        assert_eq!(kept[&19], up, "its parent's gone: the parent's still");
+        assert_eq!(s.rating_counts(fork).expect("counts"), (4, 1));
         // The parent's own go from the parent, as before.
-        assert_eq!(s.ratings_unsent(&id).expect("unsent").len(), 2);
+        assert_eq!(s.ratings_unsent(id).expect("unsent").len(), 3);
+        s.forget_chat(fork).expect("forget");
+        s.mark_sent(fork, &[3, 7, 11, 15, 19].map(|n| (n, format!("g{n}")))).expect("sent");
+        assert_eq!(
+            s.ratings_unsent(fork).expect("unsent"),
+            [
+                (7, "g7".to_string(), Some(down)),
+                (11, "g11".to_string(), Some(up.clone())),
+                (15, "g15".to_string(), Some(up))
+            ],
+            "only the fork's own go to its new chat, none shared"
+        );
+    }
+
+    #[test]
+    fn a_fork_made_before_ratings_were_synced_sends_none_it_took_and_shares_no_chat_after_the_upgrade() {
+        let d = tempfile::tempdir().expect("temp");
+        let path = d.path().join("sessions.db");
+        let (id, fork) = store_with_a_fork_from_before_the_sync(&path);
+        let s = Store::open(&path).expect("upgrade");
+        the_fork_keeps_its_parents_ratings(&s, &id, &fork);
+        for (seq, r) in s.ratings_unsent(&fork).expect("unsent").into_iter().map(|(seq, _, r)| (seq, r)) {
+            s.rating_sent(&fork, seq, r.as_ref()).expect("sent");
+        }
         // Changed in the fork after the upgrade: its own, sent to its chat; opened again, it stays so.
         let down = serde_json::json!({"up": false, "share": false});
         s.set_rating(&fork, 3, Some(&down)).expect("rate");
-        add_missing(&mut s.db).expect("opened again");
-        assert_eq!(s.ratings_unsent(&fork).expect("unsent"), [(3, "f3".to_string(), Some(down))]);
+        drop(s);
+        let s = Store::open(&path).expect("opened again");
+        assert_eq!(s.ratings_unsent(&fork).expect("unsent"), [(3, "g3".to_string(), Some(down))]);
+    }
+
+    #[test]
+    fn two_processes_opening_a_store_from_before_the_sync_at_once_upgrade_it_once() {
+        for round in 0..8 {
+            let d = tempfile::tempdir().expect("temp");
+            let path = d.path().join("sessions.db");
+            let (id, fork) = store_with_a_fork_from_before_the_sync(&path);
+            let at_once = std::sync::Barrier::new(2);
+            let (at_once, path) = (&at_once, &path);
+            let opened: Vec<std::result::Result<(), String>> = std::thread::scope(|t| {
+                let both = [(); 2].map(|_| {
+                    t.spawn(move || {
+                        at_once.wait();
+                        Store::open(path).map(drop).map_err(|e| e.to_string())
+                    })
+                });
+                both.map(|h| h.join().expect("opened")).into()
+            });
+            assert_eq!(opened, [Ok(()), Ok(())], "round {round}: both open it");
+            // Upgraded once: a second backfill would take the rating at 3, its share taken off, for the fork's own.
+            let s = Store::open(path).expect("opened after");
+            the_fork_keeps_its_parents_ratings(&s, &id, &fork);
+        }
     }
 
     #[test]
