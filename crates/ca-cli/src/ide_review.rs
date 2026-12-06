@@ -368,6 +368,22 @@ fn told(out: &broadcast::Sender<String>, k: &Kept, run: u64, text: String) {
     send(out, json!({"type": "review_step", "run": run, "text": text}));
 }
 
+/// The crew a review's sub-agent is made from: the session's, with only its tools that read (those sent whole and
+/// those listed for it to load), in plan mode, asking nobody.
+fn reviewer(crew: &Crew, words: &str) -> Result<Crew, String> {
+    let mut crew = crew.clone();
+    crew.tools.retain(|t| t.kind() == Kind::Read);
+    crew.deferred.retain(|t| t.kind() == Kind::Read);
+    if crew.tools.is_empty() {
+        return Err("The reviewer has no tool to read the files with.".into());
+    }
+    crew.system = format!("{}\n\n{words}", crew.system);
+    crew.policy.force(ca_agent::Mode::Plan);
+    crew.approver = Arc::new(ca_agent::NoAsking);
+    crew.say = Arc::new(|_| {});
+    Ok(crew)
+}
+
 /// One pass of the review: a sub-agent of the session's that reads only and never asks. Its last words.
 async fn pass(
     out: &broadcast::Sender<String>,
@@ -378,15 +394,7 @@ async fn pass(
     prompt: String,
     title: &str,
 ) -> Result<String, String> {
-    let mut crew = crew.clone();
-    crew.tools.retain(|t| t.kind() == Kind::Read);
-    if crew.tools.is_empty() {
-        return Err("The reviewer has no tool to read the files with.".into());
-    }
-    crew.system = format!("{}\n\n{words}", crew.system);
-    crew.policy.force(ca_agent::Mode::Plan);
-    crew.approver = Arc::new(ca_agent::NoAsking);
-    crew.say = Arc::new(|_| {});
+    let mut crew = reviewer(crew, words)?;
     let end: Arc<Mutex<Option<End>>> = Arc::default();
     let (o, kk, e) = (out.clone(), k.clone(), end.clone());
     crew.watch = Some(Arc::new(move |ev| match ev {
@@ -540,6 +548,41 @@ fn finding(path: &str, line: u64, severity: &str, title: &str) -> Finding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reviewer_has_no_tool_that_acts_sent_whole_or_listed() {
+        let d = tempfile::tempdir().expect("temp");
+        let ws = ca_workspace::Workspace::open(d.path(), &[]).expect("ws");
+        let ctx = ca_tools::Context::new(Arc::new(ws), None, std::time::Duration::from_secs(30));
+        // A browser the tools reach (none is started): its tools are listed.
+        let b = Arc::new(ca_tools::browser::Browsers::at("ws://127.0.0.1:9/"));
+        let crew = Crew {
+            gateway: ca_llm::Gateway::new("http://127.0.0.1:9", ca_core::Secret::new("sk-test"), None).expect("gw"),
+            model: "m".into(),
+            thinking: ca_llm::Thinking::Default,
+            ctx,
+            policy: ca_agent::policy::Policy::new(ca_agent::Mode::Ask, ca_agent::Rules::default()),
+            approver: Arc::new(ca_agent::NoAsking),
+            system: "sys".into(),
+            tools: ca_tools::builtin(),
+            deferred: ca_tools::browser::tools(&b, None),
+            sources: vec![],
+            library: Arc::default(),
+            hooks: Arc::default(),
+            window: Default::default(),
+            say: Arc::new(|_| {}),
+            watch: None,
+            refused: Arc::default(),
+        };
+        assert!(crew.deferred.iter().any(|t| t.kind() != Kind::Read), "the session lists tools that act");
+        let r = reviewer(&crew, "Review it.").expect("reviewer");
+        let acting: Vec<String> =
+            r.tools.iter().chain(r.deferred.iter()).filter(|t| t.kind() != Kind::Read).map(|t| t.def().name).collect();
+        assert!(acting.is_empty(), "{acting:?}");
+        assert!(r.deferred.iter().any(|t| t.def().name == "browser_snapshot"));
+        assert!(r.tools.iter().any(|t| t.def().name == "read_file"));
+        assert_eq!(r.policy.mode(), ca_agent::Mode::Plan);
+    }
 
     fn done(findings: Vec<Finding>, states: &[&str]) -> St {
         St {
