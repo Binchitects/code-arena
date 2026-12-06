@@ -952,7 +952,8 @@ impl Policy {
         // A safe run changes nothing a plan would: it writes only its scratch folder, and reaches no network.
         if mode == Mode::Plan && kind != Kind::Read && !safe {
             return Decision::Refuse(
-                "plan mode: nothing is changed until the plan is approved. Read with grep/read_file, then call plan.".into(),
+                "plan mode: nothing is changed until the plan is approved. Read with grep/read_file, then call plan."
+                    .into(),
             );
         }
         // Stopping a command the person may be relying on asks every time, in every mode.
