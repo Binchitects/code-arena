@@ -5,6 +5,9 @@ use std::path::Path;
 use ca_llm::ToolDef;
 use serde_json::{Value, json};
 
+use crate::edit;
+use crate::stamps::Read;
+use crate::syntax;
 use crate::text::{self, Encoding};
 use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 
@@ -18,7 +21,7 @@ const HUGE_BYTES: u64 = 16 * 1024 * 1024;
 const LONG_LINE: usize = 2000;
 
 fn path_schema() -> Value {
-    json!({"type": "string", "description": "A path relative to the working directory, or a whole path inside the folders the tools may use."})
+    json!({"type": "string", "description": "Relative to the working directory, or a whole path."})
 }
 
 /// Reads a file as text, refusing what is not a regular file (a pipe, a device) or not text.
@@ -157,6 +160,28 @@ pub fn lines_within(
     out + &read_on(first, last, total, by)
 }
 
+/// The last line a read gave: `end`, or where its footer says it stopped when the result budget cut it short.
+fn shown_last(out: &str, first: usize, end: usize) -> usize {
+    out.lines()
+        .last()
+        .and_then(|l| l.strip_prefix("… lines "))
+        .and_then(|l| l.split_once(" of "))
+        .and_then(|(range, _)| range.split_once('-'))
+        .and_then(|(_, last)| last.parse().ok())
+        .map_or(end, |last: usize| last.max(first))
+}
+
+/// What is wrong in a file just written, for the end of the result that wrote it: what the IDE's language servers say
+/// (within two seconds) where there are any, else what the language's own parser finds in a `.json`, `.py` or `.js`.
+async fn feedback(ctx: &Context, real: &Path, shown: &str, after: &str, before: Option<&str>) -> Option<String> {
+    if let Some(d) = &ctx.diagnostics {
+        let said = tokio::time::timeout(syntax::LIMIT, d.after_write(real)).await.ok().flatten()?;
+        let lines: Vec<String> = said.lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect();
+        return (!lines.is_empty()).then(|| syntax::told(shown, &lines));
+    }
+    syntax::problems(real, shown, after, before).await
+}
+
 pub struct ReadFile;
 
 #[async_trait::async_trait]
@@ -216,7 +241,13 @@ impl Tool for ReadFile {
         }
         let end = (offset - 1 + limit).min(total);
         let more = (end < total).then(|| format!("… {} more lines: read on with offset {}.", total - end, end + 1));
-        Output::ok(lines_within(&lines, (offset, end), ctx.result_chars, more, "offset", numbered_line))
+        let shown_text = lines_within(&lines, (offset, end), ctx.result_chars, more, "offset", numbered_line);
+        // A line cut at LONG_LINE is not seen whole: a rewrite from this read would lose its tail.
+        let last = shown_last(&shown_text, offset, end);
+        if !lines[offset - 1..last].iter().any(|l| l.chars().count() > LONG_LINE) {
+            ctx.reads.read(&real, (offset, last), total);
+        }
+        Output::ok(shown_text)
     }
 }
 
@@ -258,7 +289,28 @@ impl Tool for WriteFile {
             return git_folder_refused(&shown);
         }
         let append = args.get("append").and_then(Value::as_bool).unwrap_or(false);
-        let (content, enc, existed) = match read_text(&real, &shown) {
+        let read = read_text(&real, &shown);
+        let before = read.as_ref().ok().map(|(t, _)| t.clone());
+        if let Ok((old, _)) = &read
+            && !append
+            && !old.is_empty()
+        {
+            match ctx.reads.status(&real) {
+                Read::Whole => {}
+                Read::Changed => {
+                    return Output::error(format!(
+                        "{shown} changed since you read it: read_file it again, or use edit_file for a part"
+                    ));
+                }
+                Read::No | Read::Part => {
+                    return Output::error(format!(
+                        "{shown} exists and has not been read: read_file it first, or use edit_file for a part"
+                    ));
+                }
+            }
+        }
+        let whole_before = ctx.reads.status(&real) == Read::Whole;
+        let (content, enc, existed) = match read {
             Ok((old, enc)) => {
                 let new = if text::uses_crlf(&old) { text::to_crlf(&content) } else { content };
                 (if append { format!("{old}{new}") } else { new }, enc, true)
@@ -278,6 +330,9 @@ impl Tool for WriteFile {
         if let Err(e) = write_held(|| std::fs::write(&real, &bytes), held_open).await {
             return Output::error(format!("{shown}: {}", io_words(&e)));
         }
+        // What the model wrote is what it knows of the file now: all of it, unless it only added to a file it had
+        // not read whole.
+        ctx.reads.wrote(&real, !existed || !append || whole_before);
         let lines = content.lines().count();
         let plural = if lines == 1 { "line" } else { "lines" };
         let did = match (existed, append) {
@@ -286,6 +341,10 @@ impl Tool for WriteFile {
             _ => "Created",
         };
         let mut o = Output::ok(format!("{did} {shown} ({lines} {plural})."));
+        if let Some(p) = feedback(ctx, &real, &shown, &content, before.as_deref()).await {
+            o.text.push('\n');
+            o.text.push_str(&p);
+        }
         o.wrote.push(real);
         o
     }
@@ -293,21 +352,100 @@ impl Tool for WriteFile {
 
 pub struct EditFile;
 
+/// What an `edit_file` call asks: the pieces to replace (one, or the `edits`), and whether the call used the list.
+fn edit_pieces(args: &Value) -> Result<(Vec<(String, String)>, bool), Output> {
+    let Some(list) = args.get("edits") else {
+        let given = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
+        return match (given("old_string"), given("new_string")) {
+            (Some(o), Some(n)) => Ok((vec![(o, n)], false)),
+            _ => Err(Output::error("edit_file needs old_string and new_string. Or give edits, a list of them.")),
+        };
+    };
+    if args.get("old_string").is_some() || args.get("new_string").is_some() {
+        return Err(Output::error("give edits, or old_string and new_string: not both"));
+    }
+    let list = list
+        .as_array()
+        .filter(|l| !l.is_empty())
+        .ok_or_else(|| Output::error("edits must be a list of {old_string, new_string}"))?;
+    let mut pieces = Vec::new();
+    for (i, e) in list.iter().enumerate() {
+        match (e.get("old_string").and_then(Value::as_str), e.get("new_string").and_then(Value::as_str)) {
+            (Some(o), Some(n)) if !o.is_empty() => pieces.push((o.to_string(), n.to_string())),
+            _ => {
+                return Err(Output::error(format!(
+                    "edit {} needs old_string (not empty) and new_string, as strings",
+                    i + 1
+                )));
+            }
+        }
+    }
+    Ok((pieces, true))
+}
+
+/// What a failed match says, for edit `n` of several (`None` for the one of the single form).
+fn miss_words(shown: &str, miss: edit::Miss, n: Option<usize>, replace_all_ok: bool) -> String {
+    let which = n.map(|n| format!("edit {n}: ")).unwrap_or_default();
+    let lines = |l: &[usize]| l.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+    match miss {
+        edit::Miss::Many { count, lines: at, ignoring } => {
+            let more = if replace_all_ok { ", or set replace_all" } else { "" };
+            match ignoring {
+                None => format!(
+                    "{which}old_string is in {shown} {count} times (lines {}): give more of the lines around it{more}",
+                    lines(&at)
+                ),
+                Some(what) => format!(
+                    "{which}old_string is not there as written, and fits {count} places when {what} is ignored (lines {}): give more of the lines around it, as the file has them",
+                    lines(&at)
+                ),
+            }
+        }
+        edit::Miss::Absent(regions) if regions.is_empty() => format!(
+            "{which}old_string was not found in {shown}, and no lines there are close to it: read_file it, or give another piece."
+        ),
+        edit::Miss::Absent(regions) => {
+            let mut out = format!("{which}old_string was not found in {shown}.");
+            for (i, r) in regions.iter().enumerate() {
+                let also = if i == 0 { "are closest" } else { "are also close" };
+                out.push_str(&format!("\nlines {}-{} {also}:\n{}", r.first, r.last, r.text));
+            }
+            out
+        }
+    }
+}
+
+/// The lines `new` takes from the line `first` (from 1), as `a-b`.
+fn line_range(first: usize, new: &str) -> String {
+    if new.is_empty() {
+        return format!("{first} deleted");
+    }
+    format!("{first}-{}", first + new.lines().count().max(1) - 1)
+}
+
 #[async_trait::async_trait]
 impl Tool for EditFile {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: "edit_file".into(),
-            description: "Replaces an exact piece of a file with new text. old_string must match exactly once, whitespace included (or set replace_all). An empty old_string makes a new file. Read the file first.".into(),
+            description: "Replaces text in a file: old_string must match once (or set replace_all); read_file's line numbers and small whitespace slips are forgiven. edits gives several {old_string, new_string}, matched against the file as it is, all applied or none. An empty old_string makes a new file.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": path_schema(),
-                    "old_string": {"type": "string", "description": "The exact text to replace."},
-                    "new_string": {"type": "string", "description": "The text to put in its place."},
+                    "old_string": {"type": "string"},
+                    "new_string": {"type": "string"},
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {"old_string": {"type": "string"}, "new_string": {"type": "string"}},
+                            "required": ["old_string", "new_string"]
+                        }
+                    },
                     "replace_all": {"type": "boolean", "description": "Replace every match, not only one."}
                 },
-                "required": ["path", "old_string", "new_string"]
+                "required": ["path"]
             }),
         }
     }
@@ -318,12 +456,18 @@ impl Tool for EditFile {
         args.get("path").and_then(Value::as_str).unwrap_or_default().to_string()
     }
     async fn run(&self, args: Value, ctx: &Context) -> Output {
-        let (shown, old, new) =
-            match (arg_str(&args, "path"), arg_str(&args, "old_string"), arg_str(&args, "new_string")) {
-                (Ok(p), Ok(o), Ok(n)) => (p.to_string(), o.to_string(), n.to_string()),
-                (Err(o), _, _) | (_, Err(o), _) | (_, _, Err(o)) => return o,
-            };
+        let shown = match arg_str(&args, "path") {
+            Ok(p) => p.to_string(),
+            Err(o) => return o,
+        };
+        let (pieces, listed) = match edit_pieces(&args) {
+            Ok(p) => p,
+            Err(o) => return o,
+        };
         let all = arg_bool(&args, "replace_all");
+        if all && listed {
+            return Output::error("replace_all goes with old_string, not with edits");
+        }
         let real = match ctx.workspace.resolve(&shown) {
             Ok(p) => p,
             Err(e) => return Output::error(e.to_string()),
@@ -331,54 +475,96 @@ impl Tool for EditFile {
         if in_git_folder(&real) {
             return git_folder_refused(&shown);
         }
-        if old.is_empty() {
+        if !listed && pieces[0].0.is_empty() {
             if real.exists() && std::fs::metadata(&real).map(|m| m.len() > 0).unwrap_or(true) {
                 return Output::error(format!(
                     "{shown} is there already: give old_string to change part of it, or use write_file"
                 ));
             }
-            return WriteFile.run(json!({"path": shown, "content": new}), ctx).await;
+            return WriteFile.run(json!({"path": shown, "content": pieces[0].1}), ctx).await;
         }
         let (text, enc) = match read_text(&real, &shown) {
             Ok(t) => t,
             Err(o) => return o,
         };
         let crlf = text::uses_crlf(&text);
-        let (old, new) = if crlf { (text::to_crlf(&old), text::to_crlf(&new)) } else { (old, new) };
-        let count = text.matches(&old).count();
-        if count == 0 {
-            return Output::error(format!(
-                "old_string was not found in {shown}: the file may have changed since it was read, or the whitespace differs. Read it again."
-            ));
-        }
-        if count > 1 && !all {
-            return Output::error(format!(
-                "old_string is in {shown} {count} times: give more of the lines around it, or set replace_all"
-            ));
-        }
-        let at = text.find(&old).unwrap_or(0);
-        let first_line = text[..at].matches('\n').count() + 1;
-        let changed = if all { text.replace(&old, &new) } else { text.replacen(&old, &new, 1) };
+        let before = ctx.reads.status(&real);
+        let (changed, said) = if all {
+            let (old, new) = &pieces[0];
+            let (old, new) = if crlf { (text::to_crlf(old), text::to_crlf(new)) } else { (old.clone(), new.clone()) };
+            let count = text.matches(&old).count();
+            if count == 0 {
+                return Output::error(match edit::locate(&text, &old, &new) {
+                    Err(m @ edit::Miss::Absent(_)) => miss_words(&shown, m, None, true),
+                    _ => {
+                        format!("old_string was not found in {shown} as written: replace_all takes only exact matches")
+                    }
+                });
+            }
+            let first = text.find(&old).unwrap_or(0);
+            let said = if count > 1 {
+                format!("{count} places")
+            } else {
+                format!("lines {}", line_range(text[..first].matches('\n').count() + 1, &new))
+            };
+            (text.replace(&old, &new), said)
+        } else {
+            let mut found = Vec::new();
+            for (i, (old, new)) in pieces.iter().enumerate() {
+                let (old, new) =
+                    if crlf { (text::to_crlf(old), text::to_crlf(new)) } else { (old.clone(), new.clone()) };
+                match edit::locate(&text, &old, &new) {
+                    Ok(f) => found.push((i + 1, f)),
+                    Err(m) => return Output::error(miss_words(&shown, m, listed.then_some(i + 1), !listed)),
+                }
+            }
+            found.sort_by_key(|(_, f)| f.start);
+            if let Some(w) = found.windows(2).find(|w| w[0].1.end > w[1].1.start) {
+                return Output::error(format!("edits {} and {} overlap: join them into one", w[0].0, w[1].0));
+            }
+            let (mut changed, mut at, mut delta) = (String::with_capacity(text.len()), 0usize, 0isize);
+            let (mut ranges, mut notes) = (Vec::new(), Vec::new());
+            for (n, f) in &found {
+                changed.push_str(&text[at..f.start]);
+                changed.push_str(&f.new);
+                at = f.end;
+                let first = (text[..f.start].matches('\n').count() + 1).saturating_add_signed(delta);
+                ranges.push(line_range(first, &f.new));
+                delta += f.new.matches('\n').count() as isize - text[f.start..f.end].matches('\n').count() as isize;
+                if !f.notes.is_empty() {
+                    let what = f.notes.join(" and ");
+                    notes.push(if listed {
+                        format!("edit {n} matched ignoring {what}")
+                    } else {
+                        format!("matched ignoring {what}")
+                    });
+                }
+            }
+            changed.push_str(&text[at..]);
+            let mut said = if listed {
+                format!("{} edits, lines {}", found.len(), ranges.join(", "))
+            } else {
+                format!("lines {}", ranges[0])
+            };
+            if !notes.is_empty() {
+                said.push_str(&format!("; {}", notes.join("; ")));
+            }
+            (changed, said)
+        };
         ctx.checkpoints.before_write(&real, &ctx.owner);
         let bytes = text::encode(&changed, enc);
         if let Err(e) = write_held(|| std::fs::write(&real, &bytes), held_open).await {
             return Output::error(format!("{shown}: {}", io_words(&e)));
         }
-        let last_line = first_line + new.matches('\n').count();
-        let diff = similar::TextDiff::from_lines(old.as_str(), new.as_str());
-        let mut shown_diff = String::new();
-        for change in diff.iter_all_changes() {
-            let sign = match change.tag() {
-                similar::ChangeTag::Delete => '-',
-                similar::ChangeTag::Insert => '+',
-                similar::ChangeTag::Equal => ' ',
-            };
-            shown_diff.push(sign);
-            shown_diff.push_str(change.value().trim_end_matches(['\n', '\r']));
-            shown_diff.push('\n');
+        ctx.reads.wrote(&real, before == Read::Whole);
+        let mut o = Output::ok(format!("Edited {shown} ({said})."));
+        if before == Read::Changed {
+            o.text.push_str(" The file changed since you read it: other lines may differ.");
         }
-        let what = if all && count > 1 { format!("{count} places") } else { format!("lines {first_line}-{last_line}") };
-        let mut o = Output::ok(format!("Edited {shown} ({what}).\n{}", text::cut_middle(&shown_diff, 4000)));
+        if let Some(p) = feedback(ctx, &real, &shown, &changed, Some(&text)).await {
+            o.text.push('\n');
+            o.text.push_str(&p);
+        }
         o.wrote.push(real);
         o
     }
@@ -587,7 +773,7 @@ mod tests {
         std::fs::write(&p, text::encode("one\r\ntwo\r\nthree\r\n", Encoding::Utf16Le)).expect("write");
         let o = EditFile.run(json!({"path": "w.txt", "old_string": "two\n", "new_string": "2\n2b\n"}), &ctx).await;
         assert!(!o.is_error, "{}", o.text);
-        assert!(o.text.starts_with("Edited w.txt (lines 2-4)."), "{}", o.text);
+        assert!(o.text.starts_with("Edited w.txt (lines 2-3)."), "{}", o.text);
         let (back, enc) = text::decode(&std::fs::read(&p).expect("read")).expect("text");
         assert_eq!(enc, Encoding::Utf16Le);
         assert_eq!(back, "one\r\n2\r\n2b\r\nthree\r\n");
@@ -619,12 +805,326 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.path().join("x.rs")).expect("read"), "b\nb\n");
     }
 
+    async fn edit(ctx: &Context, args: Value) -> Output {
+        EditFile.run(args, ctx).await
+    }
+
+    fn put(d: &Path, name: &str, bytes: impl AsRef<[u8]>) {
+        std::fs::write(d.join(name), bytes).expect("write");
+    }
+
+    fn got(d: &Path, name: &str) -> String {
+        std::fs::read_to_string(d.join(name)).expect("read")
+    }
+
+    #[tokio::test]
+    async fn a_slip_of_whitespace_or_a_pasted_line_number_still_lands_and_says_so() {
+        let (d, ctx) = context();
+        // (file, old_string, new_string, the file after, what the result says)
+        let table: [(&str, &str, &str, &str, &str); 7] = [
+            (
+                "fn a() {\n\tgo();\n}\n",
+                "fn a() {\n    go();\n}\n",
+                "fn a() {\n    stop();\n}\n",
+                "fn a() {\n\tstop();\n}\n",
+                "indentation",
+            ),
+            ("a:\n  b: 1\n", "a:\n    b: 1\n", "a:\n    b: 2\n", "a:\n  b: 2\n", "indentation"),
+            ("x = 1;   \ny = 2;\n", "x = 1;\ny = 2;\n", "x = 3;\ny = 2;\n", "x = 3;\ny = 2;\n", "trailing whitespace"),
+            (
+                "let a = 1;\nlet b = 2;\n",
+                "     1\tlet a = 1;\n     2\tlet b = 2;\n",
+                "     1\tlet a = 5;\n     2\tlet b = 2;\n",
+                "let a = 5;\nlet b = 2;\n",
+                "line-number prefixes",
+            ),
+            ("a\r\nb  \r\nc\r\n", "a\nb\n", "a\nB\n", "a\r\nB\r\nc\r\n", "trailing whitespace"),
+            ("\u{FEFF}  one\n  two\nthree\n", "one\ntwo\n", "one\n2\n", "\u{FEFF}  one\n  2\nthree\n", "indentation"),
+            ("a\nlast", "last\n", "end\n", "a\nend", "trailing whitespace"),
+        ];
+        for (i, (file, old, new, after, said)) in table.iter().enumerate() {
+            let name = format!("f{i}.txt");
+            put(d.path(), &name, file);
+            let o = edit(&ctx, json!({"path": name, "old_string": old, "new_string": new})).await;
+            assert!(!o.is_error, "{i}: {}", o.text);
+            assert!(o.text.contains(&format!("matched ignoring {said}")), "{i}: {}", o.text);
+            assert_eq!(got(d.path(), &name), *after, "{i}");
+        }
+        // A BOM stays.
+        assert!(std::fs::read(d.path().join("f5.txt")).expect("read").starts_with(&[0xEF, 0xBB, 0xBF]));
+    }
+
+    #[tokio::test]
+    async fn two_places_or_a_fuzzy_two_stay_an_error_and_the_file_is_untouched() {
+        let (d, ctx) = context();
+        put(d.path(), "a.txt", "  a\nb\n    a\nb\n");
+        for old in ["a\nb\n", "a  \nb\n"] {
+            let o = edit(&ctx, json!({"path": "a.txt", "old_string": old, "new_string": "x\n"})).await;
+            assert!(o.is_error && o.text.contains("lines 1, 3"), "{}", o.text);
+        }
+        assert_eq!(got(d.path(), "a.txt"), "  a\nb\n    a\nb\n");
+        // replace_all takes exact matches only.
+        let o = edit(&ctx, json!({"path": "a.txt", "old_string": "a \nb\n", "new_string": "x\n", "replace_all": true}))
+            .await;
+        assert!(o.is_error && o.text.contains("exact"), "{}", o.text);
+    }
+
+    #[tokio::test]
+    async fn a_miss_names_the_nearest_lines_so_no_read_is_needed() {
+        let (d, ctx) = context();
+        let mut text: String = (1..=50).map(|i| format!("filler line number {i}\n")).collect();
+        text.push_str("fn total(items: &[u32]) -> u32 {\n    items.iter().sum()\n}\n");
+        text.push_str(&(1..=30).map(|i| format!("tail {i}\n")).collect::<String>());
+        put(d.path(), "m.rs", &text);
+        let o = edit(
+            &ctx,
+            json!({"path": "m.rs", "old_string": "fn total(items: &[u64]) -> u64 {\n    items.iter().sum()\n}\n", "new_string": "x\n"}),
+        )
+        .await;
+        assert!(o.is_error);
+        assert_eq!(
+            o.text,
+            "old_string was not found in m.rs.\nlines 51-53 are closest:\nfn total(items: &[u32]) -> u32 {\n    items.iter().sum()\n}"
+        );
+        let o =
+            edit(&ctx, json!({"path": "m.rs", "old_string": "nothing like it anywhere\n", "new_string": "x"})).await;
+        assert_eq!(
+            o.text,
+            "old_string was not found in m.rs, and no lines there are close to it: read_file it, or give another piece."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_twenty_line_change_answers_in_one_short_line_and_the_checkpoint_is_the_file_as_it_was() {
+        let (d, ctx) = context();
+        let text: String = (1..=40).map(|i| format!("    let value_{i} = compute({i});\n")).collect();
+        put(d.path(), "big.rs", &text);
+        let old: String = (11..=30).map(|i| format!("    let value_{i} = compute({i});\n")).collect();
+        let new: String = (11..=30).map(|i| format!("    let value_{i} = compute_all({i}, {i});\n")).collect();
+        let o = edit(&ctx, json!({"path": "big.rs", "old_string": old, "new_string": new})).await;
+        assert_eq!(o.text, "Edited big.rs (lines 11-30).");
+        assert!(o.text.len() < 200);
+        assert_eq!(
+            ctx.checkpoints.original(&d.path().join("big.rs").canonicalize().expect("path")),
+            Some(Some(text.into_bytes()))
+        );
+    }
+
+    #[tokio::test]
+    async fn several_edits_land_together_or_not_at_all() {
+        let (d, ctx) = context();
+        let file = "one\ntwo\nthree\nfour\nfive\n";
+        put(d.path(), "l.txt", file);
+        let o = edit(
+            &ctx,
+            json!({"path": "l.txt", "edits": [
+                {"old_string": "four\n", "new_string": "4a\n4b\n"},
+                {"old_string": "one\n", "new_string": "1\n"},
+                {"old_string": "three\n", "new_string": ""}
+            ]}),
+        )
+        .await;
+        assert_eq!(o.text, "Edited l.txt (3 edits, lines 1-1, 3 deleted, 3-4).");
+        assert_eq!(got(d.path(), "l.txt"), "1\ntwo\n4a\n4b\nfive\n");
+        // Each is matched against the file as it was: the second does not see the first's new text.
+        put(d.path(), "m.txt", file);
+        let o = edit(
+            &ctx,
+            json!({"path": "m.txt", "edits": [
+            {"old_string": "one\n", "new_string": "two\n"}, {"old_string": "two\n", "new_string": "2\n"}]}),
+        )
+        .await;
+        assert!(!o.is_error, "{}", o.text);
+        assert_eq!(got(d.path(), "m.txt"), "two\n2\nthree\nfour\nfive\n");
+        // One that misses, is not unique, or overlaps another: nothing is written.
+        for (edits, says) in [
+            (
+                json!([{"old_string": "one\n", "new_string": "1\n"}, {"old_string": "nine\n", "new_string": "9\n"}]),
+                "edit 2: old_string was not found",
+            ),
+            (json!([{"old_string": "t", "new_string": "T"}]), "edit 1: old_string is in"),
+            (
+                json!([{"old_string": "one\ntwo\n", "new_string": "x\n"}, {"old_string": "two\nthree\n", "new_string": "y\n"}]),
+                "edits 1 and 2 overlap",
+            ),
+            (json!([{"old_string": "", "new_string": "x"}]), "edit 1 needs old_string"),
+        ] {
+            put(d.path(), "n.txt", file);
+            let o = edit(&ctx, json!({"path": "n.txt", "edits": edits})).await;
+            assert!(o.is_error && o.text.starts_with(says), "{says}: {}", o.text);
+            assert_eq!(got(d.path(), "n.txt"), file);
+        }
+        let both = edit(&ctx, json!({"path": "n.txt", "old_string": "one", "new_string": "1", "edits": [{"old_string": "two", "new_string": "2"}]})).await;
+        assert!(both.is_error && both.text.contains("not both"), "{}", both.text);
+        let none = edit(&ctx, json!({"path": "n.txt"})).await;
+        assert!(none.is_error && none.text.starts_with("edit_file needs old_string and new_string."), "{}", none.text);
+    }
+
+    #[tokio::test]
+    async fn a_listed_edit_keeps_crlf_and_the_utf16_encoding() {
+        let (d, ctx) = context();
+        put(d.path(), "w.txt", text::encode("one\r\ntwo\r\nthree\r\n", Encoding::Utf16Le));
+        let o = edit(&ctx, json!({"path": "w.txt", "edits": [{"old_string": "one\n", "new_string": "1\n"}, {"old_string": "three\n", "new_string": "3\n3\n"}]})).await;
+        assert!(!o.is_error, "{}", o.text);
+        let (back, enc) = text::decode(&std::fs::read(d.path().join("w.txt")).expect("read")).expect("text");
+        assert_eq!((back.as_str(), enc), ("1\r\ntwo\r\n3\r\n3\r\n", Encoding::Utf16Le));
+    }
+
+    fn touch(path: &Path, secs: u64) {
+        let f = std::fs::File::options().write(true).open(path).expect("open");
+        f.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)).expect("mtime");
+    }
+
+    #[tokio::test]
+    async fn a_read_that_cut_a_long_line_does_not_license_a_rewrite() {
+        let (d, ctx) = context();
+        put(d.path(), "min.js", format!("{}\nb\n", "x".repeat(LONG_LINE + 50)));
+        let r = ReadFile.run(json!({"path": "min.js"}), &ctx).await;
+        assert!(r.text.contains("line cut at"), "{}", r.text);
+        let o = WriteFile.run(json!({"path": "min.js", "content": "new\n"}), &ctx).await;
+        assert!(o.is_error, "{}", o.text);
+    }
+
+    #[tokio::test]
+    async fn a_file_is_replaced_only_once_it_was_read_whole() {
+        let (d, ctx) = context();
+        let text: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+        put(d.path(), "a.txt", &text);
+        let write = |c: &str| json!({"path": "a.txt", "content": c});
+        let o = WriteFile.run(write("new\n"), &ctx).await;
+        assert_eq!(o.text, "a.txt exists and has not been read: read_file it first, or use edit_file for a part");
+        assert!(o.is_error && o.wrote.is_empty());
+        assert_eq!(got(d.path(), "a.txt"), text, "untouched");
+        // A part of it does not count.
+        ReadFile.run(json!({"path": "a.txt", "offset": 1, "limit": 5}), &ctx).await;
+        assert!(WriteFile.run(write("new\n"), &ctx).await.is_error);
+        // The rest, as a second read, makes it whole.
+        ReadFile.run(json!({"path": "a.txt", "offset": 6}), &ctx).await;
+        let o = WriteFile.run(write("new\n"), &ctx).await;
+        assert!(!o.is_error, "{}", o.text);
+        assert_eq!(got(d.path(), "a.txt"), "new\n");
+        // What it wrote, it knows: it writes again with no read.
+        assert!(!WriteFile.run(write("newer\n"), &ctx).await.is_error);
+        // A change from outside makes the read stale.
+        touch(&d.path().join("a.txt"), 1_000_000);
+        let o = WriteFile.run(write("x\n"), &ctx).await;
+        assert!(o.is_error && o.text.contains("changed since you read it"), "{}", o.text);
+        // A read cut short by the result budget is a part.
+        let (d2, mut small) = context();
+        put(d2.path(), "b.txt", (1..=60).map(|i| format!("line {i}\n")).collect::<String>());
+        small.result_chars = 300;
+        ReadFile.run(json!({"path": "b.txt"}), &small).await;
+        assert!(WriteFile.run(json!({"path": "b.txt", "content": "x"}), &small).await.is_error);
+    }
+
+    #[tokio::test]
+    async fn appends_new_files_and_empty_ones_need_no_read() {
+        let (d, ctx) = context();
+        put(d.path(), "a.txt", "one\n");
+        put(d.path(), "empty.txt", "");
+        let o = WriteFile.run(json!({"path": "a.txt", "content": "two\n", "append": true}), &ctx).await;
+        assert!(!o.is_error, "{}", o.text);
+        assert_eq!(got(d.path(), "a.txt"), "one\ntwo\n");
+        assert!(!WriteFile.run(json!({"path": "empty.txt", "content": "x"}), &ctx).await.is_error);
+        assert!(!WriteFile.run(json!({"path": "fresh.txt", "content": "x"}), &ctx).await.is_error);
+        // An append to a file not read does not make it read.
+        assert!(WriteFile.run(json!({"path": "a.txt", "content": "all"}), &ctx).await.is_error);
+    }
+
+    #[tokio::test]
+    async fn an_edit_on_a_file_that_changed_since_the_read_applies_and_says_so() {
+        let (d, ctx) = context();
+        put(d.path(), "e.txt", "alpha\nbeta\n");
+        ReadFile.run(json!({"path": "e.txt"}), &ctx).await;
+        std::fs::write(d.path().join("e.txt"), "alpha\nbeta\ngamma\n").expect("write");
+        touch(&d.path().join("e.txt"), 2_000_000);
+        let o = edit(&ctx, json!({"path": "e.txt", "old_string": "beta", "new_string": "B"})).await;
+        assert_eq!(o.text, "Edited e.txt (lines 2-2). The file changed since you read it: other lines may differ.");
+        assert_eq!(got(d.path(), "e.txt"), "alpha\nB\ngamma\n");
+        // The model has not seen the rest: its next rewrite is refused, and its next edit carries no note.
+        assert!(WriteFile.run(json!({"path": "e.txt", "content": "x"}), &ctx).await.is_error);
+        let o = edit(&ctx, json!({"path": "e.txt", "old_string": "gamma", "new_string": "G"})).await;
+        assert_eq!(o.text, "Edited e.txt (lines 3-3).");
+        // An edit after a whole read keeps it whole: a rewrite goes through.
+        ReadFile.run(json!({"path": "e.txt"}), &ctx).await;
+        edit(&ctx, json!({"path": "e.txt", "old_string": "G", "new_string": "g"})).await;
+        assert!(!WriteFile.run(json!({"path": "e.txt", "content": "x"}), &ctx).await.is_error);
+    }
+
+    #[tokio::test]
+    async fn the_stamps_are_shared_by_a_cloned_context() {
+        let (d, ctx) = context();
+        put(d.path(), "s.txt", "a\n");
+        let sub = ctx.clone();
+        ReadFile.run(json!({"path": "s.txt"}), &sub).await;
+        assert!(!WriteFile.run(json!({"path": "s.txt", "content": "b\n"}), &ctx).await.is_error);
+    }
+
+    /// A language server's answer: the lines it gives for every file, after a wait.
+    #[derive(Debug)]
+    struct Says(Option<String>, std::time::Duration);
+
+    #[async_trait::async_trait]
+    impl crate::diagnostics::Diagnostics for Says {
+        async fn after_write(&self, _path: &Path) -> Option<String> {
+            tokio::time::sleep(self.1).await;
+            self.0.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn what_is_wrong_in_a_written_file_ends_the_result_and_nothing_is_added_when_nothing_is() {
+        let (d, ctx) = context();
+        let o = WriteFile.run(json!({"path": "ok.json", "content": "{\"a\": 1}\n"}), &ctx).await;
+        assert_eq!(o.text, "Created ok.json (1 line).", "zero bytes on success");
+        let o = WriteFile.run(json!({"path": "bad.json", "content": "{\"a\": }\n"}), &ctx).await;
+        assert!(!o.is_error);
+        assert!(
+            o.text.starts_with("Created bad.json (1 line).\nProblems in bad.json:\nline 1, column 7: "),
+            "{}",
+            o.text
+        );
+        // An edit that breaks a file that parsed says so; one on a file already broken does not.
+        put(d.path(), "c.json", "{\"a\": 1}\n");
+        let o = edit(&ctx, json!({"path": "c.json", "old_string": "1", "new_string": "[1,"})).await;
+        assert!(o.text.starts_with("Edited c.json (lines 1-1).\nProblems in c.json:\nline "), "{}", o.text);
+        let o = edit(&ctx, json!({"path": "c.json", "old_string": "[1,", "new_string": "[2,"})).await;
+        assert_eq!(o.text, "Edited c.json (lines 1-1).", "it was broken before");
+    }
+
+    #[tokio::test]
+    async fn the_language_servers_errors_are_appended_up_to_ten_lines_and_waited_for_two_seconds_at_most() {
+        let (d, mut ctx) = context();
+        let many: String = (1..=14).map(|i| format!("a.rs:{i}: error: no\n")).collect();
+        ctx.diagnostics = Some(std::sync::Arc::new(Says(Some(many), std::time::Duration::ZERO)));
+        put(d.path(), "a.rs", "fn a() {}\n");
+        let o = edit(&ctx, json!({"path": "a.rs", "old_string": "a()", "new_string": "b()"})).await;
+        let told: Vec<&str> = o.text.lines().collect();
+        assert_eq!(told[..2], ["Edited a.rs (lines 1-1).", "Problems in a.rs:"], "{}", o.text);
+        assert_eq!(told.len(), 12, "ten lines of them");
+        // Clean, or nothing to say: nothing is added; the built-in check is not run beside it.
+        ctx.diagnostics = Some(std::sync::Arc::new(Says(None, std::time::Duration::ZERO)));
+        let o = WriteFile.run(json!({"path": "b.json", "content": "{"}), &ctx).await;
+        assert_eq!(o.text, "Created b.json (1 line).");
+        // A server that is too slow is not waited for.
+        ctx.diagnostics = Some(std::sync::Arc::new(Says(Some("late".into()), std::time::Duration::from_secs(30))));
+        let t = std::time::Instant::now();
+        let o = WriteFile.run(json!({"path": "c.rs", "content": "x"}), &ctx).await;
+        assert_eq!(o.text, "Created c.rs (1 line).");
+        assert!(t.elapsed() < std::time::Duration::from_secs(4), "{:?}", t.elapsed());
+        // An edit that makes a new file asks once.
+        ctx.diagnostics = Some(std::sync::Arc::new(Says(Some("x: error".into()), std::time::Duration::ZERO)));
+        let o = edit(&ctx, json!({"path": "n.rs", "old_string": "", "new_string": "fn n() {}\n"})).await;
+        assert_eq!(o.text.matches("Problems in").count(), 1, "{}", o.text);
+    }
+
     #[tokio::test]
     async fn write_creates_folders_and_keeps_crlf() {
         let (d, ctx) = context();
         let o = WriteFile.run(json!({"path": "new/dir/f.txt", "content": "a\nb\n"}), &ctx).await;
         assert_eq!(o.text, "Created new/dir/f.txt (2 lines).");
         std::fs::write(d.path().join("w.txt"), "x\r\ny\r\n").expect("write");
+        ReadFile.run(json!({"path": "w.txt"}), &ctx).await;
         WriteFile.run(json!({"path": "w.txt", "content": "p\nq\n"}), &ctx).await;
         assert_eq!(std::fs::read_to_string(d.path().join("w.txt")).expect("read"), "p\r\nq\r\n");
     }

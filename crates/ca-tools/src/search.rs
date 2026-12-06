@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 
 const MOST_FILES: usize = 2000;
-const MOST_LINES: usize = 500;
 /// A file this big in a folder is skipped (and counted); named as `path`, it is searched.
 const BIG_FILE: u64 = 5 * 1024 * 1024;
 const TIME: Duration = Duration::from_secs(30);
@@ -32,8 +31,12 @@ fn walk(dir: &Path, ctx: &Context) -> impl Iterator<Item = PathBuf> {
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_some_and(|t| t.is_file() || t.is_symlink()))
         .filter_map(move |e| {
+            let plain = e.file_type().is_some_and(|t| t.is_file());
             let p = e.into_path();
-            // A link is followed only when where it leads is inside.
+            // A link is followed only when where it leads is inside; a plain file of a folder walked is.
+            if plain {
+                return Some(p);
+            }
             ws.resolve(&p.to_string_lossy()).ok().filter(|real| real.is_file()).map(|_| p)
         })
 }
@@ -110,20 +113,41 @@ impl Tool for Glob {
 
 pub struct Grep;
 
+/// Matches shown when no `limit` is given, and the most one may be.
+const LIMIT: usize = 100;
+const MOST_MATCHES: usize = 500;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Lines,
+    Files,
+    Count,
+}
+
+/// What one file gave: its lines (a match with its context), and how many of them matched.
+struct Hit {
+    shown: String,
+    entries: Vec<String>,
+    count: usize,
+}
+
 #[async_trait::async_trait]
 impl Tool for Grep {
     fn def(&self) -> ToolDef {
         ToolDef {
             name: "grep".into(),
-            description: "Searches file contents by regular expression (Rust's syntax, no backtracking), with context lines. Follows .gitignore; binary files are skipped. Gives path:line: text.".into(),
+            description: "Searches file contents by regex (Rust syntax), with context lines. Follows .gitignore; skips binary files. Gives each file's path, then N: text lines.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "pattern": {"type": "string", "description": "A regular expression."},
-                    "path": {"type": "string", "description": "A folder or a file (the working directory when not given)."},
-                    "glob": {"type": "string", "description": "Only files whose name or path matches it: *.rs, src/**/*.ts."},
+                    "pattern": {"type": "string"},
+                    "path": {"type": "string", "description": "A folder or file (default: the working directory)."},
+                    "glob": {"type": "string", "description": "Only files matching it: *.rs, src/**/*.ts."},
                     "ignore_case": {"type": "boolean"},
-                    "context": {"type": "integer", "description": "Lines to show before and after each match (0 to 10)."}
+                    "context": {"type": "integer", "description": "Lines around each match (0-10)."},
+                    "output": {"type": "string", "enum": ["lines", "files", "count"]},
+                    "limit": {"type": "integer", "description": "Matches to show (default 100, max 500)."},
+                    "literal": {"type": "boolean", "description": "Plain text, not a regex."}
                 },
                 "required": ["pattern"]
             }),
@@ -145,10 +169,15 @@ impl Tool for Grep {
             Ok(d) => d,
             Err(e) => return Output::error(e.to_string()),
         };
-        let matcher = match RegexMatcherBuilder::new().case_insensitive(arg_bool(&args, "ignore_case")).build(&pattern)
-        {
+        let literal = arg_bool(&args, "literal");
+        let regex = if literal { regex::escape(&pattern) } else { pattern.clone() };
+        let matcher = match RegexMatcherBuilder::new().case_insensitive(arg_bool(&args, "ignore_case")).build(&regex) {
             Ok(m) => m,
-            Err(e) => return Output::error(format!("{pattern} is not a regular expression this reads: {e}")),
+            Err(e) => {
+                return Output::error(format!(
+                    "{pattern} is not a regular expression this reads: {e} (set literal: true to search the text as it is)"
+                ));
+            }
         };
         let filter = match args.get("glob").and_then(Value::as_str) {
             Some(g) => match globset::Glob::new(g) {
@@ -157,7 +186,14 @@ impl Tool for Grep {
             },
             None => None,
         };
-        let context = arg_u64(&args, "context").unwrap_or(0).min(10) as usize;
+        let mode = match args.get("output").and_then(Value::as_str) {
+            None | Some("lines") => Shape::Lines,
+            Some("files") => Shape::Files,
+            Some("count") => Shape::Count,
+            Some(other) => return Output::error(format!("output {other} is not one of lines, files, count")),
+        };
+        let limit = (arg_u64(&args, "limit").unwrap_or(LIMIT as u64) as usize).clamp(1, MOST_MATCHES);
+        let context = if mode == Shape::Lines { arg_u64(&args, "context").unwrap_or(0).min(10) as usize } else { 0 };
         let ctx2 = ctx.clone();
         let result = tokio::task::spawn_blocking(move || {
             let started = Instant::now();
@@ -169,10 +205,9 @@ impl Tool for Grep {
                 .before_context(context)
                 .after_context(context)
                 .build();
-            let mut lines: Vec<String> = Vec::new();
-            let mut matches = 0usize;
-            let mut skipped_big = 0usize;
-            let mut left = 0usize;
+            let mut hits: Vec<Hit> = Vec::new();
+            let (mut shown_matches, mut more) = (0usize, false);
+            let (mut searched, mut skipped_big, mut left) = (0usize, 0usize, 0usize);
             for (i, f) in files.iter().enumerate() {
                 if started.elapsed() > TIME {
                     left = files.len() - i;
@@ -188,25 +223,58 @@ impl Tool for Grep {
                         continue;
                     }
                 }
-                let shown = ctx2.workspace.display(f);
-                let mut sink = Collect { shown: &shown, lines: &mut lines, matches: &mut matches, last: None };
+                searched += 1;
+                let mut hit = Hit { shown: ctx2.workspace.display(f), entries: Vec::new(), count: 0 };
+                let room = if mode == Shape::Lines { limit - shown_matches } else { usize::MAX };
+                let mut sink = Collect {
+                    hit: &mut hit,
+                    keep: mode == Shape::Lines,
+                    gaps: context > 0,
+                    first_only: mode == Shape::Files,
+                    room,
+                    more: &mut more,
+                    last: None,
+                };
                 let _ = searcher.search_path(&matcher, f, &mut sink);
-                if lines.len() >= MOST_LINES {
+                if mode != Shape::Lines && hit.count > 0 && hits.len() >= limit {
+                    more = true;
+                }
+                if hit.count > 0 && !(mode != Shape::Lines && more) {
+                    shown_matches += hit.count;
+                    hits.push(hit);
+                }
+                if more {
                     break;
                 }
             }
-            (lines, matches, skipped_big, left)
+            (hits, more, searched, skipped_big, left)
         })
         .await;
-        let Ok((mut lines, _matches, skipped_big, left)) = result else { return Output::error("the search stopped") };
-        if lines.is_empty() {
-            return Output::ok(format!("No match for {pattern}."));
+        let Ok((hits, more, searched, skipped_big, left)) = result else { return Output::error("the search stopped") };
+        if hits.is_empty() {
+            return Output::ok(format!("No match for {pattern} in {searched} files searched."));
         }
-        let cut = lines.len() > MOST_LINES;
-        lines.truncate(MOST_LINES);
-        let mut out = lines.join("\n");
-        if cut {
-            out.push_str(&format!("\n… more matches past {MOST_LINES} lines: narrow the pattern or the path."));
+        let mut out = String::new();
+        for h in &hits {
+            match mode {
+                Shape::Lines => {
+                    out.push_str(&h.shown);
+                    out.push('\n');
+                    for e in &h.entries {
+                        out.push_str(e);
+                        out.push('\n');
+                    }
+                }
+                Shape::Files => out.push_str(&format!("{}\n", h.shown)),
+                Shape::Count => out.push_str(&format!("{}: {}\n", h.shown, h.count)),
+            }
+        }
+        out.truncate(out.trim_end().len());
+        if more {
+            let what = if mode == Shape::Lines { "matches" } else { "files" };
+            out.push_str(&format!(
+                "\n… more {what} past {limit}: raise limit (500 at most), or narrow the pattern or the path."
+            ));
         }
         if skipped_big > 0 {
             out.push_str(&format!("\n({skipped_big} files over 5 MB were skipped: give one as path to search it.)"));
@@ -219,18 +287,26 @@ impl Tool for Grep {
 }
 
 struct Collect<'a> {
-    shown: &'a str,
-    lines: &'a mut Vec<String>,
-    matches: &'a mut usize,
+    hit: &'a mut Hit,
+    /// Lines are kept (the files and count modes keep none).
+    keep: bool,
+    /// A `--` between lines that are not next to each other (with context lines only).
+    gaps: bool,
+    /// Stop at the first match.
+    first_only: bool,
+    /// Matches that may still be kept; one past it says there are more.
+    room: usize,
+    more: &'a mut bool,
     last: Option<u64>,
 }
 
 impl Collect<'_> {
     fn push(&mut self, number: Option<u64>, sep: char, bytes: &[u8]) {
         if let (Some(n), Some(last)) = (number, self.last)
+            && self.gaps
             && n > last + 1
         {
-            self.lines.push("--".into());
+            self.hit.entries.push("--".into());
         }
         self.last = number.or(self.last);
         let text = String::from_utf8_lossy(bytes);
@@ -240,19 +316,25 @@ impl Collect<'_> {
         } else {
             text.to_string()
         };
-        self.lines.push(format!("{}{sep}{}{sep} {text}", self.shown, number.unwrap_or(0)));
+        self.hit.entries.push(format!(" {}{sep} {text}", number.unwrap_or(0)));
     }
 }
 
 impl Sink for Collect<'_> {
     type Error = std::io::Error;
     fn matched(&mut self, _s: &grep_searcher::Searcher, m: &SinkMatch<'_>) -> Result<bool, Self::Error> {
-        *self.matches += 1;
-        self.push(m.line_number(), ':', m.bytes());
-        Ok(self.lines.len() <= MOST_LINES)
+        if self.hit.count >= self.room {
+            *self.more = true;
+            return Ok(false);
+        }
+        self.hit.count += 1;
+        if self.keep {
+            self.push(m.line_number(), ':', m.bytes());
+        }
+        Ok(!self.first_only)
     }
     fn context(&mut self, _s: &grep_searcher::Searcher, c: &SinkContext<'_>) -> Result<bool, Self::Error> {
-        if matches!(c.kind(), SinkContextKind::Before | SinkContextKind::After) {
+        if self.keep && matches!(c.kind(), SinkContextKind::Before | SinkContextKind::After) {
             self.push(c.line_number(), '-', c.bytes());
         }
         Ok(true)
@@ -263,6 +345,7 @@ impl Sink for Collect<'_> {
 mod tests {
     use super::*;
     use crate::testing::context;
+    use std::sync::Arc;
 
     fn tree(d: &Path) {
         std::fs::create_dir_all(d.join("src/deep")).expect("mkdir");
@@ -286,21 +369,89 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn grep_with_context_and_case() {
+    async fn grep_groups_lines_by_file_with_context_and_case() {
         let (d, ctx) = context();
         tree(d.path());
         let o = Grep.run(json!({"pattern": "total", "glob": "*.rs"}), &ctx).await;
         assert_eq!(
             o.text,
-            "src/deep/lib.rs:1: pub fn total() -> u32 { 2 }\nsrc/main.rs:2:     let total = 1;\nsrc/main.rs:3:     println!(\"{total}\");"
+            "src/deep/lib.rs\n 1: pub fn total() -> u32 { 2 }\nsrc/main.rs\n 2:     let total = 1;\n 3:     println!(\"{total}\");"
         );
         let o = Grep.run(json!({"pattern": "^total", "ignore_case": true}), &ctx).await;
-        assert_eq!(o.text, "notes.md:1: Total: none");
+        assert_eq!(o.text, "notes.md\n 1: Total: none");
         let o = Grep.run(json!({"pattern": "let total", "context": 1, "path": "src/main.rs"}), &ctx).await;
-        assert_eq!(
-            o.text,
-            "src/main.rs-1- fn main() {\nsrc/main.rs:2:     let total = 1;\nsrc/main.rs-3-     println!(\"{total}\");"
-        );
+        assert_eq!(o.text, "src/main.rs\n 1- fn main() {\n 2:     let total = 1;\n 3-     println!(\"{total}\");");
+    }
+
+    #[tokio::test]
+    async fn files_and_count_modes_list_in_name_order() {
+        let (d, ctx) = context();
+        tree(d.path());
+        let o = Grep.run(json!({"pattern": "total", "output": "files"}), &ctx).await;
+        assert_eq!(o.text, "src/deep/lib.rs\nsrc/main.rs");
+        let o = Grep.run(json!({"pattern": "total", "output": "count", "ignore_case": true}), &ctx).await;
+        assert_eq!(o.text, "notes.md: 1\nsrc/deep/lib.rs: 1\nsrc/main.rs: 2");
+        let o = Grep.run(json!({"pattern": "total", "output": "files", "limit": 1}), &ctx).await;
+        assert!(o.text.starts_with("src/deep/lib.rs\n… more files past 1"), "{}", o.text);
+        assert!(Grep.run(json!({"pattern": "total", "output": "nope"}), &ctx).await.is_error);
+    }
+
+    #[tokio::test]
+    async fn literal_finds_text_as_it_is() {
+        let (d, ctx) = context();
+        std::fs::write(d.path().join("a.txt"), "call foo(1)\nx = a.b\naxb\n").expect("write");
+        let o = Grep.run(json!({"pattern": "foo(", "literal": true}), &ctx).await;
+        assert_eq!(o.text, "a.txt\n 1: call foo(1)");
+        let o = Grep.run(json!({"pattern": "a.b", "literal": true}), &ctx).await;
+        assert_eq!(o.text, "a.txt\n 2: x = a.b");
+        let o = Grep.run(json!({"pattern": "foo("}), &ctx).await;
+        assert!(o.is_error && o.text.ends_with("(set literal: true to search the text as it is)"), "{}", o.text);
+    }
+
+    #[tokio::test]
+    async fn a_limit_stops_with_a_more_line_and_a_miss_says_how_many_files_were_searched() {
+        let (d, ctx) = context();
+        let text: String = (1..=12).map(|i| format!("hit {i}\n")).collect();
+        std::fs::write(d.path().join("a.txt"), &text).expect("write");
+        std::fs::write(d.path().join("b.txt"), &text).expect("write");
+        let o = Grep.run(json!({"pattern": "hit", "limit": 5}), &ctx).await;
+        let lines: Vec<&str> = o.text.lines().collect();
+        assert_eq!(lines.len(), 7, "{}", o.text);
+        assert_eq!((lines[0], lines[1], lines[5]), ("a.txt", " 1: hit 1", " 5: hit 5"));
+        assert!(lines[6].starts_with("… more matches past 5: raise limit"), "{}", o.text);
+        // Exactly the limit, in the first file, and the second has some: more.
+        let o = Grep.run(json!({"pattern": "hit", "limit": 12}), &ctx).await;
+        assert!(o.text.contains("… more matches past 12") && !o.text.contains("b.txt"), "{}", o.text);
+        let o = Grep.run(json!({"pattern": "absent"}), &ctx).await;
+        assert_eq!(o.text, "No match for absent in 2 files searched.");
+    }
+
+    /// What grep gave for `total` over this crate's files: grouped by file and the old way (the path on every line).
+    #[tokio::test]
+    async fn grouped_output_is_shorter_and_reads_back_to_the_same_matches() {
+        let (_d, mut ctx) = context();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        ctx.workspace = Arc::new(ca_workspace::Workspace::open(&src, &[]).expect("workspace"));
+        let o = Grep.run(json!({"pattern": "ctx", "path": "crates/ca-agent", "limit": 100}), &ctx).await;
+        assert!(!o.is_error);
+        let (mut file, mut old, mut back) = (String::new(), String::new(), Vec::new());
+        for l in o.text.lines() {
+            if l.starts_with(' ') {
+                let (n, text) = l.trim_start().split_once(": ").expect("line");
+                old.push_str(&format!("{file}:{n}: {text}\n"));
+                back.push((file.clone(), n.parse::<u64>().expect("number")));
+            } else if !l.starts_with('…') {
+                file = l.to_string();
+            }
+        }
+        // Every reported line is where the text is.
+        for (f, n) in &back {
+            let body = std::fs::read_to_string(src.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+            assert!(body.lines().nth(*n as usize - 1).expect("line").contains("ctx"), "{f}:{n}");
+        }
+        assert!(back.len() == 100, "{}", back.len());
+        println!("grouped {} B, with the path on every line {} B", o.text.len(), old.len());
+        assert!(o.text.len() * 4 <= old.len() * 3, "at least a quarter shorter");
     }
 
     #[tokio::test]

@@ -2526,7 +2526,7 @@ mod tests {
     async fn a_result_too_big_for_the_window_is_kept_aside_and_a_read_gives_whole_lines_within_it() {
         let (_s, mut a, d, seen) = agent(
             vec![
-                call("grep", r#"{"pattern": "line"}"#),
+                call("grep", r#"{"pattern": "line", "limit": 500}"#),
                 call("read_file", r#"{"path": "big.txt", "offset": 1, "limit": 2000}"#),
                 say("ok", "stop"),
             ],

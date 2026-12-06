@@ -5,6 +5,7 @@ pub mod checkpoints;
 pub mod code_index;
 pub mod commits;
 pub mod diagnostics;
+mod edit;
 mod files;
 pub mod formatters;
 pub mod git;
@@ -13,6 +14,8 @@ pub mod plan;
 pub mod sandbox;
 mod search;
 mod shell;
+pub mod stamps;
+mod syntax;
 pub mod text;
 pub mod vm;
 
@@ -140,6 +143,8 @@ pub struct Context {
     pub progress: Option<Reporter>,
     /// Who tells what is wrong in a file the agent wrote; `None` where nothing checks code (`-p`).
     pub diagnostics: Option<Arc<dyn diagnostics::Diagnostics>>,
+    /// What the session has read of each file: write_file replaces only a file read whole.
+    pub reads: Arc<stamps::ReadStamps>,
 }
 
 /// What shows a call's progress: given the call's id, so much done, of how much when known, and its words.
@@ -182,6 +187,7 @@ impl Context {
             browser: Arc::default(),
             progress: None,
             diagnostics: None,
+            reads: Arc::default(),
         }
     }
 }
