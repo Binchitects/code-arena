@@ -274,7 +274,7 @@ mod tests {
         for i in 0..60 {
             assert!(w.step(read(&format!("f{i}.rs"))).is_none(), "{i}");
         }
-        // Read, edit, read, edit: a loop of work, not of the model's: the same pair twice is a note of its own kind.
+        // Read, edit, read, edit, each edit another: three rounds of work are no pattern.
         let mut w = RepeatWatch::default();
         let mut found = 0;
         for _ in 0..3 {

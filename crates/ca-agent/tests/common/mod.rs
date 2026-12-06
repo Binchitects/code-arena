@@ -20,7 +20,7 @@ pub struct Script {
     pub answers: Vec<String>,
     pub at: AtomicUsize,
     pub summary: String,
-    /// Answers to requests sent with `tool_choice: none` that are not summaries: when set, these are used for them.
+    /// Every request, as its bytes and as read.
     pub seen: Arc<Mutex<Vec<(String, Value)>>>,
 }
 

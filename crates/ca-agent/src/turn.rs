@@ -1055,9 +1055,18 @@ impl Agent {
     /// A summary asked for. `None` when what came back is no summary (empty, a loop, cut at its limit).
     async fn summary_of(&mut self, request: Request, allowed: u64) -> Result<Option<String>, LlmError> {
         let c = self.gateway.complete(&request, &mut ca_llm::Quiet).await?;
-        let fine =
-            !c.message.content.trim().is_empty() && !context::looped(&c.message.content) && c.finish != Finish::Length;
-        Ok(fine.then(|| context::summary_within(c.message.content, allowed, self.window.chars_per_token)))
+        let text = c.message.content;
+        if text.trim().is_empty() || context::looped(&text) {
+            return Ok(None);
+        }
+        // Cut at its limit (the room is small in a small window): what it said, to its last whole line, is more than
+        // the first lines of each message would be.
+        let text = match (c.finish == Finish::Length, text.rfind('\n')) {
+            (true, Some(at)) if at > text.len() / 2 => text[..at].to_string(),
+            (true, _) => return Ok(None),
+            _ => text,
+        };
+        Ok(Some(context::summary_within(text, allowed, self.window.chars_per_token)))
     }
 
     /// A model's summary within what it may take less the lists of files that follow it, and without lists of its own.
@@ -1110,6 +1119,10 @@ impl Agent {
     /// results of the files the last [`WRITTEN_STEPS`] steps wrote. A pass that would free less than a tenth of the
     /// window does nothing. Gives the characters freed.
     fn clear_turn_results(&mut self) -> usize {
+        // A result is cleared where a handle reads it again: a run that keeps nothing aside summarizes instead.
+        if self.aside.is_none() {
+            return 0;
+        }
         let used = self.context_used();
         let target = self.window.threshold() * CLEAR_TO / 100;
         if used <= target {
@@ -4618,6 +4631,7 @@ mod tests {
     #[tokio::test]
     async fn the_result_of_a_file_written_in_the_last_five_steps_is_not_cleared() {
         let (_s, mut a, _d, _) = agent(vec![], Mode::Ask).await;
+        a.aside = Some(Box::new(Kept(Arc::new(std::sync::Mutex::new(vec![])))));
         a.window = Window::new(Some(32_768), Some(4_096), Some(80), 25);
         a.history.push(Message::user("fix a.rs"));
         a.sync_notes();
@@ -4653,5 +4667,22 @@ mod tests {
         // A message that is not the one sent there (another call's result) is as it is.
         let other = vec![Message::user("q"), Message::assistant("a"), Message::tool("c9", "x")];
         assert_eq!(as_sent(&other, &sent)[2].content, "x");
+    }
+
+    #[tokio::test]
+    async fn a_summary_cut_at_its_limit_is_kept_to_its_last_whole_line() {
+        let cut = say("## Goal\nanswer questions\n## Progress\nread two files, then the thir", "length");
+        let (_s, mut a, _d, seen) =
+            agent(vec![say("one", "stop"), say("two", "stop"), cut, say("three", "stop")], Mode::Ask).await;
+        a.tools.clear();
+        a.turn(&"a".repeat(2_000), &mut Quiet).await.expect("turn 1");
+        a.turn(&"b".repeat(2_000), &mut Quiet).await.expect("turn 2");
+        a.window = Window::new(Some(1_200), Some(100), Some(80), 25);
+        a.turn("third question", &mut Quiet).await.expect("turn 3");
+        let seen = seen.lock().expect("lock");
+        assert_eq!(seen[2]["tool_choice"], "none");
+        let note = seen[3]["messages"][1]["content"].as_str().expect("t").to_string();
+        assert!(note.contains("## Goal\nanswer questions\n## Progress"), "{note}");
+        assert!(!note.contains("thir"), "the half line is dropped, not the whole summary: {note}");
     }
 }

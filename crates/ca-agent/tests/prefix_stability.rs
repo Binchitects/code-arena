@@ -142,6 +142,10 @@ fn changes(a: &Rendered, b: &Rendered, b_body: &Value) -> Vec<(usize, &'static s
     out
 }
 
+/// The bytes of the system message and the tools in the first request of the long-turn test below, as they were
+/// before this lane (`fd51dead`): the lane does not touch them.
+const PREFIX_BYTES: usize = 3_623;
+
 /// The rewrites and the summaries of `forty_steps_at_32k` before the window set what is condensed and cleared.
 const HEAD_REWRITES_32K: usize = 38;
 const HEAD_REWRITING_REQUESTS_32K: usize = 38;
@@ -255,6 +259,8 @@ async fn a_long_turns_requests_extend_each_other_but_where_counted() {
     }
 
     let rendered: Vec<Rendered> = main.iter().map(|(raw, body)| Rendered::of(raw, body)).collect();
+    // The first request's prefix (the instructions and the tools, as sent) is the same bytes as before the lane.
+    assert_eq!(rendered[0].system.len() + rendered[0].tools.len(), PREFIX_BYTES, "the first request's fixed prefix");
     // Each step whose request does not extend the one before, with every message it rewrote: (step, message, why).
     let mut breaks = Vec::new();
     for n in 1..main.len() {
@@ -776,6 +782,26 @@ async fn a_summary_of_earlier_turns_extends_the_request_before_it() {
         assert!(*extends, "a summary request of {asked} messages does not extend the request before it");
         assert!(ask.starts_with("Summarize the conversation so far"), "{ask}");
     }
+    // The first asks for a summary; the second, which begins with the first, asks for an update of it.
+    let asks: Vec<String> = seen
+        .iter()
+        .filter(|(_, b)| b["tool_choice"] == "none")
+        .map(|(_, b)| {
+            b["messages"].as_array().expect("m").last().expect("ask")["content"].as_str().expect("t").to_string()
+        })
+        .collect();
+    assert!(asks.len() >= 2, "{}", asks.len());
+    assert!(asks[0].starts_with("Summarize the conversation so far for yourself"), "{}", asks[0]);
+    assert!(
+        asks[1].starts_with("Summarize the conversation so far again, as an update of the earlier summary"),
+        "{}",
+        asks[1]
+    );
+    let second = seen.iter().filter(|(_, b)| b["tool_choice"] == "none").nth(1).expect("second");
+    assert!(
+        second.1["messages"][1]["content"].as_str().expect("t").starts_with(EARLIER_PART),
+        "it begins with the first summary"
+    );
 }
 
 /// The paths between two tags of a summary note.
