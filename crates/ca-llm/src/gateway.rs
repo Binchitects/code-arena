@@ -523,6 +523,16 @@ fn busy(message: &str) -> Option<Duration> {
 }
 
 /// The pieces of one streamed answer.
+/// An id for a call the provider named none: a call's own in its session, across completions and runs. Numbered by
+/// the completion alone (`call_0`, `call_1`), each completion's calls would take the ids of the one before, and a call
+/// refused before it runs is told to the faces by its id alone, which would then name an earlier call.
+pub(crate) fn fresh_call_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let run = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    format!("call_{run:x}_{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 #[derive(Default)]
 struct Assembly {
     text: String,
@@ -620,9 +630,9 @@ impl Assembly {
     }
 
     fn done(mut self) -> Completion {
-        for (i, c) in self.calls.iter_mut().enumerate() {
+        for c in &mut self.calls {
             if c.id.is_empty() {
-                c.id = format!("call_{i}");
+                c.id = fresh_call_id();
             }
         }
         self.calls.retain(|c| !c.name.is_empty());
@@ -916,6 +926,33 @@ mod tests {
             vec![ToolCall { id: "c1".into(), name: "read_file".into(), arguments: r#"{"path":"a.rs"}"#.into() }]
         );
         assert_eq!(c.usage, Usage { prompt: 100, cached: 80, completion: 20, reasoning: 0 });
+    }
+
+    #[tokio::test]
+    async fn calls_named_no_id_take_ids_of_their_own_in_every_completion() {
+        let server = MockServer::start().await;
+        let body = sse(&[
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"grep","arguments":"{}"}},{"index":1,"function":{"name":"edit_file","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            "[DONE]",
+        ]);
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200).insert_header("content-type", "text/event-stream").set_body_string(body),
+            )
+            .mount(&server)
+            .await;
+        let req = Request { model: "qwen".into(), messages: vec![Message::user("hi")], ..Default::default() };
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let c = gateway(&server).complete(&req, &mut Collect::default()).await.expect("completes");
+            ids.extend(c.message.tool_calls.into_iter().map(|t| t.id));
+        }
+        // Two completions' first and second calls: four ids, none the same as another.
+        assert_eq!(ids.len(), 4);
+        assert!(ids.iter().all(|id| !id.is_empty()));
+        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 4, "{ids:?}");
     }
 
     #[test]

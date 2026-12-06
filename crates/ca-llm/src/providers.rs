@@ -489,7 +489,7 @@ impl AnthropicStream {
             Some("content_block_start") if e["content_block"]["type"] == "tool_use" => {
                 let b = &e["content_block"];
                 self.call_at.insert(e["index"].as_u64().unwrap_or(0), self.calls.len());
-                let id = b["id"].as_str().map(str::to_string).unwrap_or_else(|| format!("call_{}", self.calls.len()));
+                let id = b["id"].as_str().map(str::to_string).unwrap_or_else(crate::gateway::fresh_call_id);
                 self.calls.push((id, b["name"].as_str().unwrap_or("").to_string(), String::new()));
             }
             Some("content_block_delta") => {

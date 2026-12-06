@@ -555,7 +555,7 @@ impl Agent {
                     self.gateway.complete(&request, &mut sink).await
                 }
             };
-            let c = match answered {
+            let mut c = match answered {
                 // llama.cpp's cache, shared by the requests it runs at once, was full (others filled it): asked
                 // again after two seconds as it is, compacted only if refused again.
                 Err(LlmError::ContextOverflow { overflow, .. }) if overflow.shared_cache && !shared_waited => {
@@ -603,6 +603,7 @@ impl Agent {
             } + c.usage.completion;
             events.step_window(used, self.window.size, self.window.compact_at);
             events.step_end();
+            own_ids(&self.history, &mut c.message.tool_calls);
             let calls = c.message.tool_calls.clone();
             let finish = c.finish;
             let words = c.message.content.clone();
@@ -1774,6 +1775,24 @@ fn fallback_summary(older: &[Message], notes: &[bool]) -> String {
     s
 }
 
+/// Gives each of a step's calls an id no other call in the thread has: a model may number each answer's calls from
+/// the same start, and a call refused before it runs is told to the faces, and kept, by its id alone, so an id used
+/// again would name the earlier call. One used again is told apart by a number after it.
+fn own_ids(history: &[Message], calls: &mut [ToolCall]) {
+    let mut taken: std::collections::HashSet<String> =
+        history.iter().flat_map(|m| m.tool_calls.iter().map(|t| t.id.clone())).collect();
+    for c in calls {
+        if taken.contains(&c.id) {
+            let mut n = 2;
+            while taken.contains(&format!("{}-{n}", c.id)) {
+                n += 1;
+            }
+            c.id = format!("{}-{n}", c.id);
+        }
+        taken.insert(c.id.clone());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1891,6 +1910,30 @@ mod tests {
         assert!(content.contains("the answer is 42"), "{content}");
         assert!(content.contains("Read → read_file"), "{content}");
         assert_eq!(second["messages"][0]["content"], "sys");
+    }
+
+    #[tokio::test]
+    async fn a_call_id_used_again_is_a_call_of_its_own() {
+        // The model numbers each answer's calls from the same id: the second read is told apart from the first, and
+        // each result answers its own call.
+        let read = call("read_file", r#"{"path": "notes.txt"}"#);
+        let (_s, mut a, _d, seen) = agent(vec![read.clone(), read, say("It is 42.", "stop")], Mode::Ask).await;
+        a.turn("what is the answer?", &mut Quiet).await.expect("turn");
+        let ids: Vec<String> = a.history.iter().flat_map(|m| m.tool_calls.iter().map(|t| t.id.clone())).collect();
+        assert_eq!(ids, ["c-read_file", "c-read_file-2"]);
+        let answered: Vec<&str> = a.history.iter().filter_map(|m| m.tool_call_id.as_deref()).collect();
+        assert_eq!(answered, ["c-read_file", "c-read_file-2"]);
+        let third = &seen.lock().expect("lock")[2];
+        let asked: Vec<&Value> = third["messages"].as_array().expect("messages").iter().collect();
+        let said = |m: &&Value| m["tool_calls"].as_array().map(|t| t[0]["id"].clone());
+        assert_eq!(asked.iter().filter_map(said).collect::<Vec<_>>(), ["c-read_file", "c-read_file-2"]);
+        // Within one answer too.
+        let mut two = vec![
+            ToolCall { id: "x".into(), name: "a".into(), arguments: "{}".into() },
+            ToolCall { id: "x".into(), name: "b".into(), arguments: "{}".into() },
+        ];
+        own_ids(&[], &mut two);
+        assert_eq!(two.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["x", "x-2"]);
     }
 
     #[tokio::test]
