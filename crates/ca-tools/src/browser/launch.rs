@@ -24,9 +24,16 @@ const DEVTOOLS: &str = "--remote-debugging-pipe";
 const DEVTOOLS: &str = "--remote-debugging-port=0";
 
 /// Whether a flag of the person's would open the DevTools another way (a port, an address other programs reach):
-/// left out, since the browser runs as the person outside the commands' sandbox.
+/// left out, since the browser runs as the person outside the commands' sandbox. Chromium takes a switch after
+/// `--` or `-` (and `/` on Windows), in any case.
 fn opens_devtools(flag: &str) -> bool {
-    flag.starts_with("--remote-debugging-")
+    let name = flag.trim();
+    let name = name
+        .strip_prefix("--")
+        .or_else(|| name.strip_prefix('-'))
+        .or_else(|| name.strip_prefix('/').filter(|_| cfg!(windows)))
+        .unwrap_or("");
+    name.get(.."remote-debugging-".len()).is_some_and(|n| n.eq_ignore_ascii_case("remote-debugging-"))
 }
 
 /// The flags every launch has, besides the profile, the port and headless.
@@ -465,8 +472,18 @@ mod tests {
             .map(String::from)
             .to_vec();
         let theirs = args(&c);
-        assert_eq!(theirs.iter().filter(|f| f.starts_with("--remote-debugging-")).collect::<Vec<_>>(), [&a[1]]);
+        assert_eq!(theirs.iter().filter(|f| opens_devtools(f)).collect::<Vec<_>>(), [&a[1]]);
         assert!(theirs.contains(&"--lang=fr".to_string()));
+        // However the switch is written: one dash, another case, and a slash on Windows.
+        for f in ["-remote-debugging-port=9222", "--Remote-Debugging-Port=9222", " -remote-debugging-pipe"] {
+            assert!(opens_devtools(f), "{f}");
+        }
+        assert_eq!(opens_devtools("/remote-debugging-port=9222"), cfg!(windows));
+        for f in ["--lang=fr", "remote-debugging-port=1", "--remote-debugging", "--no-remote-debugging-port"] {
+            assert!(!opens_devtools(f), "{f}");
+        }
+        c.args = ["-remote-debugging-port=9222", "--REMOTE-DEBUGGING-ADDRESS=0.0.0.0"].map(String::from).to_vec();
+        assert_eq!(args(&c).iter().filter(|f| opens_devtools(f)).collect::<Vec<_>>(), [&a[1]]);
         assert!(a.contains(&"--headless=new".to_string()));
         for f in ["--no-first-run", "--disable-sync", "--disable-extensions", "--metrics-recording-only"] {
             assert!(a.contains(&f.to_string()), "{f}");
