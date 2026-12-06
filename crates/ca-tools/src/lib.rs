@@ -5,6 +5,7 @@ pub mod checkpoints;
 pub mod code_index;
 pub mod commits;
 pub mod diagnostics;
+mod edit;
 mod files;
 pub mod formatters;
 pub mod git;
