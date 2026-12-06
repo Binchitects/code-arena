@@ -1310,10 +1310,9 @@ mod tests {
     /// V's IPC with EPERM, where it is written for this machine.
     #[test]
     fn the_safe_filter_checks_the_abi_and_refuses_system_v_ipc() {
-        let Some(bytes) = ipc_filter() else {
-            assert!(!cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))));
-            return;
-        };
+        let written_for = cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")));
+        assert_eq!(ipc_filter().is_some(), written_for);
+        let Some(bytes) = ipc_filter() else { return };
         assert_eq!(bytes.len() % 8, 0);
         let program: Vec<(u16, u8, u8, u32)> = bytes
             .chunks(8)
