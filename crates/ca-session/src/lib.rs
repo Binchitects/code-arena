@@ -1098,20 +1098,55 @@ impl Store {
     }
 
     /// Messages of the folder's sessions that hold every word, or a word starting with it (so a word half typed
-    /// finds: "pars" finds "parser"): (session, seq, a line of the text).
+    /// finds: "pars" finds "parser"): (session, seq, a line of the text), the best match first.
     pub fn search(&self, folder: &str, words: &str, limit: usize) -> Result<Vec<(String, i64, String)>> {
+        self.search_in(folder, words, limit, Scope::All)
+    }
+
+    /// [`Store::search`] in `scope`: the sessions are chosen in the query, so the limit counts only what is wanted (the
+    /// session being worked in, always the newest, cannot fill it and hide the others). The best match (bm25: terms
+    /// that are rarer and a message that is shorter) first, then the newer session, then the earlier message.
+    pub fn search_in(
+        &self,
+        folder: &str,
+        words: &str,
+        limit: usize,
+        scope: Scope<'_>,
+    ) -> Result<Vec<(String, i64, String)>> {
         let query =
             words.split_whitespace().map(|w| format!("\"{}\"*", w.replace('"', ""))).collect::<Vec<_>>().join(" ");
         if query.is_empty() {
             return Ok(vec![]);
         }
-        let mut q = self.db.prepare(
+        let (clause, session) = match scope {
+            Scope::All => ("", ""),
+            Scope::Own(s) => ("AND t.session = ?4", s),
+            Scope::Others(s) => ("AND t.session != ?4", s),
+        };
+        let mut q = self.db.prepare(&format!(
             "SELECT t.session, t.seq, snippet(messages_text, 0, '', '', '…', 12) FROM messages_text t JOIN sessions s ON s.id = t.session
-             WHERE messages_text MATCH ?1 AND s.folder = ?2 ORDER BY s.updated DESC, t.seq LIMIT ?3",
-        )?;
-        let rows = q.query_map(params![query, folder, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+             WHERE messages_text MATCH ?1 AND s.folder = ?2 {clause} ORDER BY bm25(messages_text), s.updated DESC, t.seq LIMIT ?3"
+        ))?;
+        let map = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
+        let rows = if clause.is_empty() {
+            q.query_map(params![query, folder, limit as i64], map)?.collect::<std::result::Result<Vec<_>, _>>()?
+        } else {
+            q.query_map(params![query, folder, limit as i64, session], map)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        Ok(rows)
     }
+}
+
+/// Which sessions a search looks in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope<'a> {
+    /// Every session of the folder.
+    All,
+    /// This session only.
+    Own(&'a str),
+    /// Every session of the folder but this one.
+    Others(&'a str),
 }
 
 fn row_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<Summary> {
@@ -1474,6 +1509,35 @@ mod tests {
         assert_eq!(v.messages[0].content, "question 3");
         // Every message stays for the person.
         assert_eq!(s.page(&id, 10, None).expect("page").messages.len(), 12);
+    }
+
+    #[test]
+    fn a_search_ranks_and_takes_its_limit_after_the_sessions_are_chosen() {
+        let s = Store::in_memory().expect("store");
+        let old = s.create("/w", "m", "ask").expect("old");
+        s.append(&old, &Message::user("parser notes: the parser fails on tabs, tests for the parser pending"), true)
+            .expect("a");
+        s.append(
+            &old,
+            &Message::user("one long message that mentions the parser a single time among a great many other words"),
+            true,
+        )
+        .expect("b");
+        let now = s.create("/w", "m", "ask").expect("now");
+        for i in 0..60 {
+            s.append(&now, &Message::user(format!("parser question {i}")), true).expect("c");
+        }
+        // The newest session fills the limit under the old order; here the others are chosen first.
+        let others = s.search_in("/w", "parser", 50, Scope::Others(&now)).expect("others");
+        assert_eq!(others.len(), 2);
+        assert!(others.iter().all(|h| h.0 == old));
+        assert_eq!(others[0].1, 0, "the shorter message with the word more often is first");
+        assert_eq!(s.search_in("/w", "parser", 50, Scope::Own(&now)).expect("own").len(), 50);
+        assert_eq!(s.search("/w", "parser", 100).expect("all").len(), 62);
+        // Every word is needed, and the message with them closest in a short text comes before a longer one.
+        let both = s.search_in("/w", "parser tabs", 10, Scope::All).expect("both");
+        assert_eq!(both.len(), 1);
+        assert_eq!(both[0].1, 0);
     }
 
     #[test]

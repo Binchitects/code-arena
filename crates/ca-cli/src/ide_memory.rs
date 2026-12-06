@@ -16,7 +16,8 @@
 
 use serde_json::{Value, json};
 
-use crate::ide_ext::{Area, Rule, Shared, kind, send};
+use crate::ide_ext::{Area, Ctx, Rule, Shared, TurnEnd, kind, say, send};
+use crate::session::Prepared;
 
 /// The most characters a memory kept from the view has (the view stops there too).
 const MOST: usize = 500;
@@ -28,9 +29,29 @@ impl Area for Here {
     const MESSAGES: &'static [(&'static str, Rule)] =
         &[("memory", Rule::Turn), ("memory_remember", Rule::Turn), ("memory_forget", Rule::Turn)];
 
+    fn start(sh: &Shared) {
+        follow_setting(sh);
+    }
+
+    /// The model is the turn's: a capture of the turn before ends.
+    async fn before_turn(ctx: &mut Ctx<'_>, _message: &str) {
+        ctx.p.memory.end_capture();
+    }
+
+    /// What the turn taught, kept in `.remember/` in the background, and told in one line.
+    async fn after_turn(ctx: &mut Ctx<'_>, end: &TurnEnd) {
+        if let Some(o) = end.outcome.as_ref().filter(|_| !end.stopped && end.error.is_none()) {
+            let out = ctx.sh.out.clone();
+            capture_after(ctx.p, &end.message, o, move |line| say(&out, &line));
+        }
+    }
+
     fn shared(sh: &Shared, m: &Value) -> bool {
         match kind(m) {
-            "memory" => send(&sh.out, listed(sh, &m["key"])),
+            "memory" => {
+                follow_setting(sh);
+                send(&sh.out, listed(sh, &m["key"]))
+            }
             "memory_remember" => {
                 let (sh, text, project) =
                     (sh.clone(), m["text"].as_str().unwrap_or("").to_string(), m["project"].as_bool());
@@ -61,6 +82,42 @@ impl Area for Here {
         }
         true
     }
+}
+
+/// What the capture is given of a turn that ended: the person's words in it (the message the model was sent, and any
+/// the person added while it ran), the model's last words, the files it wrote and its tool calls.
+fn turn_of(p: &Prepared, message: &str, out: &ca_agent::TurnOutcome) -> ca_memory::auto::Turn {
+    let h = &p.agent.history;
+    let person = |i: usize| h[i].role == ca_llm::Role::User && !p.agent.notes.get(i).copied().unwrap_or(false);
+    let from = (0..h.len()).rev().find(|&i| person(i) && h[i].content == message);
+    let persons = match from {
+        Some(f) => (f..h.len()).filter(|&i| person(i)).map(|i| h[i].content.clone()).collect(),
+        None => vec![message.to_string()],
+    };
+    ca_memory::auto::Turn {
+        persons,
+        answer: out.answer.clone(),
+        wrote: out.wrote.iter().map(|f| p.agent.ctx.workspace.display(f)).collect(),
+        tool_calls: out.tool_calls,
+        window: p.agent.window.size,
+    }
+}
+
+/// Has the memory keep what a turn that ended taught (`ca_memory::auto`), in the background: `said` is told the one
+/// line when something was kept. Never in a one-shot run (`-p`), which does not come here.
+pub fn capture_after(
+    p: &Prepared,
+    message: &str,
+    out: &ca_agent::TurnOutcome,
+    said: impl FnOnce(String) + Send + 'static,
+) {
+    p.memory.capture_later(p.agent.gateway.clone(), p.agent.model.clone(), turn_of(p, message, out), said);
+}
+
+/// What recall reads of `.remember/` follows the setting `memory.project`, as the prompt's part does. The list the view
+/// shows is the memory's own: what Arena answered after the start is in it when the view is next opened.
+fn follow_setting(sh: &Shared) {
+    sh.memory.set_project_memory(sh.settings.bool(&ca_settings::schema::PROJECT_MEMORY));
 }
 
 /// The `memory` reply.

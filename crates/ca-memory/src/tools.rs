@@ -82,12 +82,8 @@ impl Tool for Recall {
         s(a, "query").unwrap_or_default().to_string()
     }
     async fn run(&self, a: Value, _ctx: &Context) -> Output {
-        match self.memory.recall(s(&a, "query").unwrap_or_default(), 6_000).await {
-            Some(note) => {
-                // The memories without the note's heading and its closing bracket.
-                let body = note.split_once('\n').map(|(_, b)| b).unwrap_or(&note);
-                Output::ok(body.strip_suffix(')').unwrap_or(body).to_string())
-            }
+        match self.memory.recall_for_tool(s(&a, "query").unwrap_or_default(), 6_000).await {
+            Some(body) => Output::ok(body),
             None => Output::ok("Nothing remembered bears on that."),
         }
     }
@@ -124,26 +120,16 @@ impl Tool for RememberProject {
         if section.trim().is_empty() || text.trim().is_empty() {
             return Output::error("Give the section and the text.");
         }
-        if text.len() > project::SECTION_CHARS {
-            return Output::error(format!(
-                "A section holds at most {} characters: put details in a topic file.",
-                project::SECTION_CHARS
-            ));
-        }
-        let file = match project::file_of(&self.memory.root, s(&a, "file")) {
-            Ok(f) => f,
+        let project::Prepared { file, after, .. } = match project::prepare(
+            &self.memory.root,
+            s(&a, "file"),
+            section,
+            text,
+            a.get("replace").and_then(Value::as_bool) == Some(true),
+        ) {
+            Ok(p) => p,
             Err(e) => return Output::error(e),
         };
-        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let existing = std::fs::read_to_string(&file).unwrap_or_default();
-        let after =
-            project::keep(&existing, &name, section, text, a.get("replace").and_then(Value::as_bool) == Some(true));
-        if after.len() > project::FILE_CHARS {
-            return Output::error(format!(
-                "{name} would pass {} characters: move details into a topic file.",
-                project::FILE_CHARS
-            ));
-        }
         ctx.checkpoints.before_write(&file, &ctx.owner);
         if let Some(d) = file.parent()
             && let Err(e) = std::fs::create_dir_all(d)

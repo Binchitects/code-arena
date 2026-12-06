@@ -4,22 +4,36 @@
 //! the files on this machine, which go to Arena when it next answers. And the project's own long memory in the
 //! repository (`.remember/`). An Arena that denies the person `feature.memory` gets nothing remembered or recalled.
 
+pub mod auto;
 pub mod keys;
 pub mod local;
 pub mod project;
 mod tools;
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use ca_arena::ArenaClient;
 use ca_arena::memory::{self as am, Import};
 
 pub use tools::tools;
 
-/// How long one call waits for Arena: memory never holds a session's start or a message for long.
+/// How long one call waits for Arena: the model's own `recall` tool, a keep, a forget, the background fetch.
 const LIMIT: Duration = Duration::from_secs(8);
+
+/// How long a session's start waits for Arena (its files going there, and its memories): then it starts from what was
+/// kept last time, and the answer, when it comes, is kept for the next start.
+const LIMIT_START: Duration = Duration::from_secs(2);
+
+/// How long the fetch that goes on after the start gave up waiting may take.
+const LIMIT_BACKGROUND: Duration = Duration::from_secs(30);
+
+/// How long the memory that comes with a person's message waits for Arena.
+const LIMIT_MESSAGE: Duration = Duration::from_millis(1_500);
+
+/// The most of Arena's note a prompt carries.
+pub const NOTE_CHARS: usize = 4_000;
 
 /// What the person, `/memory` and a tool are told when memory is denied.
 pub const DENIED: &str = "Memory is off for you: Arena's admins have not given you feature.memory (Admin → Access). Nothing is remembered or recalled.";
@@ -27,17 +41,44 @@ pub const DENIED: &str = "Memory is off for you: Arena's admins have not given y
 /// How the memories found for a message start (as Arena says them).
 pub const RECALL_HEADING: &str = "(Memories that may matter to this question; use them where they help:";
 
+/// How the sections of `.remember/` found for a message start.
+pub const SECTIONS_HEADING: &str =
+    "(Sections of the project's .remember/ that may matter to this question; read_file one for more:";
+
+/// What the start says when it began from what Arena gave last time.
+pub const CACHED: &str = "memory: cached (Arena did not answer in time; asked again for the next start)";
+
 const MORE: &str = "More is remembered than is shown here: the memories that matter to each message of the person come with it, in Code Arena's note, and recall searches all of memory. Keep what a later session should know with remember.";
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct State {
-    /// Arena answered at the session's start: memory is Arena's for this session.
+    /// Arena answered: memory is Arena's for this session (at the start, or later when it answered late).
     online: bool,
     denied: bool,
-    /// The memories Arena gave at the start (pinned first, newest first): `/memory` numbers them.
+    /// The memories Arena gave (pinned first, newest first), or last time: `/memory` numbers them.
     listed: Vec<am::Memory>,
-    /// What came with earlier messages: not given again.
+    /// What came with earlier messages (Arena's ids): not given again.
     given: Vec<String>,
+    /// The files' lines and the sections of `.remember/` given: not given again.
+    given_text: Vec<String>,
+    /// The project's `.remember/` is read (the setting `memory.project`).
+    project: bool,
+    /// How long the last per-message recall took.
+    took: Option<Duration>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            online: false,
+            denied: false,
+            listed: Vec::new(),
+            given: Vec::new(),
+            given_text: Vec::new(),
+            project: true,
+            took: None,
+        }
+    }
 }
 
 /// One memory as the IDE lists it.
@@ -53,13 +94,41 @@ pub struct Item {
     pub own: bool,
 }
 
+/// Who asks for memory: a person's message (Arena is asked when it is worth it; a short message finds only what holds all
+/// its words in the files) or the model's own tool (asks all).
+enum Ask {
+    Message { asks: bool },
+    Tool,
+}
+
+/// What Arena answered to the start's question.
+enum Fetched {
+    Fresh { note: Option<String>, in_note: Vec<String> },
+    Denied,
+    Failed,
+}
+
 pub struct Memory {
     arena: Option<ArenaClient>,
     pub project_key: String,
     pub files: local::Files,
     /// The repository's root, where `.remember/` is.
     pub root: PathBuf,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
+    /// The capture after the last turn, while it runs (`auto`).
+    capture: Mutex<Option<tokio::task::AbortHandle>>,
+}
+
+/// Arena's note as the prompt carries it: at most [`NOTE_CHARS`], cut on a line, with where the rest is.
+pub fn capped(note: &str) -> String {
+    if note.len() <= NOTE_CHARS {
+        return note.to_string();
+    }
+    format!(
+        "{}\n[… Arena's note goes on ({} characters): recall searches all of memory.]",
+        project::cut_lines(note, NOTE_CHARS),
+        note.len()
+    )
 }
 
 impl Memory {
@@ -70,7 +139,8 @@ impl Memory {
             project_key: keys::project_key(&root),
             files: local::Files::new(config, data, home, &root),
             root,
-            state: Mutex::new(State::default()),
+            state: Arc::new(Mutex::new(State::default())),
+            capture: Mutex::new(None),
         }
     }
 
@@ -85,56 +155,77 @@ impl Memory {
         self.state.lock().map(|s| s.denied).unwrap_or(false)
     }
 
+    /// Whether the project's `.remember/` is on (the setting `memory.project`).
+    pub fn project_memory(&self) -> bool {
+        self.state.lock().map(|s| s.project).unwrap_or(false)
+    }
+
     pub fn online(&self) -> bool {
         self.state.lock().map(|s| s.online).unwrap_or(false)
+    }
+
+    /// Whether the project's `.remember/` is read by recall (the setting `memory.project`; on until said otherwise).
+    pub fn set_project_memory(&self, on: bool) {
+        if let Ok(mut s) = self.state.lock() {
+            s.project = on;
+        }
+    }
+
+    /// How long the last per-message recall took (to measure what memory costs a message).
+    pub fn last_recall_took(&self) -> Option<Duration> {
+        self.state.lock().ok().and_then(|s| s.took)
     }
 
     pub fn arena(&self) -> Option<&ArenaClient> {
         self.arena.as_ref()
     }
 
-    /// The prompt's memory for this session. With Arena: the files on this machine first go to it (once), then its block
-    /// for this project, kept here too for a session without Arena. Without: the files, and the block kept last time.
-    /// `say` tells the person what happened (the files went to Arena).
+    /// The prompt's memory for this session. With Arena: the files on this machine go to it (once) and its block for
+    /// this project is asked for together, for two seconds at most; Arena slow or out of reach, the session starts at
+    /// once from the block kept last time (`say` says so), and the answer, when it comes, is kept for the next start.
+    /// Without: the files, and the block kept last time. `say` tells the person what happened.
     pub async fn start(&self, say: &dyn Fn(String)) -> String {
         if self.denied() {
             return String::new();
         }
-        if let Some(arena) = &self.arena {
-            self.import(arena, say).await;
-            match tokio::time::timeout(LIMIT, arena.memories(Some(&self.project_key))).await {
-                Ok(Ok(list)) => {
-                    let note = list.note.clone().filter(|n| !n.trim().is_empty());
-                    if let Some(d) = self.files.cache.parent() {
-                        let _ = std::fs::create_dir_all(d);
-                    }
-                    let _ = std::fs::write(&self.files.cache, serde_json::json!({"note": note}).to_string());
-                    if let Ok(mut s) = self.state.lock() {
-                        s.online = true;
-                        s.given = list.in_note.clone();
-                        s.listed = list.memories;
-                    }
-                    return note.map(|n| format!("\n# Memory\n\n{n}\n\n{MORE}\n")).unwrap_or_default();
+        let Some(arena) = self.arena.clone() else {
+            return self.offline(say, false);
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(fetch(arena.clone(), self.project_key.clone(), self.files.cache.clone(), self.state.clone(), tx));
+        // Each waits its own 2 s: a slow import does not lose a list that came.
+        let (_, got) = tokio::join!(
+            tokio::time::timeout(LIMIT_START, self.import(&arena, say)),
+            tokio::time::timeout(LIMIT_START, rx)
+        );
+        match got {
+            Ok(Ok(Fetched::Fresh { note, in_note })) => {
+                if let Ok(mut s) = self.state.lock() {
+                    s.given = in_note;
                 }
-                Ok(Err(e)) if am::denied(&e) => {
-                    self.deny();
-                    return String::new();
-                }
-                _ => {}
+                note.map(|n| format!("\n# Memory\n\n{}\n\n{MORE}\n", capped(&n))).unwrap_or_default()
             }
+            Ok(Ok(Fetched::Denied)) => String::new(),
+            Ok(Ok(Fetched::Failed) | Err(_)) | Err(_) => self.offline(say, true),
         }
-        self.offline()
     }
 
-    fn offline(&self) -> String {
-        let kept = std::fs::read_to_string(&self.files.cache)
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v["note"].as_str().map(str::to_string))
-            .filter(|n| !n.is_empty());
+    /// The prompt from what is on this machine: the files, and Arena's block as it last gave it (and its list, for
+    /// `/memory`). `asked`: Arena was asked and did not answer in time.
+    fn offline(&self, say: &dyn Fn(String), asked: bool) -> String {
+        let kept = local::Cache::read(&self.files.cache);
+        if let Ok(mut s) = self.state.lock()
+            && !s.online
+        {
+            s.listed = kept.memories.clone();
+            s.given = kept.in_note.clone();
+        }
         let mut p = self.files.for_prompt();
-        if let Some(k) = kept {
-            p.push_str(&format!("\n# Memory (as Arena last gave it)\n\n{k}\n"));
+        if let Some(k) = &kept.note {
+            if asked {
+                say(CACHED.into());
+            }
+            p.push_str(&format!("\n# Memory (as Arena last gave it)\n\n{}\n", capped(k)));
         }
         p
     }
@@ -164,8 +255,8 @@ impl Memory {
         }
     }
 
-    /// Keeps a memory: in Arena when it answered at the start, else in the files (they go to Arena next time). Gives
-    /// whether it was new, and where it went.
+    /// Keeps a memory: in Arena when it answered, else in the files (they go to Arena at the next start), and so when
+    /// Arena fails to take it. Gives whether it was new, and where it went.
     pub async fn remember(&self, person: bool, text: &str, kind: &str) -> Result<(bool, String), String> {
         if self.denied() {
             return Err(DENIED.into());
@@ -175,12 +266,13 @@ impl Memory {
             return Err("Say what to remember.".into());
         }
         let place = if person { "for every project" } else { "for this project" };
+        let mut left = "(on this machine: it goes to Arena when Code Arena next reaches it)";
         if self.online()
             && let Some(arena) = &self.arena
         {
             let project = (!person).then_some(self.project_key.as_str());
             let scope = if person { "person" } else { "project" };
-            return match tokio::time::timeout(LIMIT, arena.keep_memory(text, scope, kind, project)).await {
+            match tokio::time::timeout(LIMIT, arena.keep_memory(text, scope, kind, project)).await {
                 Ok(Ok(kept)) => {
                     let new = self.state.lock().map(|s| s.listed.iter().all(|m| m.id != kept.id)).unwrap_or(true);
                     if let Ok(mut s) = self.state.lock()
@@ -188,121 +280,278 @@ impl Memory {
                     {
                         s.listed.insert(0, kept);
                     }
-                    Ok((new, format!("{place}, in Arena")))
+                    return Ok((new, format!("{place}, in Arena")));
                 }
-                Ok(Err(e)) => Err(e.to_string()),
-                Err(_) => Err("Arena did not answer in time: try again.".into()),
-            };
+                Ok(Err(e)) if am::denied(&e) => {
+                    self.deny();
+                    return Err(DENIED.into());
+                }
+                // A flaky Arena loses nothing: the file keeps it, and Arena takes it at the next start.
+                Ok(Err(_)) => {
+                    left = "(on this machine: Arena did not take it, it goes there when Code Arena next reaches it)"
+                }
+                Err(_) => {
+                    left =
+                        "(on this machine: Arena did not answer in time, it goes there when Code Arena next reaches it)"
+                }
+            }
         }
         let added = self.files.add(person, text).map_err(|e| e.to_string())?;
-        Ok((added, format!("{place} (on this machine: it goes to Arena when Code Arena next reaches it)")))
+        Ok((added, format!("{place} {left}")))
     }
 
-    /// The memories that matter to a question, not given already: Arena's recall when it answered at the start, else
-    /// the files' lines sharing its words. `None` when nothing matters.
+    /// The memories that matter to a person's message, not given already: Arena's recall (when it answered and has
+    /// anything), the files' lines sharing its words, and the sections of `.remember/` that bear on it. `None` when the
+    /// message is too short to ask anything of, or nothing matters. Waits for Arena 1.5 s at most.
     pub async fn recall(&self, query: &str, budget: usize) -> Option<String> {
-        if self.denied() || query.trim().is_empty() {
+        self.recall_timed(query, budget).await.0
+    }
+
+    /// [`Memory::recall`], and how long it took.
+    pub async fn recall_timed(&self, query: &str, budget: usize) -> (Option<String>, Duration) {
+        let started = Instant::now();
+        let notes = self.notes(query, budget, LIMIT_MESSAGE, Ask::Message { asks: worth_asking(query) }).await;
+        let took = started.elapsed();
+        if let Ok(mut s) = self.state.lock() {
+            s.took = Some(took);
+        }
+        ((!notes.is_empty()).then(|| notes.join("\n")), took)
+    }
+
+    /// What the model's `recall` tool finds: asked of Arena for up to 8 s, whatever the question's length.
+    pub(crate) async fn recall_for_tool(&self, query: &str, budget: usize) -> Option<String> {
+        if query.trim().is_empty() {
             return None;
         }
-        let besides: Vec<String> = self.state.lock().map(|s| s.given.clone()).unwrap_or_default();
-        if self.online()
+        let notes = self.notes(query, budget, LIMIT, Ask::Tool).await;
+        // The memories without the notes' headings and their closing brackets.
+        let body: Vec<String> = notes
+            .iter()
+            .map(|n| {
+                let b = n.split_once('\n').map(|(_, b)| b).unwrap_or(n);
+                b.strip_suffix(')').unwrap_or(b).to_string()
+            })
+            .collect();
+        (!body.is_empty()).then(|| body.join("\n"))
+    }
+
+    async fn notes(&self, query: &str, budget: usize, limit: Duration, ask: Ask) -> Vec<String> {
+        let (always, asks) = match ask {
+            Ask::Tool => (true, true),
+            Ask::Message { asks } => (false, asks),
+        };
+        let (denied, online, empty, besides, besides_text, project) = match self.state.lock() {
+            Ok(s) => (
+                s.denied,
+                s.online,
+                s.listed.is_empty() && s.given.is_empty(),
+                s.given.clone(),
+                s.given_text.clone(),
+                s.project,
+            ),
+            Err(_) => return Vec::new(),
+        };
+        if denied {
+            return Vec::new();
+        }
+        let mut notes: Vec<String> = Vec::new();
+        let mut used = 0;
+        // Arena has nothing to find when the session started with no memory and none came since.
+        if online
+            && asks
+            && (always || !empty)
             && let Some(arena) = &self.arena
+            && let Ok(Ok(found)) =
+                tokio::time::timeout(limit, arena.recall(query, Some(&self.project_key), &besides, budget)).await
         {
-            let r = tokio::time::timeout(LIMIT, arena.recall(query, Some(&self.project_key), &besides, budget)).await;
-            let found = r.ok()?.ok()?;
             if let Ok(mut s) = self.state.lock() {
                 s.given.extend(found.memories.iter().map(|m| m.id.clone()));
             }
-            return found.note.filter(|n| !n.trim().is_empty());
+            if let Some(n) = found.note.filter(|n| !n.trim().is_empty()) {
+                used += n.len();
+                notes.push(n);
+            }
         }
-        let found = self.files.find(query, &besides, 10);
-        if found.is_empty() {
-            return None;
+        let lines = self.files.find(query, &besides_text, 5, !asks);
+        if !lines.is_empty() {
+            let note = format!("{RECALL_HEADING}{})", lines.iter().map(|f| format!("\n- {f}")).collect::<String>());
+            used += note.len();
+            notes.push(note);
+            if let Ok(mut s) = self.state.lock() {
+                s.given_text.extend(lines);
+            }
         }
-        if let Ok(mut s) = self.state.lock() {
-            s.given.extend(found.iter().cloned());
+        if project {
+            let folder = self.root.join(project::FOLDER);
+            let whole = std::fs::metadata(folder.join(project::MAIN))
+                .map(|m| m.len() as usize <= project::PROMPT_CHARS)
+                .unwrap_or(false);
+            let mut sections = local::search_sections(&folder, whole, query, &besides_text, 3, !asks);
+            // What fits the budget besides the rest.
+            let mut room = budget.saturating_sub(used + SECTIONS_HEADING.len() + 2);
+            sections.retain(|s| {
+                let fits = s.len() + 3 <= room;
+                if fits {
+                    room -= s.len() + 3;
+                }
+                fits
+            });
+            if !sections.is_empty() {
+                notes.push(format!(
+                    "{SECTIONS_HEADING}{})",
+                    sections.iter().map(|f| format!("\n- {f}")).collect::<String>()
+                ));
+                if let Ok(mut s) = self.state.lock() {
+                    s.given_text.extend(sections);
+                }
+            }
         }
-        Some(format!("{RECALL_HEADING}{})", found.iter().map(|f| format!("\n- {f}")).collect::<String>()))
+        notes
     }
 
-    /// What `/memory` lists: Arena's as the session started (with ids), or the files'.
-    pub fn listed(&self) -> Vec<(Option<String>, String, String)> {
-        if self.online() {
-            return self
-                .state
-                .lock()
-                .map(|s| s.listed.iter().map(|m| (Some(m.id.clone()), m.scope.clone(), m.text.clone())).collect())
-                .unwrap_or_default();
+    /// What `/memory` lists, in its order: Arena's as it last gave them (this session's, or the last one's when it did
+    /// not answer), then the files' lines Arena has not taken yet.
+    fn entries(&self) -> Vec<(Option<String>, Item)> {
+        let mut out: Vec<(Option<String>, Item)> = self
+            .state
+            .lock()
+            .map(|s| {
+                s.listed
+                    .iter()
+                    .map(|m| {
+                        (
+                            Some(m.id.clone()),
+                            Item {
+                                text: m.text.clone(),
+                                scope: m.scope.clone(),
+                                kind: m.kind.clone(),
+                                pinned: m.pinned,
+                                own: m.mine && m.scope != "company",
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (person, scope) in [(true, "person"), (false, "project")] {
+            for text in self.files.read(person) {
+                if out.iter().any(|(_, i)| i.scope == scope && i.text == text) {
+                    continue;
+                }
+                out.push((None, Item { text, scope: scope.into(), kind: String::new(), pinned: false, own: true }));
+            }
         }
-        let mut out: Vec<(Option<String>, String, String)> =
-            self.files.read(true).into_iter().map(|t| (None, "person".to_string(), t)).collect();
-        out.extend(self.files.read(false).into_iter().map(|t| (None, "project".to_string(), t)));
         out
+    }
+
+    /// What `/memory` lists: with ids for Arena's.
+    pub fn listed(&self) -> Vec<(Option<String>, String, String)> {
+        self.entries().into_iter().map(|(id, i)| (id, i.scope, i.text)).collect()
     }
 
     /// What `/memory` lists, in its order (its numbers are theirs), with what else is known of each: the IDE's
     /// Memory view shows them. The files' lines have no kind, are not pinned and are the person's own.
     pub fn items(&self) -> Vec<Item> {
-        if self.online() {
-            return self
-                .state
-                .lock()
-                .map(|s| {
-                    s.listed
-                        .iter()
-                        .map(|m| Item {
-                            text: m.text.clone(),
-                            scope: m.scope.clone(),
-                            kind: m.kind.clone(),
-                            pinned: m.pinned,
-                            own: m.mine && m.scope != "company",
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-        }
-        self.listed()
-            .into_iter()
-            .map(|(_, scope, text)| Item { text, scope, kind: String::new(), pinned: false, own: true })
-            .collect()
+        self.entries().into_iter().map(|(_, i)| i).collect()
     }
 
-    /// Forgets the memory `/memory` lists at this place (from 1): the one forgotten.
+    /// Forgets the memory `/memory` lists at this place (from 1): the one forgotten. Arena not answering, a memory of
+    /// Arena's is forgotten from the list kept here (it comes back when Arena answers and still has it).
     pub async fn forget(&self, number: usize) -> Result<String, String> {
         let all = self.listed();
         let (id, scope, text) = all
             .get(number.wrapping_sub(1))
             .cloned()
             .ok_or(format!("There is no memory {number}: /memory lists them."))?;
-        match (id, &self.arena) {
-            (Some(id), Some(arena)) => {
-                if scope == "company" {
-                    return Err("That is the company's: only Arena's admins change it.".into());
-                }
-                arena.forget_memory(&id).await.map_err(|e| e.to_string())?;
-                if let Ok(mut s) = self.state.lock() {
-                    s.listed.retain(|m| m.id != id);
+        if let Some(id) = id {
+            if scope == "company" {
+                return Err("That is the company's: only Arena's admins change it.".into());
+            }
+            if let Some(arena) = &self.arena {
+                match tokio::time::timeout(LIMIT, arena.forget_memory(&id)).await {
+                    Ok(Ok(_)) => {}
+                    _ if !self.online() => {}
+                    Ok(Err(e)) => return Err(e.to_string()),
+                    Err(_) => return Err("Arena did not answer in time: try again.".into()),
                 }
             }
-            _ => {
-                let file = if scope == "person" { &self.files.person } else { &self.files.project };
-                let body = std::fs::read_to_string(file).unwrap_or_default();
-                let mut gone = false;
-                let kept: Vec<&str> = body
-                    .lines()
-                    .filter(|l| {
-                        if !gone && l.trim_start().strip_prefix("- ").map(str::trim) == Some(text.as_str()) {
-                            gone = true;
-                            return false;
-                        }
-                        true
-                    })
-                    .collect();
-                std::fs::write(file, kept.join("\n") + "\n").map_err(|e| e.to_string())?;
+            if let Ok(mut s) = self.state.lock() {
+                s.listed.retain(|m| m.id != id);
             }
+            let mut cache = local::Cache::read(&self.files.cache);
+            cache.memories.retain(|m| m.id != id);
+            cache.write(&self.files.cache);
+        } else {
+            let file = if scope == "person" { &self.files.person } else { &self.files.project };
+            let body = std::fs::read_to_string(file).unwrap_or_default();
+            let mut gone = false;
+            let kept: Vec<&str> = body
+                .lines()
+                .filter(|l| {
+                    if !gone && l.trim_start().strip_prefix("- ").map(str::trim) == Some(text.as_str()) {
+                        gone = true;
+                        return false;
+                    }
+                    true
+                })
+                .collect();
+            std::fs::write(file, kept.join("\n") + "\n").map_err(|e| e.to_string())?;
         }
         Ok(text)
     }
+}
+
+/// Whether a message can bear on what is remembered: three words that carry meaning, or a path or an identifier.
+/// "yes", "continue" and "run the tests" cannot, and cost nothing.
+fn worth_asking(query: &str) -> bool {
+    local::words(query).len() >= 3 || query.split_whitespace().any(pathlike)
+}
+
+fn pathlike(token: &str) -> bool {
+    let t = token.trim_matches(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '/' | '.' | '\\' | ':')));
+    if t.chars().count() < 3 {
+        return false;
+    }
+    let inner_dot = t.split('.').filter(|p| !p.is_empty()).count() >= 2 && !t.ends_with('.');
+    t.contains(['/', '\\', '_']) || t.contains("::") || inner_dot || {
+        let mut prev_lower = false;
+        t.chars().any(|c| {
+            let hump = prev_lower && c.is_uppercase();
+            prev_lower = c.is_lowercase();
+            hump
+        })
+    }
+}
+
+/// Asks Arena for the project's memories (up to [`LIMIT`], whatever the start waits), keeps what it gave for the next
+/// start and for this session, and tells the start. Runs on after the start has stopped waiting.
+async fn fetch(
+    arena: ArenaClient,
+    key: String,
+    cache: PathBuf,
+    state: Arc<Mutex<State>>,
+    tx: tokio::sync::oneshot::Sender<Fetched>,
+) {
+    let told = match tokio::time::timeout(LIMIT_BACKGROUND, arena.memories(Some(&key))).await {
+        Ok(Ok(list)) => {
+            let note = list.note.clone().filter(|n| !n.trim().is_empty());
+            local::Cache { note: note.clone(), in_note: list.in_note.clone(), memories: list.memories.clone() }
+                .write(&cache);
+            if let Ok(mut s) = state.lock() {
+                s.online = true;
+                s.listed = list.memories;
+            }
+            Fetched::Fresh { note, in_note: list.in_note }
+        }
+        Ok(Err(e)) if am::denied(&e) => {
+            if let Ok(mut s) = state.lock() {
+                s.denied = true;
+            }
+            Fetched::Denied
+        }
+        _ => Fetched::Failed,
+    };
+    let _ = tx.send(told);
 }
 
 #[cfg(test)]

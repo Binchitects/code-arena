@@ -12,8 +12,8 @@ pub fn tools(store: Arc<Mutex<Store>>, session: String, folder: String) -> Vec<A
     vec![
         Arc::new(ReadResult { store: store.clone(), session: session.clone() }),
         Arc::new(SessionSearch { store: store.clone(), session: session.clone(), folder: folder.clone(), all: false }),
-        Arc::new(SessionRead { store: store.clone(), session }),
-        Arc::new(SessionSearch { store, session: String::new(), folder, all: true }),
+        Arc::new(SessionRead { store: store.clone(), session: session.clone() }),
+        Arc::new(SessionSearch { store, session, folder, all: true }),
     ]
 }
 
@@ -127,14 +127,14 @@ impl Tool for SessionSearch {
     async fn run(&self, args: Value, _ctx: &Context) -> Output {
         let words = args.get("words").and_then(Value::as_str).unwrap_or_default();
         let Ok(store) = self.store.lock() else { return Output::error("The session's store could not be read.") };
-        let hits = match store.search(&self.folder, words, 50) {
+        let scope =
+            if self.all { ca_session::Scope::Others(&self.session) } else { ca_session::Scope::Own(&self.session) };
+        let hits = match store.search_in(&self.folder, words, 20, scope) {
             Ok(h) => h,
             Err(e) => return Output::error(e.to_string()),
         };
         let hits: Vec<String> = hits
             .into_iter()
-            .filter(|(s, _, _)| if self.all { *s != self.session } else { *s == self.session })
-            .take(20)
             .map(
                 |(s, seq, text)| {
                     if self.all { format!("{s} #{}: {text}", seq + 1) } else { format!("#{}: {text}", seq + 1) }
@@ -202,6 +202,42 @@ impl Tool for SessionRead {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_folders_other_sessions_are_found_best_first_whatever_the_current_one_holds() {
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let (old, now) = {
+            let s = store.lock().expect("lock");
+            let old = s.create("/f", "m", "ask").expect("old");
+            s.append(
+                &old,
+                &ca_llm::Message::user("the parser fails on tabs; see the parser notes and the parser tests"),
+                true,
+            )
+            .expect("a");
+            s.append(&old, &ca_llm::Message::user("a long message that mentions the parser once among many other words about lunch and tea and cake and more"), true)
+                .expect("b");
+            let now = s.create("/f", "m", "ask").expect("now");
+            for i in 0..60 {
+                s.append(&now, &ca_llm::Message::user(format!("parser question {i}")), true).expect("c");
+            }
+            (old, now)
+        };
+        let dir = tempfile::tempdir().expect("temp");
+        let ws = ca_workspace::Workspace::open(dir.path(), &[]).expect("ws");
+        let ctx = Context::new(Arc::new(ws), None, std::time::Duration::from_secs(30));
+        let all = tools(store.clone(), now.clone(), "/f".into());
+        let by = |n: &str| all.iter().find(|t| t.def().name == n).expect("tool").clone();
+        let o = by("search_sessions").run(json!({"words": "parser"}), &ctx).await;
+        let lines: Vec<&str> = o.text.lines().collect();
+        assert_eq!(lines.len(), 2, "{}", o.text);
+        assert!(lines.iter().all(|l| l.starts_with(&old)), "{}", o.text);
+        assert!(lines[0].contains("parser fails on tabs"), "the better match is first: {}", o.text);
+        // This session's own search stays in it.
+        let o = by("session_search").run(json!({"words": "parser"}), &ctx).await;
+        assert_eq!(o.text.lines().count(), 20);
+        assert!(o.text.lines().all(|l| l.starts_with('#')));
+    }
 
     #[tokio::test]
     async fn a_page_of_a_kept_result_is_its_whole_lines_within_the_budget_and_where_to_read_on() {

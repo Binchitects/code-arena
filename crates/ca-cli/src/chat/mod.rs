@@ -426,6 +426,8 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         session::begin_turn(&mut p, ui, &message).await;
         // A turn while a goal is worked on takes no more steps than its budget left; any other runs until it ends.
         crate::goals::budget_turn(&mut p);
+        p.memory.end_capture();
+        p.memory.set_project_memory(app.settings.bool(&ca_settings::schema::PROJECT_MEMORY));
         session::before_message(&mut p, &message).await;
         let started = Instant::now();
         let mut progress = Progress::new(ui, true);
@@ -568,6 +570,16 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
             if let Some(next) = p.goals.get().prompt() {
                 p.said_next = Some(next);
             }
+        }
+        // What the turn taught is kept in the background, after the commit and the goal's check (their requests are the
+        // person's to wait for), and said at the next prompt.
+        if let Some(o) = &outcome {
+            let notices = p.notices.clone();
+            crate::ide_memory::capture_after(&p, &message, o, move |line| {
+                if let Ok(mut n) = notices.lock() {
+                    n.push((false, line));
+                }
+            });
         }
         // A line typed as the turn ended waits in the prompt.
         let left: Vec<String> = inbox.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();

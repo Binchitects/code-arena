@@ -774,7 +774,7 @@ async fn arenas_memory_starts_the_session_and_what_matters_comes_with_a_message(
     let home = tempfile::tempdir().expect("home");
     let project = tempfile::tempdir().expect("project");
     let out = code_arena(home.path())
-        .args(["-p", "how do we release?", "-C"])
+        .args(["-p", "how do we release a new version?", "-C"])
         .arg(project.path())
         .env("ARENA_URL", arena.uri())
         .env("ARENA_API_KEY", "sk-test-only")
