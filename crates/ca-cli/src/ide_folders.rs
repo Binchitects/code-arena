@@ -39,8 +39,9 @@
 //!
 //! Each is answered by `workspace_file{key, path, name, folders: [{path, name}], settings, missing, error?}`:
 //! the file open (`path`, `name` its own name without `.code-workspace`; both null when none is), the folders
-//! added (whole paths, each with its name), the file's `settings`, and the folders left out as not there. It is
-//! sent by itself too (with no key) when a session begins with folders left out.
+//! added (whole paths as the window names their files, each with its name), the file's `settings`, and the
+//! folders left out as not there. It is sent by itself too (with no key) when a session begins with folders left
+//! out.
 
 use std::path::{Path, PathBuf};
 
@@ -294,7 +295,7 @@ fn told(ws: &Workspace, kept: &Kept, key: &Value, missing: &[String], error: Opt
         .iter()
         .map(|p| {
             let f = Folder::of(p, named(p));
-            json!({"path": f.path, "name": f.shown()})
+            json!({"path": crate::ide_files::page_path(p), "name": f.shown()})
         })
         .collect();
     let file = ws.file();
@@ -380,15 +381,24 @@ fn add(ctx: &mut Ctx<'_>, data: &Path, path: &str) -> Result<(), String> {
 }
 
 fn remove(ctx: &mut Ctx<'_>, data: &Path, path: &str) -> Result<(), String> {
-    let dir = PathBuf::from(path);
     let mut any = false;
     for w in both(ctx) {
-        any |= w.remove_folder(&dir);
+        if let Some(dir) = added_named(&w, path) {
+            any |= w.remove_folder(&dir);
+        }
     }
     if !any {
         return Err(format!("{path} is not a folder of the workspace."));
     }
     kept_now(ctx, data, kept_of(data, &ctx.p.folder))
+}
+
+/// The folder added to the workspace a face names: as the page names it (`C:/…` on Windows), or whole as it is kept.
+fn added_named(ws: &Workspace, path: &str) -> Option<PathBuf> {
+    let path = path.trim_end_matches('/');
+    ws.folders()
+        .into_iter()
+        .find(|f| f.as_os_str() == path || crate::ide_files::page_path(f).trim_end_matches('/') == path)
 }
 
 fn close(ctx: &mut Ctx<'_>, data: &Path) -> Result<(), String> {
@@ -585,7 +595,13 @@ mod tests {
         assert_eq!(missing, [d.path().join("gone").to_string_lossy().into_owned()]);
         assert_eq!(ws.folders(), std::slice::from_ref(&lib));
         let v = told(&ws, &kept, &json!("k"), &missing, None);
-        assert_eq!(v["folders"], json!([{"path": lib.to_string_lossy(), "name": "Library"}]));
+        // Named as the page names it, and found again by that name (or whole, as it is kept) to be taken out.
+        let page = crate::ide_files::page_path(&lib);
+        assert_eq!(v["folders"], json!([{"path": page, "name": "Library"}]));
+        assert_eq!(added_named(&ws, &page), Some(lib.clone()));
+        assert_eq!(added_named(&ws, &format!("{page}/")), Some(lib.clone()));
+        assert_eq!(added_named(&ws, &lib.to_string_lossy()), Some(lib.clone()));
+        assert_eq!(added_named(&ws, &d.path().join("gone").to_string_lossy()), None);
         assert_eq!(
             (v["key"].as_str(), v["path"].is_null(), v["missing"].as_array().map(Vec::len)),
             (Some("k"), true, Some(1))
