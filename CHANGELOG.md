@@ -390,6 +390,7 @@ Sections used:
 - A safe run on Linux can no longer make System V shared memory, message queues or semaphores (a seccomp filter
   refuses them): a segment stays in memory after every process of the run has let it go, so a run could hold the
   machine's memory past all its limits.
+- A safe run no longer reaches a Unix socket a server bound in a folder it reads by a relative name (`tmp/app.sock`).
 
 ## v0.8.1 (2026-12-04)
 

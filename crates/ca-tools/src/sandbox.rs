@@ -560,7 +560,7 @@ impl Safe {
                     }
                 }
                 // A socket it would see: a read-only mount does not keep a program from connecting to it.
-                for sock in self.seen_sockets(&readable, &bound_sockets()) {
+                for sock in self.seen_sockets(&readable, &bound_sockets(&readable)) {
                     a.extend(["--ro-bind".into(), "/dev/null".into(), s(&sock)]);
                 }
                 // Last, so that nothing hides it (it may be made in Code Arena's own folder, which is hidden).
@@ -709,9 +709,11 @@ pub fn ipc_filter() -> Option<Vec<u8>> {
 
 /// The sockets bound at a path in this machine's network namespace, as `/proc/net/unix` lists them, each where it
 /// really is: a safe run must not connect to one it sees (a project's own Docker or dev server's, a tool's). One bound
-/// after its sandbox is made, or in another network namespace (a container's), is not among them.
+/// by a name relative to its binder's working folder is listed by that name: it is looked for in each of `readable`
+/// (a dev server in the project binding `tmp/app.sock`). One bound after its sandbox is made, or in another network
+/// namespace (a container's), is not among them, nor one bound by a relative name in a folder deeper than those.
 #[cfg(target_os = "linux")]
-fn bound_sockets() -> Vec<PathBuf> {
+fn bound_sockets(readable: &[&PathBuf]) -> Vec<PathBuf> {
     use std::os::unix::fs::FileTypeExt;
     let Ok(text) = std::fs::read_to_string("/proc/net/unix") else { return Vec::new() };
     let mut found: Vec<PathBuf> = Vec::new();
@@ -723,12 +725,18 @@ fn bound_sockets() -> Vec<PathBuf> {
             rest = &rest[rest.find(' ').unwrap_or(rest.len())..];
         }
         let path = rest.trim_start();
-        if !path.starts_with('/') {
+        let places: Vec<PathBuf> = if path.starts_with('/') {
+            vec![PathBuf::from(path)]
+        } else if path.is_empty() || path.starts_with('@') {
             continue;
-        }
-        let Ok(real) = std::fs::canonicalize(path) else { continue };
-        if std::fs::metadata(&real).is_ok_and(|m| m.file_type().is_socket()) {
-            found.push(real);
+        } else {
+            readable.iter().map(|r| r.join(path)).collect()
+        };
+        for place in places {
+            let Ok(real) = std::fs::canonicalize(place) else { continue };
+            if std::fs::metadata(&real).is_ok_and(|m| m.file_type().is_socket()) {
+                found.push(real);
+            }
         }
     }
     found.sort();
@@ -737,7 +745,7 @@ fn bound_sockets() -> Vec<PathBuf> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn bound_sockets() -> Vec<PathBuf> {
+fn bound_sockets(_readable: &[&PathBuf]) -> Vec<PathBuf> {
     Vec::new()
 }
 
@@ -1341,7 +1349,7 @@ mod tests {
             (home.join("proj/run/dev.sock"), home.join(".ssh/agent.sock"), home.join("arena/safe/work/own.sock"));
         let _listening: Vec<std::os::unix::net::UnixListener> =
             [&seen, &hidden, &own].iter().map(|p| std::os::unix::net::UnixListener::bind(p).expect("bind")).collect();
-        assert!(bound_sockets().contains(&seen), "/proc/net/unix lists it");
+        assert!(bound_sockets(&[]).contains(&seen), "/proc/net/unix lists it");
         let safe = Safe::new(
             Kind::Bubblewrap("/usr/bin/bwrap".into()),
             &home.join("arena/safe/work"),
@@ -1361,6 +1369,28 @@ mod tests {
         let covered = a.windows(3).position(|x| x[2] == seen.display().to_string()).expect("covered");
         let read = a.windows(3).position(|x| x[0] == "--ro-bind" && x[2] == home.join("proj").display().to_string());
         assert!(read.is_some_and(|r| r < covered), "after the folder it is in is mounted: {a:?}");
+        // One a server in the project binds by a name relative to its working folder (`run/rel.sock`), which
+        // /proc/net/unix lists by that name: a program does it (Python, where there is one), as this one's working
+        // folder is all its tests'.
+        let rel = home.join("proj/run/rel.sock");
+        let bind = "import socket, time\ns = socket.socket(socket.AF_UNIX)\ns.bind('run/rel.sock')\ns.listen()\nprint('up', flush=True)\ntime.sleep(60)";
+        let server = std::process::Command::new("python3")
+            .current_dir(home.join("proj"))
+            .args(["-c", bind])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .ok();
+        if let Some(mut server) = server {
+            let mut up = String::new();
+            let out = server.stdout.take().expect("its output");
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut up).expect("up");
+            assert_eq!(up.trim(), "up");
+            assert!(bound_sockets(&[&home.join("proj")]).contains(&rel), "looked for in a readable folder");
+            let (_, a) = safe.wrap("python3", &[]);
+            assert!(a.windows(3).any(|x| x[0] == "--ro-bind" && x[2] == rel.display().to_string()), "{a:?}");
+            let _ = server.kill();
+            let _ = server.wait();
+        }
     }
 
     /// What is hidden stays hidden: a readable folder that is a hidden one is not read, and one inside a hidden

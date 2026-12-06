@@ -141,11 +141,14 @@ write what the person can and reach the network. Its result says so, and it asks
 - **What it reads reaches the model.** The project is readable, `.env` files and `.git/config` among them, and
   what a run prints goes to the model and its provider. A secret kept in the project is not hidden.
 - **The project's own code runs.** A safe run imports the project's modules; they run under the same limits.
-- **A Unix socket made after its interpreter started.** Sockets in the folders it reads are covered when the
-  interpreter starts (Linux lists them in `/proc/net/unix`); one a server binds there later, while the interpreter
-  lives, can be connected to until the next interpreter. Sockets in another network namespace (a container's) are
-  not listed, nor covered, where their folder is readable. On macOS the profile denies every network operation,
-  which Apple's sandbox applies to Unix sockets too (not yet tried on a Mac).
+- **A Unix socket made after its interpreter started, or bound by a relative name deeper in.** Sockets in the
+  folders it reads are covered when the interpreter starts (Linux lists them in `/proc/net/unix`); one a server
+  binds there later, while the interpreter lives, can be connected to until the next interpreter. One bound by a
+  name relative to its server's working folder is listed by that name, so it is looked for in each folder the run
+  reads: one bound so in a folder deeper than those (`sockets/app.sock` by a server working in the project's
+  `tmp`) is not covered. Sockets in another network namespace (a container's) are not listed, nor covered, where
+  their folder is readable. On macOS the profile denies every network operation, which Apple's sandbox applies to
+  Unix sockets too (not yet tried on a Mac).
 - **macOS's sandbox is Apple's deprecated `sandbox-exec`, and it is not a boundary yet.** Its profile starts from
   allowing everything and denies the network, writes, the home folders' reads and a few services; it has not been
   tried against attacks on a Mac. LaunchServices and Apple Events stay open, so `open`, `open -a` or `osascript`
