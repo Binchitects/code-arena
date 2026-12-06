@@ -152,6 +152,26 @@ impl Fake {
         }
     }
 
+    /// A page another opened (`window.open`) at this address, already loaded when it is told of: its target.
+    pub fn opened(&self, opener: &str, url: &str) -> String {
+        let target = {
+            let mut s = held(&self.state);
+            s.next += 1;
+            let target = format!("T{}", s.next);
+            s.pages.push(FakePage {
+                target: target.clone(),
+                session: None,
+                url: url.to_string(),
+                history: vec![url.to_string()],
+                at: 0,
+            });
+            target
+        };
+        self.event(json!({"method": "Target.targetCreated", "params": {"targetInfo": {"targetId": target,
+                          "type": "page", "url": url, "openerId": opener}}}));
+        target
+    }
+
     /// The connections closed.
     pub fn close(&self) {
         for c in held(&self.state).clients.drain(..) {

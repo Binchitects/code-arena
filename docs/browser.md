@@ -43,11 +43,13 @@ asked about by that.
 
 A file (`file://`, a path, `view-source:` of one) is opened only inside the folders the workspace allows, as
 `read_file` reads them; a page that a link or a script took to a file outside them is not read, only left. A page
-that is not on the web (a file's, `about:`, `data:`) whose frame (an iframe, an object) shows a file outside them is
-not read either: `browser_snapshot`, `browser_screenshot`, `browser_wait_for`, `browser_eval` and `browser_trace`
-are refused while it does (its frames are looked at before and after each call, and what a refused call made is not
-kept), and `browser_request` does not give such a file whole. A picture, a script or a style sheet that a file page
-loads from outside them is not looked for. An action that opens an alert, a confirm or a prompt says so at once, and
+that is not on the web (a file's, `about:`, `data:`) that loaded a file outside them is not read either, whether as
+a frame (an iframe, an object), a script (a file of `KEY="value"` lines is one, its values the page's globals), a
+picture or a style sheet: every call on it but `browser_navigate` and `browser_close` is refused (its console and
+its requests too), and `browser_pages` leaves out its title, until it goes to another document. Each request the
+page makes is looked at, as are its frames before and after each call that shows it, and what a refused call made is
+not kept. A page another opened (`window.open`) is read only once it went to another document, since what it loaded
+before Code Arena saw it is not known. An action that opens an alert, a confirm or a prompt says so at once, and
 `browser_dialog` answers it.
 
 The page's address is said without what an address names as a secret (a sign-in's `code`, an `#access_token=`, a

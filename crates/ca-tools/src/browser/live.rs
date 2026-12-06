@@ -72,6 +72,20 @@ async fn call(b: &Arc<Browsers>, ctx: &Context, name: &str, args: Value) -> crat
     o
 }
 
+/// The browser the tests drive. None here: they say they were skipped, unless `BROWSER_TESTS_REQUIRED` is set (CI on
+/// macOS and Windows, which have Chrome), where that fails them.
+fn chrome() -> Option<std::path::PathBuf> {
+    let found = find(None);
+    if found.is_none() {
+        assert!(
+            std::env::var("BROWSER_TESTS_REQUIRED").is_err(),
+            "no Chrome, Chromium, Edge or Brave is installed here, and BROWSER_TESTS_REQUIRED is set"
+        );
+        eprintln!("skipped: no Chrome, Chromium, Edge or Brave is installed here");
+    }
+    found
+}
+
 /// The uid a snapshot gives the first line that has these words.
 fn uid(snapshot: &str, words: &str) -> String {
     let line = snapshot.lines().find(|l| l.contains(words)).unwrap_or_else(|| panic!("no {words} in:\n{snapshot}"));
@@ -80,10 +94,7 @@ fn uid(snapshot: &str, words: &str) -> String {
 
 #[tokio::test]
 async fn the_tools_drive_a_real_chrome() {
-    let Some(program) = find(None) else {
-        eprintln!("skipped: no Chrome, Chromium, Edge or Brave is installed here");
-        return;
-    };
+    let Some(program) = chrome() else { return };
     eprintln!("driving {}", program.display());
     let (port, server) = serve().await;
     let home = format!("http://localhost:{port}/");
@@ -221,11 +232,34 @@ async fn the_tools_drive_a_real_chrome() {
     std::fs::write(root.join("framed.html"), format!("<p>framed</p><iframe src=\"../{name}\"></iframe>"))
         .expect("write");
     let framed = url::Url::from_file_path(root.join("framed.html")).expect("url").to_string();
-    call(&b, &ctx, "browser_navigate", json!({"url": framed})).await;
-    let shot = super::tools(&b, None).into_iter().find(|t| t.def().name == "browser_screenshot").expect("tool");
-    let o = shot.run(shot.given(json!({})), &ctx).await;
-    let _ = std::fs::remove_file(&outside);
+    let tool = |n: &str| super::tools(&b, None).into_iter().find(|t| t.def().name == n).expect("tool");
+    let went = tool("browser_navigate").run(tool("browser_navigate").given(json!({"url": framed})), &ctx).await;
+    assert!(went.is_error && went.text.contains("outside the folders"), "{}", went.text);
+    let o = tool("browser_screenshot").run(tool("browser_screenshot").given(json!({})), &ctx).await;
     assert!(o.is_error && o.text.contains("outside the folders"), "{}", o.text);
+    // One that loads it as a script (a file of `KEY="value"` lines is one, its values the page's globals): Chrome
+    // tells of the request, and nothing reads the page.
+    std::fs::write(&outside, "KEY = \"not for the model\"").expect("write");
+    let page = "<p>scripted</p><script src=\"../NAME\"></script><script>document.title = window.KEY</script>";
+    std::fs::write(root.join("scripted.html"), page.replace("NAME", &name)).expect("write");
+    let scripted = url::Url::from_file_path(root.join("scripted.html")).expect("url").to_string();
+    let went = tool("browser_navigate").run(tool("browser_navigate").given(json!({"url": scripted})), &ctx).await;
+    assert!(went.is_error && went.text.contains("outside the folders"), "{}", went.text);
+    let asked = b.held(None).expect("page").1.state().requests.iter().any(|r| r.url.contains(&name));
+    assert!(asked, "Chrome did not tell of the script's request");
+    for n in ["browser_snapshot", "browser_eval", "browser_console", "browser_pages"] {
+        let o = tool(n).run(tool(n).given(json!({"function": "() => window.KEY"})), &ctx).await;
+        assert!(!o.text.contains("not for the model"), "{n}: {}", o.text);
+        assert!(n == "browser_pages" || (o.is_error && o.text.contains("outside the folders")), "{n}: {}", o.text);
+    }
+    // Loaded again, from the browser's cache or not, the script is told of again: the page is still not read.
+    for again in [json!({"action": "reload"}), json!({"url": scripted})] {
+        let went = tool("browser_navigate").run(tool("browser_navigate").given(again.clone()), &ctx).await;
+        assert!(went.is_error && went.text.contains("outside the folders"), "{again}: {}", went.text);
+        let o = tool("browser_snapshot").run(tool("browser_snapshot").given(json!({})), &ctx).await;
+        assert!(o.is_error && !o.text.contains("not for the model"), "{again}: {}", o.text);
+    }
+    let _ = std::fs::remove_file(&outside);
     call(&b, &ctx, "browser_navigate", json!({"url": home})).await;
 
     call(&b, &ctx, "browser_open", json!({"url": format!("{home}two"), "new_page": true})).await;
@@ -268,8 +302,7 @@ async fn frame_at(
 
 #[tokio::test]
 async fn the_cast_goes_on_in_place_of_one_not_drawn_after_a_failed_load_and_back_from_another_site() {
-    if find(None).is_none() {
-        eprintln!("skipped: no Chrome, Chromium, Edge or Brave is installed here");
+    if chrome().is_none() {
         return;
     }
     let (port, server) = serve().await;

@@ -37,6 +37,8 @@ pub use tools::{listed_note, tools};
 
 /// How long one call to the browser may take, unless it says otherwise.
 pub const LIMIT: Duration = Duration::from_secs(15);
+/// How long what the browser said is waited for to be taken into the pages.
+const CATCH_UP: Duration = Duration::from_secs(5);
 
 /// What a tool that only reads says when no page is open.
 pub const NOT_OPEN: &str = "No page is open: open one with browser_open first.";
@@ -260,6 +262,8 @@ pub struct Live {
     chrome: Option<launch::Chrome>,
     common: Arc<Common>,
     reader: tokio::task::JoinHandle<()>,
+    /// The number of the last event taken into the pages.
+    read: watch::Receiver<u64>,
 }
 
 impl Drop for Live {
@@ -281,6 +285,14 @@ impl Live {
     /// The browser's events from now on.
     pub fn events(&self) -> broadcast::Receiver<Arc<Event>> {
         self.cdp.events()
+    }
+
+    /// Whether every event the browser sent before now (before each answer already come) is taken into its pages:
+    /// waited for at most a few seconds.
+    pub async fn caught_up(&self) -> bool {
+        let sent = self.cdp.sent();
+        let mut read = self.read.clone();
+        matches!(tokio::time::timeout(CATCH_UP, read.wait_for(|n| *n >= sent)).await, Ok(Ok(_)))
     }
 
     /// The page of this number.
@@ -424,9 +436,10 @@ impl Browsers {
             }
         };
         let cdp = Arc::new(cdp);
-        let events = cdp.events();
-        let reader = tokio::spawn(read_events(events, cdp.clone(), self.common.clone()));
-        let made = Arc::new(Live { cdp: cdp.clone(), chrome, common: self.common.clone(), reader });
+        let (events, before) = cdp.feed();
+        let (read, read_rx) = watch::channel(before);
+        let reader = tokio::spawn(read_events(events, read, cdp.clone(), self.common.clone()));
+        let made = Arc::new(Live { cdp: cdp.clone(), chrome, common: self.common.clone(), reader, read: read_rx });
         cdp.call(None, "Target.setDiscoverTargets", json!({"discover": true}), LIMIT).await?;
         // A page writes no file: a download would go outside the workspace (the person's own downloads folder).
         cdp.call(None, "Browser.setDownloadBehavior", json!({"behavior": "deny"}), LIMIT).await?;
@@ -440,7 +453,7 @@ impl Browsers {
             Some(t) => t,
             None => (create(&cdp, "about:blank").await?, "about:blank".to_string()),
         };
-        let n = attach(&cdp, &self.common, &target, &url).await?;
+        let n = attach(&cdp, &self.common, &target, &url, false).await?;
         lock(&self.common.held).current = Some(n);
         self.common.refresh(true);
         *live = Some(made.clone());
@@ -468,7 +481,7 @@ impl Browsers {
     pub async fn new_page(&self, url: &str) -> Result<(Arc<Live>, Arc<Page>), String> {
         let live = self.live(true).await?;
         let target = create(&live.cdp, url).await?;
-        let n = attach(&live.cdp, &self.common, &target, url).await?;
+        let n = attach(&live.cdp, &self.common, &target, url, false).await?;
         lock(&self.common.held).current = Some(n);
         self.common.refresh(true);
         let p = live.page(n).ok_or("the new page closed at once")?;
@@ -561,13 +574,16 @@ async fn create(cdp: &Cdp, url: &str) -> Result<String, String> {
 }
 
 /// A page target attached to, its events turned on, and kept by its number.
-async fn attach(cdp: &Cdp, common: &Common, target: &str, url: &str) -> Result<u64, String> {
+/// A page attached to, and its events asked for. `opened`: a page another opened, which may have loaded before it
+/// was attached to; so may one that is not blank.
+async fn attach(cdp: &Cdp, common: &Common, target: &str, url: &str, opened: bool) -> Result<u64, String> {
     if let Some(n) = lock(&common.held).pages.iter().find(|(_, p)| p.target == target).map(|(n, _)| *n) {
         return Ok(n);
     }
     let r = cdp.call(None, "Target.attachToTarget", json!({"targetId": target, "flatten": true}), LIMIT).await?;
     let session = r["sessionId"].as_str().ok_or("the browser gave no session for the page")?.to_string();
     let page = Arc::new(Page::new(target, &session, url));
+    page.state().unseen = opened || !matches!(url, "" | "about:blank");
     let n = {
         let mut h = lock(&common.held);
         h.next += 1;
@@ -575,7 +591,8 @@ async fn attach(cdp: &Cdp, common: &Common, target: &str, url: &str) -> Result<u
         h.pages.push((n, page.clone()));
         n
     };
-    for m in ["Page.enable", "Runtime.enable", "Network.enable", "Log.enable"] {
+    // Its requests first: from its next document on (which Page tells of), every one it makes is seen.
+    for m in ["Network.enable", "Page.enable", "Runtime.enable", "Log.enable"] {
         cdp.call(Some(&session), m, json!({}), LIMIT).await?;
     }
     Ok(n)
@@ -594,62 +611,62 @@ fn forget(common: &Common, target: &str) {
     common.refresh(true);
 }
 
-/// What the browser says, taken into its pages as it comes. A page opened by another (`window.open`, a link's
-/// new tab) is attached to and listed.
-async fn read_events(mut events: broadcast::Receiver<Arc<Event>>, cdp: Arc<Cdp>, common: Arc<Common>) {
-    loop {
-        let e = match events.recv().await {
-            Ok(e) => e,
-            Err(broadcast::error::RecvError::Lagged(n)) => {
-                for (_, p) in lock(&common.held).pages.iter() {
-                    p.state().missed += n;
-                }
-                continue;
-            }
-            Err(broadcast::error::RecvError::Closed) => break,
-        };
-        let p = &e.params;
-        match (e.method.as_str(), &e.session) {
-            ("Target.targetInfoChanged", None) => {
-                let info = &p["targetInfo"];
-                if let Some(page) = common.page_of_target(info["targetId"].as_str().unwrap_or("")) {
-                    let mut s = page.state();
-                    s.title = info["title"].as_str().unwrap_or("").to_string();
-                    if let Some(u) = info["url"].as_str().filter(|u| !u.is_empty()) {
-                        s.url = u.to_string();
-                    }
-                }
-                common.refresh(true);
-            }
-            ("Target.targetDestroyed", None) | ("Target.detachedFromTarget", None) => {
-                if let Some(t) = p["targetId"].as_str() {
-                    forget(&common, t);
+/// What the browser says, taken into its pages as it comes (every event: none is missed), and `read` told the
+/// number of each once it is. A page opened by another (`window.open`, a link's new tab) is attached to and listed.
+async fn read_events(
+    mut events: tokio::sync::mpsc::UnboundedReceiver<Arc<Event>>,
+    read: watch::Sender<u64>,
+    cdp: Arc<Cdp>,
+    common: Arc<Common>,
+) {
+    while let Some(e) = events.recv().await {
+        take_event(&e, &cdp, &common);
+        read.send_replace(e.seq);
+    }
+}
+
+fn take_event(e: &Event, cdp: &Arc<Cdp>, common: &Arc<Common>) {
+    let p = &e.params;
+    match (e.method.as_str(), &e.session) {
+        ("Target.targetInfoChanged", None) => {
+            let info = &p["targetInfo"];
+            if let Some(page) = common.page_of_target(info["targetId"].as_str().unwrap_or("")) {
+                let mut s = page.state();
+                s.title = info["title"].as_str().unwrap_or("").to_string();
+                if let Some(u) = info["url"].as_str().filter(|u| !u.is_empty()) {
+                    s.url = u.to_string();
                 }
             }
-            ("Target.targetCreated", None)
-                if p["targetInfo"]["type"] == "page" && p["targetInfo"]["openerId"].is_string() =>
-            {
-                let (target, url) = (
-                    p["targetInfo"]["targetId"].as_str().unwrap_or("").to_string(),
-                    p["targetInfo"]["url"].as_str().unwrap_or("").to_string(),
-                );
-                let (cdp, common) = (cdp.clone(), common.clone());
-                tokio::spawn(async move {
-                    if attach(&cdp, &common, &target, &url).await.is_ok() {
-                        common.refresh(true);
-                    }
-                });
-            }
-            (method, Some(session)) => {
-                if let Some(page) = common.page_of_session(session) {
-                    let shown = page.state().take(method, p);
-                    if shown {
-                        common.refresh(true);
-                    }
-                }
-            }
-            _ => {}
+            common.refresh(true);
         }
+        ("Target.targetDestroyed", None) | ("Target.detachedFromTarget", None) => {
+            if let Some(t) = p["targetId"].as_str() {
+                forget(common, t);
+            }
+        }
+        ("Target.targetCreated", None)
+            if p["targetInfo"]["type"] == "page" && p["targetInfo"]["openerId"].is_string() =>
+        {
+            let (target, url) = (
+                p["targetInfo"]["targetId"].as_str().unwrap_or("").to_string(),
+                p["targetInfo"]["url"].as_str().unwrap_or("").to_string(),
+            );
+            let (cdp, common) = (cdp.clone(), common.clone());
+            tokio::spawn(async move {
+                if attach(&cdp, &common, &target, &url, true).await.is_ok() {
+                    common.refresh(true);
+                }
+            });
+        }
+        (method, Some(session)) => {
+            if let Some(page) = common.page_of_session(session) {
+                let shown = page.state().take(method, p);
+                if shown {
+                    common.refresh(true);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
