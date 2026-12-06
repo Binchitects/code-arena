@@ -276,7 +276,9 @@ impl Chrome {
         std::os::unix::process::CommandExt::process_group(&mut std_cmd, 0);
         ca_pty::end_with_parent(&mut std_cmd);
         // Its DevTools: it reads the commands from its 3 and writes its answers to its 4. Every end is closed on exec
-        // in any other program this one starts; its two are closed here once it has them, so its end is seen.
+        // in any other program this one starts, made so with the pipe on Linux (`pipe2`); on macOS, which has no
+        // `pipe2`, std makes it so just after, and a program another thread starts in that instant holds the ends.
+        // Its two are closed here once it has them, so its end is seen.
         #[cfg(unix)]
         let (cdp, its_ends) = {
             use std::os::fd::AsRawFd;

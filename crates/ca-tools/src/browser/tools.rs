@@ -442,6 +442,12 @@ fn file_inside(url: &str, ctx: &Context) -> Result<(), String> {
     }
 }
 
+/// The folders the workspace allows as [`file_inside`] judges by them now (one added or taken out since included),
+/// named: what a browser's pages loaded is looked at once by each set of folders that reads it.
+fn folders(ctx: &Context) -> String {
+    format!("{:?}", ctx.workspace.allowed())
+}
+
 /// Where the tools keep what they make: `.code-arena/media`, where the IDE shows it.
 fn media_dir(ctx: &Context) -> PathBuf {
     let ws = &ctx.workspace;
@@ -869,7 +875,7 @@ async fn browser_inside(live: &Live, ctx: &Context) -> Result<(), String> {
     if !live.caught_up().await {
         return Err(LOADS_UNREAD.into());
     }
-    live.marked(|f| file_inside(f, ctx))
+    live.marked(&folders(ctx), |f| file_inside(f, ctx))
 }
 
 /// Refused when the page is not read ([`Live::readable`]): nothing of the browser is, as one of its pages loaded a
@@ -879,7 +885,7 @@ async fn loaded_inside(live: &Live, page: &Page, ctx: &Context) -> Result<(), St
     if !live.caught_up().await {
         return Err(LOADS_UNREAD.into());
     }
-    live.readable(page, |f| file_inside(f, ctx))
+    live.readable(&folders(ctx), page, |f| file_inside(f, ctx))
 }
 
 async fn navigate(b: &Browsers, live: &Live, page: &Page, args: &Value, ctx: &Context) -> Result<String, String> {
@@ -2321,6 +2327,104 @@ mod tests {
         let o = call(&b, &ctx, "browser_snapshot", json!({})).await;
         assert!(o.is_error && o.text.contains("share their storage"), "{o:?}");
         // A web page is.
+        let o = call(&b, &ctx, "browser_open", json!({"url": "https://example.com/", "new_page": true})).await;
+        assert!(!o.is_error, "{o:?}");
+        assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);
+    }
+
+    #[tokio::test]
+    async fn a_file_pages_popup_is_judged_by_the_address_its_opener_had_when_it_opened_it() {
+        let (fake, b, dir, ctx) = with_fake().await;
+        let file = |name: &str| {
+            let f = dir.path().join(name);
+            std::fs::write(&f, "<p>file</p>").expect("write");
+            url::Url::from_file_path(f.canonicalize().expect("real")).expect("url").to_string()
+        };
+        let (first, second) = (file("first.html"), file("second.html"));
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": first})).await.is_error);
+        let opener = fake.session_at(&first).expect("session");
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": second, "new_page": true})).await.is_error);
+        // `window.open('popup.html'); location = 'https://…'`: the opener has gone to the web before the popup is
+        // attached to.
+        fake.hold("Target.attachToTarget");
+        let target = fake.opened("T0", &first.replace("first.html", "popup.html"));
+        fake.event(json!({"method": "Page.frameNavigated", "sessionId": opener,
+                          "params": {"frame": {"id": "F", "url": "https://example.com/"}}}));
+        sync(&b).await;
+        // While the attach is not answered, the file pages are not read already.
+        let o = call(&b, &ctx, "browser_snapshot", json!({})).await;
+        assert!(o.is_error && o.text.contains("share their storage"), "{o:?}");
+        fake.pass("Target.attachToTarget");
+        for _ in 0..500 {
+            if b.of_target(&target).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let popup = b.of_target(&target).expect("attached");
+        let n = b.number_of(&popup).expect("listed");
+        let o = call(&b, &ctx, "browser_select_page", json!({"page": n})).await;
+        assert!(o.text.contains("opened by a page that is not on the web"), "{o:?}");
+        let o = call(&b, &ctx, "browser_snapshot", json!({})).await;
+        assert!(o.is_error && o.text.contains("opened by a page that is not on the web"), "{o:?}");
+        let o = call(&b, &ctx, "browser_select_page", json!({"page": 2})).await;
+        assert!(o.text.contains("share their storage") && !o.text.contains("second.html"), "{o:?}");
+        // The opener is on the web now: it is read.
+        let o = call(&b, &ctx, "browser_select_page", json!({"page": 1})).await;
+        assert!(o.text.starts_with("Page 1 is at https://example.com/"), "{o:?}");
+    }
+
+    #[tokio::test]
+    async fn each_session_sharing_a_browser_judges_what_its_pages_loaded_by_its_own_folders() {
+        let (fake, b, dir, ctx) = with_fake().await;
+        let page = dir.path().join("page.html");
+        std::fs::write(&page, "<img src=\"p.png\">").expect("write");
+        let page = url::Url::from_file_path(page.canonicalize().expect("real")).expect("url").to_string();
+        // Another session in the same folder (the browser is the profile's), which added a folder of its own.
+        let extra = tempfile::tempdir().expect("temp");
+        let mut wide = ctx.clone();
+        wide.workspace = Arc::new(ca_workspace::Workspace::open(ctx.workspace.cwd(), &[]).expect("workspace"));
+        let added = wide.workspace.add_folder(extra.path()).expect("added");
+        std::fs::write(added.join("p.png"), crate::browser::fake::PNG).expect("write");
+        let picture = url::Url::from_file_path(added.join("p.png")).expect("url").to_string();
+        assert!(!call(&b, &wide, "browser_open", json!({"url": page})).await.is_error);
+        let session = fake.session_at(&page).expect("session");
+        fake.event(json!({"method": "Network.requestWillBeSent", "sessionId": session,
+                          "params": {"requestId": "R-p", "type": "Image",
+                                     "request": {"method": "GET", "url": picture, "headers": {}}}}));
+        sync(&b).await;
+        // The picture is the wider session's to read: it reads the page.
+        assert!(!call(&b, &wide, "browser_snapshot", json!({})).await.is_error);
+        // The other has looked at nothing yet: it judges the picture by its own folders, and reads nothing.
+        let o = call(&b, &ctx, "browser_snapshot", json!({})).await;
+        assert!(o.is_error && o.text.contains("outside the folders"), "{o:?}");
+        let o = call(&b, &ctx, "browser_console", json!({})).await;
+        assert!(o.is_error && o.text.contains("outside the folders"), "{o:?}");
+        assert!(!call(&b, &wide, "browser_snapshot", json!({})).await.is_error);
+        // The folder taken out, the wider session looks at every file again.
+        assert!(wide.workspace.remove_folder(&added));
+        let o = call(&b, &wide, "browser_snapshot", json!({})).await;
+        assert!(o.is_error && o.text.contains("outside the folders"), "{o:?}");
+    }
+
+    #[tokio::test]
+    async fn the_storage_file_pages_share_is_cleared_another_way_when_the_first_is_not_taken() {
+        let (fake, b, dir, ctx) = with_fake().await;
+        let page = dir.path().join("page.html");
+        std::fs::write(&page, "<p>page</p>").expect("write");
+        let page = url::Url::from_file_path(page.canonicalize().expect("real")).expect("url").to_string();
+        fake.refuse("Storage.clearDataForOrigin");
+        assert!(!call(&b, &ctx, "browser_open", json!({"url": page})).await.is_error);
+        assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);
+        assert_eq!(
+            fake.of("Storage.clearDataForStorageKey"),
+            [json!({"storageKey": "file:///", "storageTypes": "all"})]
+        );
+        b.shut().await;
+        // Neither taken: no page that is not on the web is read in that browser, a web page is.
+        fake.refuse("Storage.clearDataForStorageKey");
+        let o = call(&b, &ctx, "browser_open", json!({"url": page})).await;
+        assert!(o.is_error && o.text.contains("could not be cleared"), "{o:?}");
         let o = call(&b, &ctx, "browser_open", json!({"url": "https://example.com/", "new_page": true})).await;
         assert!(!o.is_error, "{o:?}");
         assert!(!call(&b, &ctx, "browser_snapshot", json!({})).await.is_error);

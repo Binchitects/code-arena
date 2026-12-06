@@ -73,7 +73,7 @@ async fn call(b: &Arc<Browsers>, ctx: &Context, name: &str, args: Value) -> crat
 }
 
 /// The browser the tests drive. None here: they say they were skipped, unless `BROWSER_TESTS_REQUIRED` is set (CI on
-/// macOS and Windows, which have Chrome), where that fails them.
+/// macOS, Windows and Linux x64, which have Chrome), where that fails them.
 fn chrome() -> Option<std::path::PathBuf> {
     let found = find(None);
     if found.is_none() {
@@ -251,14 +251,25 @@ async fn the_tools_drive_a_real_chrome() {
     let o = call(&b, &ctx, "browser_eval", read.clone()).await;
     assert!(!o.is_error && o.text.contains("kept"), "{}", o.text);
     // What the browser asks as it starts, asked again: that storage is emptied (the browser read it, so it was
-    // there).
+    // there). The first way must be taken; the other, when this Chrome takes it, must empty it too.
     let live = b.running().await.expect("live");
     let session = b.held(None).expect("page").1.session.clone();
-    let clear = json!({"origin": "file://", "storageTypes": "all"});
-    live.cdp.call(Some(&session), "Storage.clearDataForOrigin", clear, super::LIMIT).await.expect("cleared");
+    for (n, (method, key, value)) in super::CLEARS.iter().enumerate() {
+        let store = json!({"function": "() => localStorage.setItem('k', 'kept')"});
+        call(&b, &ctx, "browser_eval", store).await;
+        assert!(call(&b, &ctx, "browser_eval", read.clone()).await.text.contains("kept"));
+        let mut clear = json!({"storageTypes": "all"});
+        clear[*key] = json!(value);
+        let cleared = live.cdp.call(Some(&session), method, clear, super::LIMIT).await;
+        if n == 0 {
+            cleared.expect("cleared");
+        } else if cleared.is_err() {
+            continue;
+        }
+        let o = call(&b, &ctx, "browser_eval", read.clone()).await;
+        assert!(!o.is_error && o.text.contains("null"), "{method}: {}", o.text);
+    }
     drop(live);
-    let o = call(&b, &ctx, "browser_eval", read).await;
-    assert!(!o.is_error && o.text.contains("null"), "{}", o.text);
     // One that loads the file as a script (a file of `KEY="value"` lines is one, its values the page's globals),
     // shows what it read in its title, its console and a request, and goes to another document of the workspace
     // with it in the address: Chrome tells of the request, and nothing of the browser is read.

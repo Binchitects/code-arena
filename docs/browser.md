@@ -18,7 +18,9 @@ The browser runs as you, outside the commands' sandbox (as MCP servers do), so a
 
 On Linux and macOS Code Arena speaks to the browser over a pair of pipes only it holds (`--remote-debugging-pipe`):
 the browser listens on no port, so neither a command in the sandbox nor another program on this machine can drive
-it. On Windows it listens on a port of this machine that Chrome chooses (`--remote-debugging-port=0`), which another
+it. On macOS the pipes are made close-on-exec only just after they are made (the system has no call that does both
+at once), so a program Code Arena starts from another thread in that instant (a command, a hook, a language server)
+would hold them too. On Windows it listens on a port of this machine that Chrome chooses (`--remote-debugging-port=0`), which another
 program running there can reach (Windows has no sandbox for the commands). A flag in `browser.args` that would open
 the DevTools another way (`--remote-debugging-*`) is left out. A page downloads nothing: downloads are refused.
 
@@ -46,15 +48,19 @@ A file (`file://`, a path, `view-source:` of one) is opened only inside the fold
 it there, or it loaded one as a frame, a script (a file of `KEY="value"` lines is one, its values the page's
 globals), a picture or a style sheet), nothing of the browser is read until it is closed: what that file held may
 have gone anywhere in it (the address or title of the document the page went to, its console and requests, its
-`window.name`, a page it opened, the storage file pages share). Every call on a page but `browser_close` is
+`window.name`, a page it opened, the storage file pages share). Sessions in one folder share its browser and may
+allow folders of their own: each looks at every file the browser's pages loaded by its own folders (again from the
+first once one is added or taken out), and only one that does not allow such a file stops reading. Every call on a page but `browser_close` is
 refused, as is `browser_open`; `browser_pages` and `browser_select_page` say the pages by number only, and closing
 the last page closes the browser. The refusal names no file, as a page may name one after what it read. Each request a page
 makes is looked at, as are its frames before and after each call that shows it, and what a refused call made is
 not kept. A page not on the web that a page not on the web opened (`window.open`, a link's new tab) is not read
 while it is open, wherever it goes, since what it loaded before Code Arena saw it is not known; nor, from then until
 the browser is closed, is any other page not on the web, as they share their storage. A web page's popup is read.
-The browser clears the storage file pages share each time it starts: what a page wrote there in an earlier browser
-is not read by the next. An action that opens an alert, a confirm or a prompt says so at once, and
+Whether the page that opened it is on the web is decided by its address when it opened it, as soon as the browser
+tells of the new page. The browser clears the storage file pages share each time it starts (by its origin, else by
+its storage key): what a page wrote there in an earlier browser is not read by the next, and when neither is taken,
+no page not on the web is read in that browser. An action that opens an alert, a confirm or a prompt says so at once, and
 `browser_dialog` answers it.
 
 The page's address is said without what an address names as a secret (a sign-in's `code`, an `#access_token=`, a

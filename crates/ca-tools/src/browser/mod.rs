@@ -22,8 +22,10 @@ mod snapshot;
 mod tools;
 mod trace;
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -208,14 +210,17 @@ struct Held {
     pages: Vec<(u64, Arc<Page>)>,
     current: Option<u64>,
     next: u64,
-    /// The files of this machine its pages loaded since they were last looked at ([`Live::readable`]), whatever
-    /// page or document loaded them (a page closed since included).
-    files: std::collections::HashSet<String>,
-    /// Why none of its pages is read: one loaded a file outside the workspace's folders (or more files than are kept
-    /// to be looked at). What that file held may have gone anywhere in the browser: the page's next address or
-    /// title, its console, its `window.name`, a page it opened, the storage file pages share. Kept until the browser
-    /// is closed.
-    outside: Option<String>,
+    /// The browser these are of (its [`Live`]'s number): a look begun in an earlier browser changes nothing here.
+    of: u64,
+    /// The files of this machine its pages loaded, whatever page or document loaded them (a page closed since
+    /// included), in the order they came, kept until the browser is closed: the sessions that share the browser
+    /// allow folders of their own, and each judges every file by its own ([`Live::marked`]).
+    files: Vec<String>,
+    known: HashSet<String>,
+    /// What each set of folders (as [`Live::marked`] is given them) found of `files`.
+    judged: HashMap<String, Judged>,
+    /// Its pages loaded more files than are kept to be looked at: none of its pages is read, whatever the folders.
+    too_many: bool,
     /// A page not on the web opened another before Code Arena saw what that one loaded: no page that is not on the
     /// web is read (they share their storage) until the browser is closed.
     unseen: bool,
@@ -224,7 +229,18 @@ struct Held {
     storage_kept: bool,
 }
 
-/// The most files a browser's pages loaded that are kept to be looked at.
+/// How far a set of folders looked at a browser's files.
+#[derive(Default)]
+struct Judged {
+    /// The first files of the browser's list, this many, are inside them.
+    inside: usize,
+    /// One is not: what it held may have gone anywhere in the browser (the page's next address or title, its
+    /// console, its `window.name`, a page it opened, the storage file pages share), so nothing of the browser is read
+    /// with these folders until it is closed. A workspace that allows the file reads it still: it was its to read.
+    outside: bool,
+}
+
+/// The most files a browser's pages may load in its life that are kept to be looked at.
 const MOST_FILES: usize = 10_000;
 
 /// What is said once the browser's pages loaded more files than are kept to be looked at.
@@ -253,18 +269,36 @@ pub const STORAGE_KEPT: &str = "The storage that pages not on the web share coul
 impl Held {
     /// Files its pages loaded, kept to be looked at.
     fn loaded(&mut self, files: Vec<String>) {
-        if self.outside.is_some() {
+        if self.too_many {
             return;
         }
         for f in files {
-            self.files.insert(f);
+            if self.known.insert(f.clone()) {
+                self.files.push(f);
+            }
             if self.files.len() > MOST_FILES {
-                self.outside = Some(TOO_MANY_FILES.into());
-                self.files.clear();
+                self.too_many = true;
+                self.files = Vec::new();
+                self.known = HashSet::new();
                 return;
             }
         }
     }
+
+    /// Why nothing of the browser is read with these folders, when it is not.
+    fn refused(&self, folders: &str) -> Option<String> {
+        if self.too_many {
+            return Some(TOO_MANY_FILES.into());
+        }
+        // The file is not named: a page may name one after what it read (`file:///…/<a secret>.png`).
+        self.judged.get(folders).is_some_and(|j| j.outside).then(|| OUTSIDE.into())
+    }
+}
+
+/// Whether a page Code Arena did not see load (the browser's first, one made at an address) may hold what it loaded
+/// unseen: one not on the web and not blank.
+fn loads_unseen(url: &str) -> bool {
+    !on_the_web(url) && !matches!(url, "" | "about:blank")
 }
 
 /// Whether an address is a web page's: one that loads no file of this machine into its frames, which the browser
@@ -318,6 +352,8 @@ impl Common {
 /// A running browser: the connection to it, and Chrome itself when this program started it.
 pub struct Live {
     pub cdp: Arc<Cdp>,
+    /// Its number, of its own in this program ([`Held::of`]).
+    id: u64,
     chrome: Option<launch::Chrome>,
     common: Arc<Common>,
     reader: tokio::task::JoinHandle<()>,
@@ -354,31 +390,50 @@ impl Live {
         matches!(tokio::time::timeout(CATCH_UP, read.wait_for(|n| *n >= sent)).await, Ok(Ok(_)))
     }
 
-    /// Refused when nothing of the browser is read: one of its pages loaded a file outside the workspace's folders
-    /// (`inside` refuses it), and what that file held may have gone to any page of it, until it is closed. The files
-    /// loaded since the last look are looked at first, and the browser marked, under one lock: a call running at the
-    /// same time sees the files or the mark. Called once the events before it are taken in ([`Live::caught_up`]).
-    pub fn marked(&self, inside: impl Fn(&str) -> Result<(), String>) -> Result<(), String> {
-        Self::marked_in(&mut lock(&self.common.held), inside)
-    }
-
-    fn marked_in(h: &mut Held, inside: impl Fn(&str) -> Result<(), String>) -> Result<(), String> {
-        // The file is not named: a page may name one after what it read (`file:///…/<a secret>.png`).
-        if h.outside.is_none() && std::mem::take(&mut h.files).iter().any(|f| inside(f).is_err()) {
-            h.outside = Some(OUTSIDE.into());
-        }
-        match &h.outside {
-            Some(why) => Err(why.clone()),
-            None => Ok(()),
-        }
-    }
-
-    /// Refused when nothing of this page is read: nothing of the browser is ([`Live::marked`]); the page was opened
-    /// unseen; or it is not on the web and pages that are not may hold what an unseen page read, or what an earlier
-    /// browser's left in the storage they share.
-    pub fn readable(&self, page: &Page, inside: impl Fn(&str) -> Result<(), String>) -> Result<(), String> {
+    /// Refused when nothing of the browser is read with these folders: one of its pages loaded a file outside them
+    /// (`inside`, which judges by them, refuses it), and what that file held may have gone to any page of it, until it
+    /// is closed. `folders` names the folders `inside` allows (the sessions sharing the browser may allow others, or
+    /// the same ones again once one is added or taken out): the files they have not looked at yet are, outside the
+    /// pages' lock, and only then are they marked as looked at, so that a call running at the same time looks at them
+    /// too or sees the mark. Called once the events before it are taken in ([`Live::caught_up`]).
+    pub fn marked(&self, folders: &str, inside: impl Fn(&str) -> Result<(), String>) -> Result<(), String> {
+        let (new, upto) = {
+            let h = lock(&self.common.held);
+            if h.of != self.id {
+                return Err(NOT_OPEN.into());
+            }
+            if let Some(why) = h.refused(folders) {
+                return Err(why);
+            }
+            let from = h.judged.get(folders).map_or(0, |j| j.inside).min(h.files.len());
+            (h.files[from..].to_vec(), h.files.len())
+        };
+        // Each is a walk of the file system: not done under the lock the event reader takes for each event.
+        let outside = new.iter().any(|f| inside(f).is_err());
         let mut h = lock(&self.common.held);
-        Self::marked_in(&mut h, inside)?;
+        if h.of != self.id {
+            return Err(NOT_OPEN.into());
+        }
+        let j = h.judged.entry(folders.to_string()).or_default();
+        if outside {
+            j.outside = true;
+        } else {
+            j.inside = j.inside.max(upto);
+        }
+        h.refused(folders).map_or(Ok(()), Err)
+    }
+
+    /// Refused when nothing of this page is read: nothing of the browser is with these folders ([`Live::marked`]);
+    /// the page was opened unseen; or it is not on the web and pages that are not may hold what an unseen page read,
+    /// or what an earlier browser's left in the storage they share.
+    pub fn readable(
+        &self,
+        folders: &str,
+        page: &Page,
+        inside: impl Fn(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.marked(folders, inside)?;
+        let h = lock(&self.common.held);
         let s = page.state();
         if s.unseen {
             return Err(LOADS_UNSEEN.into());
@@ -539,7 +594,10 @@ impl Browsers {
         let (events, before) = cdp.feed();
         let (read, read_rx) = watch::channel(before);
         let reader = tokio::spawn(read_events(events, read, cdp.clone(), self.common.clone()));
-        let made = Arc::new(Live { cdp: cdp.clone(), chrome, common: self.common.clone(), reader, read: read_rx });
+        static BROWSERS: AtomicU64 = AtomicU64::new(1);
+        let id = BROWSERS.fetch_add(1, Ordering::Relaxed);
+        lock(&self.common.held).of = id;
+        let made = Arc::new(Live { cdp: cdp.clone(), id, chrome, common: self.common.clone(), reader, read: read_rx });
         cdp.call(None, "Target.setDiscoverTargets", json!({"discover": true}), LIMIT).await?;
         // A page writes no file: a download would go outside the workspace (the person's own downloads folder).
         cdp.call(None, "Browser.setDownloadBehavior", json!({"behavior": "deny"}), LIMIT).await?;
@@ -554,22 +612,23 @@ impl Browsers {
             Some(t) if matches!(t.1.as_str(), "" | "about:blank") => t,
             _ => (create(&cdp, "about:blank").await?, "about:blank".to_string()),
         };
-        let n = attach(&cdp, &self.common, &target, &url, None).await?;
+        let n = attach(&cdp, &self.common, &target, &url, loads_unseen(&url)).await?;
         // File pages share one storage, kept in the profile: what a page that loaded a file outside the workspace's
         // folders wrote there in an earlier browser is gone before a page is read. (Asked of a page: the browser's
-        // own target has no storage of a profile.)
+        // own target has no storage of a profile.) Each way of asking it is tried until one is taken.
         let first = made.page(n).ok_or("the browser's first page closed at once")?;
-        let cleared = cdp
-            .call(
-                Some(&first.session),
-                "Storage.clearDataForOrigin",
-                json!({"origin": "file://", "storageTypes": "all"}),
-                LIMIT,
-            )
-            .await;
+        let mut cleared = false;
+        for (method, key, value) in CLEARS {
+            let mut params = json!({"storageTypes": "all"});
+            params[*key] = json!(value);
+            if cdp.call(Some(&first.session), method, params, LIMIT).await.is_ok() {
+                cleared = true;
+                break;
+            }
+        }
         {
             let mut h = lock(&self.common.held);
-            h.storage_kept = cleared.is_err();
+            h.storage_kept = !cleared;
             h.current = Some(n);
         }
         self.common.refresh(true);
@@ -598,7 +657,7 @@ impl Browsers {
     pub async fn new_page(&self, url: &str) -> Result<(Arc<Live>, Arc<Page>), String> {
         let live = self.live(true).await?;
         let target = create(&live.cdp, url).await?;
-        let n = attach(&live.cdp, &self.common, &target, url, None).await?;
+        let n = attach(&live.cdp, &self.common, &target, url, loads_unseen(url)).await?;
         lock(&self.common.held).current = Some(n);
         self.common.refresh(true);
         let p = live.page(n).ok_or("the new page closed at once")?;
@@ -690,22 +749,23 @@ async fn create(cdp: &Cdp, url: &str) -> Result<String, String> {
     r["targetId"].as_str().map(str::to_string).ok_or_else(|| "the browser made no page".to_string())
 }
 
-/// A page attached to, its events asked for, and kept by its number. `opener`: the target of the page that opened
-/// it. A page another opened may have loaded before it was attached to (so may a first page that is not blank): one
-/// not on the web, opened by a page not on the web (or by one not known), is not read while it is open.
-async fn attach(cdp: &Cdp, common: &Common, target: &str, url: &str, opener: Option<&str>) -> Result<u64, String> {
+/// How the storage that pages not on the web share is asked to be cleared: the method, its key and the value, in
+/// the order tried.
+const CLEARS: &[(&str, &str, &str)] = &[
+    ("Storage.clearDataForOrigin", "origin", "file://"),
+    ("Storage.clearDataForStorageKey", "storageKey", "file:///"),
+];
+
+/// A page attached to, its events asked for, and kept by its number. `unseen`: it may have loaded before it was
+/// attached to what Code Arena did not see, so it is not read while it is open (nor, as they share their storage,
+/// any page not on the web).
+async fn attach(cdp: &Cdp, common: &Common, target: &str, url: &str, unseen: bool) -> Result<u64, String> {
     if let Some(n) = lock(&common.held).pages.iter().find(|(_, p)| p.target == target).map(|(n, _)| *n) {
         return Ok(n);
     }
     let r = cdp.call(None, "Target.attachToTarget", json!({"targetId": target, "flatten": true}), LIMIT).await?;
     let session = r["sessionId"].as_str().ok_or("the browser gave no session for the page")?.to_string();
     let page = Arc::new(Page::new(target, &session, url));
-    let unseen = !on_the_web(url)
-        && match opener {
-            // A web page's popup (`window.open('')`, written into by its opener) can load no file.
-            Some(o) => !common.page_of_target(o).is_some_and(|p| on_the_web(&p.url())),
-            None => !matches!(url, "" | "about:blank"),
-        };
     page.state().unseen = unseen;
     let n = {
         let mut h = lock(&common.held);
@@ -775,10 +835,23 @@ fn take_event(e: &Event, cdp: &Arc<Cdp>, common: &Arc<Common>) {
                 p["targetInfo"]["targetId"].as_str().unwrap_or("").to_string(),
                 p["targetInfo"]["url"].as_str().unwrap_or("").to_string(),
             );
-            let opener = p["targetInfo"]["openerId"].as_str().unwrap_or("").to_string();
+            let opener = p["targetInfo"]["openerId"].as_str().unwrap_or("");
+            // Decided as the event is taken, under the pages' lock, not once the page is attached to: the opener's
+            // address is the one it had when it opened the page (an address it goes to after is taken in after), and
+            // a call on a page not on the web that runs before the attach is answered sees the mark. One not on the
+            // web, opened by a page not on the web (or by one not known), may have loaded what was not seen; a web
+            // page's popup (`window.open('')`, written into by its opener) can load no file.
+            let unseen = {
+                let mut h = lock(&common.held);
+                let by_web =
+                    h.pages.iter().find(|(_, p)| p.target == opener).is_some_and(|(_, p)| on_the_web(&p.url()));
+                let unseen = !on_the_web(&url) && !by_web;
+                h.unseen |= unseen;
+                unseen
+            };
             let (cdp, common) = (cdp.clone(), common.clone());
             tokio::spawn(async move {
-                if attach(&cdp, &common, &target, &url, Some(&opener)).await.is_ok() {
+                if attach(&cdp, &common, &target, &url, unseen).await.is_ok() {
                     common.refresh(true);
                 }
             });

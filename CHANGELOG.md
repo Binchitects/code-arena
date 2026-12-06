@@ -320,6 +320,12 @@ Sections used:
 - `browser_press` with `Meta+A` (and copy, cut, paste, undo, redo) acts on macOS.
 - A drag in the IDE's Browser view drags on the page (a slider, a selection), and a button let go off the picture is let
   go on the page; on Linux the browser no longer ends with the runtime thread that happened to start it.
+- A page a file page opened is judged by the address its opener had when it opened it, and file pages are not read
+  from that moment; before, an opener that went to the web at once had its popup read.
+- Sessions sharing a folder's browser each judge the files its pages loaded by their own folders; before, the
+  first to look decided for all.
+- When Chrome does not take the storage file pages share being cleared by its origin, it is cleared by its storage
+  key before file pages are refused.
 - Once a page loads a file outside the workspace (a script, a picture, a style sheet), nothing of the browser is read
   until it is closed, the document it went to included; a busy page no longer fails a read for its many events.
 - A browser that ends as it starts is said at once, not after 30 seconds (a call made as its connection closed waited
