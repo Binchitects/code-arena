@@ -448,13 +448,18 @@ fn add_subjects(
         let id = c["id"].as_str().unwrap_or("").to_string();
         let result = after.iter().find(|m| m.message.tool_call_id.as_deref() == Some(id.as_str()));
         let kept = result.and_then(|r| details.get(&r.seq)).and_then(|d| d["subject"].as_str().map(str::to_string));
-        // A run_code call's is its program, marked as it ran: one without the mark was a tool its program called
-        // (kept so before that was told apart), and the mark kept_calls put stays.
-        let its_own = |s: &String| {
-            use ca_agent::code_mode::{FULL_MARK, RUN_CODE, SAFE_MARK};
-            c["name"] != RUN_CODE || s.starts_with(SAFE_MARK) || s.starts_with(FULL_MARK)
-        };
-        if let Some(subject) = kept.filter(its_own).or_else(|| of_run(&id).filter(its_own)) {
+        // A run_code call's is its program, marked as it was asked: one without the mark was a tool its program
+        // called (kept so before that was told apart). Only its program is taken: the mark kept_calls put, as it
+        // ran, stays.
+        use ca_agent::code_mode::{FULL_MARK, RUN_CODE, SAFE_MARK, without_mark};
+        let code = c["name"] == RUN_CODE;
+        let its_own = |s: &String| !code || s.starts_with(SAFE_MARK) || s.starts_with(FULL_MARK);
+        let Some(subject) = kept.filter(its_own).or_else(|| of_run(&id).filter(its_own)) else { continue };
+        if code {
+            let shown = c["subject"].as_str().unwrap_or("");
+            let mark = [SAFE_MARK, FULL_MARK].into_iter().find(|m| shown.starts_with(m)).unwrap_or("");
+            c["subject"] = json!(format!("{mark}{}", without_mark(&subject)));
+        } else {
             c["subject"] = json!(subject);
         }
     }
@@ -2673,6 +2678,39 @@ mod tests {
         keep_subjects_in(&store.lock().expect("lock"), &session, &stale, &tools);
         assert_eq!(subject(&CallFacts::default()), said.as_str());
         assert_eq!(subject(&stale), said.as_str());
+    }
+
+    #[test]
+    fn a_run_code_call_of_this_run_read_back_keeps_the_mark_it_ran_with_not_the_one_asked() {
+        use ca_agent::code_mode::{FULL_MARK, SAFE_MARK, without_mark};
+        let rc: Arc<dyn ca_tools::Tool> = Arc::new(ca_agent::code_mode::RunCode::default());
+        let d = rc.def();
+        let tools: Vec<ToolOf> = vec![(d.name, d.parameters, rc.clone())];
+        let schemas: Vec<(String, Value)> = tools.iter().map(|(n, s, _)| (n.clone(), s.clone())).collect();
+        let args = r#"{"code":"print(1)","safe":false}"#;
+        let asked = rc.subject(&serde_json::from_str(args).expect("json"));
+        assert!(asked.starts_with(FULL_MARK), "{asked}");
+        let message = |v: Value| -> ca_llm::Message { serde_json::from_value(v).expect("a message") };
+        let step = message(json!({"role": "assistant", "tool_calls": [{"id": "rc", "name": "run_code", "arguments": args}]}));
+        let after = [ca_session::Stored {
+            seq: 2,
+            turn: 1,
+            message: message(json!({"role": "tool", "tool_call_id": "rc", "content": "1"})),
+        }];
+        let read = |c: &ca_llm::ToolCall| read_call(c, &tools, &schemas);
+        // A hook made it safe: it ran safe, though the model asked for a full run, and this run kept the subject asked.
+        let fact = |id: &str| (id == "rc").then_some(Fact { ok: true, ms: 3, status: "done", safe: Some(true) });
+        let mut calls = kept_calls(&step, &after, &read, &fact, &HashMap::new());
+        let ran = format!("{SAFE_MARK}{}", without_mark(&asked));
+        assert_eq!(calls[0]["subject"], ran.as_str());
+        let of_run = |id: &str| (id == "rc").then(|| asked.clone());
+        add_subjects(&mut calls, &after, &HashMap::new(), &of_run);
+        assert_eq!(calls[0]["subject"], ran.as_str(), "the mark it ran with stays");
+        // Kept with its result (the program as asked): the same.
+        let details = HashMap::from([(2, json!({"subject": asked, "safe": true}))]);
+        let mut calls = kept_calls(&step, &after, &read, &|_| None, &details);
+        add_subjects(&mut calls, &after, &details, &|_| None);
+        assert_eq!(calls[0]["subject"], ran.as_str());
     }
 
     #[test]
