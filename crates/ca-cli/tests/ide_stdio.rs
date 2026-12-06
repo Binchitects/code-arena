@@ -148,8 +148,11 @@ impl Host {
     }
 }
 
+/// The driver's protocol (`remote_face::PROTOCOL`).
+const PROTOCOL: u64 = 2;
+
 fn hello(version: &str) -> Value {
-    json!({"type": "remote_hello", "protocol": 1, "version": version})
+    json!({"type": "remote_hello", "protocol": PROTOCOL, "version": version})
 }
 
 /// What a driver another window's took the session from says to its window: it ends then.
@@ -191,7 +194,7 @@ async fn the_host_says_hello_first_then_runs_the_session_over_its_input_and_outp
     let mut host = start(home.path(), folder.path(), &gw.uri(), &[]);
     let theirs = host.next().expect("the host's hello");
     assert_eq!(theirs["type"], "remote_hello");
-    assert_eq!(theirs["protocol"], 1);
+    assert_eq!(theirs["protocol"], PROTOCOL);
     assert_eq!(theirs["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(theirs["home"], home.path().join("ssh-home").display().to_string());
     host.say(hello(env!("CARGO_PKG_VERSION")));
@@ -249,8 +252,8 @@ async fn a_window_of_another_version_is_refused_with_words_that_name_both() {
     assert_eq!(
         e,
         format!(
-            "The window runs Code Arena 0.0.1 (protocol 1) and the host Code Arena {} (protocol 1): they do not work \
-             together. Both must be the same version.",
+            "The window runs Code Arena 0.0.1 (protocol {PROTOCOL}) and the host Code Arena {} (protocol {PROTOCOL}): \
+             they do not work together. Both must be the same version.",
             env!("CARGO_PKG_VERSION")
         )
     );
@@ -259,6 +262,20 @@ async fn a_window_of_another_version_is_refused_with_words_that_name_both() {
     let status = child.0.wait().expect("ended");
     assert_eq!(status.code(), Some(2));
     assert!(host.said.lock().expect("said").contains("they do not work together"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_of_this_version_built_before_the_driver_said_alive_is_refused_as_another_build() {
+    let (home, folder) = home_and_folder();
+    let gw = gateway().await;
+    let mut host = start(home.path(), folder.path(), &gw.uri(), &[]);
+    host.next().expect("the host's hello");
+    host.say(json!({"type": "remote_hello", "protocol": 1, "version": env!("CARGO_PKG_VERSION")}));
+    let refused = host.until(|v| v["type"] == "remote_refused");
+    let e = refused["error"].as_str().expect("why");
+    assert!(e.contains(&format!("(protocol 1) and the host Code Arena {}", env!("CARGO_PKG_VERSION"))), "{e}");
+    assert!(e.ends_with("Both must be the same build."), "{e}");
+    assert!(host.next().is_none(), "nothing after the refusal");
 }
 
 #[tokio::test(flavor = "multi_thread")]

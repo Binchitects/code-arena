@@ -201,7 +201,7 @@ pub fn kind(m: &Value) -> &str {
 }
 
 /// What a message is told apart by, copied into what answers it without the session (`deferred`, `refused`).
-fn with_key(mut reply: Value, m: &Value) -> Value {
+pub(crate) fn with_key(mut reply: Value, m: &Value) -> Value {
     for k in ["id", "q", "path", "key", "name", "query"] {
         if !m[k].is_null() && !m[k].is_object() && !m[k].is_array() {
             reply[k] = m[k].clone();

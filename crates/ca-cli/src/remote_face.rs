@@ -32,7 +32,9 @@ use std::io::{BufRead, Write};
 use serde_json::{Value, json};
 
 /// The messages' protocol: one more whenever a window and a driver of different numbers could not work together.
-pub const PROTOCOL: u64 = 1;
+/// 2: the driver says `alive` every [`ALIVE_EVERY`], and the window takes a link it hears nothing on for a while as
+/// dropped (a build of 1 would be cut off at every quiet while).
+pub const PROTOCOL: u64 = 2;
 /// The hello's name.
 pub const HELLO: &str = "remote_hello";
 /// How many lines a side reads before it gives up on the other's hello (a host's login may print some first).
@@ -63,9 +65,11 @@ pub fn check(theirs: &Value, protocol: u64, version: &str, we_are: &str, they_ar
     if their_protocol == protocol && their_version == version {
         return Ok(());
     }
+    // Builds of one version made at different times may speak different protocols.
+    let same = if their_version == version { "build" } else { "version" };
     Err(format!(
         "The {they_are} runs Code Arena {their_version} (protocol {their_protocol}) and the {we_are} Code Arena \
-         {version} (protocol {protocol}): they do not work together. Both must be the same version."
+         {version} (protocol {protocol}): they do not work together. Both must be the same {same}."
     ))
 }
 
@@ -636,11 +640,17 @@ mod tests {
         let e = check(&got, PROTOCOL, "1.2.4", "window", "host").expect_err("versions differ");
         assert_eq!(
             e,
-            "The host runs Code Arena 1.2.3 (protocol 1) and the window Code Arena 1.2.4 (protocol 1): they do not \
-             work together. Both must be the same version."
+            format!(
+                "The host runs Code Arena 1.2.3 (protocol {PROTOCOL}) and the window Code Arena 1.2.4 (protocol \
+                 {PROTOCOL}): they do not work together. Both must be the same version."
+            )
         );
-        let e = check(&got, PROTOCOL + 1, "1.2.3", "window", "host").expect_err("protocols differ");
+        // A build of this version made before the driver said `alive` (protocol 1): refused, as another build.
+        let older = hello(1, "1.2.3", json!({}));
+        let e = check(&older, PROTOCOL, "1.2.3", "window", "host").expect_err("protocols differ");
         assert!(e.contains("(protocol 1) and the window Code Arena 1.2.3 (protocol 2)"), "{e}");
+        assert!(e.ends_with("Both must be the same build."), "{e}");
+        assert!(check(&got, 1, "1.2.3", "host", "window").is_err(), "a window of protocol 1 is refused by a host too");
         assert!(read_hello(&mut std::io::Cursor::new(b"motd\n".to_vec())).is_err());
     }
 
