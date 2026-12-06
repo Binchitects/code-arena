@@ -231,7 +231,8 @@ fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
         can.get()
             && (text.with(|x| !x.is_empty()) || usage.with(Option::is_some))
             && (rating.with(Option::is_some)
-                || ((usage.with(Option::is_some) || !ui.running.get()) && super::tools::ends(ui).with(|e| e.last.contains(&id))))
+                || ((usage.with(Option::is_some) || !ui.running.get())
+                    && super::tools::ends(ui).with(|e| e.last.contains(&id))))
     });
     // The view's own, gone with it (a turn's last step is built again when it is let go and drawn again): only
     // the view and the box in it read them.
