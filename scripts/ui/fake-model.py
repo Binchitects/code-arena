@@ -25,7 +25,8 @@
 # echo or ls, read_file, a small write_file in turn), the last step its answer; "longturn N calls" the same with a
 # paragraph only every tenth step (the others calls only, so they join the line of the step before them),
 # anything else streams a Markdown answer with a code block. A tool's
-# result is answered with a short line, so each turn ends.
+# result is answered with a short line, so each turn ends. The plan's reminder after a step's results is answered as
+# those results are (a scripted turn goes on), and its send-back after an answer with a line.
 #
 # A long turn's steps are counted in the calls' ids (lt-STEP-N, lc-STEP-N for "calls"), so a compaction of the
 # turn's earlier steps does not lose the count. Each request of it is logged as a JSON line in /tmp/longturn.jsonl
@@ -224,6 +225,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         text = last.get("content") or ""
         if isinstance(text, list):
             text = " ".join(p.get("text", "") for p in text if isinstance(p, dict))
+        # The plan's reminder (a note after a step's results) is no new request: what is answered is the result before
+        # it, so a scripted turn goes on with its next step.
+        if last["role"] == "user" and text.startswith(("(Code Arena: your plan", "(Code Arena: your checklist")):
+            results = [m for m in body["messages"] if m["role"] == "tool"]
+            if results:
+                last = results[-1]
+                text = last.get("content") if isinstance(last.get("content"), str) else ""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -268,6 +276,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # A compaction's summary (a long turn's earlier steps).
             ev({"content": "The folder was listed, src/main.rs read and steps.md written, step after step; nothing failed."})
             ev({}, "stop")
+        elif last["role"] == "user" and text.startswith("(Code Arena: before you end"):
+            # The plan's send-back after an answer: a line, and the turn ends (no new plan is made).
+            ev({"content": "The plan's steps left open are said above."})
+            ev({}, "stop")
+        elif last["role"] == "user" and text.startswith("browse"):
+            # Before the words below, which an address may hold.
+            words, tool = browse_step(1, (text.split() + [""])[1])
+            ev({"content": words})
+            ev({"tool_calls": [{"index": 0, "id": "br-1", "function": {
+                "name": tool[0], "arguments": json.dumps(tool[1])}}]}, "tool_calls")
         elif last["role"] == "user" and ("# You review code changes" in system or "# You check a code review" in system):
             # The code reviewer (and its checker): a verdict and two findings, as JSON.
             review = {"verdict": "changes", "summary": "The greeting is fine, but the cart's total can overflow.",
@@ -422,11 +440,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 {"title": "Run the tests", "status": "todo", "check": "true"},
             ]
             call("plan", {"title": "A friendlier greeting", "steps": steps})
-        elif text.startswith("browse"):
-            words, tool = browse_step(1, (text.split() + [""])[1])
-            ev({"content": words})
-            ev({"tool_calls": [{"index": 0, "id": "br-1", "function": {
-                "name": tool[0], "arguments": json.dumps(tool[1])}}]}, "tool_calls")
         elif "picture" in text:
             ev({"content": "Drawing it."})
             call("run_shell", {"command": PICTURE})
