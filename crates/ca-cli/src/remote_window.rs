@@ -1528,7 +1528,8 @@ fn follow(link: &Link, line: &str) {
 }
 
 /// What the host says of the `send`s it queued behind a running turn: one queued (its key and number kept), one
-/// the turn read (`took_in`, or the `user` of a turn of its own, whose `queued` numbers it), and what still waits
+/// the turn read (`took_in`, or the `user` of a turn of its own, whose `queued` numbers it, or whose key is its), one
+/// run as a command at the turn's end (`took` with its key), and what still waits
 /// (`queue`'s items, `state`'s `queued`: the others were taken back or read).
 fn waits(link: &Link, v: &Value) {
     let mut queued = lock(&link.queued);
@@ -1543,10 +1544,14 @@ fn waits(link: &Link, v: &Value) {
             }
         }
         "took_in" => queued.retain(|(_, id)| v["id"].as_u64() != Some(*id)),
+        // A command that waited for the turn's end, now run: by its key.
+        "took" => queued.retain(|(key, _)| v["key"].as_str() != Some(key.as_str())),
         "user" => {
-            if let Some(read) = v["queued"].as_array() {
-                queued.retain(|(_, id)| !read.iter().any(|r| number(r) == Some(*id)));
-            }
+            let read = v["queued"].as_array();
+            queued.retain(|(key, id)| {
+                v["key"].as_str() != Some(key.as_str())
+                    && !read.is_some_and(|r| r.iter().any(|r| number(r) == Some(*id)))
+            });
         }
         kind @ ("queue" | "state") => {
             if let Some(items) = v[if kind == "queue" { "items" } else { "queued" }].as_array() {
@@ -2191,7 +2196,8 @@ mod tests {
                     case $line in *'\"text\":\"drop\"'*) touch \"$HOME/../down\"; exit 0 ;; \
                     *'\"text\":\"q'* | *'\"text\":\"/'*) n=$((${n:-0} + 1)); \
                     printf '{\"type\":\"queued\",\"key\":\"%s\",\"id\":%s,\"text\":\"q\"}\\n' \"$k\" \"$n\"; \
-                    [ \"$n\" = 2 ] && printf '{\"type\":\"took_in\",\"id\":1,\"q\":1,\"text\":\"q\"}\\n' ;; esac";
+                    [ \"$n\" = 2 ] && printf '{\"type\":\"took_in\",\"id\":1,\"q\":1,\"text\":\"q\"}\\n'; \
+                    [ \"$n\" = 3 ] && printf '{\"type\":\"took\",\"key\":\"%s\"}\\n' \"$k\" ;; esac";
         installed(&h, &driver_doing(body));
         let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
         let (to_ui, mut rx) = broadcast::channel::<String>(256);
@@ -2204,6 +2210,9 @@ mod tests {
         send.send((0, json!({"type": "send", "text": "/explain", "key": "w-2"}))).expect("send");
         assert_eq!(until(&mut rx, |v| v["type"] == "queued").await["key"], "w-2");
         until(&mut rx, |v| v["type"] == "took_in").await;
+        // One that waited, run as a command once the turn ended (`took` by its key).
+        send.send((0, json!({"type": "send", "text": "/ran", "key": "w-r"}))).expect("send");
+        assert_eq!(until(&mut rx, |v| v["type"] == "took").await["key"], "w-r");
         send.send((0, json!({"type": "send", "text": "drop", "key": "w-3"}))).expect("send");
         let mut back = Vec::new();
         loop {
@@ -2213,7 +2222,8 @@ mod tests {
             }
             back.push(v["key"].as_str().unwrap_or("").to_string());
         }
-        // The one the turn read is the session's; the one still waiting goes back, before the one never taken.
+        // The ones the turn read or ran are the session's; the one still waiting goes back, before the one never
+        // taken.
         assert_eq!(back, ["w-2", "w-3"]);
         send.send((0, json!({"type": "quit"}))).expect("quit");
         task.abort();

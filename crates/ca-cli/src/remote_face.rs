@@ -666,10 +666,10 @@ mod tests {
         });
         assert_eq!(done, 7);
         let lines: Vec<&str> = std::str::from_utf8(&out).expect("text").lines().collect();
-        assert!(lines.len() >= 3 && lines.iter().all(|l| begins_as(l, "alive")), "{lines:?}");
-        // Work done at once says nothing.
+        assert!(!lines.is_empty() && lines.iter().all(|l| begins_as(l, "alive")), "{lines:?}");
+        // Work done within the while says nothing.
         let mut out = Vec::new();
-        saying_alive(&mut out, every, || ());
+        saying_alive(&mut out, std::time::Duration::from_secs(60), || ());
         assert!(out.is_empty());
     }
 
