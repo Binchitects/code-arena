@@ -251,8 +251,8 @@ fn on_screen(ui: Ui) -> (Vec<String>, Vec<String>) {
     (files, folders)
 }
 
-/// A driver the window fell behind on (a new one, once the link to the host is made again, knows nothing of the
-/// window) is told what to watch, then asked how what is shown is now: the open files' stamps and the open
+/// A driver a window on a host fell behind on (a new one, once the link to the host is made again, knows nothing of
+/// the window) is told what to watch, then asked how what is shown is now: the open files' stamps and the open
 /// folders' lists (the top is listed again by the state). What changed before the watch is found by the asking,
 /// what changes after it by the watch.
 pub(crate) fn look_again(ui: Ui, send: &Send) {
@@ -571,8 +571,8 @@ mod tests {
         assert!(all.contains(&"state".to_string()) && all.contains(&"terms".to_string()), "{all:?}");
     }
 
-    /// A driver the window fell behind on (a new one, once the link to the host is made again) is told what to
-    /// watch, and what is shown is looked at again: the open files and the open folders, as they are now.
+    /// A driver a window on a host fell behind on (a new one, once the link to the host is made again) is told
+    /// what to watch, and what is shown is looked at again: the open files and the open folders, as they are now.
     #[test]
     fn a_driver_fallen_behind_on_is_told_what_to_watch_and_what_is_shown_is_looked_at_again() {
         let ui = Ui::new();
@@ -586,6 +586,14 @@ mod tests {
             e.insert("src".to_string());
         });
         ui.loaded.set(true);
+        said.borrow_mut().clear();
+        // A local window that falls behind its driver (the one it had, which watches what it was told) asks for
+        // what it shows again (its state, its terminals), not what it watches: nothing more when it is busiest.
+        ui.take(&json!({"type": "behind"}), &send);
+        let kinds: Vec<Value> = said.borrow().iter().map(|v| v["type"].clone()).collect();
+        assert!(kinds.contains(&json!("state")), "{kinds:?}");
+        assert!(!kinds.iter().any(|k| ["watch", "stat", "ls"].contains(&k.as_str().unwrap_or(""))), "{kinds:?}");
+        ui.take(&json!({"type": "remote_link", "host": "dev@box", "state": "up"}), &send);
         said.borrow_mut().clear();
         ui.take(&json!({"type": "behind"}), &send);
         let all = said.borrow().clone();

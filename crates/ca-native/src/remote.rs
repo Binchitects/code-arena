@@ -98,6 +98,11 @@ pub fn host(ui: Ui) -> Option<String> {
     me(ui).host.get()
 }
 
+/// Whether this window is on a host, read once (as `remote_link` said it from the window's first moment).
+pub fn is_on_host(ui: Ui) -> bool {
+    me(ui).host.with_untracked(Option::is_some)
+}
+
 /// The host this window is on, read once.
 pub fn host_now() -> Option<String> {
     HOST.with(|h| h.borrow().clone())

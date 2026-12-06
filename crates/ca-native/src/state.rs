@@ -812,7 +812,9 @@ impl Ui {
             }
             "behind" => {
                 send(json!({"type": "state"}));
-                if self.loaded.get_untracked() {
+                // On a host, a new driver (the link made again) knows nothing of what the window watches. A local
+                // window's driver is the one it had: what it watches stays watched.
+                if self.loaded.get_untracked() && crate::remote::is_on_host(*self) {
                     crate::look_again(*self, send);
                 }
             }
