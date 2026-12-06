@@ -383,14 +383,16 @@ Sections used:
   request while the system prompt and tools, or what is kept, pass the threshold; that nothing older can be
   summarized is said once a turn.
 - Windows builds carry the built-in skills, templates and themes with LF line ends, as the other systems' do.
-- An Arena out of reach holds a one-shot run on Windows about half as long as before (it is asked once for the
-  account and its memory together), and a session started while it was out of reach sends its chat once Arena
-  answers instead of taking it for one that does not keep chats.
+- An Arena out of reach holds a one-shot run on Windows only for one refused connection at its start (the account
+  and its memory are asked together) and one for its chat, and a session started while it was out of reach sends
+  its chat once Arena answers instead of taking it for one that does not keep chats.
 - Windows: what a `run_code` program prints reaches the model with LF line ends, not CR LF.
 - Windows: `browser_open` opens a bare path (`C:\…`) as a file, and finds a server on 127.0.0.1 asked for as
   `localhost`.
 - macOS: `browser_press` with Control+A (or Command+A), C, X, V and Z selects, copies, cuts, pastes and undoes in
   the page.
+- Windows: the IDE names a folder added to the workspace, its files and its repositories `C:/Users/…`, not
+  `//?/C:/Users/…`.
 
 ## v0.8.1 (2026-12-04)
 

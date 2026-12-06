@@ -1130,7 +1130,7 @@ fn answer(
                 .collect();
             // Each folder added to the workspace: its own repository, and those in its folders, named whole.
             for added in side.map(|s| s.workspace().folders()).unwrap_or_default() {
-                let whole = added.to_string_lossy().replace('\\', "/");
+                let whole = crate::ide_files::page_path(&added);
                 for (path, name) in repositories(&added, is_top(&added), &detect, depth, &ignored, &[]) {
                     let path = if path.is_empty() { whole.clone() } else { format!("{whole}/{path}") };
                     items.push(json!({"path": path, "name": name}));

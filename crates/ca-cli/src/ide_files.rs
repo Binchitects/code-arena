@@ -412,6 +412,38 @@ fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(file, text)
 }
 
+/// A whole path as the page names it: with slashes, and on Windows without the `\\?\` that `canonicalize` puts
+/// before a drive (`\\?\C:\Users\me` is `C:/Users/me`), which [`Side::real`] takes back to the same place.
+pub(crate) fn page_path(p: &Path) -> String {
+    let whole = p.to_string_lossy();
+    let whole = if cfg!(windows) { plain(&whole) } else { &whole };
+    whole.replace('\\', "/")
+}
+
+/// A Windows path without its `\\?\` when the rest is an ordinary path on a drive, which names the same place
+/// without it; as it is otherwise: a share's (`\\?\UNC\…`), a long one (260 characters or more), or one with a name
+/// the plain form reads otherwise (`.`, `..`, a slash, a name ending in a dot or a space, a device's: `NUL`,
+/// `COM1.txt`).
+fn plain(whole: &str) -> &str {
+    let Some(rest) = whole.strip_prefix(r"\\?\") else { return whole };
+    let b = rest.as_bytes();
+    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' || rest.len() >= 260 {
+        return whole;
+    }
+    let device = |name: &str| {
+        let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            || (stem.len() == 4
+                && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.as_bytes()[3].is_ascii_digit())
+    };
+    let odd = rest[3..]
+        .split('\\')
+        .filter(|n| !n.is_empty())
+        .any(|n| n.contains('/') || n.ends_with(['.', ' ']) || device(n));
+    if odd { whole } else { rest }
+}
+
 fn send(out: &broadcast::Sender<String>, v: Value) {
     let _ = out.send(v.to_string());
 }
@@ -668,7 +700,7 @@ impl Side {
     pub fn roots(&self) -> Vec<(PathBuf, String)> {
         let mut roots = vec![(self.ws.root().to_path_buf(), String::new())];
         for f in self.ws.folders() {
-            let named = format!("{}/", f.to_string_lossy().replace('\\', "/").trim_end_matches('/'));
+            let named = format!("{}/", page_path(&f).trim_end_matches('/'));
             roots.push((f, named));
         }
         roots
@@ -678,7 +710,7 @@ impl Side {
     pub fn shown(&self, real: &Path) -> String {
         match real.strip_prefix(self.ws.root()) {
             Ok(r) => r.to_string_lossy().replace('\\', "/"),
-            Err(_) if self.ws.folder_of(real).is_some() => real.to_string_lossy().replace('\\', "/"),
+            Err(_) if self.ws.folder_of(real).is_some() => page_path(real),
             Err(_) => String::new(),
         }
     }
@@ -1830,6 +1862,29 @@ mod tests {
     }
 
     #[test]
+    fn a_windows_path_on_a_drive_is_named_without_its_verbatim_prefix_unless_it_needs_it() {
+        assert_eq!(plain(r"\\?\C:\Users\me\lib"), r"C:\Users\me\lib");
+        assert_eq!(plain(r"\\?\d:\"), r"d:\");
+        assert_eq!(plain(r"C:\Users\me"), r"C:\Users\me");
+        for kept in [
+            r"\\?\UNC\server\share\lib",
+            r"\\?\C:",
+            r"\\?\C:\a\..\b",
+            r"\\?\C:\a\b.",
+            r"\\?\C:\a\b \c",
+            r"\\?\C:\a/b",
+            r"\\?\C:\dev\nul",
+            r"\\?\C:\dev\COM1.txt",
+            r"\\?\Volume{0b1}\x",
+        ] {
+            assert_eq!(plain(kept), kept);
+        }
+        let long = format!(r"\\?\C:\{}", "a".repeat(260));
+        assert_eq!(plain(&long), long);
+        assert_eq!(plain(r"\\?\C:\a\com10\console"), r"C:\a\com10\console");
+    }
+
+    #[test]
     fn a_folder_added_to_the_workspace_is_named_by_its_whole_path_and_searched_too() {
         let (d, s, _rx) = side();
         let other = tempfile::tempdir().expect("temp");
@@ -1837,8 +1892,10 @@ mod tests {
         std::fs::write(other.path().join("lib/a.rs"), "fn main() {}\n").expect("w");
         let lib = std::fs::canonicalize(other.path().join("lib")).expect("canon");
         let whole = lib.to_string_lossy().to_string();
-        // As the page names it: with slashes, Windows' too.
-        let page = whole.replace('\\', "/");
+        // As the page names it: with slashes, Windows' too, and without the `\\?\` Windows' canonical form has.
+        let page = page_path(&lib);
+        #[cfg(windows)]
+        assert!(!page.starts_with("//") && page.as_bytes()[1] == b':', "{page}");
         assert!(s.real(&format!("{whole}/a.rs")).is_err(), "not before it is added");
         s.workspace().add_folder(&lib).expect("added");
         assert_eq!(s.real(&format!("{whole}/a.rs")).expect("in"), lib.join("a.rs"));
@@ -1846,6 +1903,9 @@ mod tests {
         assert_eq!(listed["path"], page.as_str());
         assert_eq!(listed["entries"].as_array().map(Vec::len), Some(1), "git's folder is not listed");
         assert_eq!(s.shown(&lib.join("a.rs")), format!("{page}/a.rs"));
+        // What the page names leads back to the same place.
+        assert_eq!(s.real(&s.shown(&lib.join("a.rs"))).expect("back"), lib.join("a.rs"));
+        assert_eq!(s.entry(&format!("{page}/b.rs")).expect("entry"), lib.join("b.rs"));
         // The added folder's own top is no entry: it is not made, moved or deleted from the window.
         assert!(s.entry(&whole).is_err());
         assert!(s.entry(&format!("{whole}/.git/HEAD")).is_err());
