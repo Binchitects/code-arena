@@ -154,6 +154,7 @@ pub fn last_of_turn(items: &[Item], id: u64) -> bool {
 }
 
 /// The answer of question `q` the driver keeps its rating on: the last of the answers after it.
+#[cfg(test)]
 fn answer_of(items: &[Item], q: u64) -> Option<Answer> {
     answers_of(items, q).pop().map(|(_, a)| a)
 }
