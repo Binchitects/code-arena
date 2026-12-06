@@ -197,7 +197,9 @@ pub struct Probe {
     pub home: String,
     /// The Code Arena there of this version, by its path.
     pub program: Option<String>,
-    /// What tells that program from another put at its path: its CRC and size, as `cksum` says them.
+    /// What tells that program from another put at its path: its CRC and size, as `cksum` says them; on a host
+    /// without `cksum`, its SHA-256, or last its size and time as `ls -l` says them (another file of the same size
+    /// put there in the same minute is not told from it then). None when none of them answered.
     pub mark: Option<String>,
     /// The others found, each "path: what its --version said".
     pub others: Vec<String>,
@@ -237,7 +239,8 @@ impl Ssh {
              \"$(command -v code-arena 2>/dev/null)\"; do \
              if [ -n \"$c\" ] && [ -f \"$c\" ] && [ -x \"$c\" ]; then \
              printf 'ca_found=%s\\t%s\\t%s\\n' \"$c\" \"$(\"$c\" --version 2>/dev/null | head -n 1)\" \
-             \"$(cksum < \"$c\" 2>/dev/null)\"; fi; done; \
+             \"$(cksum < \"$c\" 2>/dev/null || sha256sum < \"$c\" 2>/dev/null || shasum -a 256 < \"$c\" 2>/dev/null \
+             || ls -lLn \"$c\" 2>/dev/null)\"; fi; done; \
              echo ca_done=1"
         );
         let out = tokio::time::timeout(PROBE_WAIT, self.command(t, &script).output())

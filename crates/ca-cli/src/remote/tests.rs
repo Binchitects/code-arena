@@ -46,6 +46,23 @@ pub fn host() -> Host {
     Host { dir, ssh: Ssh { program } }
 }
 
+/// A host of the test's whose shell finds none of `tools` (each there fails as a missing program does).
+pub fn host_without(tools: &[&str]) -> Host {
+    let h = host();
+    let bin = h.dir.path().join("without");
+    for t in tools {
+        write_program(&bin.join(t), "#!/bin/sh\nexit 127\n");
+    }
+    let program = h.dir.path().join("ssh-without");
+    let script = format!(
+        "#!/bin/sh\nPATH={}:\"$PATH\" exec {} \"$@\"\n",
+        quote(&bin.display().to_string()),
+        quote(&h.ssh.program.display().to_string())
+    );
+    write_program(&program, &script);
+    Host { ssh: Ssh { program }, dir: h.dir }
+}
+
 /// An executable file, written by a program of its own: a file this process held open for writing would be had
 /// by any program another test starts at that moment (until it runs), and running the file would fail then
 /// ("text file busy").
@@ -136,6 +153,33 @@ async fn a_probe_finds_the_code_arena_of_this_version_and_names_the_others() {
     for run in h.runs().lines() {
         assert!(run.contains("BatchMode=yes") && run.contains("-- dev@box"), "{run}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_without_cksum_marks_its_code_arena_by_another_means() {
+    let ours = |h: &Host| h.home().join(format!(".code-arena/bin/code-arena-{}", ca_core::VERSION));
+    // Its SHA-256: another build of the same length has another.
+    let h = host_without(&["cksum"]);
+    write_program(&ours(&h), &says_version(ca_core::VERSION));
+    let p = h.ssh.probe(&target()).await.expect("probe");
+    let mark = p.mark.clone().expect("a mark");
+    assert!(mark.len() >= 64, "{mark}");
+    let same_length = says_version(ca_core::VERSION).replace("\"$1\" = --version", "--version = \"$1\"");
+    write_program(&ours(&h), &same_length);
+    let other = h.ssh.probe(&target()).await.expect("probe");
+    assert!(other.mark.is_some() && other.mark != p.mark, "{:?} {:?}", other.mark, p.mark);
+    // With no sum at all, its size and time: another put there since has another.
+    let h = host_without(&["cksum", "sha256sum", "shasum"]);
+    write_program(&ours(&h), &says_version(ca_core::VERSION));
+    let made = std::process::Command::new("touch").args(["-t", "202001010000"]).arg(ours(&h)).status();
+    assert!(made.expect("touch").success());
+    let p = h.ssh.probe(&target()).await.expect("probe");
+    assert_eq!(p.program.as_deref(), Some(ours(&h).display().to_string().as_str()));
+    let mark = p.mark.clone().expect("a mark");
+    assert_eq!(h.ssh.probe(&target()).await.expect("probe").mark.as_deref(), Some(mark.as_str()));
+    write_program(&ours(&h), &same_length);
+    let other = h.ssh.probe(&target()).await.expect("probe");
+    assert!(other.mark.is_some() && other.mark != p.mark, "{:?} {:?}", other.mark, p.mark);
 }
 
 #[tokio::test(flavor = "multi_thread")]

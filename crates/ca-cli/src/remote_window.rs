@@ -18,20 +18,20 @@
 //!   another version, ssh missing here; trying again by itself would only sign in again). A Code Arena there of
 //!   this version that speaks another protocol (another build of it) is passed over by the next probe, which offers
 //!   this computer's build (`install`) to take its place, until another is put at its path (by hand: the probe's
-//!   `cksum` of it is another), which is taken as it is. A link that drops ends
-//!   the host's session; the next resumes it (`--resume`, the session the last `state` named, in the mode, model and
+//!   mark of it, its `cksum`, is another), which is taken as it is. A link that drops ends the host's session; the next resumes it (`--resume`, the session the last `state` named, in the mode, model and
 //!   thinking the window last showed), the terminals of the one before ended (`term_exit`), and the window is told
 //!   `behind` (it asks for the state, its terminals, and starts its language servers again; it tells the new
 //!   driver what to watch, and has its open files and folders looked at again).
-//! - While the link is down, a `save` is answered `saved{error}`, and a `send` `refused{of: "send", key}` (its words
-//!   go back into the box); the Explorer's (`create`, `rename`, `delete`, `copy`, `restore_deleted`) and Source
-//!   Control's acts are answered in their own replies' shape with an `error` (`git_committed` for a commit,
-//!   `git_failed` for another `git_*` that is not one of its reads); hot exit's wait for the next link, and the rest is answered as the driver answers what
-//!   it does not take, `refused{of, reason, down: true}` with the request's key (a part waiting on one lets go, and
-//!   the window says the reason of one the person asked for; the banner says the link is down, and the next link's
-//!   `behind` asks again for what the window shows, a search still unanswered too). A `save` written to a link that
-//!   drops before the host answered it is answered `saved{error}` at the drop, unless it was written before the host
-//!   said `behind` (which lets go of those: their answers may be among what it did not say).
+//! - While the link is down, a `save` is answered `saved{error}`, and a `send` `refused{of: "send", key}` (its words go
+//!   back into the box); the Explorer's (`create`, `rename`, `delete`, `copy`, `restore_deleted`) and Source Control's
+//!   acts are answered in their own replies' shape with an `error` (`git_committed` for a commit, `git_failed` for
+//!   another `git_*` that is not one of its reads, `git_done{ok: false, auto: true}` for one it asked by itself, an
+//!   automatic fetch); hot exit's wait for the next link, and the rest is answered as the driver answers what it does
+//!   not take, `refused{of, reason, down: true}` with the request's key (a part waiting on one lets go, and the window
+//!   says the reason of one the person asked for; the banner says the link is down, and the next link's `behind` asks
+//!   again for what the window shows, a search still unanswered too). A `save` written to a link that drops before the
+//!   host answered it is answered `saved{error}` at the drop, unless it was written before the host said `behind`
+//!   (which lets go of those: their answers may be among what it did not say).
 //! - A link may drop unheard: what is written to it then is lost until that is noticed, 15 s at most (the host's
 //!   driver says `alive` every 5 s, and a link the host says nothing on for 15 s is taken as dropped, whether ssh
 //!   noticed or not: it does not when it shares a connection the person's own ssh made, `ControlMaster`). So a
@@ -909,11 +909,11 @@ fn answered(saving: &Mutex<Vec<String>>) {
     }
 }
 
-/// A message of the window's while the link is down: a save is refused with words, a message to the session goes
-/// back into the box, hot exit's wait in `hot`; what the Explorer and Source Control ask is answered in their own
-/// replies' shape with an `error` (each says it where it is seen), and the rest as the driver refuses what it does
-/// not take, `refused{of, reason, down: true}` with the request's key: a part of the window waiting on one lets go
-/// of it, and the window says the reason of one the person asked for.
+/// A message of the window's while the link is down: a save is refused with words, a message to the session goes back
+/// into the box, hot exit's wait in `hot`; what the Explorer and Source Control ask is answered in their own replies'
+/// shape with an `error` (each says it where it is seen; an automatic fetch says nothing), and the rest as the driver
+/// refuses what it does not take, `refused{of, reason, down: true}` with the request's key: a part of the window
+/// waiting on one lets go of it, and the window says the reason of one the person asked for.
 fn down(link: &Link, to_ui: &broadcast::Sender<String>, kind: &str, m: &Value) {
     let host = link.target.label();
     let reason = |what: &str| format!("The link to {host} is down: {what}");
@@ -933,10 +933,17 @@ fn down(link: &Link, to_ui: &broadcast::Sender<String>, kind: &str, m: &Value) {
         // A commit is answered as one that failed: Source Control stops waiting, and a push or sync after it is not
         // made.
         "git_commit" => json!({"type": "git_committed", "repo": m["repo"].as_str().unwrap_or(""), "error": error}),
-        // What Source Control does (the reads of the window's own are refused below, with no words).
-        k if k.starts_with("git_") && !GIT_READS.contains(&k) && m["auto"] != true => {
+        // What Source Control does (the reads of the window's own are refused below, with no words). One it asks by
+        // itself (an automatic fetch) is answered as the driver answers one that failed: it stops waiting, and says
+        // nothing.
+        k if k.starts_with("git_") && !GIT_READS.contains(&k) => {
             let repo = m["repo"].as_str().unwrap_or("");
-            crate::ide_ext::with_key(json!({"type": "git_failed", "repo": repo, "of": k, "error": error}), m)
+            let reply = if m["auto"] == true {
+                json!({"type": "git_done", "repo": repo, "op": k, "ok": false, "auto": true, "error": error})
+            } else {
+                json!({"type": "git_failed", "repo": repo, "of": k, "error": error})
+            };
+            crate::ide_ext::with_key(reply, m)
         }
         _ => crate::ide_ext::with_key(
             json!({"type": "refused", "of": kind, "reason": reason("ask again once it is up."), "down": true}),
@@ -1817,7 +1824,7 @@ impl Drop for Link {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use crate::remote::tests::{Host, host, says_version, write_program};
+    use crate::remote::tests::{Host, host, host_without, says_version, write_program};
 
     /// A host's Code Arena of the test's: it says `hello_version` in its hello, keeps each run's arguments and the
     /// window's hello; its first run drops the link once it has said its state (asked to stop there, as a TERM
@@ -2050,7 +2057,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_host_with_an_earlier_build_of_this_version_is_refused_and_offered_this_one_in_its_place() {
-        let h = host();
+        offered_in_its_place(host()).await;
+        // A host without `cksum` marks it by its SHA-256 all the same.
+        offered_in_its_place(host_without(&["cksum"])).await;
+    }
+
+    async fn offered_in_its_place(h: Host) {
         installed(&h, &older_build());
         let builds = h.dir.path().join("builds");
         write_program(&builds.join(format!("code-arena-{}-{}", ca_core::VERSION, rid())), &driver(ca_core::VERSION));
@@ -2111,6 +2123,18 @@ mod tests {
     async fn a_refused_build_put_right_by_hand_is_taken_at_the_next_reconnect() {
         let h = host();
         installed(&h, &older_build());
+        put_right_by_hand(h).await;
+        // A host with no sum at all marks it by its size and time: one put there a while before is told from it.
+        let h = host_without(&["cksum", "sha256sum", "shasum"]);
+        installed(&h, &older_build());
+        let program = h.home().join(format!(".code-arena/bin/code-arena-{}", ca_core::VERSION));
+        let made = std::process::Command::new("touch").args(["-t", "202001010000"]).arg(program).status();
+        assert!(made.expect("touch").success());
+        put_right_by_hand(h).await;
+    }
+
+    /// `h` has a build of this version refused at its hello.
+    async fn put_right_by_hand(h: Host) {
         // This computer has no build for the host: a build passed over would leave it with none.
         let ctx = Arc::new(Ctx::for_test(&h.dir.path().join("data"), h.ssh.clone(), vec![]));
         let (to_ui, mut rx) = broadcast::channel::<String>(256);
@@ -2295,7 +2319,7 @@ mod tests {
             (json!({"type": "git_status", "repo": ""}), json!({"type": "refused", "of": "git_status", "down": true})),
             (
                 json!({"type": "git_fetch", "repo": "", "auto": true}),
-                json!({"type": "refused", "of": "git_fetch", "down": true}),
+                json!({"type": "git_done", "repo": "", "op": "git_fetch", "ok": false, "auto": true}),
             ),
         ];
         for (ask, reply) in asked {
