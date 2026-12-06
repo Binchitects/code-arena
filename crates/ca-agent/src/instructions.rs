@@ -161,7 +161,7 @@ fn strip_comments(text: &str) -> String {
 
 /// What all the files may take together in a window of `window` tokens, in characters (none: no limit).
 pub fn budget(window: u64) -> Option<usize> {
-    (window < WIDE_WINDOW).then(|| (window as f64 * WINDOW_SHARE * CHARS_PER_TOKEN) as usize)
+    (window < WIDE_WINDOW).then_some((window as f64 * WINDOW_SHARE * CHARS_PER_TOKEN) as usize)
 }
 
 /// The files cut to fit `window`: each of the shorter ones kept whole, the rest given an equal share.
