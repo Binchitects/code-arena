@@ -348,7 +348,40 @@ async fn a_file_of_the_host_s_is_fetched_and_a_folder_or_a_large_file_is_not() {
     let e = h.ssh.fetch(&target(), &whole("chart.png"), &to, 4).await.expect_err("large");
     assert!(e.contains("is larger than"), "{e}");
     assert_eq!(std::fs::read(&to).expect("copy"), b"\x89PNG data", "a fetch that failed leaves the copy before");
-    assert!(!h.dir.path().join(".copy.png.part").exists(), "nothing is left beside it");
+    let beside = |dir: &Path, of: &str| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .expect("dir")
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.starts_with(&format!(".{of}.")))
+            .collect()
+    };
+    assert_eq!(beside(h.dir.path(), "copy.png"), Vec::<String>::new(), "nothing is left beside it");
+    // Two fetches of one file at once (opened twice while it comes): each copies to its own part, both whole.
+    std::fs::write(h.home().join("big.bin"), vec![9u8; 4 << 20]).expect("file");
+    let big = h.dir.path().join("big.bin");
+    let (t, path) = (target(), whole("big.bin"));
+    let (a, b) = tokio::join!(h.ssh.fetch(&t, &path, &big, 8 << 20), h.ssh.fetch(&t, &path, &big, 8 << 20));
+    assert_eq!((a, b), (Ok(()), Ok(())));
+    assert_eq!(std::fs::read(&big).expect("copy").len(), 4 << 20);
+    assert_eq!(beside(h.dir.path(), "big.bin"), Vec::<String>::new());
+    // A copy that cannot be put in place (a folder of the person's is there) leaves nothing beside it.
+    let taken = h.dir.path().join("taken.png");
+    std::fs::create_dir_all(taken.join("inside")).expect("folder");
+    let e = h.ssh.fetch(&target(), &whole("chart.png"), &taken, 1024).await.expect_err("a folder is there");
+    assert!(e.starts_with(&taken.display().to_string()), "{e}");
+    assert_eq!(beside(h.dir.path(), "taken.png"), Vec::<String>::new(), "the part is taken away");
+}
+
+#[test]
+fn each_fetch_copies_to_a_part_of_its_own_beside_the_copy() {
+    let to = Path::new("/c/copies/chart.png");
+    let (a, b) = (part_of(to), part_of(to));
+    assert_ne!(a, b);
+    for p in [&a, &b] {
+        assert_eq!(p.parent(), to.parent());
+        let name = p.file_name().and_then(|n| n.to_str()).expect("name");
+        assert!(name.starts_with(".chart.png.") && name.ends_with(".part"), "{name}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

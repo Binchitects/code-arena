@@ -432,9 +432,9 @@ impl Ssh {
             let _ = tokio::io::copy(&mut err, &mut tokio::io::sink()).await;
             said
         });
-        // Copied beside it first: a copy there before is replaced only by a whole one.
-        let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let part = to.with_file_name(format!(".{name}.part"));
+        // Copied beside it first, under a name of this fetch's own (another of the same file may be on its way): a
+        // copy there before is replaced only by a whole one.
+        let part = part_of(to);
         let copied = copy_most(out, &part, most, FETCH_IDLE).await;
         if copied.is_err() {
             let _ = child.start_kill();
@@ -448,7 +448,10 @@ impl Ssh {
         };
         let large = || format!("{path} is larger than {} MB: it is not copied here.", most / (1024 * 1024));
         let failed = match (code, copied) {
-            (Some(0), Ok(())) => return std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display())),
+            (Some(0), Ok(())) => match std::fs::rename(&part, to) {
+                Ok(()) => return Ok(()),
+                Err(e) => format!("{}: {e}", to.display()),
+            },
             (Some(4), _) => {
                 format!("{path} is a folder on {}: this computer's file manager cannot show it.", t.label())
             }
@@ -698,6 +701,14 @@ const FORWARD_TRIES: usize = 3;
 fn free_port(wanted: u16) -> Option<u16> {
     let free = |p: u16| std::net::TcpListener::bind(("127.0.0.1", p)).ok().and_then(|l| l.local_addr().ok());
     free(wanted).or_else(|| free(0)).map(|a| a.port())
+}
+
+/// Where a fetch to `to` is copied before it is whole: beside it, a name of this process's and this fetch's own.
+fn part_of(to: &Path) -> PathBuf {
+    static FETCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = FETCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    to.with_file_name(format!(".{name}.{}-{n}.part", std::process::id()))
 }
 
 /// The longest a fetch waits for the host's next piece of a file.
