@@ -592,9 +592,9 @@ mod tests {
         // In the prompt, after each file.
         let s = system_prompt(&env_for("m"), &got, None, None, "");
         assert!(s.contains(&format!(
-            "(cut: {} more characters, read_file {}/ARENA.md)\n</instructions>",
+            "(cut: {} more characters, read_file {})\n</instructions>",
             got[0].more,
-            cfg.display()
+            cfg.join("ARENA.md").display()
         )));
         // A short file is kept whole while the big one gives way.
         files_in(d.path(), &[("repo/pkg/ARENA.md", "Short.".into())]);

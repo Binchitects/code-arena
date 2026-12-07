@@ -2499,6 +2499,8 @@ mod tests {
         assert_eq!(agent.system, whole);
     }
 
+    // A 3,000-token window: the Windows prompt (shell notes, longer paths) leaves it no room to compact in.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_turn_compacted_while_it_ran_is_read_back_from_its_summary_with_its_question() {
         let server = wiremock::MockServer::start().await;
@@ -2541,6 +2543,8 @@ mod tests {
         }
     }
 
+    // A 3,000-token window: the Windows prompt (shell notes, longer paths) leaves it no room to compact in.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_session_taken_up_again_gives_a_call_no_id_a_summarized_call_has() {
         let server = wiremock::MockServer::start().await;

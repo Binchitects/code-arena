@@ -325,7 +325,7 @@ mod diagnostics {
     }
 
     fn uri_of(root: &Path, name: &str) -> String {
-        format!("file://{}/{name}", root.display())
+        super::uris::file_uri(&root.join(name))
     }
 
     fn got(sent: &mpsc::Receiver<Option<Value>>) -> Value {
