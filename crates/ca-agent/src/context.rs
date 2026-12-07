@@ -333,34 +333,80 @@ const CLEARED_KEPT: &str = " characters) is kept as ";
 const VIEW_GAP: &str = "… ";
 const VIEW_OF: &str = " of ";
 const VIEW_NOT_SHOWN: &str = " lines not shown (";
-const VIEW_KEPT: &str = " characters in all). It is kept as ";
-/// The lines a view shows of a big result's start and of its end.
+const VIEW_ALL: &str = " characters in all";
+const VIEW_FIRST: &str = ", of which the first ";
+const VIEW_LAST: &str = " lines and the last ";
+const VIEW_KEPT: &str = "). It is kept as ";
+/// The most characters the line between a view's start and its end takes, with the newlines around it.
+const VIEW_LINE_CHARS: usize = 340;
+/// The most lines a view shows of a big result's start and of its end.
 const VIEW_HEAD: usize = 80;
 const VIEW_TAIL: usize = 40;
 
 /// What follows a view's end when it lists the lines left out that look like errors.
 const VIEW_ERRORS: &str = "Lines not shown that look like errors, by their numbers:";
 
-/// A big result as the model reads it: its start and its end, and how to read the rest by its handle. With
-/// `errors` (a command's long output), the lines left out that look like errors follow, within a fifth of `most`.
-pub fn aside_view(text: &str, handle: &str, errors: Option<usize>) -> String {
+/// A big result as the model reads it, within `most` characters: its start and its end, and how to read the rest by
+/// its handle. With `errors` (a command's long output), the lines left out that look like errors follow, within a
+/// fifth of `most`. Up to [`VIEW_HEAD`] lines of its start and [`VIEW_TAIL`] of its end where they fit; where they do
+/// not, as many as fit, and the line between them says how many each is.
+pub fn aside_view(text: &str, handle: &str, most: usize, errors: bool) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let head: Vec<&str> = lines.iter().take(VIEW_HEAD).copied().collect();
-    let tail_at = lines.len().saturating_sub(VIEW_TAIL).max(head.len());
-    let tail: Vec<&str> = lines.iter().skip(tail_at).copied().collect();
-    let shown = |v: &[&str]| v.iter().map(|l| l.chars().take(300).collect::<String>()).collect::<Vec<_>>().join("\n");
-    let not_shown = lines.len().saturating_sub(head.len() + tail.len());
+    let head = lines.len().min(VIEW_HEAD);
+    let tail = lines.len().saturating_sub(head).min(VIEW_TAIL);
+    let full = view_of(&lines, text.len(), handle, (head, tail), (300, errors.then_some(most / 5)), false);
+    if full.chars().count() <= most {
+        return full;
+    }
+    // The line between and, for a command, its error lines come first; the start has two thirds of what is left.
+    let errors = errors.then_some(most / 5);
+    let flagged = errors.is_some_and(|b| !ca_tools::text::error_lines(lines.iter().copied(), 1, b).is_empty());
+    let apart = VIEW_LINE_CHARS + if flagged { most / 5 + VIEW_ERRORS.len() + 2 } else { 0 };
+    let room = most.saturating_sub(apart);
+    let cut = (room / 3).clamp(40, 300);
+    let chars = |l: &&str| l.chars().take(cut).count() + 1;
+    let fit = |at: &mut dyn Iterator<Item = &&str>, room: usize| {
+        let (mut n, mut used) = (0, 0);
+        for l in at {
+            if used + chars(l) > room {
+                break;
+            }
+            used += chars(l);
+            n += 1;
+        }
+        (n, used)
+    };
+    let (head, used) = fit(&mut lines.iter().take(VIEW_HEAD), room * 2 / 3);
+    let head = head.max(1).min(lines.len());
+    let (tail, _) = fit(&mut lines[head..].iter().rev().take(VIEW_TAIL), room.saturating_sub(used));
+    let tail = tail.max(1).min(lines.len() - head);
+    view_of(&lines, text.len(), handle, (head, tail), (cut, errors), true)
+}
+
+/// A view of `head` lines of the start and `tail` of the end, each cut at `cut` characters; `counted`: the line
+/// between says how many each is (fewer than [`VIEW_HEAD`] and [`VIEW_TAIL`] where there were that many).
+fn view_of(
+    lines: &[&str],
+    bytes: usize,
+    handle: &str,
+    (head, tail): (usize, usize),
+    (cut, errors): (usize, Option<usize>),
+    counted: bool,
+) -> String {
+    let tail_at = lines.len() - tail;
+    let shown = |v: &[&str]| v.iter().map(|l| l.chars().take(cut).collect::<String>()).collect::<Vec<_>>().join("\n");
+    let not_shown = tail_at - head;
     // Nothing left out (its lines only cut): read on from its first line, whole.
-    let from = if not_shown == 0 { 1 } else { head.len() + 1 };
+    let from = if not_shown == 0 { 1 } else { head + 1 };
+    let counts = if counted { format!("{VIEW_FIRST}{head}{VIEW_LAST}{tail}") } else { String::new() };
     let mut view = format!(
-        "{}\n{VIEW_GAP}{not_shown}{VIEW_OF}{}{VIEW_NOT_SHOWN}{}{VIEW_KEPT}{handle}: read_result {{\"id\":\"{handle}\",\"from\":{from},\"lines\":200}} reads on, and {{\"id\":\"{handle}\",\"find\":\"text\"}} gives the lines that hold some text.\n{}",
-        shown(&head),
+        "{}\n{VIEW_GAP}{not_shown}{VIEW_OF}{}{VIEW_NOT_SHOWN}{bytes}{VIEW_ALL}{counts}{VIEW_KEPT}{handle}: read_result {{\"id\":\"{handle}\",\"from\":{from},\"lines\":200}} reads on, and {{\"id\":\"{handle}\",\"find\":\"text\"}} gives the lines that hold some text.\n{}",
+        shown(&lines[..head]),
         lines.len(),
-        text.len(),
-        shown(&tail)
+        shown(&lines[tail_at..])
     );
-    if let Some(most) = errors {
-        let flagged = ca_tools::text::error_lines(lines[head.len()..tail_at].iter().copied(), head.len() + 1, most / 5);
+    if let Some(budget) = errors {
+        let flagged = ca_tools::text::error_lines(lines[head..tail_at].iter().copied(), head + 1, budget);
         if !flagged.is_empty() {
             view.push_str(&format!("\n{VIEW_ERRORS}\n{}", flagged.join("\n")));
         }
@@ -374,6 +420,32 @@ pub fn cleared(chars: usize, handle: Option<&str>) -> String {
         Some(h) => format!("{CLEARED_LINE}{chars}{CLEARED_KEPT}{h}. read_result {{\"id\":\"{h}\"}} reads it again.)"),
         None => format!("(Cleared to make room in the window: this result had {chars} characters.)"),
     }
+}
+
+const CLEARED_READ: &str = " to make room in the window: this read of ";
+const CLEARED_READ_ON: &str = ". read_file {";
+
+/// The lines a [`cleared_read`] line says its read had.
+fn cleared_span(content: &str) -> Option<(usize, usize)> {
+    let said = content.strip_prefix(CLEARED)?.strip_prefix(CLEARED_READ)?.split_once(CLEARED_READ_ON)?.0;
+    let (first, last) = said.rsplit_once(", lines ")?.1.split_once('-')?;
+    Some((number(first)?, number(last)?))
+}
+
+/// The first and last of the file's lines a result of `read_file` shows (or its condensed form), by their numbers.
+pub(crate) fn read_span(content: &str) -> Option<(usize, usize)> {
+    let mut numbers = content.lines().filter_map(line_number);
+    let first = numbers.next()?;
+    Some((first, numbers.next_back().unwrap_or(first)))
+}
+
+/// What the model reads of a read cleared from the window: how to read those lines of the file as it is now.
+pub(crate) fn cleared_read(path: &str, (first, last): (usize, usize)) -> String {
+    format!(
+        "{CLEARED}{CLEARED_READ}{path}, lines {first}-{last}{CLEARED_READ_ON}\"path\":{},\"offset\":{first},\"limit\":{}}} gives them as the file is now.)",
+        serde_json::Value::from(path),
+        last - first + 1
+    )
 }
 
 /// A handle as Code Arena names one: `r` and a number, up to `end`.
@@ -413,17 +485,23 @@ impl Gap<'_> {
     }
 }
 
-/// A view's gap line, only where [`aside_view`] puts it: after the head, which is the whole result's first lines (all
-/// of them, and then nothing is left out), with the end's lines after it.
+/// A view's gap line, only where [`aside_view`] puts it: after the head, which is the whole result's first lines (as
+/// many as the line says, or else all of them up to [`VIEW_HEAD`]), with the end's lines after it.
 fn view_gap<'a>(lines: &[&'a str]) -> Option<Gap<'a>> {
     lines.iter().take(VIEW_HEAD + 1).enumerate().find_map(|(at, l)| {
         let (left_out, rest) = l.strip_prefix(VIEW_GAP)?.split_once(VIEW_OF)?;
         let (total, rest) = rest.split_once(VIEW_NOT_SHOWN)?;
-        let (bytes, rest) = rest.split_once(VIEW_KEPT)?;
+        let (bytes, rest) = rest.split_once(VIEW_ALL)?;
+        let (counts, rest) = rest.split_once(VIEW_KEPT)?;
         let (left_out, total, bytes) = (number(left_out)?, number(total)?, number(bytes)?);
         // Numbers from a result's text: any size, so none of them may overflow what follows from them.
         let tail = total.checked_sub(at.checked_add(left_out)?)?;
-        let fits = at == total.min(VIEW_HEAD) && tail <= VIEW_TAIL && (left_out == 0 || tail == VIEW_TAIL);
+        let fits = if counts.is_empty() {
+            at == total.min(VIEW_HEAD) && tail <= VIEW_TAIL && (left_out == 0 || tail == VIEW_TAIL)
+        } else {
+            let (head, said) = counts.strip_prefix(VIEW_FIRST)?.split_once(VIEW_LAST)?;
+            at == number(head)? && tail == number(said)? && tail <= VIEW_TAIL
+        };
         fits.then_some(Gap { at, left_out, total, bytes, handle: handle_at(rest, ':')? })
     })
 }
@@ -521,8 +599,11 @@ fn words_in(tokens: u64) -> u64 {
     (tokens * 35 / 100 / 10 * 10).max(100)
 }
 
-/// The sections a summary has, as the model that carries on from it reads them.
-const SECTIONS: &str = "Write exactly these sections, as terse bullets, and leave out a section that has nothing in it:
+/// The sections a summary has, as the model that carries on from it reads them: what it needs first comes first, so
+/// that a summary cut at its limit loses what matters least.
+const SECTIONS: &str = "Write exactly these sections, in this order, as terse bullets, and leave out a section that has nothing in it:
+## Next steps (in order)
+## Critical context (what you would need again: exact names, values, errors)
 ## Goal
 ## Constraints and preferences
 ## Decisions (what was decided, and why)
@@ -530,8 +611,6 @@ const SECTIONS: &str = "Write exactly these sections, as terse bullets, and leav
 ### Done
 ### In progress
 ### Blocked
-## Next steps (in order)
-## Critical context (what you would need again: exact names, values, errors)
 Keep exact paths, commands and error messages. Each section is at most eight bullets. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password.";
 
 /// The request that asks for a summary of the older part of the conversation, in about `tokens` tokens.
@@ -562,8 +641,16 @@ pub fn steps_ask(tokens: u64, merge: bool) -> String {
         ("", "")
     };
     format!(
-        "(Code Arena: summarize the steps above{again}, of the task this message gave you{update}, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. Within about {} words.)",
+        "(Code Arena: summarize the steps above{again}, of the task this message gave you{update}, for yourself to go on from, in this order: what is left to do, next first; what you would need again (exact names, values, errors); what was changed (files, and how); what was found; what was tried and failed. Facts, not a story; keep paths, names, commands and numbers. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. Within about {} words.)",
         words_in(tokens)
+    )
+}
+
+/// What the ask for a summary of `tokens` tokens gets after it, when the first try was cut at its limit.
+pub fn shorter_ask(tokens: u64) -> String {
+    format!(
+        " (A first try was cut off at its limit. Be much shorter: at most {} words, what is left to do first.)",
+        (words_in(tokens) / 2).max(50)
     )
 }
 
@@ -573,29 +660,123 @@ fn path_of(arguments: &str) -> Option<String> {
     ["path", "file_path"].iter().find_map(|k| v.get(k).and_then(|p| p.as_str())).map(str::to_string)
 }
 
-/// The files read and the files changed by the calls in `messages`, each most recent first, without repeats.
-fn files_of(messages: &[Message]) -> (Vec<String>, Vec<String>) {
+/// What the calls did with one file: the line ranges read (none: all of it, or not known), or the times changed.
+#[derive(Debug, Clone, PartialEq)]
+struct Worked {
+    path: String,
+    spans: Option<Vec<(usize, usize)>>,
+    changes: usize,
+}
+
+/// The most line ranges a file read lists: past them the first ones go.
+const MOST_SPANS: usize = 4;
+
+impl Worked {
+    /// One line of a list: the path, then the lines read of it or how often it was changed.
+    fn line(&self) -> String {
+        match &self.spans {
+            Some(s) if !s.is_empty() => {
+                let spans: Vec<String> = s.iter().map(|(a, b)| format!("{a}-{b}")).collect();
+                format!("{} (lines {})", self.path, spans.join(", "))
+            }
+            _ if self.changes > 1 => format!("{} ({} changes)", self.path, self.changes),
+            _ => self.path.clone(),
+        }
+    }
+
+    /// A list's line read back; a path alone is all of a file, or one change of it.
+    fn of_line(line: &str) -> Worked {
+        let plain = Worked { path: line.to_string(), spans: None, changes: 1 };
+        let Some((path, said)) = line.strip_suffix(')').and_then(|l| l.rsplit_once(" (")) else { return plain };
+        if let Some(n) = said.strip_suffix(" changes").and_then(number) {
+            return Worked { path: path.to_string(), spans: None, changes: n };
+        }
+        let spans: Option<Vec<(usize, usize)>> = said.strip_prefix("lines ").and_then(|l| {
+            l.split(", ").map(|r| r.split_once('-').and_then(|(a, b)| Some((number(a)?, number(b)?)))).collect()
+        });
+        match spans {
+            Some(spans) => Worked { path: path.to_string(), spans: Some(spans), changes: 1 },
+            None => plain,
+        }
+    }
+
+    /// Another account of the same file, an earlier one: the ranges joined (all of it stays all), the changes added.
+    fn and(&mut self, earlier: Worked) {
+        self.changes = self.changes.saturating_add(earlier.changes);
+        self.spans = match (self.spans.take(), earlier.spans) {
+            (Some(mut a), Some(b)) => {
+                a.extend(b);
+                a.sort_unstable();
+                let mut joined: Vec<(usize, usize)> = Vec::new();
+                for (from, to) in a {
+                    match joined.last_mut() {
+                        Some(m) if from <= m.1.saturating_add(1) => m.1 = m.1.max(to),
+                        _ => joined.push((from, to)),
+                    }
+                }
+                joined.drain(..joined.len().saturating_sub(MOST_SPANS));
+                Some(joined)
+            }
+            _ => None,
+        };
+    }
+}
+
+/// Adds one account of a file to a list, most recent first, a file once.
+fn add_worked(list: &mut Vec<Worked>, earlier: Worked) {
+    match list.iter_mut().find(|w| w.path == earlier.path) {
+        Some(w) => w.and(earlier),
+        None => list.push(earlier),
+    }
+}
+
+/// The lines a `read_file` call read: none when it read the whole file. By the numbers its result shows where it
+/// is there still, else by what the call asked.
+fn spans_read(arguments: &str, result: Option<&str>) -> Option<Vec<(usize, usize)>> {
+    let v: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    let (offset, limit) = (v["offset"].as_u64(), v["limit"].as_u64());
+    // Cleared from the window: its line says which lines it had, whether or not that was all of the file.
+    if let Some(span) = result.and_then(cleared_span) {
+        return Some(vec![span]);
+    }
+    // Cut by the result budget, or by the page: the line after says where to read on.
+    let cut = result.is_some_and(|r| r.lines().any(|l| l.starts_with("… ") && l.contains("read on with offset ")));
+    if offset.is_none() && limit.is_none() && !cut {
+        return None;
+    }
+    if let Some(span) = result.filter(|r| !r.starts_with(CLEARED)).and_then(read_span) {
+        return Some(vec![span]);
+    }
+    let first = offset.unwrap_or(1).max(1) as usize;
+    Some(vec![(first, first.saturating_add((limit? as usize).saturating_sub(1)))])
+}
+
+/// The files read and the files changed by the calls in `messages`, each most recent first, a file once.
+fn files_of(messages: &[Message]) -> (Vec<Worked>, Vec<Worked>) {
     let (mut read, mut modified) = (Vec::new(), Vec::new());
+    let results: std::collections::HashMap<&str, &str> =
+        messages.iter().filter_map(|m| Some((m.tool_call_id.as_deref()?, m.content.as_str()))).collect();
     for c in messages.iter().rev().flat_map(|m| m.tool_calls.iter().rev()) {
-        let list = match c.name.as_str() {
-            "read_file" => &mut read,
-            "edit_file" | "write_file" => &mut modified,
+        let (list, spans) = match c.name.as_str() {
+            "read_file" => (&mut read, spans_read(&c.arguments, results.get(c.id.as_str()).copied())),
+            "edit_file" | "write_file" => (&mut modified, None),
             _ => continue,
         };
-        if let Some(p) = path_of(&c.arguments)
-            && !list.contains(&p)
-        {
-            list.push(p);
+        if let Some(path) = path_of(&c.arguments) {
+            // A read changes nothing.
+            let changes = usize::from(c.name != "read_file");
+            add_worked(list, Worked { path, spans, changes });
         }
     }
     (read, modified)
 }
 
-/// The lines a block of a summary holds between its tags.
+/// The lines the blocks of a text of summaries hold between their tags, the last block's first (the newest).
 fn block<'a>(text: &'a str, open: &str, close: &str) -> Vec<&'a str> {
-    let Some((_, rest)) = text.split_once(&format!("{open}\n")) else { return vec![] };
-    let Some((inside, _)) = rest.split_once(&format!("\n{close}")) else { return vec![] };
-    inside.lines().filter(|l| !l.trim().is_empty()).collect()
+    let (open, close) = (format!("{open}\n"), format!("\n{close}"));
+    let blocks: Vec<&str> =
+        text.split(open.as_str()).skip(1).filter_map(|rest| Some(rest.split_once(close.as_str())?.0)).collect();
+    blocks.into_iter().rev().flat_map(str::lines).filter(|l| !l.trim().is_empty()).collect()
 }
 
 /// `text` without its lists of files (a model that updates a summary may copy them).
@@ -610,20 +791,18 @@ pub fn without_file_lists(text: &str) -> String {
     out.trim_end().to_string()
 }
 
-/// The lists of files a summary ends with: the files the calls in `messages` read and changed, then those the
-/// `earlier` summary lists (cumulative across compactions), each at most [`MOST_PATHS`], most recent first.
+/// The lists of files a summary ends with, made from the calls and not by the model: the files the calls in
+/// `messages` read (with the lines of those read in part) and changed (with how often), then those the
+/// `earlier` summaries list (cumulative across compactions), each at most [`MOST_PATHS`], most recent first.
 /// Empty when there are none.
 pub fn file_lists(messages: &[Message], earlier: Option<&str>) -> String {
     let (read, modified) = files_of(messages);
-    let merged = |new: Vec<String>, open: &str, close: &str| -> Vec<String> {
-        let mut all = new;
-        for p in earlier.map(|t| block(t, open, close)).unwrap_or_default() {
-            if !all.iter().any(|a| a == p) {
-                all.push(p.to_string());
-            }
+    let merged = |mut all: Vec<Worked>, open: &str, close: &str| -> Vec<String> {
+        for line in earlier.map(|t| block(t, open, close)).unwrap_or_default() {
+            add_worked(&mut all, Worked::of_line(line));
         }
         all.truncate(MOST_PATHS);
-        all
+        all.iter().map(Worked::line).collect()
     };
     let read = merged(read, READ_OPEN, READ_CLOSE);
     let modified = merged(modified, MODIFIED_OPEN, MODIFIED_CLOSE);
@@ -706,7 +885,7 @@ mod tests {
     fn a_view_condensed_keeps_the_handle_of_the_whole_result_its_line_numbers_and_where_to_read() {
         let whole: String =
             (1..=300).map(|i| format!("out {i}{}\n", if i == 150 { " error: bad" } else { "" })).collect();
-        let view = aside_view(&whole, "r1", None);
+        let view = aside_view(&whole, "r1", 48_000, false);
         assert!(view.contains("\n… 180 of 300 lines not shown ("), "{view}");
         assert_eq!(kept_handle(&view), Some(("r1", Some(whole.len()))));
         // A note after the view (a mended call's) is no line of the result.
@@ -736,28 +915,51 @@ mod tests {
         assert_eq!(cleared(5, None), "(Cleared to make room in the window: this result had 5 characters.)");
         // A view that leaves nothing out (its lines only cut) reads on from its first line, and has no more hints.
         let long: String = (1..=100).map(|i| format!("{i} {}\n", "y".repeat(400))).collect();
-        let view = aside_view(&long, "r2", None);
+        let view = aside_view(&long, "r2", 48_000, false);
         assert!(view.contains("\n… 0 of 100 lines not shown (") && view.contains("\"from\":1,"), "{view}");
         let c = condensed(&view, named(&view), true);
         assert!(c.contains("  100: 100 y") && c.ends_with("reads it again.)"), "{c}");
         let short: String = (1..=20).map(|i| format!("{i} {}\n", "y".repeat(1000))).collect();
-        assert_eq!(kept_handle(&aside_view(&short, "r3", None)), Some(("r3", Some(short.len()))));
+        assert_eq!(kept_handle(&aside_view(&short, "r3", 48_000, false)), Some(("r3", Some(short.len()))));
     }
 
     #[test]
     fn a_commands_view_lists_the_error_lines_it_leaves_out_by_their_numbers() {
         let whole: String =
             (1..=500).map(|i| format!("{}\n", if i == 250 { "error: it broke" } else { "ok" })).collect();
-        let view = aside_view(&whole, "r3", Some(16_000));
+        let view = aside_view(&whole, "r3", 16_000, true);
         assert!(
             view.ends_with("\nLines not shown that look like errors, by their numbers:\n   250: error: it broke"),
             "{view}"
         );
-        assert!(!aside_view(&whole, "r3", None).contains("error"), "only a command's view lists them");
+        assert!(!aside_view(&whole, "r3", 16_000, false).contains("error"), "only a command's view lists them");
         // Condensed, the listed lines keep their own numbers, and the handle stays.
         let c = condensed(&view, named(&view), true);
         assert!(c.contains("\n   250: error: it broke\n") && c.contains("\nLines not shown that look"), "{c}");
         assert!(c.contains("(It is kept whole as r3: read_result {\"id\":\"r3\"} reads it again; its lines 81-460"));
+    }
+
+    #[test]
+    fn a_view_too_long_for_its_budget_shows_fewer_lines_and_says_how_many_where_its_handle_is_read() {
+        let whole: String = (1..=300).map(|i| format!("{i} {}\n", "w".repeat(200))).collect();
+        let view = aside_view(&whole, "r9", 5_733, false);
+        assert!(view.chars().count() <= 5_733, "{}", view.len());
+        let gap = view.lines().find(|l| l.starts_with(VIEW_GAP)).expect("gap");
+        assert_eq!(
+            gap,
+            format!(
+                "… 274 of 300 lines not shown ({} characters in all, of which the first 17 lines and the last 9). It is kept as r9: read_result {{\"id\":\"r9\",\"from\":18,\"lines\":200}} reads on, and {{\"id\":\"r9\",\"find\":\"text\"}} gives the lines that hold some text.",
+                whole.len()
+            )
+        );
+        assert_eq!(kept_handle(&view), Some(("r9", Some(whole.len()))));
+        let c = condensed(&view, Some("r9"), true);
+        assert!(c.contains("its lines 18-291 were never shown") && c.contains("  300: 300 w"), "{c}");
+        // Read back with a line before it, its start is not as long as it says: not its own handle.
+        assert_eq!(kept_handle(&format!("#7 (tool):\n{view}")), None);
+        // The least budget a batch of reads leaves still names the handle, with a line of each end.
+        let view = aside_view(&whole, "r9", 500, false);
+        assert!(view.chars().count() <= 600 && kept_handle(&view).is_some(), "{view}");
     }
 
     #[test]
@@ -770,11 +972,11 @@ mod tests {
         assert_eq!(kept_handle(&quoted), None);
         // A view read back with a line before it (session_read's "#N (tool):"): its gap is not where a view has it.
         let whole: String = (1..=50).map(|i| format!("{i} {}\n", "z".repeat(400))).collect();
-        let view = aside_view(&whole, "r4", None);
+        let view = aside_view(&whole, "r4", 48_000, false);
         assert!(kept_handle(&view).is_some());
         assert_eq!(kept_handle(&format!("#7 (tool):\n{view}")), None);
         let whole: String = (1..=300).map(|i| format!("{i}\n")).collect();
-        assert_eq!(kept_handle(&format!("#7 (tool):\n{}", aside_view(&whole, "r4", None))), None);
+        assert_eq!(kept_handle(&format!("#7 (tool):\n{}", aside_view(&whole, "r4", 48_000, false))), None);
         // A cleared result is never condensed or cleared again: its line names no handle to reuse.
         assert_eq!(named(&cleared(12_000, Some("r5"))), None);
         assert_eq!(
@@ -786,7 +988,7 @@ mod tests {
     #[test]
     fn a_gap_line_with_numbers_past_what_a_count_holds_is_no_view() {
         let gap = |left_out: &str, total: &str| {
-            format!("{VIEW_GAP}{left_out}{VIEW_OF}{total}{VIEW_NOT_SHOWN}1{VIEW_KEPT}r1: read_result")
+            format!("{VIEW_GAP}{left_out}{VIEW_OF}{total}{VIEW_NOT_SHOWN}1{VIEW_ALL}{VIEW_KEPT}r1: read_result")
         };
         let most = usize::MAX.to_string();
         // At any of a command's first lines, past its exit code: no handle, and nothing overflows.
@@ -824,7 +1026,7 @@ mod tests {
         assert!(c.contains("\nThis call was mended") && !c.contains(": This call"), "{c}");
         // A view of a read: its head and its end keep their numbers.
         let big: String = (1..=2000).map(|i| format!("{i:>6}\tline {i}\n")).collect();
-        let c = condensed(&aside_view(&big, "r6", None), Some("r6"), true);
+        let c = condensed(&aside_view(&big, "r6", 48_000, false), Some("r6"), true);
         assert!(c.contains("\n     1\tline 1\n") && c.contains("\n  2000\tline 2000\n") && !c.contains(":   "), "{c}");
         // Counts before a tab (du, git's numstat) are not line numbers: the lines get theirs.
         let sizes: String = (1..=300).map(|i| format!("{}\tdir{i}\n", i * 40)).collect();
@@ -931,19 +1133,9 @@ mod tests {
     fn what_a_summary_is_asked_for_is_pinned() {
         let ask = summary_ask(1_007);
         assert!(ask.starts_with("Summarize the conversation so far for yourself, to carry on the work from your summary alone. Write exactly these sections"));
-        for h in [
-            "## Goal",
-            "## Constraints and preferences",
-            "## Decisions (what was decided, and why)",
-            "## Progress",
-            "### Done",
-            "### In progress",
-            "### Blocked",
-            "## Next steps (in order)",
-            "## Critical context",
-        ] {
-            assert!(ask.contains(&format!("\n{h}")), "{h}");
-        }
+        assert!(ask.contains(
+            "Write exactly these sections, in this order, as terse bullets, and leave out a section that has nothing in it:\n## Next steps (in order)\n## Critical context (what you would need again: exact names, values, errors)\n## Goal\n## Constraints and preferences\n## Decisions (what was decided, and why)\n## Progress\n### Done\n### In progress\n### Blocked\nKeep exact paths"
+        ));
         assert!(ask.ends_with("In all, within about 350 words. Do not call any tool."), "{ask}");
         assert!(ask.contains("Each section is at most eight bullets. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. In all"));
         let merge = merge_ask(1_007);
@@ -954,9 +1146,13 @@ mod tests {
         );
         assert_eq!(
             steps_ask(512, false),
-            "(Code Arena: summarize the steps above, of the task this message gave you, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. Within about 170 words.)"
+            "(Code Arena: summarize the steps above, of the task this message gave you, for yourself to go on from, in this order: what is left to do, next first; what you would need again (exact names, values, errors); what was changed (files, and how); what was found; what was tried and failed. Facts, not a story; keep paths, names, commands and numbers. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. Within about 170 words.)"
         );
         assert!(steps_ask(512, true).starts_with("(Code Arena: summarize the steps above again, of the task this message gave you, as an update of the summary of earlier steps"));
+        assert_eq!(
+            shorter_ask(1_007),
+            " (A first try was cut off at its limit. Be much shorter: at most 175 words, what is left to do first.)"
+        );
     }
 
     #[test]
@@ -965,6 +1161,67 @@ mod tests {
         assert!(merge_ask(1_400).ends_with("within about 490 words. Do not call any tool."));
         assert!(steps_ask(1_400, false).ends_with("Within about 490 words.)"));
         assert_eq!(words_in(10), 100, "never under a hundred");
+    }
+
+    #[test]
+    fn the_lists_say_which_lines_were_read_and_how_often_a_file_changed_and_go_on_in_the_next() {
+        let call = |id: &str, name: &str, args: &str| {
+            let mut m = Message::assistant("");
+            m.tool_calls = vec![ca_llm::ToolCall { id: id.into(), name: name.into(), arguments: args.into() }];
+            m
+        };
+        let older = vec![
+            call("1", "read_file", r#"{"path":"a.rs","offset":1,"limit":40}"#),
+            call("2", "read_file", r#"{"path":"a.rs","offset":200,"limit":2000}"#),
+            Message::tool("2", "   200\tx\n   201\ty\n"),
+            call("3", "read_file", r#"{"path":"b (old).rs"}"#),
+            call("4", "edit_file", r#"{"path":"a.rs"}"#),
+            call("5", "edit_file", r#"{"path":"a.rs"}"#),
+        ];
+        let first = file_lists(&older, None);
+        assert_eq!(
+            first,
+            "\n\n<read-files>\nb (old).rs\na.rs (lines 1-40, 200-201)\n</read-files>\n<modified-files>\na.rs (2 changes)\n</modified-files>"
+        );
+        let next = vec![
+            call("6", "read_file", r#"{"path":"a.rs","offset":41,"limit":10}"#),
+            call("7", "write_file", r#"{"path":"a.rs"}"#),
+        ];
+        assert_eq!(
+            file_lists(&next, Some(&first)),
+            "\n\n<read-files>\na.rs (lines 1-50, 200-201)\nb (old).rs\n</read-files>\n<modified-files>\na.rs (3 changes)\n</modified-files>"
+        );
+    }
+
+    #[test]
+    fn a_read_in_part_is_listed_by_its_lines_cleared_or_cut_by_the_page() {
+        let call = |id: &str, args: &str| {
+            let mut m = Message::assistant("");
+            m.tool_calls = vec![ca_llm::ToolCall { id: id.into(), name: "read_file".into(), arguments: args.into() }];
+            m
+        };
+        let older = vec![
+            // Cut by the result budget, then cleared from the window before the summary.
+            call("1", r#"{"path":"cut.rs"}"#),
+            Message::tool("1", cleared_read("cut.rs", (1, 300))),
+            // The page's end: more lines follow.
+            call("2", r#"{"path":"long.rs"}"#),
+            Message::tool("2", "     1\ta\n  2000\tb\n… 40 more lines: read on with offset 2001."),
+        ];
+        assert_eq!(
+            file_lists(&older, None),
+            "\n\n<read-files>\nlong.rs (lines 1-2000)\ncut.rs (lines 1-300)\n</read-files>"
+        );
+    }
+
+    #[test]
+    fn the_lists_of_every_summary_before_go_on() {
+        // A session taken up again reads one note with the summary of earlier turns, then of a turn's steps.
+        let earlier = "a\n\n<read-files>\nfirst.rs\n</read-files>\n\n## The steps after it\nb\n\n<read-files>\nsecond.rs\n</read-files>\n<modified-files>\nthird.rs\n</modified-files>";
+        assert_eq!(
+            file_lists(&[], Some(earlier)),
+            "\n\n<read-files>\nsecond.rs\nfirst.rs\n</read-files>\n<modified-files>\nthird.rs\n</modified-files>"
+        );
     }
 
     fn calling(name: &str, path: &str) -> Message {

@@ -3691,9 +3691,9 @@ mod tests {
         }
         let hiding = [
             // The interpreter itself.
-            "import ctypes, os\nassert ctypes.CDLL(None).prctl(4, 0) == 0\nf = open('gone', 'wb')\nf.write(b'x' * 20 * 1024 * 1024)\nf.flush()\nos.unlink('gone')\nprint('hid')",
+            "import ctypes, os\nassert ctypes.CDLL(None).prctl(4, 0) == 0\nf = open('gone', 'wb')\nos.unlink('gone')\nf.write(b'x' * 20 * 1024 * 1024)\nf.flush()\nprint('hid')",
             // A process it leaves behind.
-            "import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', \"import ctypes, os, time\\nctypes.CDLL(None).prctl(4, 0)\\nf = open('gone', 'wb')\\nf.write(b'x' * 20 * 1024 * 1024)\\nf.flush()\\nos.unlink('gone')\\ntime.sleep(60)\"])\nprint('hid')",
+            "import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', \"import ctypes, os, time\\nctypes.CDLL(None).prctl(4, 0)\\nf = open('gone', 'wb')\\nos.unlink('gone')\\nf.write(b'x' * 20 * 1024 * 1024)\\nf.flush()\\ntime.sleep(60)\"])\nprint('hid')",
             // A chain of processes each of which hands what it holds to a new one and ends, so that no look sees the
             // same one twice.
             "import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', \"import ctypes, os, time\\nctypes.CDLL(None).prctl(4, 0)\\nfd = os.memfd_create('m')\\nos.write(fd, b'x' * 20 * 1024 * 1024)\\nfor _ in range(300):\\n    time.sleep(0.2)\\n    if os.fork():\\n        os._exit(0)\"])\nprint('hid')",
@@ -3703,7 +3703,8 @@ mod tests {
             h.safe.most = 8 * 1024 * 1024;
             let mut k = h.start();
             let r = run(&mut k, code, 30).await;
-            assert!(r.ok && r.output.contains("hid"), "{r:?}");
+            // The watch looks while the run goes on too: a look after it hid and before it ended cuts the run short.
+            assert!(r.ok && r.output.contains("hid") || r.ended && !r.timed_out, "{r:?}");
             let over = stopped_for_its_folder(&mut k, 30).await;
             assert_eq!(over, Some(Over::Hid), "{code}");
             assert!(ends(&mut k).await.is_some(), "{code}: the interpreter was stopped");

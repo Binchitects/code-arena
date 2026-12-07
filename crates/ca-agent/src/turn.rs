@@ -29,6 +29,14 @@ const CLEAR_AT_LEAST: u64 = 10;
 const KEEP_RESULTS: usize = 3;
 const KEEP_OF_WINDOW: u64 = 25;
 const WRITTEN_STEPS: usize = 5;
+/// A summary request may answer with this many tokens at least, where the window has them: more than what is kept of
+/// the summary, so that a small window's summary ends rather than being cut.
+const SUMMARY_OUTPUT: u64 = 2_048;
+/// In a window under [`HEADROOM_UNDER`] tokens a compaction ends at this share of the threshold (percent) or less,
+/// by keeping less of the recent part: ending a step or two under it, the next comes at once. A bigger window keeps
+/// what its budgets say.
+const COMPACTED_TO: u64 = 80;
+const HEADROOM_UNDER: u64 = 32_768;
 
 /// How the note of a compaction's summary begins (the session's own, read back, says which messages it covers).
 pub const EARLIER_PART: &str = "(Code Arena: the earlier part of this conversation";
@@ -1058,37 +1066,89 @@ impl Agent {
         }
     }
 
-    /// The request that asks for a summary: the instructions, the tools, `prefix` and `ask`, with no tool to call.
+    /// The request that asks for a summary: the instructions, the tools, `prefix` and `ask`, with no tool to call and
+    /// no thinking, which would take the answer's room. It may answer with [`SUMMARY_OUTPUT`] tokens where the window
+    /// has them beside what it holds, and with what is `allowed` at least.
     fn summary_request(&self, prefix: &[Message], ask: &str, allowed: u64) -> Request {
         let mut request = self.request(self.defs(), Some("none"));
         request.messages.truncate(1);
         request.messages.extend(prefix.iter().cloned());
         request.messages.push(Message::user(ask));
-        request.max_tokens = Some(allowed as u32);
+        request.thinking = Thinking::Off;
+        let holds = self.window.tokens(context::request_chars(&self.system, &request.messages[1..], &request.tools));
+        // A margin of a twentieth: the count is an estimate.
+        let free = self.window.size.saturating_sub(holds + self.window.size / 20);
+        request.max_tokens = Some(SUMMARY_OUTPUT.min(free).max(allowed) as u32);
         request
     }
 
-    /// A summary asked for. `None` when what came back is no summary (empty, a loop, cut at its limit).
+    /// A summary asked for, once more and shorter when it was cut at its limit. `None` when what came back is no
+    /// summary (empty, a loop, cut with hardly a line whole).
     async fn summary_of(&mut self, request: Request, allowed: u64) -> Result<Option<String>, LlmError> {
-        let c = self.gateway.complete(&request, &mut ca_llm::Quiet).await?;
+        let mut request = request;
+        let mut first = self.gateway.complete(&request, &mut ca_llm::Quiet).await;
+        // Refused with the longer answer's room (the count of what it holds is an estimate): asked with what is kept.
+        if matches!(first, Err(LlmError::ContextOverflow { .. })) && request.max_tokens > Some(allowed as u32) {
+            request.max_tokens = Some(allowed as u32);
+            first = self.gateway.complete(&request, &mut ca_llm::Quiet).await;
+        }
+        let first = first?;
+        if first.finish != Finish::Length {
+            return Ok(self.summary_text(first, allowed));
+        }
+        let mut again = request;
+        if let Some(ask) = again.messages.last_mut() {
+            ask.content.push_str(&context::shorter_ask(allowed));
+        }
+        let second = self.gateway.complete(&again, &mut ca_llm::Quiet).await.ok();
+        let cut_again = second.as_ref().is_none_or(|c| c.finish == Finish::Length);
+        let second = second.and_then(|c| self.summary_text(c, allowed));
+        // A second that ended is the summary; else whichever left one, the first (the fuller) before it.
+        Ok(match second {
+            Some(s) if !cut_again => Some(s),
+            second => self.summary_text(first, allowed).or(second),
+        })
+    }
+
+    /// What an answer gives as a summary within the `allowed` tokens.
+    fn summary_text(&self, c: ca_llm::Completion, allowed: u64) -> Option<String> {
         let text = c.message.content;
         if text.trim().is_empty() || context::looped(&text) {
-            return Ok(None);
+            return None;
         }
-        // Cut at its limit (the room is small in a small window): what it said, to its last whole line, is more than
-        // the first lines of each message would be.
+        // Cut at its limit: what it said, to its last whole line, is more than the first lines of each message would be.
         let text = match (c.finish == Finish::Length, text.rfind('\n')) {
             (true, Some(at)) if at > text.len() / 2 => text[..at].to_string(),
-            (true, _) => return Ok(None),
+            (true, _) => return None,
             _ => text,
         };
-        Ok(Some(context::summary_within(text, allowed, self.window.chars_per_token)))
+        Some(context::summary_within(text, allowed, self.window.chars_per_token))
     }
 
     /// A model's summary within what it may take less the lists of files that follow it, and without lists of its own.
     fn words_within(&self, text: &str, allowed: u64, lists: &str) -> String {
         let cap = allowed.saturating_sub(self.window.tokens(lists.len())).max(allowed / 2);
         context::summary_within(context::without_file_lists(text), cap, self.window.chars_per_token)
+    }
+
+    /// The body that stands for a summary the model did not give: the earlier summary of what is summarized, then
+    /// what happened since, within what a summary may take less the lists of files. What happened since has half of
+    /// it at most when both do not fit; the earlier summary's first lines are the ones kept.
+    fn carried_summary(&self, older: &[Message], notes: &[bool], allowed: u64, lists: &str) -> String {
+        let since = fallback_summary(older, notes);
+        let earlier = earlier_summaries(older);
+        if earlier.is_empty() {
+            return self.words_within(&since, allowed, lists);
+        }
+        let cap = allowed.saturating_sub(self.window.tokens(lists.len())).max(allowed / 2);
+        // The heading between them and the two lines that say a part was cut, in tokens.
+        let cap = cap.saturating_sub(self.window.tokens(160));
+        let since_tokens =
+            self.window.tokens(since.len()).min(cap.saturating_sub(self.window.tokens(earlier.len())).max(cap / 2));
+        let since = context::summary_within(since, since_tokens, self.window.chars_per_token);
+        let earlier_tokens = cap.saturating_sub(self.window.tokens(since.len()));
+        let earlier = context::summary_within(earlier, earlier_tokens, self.window.chars_per_token);
+        format!("{earlier}\n\n## Since that summary\n{since}")
     }
 
     /// What a compaction keeps and writes now, from the room above the fixed prefix (the target share of the window
@@ -1098,6 +1158,25 @@ impl Agent {
             kept: self.window.size * self.window.target / 100,
             summary: self.window.reserve.clamp(1024, 8192),
         })
+    }
+
+    /// The characters of the recent part a compaction keeps whole, with `stays` tokens of the history kept before
+    /// the summary. In a small window, no more than leaves the request at [`COMPACTED_TO`] percent of the threshold
+    /// with the prefix, the longest summary and the plan that goes with it.
+    fn tail_chars(&self, stays: u64) -> usize {
+        let b = self.budgets();
+        let mut kept = b.kept;
+        if self.window.size < HEADROOM_UNDER {
+            // The summary note's heading too.
+            let beside = self.prefix_tokens() + stays + b.summary + self.window.tokens(self.plan_text().len() + 120);
+            kept = kept.min(self.compacted_to().saturating_sub(beside));
+        }
+        (kept as f64 * self.window.chars_per_token) as usize
+    }
+
+    /// Where a small window's compaction ends, in tokens.
+    fn compacted_to(&self) -> u64 {
+        self.window.threshold() * COMPACTED_TO / 100
     }
 
     /// Results older than the person's last two messages (past 1,000 characters) are kept aside and replaced by a
@@ -1115,18 +1194,115 @@ impl Agent {
             }
         }
         let Some(cut) = cut_at else { return 0 };
+        let reads = self.reads_shown();
         let mut freed = 0;
         for i in 0..cut {
             let m = &self.history[i];
             if m.role == ca_llm::Role::Tool && m.content.len() > 1_000 && !m.content.starts_with(context::CLEARED) {
-                let full = std::mem::take(&mut self.history[i].content);
-                let (handle, _) = self.handle_for(&full);
-                let line = context::cleared(full.len(), handle.as_deref());
-                freed += full.len().saturating_sub(line.len());
-                self.history[i].content = line;
+                freed += self.clear_result(i, &reads);
             }
         }
         freed
+    }
+
+    /// The reads of files whose results the history holds, by their place in it: the path as the call named it, and
+    /// the lines the result shows.
+    fn reads_shown(&self) -> std::collections::BTreeMap<usize, (String, (usize, usize))> {
+        let mut calls = std::collections::HashMap::new();
+        let mut reads = std::collections::BTreeMap::new();
+        for (i, m) in self.history.iter().enumerate() {
+            for c in m.tool_calls.iter().filter(|c| c.name == "read_file") {
+                if let Some(p) = call_path(&c.arguments) {
+                    calls.insert(c.id.as_str(), p);
+                }
+            }
+            if let Some(path) = m.tool_call_id.as_deref().and_then(|id| calls.get(id))
+                && !m.content.starts_with(context::CLEARED)
+                && let Some(span) = context::read_span(&m.content)
+            {
+                reads.insert(i, (path.clone(), span));
+            }
+        }
+        reads
+    }
+
+    /// Whether the result at `i` holds the text of its lines: not cleared, not condensed.
+    fn holds_text(&self, i: usize) -> bool {
+        let c = &self.history[i].content;
+        !c.starts_with(context::CLEARED) && !c.starts_with(context::SUMMARISED)
+    }
+
+    /// Whether a later read, its text still there, covers the lines of the read at `i`, with no call between them
+    /// that changed the file (which would move its lines).
+    fn superseded(&self, i: usize, reads: &std::collections::BTreeMap<usize, (String, (usize, usize))>) -> bool {
+        let Some((path, (first, last))) = reads.get(&i) else { return false };
+        reads.range(i + 1..).any(|(&j, (p, (a, b)))| {
+            p == path
+                && a <= first
+                && b >= last
+                && self.holds_text(j)
+                && !self.history[i + 1..j].iter().flat_map(|m| &m.tool_calls).any(|c| {
+                    matches!(c.name.as_str(), "write_file" | "edit_file")
+                        && call_path(&c.arguments).as_ref() == Some(path)
+                })
+        })
+    }
+
+    /// The summaries of Code Arena's in `range`, the oldest first: their lists of files go on in the next.
+    fn summaries_in(&self, range: std::ops::Range<usize>) -> Option<String> {
+        let said: Vec<&str> = range.filter(|&i| self.is_summary(i)).map(|i| self.history[i].content.as_str()).collect();
+        (!said.is_empty()).then(|| said.join("\n\n"))
+    }
+
+    /// The result at `i` cleared to a line that says how to get it again: a read of a file by reading the file as it
+    /// is now (its lines then count as read no more), any other, and a read of a file that is gone, by its handle. Gives the characters freed.
+    fn clear_result(&mut self, i: usize, reads: &std::collections::BTreeMap<usize, (String, (usize, usize))>) -> usize {
+        let full = std::mem::take(&mut self.history[i].content);
+        let line = match reads.get(&i) {
+            Some((path, span)) if self.ctx.workspace.resolve(path).is_ok_and(|p| p.is_file()) => {
+                self.forget_read(i, path, *span, reads);
+                context::cleared_read(path, *span)
+            }
+            _ => {
+                let (handle, _) = self.handle_for(&full);
+                context::cleared(full.len(), handle.as_deref())
+            }
+        };
+        let freed = full.len().saturating_sub(line.len());
+        self.history[i].content = line;
+        freed
+    }
+
+    /// The text of the read at `i` (its content taken already) is gone from the window: read-before-overwrite counts
+    /// its lines no more, unless another read still shows them, or the model wrote the whole file after it.
+    fn forget_read(
+        &self,
+        i: usize,
+        path: &str,
+        span: (usize, usize),
+        reads: &std::collections::BTreeMap<usize, (String, (usize, usize))>,
+    ) {
+        let wrote_whole = self.history[i + 1..].iter().any(|m| {
+            m.tool_calls.iter().any(|c| {
+                c.name == "write_file"
+                    && call_path(&c.arguments).as_deref() == Some(path)
+                    && serde_json::from_str::<Value>(&c.arguments).is_ok_and(|v| v["append"] != true)
+                    && self.history.iter().any(|r| {
+                        r.tool_call_id.as_deref() == Some(c.id.as_str())
+                            && (r.content.starts_with("Replaced ") || r.content.starts_with("Created "))
+                    })
+            })
+        });
+        if wrote_whole {
+            return;
+        }
+        let Ok(real) = self.ctx.workspace.resolve(path) else { return };
+        let shown: Vec<(usize, usize)> = reads
+            .iter()
+            .filter(|(j, (p, _))| **j != i && p == path && self.holds_text(**j))
+            .map(|(_, (_, s))| *s)
+            .collect();
+        self.ctx.reads.forget(&real, span, &shown);
     }
 
     /// The turn's own results cleared, the newest of those that may go first (the older start of the request, which
@@ -1178,14 +1354,21 @@ impl Agent {
                 paths_of.insert(c.id.as_str(), p);
             }
         }
+        // In a small window, reads a later one covers go first, wherever they are: nothing is lost with them. A bigger
+        // one keeps the start of its request as the engine has it cached. Then the others before what is kept, the
+        // newest first.
+        let reads = self.reads_shown();
+        let small = self.window.size < HEADROOM_UNDER;
+        let superseded: Vec<usize> = reads.keys().copied().filter(|&i| small && self.superseded(i, &reads)).collect();
+        let others = (0..kept_from).rev().filter(|i| {
+            let id = self.history[*i].tool_call_id.as_deref();
+            !superseded.contains(i) && !id.and_then(|id| paths_of.get(id)).is_some_and(|p| written.contains(p))
+        });
         let mut pick = Vec::new();
         let mut would_free = 0usize;
-        for i in (0..kept_from).rev() {
+        for i in superseded.iter().copied().chain(others) {
             let m = &self.history[i];
             if m.role != ca_llm::Role::Tool || m.content.len() <= 1_000 || m.content.starts_with(context::CLEARED) {
-                continue;
-            }
-            if m.tool_call_id.as_deref().and_then(|id| paths_of.get(id)).is_some_and(|p| written.contains(p)) {
                 continue;
             }
             let freed = m.content.len().saturating_sub(context::cleared(m.content.len(), Some("r999")).len());
@@ -1198,13 +1381,11 @@ impl Agent {
         if self.window.tokens(would_free) * 100 < self.window.size * CLEAR_AT_LEAST {
             return 0;
         }
+        // The oldest first, so that a later read still holds its text when the stamps of an earlier one it covers are seen to.
+        pick.sort_unstable();
         let mut freed = 0;
         for i in pick {
-            let full = std::mem::take(&mut self.history[i].content);
-            let (handle, _) = self.handle_for(&full);
-            let line = context::cleared(full.len(), handle.as_deref());
-            freed += full.len().saturating_sub(line.len());
-            self.history[i].content = line;
+            freed += self.clear_result(i, &reads);
         }
         freed
     }
@@ -1236,7 +1417,7 @@ impl Agent {
         force: bool,
         sent: Option<&[Message]>,
     ) -> Result<Option<String>, LlmError> {
-        let budget_chars = (self.budgets().kept as f64 * self.window.chars_per_token) as usize;
+        let budget_chars = self.tail_chars(0);
         // From the end back, as far as the target allows, then on back to a message of the person's.
         let mut kept_from = self.history.len();
         let mut chars = 0;
@@ -1258,13 +1439,27 @@ impl Agent {
         // One long turn past the target on its own: its older steps are summarized, the person's message kept.
         let turn_chars: usize = self.history[last_persons..].iter().map(context::message_chars).sum();
         let only_notes_before = (0..last_persons).all(|i| self.notes.get(i).copied().unwrap_or(false));
-        if kept_from == last_persons && turn_chars > budget_chars && (only_notes_before || force) {
-            // Earlier turns not summarized yet (the window refused a request): they are first, so that what the
-            // session keeps of this turn's steps reads on from a summary of all before it.
+        let small = self.window.size < HEADROOM_UNDER;
+        // Past the target: by what a small window keeps, only with steps of its own to summarize.
+        let past = turn_chars > budget_chars
+            && (self.history.len() > last_persons + 3
+                || turn_chars as f64 > self.budgets().kept as f64 * self.window.chars_per_token);
+        if kept_from == last_persons && past && (only_notes_before || force || small) {
+            // Earlier turns not summarized yet (the window refused a request, or a small window has no room for them):
+            // they are first, so that what the session keeps of this turn's steps reads on from a summary of all
+            // before it.
             let earlier =
                 if only_notes_before { None } else { self.summarize(events, last_persons, force, sent).await? };
+            // A small window that this left with room needs no summary of the turn's own steps.
+            if earlier.is_some() && !force && self.context_used() <= self.compacted_to() {
+                return Ok(earlier);
+            }
             let from = (0..self.history.len()).rev().find(|&i| self.is_persons(i)).unwrap_or(0);
-            return Ok(self.compact_steps(events, from, budget_chars, force, sent).await?.or(earlier));
+            let stays = self.window.tokens(self.history.iter().take(from + 1).map(context::message_chars).sum());
+            let steps_chars = self.tail_chars(stays);
+            // A summary just made rewrote the history: what was sent no longer stands at the same places.
+            let sent = sent.filter(|_| earlier.is_none());
+            return Ok(self.compact_steps(events, from, steps_chars, force, sent).await?.or(earlier));
         }
         // Only earlier summaries before what is kept: nothing older to summarize at the threshold, which what is
         // kept, or the system prompt and the tools, keep passing. Any other note (a `!` command's output, a hook's)
@@ -1301,7 +1496,7 @@ impl Agent {
         // Where the conversation begins with an earlier summary, the new one updates it; the files read and changed
         // are listed from the calls, and the earlier summary's lists go on in it.
         let merge = kept_from > 0 && self.is_summary(0);
-        let lists = context::file_lists(&older, merge.then(|| self.history[0].content.as_str()));
+        let lists = context::file_lists(&older, self.summaries_in(0..kept_from).as_deref());
         let ask = if merge { context::merge_ask(allowed) } else { context::summary_ask(allowed) };
         let now = self.summary_request(&older, &ask, allowed);
         let tried = match sent.filter(|_| !force) {
@@ -1317,10 +1512,13 @@ impl Agent {
         let model_wrote = matches!(tried, Ok(Some(_)));
         let body = match tried {
             Ok(Some(text)) => self.words_within(&text, allowed, &lists),
-            Ok(None) | Err(_) => fallback_summary(&older, &self.notes[..kept_from.min(self.notes.len())]),
+            Ok(None) | Err(_) => {
+                self.carried_summary(&older, &self.notes[..kept_from.min(self.notes.len())], allowed, &lists)
+            }
         };
         let summary = format!("{body}{lists}");
-        let plain = model_wrote.then(|| {
+        // The model's words are in it where it wrote the summary, or an earlier one is carried.
+        let plain = (model_wrote || !earlier_summaries(&older).is_empty()).then(|| {
             let text = fallback_summary(&older, &self.notes[..kept_from.min(self.notes.len())]);
             format!("{}{lists}", self.words_within(&text, allowed, &lists))
         });
@@ -1433,7 +1631,7 @@ impl Agent {
         // person's message too), as it was sent. Where the window refuses that, or refused the last request: the
         // person's message and the steps alone.
         let merge = self.is_summary(from + 1) && self.history[from + 1].content.starts_with(STEPS_PART);
-        let lists = context::file_lists(&older, merge.then(|| self.history[from + 1].content.as_str()));
+        let lists = context::file_lists(&older, self.summaries_in(from + 1..keep_from).as_deref());
         let ask = context::steps_ask(allowed, merge);
         let alone = self.summary_request(&self.history[from..keep_from], &ask, allowed);
         let tried = if force {
@@ -1450,12 +1648,12 @@ impl Agent {
         let model_wrote = matches!(tried, Ok(Some(_)));
         let body = match tried {
             Ok(Some(text)) => self.words_within(&text, allowed, &lists),
-            Ok(None) | Err(_) => fallback_summary(&older, &vec![false; older.len()]),
+            Ok(None) | Err(_) => self.carried_summary(&older, &vec![false; older.len()], allowed, &lists),
         };
         let summary = format!("{body}{lists}");
         // What stands in the summary's place where the safeguards refuse it: only what the person's messages and the
-        // calls say, none of the model's words. Not needed where the summary is that already.
-        let plain = model_wrote.then(|| {
+        // calls say, none of the model's words but its last answer. Not needed where the summary is that already.
+        let plain = (model_wrote || !earlier_summaries(&older).is_empty()).then(|| {
             let text = fallback_summary(&older, &vec![false; older.len()]);
             format!("{}{lists}", self.words_within(&text, allowed, &lists))
         });
@@ -2123,7 +2321,7 @@ impl Agent {
         let mut text = if full.chars().count() > most
             && let Some(h) = self.aside.as_mut().and_then(|a| a.keep(full))
         {
-            context::aside_view(full, &h, o.whole.is_some().then_some(most))
+            context::aside_view(full, &h, most, o.whole.is_some())
         } else {
             ca_tools::text::cut_middle(&o.text, most)
         };
@@ -2179,30 +2377,48 @@ fn asked_words(text: &str) -> String {
     format!("{start}\n(Cut here: the message has {n} characters.)")
 }
 
-/// A summary that could not be made: what the older messages held, from the person's messages and the files and
-/// commands the tools touched. The turn goes on.
+/// A summary that could not be made: what the older messages held, from the person's messages, the last answer and
+/// the calls, the latest first, so that a cut takes the oldest calls. Earlier summaries are not in it: none of the
+/// model's words but its last answer.
 fn fallback_summary(older: &[Message], notes: &[bool]) -> String {
     let mut s = String::from(
         "## State\nThe model gave no summary; this is what the earlier messages held.\n\n## The person asked\n",
     );
     for (i, m) in older.iter().enumerate() {
-        if m.role == ca_llm::Role::User && !notes.get(i).copied().unwrap_or(false) {
+        if m.role == ca_llm::Role::User && !notes.get(i).copied().unwrap_or(false) && !is_summary_text(&m.content) {
             s.push_str(&format!(
                 "- {}\n",
                 m.content.lines().next().unwrap_or("").chars().take(200).collect::<String>()
             ));
         }
     }
-    s.push_str("\n## Calls made\n");
-    for m in older {
-        for c in &m.tool_calls {
-            s.push_str(&format!("- {} {}\n", c.name, c.arguments.chars().take(120).collect::<String>()));
-        }
-    }
     if let Some(last) = older.iter().rev().find(|m| m.role == ca_llm::Role::Assistant && !m.content.is_empty()) {
         s.push_str(&format!("\n## The last answer\n{}\n", last.content.chars().take(1500).collect::<String>()));
     }
+    s.push_str("\n## Calls made, the latest first\n");
+    for c in older.iter().rev().flat_map(|m| m.tool_calls.iter().rev()) {
+        s.push_str(&format!("- {} {}\n", c.name, c.arguments.chars().take(120).collect::<String>()));
+    }
     s
+}
+
+/// Whether a message is a summary of Code Arena's, by how it begins.
+fn is_summary_text(text: &str) -> bool {
+    text.starts_with(EARLIER_PART) || text.starts_with(STEPS_PART)
+}
+
+/// What the summaries among `older` say, without their headings, plans and lists of files (which go on apart).
+fn earlier_summaries(older: &[Message]) -> String {
+    let said: Vec<String> = older
+        .iter()
+        .filter(|m| m.role == ca_llm::Role::User && is_summary_text(&m.content))
+        .filter_map(|m| {
+            let (_, body) = m.content.split_once("\n\n")?;
+            let body = body.rsplit_once(PLAN_HEADING).map_or(body, |(s, _)| s);
+            Some(context::without_file_lists(body))
+        })
+        .collect();
+    said.join("\n\n")
 }
 
 /// Gives each of a step's calls an id no other call of the session has: a model may number each answer's calls from
@@ -3084,7 +3300,7 @@ mod tests {
         let named = |a: &mut Agent, text: &str| a.handle_for(text);
         let whole: String = (1..=300).map(|i| format!("out {i}\n")).collect();
         assert_eq!(named(&mut a, &whole), (Some("r1".into()), false));
-        let view = context::aside_view(&whole, "r1", None);
+        let view = context::aside_view(&whole, "r1", BUDGET, false);
         assert_eq!(named(&mut a, &view), (Some("r1".into()), true), "the view's own handle");
         let used = a.condense(&view);
         assert!(used.contains("\n  300: out 300\n") && used.contains("its lines 81-260 were never shown"), "{used}");
@@ -3092,14 +3308,14 @@ mod tests {
         assert_eq!(kept.lock().expect("lock").len(), 1, "nothing kept twice");
         // A view naming a handle this session does not keep (history written in from elsewhere): kept anew, under a
         // name of its own, so no later result is given that name for other text; condensed as the text it is.
-        let stranger = context::aside_view(&whole, "r7", None);
+        let stranger = context::aside_view(&whole, "r7", BUDGET, false);
         let used = a.condense(&stranger);
         assert!(used.ends_with("(It is kept whole as r2: read_result {\"id\":\"r2\"} reads it again.)"), "{used}");
         assert!(!used.contains("never shown") && !used.contains("  300: out 300"), "its own lines: {used}");
         assert!(used.contains("\n  121: out 300\n"), "{used}");
         // One naming a handle kept here, but of another size: another result's, kept anew too.
         let other: String = (1..=300).map(|i| format!("other {i}\n")).collect();
-        let wrong = context::aside_view(&other, "r1", None);
+        let wrong = context::aside_view(&other, "r1", BUDGET, false);
         assert_eq!(named(&mut a, &wrong), (Some("r3".into()), false));
         let c = context::condensed(&view, Some("r9"), true);
         assert_eq!(named(&mut a, &c), (Some("r4".into()), false));
@@ -4821,6 +5037,218 @@ mod tests {
         assert!(!cleared.contains(&22), "a.rs, edited in the last five steps, stays as it was read");
     }
 
+    #[tokio::test]
+    async fn the_steps_summary_after_the_earlier_turns_one_asks_about_the_history_as_it_is_now() {
+        let summary = say("## Goal\nread", "stop");
+        let (_s, mut a, _d, seen) = agent(vec![summary.clone(), summary], Mode::Ask).await;
+        a.window = Window::new(Some(16_384), Some(4_096), Some(80), 25);
+        for n in 0..2 {
+            a.history.push(Message::user(format!("OLD-QUESTION-{n}")));
+            a.history.push(Message::assistant(format!("OLD-ANSWER-{n}")));
+        }
+        a.history.push(Message::user("read the files"));
+        a.sync_notes();
+        for n in 0..16 {
+            step_of(&mut a, n, "read_file", &format!("f{n}.rs"), 3_000);
+        }
+        let sent = a.history.clone();
+        a.compact_from(&mut Quiet, false, Some(&sent)).await.expect("compaction").expect("a summary");
+        let seen = seen.lock().expect("lock");
+        assert_eq!(seen.len(), 2, "the earlier turns, then the turn's own steps");
+        let first = seen[1]["messages"][1]["content"].as_str().expect("t");
+        assert!(first.starts_with(EARLIER_PART), "the new summary, not the words that were at its place: {first}");
+    }
+
+    #[tokio::test]
+    async fn only_a_window_under_32k_keeps_less_than_its_budgets_say() {
+        let (_s, mut a, _d, _) = agent(vec![], Mode::Ask).await;
+        a.system = "s".repeat((7_000.0 * a.window.chars_per_token) as usize);
+        for (size, shrinks) in [(16_384, true), (32_768, false), (131_072, false)] {
+            a.window = Window::new(Some(size), Some(4_096), Some(80), 25);
+            let said = (a.budgets().kept as f64 * a.window.chars_per_token) as usize;
+            assert_eq!(a.tail_chars(0) < said, shrinks, "{size}: {} of {said}", a.tail_chars(0));
+        }
+    }
+
+    /// A step that read `path` for real: the file written, the call, its numbered lines `first..=last`, the stamp.
+    fn read_of(a: &mut Agent, n: usize, path: &str, (first, last): (usize, usize), total: usize) {
+        let real = a.ctx.workspace.resolve(path).expect("path");
+        if !real.exists() {
+            let body: String = (1..=total).map(|i| format!("{path} line {i:04} {}\n", "r".repeat(40))).collect();
+            std::fs::write(&real, body).expect("write");
+        }
+        let mut m = Message::assistant("");
+        m.tool_calls = vec![ToolCall {
+            id: format!("k{n}"),
+            name: "read_file".into(),
+            arguments: format!(r#"{{"path": "{path}", "offset": {first}, "limit": {}}}"#, last - first + 1),
+        }];
+        a.history.push(m);
+        let text: String = (first..=last).map(|i| format!("{i:>6}\t{path} line {i:04} {}\n", "r".repeat(40))).collect();
+        a.history.push(Message::tool(format!("k{n}"), text));
+        a.ctx.reads.read(&real, (first, last), total);
+        a.sync_notes();
+    }
+
+    async fn reading_agent() -> (MockServer, Agent, tempfile::TempDir) {
+        let (s, mut a, d, _) = agent(vec![], Mode::Ask).await;
+        a.aside = Some(Box::new(Kept(Arc::new(std::sync::Mutex::new(vec![])))));
+        a.window = Window::new(Some(32_768), Some(4_096), Some(80), 25);
+        a.history.push(Message::user("read everything"));
+        a.sync_notes();
+        (s, a, d)
+    }
+
+    #[tokio::test]
+    async fn a_cleared_read_points_to_the_file_as_it_is_and_no_longer_counts_as_read() {
+        let (_s, mut a, d) = reading_agent().await;
+        for n in 0..24 {
+            read_of(&mut a, n, &format!("f{n}.rs"), (1, 90), 90);
+        }
+        assert!(a.clear_turn_results() > 0);
+        let cleared = cleared_at(&a);
+        let n = (cleared[0] - 2) / 2;
+        assert_eq!(
+            a.history[cleared[0]].content,
+            format!(
+                "(Cleared to make room in the window: this read of f{n}.rs, lines 1-90. read_file {{\"path\":\"f{n}.rs\",\"offset\":1,\"limit\":90}} gives them as the file is now.)"
+            )
+        );
+        let real = a.ctx.workspace.resolve(&format!("f{n}.rs")).expect("path");
+        assert_eq!(a.ctx.reads.status(&real), ca_tools::stamps::Read::Part, "its text is gone: not read whole");
+        let kept = d.path().join("f23.rs");
+        let kept = a.ctx.workspace.resolve(kept.to_str().expect("utf-8")).expect("path");
+        assert_eq!(a.ctx.reads.status(&kept), ca_tools::stamps::Read::Whole, "what is still there stays read");
+    }
+
+    /// In a window with room for it, clearing stays near the end of the request: the engine has its start cached,
+    /// which an old read cleared for a later one would make it read again.
+    #[tokio::test]
+    async fn from_32k_a_covered_read_far_back_does_not_move_where_the_request_changes() {
+        let (_s, mut a, _d) = reading_agent().await;
+        for n in 0..22 {
+            match n {
+                0 => read_of(&mut a, n, "a.rs", (1, 40), 90),
+                20 => read_of(&mut a, n, "a.rs", (1, 90), 90),
+                _ => read_of(&mut a, n, &format!("f{n}.rs"), (1, 90), 90),
+            }
+        }
+        assert!(a.clear_turn_results() > 0);
+        assert!(cleared_at(&a)[0] > 2, "{:?}", cleared_at(&a));
+    }
+
+    #[tokio::test]
+    async fn a_read_a_later_one_covers_is_cleared_first_and_the_file_stays_read() {
+        let (_s, mut a, _d) = reading_agent().await;
+        a.window = Window::new(Some(32_767), Some(4_096), Some(80), 25);
+        for n in 0..22 {
+            match n {
+                // The oldest result of all, read again whole near the end.
+                0 => read_of(&mut a, n, "a.rs", (1, 40), 90),
+                20 => read_of(&mut a, n, "a.rs", (1, 90), 90),
+                _ => read_of(&mut a, n, &format!("f{n}.rs"), (1, 90), 90),
+            }
+        }
+        assert!(a.clear_turn_results() > 0);
+        assert_eq!(
+            a.history[2].content,
+            "(Cleared to make room in the window: this read of a.rs, lines 1-40. read_file {\"path\":\"a.rs\",\"offset\":1,\"limit\":40} gives them as the file is now.)"
+        );
+        assert!(!a.history[2 + 2 * 20].content.starts_with(context::CLEARED), "the newer read stays");
+        let real = a.ctx.workspace.resolve("a.rs").expect("path");
+        assert_eq!(a.ctx.reads.status(&real), ca_tools::stamps::Read::Whole);
+    }
+
+    #[tokio::test]
+    async fn a_file_the_model_wrote_whole_after_a_read_stays_read_when_the_read_is_cleared() {
+        let (_s, mut a, _d) = reading_agent().await;
+        read_of(&mut a, 0, "a.rs", (1, 90), 90);
+        let mut m = Message::assistant("");
+        m.tool_calls = vec![ToolCall {
+            id: "w".into(),
+            name: "write_file".into(),
+            arguments: r#"{"path": "a.rs", "content": "new"}"#.into(),
+        }];
+        a.history.push(m);
+        a.history.push(Message::tool("w", "Replaced a.rs (1 line)."));
+        a.sync_notes();
+        let real = a.ctx.workspace.resolve("a.rs").expect("path");
+        a.ctx.reads.wrote(&real, true);
+        let reads = a.reads_shown();
+        assert!(a.clear_result(2, &reads) > 0);
+        assert_eq!(a.ctx.reads.status(&real), ca_tools::stamps::Read::Whole);
+    }
+
+    #[tokio::test]
+    async fn a_cleared_read_of_a_file_that_is_gone_is_kept_by_a_handle() {
+        let (_s, mut a, _d) = reading_agent().await;
+        read_of(&mut a, 0, "a.rs", (1, 90), 90);
+        std::fs::remove_file(a.ctx.workspace.resolve("a.rs").expect("path")).expect("remove");
+        let reads = a.reads_shown();
+        assert!(a.clear_result(2, &reads) > 0);
+        assert!(a.history[2].content.contains("is kept as r1"), "{}", a.history[2].content);
+    }
+
+    #[tokio::test]
+    async fn the_files_of_a_turns_steps_summary_go_on_in_the_summary_of_that_turn() {
+        let (_s, mut a, _d, _) = agent(vec![say("## Goal\nread", "stop")], Mode::Ask).await;
+        a.history.push(Message::user("Fix the lexer."));
+        a.note(format!("{STEPS_PART}; every step is kept.)\n\nfound it\n\n<read-files>\nlexer.rs\n</read-files>"));
+        a.history.push(Message::assistant("Fixed."));
+        a.history.push(Message::user("Thanks, go on."));
+        a.compact(&mut Quiet, true).await.expect("compaction").expect("a summary");
+        assert!(a.history[0].content.contains("<read-files>\nlexer.rs\n</read-files>"), "{}", a.history[0].content);
+    }
+
+    /// A read cleared before its file is overwritten: the write is refused once, the lines are read again as the
+    /// cleared line says, and the write goes through, with clearing passes running between.
+    #[tokio::test]
+    async fn a_write_refused_for_a_cleared_read_goes_through_once_it_is_read_again() {
+        use ca_tools::Tool;
+        for (size, parts) in [16_384u64, 131_072].into_iter().flat_map(|s| [1usize, 3].map(|p| (s, p))) {
+            let (_s, mut a, _d) = reading_agent().await;
+            a.window = Window::new(Some(size), Some(4_096), Some(80), 25);
+            a.ctx.result_chars = a.window.result_chars();
+            let total = parts * 60;
+            for p in 0..parts {
+                read_of(&mut a, p, "t.rs", (p * 60 + 1, p * 60 + 60), total);
+            }
+            let mut n = parts;
+            let mut fill = |a: &mut Agent, to: u64| {
+                while a.context_used() <= to {
+                    read_of(a, n, &format!("f{n}.rs"), (1, 60), 60);
+                    n += 1;
+                }
+            };
+            let (much, near) = (a.window.threshold() * 16, a.window.threshold() * 95 / 100);
+            fill(&mut a, much);
+            assert!(a.clear_turn_results() > 0);
+            let lines: Vec<String> = (0..parts).map(|p| a.history[2 + 2 * p].content.clone()).collect();
+            assert!(lines.iter().all(|l| l.starts_with(context::CLEARED) && l.contains("this read of t.rs")));
+            let write = serde_json::json!({"path": "t.rs", "content": "new\n"});
+            let refused = ca_tools::WriteFile.run(write.clone(), &a.ctx).await;
+            assert!(refused.text.contains("has not been read"), "{}", refused.text);
+            fill(&mut a, near);
+            for (p, line) in lines.iter().enumerate() {
+                let (_, from) = line.split_once(". read_file ").expect("how to read it again");
+                let args = from.split_once(" gives them").expect("its end").0;
+                let again = ca_tools::ReadFile.run(serde_json::from_str(args).expect("arguments"), &a.ctx).await;
+                let mut m = Message::assistant("");
+                m.tool_calls =
+                    vec![ToolCall { id: format!("again{p}"), name: "read_file".into(), arguments: args.into() }];
+                a.history.push(m);
+                a.history.push(Message::tool(format!("again{p}"), again.text));
+                a.sync_notes();
+                if a.context_used() > a.window.threshold() {
+                    a.clear_turn_results();
+                }
+            }
+            a.clear_turn_results();
+            let done = ca_tools::WriteFile.run(write, &a.ctx).await;
+            assert!(done.text.starts_with("Replaced "), "{size}, {parts} parts: {}", done.text);
+        }
+    }
+
     #[test]
     fn a_summary_asks_about_the_messages_as_they_were_sent_where_they_are_the_same_message() {
         let sent = vec![Message::user("q"), Message::assistant("a"), Message::tool("c1", "the whole result")];
@@ -4843,15 +5271,16 @@ mod tests {
     async fn a_summary_cut_at_its_limit_is_kept_to_its_last_whole_line() {
         let cut = say("## Goal\nanswer questions\n## Progress\nread two files, then the thir", "length");
         let (_s, mut a, _d, seen) =
-            agent(vec![say("one", "stop"), say("two", "stop"), cut, say("three", "stop")], Mode::Ask).await;
+            agent(vec![say("one", "stop"), say("two", "stop"), cut.clone(), cut, say("three", "stop")], Mode::Ask)
+                .await;
         a.tools.clear();
         a.turn(&"a".repeat(2_000), &mut Quiet).await.expect("turn 1");
         a.turn(&"b".repeat(2_000), &mut Quiet).await.expect("turn 2");
         a.window = Window::new(Some(1_200), Some(100), Some(80), 25);
         a.turn("third question", &mut Quiet).await.expect("turn 3");
         let seen = seen.lock().expect("lock");
-        assert_eq!(seen[2]["tool_choice"], "none");
-        let note = seen[3]["messages"][1]["content"].as_str().expect("t").to_string();
+        assert_eq!((&seen[2]["tool_choice"], &seen[3]["tool_choice"]), (&"none".into(), &"none".into()));
+        let note = seen[4]["messages"][1]["content"].as_str().expect("t").to_string();
         assert!(note.contains("## Goal\nanswer questions\n## Progress"), "{note}");
         assert!(!note.contains("thir"), "the half line is dropped, not the whole summary: {note}");
     }

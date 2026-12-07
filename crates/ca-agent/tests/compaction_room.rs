@@ -151,6 +151,21 @@ async fn a_prefix_that_cannot_shrink_does_not_compact_at_every_step() {
     assert!(r.watch.nothing_older <= 1, "said once in the turn, not at each step");
 }
 
+/// The prefix the gate measured (about 7.5k tokens) in a 16K window: a compaction ends well under the threshold,
+/// at four fifths of it at most, not a step or two under it.
+#[tokio::test]
+async fn a_16k_window_with_a_7_5k_prefix_compacts_to_four_fifths_of_the_threshold() {
+    let r = run(16_384, 7_500, 60).await;
+    let most = r.window.threshold() * 80 / 100;
+    eprintln!("16K, 7.5k prefix: compactions {} after {:?} (at most {most})", r.compactions, r.watch.after_compaction);
+    assert_eq!(r.answer, "Read them all.");
+    assert!(r.compactions >= 1);
+    for u in &r.watch.after_compaction {
+        assert!(*u <= most, "a compaction left the request at {u} tokens, past {most}");
+    }
+    assert_eq!(r.watch.nothing_older, 0);
+}
+
 /// One answer with `n` calls to read_file, each of `path`.
 fn parallel_reads(paths: &[&str]) -> String {
     let calls: Vec<serde_json::Value> = paths
