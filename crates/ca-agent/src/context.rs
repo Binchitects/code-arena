@@ -422,6 +422,16 @@ pub fn cleared(chars: usize, handle: Option<&str>) -> String {
     }
 }
 
+const CLEARED_READ: &str = " to make room in the window: this read of ";
+const CLEARED_READ_ON: &str = ". read_file {";
+
+/// The lines a [`cleared_read`] line says its read had.
+fn cleared_span(content: &str) -> Option<(usize, usize)> {
+    let said = content.strip_prefix(CLEARED)?.strip_prefix(CLEARED_READ)?.split_once(CLEARED_READ_ON)?.0;
+    let (first, last) = said.rsplit_once(", lines ")?.1.split_once('-')?;
+    Some((number(first)?, number(last)?))
+}
+
 /// The first and last of the file's lines a result of `read_file` shows (or its condensed form), by their numbers.
 pub(crate) fn read_span(content: &str) -> Option<(usize, usize)> {
     let mut numbers = content.lines().filter_map(line_number);
@@ -432,7 +442,7 @@ pub(crate) fn read_span(content: &str) -> Option<(usize, usize)> {
 /// What the model reads of a read cleared from the window: how to read those lines of the file as it is now.
 pub(crate) fn cleared_read(path: &str, (first, last): (usize, usize)) -> String {
     format!(
-        "{CLEARED} to make room in the window: this read of {path}, lines {first}-{last}. read_file {{\"path\":{},\"offset\":{first},\"limit\":{}}} gives them as the file is now.)",
+        "{CLEARED}{CLEARED_READ}{path}, lines {first}-{last}{CLEARED_READ_ON}\"path\":{},\"offset\":{first},\"limit\":{}}} gives them as the file is now.)",
         serde_json::Value::from(path),
         last - first + 1
     )
@@ -725,7 +735,12 @@ fn add_worked(list: &mut Vec<Worked>, earlier: Worked) {
 fn spans_read(arguments: &str, result: Option<&str>) -> Option<Vec<(usize, usize)>> {
     let v: serde_json::Value = serde_json::from_str(arguments).ok()?;
     let (offset, limit) = (v["offset"].as_u64(), v["limit"].as_u64());
-    let cut = result.is_some_and(|r| r.contains("; read on with offset "));
+    // Cleared from the window: its line says which lines it had, whether or not that was all of the file.
+    if let Some(span) = result.and_then(cleared_span) {
+        return Some(vec![span]);
+    }
+    // Cut by the result budget, or by the page: the line after says where to read on.
+    let cut = result.is_some_and(|r| r.lines().any(|l| l.starts_with("… ") && l.contains("read on with offset ")));
     if offset.is_none() && limit.is_none() && !cut {
         return None;
     }
@@ -756,11 +771,12 @@ fn files_of(messages: &[Message]) -> (Vec<Worked>, Vec<Worked>) {
     (read, modified)
 }
 
-/// The lines a block of a summary holds between its tags.
+/// The lines the blocks of a text of summaries hold between their tags, the last block's first (the newest).
 fn block<'a>(text: &'a str, open: &str, close: &str) -> Vec<&'a str> {
-    let Some((_, rest)) = text.split_once(&format!("{open}\n")) else { return vec![] };
-    let Some((inside, _)) = rest.split_once(&format!("\n{close}")) else { return vec![] };
-    inside.lines().filter(|l| !l.trim().is_empty()).collect()
+    let (open, close) = (format!("{open}\n"), format!("\n{close}"));
+    let blocks: Vec<&str> =
+        text.split(open.as_str()).skip(1).filter_map(|rest| Some(rest.split_once(close.as_str())?.0)).collect();
+    blocks.into_iter().rev().flat_map(str::lines).filter(|l| !l.trim().is_empty()).collect()
 }
 
 /// `text` without its lists of files (a model that updates a summary may copy them).
@@ -777,7 +793,7 @@ pub fn without_file_lists(text: &str) -> String {
 
 /// The lists of files a summary ends with, made from the calls and not by the model: the files the calls in
 /// `messages` read (with the lines of those read in part) and changed (with how often), then those the
-/// `earlier` summary lists (cumulative across compactions), each at most [`MOST_PATHS`], most recent first.
+/// `earlier` summaries list (cumulative across compactions), each at most [`MOST_PATHS`], most recent first.
 /// Empty when there are none.
 pub fn file_lists(messages: &[Message], earlier: Option<&str>) -> String {
     let (read, modified) = files_of(messages);
@@ -1174,6 +1190,37 @@ mod tests {
         assert_eq!(
             file_lists(&next, Some(&first)),
             "\n\n<read-files>\na.rs (lines 1-50, 200-201)\nb (old).rs\n</read-files>\n<modified-files>\na.rs (3 changes)\n</modified-files>"
+        );
+    }
+
+    #[test]
+    fn a_read_in_part_is_listed_by_its_lines_cleared_or_cut_by_the_page() {
+        let call = |id: &str, args: &str| {
+            let mut m = Message::assistant("");
+            m.tool_calls = vec![ca_llm::ToolCall { id: id.into(), name: "read_file".into(), arguments: args.into() }];
+            m
+        };
+        let older = vec![
+            // Cut by the result budget, then cleared from the window before the summary.
+            call("1", r#"{"path":"cut.rs"}"#),
+            Message::tool("1", cleared_read("cut.rs", (1, 300))),
+            // The page's end: more lines follow.
+            call("2", r#"{"path":"long.rs"}"#),
+            Message::tool("2", "     1\ta\n  2000\tb\n… 40 more lines: read on with offset 2001."),
+        ];
+        assert_eq!(
+            file_lists(&older, None),
+            "\n\n<read-files>\nlong.rs (lines 1-2000)\ncut.rs (lines 1-300)\n</read-files>"
+        );
+    }
+
+    #[test]
+    fn the_lists_of_every_summary_before_go_on() {
+        // A session taken up again reads one note with the summary of earlier turns, then of a turn's steps.
+        let earlier = "a\n\n<read-files>\nfirst.rs\n</read-files>\n\n## The steps after it\nb\n\n<read-files>\nsecond.rs\n</read-files>\n<modified-files>\nthird.rs\n</modified-files>";
+        assert_eq!(
+            file_lists(&[], Some(earlier)),
+            "\n\n<read-files>\nsecond.rs\nfirst.rs\n</read-files>\n<modified-files>\nthird.rs\n</modified-files>"
         );
     }
 

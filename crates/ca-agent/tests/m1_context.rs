@@ -16,6 +16,9 @@ use wiremock::{Mock, MockServer, Request as WireRequest, Respond, ResponseTempla
 /// How a summary of a turn's own steps begins.
 const STEPS: &str = "(Code Arena: the earlier steps of this turn are summarized here";
 
+/// An answer that refuses the request as past the window.
+const FULL: &str = "full";
+
 /// One answer per request, whatever it asks; a request past the last one is refused.
 struct InOrder {
     answers: Vec<String>,
@@ -27,6 +30,8 @@ impl Respond for InOrder {
     fn respond(&self, req: &WireRequest) -> ResponseTemplate {
         self.seen.lock().expect("lock").push(serde_json::from_slice(&req.body).expect("json"));
         match self.answers.get(self.at.fetch_add(1, Ordering::SeqCst)) {
+            Some(a) if a == FULL => ResponseTemplate::new(400)
+                .set_body_json(json!({"error": {"message": "maximum context length is 16384 tokens"}})),
             Some(a) => ResponseTemplate::new(200).set_body_string(a.clone()),
             None => ResponseTemplate::new(400).set_body_json(json!({"error": {"message": "past the script"}})),
         }
@@ -92,6 +97,19 @@ async fn a_summary_request_does_not_think_has_room_to_finish_and_is_asked_once_m
     let critical = first.find("## Critical context").expect("critical context");
     let goal = first.find("## Goal").expect("goal");
     assert!(next < critical && critical < goal, "what a cut must not take comes first: {first}");
+}
+
+/// The estimate was short and the engine refuses the longer answer's room: asked again with the room the summary
+/// is kept to, not given up.
+#[tokio::test]
+async fn a_summary_refused_for_its_answers_room_is_asked_again_with_less() {
+    let (_s, mut a, _d, seen) = small(vec![FULL.into(), ended("## Goal\n- a parser", "stop")], 7_500).await;
+    two_turns(&mut a);
+    a.compact(&mut Quiet, true).await.expect("compaction").expect("a summary");
+    let seen = seen.lock().expect("lock");
+    assert_eq!(seen.len(), 2);
+    assert_eq!((&seen[0]["max_tokens"], &seen[1]["max_tokens"]), (&json!(2_048), &json!(1_367)));
+    assert!(a.history[0].content.contains("- a parser"), "{}", a.history[0].content);
 }
 
 #[tokio::test]

@@ -1085,7 +1085,14 @@ impl Agent {
     /// A summary asked for, once more and shorter when it was cut at its limit. `None` when what came back is no
     /// summary (empty, a loop, cut with hardly a line whole).
     async fn summary_of(&mut self, request: Request, allowed: u64) -> Result<Option<String>, LlmError> {
-        let first = self.gateway.complete(&request, &mut ca_llm::Quiet).await?;
+        let mut request = request;
+        let mut first = self.gateway.complete(&request, &mut ca_llm::Quiet).await;
+        // Refused with the longer answer's room (the count of what it holds is an estimate): asked with what is kept.
+        if matches!(first, Err(LlmError::ContextOverflow { .. })) && request.max_tokens > Some(allowed as u32) {
+            request.max_tokens = Some(allowed as u32);
+            first = self.gateway.complete(&request, &mut ca_llm::Quiet).await;
+        }
+        let first = first?;
         if first.finish != Finish::Length {
             return Ok(self.summary_text(first, allowed));
         }
@@ -1241,16 +1248,22 @@ impl Agent {
         })
     }
 
+    /// The summaries of Code Arena's in `range`, the oldest first: their lists of files go on in the next.
+    fn summaries_in(&self, range: std::ops::Range<usize>) -> Option<String> {
+        let said: Vec<&str> = range.filter(|&i| self.is_summary(i)).map(|i| self.history[i].content.as_str()).collect();
+        (!said.is_empty()).then(|| said.join("\n\n"))
+    }
+
     /// The result at `i` cleared to a line that says how to get it again: a read of a file by reading the file as it
-    /// is now (its lines then count as read no more), any other by its handle. Gives the characters freed.
+    /// is now (its lines then count as read no more), any other, and a read of a file that is gone, by its handle. Gives the characters freed.
     fn clear_result(&mut self, i: usize, reads: &std::collections::BTreeMap<usize, (String, (usize, usize))>) -> usize {
         let full = std::mem::take(&mut self.history[i].content);
         let line = match reads.get(&i) {
-            Some((path, span)) => {
+            Some((path, span)) if self.ctx.workspace.resolve(path).is_ok_and(|p| p.is_file()) => {
                 self.forget_read(i, path, *span, reads);
                 context::cleared_read(path, *span)
             }
-            None => {
+            _ => {
                 let (handle, _) = self.handle_for(&full);
                 context::cleared(full.len(), handle.as_deref())
             }
@@ -1481,7 +1494,7 @@ impl Agent {
         // Where the conversation begins with an earlier summary, the new one updates it; the files read and changed
         // are listed from the calls, and the earlier summary's lists go on in it.
         let merge = kept_from > 0 && self.is_summary(0);
-        let lists = context::file_lists(&older, merge.then(|| self.history[0].content.as_str()));
+        let lists = context::file_lists(&older, self.summaries_in(0..kept_from).as_deref());
         let ask = if merge { context::merge_ask(allowed) } else { context::summary_ask(allowed) };
         let now = self.summary_request(&older, &ask, allowed);
         let tried = match sent.filter(|_| !force) {
@@ -1616,7 +1629,7 @@ impl Agent {
         // person's message too), as it was sent. Where the window refuses that, or refused the last request: the
         // person's message and the steps alone.
         let merge = self.is_summary(from + 1) && self.history[from + 1].content.starts_with(STEPS_PART);
-        let lists = context::file_lists(&older, merge.then(|| self.history[from + 1].content.as_str()));
+        let lists = context::file_lists(&older, self.summaries_in(from + 1..keep_from).as_deref());
         let ask = context::steps_ask(allowed, merge);
         let alone = self.summary_request(&self.history[from..keep_from], &ask, allowed);
         let tried = if force {
@@ -5145,6 +5158,27 @@ mod tests {
         let reads = a.reads_shown();
         assert!(a.clear_result(2, &reads) > 0);
         assert_eq!(a.ctx.reads.status(&real), ca_tools::stamps::Read::Whole);
+    }
+
+    #[tokio::test]
+    async fn a_cleared_read_of_a_file_that_is_gone_is_kept_by_a_handle() {
+        let (_s, mut a, _d) = reading_agent().await;
+        read_of(&mut a, 0, "a.rs", (1, 90), 90);
+        std::fs::remove_file(a.ctx.workspace.resolve("a.rs").expect("path")).expect("remove");
+        let reads = a.reads_shown();
+        assert!(a.clear_result(2, &reads) > 0);
+        assert!(a.history[2].content.contains("is kept as r1"), "{}", a.history[2].content);
+    }
+
+    #[tokio::test]
+    async fn the_files_of_a_turns_steps_summary_go_on_in_the_summary_of_that_turn() {
+        let (_s, mut a, _d, _) = agent(vec![say("## Goal\nread", "stop")], Mode::Ask).await;
+        a.history.push(Message::user("Fix the lexer."));
+        a.note(format!("{STEPS_PART}; every step is kept.)\n\nfound it\n\n<read-files>\nlexer.rs\n</read-files>"));
+        a.history.push(Message::assistant("Fixed."));
+        a.history.push(Message::user("Thanks, go on."));
+        a.compact(&mut Quiet, true).await.expect("compaction").expect("a summary");
+        assert!(a.history[0].content.contains("<read-files>\nlexer.rs\n</read-files>"), "{}", a.history[0].content);
     }
 
     #[test]
