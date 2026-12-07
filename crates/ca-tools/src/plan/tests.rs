@@ -5,7 +5,7 @@ fn cmd(c: &str) -> bool {
 }
 
 fn apply(p: &Plan, args: Value) -> Result<(Plan, Vec<String>), PlanError> {
-    p.apply(&args, &cmd)
+    p.apply(&args, &cmd, &mut Refusals::new())
 }
 
 #[test]
@@ -175,4 +175,109 @@ fn a_long_plan_is_said_within_its_bound_a_line_a_step_then_the_steps_done_by_num
     let t = mid.text_within(RESULT_CHARS);
     assert!(t.contains("\n40. [todo] step 40\n0 of 40 done."), "{t}");
     assert!(!t.contains("notes:"), "{t}");
+}
+
+/// A project with a script a check may run.
+fn with_script() -> (tempfile::TempDir, Context) {
+    let (d, ctx) = crate::testing::context();
+    std::fs::write(ctx.workspace.root().join("verify.sh"), "exit 0\n").expect("script");
+    (d, ctx)
+}
+
+#[tokio::test]
+async fn a_check_written_as_a_sentence_does_not_hold_a_step_back() {
+    let (_d, ctx) = with_script();
+    // As a run had it: its first word runs, the rest is what to see.
+    let made = PlanTool
+        .run(json!({"steps": [{"title": "Verify", "check": "./verify.sh output shows all modules passing"}]}), &ctx)
+        .await;
+    assert!(!made.is_error, "{}", made.text);
+    let o = PlanTool.run(json!({"steps": [{"number": 1, "status": "done"}]}), &ctx).await;
+    assert!(!o.is_error, "{}", o.text);
+    assert_eq!(ctx.plan.get().done(), 1);
+    assert_eq!(ctx.plan.get().steps[0].notes, None);
+}
+
+#[tokio::test]
+async fn a_done_refused_twice_passes_the_third_time_with_a_note() {
+    let (_d, ctx) = with_script();
+    let steps = json!({"steps": [{"title": "a", "check": "./verify.sh --all"}, {"title": "b", "check": "./verify.sh", "notes": "kept"}]});
+    assert!(!PlanTool.run(steps, &ctx).await.is_error);
+    ctx.plan.ran("./verify.sh", false, "1 failed");
+    // Both asked done in one call: each is refused twice, then passes.
+    let done = json!({"steps": [{"number": 1, "status": "done"}, {"number": 2, "status": "done"}]});
+    for n in 1..=2 {
+        let o = PlanTool.run(done.clone(), &ctx).await;
+        assert!(o.is_error, "refusal {n}: {}", o.text);
+        assert!(
+            o.text.starts_with(
+                "Step 1 is done only once its check passed: run it with run_shell (`./verify.sh --all`) since the step began.\n"
+            ),
+            "{}",
+            o.text
+        );
+        assert_eq!(ctx.plan.get().done(), 0);
+    }
+    let o = PlanTool.run(done, &ctx).await;
+    assert!(!o.is_error, "{}", o.text);
+    let p = ctx.plan.get();
+    assert_eq!(p.done(), 2);
+    assert_eq!(p.steps[0].notes.as_deref(), Some("Marked done without its check passing: no run of it was recorded."));
+    assert_eq!(p.steps[1].notes.as_deref(), Some("kept\nMarked done without its check passing: it failed last time."));
+    assert!(
+        o.text.ends_with(
+            "\n(Read so: step 1 is done though its check did not pass (refused twice before): say so in your answer; step 2 is done though its check did not pass (refused twice before): say so in your answer.)"
+        ),
+        "{}",
+        o.text
+    );
+}
+
+#[tokio::test]
+async fn refusals_are_counted_anew_for_another_check_or_another_plan() {
+    let (_d, ctx) = with_script();
+    let done = json!({"steps": [{"number": 1, "status": "done"}]});
+    let make = json!({"clear": true, "steps": [{"title": "a", "check": "./verify.sh"}]});
+    assert!(!PlanTool.run(make.clone(), &ctx).await.is_error);
+    assert!(PlanTool.run(done.clone(), &ctx).await.is_error);
+    // Loaded over the plan (as `run_steps` does with the steps it begins): the count stands.
+    ctx.plan.load(ctx.plan.get());
+    // Beginning the step again does not start the count again: it would never end.
+    assert!(!PlanTool.run(json!({"steps": [{"number": 1, "status": "doing"}]}), &ctx).await.is_error);
+    assert!(PlanTool.run(done.clone(), &ctx).await.is_error);
+    assert!(!PlanTool.run(done.clone(), &ctx).await.is_error, "refused twice already");
+    assert!(
+        !PlanTool
+            .run(json!({"steps": [{"number": 1, "status": "todo", "check": "./verify.sh -x"}]}), &ctx)
+            .await
+            .is_error
+    );
+    assert!(PlanTool.run(done.clone(), &ctx).await.is_error, "another check");
+    assert!(PlanTool.run(done.clone(), &ctx).await.is_error);
+    assert!(!PlanTool.run(make, &ctx).await.is_error);
+    assert!(PlanTool.run(done.clone(), &ctx).await.is_error, "another plan");
+    assert!(PlanTool.run(done.clone(), &ctx).await.is_error);
+    assert!(!PlanTool.run(done, &ctx).await.is_error);
+}
+
+#[test]
+fn a_sentence_is_told_from_a_command_line() {
+    for sentence in [
+        "python3 verify.py output shows all modules passing",
+        "cargo test passes",
+        "make sure the README says so",
+        "python3 verify.py doesn't fail and each module is fixed.",
+    ] {
+        assert!(is_prose(sentence), "{sentence}");
+    }
+    for command in [
+        "cargo test -p parser exponent",
+        "python3 -m pytest -q -k \"parser and the lexer\"",
+        "python3 -c 'assert x is None'",
+        "grep -q --count=with src/a.rs",
+        "make all && ./check.sh with-flags 2>&1 | tail -5",
+        "`npm test --silent`",
+    ] {
+        assert!(!is_prose(command), "{command}");
+    }
 }

@@ -99,6 +99,12 @@ pub struct Plan {
     pub critique: Option<String>,
 }
 
+/// The times a step's "done" is refused for its check before it is taken, with a note on the step.
+const MOST_REFUSALS: u8 = 2;
+
+/// The times each step's "done" was refused, by its number and the check it was refused for.
+pub type Refusals = std::collections::HashMap<(u32, String), u8>;
+
 /// A plan refused: the words say what to change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanError(pub String);
@@ -205,12 +211,22 @@ impl Plan {
 
     /// The plan with the tool's changes: its title and goal, and steps (with a number: that step changed, or taken out
     /// with `remove`; without: one added at the end); `clear` starts again from nothing. `is_command` says whether a
-    /// check is a command to run (a program here), not words to look by. Gives what was read kindly or done for it.
-    pub fn apply(&self, args: &Value, is_command: &dyn Fn(&str) -> bool) -> Result<(Plan, Vec<String>), PlanError> {
+    /// check is a command to run (a program here), not words to look by; `refused` counts the refusals of "done".
+    /// Gives what was read kindly or done for it.
+    pub fn apply(
+        &self,
+        args: &Value,
+        is_command: &dyn Fn(&str) -> bool,
+        refused: &mut Refusals,
+    ) -> Result<(Plan, Vec<String>), PlanError> {
         let mut mended = Vec::new();
         let args = kindly(args, &mut mended);
-        let base =
-            if args.get("clear").and_then(Value::as_bool) == Some(true) { Plan::default() } else { self.clone() };
+        let base = if args.get("clear").and_then(Value::as_bool) == Some(true) {
+            refused.clear();
+            Plan::default()
+        } else {
+            self.clone()
+        };
         let title = match args.get("title").and_then(Value::as_str).map(str::trim) {
             Some(t) if !t.is_empty() => cut(t, 200),
             _ => base.title.clone(),
@@ -227,6 +243,8 @@ impl Plan {
             .map(|a| a.iter().filter_map(|v| v.as_object().cloned()).collect())
             .unwrap_or_default();
         let mut begun_now: Vec<u32> = Vec::new();
+        // The first "done" refused: said once every step of the call has had its refusal counted.
+        let mut refusal: Option<PlanError> = None;
         for change in &changes {
             let remove = change.get("remove").and_then(Value::as_bool) == Some(true);
             let new_title = str_of(change, "title").map(str::trim).filter(|t| !t.is_empty());
@@ -272,6 +290,8 @@ impl Plan {
                 step.check = if c.trim().is_empty() { None } else { Some(cut(c.trim(), 1000)) };
                 step.clear_check();
             }
+            // Taken as done without its check: what the step's notes say of it.
+            let mut unchecked: Option<&str> = None;
             if let Some(status) = str_of(change, "status") {
                 if !STATES.contains(&status) {
                     return Err(PlanError(format!(
@@ -288,18 +308,29 @@ impl Plan {
                     && step.status != DONE
                     && let Some(command) = &step.check
                     && is_command(command)
+                    && !is_prose(command)
                     && step.check_result.as_deref() != Some("passed")
                 {
                     let failed = step.check_result.as_deref() == Some("failed");
-                    return Err(PlanError(format!(
-                        "Step {} is done only once its check passed: run it with run_shell (`{command}`) since the step began{}",
-                        step.number,
-                        if failed {
-                            "; it failed last time: fix what it says, or change the step and say why in its notes."
-                        } else {
-                            "."
-                        }
-                    )));
+                    let times = refused.entry((step.number, command.clone())).or_insert(0);
+                    if *times < MOST_REFUSALS {
+                        *times += 1;
+                        refusal.get_or_insert_with(|| PlanError(format!(
+                            "Step {} is done only once its check passed: run it with run_shell (`{command}`) since the step began{}",
+                            step.number,
+                            if failed {
+                                "; it failed last time: fix what it says, or change the step and say why in its notes."
+                            } else {
+                                "."
+                            }
+                        )));
+                        continue;
+                    }
+                    unchecked = Some(if failed { "it failed last time" } else { "no run of it was recorded" });
+                    mended.push(format!(
+                        "step {} is done though its check did not pass (refused twice before): say so in your answer",
+                        step.number
+                    ));
                 }
                 step.status = status.to_string();
             }
@@ -328,7 +359,17 @@ impl Plan {
             if let Some(n) = str_of(change, "notes") {
                 step.notes = if n.trim().is_empty() { None } else { Some(cut(n.trim(), 4000)) };
             }
+            if let Some(why) = unchecked {
+                let said = format!("Marked done without its check passing: {why}.");
+                step.notes = Some(match step.notes.take() {
+                    Some(n) => format!("{n}\n{said}"),
+                    None => said,
+                });
+            }
             steps[at] = step;
+        }
+        if let Some(e) = refusal {
+            return Err(e);
         }
         // A step begun while another was doing: that one waits again (one doing at a time).
         let doing: Vec<u32> = steps.iter().filter(|s| s.status == DOING).map(|s| s.number).collect();
@@ -584,6 +625,32 @@ pub fn runs(ran: &str, check: &str) -> bool {
     })
 }
 
+/// Words a check written as a sentence has among its words, and a command line does not (unquoted).
+const PROSE: &[&str] = &[
+    "the", "an", "is", "are", "be", "should", "shows", "passes", "passing", "passed", "succeeds", "prints", "returns",
+    "reports", "contains", "without", "with", "that", "each", "has", "have",
+];
+
+/// Whether a check that begins as a command goes on as a sentence ("python3 verify.py output shows all modules
+/// passing"): no run is that text, so a step is not held back for it. What is quoted is not read.
+pub fn is_prose(check: &str) -> bool {
+    let mut bare = String::new();
+    let (mut quote, mut last) = (None, ' ');
+    for c in check.trim().trim_matches('`').chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            // A quote opens only where a word may begin: an apostrophe inside one ("doesn't") opens nothing.
+            None if (c == '"' || c == '\'') && (last.is_whitespace() || last == '=') => quote = Some(c),
+            None => bare.push(c),
+        }
+        last = c;
+    }
+    bare.split_whitespace()
+        .skip(1)
+        .any(|w| PROSE.contains(&w.trim_end_matches(['.', ',', ':']).to_lowercase().as_str()))
+}
+
 /// Whether a check is a command: its first word a program on the PATH, or a script in the project.
 pub fn is_command(check: &str, root: &std::path::Path) -> bool {
     let Some(first) = check.trim().trim_matches('`').split_whitespace().next() else { return false };
@@ -648,6 +715,8 @@ pub struct PlanBook {
     changes: AtomicU64,
     /// Checks recorded: a command that is a step's check ran.
     checks: AtomicU64,
+    /// The "done"s refused in this session.
+    refused: Mutex<Refusals>,
 }
 
 impl std::fmt::Debug for PlanBook {
@@ -682,6 +751,17 @@ impl PlanBook {
         if let Some(f) = self.on_change.lock().ok().and_then(|g| g.clone()) {
             f(&plan);
         }
+    }
+
+    /// `args` applied to the plan as it stands (see [`Plan::apply`]), the refusals counted here.
+    fn apply(
+        &self,
+        was: &Plan,
+        args: &Value,
+        is_command: &dyn Fn(&str) -> bool,
+    ) -> Result<(Plan, Vec<String>), PlanError> {
+        let mut refused = self.refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        was.apply(args, is_command, &mut refused)
     }
 
     /// Set from the session's store: not a change to tell.
@@ -786,7 +866,7 @@ impl Tool for PlanTool {
         let root = ctx.workspace.root().to_path_buf();
         let is_cmd = move |c: &str| is_command(c, &root);
         let was = book.get();
-        match was.apply(&args, &is_cmd) {
+        match book.apply(&was, &args, &is_cmd) {
             Ok((mut plan, mended)) => {
                 // Made in plan mode: proposed, for the person's review.
                 if ctx.planning && plan.review.is_none() && !plan.is_empty() {
