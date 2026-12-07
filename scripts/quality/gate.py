@@ -142,6 +142,40 @@ def make_home(windows: dict | None) -> Path:
     return home
 
 
+def person_secrets() -> list[str]:
+    """The keys and tokens in the person's `credentials.json`, to keep them out of what a run writes."""
+    found: list[str] = []
+
+    def walk(v, name: str) -> None:
+        if isinstance(v, dict):
+            for k, x in v.items():
+                walk(x, k)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, name)
+        elif isinstance(v, str) and len(v) >= 8 and re.search(r"key|token|secret|password|cookie", name, re.I):
+            found.append(v)
+    try:
+        walk(json.loads((person_folders()[0] / "credentials.json").read_text()), "")
+    except (OSError, ValueError):
+        pass
+    return found
+
+
+def redact(run_dir: Path) -> int:
+    """Takes the person's keys out of a run's files; returns how many files held one. A run's commands can read the
+    person's real folders (the program hides only the run's own), and what they print is kept."""
+    keys, held = [k.encode() for k in person_secrets()], 0
+    for path in run_dir.iterdir():
+        data = clean = path.read_bytes()
+        for k in keys:
+            clean = clean.replace(k, b"[redacted]")
+        if clean != data:
+            path.write_bytes(clean)
+            held += 1
+    return held
+
+
 def person_windows(data: Path) -> dict:
     try:
         return json.loads((data / "engine-windows.json").read_text())
@@ -224,6 +258,11 @@ INFRA_ERRORS = [
 ]
 
 
+# Errors that are the gateway's or the engine's answer to what the program sent: the task's failure, though no request
+# was answered with a step.
+REFUSED = re.compile(r"Arena's safeguards|the window refused the request|the gateway answered 4(?!08|29)\d\d\b")
+
+
 def infra_reason(error: str | None) -> str | None:
     """Which infrastructure failure a turn's error text is, if it is one."""
     return next((name for name, rx in INFRA_ERRORS if re.match(rx, error or "")), None)
@@ -237,7 +276,8 @@ def infra_of(row: dict) -> str | None:
     if row.get("pass"):
         return None
     reason = infra_reason(row.get("result")) if row.get("is_error") else None
-    return reason or ("no request answered" if row.get("no_engine") else None)
+    unanswered = row.get("no_engine") and not REFUSED.match(row.get("result") or "")
+    return reason or ("no request answered" if unanswered else None)
 
 
 def merge_streams(a: dict, b: dict) -> dict:
@@ -395,6 +435,8 @@ def run_in(home: Path, bin_: str, sha: str, task: T.Task, n: int, window: int | 
         if timed_out:
             break
     wall = round(time.monotonic() - started, 1)
+    if redact(run_dir):
+        print(f"gate: {label} printed a key of the person's login; it was taken out of the run's files", flush=True)
     sessions = [parse_stream(run_dir / "stream.jsonl")]
     sessions += [parse_stream(run_dir / f"stream{i}.jsonl") for i in range(2, len(prompts) + 1)
                  if (run_dir / f"stream{i}.jsonl").exists()]
@@ -418,7 +460,7 @@ def run_in(home: Path, bin_: str, sha: str, task: T.Task, n: int, window: int | 
         record.update(u)
     # No request answered and the turn ended on an error: nothing is there to ask, so the gate stops.
     record["no_engine"] = (bool(s["is_error"]) and s["requests"] == 0 and not (u or {}).get("log_requests")
-                           and not (s["result"] or "").startswith("Arena's safeguards"))
+                           and not REFUSED.match(s["result"] or ""))
     # An infrastructure failure: either session ended on one, or the limit came while the program waited for the
     # gateway. Kept in results.jsonl for the record, but no run of the task: not counted, and made again.
     infra = record["infra"] = infra_of_run(sessions, record["pass"], timed_out, record["no_engine"])
@@ -768,10 +810,9 @@ def selfcheck_infra() -> int:
     """Which errors are the infrastructure's and which the task's, and the program's words they are told by."""
     check, failed = checker("infra")
     root = Path(__file__).resolve().parents[2]
-    for path, words in SOURCE_WORDS.items():
-        if (root / path).exists():
-            text = (root / path).read_text()
-            check(f"{path} still writes what the gate reads", [w for w in words if w not in text], [])
+    for path, words in SOURCE_WORDS.items() if (root / "crates").is_dir() else ():
+        text = (root / path).read_text() if (root / path).exists() else ""
+        check(f"{path} still writes what the gate reads", [w for w in words if w not in text], [])
     url = "https://gateway.example/v1/chat/completions"
     for error, want in [
         (f"the gateway could not be reached ({url} could not be reached: refused), and still after 5 tries",
@@ -794,6 +835,8 @@ def selfcheck_infra() -> int:
     check("a run whose judge passed counts", infra_of({**down, "pass": True}), None)
     check("a plain time-out counts", infra_of({"pass": False, "is_error": None, "timed_out": True}), None)
     check("an old no_engine row", infra_of({"pass": False, "no_engine": True, "result": "?"}), "no request answered")
+    check("an old no_engine row the window refused",
+          infra_of({"pass": False, "no_engine": True, "result": "the window refused the request: too long"}), None)
     # A time limit that came while the program waited: told from the stream's last line, with no clock here.
     stream = Path(tempfile.mkdtemp(prefix="gate-selfcheck-")) / "stream.jsonl"
     try:
@@ -813,7 +856,7 @@ def selfcheck_infra() -> int:
 
 # A stand-in for the binary: it does what GATE_FAKE says and notes what its run could see.
 FAKE_BIN = r"""#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 if "--version" in sys.argv:
     print("code-arena 0.0.0-fake")
@@ -832,6 +875,18 @@ def line(**v):
 line(type="start", model="fake-model", session="s")
 mode = os.environ["GATE_FAKE"]
 down = "the gateway could not be reached (http://127.0.0.1:9 could not be reached: refused), and still after 5 tries"
+if mode == "refused":
+    line(type="result", result="the window refused the request: 20000 tokens, it holds 16384", is_error=True)
+    sys.exit(1)
+if mode == "busy":
+    line(type="notice", text="the gateway answered 503: trying again in 60 s (1 of 5)")
+    time.sleep(60)
+if mode == "leak":
+    key = json.loads((home / "config" / "credentials.json").read_text())["api_key"]
+    line(type="tool_end", name="run_shell", output=key, is_error=False)
+    line(type="result", result=key, is_error=False)
+    print(key, file=sys.stderr)
+    sys.exit(0)
 if mode == "never":
     line(type="result", result="the gateway lists no model for your key", is_error=True)
     sys.exit(1)
@@ -871,10 +926,10 @@ def selfcheck_runs() -> int:
         out, seen = root / "out", root / "seen.jsonl"
         os.environ.update(CODE_ARENA_HOME=str(person), BIN=str(fake), GATE_FAKE_SEEN=str(seen))
 
-        def gate(mode: str, into: Path = out, tasks: str = "t10-fahrenheit", runs: int = 1):
+        def gate(mode: str, into: Path = out, tasks: str = "t10-fahrenheit", runs: int = 1, scale: float = 1.0):
             os.environ["GATE_FAKE"] = mode
             args = argparse.Namespace(suite="all", tasks=tasks, runs=runs, windows="", out=[str(into)], keep=False,
-                                      timeout_scale=1.0, halt_after=2)
+                                      timeout_scale=scale, halt_after=2)
             with contextlib.redirect_stdout(io.StringIO()):
                 code = cmd_run(args)
             rows = read_results(into)
@@ -894,6 +949,18 @@ def selfcheck_runs() -> int:
         code, rows, _ = gate("never", root / "never", runs=2)
         check("nothing to ask: the gate stops at once", (code, len(rows), rows[0]["infra"]),
               (3, 1, "no model for the key"))
+
+        code, rows, _ = gate("refused", root / "refused", runs=2)
+        check("a first request the window refused is the task's failure", (code, len(rows), rows[-1]["infra"]),
+              (0, 2, None))
+        limit = next(t.timeout for t in T.ALL if t.name == "t10-fahrenheit")
+        code, rows, _ = gate("busy", root / "busy", runs=3, scale=2.5 / limit)
+        check("limits spent waiting still halt the gate", (code, len(rows), rows[-1]["infra"]),
+              (2, 2, "timed out waiting for the gateway"))
+        with contextlib.redirect_stderr(io.StringIO()):
+            gate("leak", root / "leak")
+        check("a key a run printed is taken out of its files and its record",
+              [str(p) for p in (root / "leak").rglob("*") if p.is_file() and token in p.read_text(errors="replace")], [])
 
         looks = [json.loads(x) for x in seen.read_text().splitlines()]
         first = looks[0]
@@ -1002,7 +1069,8 @@ def cmd_run(args) -> int:
                     print(f"{verdict} {t.name} w={w or '-'} r{n} {r['wall_s']}s "
                           f"req={r['requests']} prompt={r['prompt']} comp={r['compactions']} "
                           f"{'TIMEOUT ' if r['timed_out'] else ''}{r['detail']}", flush=True)
-                    if not r["infra"]:
+                    # A limit spent waiting counts too: a gateway that stays busy would take every run's whole limit.
+                    if r["timed_out"] or not r["infra"]:
                         timeouts_in_a_row = timeouts_in_a_row + 1 if r["timed_out"] else 0
                     if r["no_engine"] and r["infra"]:
                         print(f"gate: the engine did not answer ({r['result']}); stopping here, run the gate again "

@@ -78,7 +78,9 @@ same command (exit 3 while any is pending). The judge comes first: a run that pa
 no request at all was answered (`no_engine`) the gate stops at once. Told by how the turn's error starts, so these are
 not seen: an error the gateway sends inside an answer's stream, and an outage that only a sub-agent or a summary met
 while the turn went on. A limit that comes while the last line is a "trying again" notice counts as waiting. Safeguard
-refusals, window refusals and plain time-outs are task failures.
+refusals, window refusals and plain time-outs are task failures (so is a 4xx the gateway answers, but 408 and 429; a
+refusal it words itself, before any request was answered, still reads as infrastructure). A limit spent waiting counts
+toward `--halt-after`.
 
 The scales above are the baseline's (T10 1,800 s a task, R6 7,500 s a run: on a local model at 2 tokens a second one compaction takes half an hour): keep them when comparing a wave
 against it. Options: `--tasks a,b` (only these), `--windows 16384,32768`, `--keep` (keep each run's repository),
@@ -107,6 +109,11 @@ session shares it):
 Not isolated, as it comes with the login: Arena's and Core Intel's tools (as `mcp.arenaTools` and
 `mcp.coreIntelTools` say), and what Arena keeps on its server for the account (memory, and its skills, which the
 program fetches).
+
+Nor are the person's real folders hidden from a run's commands: the program's sandbox hides the folders it was given,
+here the run's own, so a command can read their real `credentials.json`, sessions and memory. The gate takes the
+login's keys out of a run's files (and says so), but not other things a command printed: read `OUT/runs/` before
+sharing it.
 A settings file the gate cannot read stops it before any run. `meta.json` records what was left out and set. An OUT
 made before runs were isolated is read by `summary` but not added to, and its numbers do not compare: without the
 person's own servers, instructions and skills the fixed prefix may be smaller (R6's 32K pressure above was reckoned
