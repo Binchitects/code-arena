@@ -1115,7 +1115,8 @@ impl Agent {
 
     /// The turn's own results cleared, the newest of those that may go first (the older start of the request, which
     /// the engine has cached, stays as it was), until the request is under [`CLEAR_TO`] percent of the threshold.
-    /// Kept: the newest [`KEEP_RESULTS`] results and a [`KEEP_OF_WINDOW`] percent share of the window, and the
+    /// Kept: the newest [`KEEP_RESULTS`] results and a [`KEEP_OF_WINDOW`] percent share of the window (at most what a
+    /// compaction keeps whole, which in a small window is less), and the
     /// results of the files the last [`WRITTEN_STEPS`] steps wrote. A pass that would free less than a tenth of the
     /// window does nothing. Gives the characters freed.
     fn clear_turn_results(&mut self) -> usize {
@@ -1129,7 +1130,8 @@ impl Agent {
             return 0;
         }
         // The newest results and share of the window, from the end.
-        let tail_chars = (self.window.size * KEEP_OF_WINDOW / 100) as f64 * self.window.chars_per_token;
+        let tail_tokens = (self.window.size * KEEP_OF_WINDOW / 100).min(self.budgets().kept);
+        let tail_chars = tail_tokens as f64 * self.window.chars_per_token;
         let (mut results, mut chars, mut kept_from) = (0, 0usize, self.history.len());
         for i in (0..self.history.len()).rev() {
             if results >= KEEP_RESULTS && chars as f64 >= tail_chars {
@@ -4606,6 +4608,27 @@ mod tests {
         assert!(a.history[last].content.contains("read_result"), "{}", a.history[last].content);
         // Under 85% already: nothing more.
         assert_eq!(a.clear_turn_results(), 0);
+    }
+
+    #[tokio::test]
+    async fn in_a_small_window_the_tail_the_clear_pass_keeps_is_what_a_compaction_keeps_whole() {
+        let (_s, mut a, _d, _) = agent(vec![], Mode::Ask).await;
+        a.aside = Some(Box::new(Kept(Arc::new(std::sync::Mutex::new(vec![])))));
+        a.window = Window::new(Some(16_384), Some(2_048), Some(80), 25);
+        // A prefix of about 45% of the window, as the tools' definitions and the instructions make it.
+        a.system = "s".repeat((5_500.0 * a.window.chars_per_token) as usize);
+        a.history.push(Message::user("read the files"));
+        a.sync_notes();
+        let mut n = 0;
+        while a.context_used() <= a.window.threshold() {
+            step_of(&mut a, n, "read_file", &format!("f{n}.rs"), 1_500);
+            n += 1;
+        }
+        let kept_chars = (a.budgets().kept as f64 * a.window.chars_per_token) as usize;
+        assert!(a.budgets().kept < a.window.size / 4 * 85 / 100, "a small window keeps less than a quarter: {}", a.budgets().kept);
+        assert!(a.clear_turn_results() > 0, "older results go before any summary is asked for");
+        let tail: usize = a.history.iter().filter(|m| !m.content.starts_with(context::CLEARED)).skip(1).map(|m| m.content.len()).sum();
+        assert!(tail <= kept_chars + 1_500, "{tail} kept of {kept_chars}");
     }
 
     #[tokio::test]
