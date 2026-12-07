@@ -48,7 +48,6 @@ case "$cmd" in
   run)
     build
     export BIN="$bin"
-    unset CODE_ARENA_HOME
     gate="python3 $here/gate.py"
     echo "start $(date -Is), sha256 $(sha256sum "$bin" | cut -d' ' -f1)"
     $gate run --suite t10 --runs 1 --timeout-scale "${SCALE_T10:-3}" --out "$out"

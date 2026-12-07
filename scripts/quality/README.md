@@ -39,8 +39,8 @@ as the head it starts from, on T10 and on R6 summed over the runs, with the same
   9. `t11-memory-auto`: two sessions in one repository: the first is told a convention in passing (an error-message
      tag, which its own work does not need, so the tag is in no file) and writes a function; the second, fresh and
      told nothing, writes one that raises errors and must follow it. A task may
-     have a follow-up prompt run as a fresh session once the first has ended; the tag is per run, but the person's own
-     memory (their home) is used as it is, so a run may leave a memory behind there.
+     have a follow-up prompt run as a fresh session once the first has ended, in the same home (see below); signed in
+     to an Arena, what the first session remembers goes to the account's memory there, so a run may leave one behind.
 
 ## Running it
 
@@ -55,22 +55,32 @@ scripts/quality/baseline.sh run v0.9.0             # builds a released tag, then
 python3 scripts/quality/gate.py summary --out OUT  # the table again
 ```
 
-`selfcheck` also replays the recorded stream and usage log in `fixtures/` through the metrics below and the prefix
+`selfcheck` also checks that the program's source still writes the words the gate counts and classifies by, runs the
+gate with a stand-in binary and a stand-in person (isolation, infrastructure failures and their retry), replays the recorded stream and usage log in `fixtures/` through the metrics below and the prefix
 breakdown through its fixture request, all offline.
 
 A run is recorded as one line in `OUT/results.jsonl` when it ends, with the binary's sha256. Running the same
 command again skips every (task, window, run) already recorded there for that binary, so a stopped baseline carries on
 where it was (a run cut off before its line was written is made again from the start); an OUT folder holds one
-binary's runs, and the table counts each (task, window, run) once, its last line. A run that got no answer at all and ended on an
-error (the gateway down, or listing no model) is written with `no_engine: true`, is not counted, and stops the gate
-(exit 3): run it again once the engine is back.
+binary's runs, and the table counts each (task, window, run) once, its last line. `--runs N` repeats each task N times;
+the summary's pass-count table shows how many passed and what each run did.
+
+## Infrastructure failures
+
+A run the gateway or the engine failed is not a run of its task. It is written with `infra` set to what happened
+(gateway unreachable, no model for the key, key or sign-in, engine down, timed out waiting for the gateway, no request
+answered), is not counted as run or failed, is listed apart in the summary, and is made again by the next run of the
+same command (exit 3 while any is pending). The judge comes first: a run that passes counts, whatever ended it. When
+no request at all was answered (`no_engine`) the gate stops at once. Told by how the turn's error starts, so these are
+not seen: an error the gateway sends inside an answer's stream, and an outage that only a sub-agent or a summary met
+while the turn went on. A limit that comes while the last line is a "trying again" notice counts as waiting. Safeguard
+refusals, window refusals and plain time-outs are task failures.
 
 The scales above are the baseline's (T10 1,800 s a task, R6 7,500 s a run: on a local model at 2 tokens a second one compaction takes half an hour): keep them when comparing a wave
 against it. Options: `--tasks a,b` (only these), `--windows 16384,32768`, `--keep` (keep each run's repository),
 `--timeout-scale 1.5`, `--halt-after 3` (stop after that many runs in a row went past their limit).
 
-Each run uses the person's normal Code Arena home: their login, settings and default model (`code-arena -p … --mode
-yolo --output stream-json -C REPO`). It writes:
+Each run is `code-arena -p … --mode yolo --output stream-json -C REPO` in a home of its own. It writes:
 
 - `OUT/results.jsonl`: one line a run (task, window, run, pass, detail, wall time, requests, prompt, cached and
   completion tokens, compactions, clearings, tool calls by name, exit code, time-out);
@@ -78,14 +88,33 @@ yolo --output stream-json -C REPO`). It writes:
 - `OUT/runs/<task>[-w<window>]-r<n>/`: the run's stream, stderr, judge line and usage log (when written);
 - `OUT/meta.json`: the binary, its sha256 and version, and the windows forced per model.
 
+## What a run sees of the person's
+
+Each run gets its own `CODE_ARENA_HOME`, a temp folder outside OUT that is removed when it ends (a task's follow-up
+session shares it):
+
+- `config/`: links to the person's `credentials.json` and `arena-ca.pem` (the login is never copied), and a copy of
+  their `settings.json` without `mcpServers`, `hooks` and `plugins.enabled`, with `mcp.context7`, `arena.syncChats`
+  and `update.check` off. So the model and the agent settings are theirs; their instructions, skills, plugins and MCP
+  servers are not there.
+- `data/`: only `engine-windows.json`. No session store, history, memory or trust of theirs; the run's sessions go
+  with the folder (the stream and the usage log stay in `OUT/runs/`).
+
+Not isolated, as it comes with the login: Arena's and Core Intel's tools (as `mcp.arenaTools` and
+`mcp.coreIntelTools` say), and what Arena keeps on its server for the account (memory, and its skills, which the
+program fetches).
+A settings file the gate cannot read stops it before any run. `meta.json` records what was left out and set. An OUT
+made before runs were isolated is read by `summary` but not added to, and its numbers do not compare: without the
+person's own servers, instructions and skills the fixed prefix may be smaller (R6's 32K pressure above was reckoned
+with theirs).
+
 ## How the windows are forced
 
 `agent.context` is used only when the gateway lists no window for the model, and a project cannot set it. So the
-gate forces a window the way Code Arena itself records an engine smaller than the gateway says: a temp data folder
-(`OUT/data-w<window>/code-arena`) whose entries are links to the person's own, but for `engine-windows.json`, which
-says `{"said": <listed>, "holds": <window>}` for every model `code-arena models` lists, keyed by the gateway that
-`code-arena doctor` names (`GATE_GATEWAY` overrides it). The run gets `XDG_DATA_HOME` pointed at it. Nothing of the
-person's is changed. It does not work with `CODE_ARENA_HOME` set.
+gate forces a window the way Code Arena itself records an engine smaller than the gateway says: the run's
+`engine-windows.json` says `{"said": <listed>, "holds": <window>}` for every model `code-arena models` lists with a
+larger window, keyed by the gateway that `code-arena doctor` names (`GATE_GATEWAY` overrides it). A window no smaller
+than the listed one is not forced. Nothing of the person's is changed.
 
 ## What is counted
 
@@ -98,7 +127,8 @@ person's is changed. It does not work with `CODE_ARENA_HOME` set.
 - **steps**: `step_end` lines in the stream, one per main request.
 - **stream tokens** (`prompt`, `cached`, `completion`): the `result` line's usage, the turn's main requests only;
   a run that ends on an error or a time-out has none. The table uses them only for a binary with no usage log.
-- **compactions**: notices that start "Compacting"; **clearings**: "Cleared earlier tool results".
+- **compactions**: notices that start "Compacting"; **clearings**: "Cleared earlier tool results" and "Cleared this
+  turn's older tool results".
 - **errors**: runs whose `result` line is an error (a refused last request, say). The judge still reads the
   repository, so such a run can pass.
 
@@ -106,7 +136,7 @@ person's is changed. It does not work with `CODE_ARENA_HOME` set.
 
 From the stream-json and the usage log, beside the pass columns: tool errors by tool (`tool_end` lines with `is_error`;
 edit_file and write_file apart from the rest), calls mended by the program ("This call was mended before it ran"), the
-notes that asked the model to try another way ("The model made the same calls with the same results"), requests,
+repeat guard's notices ("The model is repeating itself", "… is still …", "… kept …"), requests,
 prompt and completion tokens per solved task, compactions and the summary requests' share of prompt tokens, and the
 largest prompt. A row written before these were counted shows `-`. The fixtures in `fixtures/` are the small recorded
 streams the extraction is checked against (`gate.py selfcheck`).
