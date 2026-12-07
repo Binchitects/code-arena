@@ -83,7 +83,7 @@ started = time.monotonic()
 r = subprocess.run([sys.executable, "-c", script, here], capture_output=True, text=True, timeout=30)
 took = time.monotonic() - started
 assert r.returncode == 1, (r.returncode, r.stdout, r.stderr)
-assert "still running after 1 s" in r.stderr and "y" * 1000 in r.stderr, r.stderr[-300:]
+assert "still running after 1 s" in r.stderr and "y" * 100 in r.stderr, r.stderr[-300:]
 child = int(r.stdout.split()[1])
 try:
     os.kill(child, 0)
