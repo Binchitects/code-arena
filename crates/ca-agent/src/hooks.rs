@@ -303,6 +303,7 @@ async fn run_one(h: &Hook, cwd: &Path, input: &Value, project_vars: &[String]) -
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn hooks(v: Value) -> Hooks {
         let (list, problems) = parse(&v, "test");
         assert!(problems.is_empty(), "{problems:?}");

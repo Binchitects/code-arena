@@ -1082,10 +1082,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[cfg(unix)]
     fn look<'a>(root: &'a Path, file: &'a Path, language: &'a str, custom: &'a Value, bin: &Path) -> Look<'a> {
         Look { root, file, language, custom, path_var: Some(bin.as_os_str().to_owned()), trusted: true }
     }
 
+    #[cfg(unix)]
     fn touch(p: &Path) {
         std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
         std::fs::write(p, "").expect("write");

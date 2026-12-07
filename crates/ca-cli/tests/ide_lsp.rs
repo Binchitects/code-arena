@@ -2,6 +2,8 @@
 //! listed, started, its messages relayed both ways with the folder's paths as the server's, and every server
 //! stopped when the folder's trust is taken back.
 
+#![cfg(unix)]
+
 use std::io::BufRead;
 use std::path::Path;
 use std::process::Command;
@@ -80,7 +82,6 @@ async fn say(page: &mut Page, m: Value) {
     page.send(Message::text(m.to_string())).await.expect("send");
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_persons_own_server_is_listed_started_relayed_and_stopped_with_the_trust() {
     let gateway = wiremock::MockServer::start().await;

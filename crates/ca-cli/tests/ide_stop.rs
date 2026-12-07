@@ -175,6 +175,7 @@ fn results(body: &Value) -> Vec<(String, String)> {
 /// A call of the thread a `state` gives, as the faces read it.
 #[derive(Debug)]
 struct Shown {
+    #[cfg(unix)]
     id: String,
     /// It has a result.
     done: bool,
@@ -199,6 +200,7 @@ fn thread_calls(state: &Value) -> Vec<Shown> {
         .flatten()
         .flat_map(|m| m["tool_calls"].as_array().cloned().unwrap_or_default())
         .map(|c| Shown {
+            #[cfg(unix)]
             id: c["id"].as_str().unwrap_or("").to_string(),
             done: c["done"] == true,
             text: c["text"].as_str().unwrap_or("").to_string(),

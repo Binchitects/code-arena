@@ -1,6 +1,8 @@
 //! Run Without Debugging against the program as people run it: a launch configuration's preLaunchTask, then its
 //! program in a terminal of its own with its variables, then its postDebugTask; an attach is refused.
 
+#![cfg(unix)]
+
 use std::io::BufRead;
 use std::path::Path;
 use std::process::Command;
@@ -79,7 +81,6 @@ async fn say(page: &mut Page, m: Value) {
     page.send(Message::text(m.to_string())).await.expect("send");
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_configuration_runs_between_its_tasks_and_an_attach_is_refused() {
     let gateway = wiremock::MockServer::start().await;

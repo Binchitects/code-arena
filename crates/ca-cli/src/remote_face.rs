@@ -160,9 +160,11 @@ pub struct Driving {
 pub const TAKE_OVER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long a driver asked to stop by a take-over is given to end as `quit` ends it, before its process ends.
+#[cfg(unix)]
 const TAKEN_UP_END: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// What a driver whose session another window took up says to its window as it ends (`remote_refused`).
+#[cfg(unix)]
 pub const TAKEN_UP: &str = "Another window took this session up on the host: Reconnect takes it back here.";
 
 /// The lock's file of `session`: its id as it is when it is a plain word, else its SHA-256.

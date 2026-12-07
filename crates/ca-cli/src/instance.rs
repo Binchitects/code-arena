@@ -236,7 +236,7 @@ impl Keys {
     }
 
     /// The keys it holds now.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn held(&self) -> Vec<PathBuf> {
         self.held.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, _)| k.clone()).collect()
     }

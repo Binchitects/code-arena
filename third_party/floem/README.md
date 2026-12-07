@@ -72,4 +72,8 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   scroll a view must move it within `by_person`, or it is told as the app's (and a followed thread goes back to its
   end). `src/views/scroll.rs`'s tests pin which moves are told as whose.
 
+- `src/profiler.rs`, `src/inspector.rs`, `src/animate.rs`, `src/views/editor/text.rs`: the compiler's warnings, with
+  no change in behaviour: `flex_grow(1.0_f32)` (the literal's type was a fallback the compiler is phasing out), `Cow<'_, [FamilyOwned]>`
+  (an elided lifetime was hidden in the return type), and the extension-mode pass's `elapsed` is bound where it is read, not assigned over.
+
 Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the same.

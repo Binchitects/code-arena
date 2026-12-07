@@ -299,6 +299,7 @@ struct Kernel {
     file: PathBuf,
     python: String,
     name: String,
+    #[cfg(unix)]
     pid: Option<u32>,
     stdin: tokio::sync::Mutex<ChildStdin>,
     child: Mutex<Option<Child>>,
@@ -365,6 +366,7 @@ fn launch(
         file: file.to_path_buf(),
         python: python.to_string(),
         name: name_of(python, version),
+        #[cfg(unix)]
         pid: child.id(),
         stdin: tokio::sync::Mutex::new(stdin),
         child: Mutex::new(Some(child)),

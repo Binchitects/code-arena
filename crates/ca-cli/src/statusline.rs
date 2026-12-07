@@ -79,11 +79,10 @@ pub async fn run(command: &str, input: &Value, cwd: &std::path::Path) -> Option<
     Some(line)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn the_first_line_the_command_prints_from_what_it_is_told() {
         let d = tempfile::tempdir().expect("temp");

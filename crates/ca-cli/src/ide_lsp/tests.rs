@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+#[cfg(unix)]
 use tokio::sync::broadcast;
 
 use super::relay::{self, Asked, Servers, Setup, read_frame, write_frame};
@@ -21,6 +22,7 @@ fn setup(root: &Path, setting: Value, trusted: bool, off: &[&str]) -> Setup {
 }
 
 /// What the faces were told, until `until` holds of the last or ten seconds went by.
+#[cfg(unix)]
 fn heard(rx: &mut broadcast::Receiver<String>, mut until: impl FnMut(&Value) -> bool) -> Vec<Value> {
     let mut all = Vec::new();
     let end = Instant::now() + Duration::from_secs(10);
@@ -40,6 +42,7 @@ fn heard(rx: &mut broadcast::Receiver<String>, mut until: impl FnMut(&Value) -> 
     panic!("not heard: {all:#?}");
 }
 
+#[cfg(unix)]
 fn state(v: &Value, server: &str, state: &str) -> bool {
     v["type"] == "lsp_state" && v["server"] == server && v["state"] == state
 }
@@ -281,6 +284,7 @@ mod diagnostics {
         json!({"severity": 1, "range": {"start": {"line": line, "character": col}, "end": {"line": line, "character": col + 1}}, "message": message})
     }
 
+    #[cfg(unix)]
     fn publish(uri: &str, version: Option<i64>, items: Vec<Value>) -> Value {
         json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "version": version, "diagnostics": items}})
     }
@@ -324,10 +328,12 @@ mod diagnostics {
         (servers, watch, sent)
     }
 
+    #[cfg(unix)]
     fn uri_of(root: &Path, name: &str) -> String {
         super::uris::file_uri(&root.join(name))
     }
 
+    #[cfg(unix)]
     fn got(sent: &mpsc::Receiver<Option<Value>>) -> Value {
         sent.recv_timeout(Duration::from_secs(5)).expect("sent").expect("a message")
     }

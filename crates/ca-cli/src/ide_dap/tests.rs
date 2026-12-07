@@ -2,7 +2,9 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
-use super::adapters::{self, Candidate, Look, Own, Refused, Versions};
+use super::adapters::{self, Own, Refused};
+#[cfg(unix)]
+use super::adapters::{Candidate, Look, Versions};
 use super::configs::{self, Unready};
 use super::*;
 use crate::ide_vars;

@@ -2529,7 +2529,9 @@ mod tests {
     }
 
     /// A model that calls read_file as `c1`, the id its first call had, then answers.
+    #[cfg(unix)]
     struct CallsC1Again(std::sync::atomic::AtomicUsize);
+    #[cfg(unix)]
     impl wiremock::Respond for CallsC1Again {
         fn respond(&self, _r: &wiremock::Request) -> wiremock::ResponseTemplate {
             let ev = if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {

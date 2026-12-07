@@ -787,10 +787,14 @@ pub fn write_private(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
 pub fn private_folder(prefix: &str) -> std::io::Result<PathBuf> {
     let name = format!("{prefix}{}", ca_server::new_key()?.get(..16).unwrap_or("0"));
     let dir = std::env::temp_dir().join(name);
-    let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(&dir)?;
+    {
+        let mut b = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b.create(&dir)?;
+    }
+    #[cfg(not(unix))]
+    std::fs::DirBuilder::new().create(&dir)?;
     Ok(dir)
 }
 

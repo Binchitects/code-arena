@@ -2,6 +2,8 @@
 //! the person's own formatter found by the file's ending, run on the text, its fault's place said, and nothing run
 //! in a folder that is not trusted.
 
+#![cfg(unix)]
+
 use std::io::BufRead;
 use std::path::Path;
 use std::process::Command;
@@ -80,7 +82,6 @@ async fn say(page: &mut Page, m: Value) {
     page.send(Message::text(m.to_string())).await.expect("send");
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn the_persons_own_formatter_is_listed_runs_on_the_text_and_runs_only_in_a_trusted_folder() {
     let gateway = wiremock::MockServer::start().await;

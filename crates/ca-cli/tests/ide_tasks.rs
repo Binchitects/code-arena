@@ -1,6 +1,8 @@
 //! A task's problem matchers against the program as people run it: what a task's output says about the files
 //! becomes its problems, in the place of its last run's, and a background task is ready when its round ends.
 
+#![cfg(unix)]
+
 use std::io::BufRead;
 use std::path::Path;
 use std::process::Command;
@@ -79,7 +81,6 @@ async fn say(page: &mut Page, m: Value) {
     page.send(Message::text(m.to_string())).await.expect("send");
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_tasks_output_becomes_its_problems_and_a_background_task_is_ready_at_its_end_pattern() {
     let gateway = wiremock::MockServer::start().await;

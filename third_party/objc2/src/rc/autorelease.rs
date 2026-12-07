@@ -312,10 +312,17 @@ auto_trait! {
 #[cfg(not(feature = "unstable-autoreleasesafe"))]
 unsafe impl<T: ?Sized> AutoreleaseSafe for T {}
 
+// The negative impls sit in a macro because the compiler rejects the syntax
+// while parsing, even when the feature is off and the items are cfg'd away.
 #[cfg(feature = "unstable-autoreleasesafe")]
-impl !AutoreleaseSafe for Pool {}
+macro_rules! negative_impls {
+    () => {
+        impl !AutoreleaseSafe for Pool {}
+        impl !AutoreleaseSafe for AutoreleasePool<'_> {}
+    };
+}
 #[cfg(feature = "unstable-autoreleasesafe")]
-impl !AutoreleaseSafe for AutoreleasePool<'_> {}
+negative_impls!();
 
 /// Execute `f` in the context of a new autorelease pool. The pool is drained
 /// after the execution of `f` completes.

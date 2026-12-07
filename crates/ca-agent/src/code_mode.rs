@@ -1639,7 +1639,7 @@ impl SafeCode {
     }
 
     /// Why its watch stopped the kept interpreter, if it did.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn kept_over(&self) -> Option<Over> {
         self.kernel.as_ref().and_then(Kernel::over)
     }
@@ -2852,7 +2852,8 @@ mod tests {
     /// A fake home that is the project too (the closest a run's reads come to the person's secrets), with a secret
     /// in each place safe mode hides, and a file that is not one.
     struct Home {
-        dir: tempfile::TempDir,
+        /// Kept so the folder lasts as long as the home does.
+        _dir: tempfile::TempDir,
         own: PathBuf,
         safe: SafeCode,
         ctx: Context,
@@ -2897,12 +2898,13 @@ mod tests {
             place: Some(own.join("safe")),
             ..SafeCode::default()
         };
-        Home { dir, own, safe, ctx }
+        Home { _dir: dir, own, safe, ctx }
     }
 
     impl Home {
+        #[cfg(unix)]
         fn root(&self) -> PathBuf {
-            std::fs::canonicalize(self.dir.path()).expect("home")
+            std::fs::canonicalize(self._dir.path()).expect("home")
         }
 
         fn start(&mut self) -> Kernel {
@@ -3552,6 +3554,7 @@ mod tests {
     }
 
     /// Waits until the kernel's watch stopped it (within `secs`): why.
+    #[cfg(target_os = "linux")]
     async fn stopped_for_its_folder(k: &mut Kernel, secs: u64) -> Option<Over> {
         let until = Instant::now() + Duration::from_secs(secs);
         while Instant::now() < until {
@@ -3667,6 +3670,7 @@ mod tests {
     }
 
     /// Waits until the kernel has ended (within 5 s): how.
+    #[cfg(target_os = "linux")]
     async fn ends(k: &mut Kernel) -> Option<Option<i32>> {
         for _ in 0..50 {
             if let Some(e) = k.ended() {
