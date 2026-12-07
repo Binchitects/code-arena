@@ -53,6 +53,7 @@ BIN=/path/to/code-arena python3 scripts/quality/gate.py run --suite r6 --runs 3 
 BIN=/path/to/code-arena python3 scripts/quality/gate.py run --suite t11 --runs 1 --timeout-scale 5 --out OUT
 scripts/quality/baseline.sh run v0.9.0             # builds a released tag, then T10 once, R6 twice at 16K and 32K, t11 once
 python3 scripts/quality/gate.py summary --out OUT  # the table again
+python3 scripts/quality/gate.py report --out OUT --out OUT2 > bench.md  # one table to publish
 ```
 
 `selfcheck` also checks that the program's source still writes the words the gate counts and classifies by, runs the
@@ -64,6 +65,9 @@ command again skips every (task, window, run) already recorded there for that bi
 where it was (a run cut off before its line was written is made again from the start); an OUT folder holds one
 binary's runs, and the table counts each (task, window, run) once, its last line. `--runs N` repeats each task N times;
 the summary's pass-count table shows how many passed and what each run did.
+
+`report` prints a markdown table over one or more OUT folders: build, model, setup (isolated or not), suite, window,
+passed/run, infrastructure failures apart, median time and median prompt tokens. It writes into no folder.
 
 ## Infrastructure failures
 

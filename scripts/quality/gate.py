@@ -5,6 +5,7 @@
         [--windows 16384,32768] [--tasks NAME,...] [--out DIR]
     python3 scripts/quality/gate.py selfcheck      # offline: each judge fails as made, passes once fixed
     python3 scripts/quality/gate.py summary --out DIR
+    python3 scripts/quality/gate.py report --out DIR [--out DIR2 ...]   # one markdown table, printed
 
 It builds nothing. Each run gets its repository fresh in a temp folder and runs
 `$BIN -p <task> --mode yolo --output stream-json -C <repo>` with a time limit, then judges the repository. One JSON
@@ -598,6 +599,95 @@ def summarize(out: Path) -> str:
     return text
 
 
+# ------------------------------------------------------------------------------------------------------ report
+
+def report(folders: list[Path]) -> str:
+    """One markdown table over OUT folders, for publishing: a row for each build, model, setup, suite and window. Runs
+    of the same row in several folders are added up; those of different binaries never are. Writes no file."""
+    groups: dict[tuple, dict] = {}
+    for out in dict.fromkeys(folders):
+        try:
+            meta = json.loads((out / "meta.json").read_text())
+        except (OSError, ValueError):
+            sys.exit(f"gate: {out} has no meta.json: not a folder the gate wrote")
+        sha = meta.get("sha256")
+        every = read_results(out)
+        counted = latest_runs(every, sha, sha)
+        lost = [r for r in runs_of(every, sha, sha) if infra_of(r)]
+        models = {r["model"] for r in counted + lost if r.get("model")}
+        only = next(iter(models)) if len(models) == 1 else "-"  # a run that never started names none
+        # The binary's own version may lag its source, so its file's name is said too.
+        name = Path(meta.get("bin", "?")).name
+        build = f"{meta.get('version', '?')}, {name} ({str(sha)[:8]})"
+        setup = "isolated" if "isolation" in meta else "person's own"
+        for rows, kind in ((counted, "counted"), (lost, "lost")):
+            for r in rows:
+                model = r.get("model") or only
+                window = "as listed"
+                if r["window"]:
+                    forced = meta.get("forced", {}).get(str(r["window"]), {})
+                    held = model in forced if model != "-" else bool(forced)
+                    window = f"{r['window']:,}" + ("" if held else " (not forced)")
+                key = (build, model, setup, r["suite"], r["window"] or 0, window)
+                groups.setdefault(key, {"counted": [], "lost": []})[kind].append(r)
+    lines = ["| build | model | setup | suite | window | passed/run | infra failures | median time | median prompt tokens |",
+             "|---|---|---|---|---|---|---|---|---|"]
+    partial = False
+    for (build, model, setup, suite, _, window), g in sorted(groups.items()):
+        runs = g["counted"]
+        walls = [r["wall_s"] for r in runs]
+        # The usage log counts every request; without it, the turn's main requests, which a cut-off run does not say.
+        prompts = [r.get("log_prompt") if r.get("usage_log") else r.get("prompt") for r in runs]
+        mark = "" if all(r.get("usage_log") for r in runs) else " *"
+        known = [x for x in prompts if x is not None]
+        partial = partial or bool(mark and known)
+        lines.append(f"| {build} | {model} | {setup} | {suite.upper()} | {window} "
+                     f"| {sum(bool(r['pass']) for r in runs)}/{len(runs)} | {len(g['lost'])} "
+                     f"| {f'{statistics.median(walls):.0f} s' if walls else '-'} "
+                     f"| {fmt(round(statistics.median(known))) + mark if known else '-'} |")
+    lines.append("")
+    lines.append("A run passes when its judge passes within its time limit; medians are over the runs counted, a "
+                 "time-out at its limit. Infrastructure failures are attempts lost to the gateway or the engine, not "
+                 "counted as runs. Setup `person's own`: runs made before each had a home of its own.")
+    if partial:
+        lines.append("\n\\* No usage log: the main requests' tokens only, of the runs that reported them.")
+    return "\n".join(lines) + "\n"
+
+
+def selfcheck_report() -> int:
+    check, failed = checker("report")
+    root = Path(tempfile.mkdtemp(prefix="gate-selfcheck-"))
+    try:
+        def folder(name: str, sha: str, rows: list[dict], **meta) -> Path:
+            out = root / name
+            out.mkdir()
+            (out / "meta.json").write_text(json.dumps({"sha256": sha, "version": "code-arena 9", "bin": "/x/ca-9", **meta}))
+            (out / "results.jsonl").write_text("".join(json.dumps({"sha256": sha, **r}) + "\n" for r in rows))
+            return out
+
+        def row(run: int, ok: bool, wall: float, prompt: int, window: int | None = 16384, **more) -> dict:
+            return {"task": "r6-skill", "suite": "r6", "window": window, "run": run, "pass": ok, "wall_s": wall,
+                    "timed_out": False, "usage_log": True, "log_prompt": prompt, "model": "m", **more}
+        down = row(2, False, 5, 0, is_error=True, result="the gateway could not be reached (x)", infra="gateway unreachable")
+        new = {"isolation": {}, "forced": {"16384": {"m": 16384}, "131072": {}}}
+        a = folder("a", "aaaaaaaaaa", [row(1, True, 100, 2000), down, row(1, True, 50, 900, 131072)], **new)
+        b = folder("b", "aaaaaaaaaa", [row(1, False, 300, 6000)], **new)
+        never = {**row(1, False, 0, 0), "model": None, "is_error": True, "no_engine": True,
+                 "result": "the gateway lists no model for your key", "usage_log": False, "log_prompt": None}
+        c = folder("c", "cccccccccc", [never])
+        got = report([a, b, c, a]).splitlines()
+        head = "| code-arena 9, ca-9 (aaaaaaaa) | m | isolated | R6 |"
+        check("folders of one binary add up, a folder given twice counts once", got[2],
+              f"{head} 16,384 | 1/2 | 1 | 200 s | 4.0k |")
+        check("a window that was not forced says so", got[3], f"{head} 131,072 (not forced) | 1/1 | 0 | 50 s | 900 |")
+        check("another binary apart; infrastructure only", got[4],
+              "| code-arena 9, ca-9 (cccccccc) | - | person's own | R6 | 16,384 (not forced) | 0/0 | 1 | - | - |")
+        check("no summary is written", [p.name for p in a.glob("summary.md")], [])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    return failed[0]
+
+
 # ------------------------------------------------------------------------------------------------------ commands
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -955,23 +1045,26 @@ def cmd_selfcheck(args) -> int:
         size = sum(len(x) for x in t.files(nonce).values())
         print(f"      {size} bytes in the repository")
         shutil.rmtree(repo, ignore_errors=True)
-    bad += selfcheck_metrics() + selfcheck_infra() + selfcheck_runs()
+    bad += selfcheck_metrics() + selfcheck_infra() + selfcheck_runs() + selfcheck_report()
     return 1 if bad else 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["run", "selfcheck", "summary"])
+    ap.add_argument("command", choices=["run", "selfcheck", "summary", "report"])
     ap.add_argument("--suite", choices=["t10", "t11", "r6", "all"], default="all")
     ap.add_argument("--tasks", help="only these tasks (comma-separated names)")
     ap.add_argument("--runs", type=int, default=1, help="runs per task (and per window for R6)")
     ap.add_argument("--windows", default="16384,32768", help="R6's windows, in tokens")
-    ap.add_argument("--out", action="append", help="where results.jsonl, summary.md and runs/ go (default gate-out)")
+    ap.add_argument("--out", action="append", help="where results.jsonl, summary.md and runs/ go (default gate-out); report takes several")
     ap.add_argument("--keep", action="store_true", help="keep each run's repository")
     ap.add_argument("--timeout-scale", type=float, default=1.0, help="multiplies every task's time limit")
     ap.add_argument("--halt-after", type=int, default=2, help="stop a window after this many of its runs in a row time out")
     args = ap.parse_args()
     args.out = args.out or ["gate-out"]
+    if args.command == "report":
+        print(report([Path(o).resolve() for o in args.out]), end="")
+        return 0
     if len(args.out) > 1:
         ap.error(f"{args.command} takes one --out")
     if args.command == "run":
