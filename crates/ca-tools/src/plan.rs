@@ -245,6 +245,9 @@ impl Plan {
         let mut begun_now: Vec<u32> = Vec::new();
         // The first "done" refused: said once every step of the call has had its refusal counted.
         let mut refusal: Option<PlanError> = None;
+        // The refusals of this call, counted only when they are what it answers: one that fails for something else
+        // first has not told them.
+        let mut refusing: Vec<(u32, String)> = Vec::new();
         for change in &changes {
             let remove = change.get("remove").and_then(Value::as_bool) == Some(true);
             let new_title = str_of(change, "title").map(str::trim).filter(|t| !t.is_empty());
@@ -312,9 +315,11 @@ impl Plan {
                     && step.check_result.as_deref() != Some("passed")
                 {
                     let failed = step.check_result.as_deref() == Some("failed");
-                    let times = refused.entry((step.number, command.clone())).or_insert(0);
-                    if *times < MOST_REFUSALS {
-                        *times += 1;
+                    let key = (step.number, command.clone());
+                    if refused.get(&key).copied().unwrap_or(0) < MOST_REFUSALS {
+                        if !refusing.contains(&key) {
+                            refusing.push(key);
+                        }
                         refusal.get_or_insert_with(|| PlanError(format!(
                             "Step {} is done only once its check passed: run it with run_shell (`{command}`) since the step began{}",
                             step.number,
@@ -369,6 +374,9 @@ impl Plan {
             steps[at] = step;
         }
         if let Some(e) = refusal {
+            for key in refusing {
+                *refused.entry(key).or_insert(0) += 1;
+            }
             return Err(e);
         }
         // A step begun while another was doing: that one waits again (one doing at a time).
@@ -645,6 +653,10 @@ pub fn is_prose(check: &str) -> bool {
             None => bare.push(c),
         }
         last = c;
+    }
+    // A pipe, a chain or a redirection of its own is a command line, whatever words it looks for.
+    if bare.split_whitespace().any(|w| matches!(w, "|" | "||" | "&&" | ">" | ">>" | "2>&1")) {
+        return false;
     }
     bare.split_whitespace()
         .skip(1)

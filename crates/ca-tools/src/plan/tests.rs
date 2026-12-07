@@ -260,6 +260,22 @@ async fn refusals_are_counted_anew_for_another_check_or_another_plan() {
     assert!(!PlanTool.run(done, &ctx).await.is_error);
 }
 
+#[tokio::test]
+async fn a_call_that_fails_for_something_else_or_names_a_step_twice_is_one_refusal_at_most() {
+    let (_d, ctx) = with_script();
+    assert!(!PlanTool.run(json!({"steps": [{"title": "a", "check": "./verify.sh"}]}), &ctx).await.is_error);
+    // The refusal is not what these calls answer: not counted.
+    let bad = json!({"steps": [{"number": 1, "status": "done"}, {"number": 1, "status": "bogus"}]});
+    for _ in 0..2 {
+        assert!(PlanTool.run(bad.clone(), &ctx).await.text.starts_with("A step's status is one of"));
+    }
+    let thrice = json!({"steps": [{"number": 1, "status": "done"}, {"number": 1, "status": "done"}, {"number": 1, "status": "done"}]});
+    assert!(PlanTool.run(thrice, &ctx).await.is_error);
+    let done = json!({"steps": [{"number": 1, "status": "done"}]});
+    assert!(PlanTool.run(done.clone(), &ctx).await.is_error, "the second refusal");
+    assert!(!PlanTool.run(done, &ctx).await.is_error);
+}
+
 #[test]
 fn a_sentence_is_told_from_a_command_line() {
     for sentence in [
@@ -277,6 +293,8 @@ fn a_sentence_is_told_from_a_command_line() {
         "grep -q --count=with src/a.rs",
         "make all && ./check.sh with-flags 2>&1 | tail -5",
         "`npm test --silent`",
+        "./verify.sh | grep -q passed",
+        "make all && grep -c the README.md",
     ] {
         assert!(!is_prose(command), "{command}");
     }
