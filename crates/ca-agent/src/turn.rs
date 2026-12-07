@@ -5200,6 +5200,55 @@ mod tests {
         assert!(a.history[0].content.contains("<read-files>\nlexer.rs\n</read-files>"), "{}", a.history[0].content);
     }
 
+    /// A read cleared before its file is overwritten: the write is refused once, the lines are read again as the
+    /// cleared line says, and the write goes through, with clearing passes running between.
+    #[tokio::test]
+    async fn a_write_refused_for_a_cleared_read_goes_through_once_it_is_read_again() {
+        use ca_tools::Tool;
+        for (size, parts) in [16_384u64, 131_072].into_iter().flat_map(|s| [1usize, 3].map(|p| (s, p))) {
+            let (_s, mut a, _d) = reading_agent().await;
+            a.window = Window::new(Some(size), Some(4_096), Some(80), 25);
+            a.ctx.result_chars = a.window.result_chars();
+            let total = parts * 60;
+            for p in 0..parts {
+                read_of(&mut a, p, "t.rs", (p * 60 + 1, p * 60 + 60), total);
+            }
+            let mut n = parts;
+            let mut fill = |a: &mut Agent, to: u64| {
+                while a.context_used() <= to {
+                    read_of(a, n, &format!("f{n}.rs"), (1, 60), 60);
+                    n += 1;
+                }
+            };
+            let (much, near) = (a.window.threshold() * 16, a.window.threshold() * 95 / 100);
+            fill(&mut a, much);
+            assert!(a.clear_turn_results() > 0);
+            let lines: Vec<String> = (0..parts).map(|p| a.history[2 + 2 * p].content.clone()).collect();
+            assert!(lines.iter().all(|l| l.starts_with(context::CLEARED) && l.contains("this read of t.rs")));
+            let write = serde_json::json!({"path": "t.rs", "content": "new\n"});
+            let refused = ca_tools::WriteFile.run(write.clone(), &a.ctx).await;
+            assert!(refused.text.contains("has not been read"), "{}", refused.text);
+            fill(&mut a, near);
+            for (p, line) in lines.iter().enumerate() {
+                let (_, from) = line.split_once(". read_file ").expect("how to read it again");
+                let args = from.split_once(" gives them").expect("its end").0;
+                let again = ca_tools::ReadFile.run(serde_json::from_str(args).expect("arguments"), &a.ctx).await;
+                let mut m = Message::assistant("");
+                m.tool_calls =
+                    vec![ToolCall { id: format!("again{p}"), name: "read_file".into(), arguments: args.into() }];
+                a.history.push(m);
+                a.history.push(Message::tool(format!("again{p}"), again.text));
+                a.sync_notes();
+                if a.context_used() > a.window.threshold() {
+                    a.clear_turn_results();
+                }
+            }
+            a.clear_turn_results();
+            let done = ca_tools::WriteFile.run(write, &a.ctx).await;
+            assert!(done.text.starts_with("Replaced "), "{size}, {parts} parts: {}", done.text);
+        }
+    }
+
     #[test]
     fn a_summary_asks_about_the_messages_as_they_were_sent_where_they_are_the_same_message() {
         let sent = vec![Message::user("q"), Message::assistant("a"), Message::tool("c1", "the whole result")];
