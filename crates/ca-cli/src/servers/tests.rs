@@ -96,7 +96,8 @@ fn http(name: &str, url: &str) -> Server {
 /// Connects the servers as a session does, waiting for each.
 async fn joined(servers: Vec<Server>) -> (Vec<Joined>, mpsc::UnboundedReceiver<Joined>, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("dir");
-    let (first, later) = start(Arc::new(servers), vec![], Duration::from_secs(20), 0, dir.path().join("media")).await;
+    let (first, later) =
+        start(Arc::new(servers), vec![], Duration::from_secs(20), 0, dir.path().join("media"), None).await;
     (first, later, dir)
 }
 

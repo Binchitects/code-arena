@@ -607,6 +607,68 @@ fn listed_lines(tools: &[Arc<dyn Tool>]) -> String {
     s
 }
 
+/// Keeps a text whole and names it for `read_result`.
+pub type KeepNote = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// What a server's note may take in a small window, and where the whole of a shortened one is kept.
+#[derive(Clone)]
+pub struct Room {
+    /// Characters, for each server.
+    pub chars: usize,
+    /// Where the whole note is kept.
+    pub keep: KeepNote,
+}
+
+/// `full` where there is room for it (or no limit); else it is kept whole aside and the model reads it short: `head`,
+/// the tools by their names only, and as much of the server's instructions as still fits.
+fn within(
+    full: String,
+    room: Option<&Room>,
+    head: &str,
+    instructions: Option<&str>,
+    listed: &[Arc<dyn Tool>],
+) -> String {
+    let Some(room) = room.filter(|r| full.chars().count() > r.chars) else { return full };
+    let end = match (room.keep)(&full) {
+        Some(h) => format!(" This is short for this window: read_result {{\"id\":\"{h}\"}} reads the whole note.)"),
+        None => " This is short for this window.)".to_string(),
+    };
+    let left = room.chars.saturating_sub(head.chars().count() + end.chars().count());
+    let mut names = String::new();
+    for (i, t) in listed.iter().enumerate() {
+        let name = t.def().name;
+        // `load_tools` names the first of them too, so a list past the room is counted.
+        if names.len() + name.len() > left {
+            names.push_str(&format!(", and {} more", listed.len() - i));
+            break;
+        }
+        names.push_str(if i == 0 {
+            " Its tools are listed, not loaded: call load_tools with the names you need (or call one by name): "
+        } else {
+            ", "
+        });
+        names.push_str(&name);
+    }
+    if !names.is_empty() {
+        names.push('.');
+    }
+    let mut s = head.to_string();
+    let said = " Its instructions, cut: ";
+    let left = left.saturating_sub(names.chars().count() + said.len());
+    if let Some(i) = instructions.map(str::trim).filter(|i| !i.is_empty())
+        && left >= LEAST_INSTRUCTIONS
+    {
+        s.push_str(said);
+        s.push_str(&ca_agent::instructions::cut_at_boundary(i, left));
+    }
+    s.push_str(&names);
+    s.push_str(&end);
+    s
+}
+
+/// Fewer characters of a server's instructions than this say nothing: they are left to the whole note.
+const LEAST_INSTRUCTIONS: usize = 200;
+
 /// The note that lists tools not sent whole.
 fn deferred_note(server: &Server, tools: &[Arc<dyn Tool>], instructions: Option<&str>) -> String {
     let mut s = format!("(Code Arena: {} joined.", server.title);
@@ -629,6 +691,7 @@ pub async fn start(
     wait: Duration,
     on_demand: usize,
     media_dir: PathBuf,
+    room: Option<Room>,
 ) -> (Vec<Joined>, mpsc::UnboundedReceiver<Joined>) {
     let (tx, rx) = mpsc::unbounded_channel();
     // Each server says once that its first try is over, connected or not: the wait ends when all have.
@@ -640,6 +703,7 @@ pub async fn start(
         let settled_tx = settled_tx.clone();
         let names = names.clone();
         let media_dir = media_dir.clone();
+        let room = room.clone();
         tokio::spawn(async move {
             let mut delay = Duration::from_secs(5);
             let mut first_try = true;
@@ -655,13 +719,16 @@ pub async fn start(
                         let deferring = on_demand > 0 && chars > on_demand;
                         let made: Vec<Arc<dyn Tool>> = made.into_iter().map(|(_, t)| t).collect();
                         let (sent, listed) = if deferring { (vec![], made) } else { (made, vec![]) };
-                        let note = (instructions.is_some() || !listed.is_empty())
-                            .then(|| deferred_note(&s, &listed, instructions.as_deref()));
+                        let note = (instructions.is_some() || !listed.is_empty()).then(|| {
+                            let full = deferred_note(&s, &listed, instructions.as_deref());
+                            let head = format!("(Code Arena: {} joined.", s.title);
+                            within(full, room.as_ref(), &head, instructions.as_deref(), &listed)
+                        });
                         let _ = tx.send(Joined { tools: sent, deferred: listed, note });
                         if first_try {
                             let _ = settled_tx.send(());
                         }
-                        watch_tools(&s, tools, tx, names, media_dir, deferring);
+                        watch_tools(&s, tools, tx, names, media_dir, deferring, room);
                         return;
                     }
                     Err(e) => {
@@ -781,6 +848,7 @@ fn watch_tools(
     names: Arc<Mutex<Vec<String>>>,
     media_dir: PathBuf,
     deferring: bool,
+    room: Option<Room>,
 ) {
     // The connection is not kept alive by the watching: a session that ends lets it go.
     let conn = Arc::downgrade(&s.conn);
@@ -820,7 +888,8 @@ fn watch_tools(
             let made: Vec<Arc<dyn Tool>> =
                 make_tools(&s, added, &names, &media_dir).into_iter().map(|(_, t)| t).collect();
             let (tools, deferred) = if deferring { (vec![], made) } else { (made, vec![]) };
-            let note = change_note(&s, &change, &now, &deferred);
+            let head = format!("(Code Arena: {}'s tools changed.", s.title);
+            let note = within(change_note(&s, &change, &now, &deferred), room.as_ref(), &head, None, &deferred);
             if tx.send(Joined { tools, deferred, note: Some(note) }).is_err() {
                 return;
             }

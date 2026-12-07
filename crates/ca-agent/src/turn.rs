@@ -305,6 +305,9 @@ pub struct Agent {
     pub aside: Option<Box<dyn Aside>>,
     /// Which history entries are Code Arena's own notes (read by the model, not kept in the session).
     pub notes: Vec<bool>,
+    /// The notes of the session's start (the browser's, each server's): said again after a compaction, which would
+    /// leave the model without them.
+    pub opening: Vec<String>,
     /// The note that holds the model's last summary (its place in the history), and the same note as a plain summary
     /// that quotes none of the model's words: put in its place where Arena's safeguards refuse the request that
     /// carries it.
@@ -464,7 +467,7 @@ impl Agent {
             self.deferred.extend(j.deferred);
             if let Some(n) = j.note {
                 // A note of Code Arena's: the model reads it; the session does not keep it (it is said again next time).
-                self.note(n);
+                self.opening_note(n);
             }
         }
         counts
@@ -1270,7 +1273,7 @@ impl Agent {
         // kept, or the system prompt and the tools, keep passing. Any other note (a `!` command's output, a hook's)
         // is summarized as a message is. When the window refused a request, the earlier summary is summarized
         // shorter still.
-        let only_summaries = (0..kept_from).all(|i| self.is_summary(i));
+        let only_summaries = (0..kept_from).all(|i| self.is_summary(i) || self.is_opening(i));
         if kept_from == 0 || only_summaries && !force {
             return Ok(None);
         }
@@ -1345,6 +1348,7 @@ impl Agent {
         self.note(format!("{EARLIER_PART} is summarized here; every message is kept.)\n\n{summary}{plan_text}"));
         self.plain_summary =
             plain.map(|p| (0, format!("{EARLIER_PART} is summarized here; every message is kept.)\n\n{p}{plan_text}")));
+        self.say_opening_again(&kept);
         self.history.extend(kept);
         self.notes.extend(kept_notes);
         events.notice(&format!("Compacted: the model now reads about {} tokens.", self.context_used()));
@@ -1423,7 +1427,7 @@ impl Agent {
                 .find(|&i| self.history[i].role == ca_llm::Role::Assistant)
                 .unwrap_or(self.history.len());
         }
-        if keep_from <= from + 2 {
+        if keep_from <= from + 2 || (from + 1..keep_from).all(|i| self.is_summary(i) || self.is_opening(i)) {
             return Ok(None);
         }
         events.notice("Compacting this turn's earlier steps: the work so far is summarized, your message kept.");
@@ -1510,6 +1514,7 @@ impl Agent {
         self.note(format!("{STEPS_PART}; every step is kept.)\n\n{summary}{plan_text}"));
         self.plain_summary =
             plain.map(|p| (self.history.len() - 1, format!("{STEPS_PART}; every step is kept.)\n\n{p}{plan_text}")));
+        self.say_opening_again(&kept);
         self.history.extend(kept);
         self.notes.extend(kept_notes);
         events.notice(&format!("Compacted: the model now reads about {} tokens.", self.context_used()));
@@ -2106,6 +2111,29 @@ impl Agent {
         self.notes.push(true);
     }
 
+    /// A note of the session's start: read now, and again after each compaction that takes it out.
+    pub fn opening_note(&mut self, text: String) {
+        self.opening.push(text.clone());
+        self.note(text);
+    }
+
+    fn is_opening(&self, i: usize) -> bool {
+        self.notes.get(i).copied().unwrap_or(false) && self.opening.contains(&self.history[i].content)
+    }
+
+    /// The opening notes that a compaction took out, said again after its summary (`kept` follows them).
+    fn say_opening_again(&mut self, kept: &[Message]) {
+        let gone: Vec<String> = self
+            .opening
+            .iter()
+            .filter(|n| !self.history.iter().chain(kept).any(|m| &m.content == *n))
+            .cloned()
+            .collect();
+        for n in gone {
+            self.note(n);
+        }
+    }
+
     /// History given whole (a resumed session) has no flags yet: its entries are the session's.
     fn sync_notes(&mut self) {
         if self.notes.len() < self.history.len() {
@@ -2334,6 +2362,7 @@ mod tests {
             window: Window::new(Some(45_720), Some(4_096), Some(80), 25),
             aside: None,
             notes: vec![],
+            opening: vec![],
             plain_summary: None,
             streamed: Streamed::default(),
             tags: vec![],

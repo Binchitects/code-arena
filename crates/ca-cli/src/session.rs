@@ -220,6 +220,20 @@ fn defer_vm_tools(agent: &mut Agent) {
 
 const VM_TOOLS: &[&str] = &["vm_list", "vm_power", "vm_snapshot", "vm_screenshot", "vm_run", "vm_copy", "vm_test"];
 
+/// Whether nothing says `model`'s window: not the list, not the person's setting, not what an engine was found to hold.
+fn window_unsaid(app: &App, model: &str, listed: &[ca_llm::ModelInfo], said: &(u64, String)) -> bool {
+    listed.iter().find(|m| m.id == model).and_then(|m| m.context).is_none()
+        && app.settings.integer(&schema::CONTEXT) <= 0
+        && engine_window(app, &said.1, said.0).is_none()
+}
+
+/// The window a session starts small for: the one it has, or none where nothing has said it (an engine that refused a
+/// request since has).
+fn told_window(agent: &Agent, unsaid: bool) -> u64 {
+    let taken = ca_agent::Window::new(None, None, None, 25).size;
+    if unsaid && agent.window.size == taken { u64::MAX } else { agent.window.size }
+}
+
 /// The window for `model`, as the list describes it and the settings say (when it compacts: as the person set it
 /// here, else as their Arena account says, `account_compact`), and the window the gateway said with where the one the
 /// engine holds is kept.
@@ -1649,6 +1663,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         window,
         aside: Some(Box::new(StoreRecorder { store: store.clone(), session: session.clone(), sync: None })),
         notes: vec![],
+        opening: vec![],
         plain_summary: None,
         streamed: Default::default(),
         tags: vec![],
@@ -1738,8 +1753,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         .map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART))
         .collect();
     // A note is not kept in the session: a resumed one is told it again here, once.
+    let browser_chars = browser_note.as_ref().map_or(0, |n| n.chars().count());
     if let Some(n) = browser_note {
-        agent.note(n);
+        agent.opening_note(n);
     }
     // What the session's store gives the model: results kept aside, and the session's own messages.
     agent.tools.extend(crate::session_tools::tools(store.clone(), session.clone(), folder.clone()));
@@ -1766,13 +1782,26 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let servers: crate::servers::Servers = Arc::new(configured);
     let wait = if o.interactive { app.settings.integer(&schema::SERVER_WAIT).max(0) as u64 } else { 25 };
     let on_demand = app.settings.integer(&schema::TOOL_CHARS).max(0) as usize;
+    // In a small window each server's note keeps to its share of it.
+    let unsaid = window_unsaid(app, &agent.model, &listed, &window_said);
+    // The notes are sized from the window as said: an unsaid one keeps them whole.
+    let notes_room = Some(told_window(&agent, unsaid))
+        .filter(|w| *w < instructions::SMALL_WINDOW)
+        .and_then(instructions::notes_budget);
+    let room = notes_room.map(|all| {
+        let (store, id) = (store.clone(), session.clone());
+        crate::servers::Room {
+            chars: all.saturating_sub(browser_chars) / servers.len().max(1),
+            keep: Arc::new(move |text| store.lock().ok()?.keep_result(&id, text).ok()),
+        }
+    });
     let (joined, later) =
-        crate::servers::start(servers.clone(), local, Duration::from_secs(wait), on_demand, media_dir).await;
+        crate::servers::start(servers.clone(), local, Duration::from_secs(wait), on_demand, media_dir, room).await;
     for j in joined {
         agent.tools.extend(j.tools);
         agent.deferred.extend(j.deferred);
         if let Some(n) = j.note {
-            agent.note(n);
+            agent.opening_note(n);
         }
     }
     agent.joins = Some(later);
@@ -2421,6 +2450,7 @@ mod tests {
             window,
             aside: None,
             notes: vec![],
+            opening: vec![],
             plain_summary: None,
             streamed: Default::default(),
             tags: vec![],
