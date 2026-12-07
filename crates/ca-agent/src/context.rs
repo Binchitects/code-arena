@@ -515,9 +515,10 @@ const READ_CLOSE: &str = "</read-files>";
 const MODIFIED_OPEN: &str = "<modified-files>";
 const MODIFIED_CLOSE: &str = "</modified-files>";
 
-/// The words a summary of `tokens` tokens may hold, said to the model.
+/// The words a summary of `tokens` tokens may hold, said to the model: a third of the tokens, so that dense bullets
+/// end before the cap cuts them (which would take the last sections, the next steps, first).
 fn words_in(tokens: u64) -> u64 {
-    (tokens * 55 / 100 / 10 * 10).max(100)
+    (tokens * 35 / 100 / 10 * 10).max(100)
 }
 
 /// The sections a summary has, as the model that carries on from it reads them.
@@ -531,7 +532,7 @@ const SECTIONS: &str = "Write exactly these sections, as terse bullets, and leav
 ### Blocked
 ## Next steps (in order)
 ## Critical context (what you would need again: exact names, values, errors)
-Keep exact paths, commands and error messages. Each section is at most eight bullets.";
+Keep exact paths, commands and error messages. Each section is at most eight bullets. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password.";
 
 /// The request that asks for a summary of the older part of the conversation, in about `tokens` tokens.
 pub fn summary_ask(tokens: u64) -> String {
@@ -561,7 +562,7 @@ pub fn steps_ask(tokens: u64, merge: bool) -> String {
         ("", "")
     };
     format!(
-        "(Code Arena: summarize the steps above{again}, of the task this message gave you{update}, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Within about {} words.)",
+        "(Code Arena: summarize the steps above{again}, of the task this message gave you{update}, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. Within about {} words.)",
         words_in(tokens)
     )
 }
@@ -943,18 +944,27 @@ mod tests {
         ] {
             assert!(ask.contains(&format!("\n{h}")), "{h}");
         }
-        assert!(ask.ends_with("In all, within about 550 words. Do not call any tool."), "{ask}");
+        assert!(ask.ends_with("In all, within about 350 words. Do not call any tool."), "{ask}");
+        assert!(ask.contains("Each section is at most eight bullets. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. In all"));
         let merge = merge_ask(1_007);
         assert!(merge.starts_with("Summarize the conversation so far again, as an update of the earlier summary at its start: keep what it says that still holds"));
         assert!(
             merge.contains("move what was In progress to Done")
-                && merge.ends_with("within about 550 words. Do not call any tool.")
+                && merge.ends_with("within about 350 words. Do not call any tool.")
         );
         assert_eq!(
             steps_ask(512, false),
-            "(Code Arena: summarize the steps above, of the task this message gave you, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Within about 280 words.)"
+            "(Code Arena: summarize the steps above, of the task this message gave you, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. Within about 170 words.)"
         );
         assert!(steps_ask(512, true).starts_with("(Code Arena: summarize the steps above again, of the task this message gave you, as an update of the summary of earlier steps"));
+    }
+
+    #[test]
+    fn a_summary_is_asked_for_a_third_of_its_cap_in_words_so_that_it_ends_before_the_cap() {
+        assert!(summary_ask(1_400).ends_with("In all, within about 490 words. Do not call any tool."));
+        assert!(merge_ask(1_400).ends_with("within about 490 words. Do not call any tool."));
+        assert!(steps_ask(1_400, false).ends_with("Within about 490 words.)"));
+        assert_eq!(words_in(10), 100, "never under a hundred");
     }
 
     fn calling(name: &str, path: &str) -> Message {

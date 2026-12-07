@@ -912,6 +912,8 @@ fn read_again(agent: &mut Agent, store: &Store, id: &str) -> anyhow::Result<()> 
     agent.notes =
         history.iter().enumerate().map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART)).collect();
     agent.history = history;
+    // The plain summary was of the history just replaced.
+    agent.plain_summary = None;
     Ok(())
 }
 
@@ -1647,6 +1649,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         window,
         aside: Some(Box::new(StoreRecorder { store: store.clone(), session: session.clone(), sync: None })),
         notes: vec![],
+        plain_summary: None,
         streamed: Default::default(),
         tags: vec![],
         skip: Arc::default(),
@@ -2418,6 +2421,7 @@ mod tests {
             window,
             aside: None,
             notes: vec![],
+            plain_summary: None,
             streamed: Default::default(),
             tags: vec![],
             skip: Arc::default(),
