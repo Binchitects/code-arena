@@ -123,3 +123,29 @@ async fn a_plain_summary_of_steps_does_not_give_a_note_as_the_persons_words() {
     let summary = a.compact(&mut common::Quiet, true).await.expect("compact").expect("a summary");
     assert!(!summary.contains("stock joined"), "{summary}");
 }
+
+/// A small window's compaction ends with room to spare, the note it says again counted in what it may keep.
+#[tokio::test]
+async fn a_small_windows_compaction_leaves_headroom_with_the_notes_said_again() {
+    let (server, _) = common::model(vec![], &"- a thing that was found\n".repeat(200)).await;
+    let dir = tempfile::tempdir().expect("temp");
+    let window = Window::new(Some(16_384), Some(4_096), Some(80), 25);
+    // A prefix of about 6,000 tokens, and a note of about 2,000.
+    let mut a = common::agent(&server, dir.path(), vec![], window, Mode::Ask, &"s".repeat(21_000));
+    a.opening_note(format!("{NOTE}{}", " more".repeat(1_400)));
+    a.history.push(Message::user("count the shelves"));
+    for n in 1..=40 {
+        let mut m = Message::assistant(format!("step {n}"));
+        m.tool_calls = vec![ToolCall { id: format!("c{n}"), name: "read_file".into(), arguments: "{}".into() }];
+        a.history.push(m);
+        a.history.push(Message::tool(format!("c{n}"), "shelf ".repeat(100)));
+    }
+    a.compact(&mut common::Quiet, false).await.expect("compact").expect("a summary");
+    assert_eq!(times_of(&a, "(Code Arena: stock joined."), 1);
+    let ends_at = a.window.threshold() * 80 / 100;
+    assert!(a.context_used() <= ends_at, "{} tokens, over {ends_at}", a.context_used());
+}
+
+fn times_of(a: &Agent, start: &str) -> usize {
+    a.history.iter().filter(|m| m.content.starts_with(start)).count()
+}
