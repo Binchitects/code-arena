@@ -1,7 +1,8 @@
 # Baseline of the v0.9.0 binary
 
 The numbers every lane of the v1.0 plan is measured against. Two kinds: the offline ones, measured and recorded here,
-and the live gate runs, which need the LLM gateway and are not yet made (the rows say so).
+and the live gate runs, which need the LLM gateway and are not yet made (the rows say so). The gate now runs each task
+in a home of its own (see the README here): live runs made before that, with the person's own state, do not compare.
 
 ## The binary
 

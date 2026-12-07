@@ -48,14 +48,17 @@ case "$cmd" in
   run)
     build
     export BIN="$bin"
-    unset CODE_ARENA_HOME
     gate="python3 $here/gate.py"
     echo "start $(date -Is), sha256 $(sha256sum "$bin" | cut -d' ' -f1)"
-    $gate run --suite t10 --runs 1 --timeout-scale "${SCALE_T10:-3}" --out "$out"
-    $gate run --suite r6 --runs 2 --windows 16384,32768 --timeout-scale "${SCALE_R6:-5}" --out "$out"
-    $gate run --suite t11 --runs 1 --timeout-scale "${SCALE_T11:-5}" --out "$out"
+    # Exit 3 (runs lost to the infrastructure) does not keep the other suites from running; it is the script's exit.
+    lost=0
+    step() { "$@" || { code=$?; [ "$code" -eq 3 ] || exit "$code"; lost=3; }; }
+    step $gate run --suite t10 --runs 1 --timeout-scale "${SCALE_T10:-3}" --out "$out"
+    step $gate run --suite r6 --runs 2 --windows 16384,32768 --timeout-scale "${SCALE_R6:-5}" --out "$out"
+    step $gate run --suite t11 --runs 1 --timeout-scale "${SCALE_T11:-5}" --out "$out"
     echo "done $(date -Is)"
     $gate summary --out "$out"
+    exit "$lost"
     ;;
   *) echo "usage: $0 build|run|check [REF]" >&2; exit 2 ;;
 esac

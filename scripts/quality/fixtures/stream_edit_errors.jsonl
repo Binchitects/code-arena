@@ -10,12 +10,13 @@
 {"type": "step_end"}
 {"type": "notice", "text": "Compacting: the older part of the conversation is being summarized."}
 {"type": "notice", "text": "Cleared earlier tool results (~3,000 tokens) to make room."}
+{"type": "notice", "text": "Cleared this turn's older tool results (~1,000 tokens) to make room."}
 {"type": "tool_start", "id": "4", "name": "write_file", "subject": "app.py"}
 {"type": "tool_end", "id": "4", "name": "write_file", "subject": "app.py", "is_error": true, "output": "read it first", "ms": 1}
 {"type": "tool_start", "id": "5", "name": "grep", "subject": "x"}
 {"type": "tool_end", "id": "5", "name": "grep", "subject": "x", "is_error": true, "output": "bad regex", "ms": 1}
 {"type": "step_end"}
-{"type": "notice", "text": "The model made the same calls with the same results 4 times in a row: it is asked to try another way."}
+{"type": "notice", "text": "The model is repeating itself (the same calls, 4 times): it is asked to try another way."}
 {"type": "tool_start", "id": "6", "name": "run_shell", "subject": "python3 -m unittest discover -s tests -t ."}
 {"type": "tool_end", "id": "6", "name": "run_shell", "subject": "python3 -m unittest discover -s tests -t .", "is_error": false, "output": "OK", "ms": 90}
 {"type": "step_end"}
