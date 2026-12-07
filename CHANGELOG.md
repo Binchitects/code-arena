@@ -42,6 +42,11 @@ The agent's memory, context and tool calls, brought to the level of the best cod
 - `write_file` refuses to replace a file that has content unless it was read whole in the session; appends, new files and empty files are exempt.
 - The first request is about 100 bytes larger for `edit_file` and `grep`, and about 16% smaller in tokens on the T10 tasks of the quality gate.
 
+### Known limits at release
+
+- The quality gate was partial: T10 passed 10 of 10 on this build and on v0.9.0 (about 16% fewer prompt tokens), the first R6 task at a 16K window passed but took longer and compacted more often than v0.9.0, and the rest of R6 and the t11 suite had not finished. A 1.0.x release carries what the rest shows.
+- The language-server diagnostics that `write_file` and `edit_file` return in the IDE have no passing test on Windows yet; the three tests that fake the server run on Linux and macOS only.
+
 ## v0.9.0 (2026-12-06)
 
 Safe Python by default, browser tools over DevTools, SSH hosts with a remote window, the MCP 2025-11-25 client, collapsible tool calls with a Commands list, a plan and checklist that follow the work, a mode change that takes effect at once, turn times and answer votes, and goals worked on until they are met.
