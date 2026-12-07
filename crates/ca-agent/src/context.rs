@@ -532,7 +532,7 @@ const SECTIONS: &str = "Write exactly these sections, as terse bullets, and leav
 ### Blocked
 ## Next steps (in order)
 ## Critical context (what you would need again: exact names, values, errors)
-Keep exact paths, commands and error messages. Each section is at most eight bullets.";
+Keep exact paths, commands and error messages. Each section is at most eight bullets. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password.";
 
 /// The request that asks for a summary of the older part of the conversation, in about `tokens` tokens.
 pub fn summary_ask(tokens: u64) -> String {
@@ -562,7 +562,7 @@ pub fn steps_ask(tokens: u64, merge: bool) -> String {
         ("", "")
     };
     format!(
-        "(Code Arena: summarize the steps above{again}, of the task this message gave you{update}, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Within about {} words.)",
+        "(Code Arena: summarize the steps above{again}, of the task this message gave you{update}, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. Within about {} words.)",
         words_in(tokens)
     )
 }
@@ -945,6 +945,7 @@ mod tests {
             assert!(ask.contains(&format!("\n{h}")), "{h}");
         }
         assert!(ask.ends_with("In all, within about 350 words. Do not call any tool."), "{ask}");
+        assert!(ask.contains("Each section is at most eight bullets. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. In all"));
         let merge = merge_ask(1_007);
         assert!(merge.starts_with("Summarize the conversation so far again, as an update of the earlier summary at its start: keep what it says that still holds"));
         assert!(
@@ -953,7 +954,7 @@ mod tests {
         );
         assert_eq!(
             steps_ask(512, false),
-            "(Code Arena: summarize the steps above, of the task this message gave you, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Within about 170 words.)"
+            "(Code Arena: summarize the steps above, of the task this message gave you, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. Within about 170 words.)"
         );
         assert!(steps_ask(512, true).starts_with("(Code Arena: summarize the steps above again, of the task this message gave you, as an update of the summary of earlier steps"));
     }

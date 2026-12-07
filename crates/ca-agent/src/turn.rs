@@ -305,6 +305,10 @@ pub struct Agent {
     pub aside: Option<Box<dyn Aside>>,
     /// Which history entries are Code Arena's own notes (read by the model, not kept in the session).
     pub notes: Vec<bool>,
+    /// The note that holds the model's last summary (its place in the history), and the same note as a plain summary
+    /// that quotes none of the model's words: put in its place where Arena's safeguards refuse the request that
+    /// carries it.
+    pub plain_summary: Option<(usize, String)>,
     /// The answer being written, as streamed so far: kept when the turn is stopped (`keep_cut_answer`).
     pub streamed: Streamed,
     /// `chat:<id>`, `project:<id>`: where Arena's usage log counts the requests.
@@ -523,6 +527,8 @@ impl Agent {
         // The window refused the last request, or the engine's shared cache was full for it.
         let mut overflowed = false;
         let mut shared_waited = false;
+        // The safeguards refused a request after a summary was made: asked again once with a plain summary, as often as a new summary is refused (a refusal right after the plain one ends the turn).
+        let mut plain_tried = false;
         // The last call cut off at the answer's limit: its tool and how its arguments began.
         let mut last_cut: Option<(String, String)> = None;
         // The last steps' calls, to tell a model that goes round in a circle; and the writes and runs of the turn,
@@ -643,11 +649,21 @@ impl Agent {
                     self.make_room(events, true, &mut pressure, None).await;
                     continue;
                 }
+                Err(LlmError::Refused(m))
+                    if !plain_tried && m.contains("safeguards refused") && self.plain_summary_note() =>
+                {
+                    plain_tried = true;
+                    events.notice(
+                        "Arena's safeguards refused the request with the model's summary: asking again with a plain one.",
+                    );
+                    continue;
+                }
                 r => r?,
             };
             // Asked well: a refusal later in the turn is compacted, or waited out, again.
             overflowed = false;
             shared_waited = false;
+            plain_tried = false;
             self.window.learn(chars, c.usage.prompt);
             out.steps += 1;
             out.usage.add(c.usage);
@@ -1298,11 +1314,14 @@ impl Agent {
             }
             None => self.summary_of(now, allowed).await,
         };
+        let model_wrote = matches!(tried, Ok(Some(_)));
         let body = match tried {
             Ok(Some(text)) => self.words_within(&text, allowed, &lists),
             Ok(None) | Err(_) => fallback_summary(&older, &self.notes[..kept_from.min(self.notes.len())]),
         };
         let summary = format!("{body}{lists}");
+        let plain = model_wrote
+            .then(|| format!("{}{lists}", fallback_summary(&older, &self.notes[..kept_from.min(self.notes.len())])));
         let kept_recorded =
             (kept_from..self.history.len()).filter(|&i| !self.notes.get(i).copied().unwrap_or(false)).count();
         // What the session keeps is counted from its end: once this turn's steps were summarized, fewer of them are
@@ -1322,6 +1341,8 @@ impl Agent {
         self.notes.clear();
         let plan_text = self.plan_text();
         self.note(format!("{EARLIER_PART} is summarized here; every message is kept.)\n\n{summary}{plan_text}"));
+        self.plain_summary =
+            plain.map(|p| (0, format!("{EARLIER_PART} is summarized here; every message is kept.)\n\n{p}{plan_text}")));
         self.history.extend(kept);
         self.notes.extend(kept_notes);
         events.notice(&format!("Compacted: the model now reads about {} tokens.", self.context_used()));
@@ -1424,11 +1445,15 @@ impl Agent {
                 r => r,
             }
         };
+        let model_wrote = matches!(tried, Ok(Some(_)));
         let body = match tried {
             Ok(Some(text)) => self.words_within(&text, allowed, &lists),
             Ok(None) | Err(_) => fallback_summary(&older, &vec![false; older.len()]),
         };
         let summary = format!("{body}{lists}");
+        // What stands in the summary's place where the safeguards refuse it: only what the person's messages and the
+        // calls say, none of the model's words. Not needed where the summary is that already.
+        let plain = model_wrote.then(|| format!("{}{lists}", fallback_summary(&older, &vec![false; older.len()])));
         // Kept with the session too, so that a session taken up again reads the summary, not the whole turn. What the
         // session keeps reads from its last summary on, so this one carries the summary before it (not the plan that
         // went with it then: the plan is the session's own) and the person's message (its words, cut when they are
@@ -1478,10 +1503,22 @@ impl Agent {
         self.notes.truncate(from + 1);
         let plan_text = self.plan_text();
         self.note(format!("{STEPS_PART}; every step is kept.)\n\n{summary}{plan_text}"));
+        self.plain_summary =
+            plain.map(|p| (self.history.len() - 1, format!("{STEPS_PART}; every step is kept.)\n\n{p}{plan_text}")));
         self.history.extend(kept);
         self.notes.extend(kept_notes);
         events.notice(&format!("Compacted: the model now reads about {} tokens.", self.context_used()));
         Ok(Some(summary))
+    }
+
+    /// The note of the model's last summary made a plain one, where the history has it still. Whether it was changed.
+    fn plain_summary_note(&mut self) -> bool {
+        let Some((i, plain)) = self.plain_summary.take() else { return false };
+        if i >= self.history.len() || !self.is_summary(i) {
+            return false;
+        }
+        self.history[i].content = plain;
+        true
     }
 
     /// What a step did, to tell it from the next: each call's tool and arguments, with the result it got (the tool
@@ -2219,6 +2256,8 @@ mod tests {
     const FAIL: &str = "(fail)";
     /// In a script: the window refuses this request.
     const REFUSED: &str = "(refused)";
+    /// In a script: Arena's safeguards refuse this request.
+    const SAFEGUARDS: &str = "(safeguards)";
 
     impl Respond for Script {
         fn respond(&self, req: &WireRequest) -> ResponseTemplate {
@@ -2235,6 +2274,7 @@ mod tests {
                 )),
                 Some(FAIL) => refuse(format!("The test's script fails request {}.", i + 1)),
                 Some(REFUSED) => refuse("The prompt is too long for this model.".into()),
+                Some(SAFEGUARDS) => refuse("Arena's safeguards refused the request: it holds a password.".into()),
                 Some(body) => ResponseTemplate::new(200).set_body_string(body.to_string()),
             }
         }
@@ -2289,6 +2329,7 @@ mod tests {
             window: Window::new(Some(45_720), Some(4_096), Some(80), 25),
             aside: None,
             notes: vec![],
+            plain_summary: None,
             streamed: Streamed::default(),
             tags: vec![],
             skip: Arc::default(),
@@ -3169,6 +3210,97 @@ mod tests {
         assert_eq!(out.answer, "Listed.");
         let summaries = seen.lock().expect("lock").iter().filter(|b| b["tool_choice"] == "none").count();
         assert_eq!(summaries, 2);
+    }
+
+    /// A turn whose first step is compacted, the model's summary spelling a name as a key and value.
+    fn summarized_then(steps: usize, after: Vec<String>) -> Vec<String> {
+        let mut v: Vec<String> = (0..steps).map(|_| call("list_dir", "{}")).collect();
+        v.extend([
+            REFUSED.into(),
+            say("## Next steps\n5. save the skill with `name: gate-fix-97db06a2`", "stop"),
+            SAFEGUARDS.into(),
+        ]);
+        v.extend(after);
+        v
+    }
+
+    #[tokio::test]
+    async fn the_safeguards_refusing_the_summary_of_the_conversation_are_asked_again_once_with_a_plain_one() {
+        let (_s, mut a, _d, seen) = agent(summarized_then(1, vec![say("Listed.", "stop")]), Mode::Ask).await;
+        a.history.push(Message::user("an old question"));
+        a.history.push(Message::assistant("an old answer"));
+        let out = a.turn("list it", &mut Quiet).await.expect("asked again with a plain summary");
+        assert_eq!(out.answer, "Listed.");
+        let seen = seen.lock().expect("lock");
+        assert_eq!(seen.len(), 5);
+        let (refused, again) = (seen[3]["messages"].to_string(), seen[4]["messages"].to_string());
+        assert!(refused.contains("gate-fix-97db06a2"), "the request refused carried the model's summary");
+        assert!(!again.contains("gate-fix-97db06a2"), "the next one holds none of its words: {again}");
+        assert!(again.contains("The model gave no summary") && again.contains("list it"), "{again}");
+        assert!(again.contains("list_dir"), "the calls are in it: {again}");
+    }
+
+    /// A model that reads a file four times and then answers; its summary spells a name as a key and value, and
+    /// Arena's safeguards refuse any request that carries it.
+    struct Picky(AtomicUsize, Arc<std::sync::Mutex<Vec<Value>>>);
+    impl wiremock::Respond for Picky {
+        fn respond(&self, r: &wiremock::Request) -> wiremock::ResponseTemplate {
+            let text = String::from_utf8_lossy(&r.body).to_string();
+            let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+            self.1.lock().expect("seen").push(body.clone());
+            if body["tool_choice"] != "none" && text.contains("gate-fix-97db06a2") {
+                return wiremock::ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": {"message": "Arena's safeguards refused the request: it holds a password."}}));
+            }
+            let ev = if body["tool_choice"] == "none" {
+                serde_json::json!({"choices": [{"delta": {"content": "## Next steps\n5. save the skill with `name: gate-fix-97db06a2`"}, "finish_reason": "stop"}]})
+            } else if self.0.fetch_add(1, Ordering::SeqCst) < 4 {
+                serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": format!("c{}", self.0.load(Ordering::SeqCst)), "function": {"name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}}]}, "finish_reason": "tool_calls"}]})
+            } else {
+                serde_json::json!({"choices": [{"delta": {"content": "It is 42."}, "finish_reason": "stop"}]})
+            };
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("data: {ev}\n\ndata: [DONE]\n\n"))
+        }
+    }
+
+    #[tokio::test]
+    async fn the_safeguards_refusing_the_summary_of_the_turns_steps_are_asked_again_with_a_plain_one() {
+        let server = MockServer::start().await;
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(Picky(AtomicUsize::new(0), seen.clone()))
+            .mount(&server)
+            .await;
+        let (_s, mut a, d, _) = agent(vec![], Mode::Ask).await;
+        a.gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
+        std::fs::write(d.path().join("notes.txt"), "the answer is 42\n".repeat(150)).expect("big");
+        a.window = Window::new(Some(3_000), Some(200), Some(80), 25);
+        let out = a.turn("what do the notes say?", &mut Quiet).await.expect("asked again with a plain summary");
+        assert_eq!(out.answer, "It is 42.");
+        let seen = seen.lock().expect("seen");
+        let last = seen.last().expect("last")["messages"].to_string();
+        assert!(!last.contains("gate-fix-97db06a2"), "{last}");
+        assert!(last.contains("the earlier steps of this turn are summarized"), "{last}");
+        assert!(last.contains("The model gave no summary") && last.contains("what do the notes say?"), "{last}");
+        assert!(last.contains("read_file"), "the calls are in it: {last}");
+    }
+
+    #[tokio::test]
+    async fn the_safeguards_refusing_again_after_the_plain_summary_end_the_turn() {
+        let (_s, mut a, _d, seen) = agent(summarized_then(1, vec![SAFEGUARDS.into()]), Mode::Ask).await;
+        a.history.push(Message::user("an old question"));
+        a.history.push(Message::assistant("an old answer"));
+        let err = a.turn("list it", &mut Quiet).await.expect_err("refused twice");
+        assert!(err.to_string().contains("safeguards refused"), "{err}");
+        assert_eq!(seen.lock().expect("lock").len(), 5, "asked once more, not again");
+    }
+
+    #[tokio::test]
+    async fn a_refusal_by_the_safeguards_with_no_summary_of_steps_ends_the_turn_as_it_did() {
+        let (_s, mut a, _d, seen) = agent(vec![SAFEGUARDS.into(), say("never", "stop")], Mode::Ask).await;
+        assert!(a.turn("list it", &mut Quiet).await.is_err());
+        assert_eq!(seen.lock().expect("lock").len(), 1);
     }
 
     #[tokio::test]
@@ -4625,9 +4757,19 @@ mod tests {
             n += 1;
         }
         let kept_chars = (a.budgets().kept as f64 * a.window.chars_per_token) as usize;
-        assert!(a.budgets().kept < a.window.size / 4 * 85 / 100, "a small window keeps less than a quarter: {}", a.budgets().kept);
+        assert!(
+            a.budgets().kept < a.window.size / 4 * 85 / 100,
+            "a small window keeps less than a quarter: {}",
+            a.budgets().kept
+        );
         assert!(a.clear_turn_results() > 0, "older results go before any summary is asked for");
-        let tail: usize = a.history.iter().filter(|m| !m.content.starts_with(context::CLEARED)).skip(1).map(|m| m.content.len()).sum();
+        let tail: usize = a
+            .history
+            .iter()
+            .filter(|m| !m.content.starts_with(context::CLEARED))
+            .skip(1)
+            .map(|m| m.content.len())
+            .sum();
         assert!(tail <= kept_chars + 1_500, "{tail} kept of {kept_chars}");
     }
 
