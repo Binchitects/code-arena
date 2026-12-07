@@ -26,6 +26,8 @@ struct Seen {
     /// Line ranges read (first, last), from 1, apart and in order.
     spans: Vec<(usize, usize)>,
     all: bool,
+    /// The file's lines when they were last counted by a read; `usize::MAX` where only a write is known.
+    total: usize,
 }
 
 /// The files read, by their real paths.
@@ -48,10 +50,11 @@ impl ReadStamps {
     pub fn read(&self, path: &Path, (first, last): (usize, usize), total: usize) {
         let Some((mtime, len)) = print(path) else { return };
         let mut files = self.files();
-        let seen = files.entry(path.to_path_buf()).or_insert(Seen { mtime, len, spans: vec![], all: false });
+        let seen = files.entry(path.to_path_buf()).or_insert(Seen { mtime, len, spans: vec![], all: false, total });
         if (seen.mtime, seen.len) != (mtime, len) {
-            *seen = Seen { mtime, len, spans: vec![], all: false };
+            *seen = Seen { mtime, len, spans: vec![], all: false, total };
         }
+        seen.total = total;
         if total == 0 {
             seen.all = true;
             return;
@@ -61,7 +64,7 @@ impl ReadStamps {
         let mut merged: Vec<(usize, usize)> = Vec::new();
         for (a, b) in seen.spans.drain(..) {
             match merged.last_mut() {
-                Some(m) if a <= m.1 + 1 => m.1 = m.1.max(b),
+                Some(m) if a <= m.1.saturating_add(1) => m.1 = m.1.max(b),
                 _ => merged.push((a, b)),
             }
         }
@@ -85,11 +88,47 @@ impl ReadStamps {
         let Some((mtime, len)) = print(path) else { return };
         let mut files = self.files();
         if whole {
-            files.insert(path.to_path_buf(), Seen { mtime, len, spans: vec![], all: true });
+            files.insert(path.to_path_buf(), Seen { mtime, len, spans: vec![], all: true, total: usize::MAX });
         } else if let Some(seen) = files.get_mut(path) {
-            *seen = Seen { mtime, len, spans: vec![], all: false };
+            *seen = Seen { mtime, len, spans: vec![], all: false, total: usize::MAX };
         }
     }
+
+    /// The text of lines `first..=last` is no longer before the model: they count as read no more, but for those of
+    /// them that `shown` (other reads still before it) holds. When all of them are shown still, nothing changes.
+    pub fn forget(&self, path: &Path, (first, last): (usize, usize), shown: &[(usize, usize)]) {
+        let mut gone = vec![(first, last)];
+        for &(a, b) in shown {
+            gone = gone.into_iter().flat_map(|g| without(g, (a, b))).collect();
+        }
+        let mut files = self.files();
+        let Some(seen) = files.get_mut(path) else { return };
+        if gone.is_empty() {
+            return;
+        }
+        if seen.all && seen.spans.is_empty() {
+            seen.spans = vec![(1, seen.total)];
+        }
+        for g in gone {
+            seen.spans = seen.spans.drain(..).flat_map(|s| without(s, g)).collect();
+        }
+        seen.all = false;
+    }
+}
+
+/// The lines of `a..=b` that are not in `from..=to`.
+fn without((a, b): (usize, usize), (from, to): (usize, usize)) -> Vec<(usize, usize)> {
+    if to < a || from > b {
+        return vec![(a, b)];
+    }
+    let mut left = Vec::new();
+    if from > a {
+        left.push((a, from - 1));
+    }
+    if to < b {
+        left.push((to + 1, b));
+    }
+    left
 }
 
 #[cfg(test)]
@@ -111,5 +150,30 @@ mod tests {
         assert_eq!(s.status(&p), Read::Changed);
         s.read(&p, (2, 5), 5);
         assert_eq!(s.status(&p), Read::Part, "the older read does not count for the new file");
+    }
+
+    #[test]
+    fn lines_whose_text_is_gone_count_as_read_no_more_unless_another_read_shows_them() {
+        let d = tempfile::tempdir().expect("temp");
+        let p = d.path().join("a.txt");
+        std::fs::write(&p, "1\n2\n3\n4\n").expect("write");
+        let s = ReadStamps::default();
+        s.read(&p, (1, 4), 4);
+        s.forget(&p, (1, 2), &[(1, 4)]);
+        assert_eq!(s.status(&p), Read::Whole, "shown still elsewhere");
+        s.forget(&p, (2, 3), &[]);
+        assert_eq!(s.status(&p), Read::Part);
+        s.read(&p, (2, 3), 4);
+        assert_eq!(s.status(&p), Read::Whole, "read again, they add up as before");
+        // Written whole by the model, then its text gone.
+        s.wrote(&p, true);
+        s.forget(&p, (1, 1), &[]);
+        assert_eq!(s.status(&p), Read::Part);
+        // What is left runs to no counted end: a read after it adds to it.
+        s.read(&p, (3, 3), 4);
+        assert_eq!(s.status(&p), Read::Part);
+        s.read(&p, (1, 1), 4);
+        assert_eq!(s.status(&p), Read::Whole);
+        assert_eq!(without((3, 9), (5, 6)), vec![(3, 4), (7, 9)]);
     }
 }

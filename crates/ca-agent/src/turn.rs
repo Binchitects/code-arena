@@ -1187,18 +1187,109 @@ impl Agent {
             }
         }
         let Some(cut) = cut_at else { return 0 };
+        let reads = self.reads_shown();
         let mut freed = 0;
         for i in 0..cut {
             let m = &self.history[i];
             if m.role == ca_llm::Role::Tool && m.content.len() > 1_000 && !m.content.starts_with(context::CLEARED) {
-                let full = std::mem::take(&mut self.history[i].content);
-                let (handle, _) = self.handle_for(&full);
-                let line = context::cleared(full.len(), handle.as_deref());
-                freed += full.len().saturating_sub(line.len());
-                self.history[i].content = line;
+                freed += self.clear_result(i, &reads);
             }
         }
         freed
+    }
+
+    /// The reads of files whose results the history holds, by their place in it: the path as the call named it, and
+    /// the lines the result shows.
+    fn reads_shown(&self) -> std::collections::BTreeMap<usize, (String, (usize, usize))> {
+        let mut calls = std::collections::HashMap::new();
+        let mut reads = std::collections::BTreeMap::new();
+        for (i, m) in self.history.iter().enumerate() {
+            for c in m.tool_calls.iter().filter(|c| c.name == "read_file") {
+                if let Some(p) = call_path(&c.arguments) {
+                    calls.insert(c.id.as_str(), p);
+                }
+            }
+            if let Some(path) = m.tool_call_id.as_deref().and_then(|id| calls.get(id))
+                && !m.content.starts_with(context::CLEARED)
+                && let Some(span) = context::read_span(&m.content)
+            {
+                reads.insert(i, (path.clone(), span));
+            }
+        }
+        reads
+    }
+
+    /// Whether the result at `i` holds the text of its lines: not cleared, not condensed.
+    fn holds_text(&self, i: usize) -> bool {
+        let c = &self.history[i].content;
+        !c.starts_with(context::CLEARED) && !c.starts_with(context::SUMMARISED)
+    }
+
+    /// Whether a later read, its text still there, covers the lines of the read at `i`, with no call between them
+    /// that changed the file (which would move its lines).
+    fn superseded(&self, i: usize, reads: &std::collections::BTreeMap<usize, (String, (usize, usize))>) -> bool {
+        let Some((path, (first, last))) = reads.get(&i) else { return false };
+        reads.range(i + 1..).any(|(&j, (p, (a, b)))| {
+            p == path
+                && a <= first
+                && b >= last
+                && self.holds_text(j)
+                && !self.history[i + 1..j].iter().flat_map(|m| &m.tool_calls).any(|c| {
+                    matches!(c.name.as_str(), "write_file" | "edit_file")
+                        && call_path(&c.arguments).as_ref() == Some(path)
+                })
+        })
+    }
+
+    /// The result at `i` cleared to a line that says how to get it again: a read of a file by reading the file as it
+    /// is now (its lines then count as read no more), any other by its handle. Gives the characters freed.
+    fn clear_result(&mut self, i: usize, reads: &std::collections::BTreeMap<usize, (String, (usize, usize))>) -> usize {
+        let full = std::mem::take(&mut self.history[i].content);
+        let line = match reads.get(&i) {
+            Some((path, span)) => {
+                self.forget_read(i, path, *span, reads);
+                context::cleared_read(path, *span)
+            }
+            None => {
+                let (handle, _) = self.handle_for(&full);
+                context::cleared(full.len(), handle.as_deref())
+            }
+        };
+        let freed = full.len().saturating_sub(line.len());
+        self.history[i].content = line;
+        freed
+    }
+
+    /// The text of the read at `i` (its content taken already) is gone from the window: read-before-overwrite counts
+    /// its lines no more, unless another read still shows them, or the model wrote the whole file after it.
+    fn forget_read(
+        &self,
+        i: usize,
+        path: &str,
+        span: (usize, usize),
+        reads: &std::collections::BTreeMap<usize, (String, (usize, usize))>,
+    ) {
+        let wrote_whole = self.history[i + 1..].iter().any(|m| {
+            m.tool_calls.iter().any(|c| {
+                c.name == "write_file"
+                    && call_path(&c.arguments).as_deref() == Some(path)
+                    && serde_json::from_str::<Value>(&c.arguments).is_ok_and(|v| v["append"] != true)
+                    && self.history.iter().any(|r| {
+                        r.tool_call_id.as_deref() == Some(c.id.as_str())
+                            && (r.content.starts_with("Replaced ") || r.content.starts_with("Created "))
+                    })
+            })
+        });
+        if wrote_whole {
+            return;
+        }
+        let Ok(real) = self.ctx.workspace.resolve(path) else { return };
+        let shown: Vec<(usize, usize)> = reads
+            .iter()
+            .filter(|(j, (p, _))| **j != i && p == path && self.holds_text(**j))
+            .map(|(_, (_, s))| *s)
+            .collect();
+        self.ctx.reads.forget(&real, span, &shown);
     }
 
     /// The turn's own results cleared, the newest of those that may go first (the older start of the request, which
@@ -1250,14 +1341,19 @@ impl Agent {
                 paths_of.insert(c.id.as_str(), p);
             }
         }
+        // Reads a later one covers go first, wherever they are: nothing is lost with them. Then the others before
+        // what is kept, the newest first.
+        let reads = self.reads_shown();
+        let superseded: Vec<usize> = reads.keys().copied().filter(|&i| self.superseded(i, &reads)).collect();
+        let others = (0..kept_from).rev().filter(|i| {
+            let id = self.history[*i].tool_call_id.as_deref();
+            !superseded.contains(i) && !id.and_then(|id| paths_of.get(id)).is_some_and(|p| written.contains(p))
+        });
         let mut pick = Vec::new();
         let mut would_free = 0usize;
-        for i in (0..kept_from).rev() {
+        for i in superseded.iter().copied().chain(others) {
             let m = &self.history[i];
             if m.role != ca_llm::Role::Tool || m.content.len() <= 1_000 || m.content.starts_with(context::CLEARED) {
-                continue;
-            }
-            if m.tool_call_id.as_deref().and_then(|id| paths_of.get(id)).is_some_and(|p| written.contains(p)) {
                 continue;
             }
             let freed = m.content.len().saturating_sub(context::cleared(m.content.len(), Some("r999")).len());
@@ -1270,13 +1366,11 @@ impl Agent {
         if self.window.tokens(would_free) * 100 < self.window.size * CLEAR_AT_LEAST {
             return 0;
         }
+        // The oldest first, so that a later read still holds its text when the stamps of an earlier one it covers are seen to.
+        pick.sort_unstable();
         let mut freed = 0;
         for i in pick {
-            let full = std::mem::take(&mut self.history[i].content);
-            let (handle, _) = self.handle_for(&full);
-            let line = context::cleared(full.len(), handle.as_deref());
-            freed += full.len().saturating_sub(line.len());
-            self.history[i].content = line;
+            freed += self.clear_result(i, &reads);
         }
         freed
     }
@@ -4959,6 +5053,98 @@ mod tests {
             let said = (a.budgets().kept as f64 * a.window.chars_per_token) as usize;
             assert_eq!(a.tail_chars(0) < said, shrinks, "{size}: {} of {said}", a.tail_chars(0));
         }
+    }
+
+    /// A step that read `path` for real: the file written, the call, its numbered lines `first..=last`, the stamp.
+    fn read_of(a: &mut Agent, n: usize, path: &str, (first, last): (usize, usize), total: usize) {
+        let real = a.ctx.workspace.resolve(path).expect("path");
+        if !real.exists() {
+            let body: String = (1..=total).map(|i| format!("{path} line {i:04} {}\n", "r".repeat(40))).collect();
+            std::fs::write(&real, body).expect("write");
+        }
+        let mut m = Message::assistant("");
+        m.tool_calls = vec![ToolCall {
+            id: format!("k{n}"),
+            name: "read_file".into(),
+            arguments: format!(r#"{{"path": "{path}", "offset": {first}, "limit": {}}}"#, last - first + 1),
+        }];
+        a.history.push(m);
+        let text: String = (first..=last).map(|i| format!("{i:>6}\t{path} line {i:04} {}\n", "r".repeat(40))).collect();
+        a.history.push(Message::tool(format!("k{n}"), text));
+        a.ctx.reads.read(&real, (first, last), total);
+        a.sync_notes();
+    }
+
+    async fn reading_agent() -> (MockServer, Agent, tempfile::TempDir) {
+        let (s, mut a, d, _) = agent(vec![], Mode::Ask).await;
+        a.aside = Some(Box::new(Kept(Arc::new(std::sync::Mutex::new(vec![])))));
+        a.window = Window::new(Some(32_768), Some(4_096), Some(80), 25);
+        a.history.push(Message::user("read everything"));
+        a.sync_notes();
+        (s, a, d)
+    }
+
+    #[tokio::test]
+    async fn a_cleared_read_points_to_the_file_as_it_is_and_no_longer_counts_as_read() {
+        let (_s, mut a, d) = reading_agent().await;
+        for n in 0..24 {
+            read_of(&mut a, n, &format!("f{n}.rs"), (1, 90), 90);
+        }
+        assert!(a.clear_turn_results() > 0);
+        let cleared = cleared_at(&a);
+        let n = (cleared[0] - 2) / 2;
+        assert_eq!(
+            a.history[cleared[0]].content,
+            format!(
+                "(Cleared to make room in the window: this read of f{n}.rs, lines 1-90. read_file {{\"path\":\"f{n}.rs\",\"offset\":1,\"limit\":90}} gives them as the file is now.)"
+            )
+        );
+        let real = a.ctx.workspace.resolve(&format!("f{n}.rs")).expect("path");
+        assert_eq!(a.ctx.reads.status(&real), ca_tools::stamps::Read::Part, "its text is gone: not read whole");
+        let kept = d.path().join("f23.rs");
+        let kept = a.ctx.workspace.resolve(kept.to_str().expect("utf-8")).expect("path");
+        assert_eq!(a.ctx.reads.status(&kept), ca_tools::stamps::Read::Whole, "what is still there stays read");
+    }
+
+    #[tokio::test]
+    async fn a_read_a_later_one_covers_is_cleared_first_and_the_file_stays_read() {
+        let (_s, mut a, _d) = reading_agent().await;
+        for n in 0..22 {
+            match n {
+                // The oldest result of all, read again whole near the end.
+                0 => read_of(&mut a, n, "a.rs", (1, 40), 90),
+                20 => read_of(&mut a, n, "a.rs", (1, 90), 90),
+                _ => read_of(&mut a, n, &format!("f{n}.rs"), (1, 90), 90),
+            }
+        }
+        assert!(a.clear_turn_results() > 0);
+        assert_eq!(
+            a.history[2].content,
+            "(Cleared to make room in the window: this read of a.rs, lines 1-40. read_file {\"path\":\"a.rs\",\"offset\":1,\"limit\":40} gives them as the file is now.)"
+        );
+        assert!(!a.history[2 + 2 * 20].content.starts_with(context::CLEARED), "the newer read stays");
+        let real = a.ctx.workspace.resolve("a.rs").expect("path");
+        assert_eq!(a.ctx.reads.status(&real), ca_tools::stamps::Read::Whole);
+    }
+
+    #[tokio::test]
+    async fn a_file_the_model_wrote_whole_after_a_read_stays_read_when_the_read_is_cleared() {
+        let (_s, mut a, _d) = reading_agent().await;
+        read_of(&mut a, 0, "a.rs", (1, 90), 90);
+        let mut m = Message::assistant("");
+        m.tool_calls = vec![ToolCall {
+            id: "w".into(),
+            name: "write_file".into(),
+            arguments: r#"{"path": "a.rs", "content": "new"}"#.into(),
+        }];
+        a.history.push(m);
+        a.history.push(Message::tool("w", "Replaced a.rs (1 line)."));
+        a.sync_notes();
+        let real = a.ctx.workspace.resolve("a.rs").expect("path");
+        a.ctx.reads.wrote(&real, true);
+        let reads = a.reads_shown();
+        assert!(a.clear_result(2, &reads) > 0);
+        assert_eq!(a.ctx.reads.status(&real), ca_tools::stamps::Read::Whole);
     }
 
     #[test]

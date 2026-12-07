@@ -2640,7 +2640,9 @@ mod tests {
         // The summary ends with the files the calls read.
         let summary = summary.expect("a summary");
         assert!(
-            summary.starts_with("Read notes.txt once more: still 42.\n\n<read-files>\nnotes.txt\n</read-files>"),
+            summary.starts_with(
+                "Read notes.txt once more: still 42.\n\n<read-files>\nnotes.txt (lines 1-156)\n</read-files>"
+            ),
             "{summary}"
         );
         let history = read_back();

@@ -422,6 +422,22 @@ pub fn cleared(chars: usize, handle: Option<&str>) -> String {
     }
 }
 
+/// The first and last of the file's lines a result of `read_file` shows (or its condensed form), by their numbers.
+pub(crate) fn read_span(content: &str) -> Option<(usize, usize)> {
+    let mut numbers = content.lines().filter_map(line_number);
+    let first = numbers.next()?;
+    Some((first, numbers.next_back().unwrap_or(first)))
+}
+
+/// What the model reads of a read cleared from the window: how to read those lines of the file as it is now.
+pub(crate) fn cleared_read(path: &str, (first, last): (usize, usize)) -> String {
+    format!(
+        "{CLEARED} to make room in the window: this read of {path}, lines {first}-{last}. read_file {{\"path\":{},\"offset\":{first},\"limit\":{}}} gives them as the file is now.)",
+        serde_json::Value::from(path),
+        last - first + 1
+    )
+}
+
 /// A handle as Code Arena names one: `r` and a number, up to `end`.
 fn handle_at(s: &str, end: char) -> Option<&str> {
     let (h, _) = s.split_once(end)?;
@@ -634,19 +650,107 @@ fn path_of(arguments: &str) -> Option<String> {
     ["path", "file_path"].iter().find_map(|k| v.get(k).and_then(|p| p.as_str())).map(str::to_string)
 }
 
-/// The files read and the files changed by the calls in `messages`, each most recent first, without repeats.
-fn files_of(messages: &[Message]) -> (Vec<String>, Vec<String>) {
+/// What the calls did with one file: the line ranges read (none: all of it, or not known), or the times changed.
+#[derive(Debug, Clone, PartialEq)]
+struct Worked {
+    path: String,
+    spans: Option<Vec<(usize, usize)>>,
+    changes: usize,
+}
+
+/// The most line ranges a file read lists: past them the first ones go.
+const MOST_SPANS: usize = 4;
+
+impl Worked {
+    /// One line of a list: the path, then the lines read of it or how often it was changed.
+    fn line(&self) -> String {
+        match &self.spans {
+            Some(s) if !s.is_empty() => {
+                let spans: Vec<String> = s.iter().map(|(a, b)| format!("{a}-{b}")).collect();
+                format!("{} (lines {})", self.path, spans.join(", "))
+            }
+            _ if self.changes > 1 => format!("{} ({} changes)", self.path, self.changes),
+            _ => self.path.clone(),
+        }
+    }
+
+    /// A list's line read back; a path alone is all of a file, or one change of it.
+    fn of_line(line: &str) -> Worked {
+        let plain = Worked { path: line.to_string(), spans: None, changes: 1 };
+        let Some((path, said)) = line.strip_suffix(')').and_then(|l| l.rsplit_once(" (")) else { return plain };
+        if let Some(n) = said.strip_suffix(" changes").and_then(number) {
+            return Worked { path: path.to_string(), spans: None, changes: n };
+        }
+        let spans: Option<Vec<(usize, usize)>> = said.strip_prefix("lines ").and_then(|l| {
+            l.split(", ").map(|r| r.split_once('-').and_then(|(a, b)| Some((number(a)?, number(b)?)))).collect()
+        });
+        match spans {
+            Some(spans) => Worked { path: path.to_string(), spans: Some(spans), changes: 1 },
+            None => plain,
+        }
+    }
+
+    /// Another account of the same file, an earlier one: the ranges joined (all of it stays all), the changes added.
+    fn and(&mut self, earlier: Worked) {
+        self.changes = self.changes.saturating_add(earlier.changes);
+        self.spans = match (self.spans.take(), earlier.spans) {
+            (Some(mut a), Some(b)) => {
+                a.extend(b);
+                a.sort_unstable();
+                let mut joined: Vec<(usize, usize)> = Vec::new();
+                for (from, to) in a {
+                    match joined.last_mut() {
+                        Some(m) if from <= m.1.saturating_add(1) => m.1 = m.1.max(to),
+                        _ => joined.push((from, to)),
+                    }
+                }
+                joined.drain(..joined.len().saturating_sub(MOST_SPANS));
+                Some(joined)
+            }
+            _ => None,
+        };
+    }
+}
+
+/// Adds one account of a file to a list, most recent first, a file once.
+fn add_worked(list: &mut Vec<Worked>, earlier: Worked) {
+    match list.iter_mut().find(|w| w.path == earlier.path) {
+        Some(w) => w.and(earlier),
+        None => list.push(earlier),
+    }
+}
+
+/// The lines a `read_file` call read: none when it read the whole file. By the numbers its result shows where it
+/// is there still, else by what the call asked.
+fn spans_read(arguments: &str, result: Option<&str>) -> Option<Vec<(usize, usize)>> {
+    let v: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    let (offset, limit) = (v["offset"].as_u64(), v["limit"].as_u64());
+    let cut = result.is_some_and(|r| r.contains("; read on with offset "));
+    if offset.is_none() && limit.is_none() && !cut {
+        return None;
+    }
+    if let Some(span) = result.filter(|r| !r.starts_with(CLEARED)).and_then(read_span) {
+        return Some(vec![span]);
+    }
+    let first = offset.unwrap_or(1).max(1) as usize;
+    Some(vec![(first, first.saturating_add((limit? as usize).saturating_sub(1)))])
+}
+
+/// The files read and the files changed by the calls in `messages`, each most recent first, a file once.
+fn files_of(messages: &[Message]) -> (Vec<Worked>, Vec<Worked>) {
     let (mut read, mut modified) = (Vec::new(), Vec::new());
+    let results: std::collections::HashMap<&str, &str> =
+        messages.iter().filter_map(|m| Some((m.tool_call_id.as_deref()?, m.content.as_str()))).collect();
     for c in messages.iter().rev().flat_map(|m| m.tool_calls.iter().rev()) {
-        let list = match c.name.as_str() {
-            "read_file" => &mut read,
-            "edit_file" | "write_file" => &mut modified,
+        let (list, spans) = match c.name.as_str() {
+            "read_file" => (&mut read, spans_read(&c.arguments, results.get(c.id.as_str()).copied())),
+            "edit_file" | "write_file" => (&mut modified, None),
             _ => continue,
         };
-        if let Some(p) = path_of(&c.arguments)
-            && !list.contains(&p)
-        {
-            list.push(p);
+        if let Some(path) = path_of(&c.arguments) {
+            // A read changes nothing.
+            let changes = usize::from(c.name != "read_file");
+            add_worked(list, Worked { path, spans, changes });
         }
     }
     (read, modified)
@@ -671,20 +775,18 @@ pub fn without_file_lists(text: &str) -> String {
     out.trim_end().to_string()
 }
 
-/// The lists of files a summary ends with: the files the calls in `messages` read and changed, then those the
+/// The lists of files a summary ends with, made from the calls and not by the model: the files the calls in
+/// `messages` read (with the lines of those read in part) and changed (with how often), then those the
 /// `earlier` summary lists (cumulative across compactions), each at most [`MOST_PATHS`], most recent first.
 /// Empty when there are none.
 pub fn file_lists(messages: &[Message], earlier: Option<&str>) -> String {
     let (read, modified) = files_of(messages);
-    let merged = |new: Vec<String>, open: &str, close: &str| -> Vec<String> {
-        let mut all = new;
-        for p in earlier.map(|t| block(t, open, close)).unwrap_or_default() {
-            if !all.iter().any(|a| a == p) {
-                all.push(p.to_string());
-            }
+    let merged = |mut all: Vec<Worked>, open: &str, close: &str| -> Vec<String> {
+        for line in earlier.map(|t| block(t, open, close)).unwrap_or_default() {
+            add_worked(&mut all, Worked::of_line(line));
         }
         all.truncate(MOST_PATHS);
-        all
+        all.iter().map(Worked::line).collect()
     };
     let read = merged(read, READ_OPEN, READ_CLOSE);
     let modified = merged(modified, MODIFIED_OPEN, MODIFIED_CLOSE);
@@ -1043,6 +1145,36 @@ mod tests {
         assert!(merge_ask(1_400).ends_with("within about 490 words. Do not call any tool."));
         assert!(steps_ask(1_400, false).ends_with("Within about 490 words.)"));
         assert_eq!(words_in(10), 100, "never under a hundred");
+    }
+
+    #[test]
+    fn the_lists_say_which_lines_were_read_and_how_often_a_file_changed_and_go_on_in_the_next() {
+        let call = |id: &str, name: &str, args: &str| {
+            let mut m = Message::assistant("");
+            m.tool_calls = vec![ca_llm::ToolCall { id: id.into(), name: name.into(), arguments: args.into() }];
+            m
+        };
+        let older = vec![
+            call("1", "read_file", r#"{"path":"a.rs","offset":1,"limit":40}"#),
+            call("2", "read_file", r#"{"path":"a.rs","offset":200,"limit":2000}"#),
+            Message::tool("2", "   200\tx\n   201\ty\n"),
+            call("3", "read_file", r#"{"path":"b (old).rs"}"#),
+            call("4", "edit_file", r#"{"path":"a.rs"}"#),
+            call("5", "edit_file", r#"{"path":"a.rs"}"#),
+        ];
+        let first = file_lists(&older, None);
+        assert_eq!(
+            first,
+            "\n\n<read-files>\nb (old).rs\na.rs (lines 1-40, 200-201)\n</read-files>\n<modified-files>\na.rs (2 changes)\n</modified-files>"
+        );
+        let next = vec![
+            call("6", "read_file", r#"{"path":"a.rs","offset":41,"limit":10}"#),
+            call("7", "write_file", r#"{"path":"a.rs"}"#),
+        ];
+        assert_eq!(
+            file_lists(&next, Some(&first)),
+            "\n\n<read-files>\na.rs (lines 1-50, 200-201)\nb (old).rs\n</read-files>\n<modified-files>\na.rs (3 changes)\n</modified-files>"
+        );
     }
 
     fn calling(name: &str, path: &str) -> Message {
