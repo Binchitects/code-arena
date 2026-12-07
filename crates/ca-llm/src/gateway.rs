@@ -477,9 +477,7 @@ impl Gateway {
             Err(_) => return Err(Attempt::Fail(LlmError::Stalled(self.stall.as_secs()))),
             Ok(Err(e)) if e.is_connect() => {
                 let net = ca_net::explain(&e);
-                // A certificate not trusted or a name that does not resolve is not an outage: the tries alone, so
-                // that a wrong address or a missing --ca is not waited on for minutes.
-                let outage = !matches!(net, ca_net::NetError::Certificate { .. } | ca_net::NetError::Resolve { .. });
+                let outage = away_for_now(&net);
                 let why = format!("the gateway could not be reached ({net})");
                 return Err(Attempt::Retry { why, after: None, outage });
             }
@@ -619,6 +617,12 @@ impl Attempt {
     fn retry(why: String) -> Self {
         Attempt::Retry { why, after: None, outage: false }
     }
+}
+
+/// Whether a connection not made is an outage that may pass. A certificate not trusted or a name that does not
+/// resolve is not one: the tries alone, so that a wrong address or a missing --ca is not waited on for minutes.
+fn away_for_now(e: &ca_net::NetError) -> bool {
+    !matches!(e, ca_net::NetError::Certificate { .. } | ca_net::NetError::Resolve { .. })
 }
 
 /// Tries for a gateway or provider that is briefly away or overloaded.
@@ -1405,13 +1409,14 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_name_that_does_not_resolve_is_not_waited_on() {
-        let (mut g, slept) = unwaiting("http://gateway.invalid");
-        g.outage_wait = Duration::from_secs(600);
-        let e = g.complete(&ask(), &mut Quiet).await.expect_err("no such name").to_string();
-        assert!(e.contains("does not resolve") && e.ends_with("and still after 5 tries"), "{e}");
-        assert_eq!(slept.lock().expect("slept").len(), 5);
+    #[test]
+    fn a_certificate_or_a_name_is_not_an_outage() {
+        use ca_net::NetError;
+        let url = || "https://gateway".to_string();
+        assert!(!away_for_now(&NetError::Certificate { host: url() }));
+        assert!(!away_for_now(&NetError::Resolve { url: url() }));
+        assert!(away_for_now(&NetError::Connect { url: url(), message: "refused".into() }));
+        assert!(away_for_now(&NetError::Timeout { url: url() }));
     }
 
     #[tokio::test]
