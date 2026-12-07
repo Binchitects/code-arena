@@ -7,6 +7,8 @@
 //! A fake `virsh` is put first on the PATH, so the VM tools are sent as they are on a machine with a hypervisor
 //! (the biggest prefix a person has), whatever the machine the test runs on.
 
+#![cfg(unix)]
+
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 

@@ -31,6 +31,6 @@ mod tests {
     #[test]
     fn user_agent_names_the_version() {
         assert_eq!(user_agent(), format!("code-arena/{}", env!("CARGO_PKG_VERSION")));
-        assert!(user_agent().starts_with("code-arena/0."));
+        assert!(user_agent().starts_with("code-arena/"));
     }
 }
