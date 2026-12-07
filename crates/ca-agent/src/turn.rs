@@ -32,6 +32,11 @@ const WRITTEN_STEPS: usize = 5;
 /// A summary request may answer with this many tokens at least, where the window has them: more than what is kept of
 /// the summary, so that a small window's summary ends rather than being cut.
 const SUMMARY_OUTPUT: u64 = 2_048;
+/// In a window under [`HEADROOM_UNDER`] tokens a compaction ends at this share of the threshold (percent) or less,
+/// by keeping less of the recent part: ending a step or two under it, the next comes at once. A bigger window keeps
+/// what its budgets say.
+const COMPACTED_TO: u64 = 80;
+const HEADROOM_UNDER: u64 = 32_768;
 
 /// How the note of a compaction's summary begins (the session's own, read back, says which messages it covers).
 pub const EARLIER_PART: &str = "(Code Arena: the earlier part of this conversation";
@@ -1148,6 +1153,25 @@ impl Agent {
         })
     }
 
+    /// The characters of the recent part a compaction keeps whole, with `stays` tokens of the history kept before
+    /// the summary. In a small window, no more than leaves the request at [`COMPACTED_TO`] percent of the threshold
+    /// with the prefix, the longest summary and the plan that goes with it.
+    fn tail_chars(&self, stays: u64) -> usize {
+        let b = self.budgets();
+        let mut kept = b.kept;
+        if self.window.size < HEADROOM_UNDER {
+            // The summary note's heading too.
+            let beside = self.prefix_tokens() + stays + b.summary + self.window.tokens(self.plan_text().len() + 120);
+            kept = kept.min(self.compacted_to().saturating_sub(beside));
+        }
+        (kept as f64 * self.window.chars_per_token) as usize
+    }
+
+    /// Where a small window's compaction ends, in tokens.
+    fn compacted_to(&self) -> u64 {
+        self.window.threshold() * COMPACTED_TO / 100
+    }
+
     /// Results older than the person's last two messages (past 1,000 characters) are kept aside and replaced by a
     /// line saying how to read them again. Gives the characters freed.
     fn clear_old_results(&mut self) -> usize {
@@ -1284,7 +1308,7 @@ impl Agent {
         force: bool,
         sent: Option<&[Message]>,
     ) -> Result<Option<String>, LlmError> {
-        let budget_chars = (self.budgets().kept as f64 * self.window.chars_per_token) as usize;
+        let budget_chars = self.tail_chars(0);
         // From the end back, as far as the target allows, then on back to a message of the person's.
         let mut kept_from = self.history.len();
         let mut chars = 0;
@@ -1306,13 +1330,27 @@ impl Agent {
         // One long turn past the target on its own: its older steps are summarized, the person's message kept.
         let turn_chars: usize = self.history[last_persons..].iter().map(context::message_chars).sum();
         let only_notes_before = (0..last_persons).all(|i| self.notes.get(i).copied().unwrap_or(false));
-        if kept_from == last_persons && turn_chars > budget_chars && (only_notes_before || force) {
-            // Earlier turns not summarized yet (the window refused a request): they are first, so that what the
-            // session keeps of this turn's steps reads on from a summary of all before it.
+        let small = self.window.size < HEADROOM_UNDER;
+        // Past the target: by what a small window keeps, only with steps of its own to summarize.
+        let past = turn_chars > budget_chars
+            && (self.history.len() > last_persons + 3
+                || turn_chars as f64 > self.budgets().kept as f64 * self.window.chars_per_token);
+        if kept_from == last_persons && past && (only_notes_before || force || small) {
+            // Earlier turns not summarized yet (the window refused a request, or a small window has no room for them):
+            // they are first, so that what the session keeps of this turn's steps reads on from a summary of all
+            // before it.
             let earlier =
                 if only_notes_before { None } else { self.summarize(events, last_persons, force, sent).await? };
+            // A small window that this left with room needs no summary of the turn's own steps.
+            if earlier.is_some() && !force && self.context_used() <= self.compacted_to() {
+                return Ok(earlier);
+            }
             let from = (0..self.history.len()).rev().find(|&i| self.is_persons(i)).unwrap_or(0);
-            return Ok(self.compact_steps(events, from, budget_chars, force, sent).await?.or(earlier));
+            let stays = self.window.tokens(self.history.iter().take(from + 1).map(context::message_chars).sum());
+            let steps_chars = self.tail_chars(stays);
+            // A summary just made rewrote the history: what was sent no longer stands at the same places.
+            let sent = sent.filter(|_| earlier.is_none());
+            return Ok(self.compact_steps(events, from, steps_chars, force, sent).await?.or(earlier));
         }
         // Only earlier summaries before what is kept: nothing older to summarize at the threshold, which what is
         // kept, or the system prompt and the tools, keep passing. Any other note (a `!` command's output, a hook's)
@@ -4888,6 +4926,39 @@ mod tests {
         let cleared = cleared_at(&a);
         assert!(cleared.contains(&24) && cleared.contains(&26), "its neighbours go: {cleared:?}");
         assert!(!cleared.contains(&22), "a.rs, edited in the last five steps, stays as it was read");
+    }
+
+    #[tokio::test]
+    async fn the_steps_summary_after_the_earlier_turns_one_asks_about_the_history_as_it_is_now() {
+        let summary = say("## Goal\nread", "stop");
+        let (_s, mut a, _d, seen) = agent(vec![summary.clone(), summary], Mode::Ask).await;
+        a.window = Window::new(Some(16_384), Some(4_096), Some(80), 25);
+        for n in 0..2 {
+            a.history.push(Message::user(format!("OLD-QUESTION-{n}")));
+            a.history.push(Message::assistant(format!("OLD-ANSWER-{n}")));
+        }
+        a.history.push(Message::user("read the files"));
+        a.sync_notes();
+        for n in 0..16 {
+            step_of(&mut a, n, "read_file", &format!("f{n}.rs"), 3_000);
+        }
+        let sent = a.history.clone();
+        a.compact_from(&mut Quiet, false, Some(&sent)).await.expect("compaction").expect("a summary");
+        let seen = seen.lock().expect("lock");
+        assert_eq!(seen.len(), 2, "the earlier turns, then the turn's own steps");
+        let first = seen[1]["messages"][1]["content"].as_str().expect("t");
+        assert!(first.starts_with(EARLIER_PART), "the new summary, not the words that were at its place: {first}");
+    }
+
+    #[tokio::test]
+    async fn only_a_window_under_32k_keeps_less_than_its_budgets_say() {
+        let (_s, mut a, _d, _) = agent(vec![], Mode::Ask).await;
+        a.system = "s".repeat((7_000.0 * a.window.chars_per_token) as usize);
+        for (size, shrinks) in [(16_384, true), (32_768, false), (131_072, false)] {
+            a.window = Window::new(Some(size), Some(4_096), Some(80), 25);
+            let said = (a.budgets().kept as f64 * a.window.chars_per_token) as usize;
+            assert_eq!(a.tail_chars(0) < said, shrinks, "{size}: {} of {said}", a.tail_chars(0));
+        }
     }
 
     #[test]
