@@ -73,6 +73,8 @@ impl App {
     pub fn gateway(&self) -> anyhow::Result<ca_llm::Gateway> {
         let mut g = self.arena_or_providers()?;
         g.usage_log = self.usage_log();
+        let wait = self.settings.integer(&ca_settings::schema::OUTAGE_WAIT).max(0) as u64;
+        g.unattended_wait = std::time::Duration::from_secs(wait);
         Ok(g)
     }
 
@@ -104,6 +106,27 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gateway_is_given_ten_minutes_of_outage_for_unattended_runs_and_none_for_a_chat() {
+        let dir = tempfile::tempdir().expect("temp");
+        let mut connection = Connection::default();
+        connection.providers.insert(
+            "gpu".into(),
+            ca_settings::connection::ProviderEntry { url: Some("http://gpu:8000".into()), ..Default::default() },
+        );
+        let app = App {
+            paths: Paths::resolve(Some(dir.path().to_path_buf()), None, None),
+            settings: Settings::defaults(Env::default()),
+            connection,
+            ui: Ui::new(false, true),
+            home: None,
+        };
+        let mut g = app.gateway().expect("gateway");
+        assert_eq!(g.outage_wait, std::time::Duration::ZERO);
+        g.unattended();
+        assert_eq!(g.outage_wait, std::time::Duration::from_secs(600));
+    }
 
     #[test]
     fn the_usage_log_is_named_by_its_variable_read_with_the_others() {

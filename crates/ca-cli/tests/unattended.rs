@@ -420,3 +420,54 @@ fn a_call_allowed_once_needs_a_run_taken_up_again() {
     assert_eq!(v["is_error"], true, "{v}");
     assert!(v["result"].as_str().is_some_and(|r| r.contains("--resume SESSION")), "{v}");
 }
+
+#[tokio::test]
+async fn an_unattended_run_outlasts_more_refusals_of_an_away_gateway_than_a_chat_tries() {
+    let g = gateway(vec![says("Back.")]).await;
+    // Away six times: one more than the five tries. `Retry-After: 0` keeps the first five waits to nothing.
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(503).insert_header("retry-after", "0"))
+        .up_to_n_times(6)
+        .with_priority(1)
+        .mount(&g)
+        .await;
+    let home = tempfile::tempdir().expect("home");
+    let folder = tempfile::tempdir().expect("folder");
+    let mut c = code_arena(home.path());
+    c.args(["-p", "hello", "--output", "json", "-C"]).arg(folder.path());
+    signed_in(&mut c, &g.uri());
+    let out = c.output().expect("runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout: {stdout}\nstderr: {stderr}");
+    let v: Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(v["result"], "Back.", "{v}");
+    assert!(stderr.contains("waiting for the gateway"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ctrl_c_ends_the_wait_for_an_away_gateway_at_once() {
+    use std::io::{BufRead, BufReader};
+    let g = MockServer::start().await;
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(503).insert_header("retry-after", "60"))
+        .mount(&g)
+        .await;
+    let home = tempfile::tempdir().expect("home");
+    let folder = tempfile::tempdir().expect("folder");
+    let mut c = code_arena(home.path());
+    c.args(["-p", "hello", "-C"]).arg(folder.path());
+    signed_in(&mut c, &g.uri());
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    let mut run = c.spawn().expect("runs");
+    let mut lines = BufReader::new(run.stderr.take().expect("stderr")).lines();
+    assert!(lines.any(|l| l.is_ok_and(|l| l.contains("waiting for the gateway"))), "it never waited");
+    let asked = std::time::Instant::now();
+    let sent = Command::new("sh").args(["-c", &format!("kill -INT {}", run.id())]).status().expect("kill");
+    assert!(sent.success());
+    let ended = run.wait().expect("ends");
+    assert_eq!(ended.code(), Some(130));
+    // The wait it was in is a minute.
+    assert!(asked.elapsed() < std::time::Duration::from_secs(30), "{:?}", asked.elapsed());
+}

@@ -65,6 +65,14 @@ pub struct Gateway {
     pub retries: u32,
     /// The first wait before a try again; each next one is twice the one before (at most `RETRY_CAP`).
     pub retry_delay: Duration,
+    /// How long a gateway that is away (a connection refused, 502, 503, 504) is waited for, past the tries; zero:
+    /// the tries alone, about a minute.
+    pub outage_wait: Duration,
+    /// What `outage_wait` is for a run nobody watches (see [`Gateway::unattended`]).
+    pub unattended_wait: Duration,
+    /// A test's waits, noted in place of waited.
+    #[cfg(test)]
+    slept: Option<std::sync::Arc<std::sync::Mutex<Vec<Duration>>>>,
     /// How long an answer may stay quiet (no first byte, or none between bytes) before it counts as stalled.
     pub stall: Duration,
     /// Where each completed request's counts are appended, a JSON line each (`CODE_ARENA_USAGE_LOG`): never its
@@ -92,10 +100,31 @@ impl Gateway {
             http: ca_net::client(ca)?,
             retries: RETRIES,
             retry_delay: Duration::from_secs(2),
+            outage_wait: Duration::ZERO,
+            unattended_wait: Duration::ZERO,
+            #[cfg(test)]
+            slept: None,
             stall: Duration::from_secs(15 * 60),
             usage_log: None,
             session: None,
         })
+    }
+
+    /// This gateway serves a run nobody watches from here on: an outage is waited through for `unattended_wait`.
+    pub fn unattended(&mut self) {
+        self.outage_wait = self.unattended_wait;
+    }
+
+    /// The wait before a try again; the future dropped (Stop, Ctrl+C) ends it where it is.
+    async fn pause(&self, wait: Duration) {
+        #[cfg(test)]
+        if let Some(slept) = &self.slept {
+            if let Ok(mut s) = slept.lock() {
+                s.push(wait);
+            }
+            return;
+        }
+        tokio::time::sleep(wait).await;
     }
 
     pub fn base(&self) -> &str {
@@ -256,7 +285,8 @@ impl Gateway {
     /// One answer, streamed into `sink`; tool calls put together from their pieces. A gateway briefly away or
     /// overloaded (408, 429, 5xx, a refused connection) is tried again while nothing has been shown, after what
     /// `Retry-After` says or a wait that doubles (`RETRIES` tries, at most a minute each); a refusal that will not
-    /// pass (400, 401, 403, 404, the window's) is not.
+    /// pass (400, 401, 403, 404, the window's) is not. A gateway that is away (a refused connection, 502, 503, 504)
+    /// is tried past the tries until `outage_wait` is up.
     pub async fn complete(&self, request: &Request, sink: &mut dyn Sink) -> Result<Completion, LlmError> {
         let (url, auth, body) = match self.route(&request.model) {
             Some((p, key, model)) => match p.kind {
@@ -295,11 +325,17 @@ impl Gateway {
             request.tools.iter().map(|t| t.name.clone()).collect()
         };
         let mut tries = 0;
+        // The tries that count against `retries`: all of them, but those of an outage being waited through.
+        let mut counted = 0;
+        // Since when the gateway is away, and the waits for it so far.
+        let mut away: Option<(tokio::time::Instant, Duration)> = None;
         let mut waiting_since: Option<tokio::time::Instant> = None;
         let mut last_said: Option<tokio::time::Instant> = None;
         loop {
             match self.stream_once(&url, &auth, &body, &names, sink).await {
                 Err(Attempt::Busy { message, again }) => {
+                    // It answered: an outage after this one is waited for anew.
+                    away = None;
                     let since = *waiting_since.get_or_insert_with(tokio::time::Instant::now);
                     if since.elapsed() >= LINE_WAIT {
                         return Err(LlmError::Refused(message));
@@ -313,18 +349,42 @@ impl Gateway {
                     }
                     tokio::time::sleep(again).await;
                 }
-                Err(Attempt::Retry { why, after }) if tries < self.retries => {
-                    let wait = backoff(self.retry_delay, tries, after, clock_nanos());
+                Err(Attempt::Retry { why, after, outage }) => {
+                    let mut wait = backoff(self.retry_delay, tries, after, clock_nanos());
+                    if outage && !self.outage_wait.is_zero() {
+                        let (since, planned) = away.get_or_insert((tokio::time::Instant::now(), Duration::ZERO));
+                        // The waits, or the clock where the tries themselves took long.
+                        let waited = since.elapsed().max(*planned);
+                        if tries >= self.retries {
+                            if waited >= self.outage_wait {
+                                return Err(LlmError::Refused(format!(
+                                    "{why}, and still after waiting {} s",
+                                    waited.as_secs()
+                                )));
+                            }
+                            // Not past the end of the wait, and never at once again and again (`Retry-After: 0`).
+                            wait = wait.max(self.retry_delay).min(self.outage_wait - waited);
+                        }
+                        *planned += wait;
+                        sink.notice(&format!(
+                            "{why}: waiting for the gateway, trying again in {} s ({} s of at most {} s waited; Ctrl+C or Stop ends the wait)",
+                            wait.as_secs_f64().ceil() as u64,
+                            waited.as_secs(),
+                            self.outage_wait.as_secs()
+                        ));
+                    } else {
+                        if counted >= self.retries {
+                            return Err(LlmError::Refused(format!("{why}, and still after {} tries", self.retries)));
+                        }
+                        counted += 1;
+                        sink.notice(&format!(
+                            "{why}: trying again in {} s ({counted} of {})",
+                            wait.as_secs_f64().ceil() as u64,
+                            self.retries
+                        ));
+                    }
                     tries += 1;
-                    sink.notice(&format!(
-                        "{why}: trying again in {} s ({tries} of {})",
-                        wait.as_secs_f64().ceil() as u64,
-                        self.retries
-                    ));
-                    tokio::time::sleep(wait).await;
-                }
-                Err(Attempt::Retry { why, .. }) => {
-                    return Err(LlmError::Refused(format!("{why}, and still after {} tries", self.retries)));
+                    self.pause(wait).await;
                 }
                 Err(Attempt::Fail(e)) => {
                     return Err(match provider {
@@ -416,7 +476,10 @@ impl Gateway {
         let res = match tokio::time::timeout(self.stall, send).await {
             Err(_) => return Err(Attempt::Fail(LlmError::Stalled(self.stall.as_secs()))),
             Ok(Err(e)) if e.is_connect() => {
-                return Err(Attempt::retry(format!("the gateway could not be reached ({})", ca_net::explain(&e))));
+                let net = ca_net::explain(&e);
+                let outage = away_for_now(&net);
+                let why = format!("the gateway could not be reached ({net})");
+                return Err(Attempt::Retry { why, after: None, outage });
             }
             Ok(Err(e)) => return Err(Attempt::Fail(LlmError::Net(ca_net::explain(&e)))),
             Ok(Ok(r)) => r,
@@ -440,7 +503,8 @@ impl Gateway {
                 };
                 let why = format!("the gateway answered {}", status.as_u16());
                 let why = if said.trim().is_empty() { why } else { format!("{why} ({})", said.trim()) };
-                return Err(Attempt::Retry { why, after });
+                let outage = matches!(status.as_u16(), 502..=504);
+                return Err(Attempt::Retry { why, after, outage });
             }
             return Err(Attempt::Fail(refusal));
         }
@@ -476,7 +540,7 @@ impl Gateway {
                     Ok(false) => {}
                     // An overload said in the stream's first event, before any of the answer.
                     Err(LlmError::Refused(m)) if !shown && m.to_ascii_lowercase().contains("overloaded") => {
-                        return Err(Attempt::Retry { why: format!("the model is overloaded ({m})"), after: None });
+                        return Err(Attempt::retry(format!("the model is overloaded ({m})")));
                     }
                     Err(e) => return Err(Attempt::Fail(e)),
                 }
@@ -538,6 +602,8 @@ enum Attempt {
     Retry {
         why: String,
         after: Option<Duration>,
+        /// The gateway is away: a refused connection, 502, 503 or 504.
+        outage: bool,
     },
     /// The model's line is full: Arena holds the request back, and says when to ask again.
     Busy {
@@ -549,8 +615,14 @@ enum Attempt {
 
 impl Attempt {
     fn retry(why: String) -> Self {
-        Attempt::Retry { why, after: None }
+        Attempt::Retry { why, after: None, outage: false }
     }
+}
+
+/// Whether a connection not made is an outage that may pass. A certificate not trusted or a name that does not
+/// resolve is not one: the tries alone, so that a wrong address or a missing --ca is not waited on for minutes.
+fn away_for_now(e: &ca_net::NetError) -> bool {
+    !matches!(e, ca_net::NetError::Certificate { .. } | ca_net::NetError::Resolve { .. })
 }
 
 /// Tries for a gateway or provider that is briefly away or overloaded.
@@ -1245,6 +1317,152 @@ mod tests {
 
     fn hi() -> Request {
         Request { model: "m".into(), messages: vec![Message::user("hi")], ..Default::default() }
+    }
+
+    /// A gateway whose waits are noted, not waited.
+    fn unwaiting(server: &str) -> (Gateway, std::sync::Arc<std::sync::Mutex<Vec<Duration>>>) {
+        let mut g = Gateway::new(server, Secret::new("sk-test"), None).expect("gateway");
+        let slept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        g.slept = Some(slept.clone());
+        (g, slept)
+    }
+
+    /// Away `times` times with `status`, then it answers.
+    async fn away(status: u16, times: u64) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(status))
+            .up_to_n_times(times)
+            .mount(&server)
+            .await;
+        let body = sse(&[r#"{"choices":[{"delta":{"content":"back"},"finish_reason":"stop"}]}"#, "[DONE]"]);
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn ask() -> Request {
+        Request { model: "m".into(), messages: vec![crate::types::Message::user("hi")], ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn an_unattended_run_waits_through_an_outage_of_several_minutes() {
+        for status in [502u16, 503, 504] {
+            let server = away(status, 12).await;
+            let (mut g, slept) = unwaiting(&server.uri());
+            g.unattended_wait = Duration::from_secs(600);
+            g.unattended();
+            let mut sink = Collect::default();
+            let c = g.complete(&ask(), &mut sink).await.expect("back");
+            assert_eq!(c.message.content, "back");
+            let slept = slept.lock().expect("slept").clone();
+            assert_eq!(slept.len(), 12);
+            assert!(slept.iter().all(|w| *w <= RETRY_CAP), "{slept:?}");
+            assert!(slept.iter().sum::<Duration>() > Duration::from_secs(6 * 60), "{slept:?}");
+            let said = &sink.notices[0];
+            assert!(
+                said.starts_with(&format!("the gateway answered {status} ("))
+                    && said.contains("): waiting for the gateway, trying again in ")
+                    && said.ends_with(" (0 s of at most 600 s waited; Ctrl+C or Stop ends the wait)"),
+                "{said}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_waited_for_until_the_time_is_up_and_says_so() {
+        // A port nothing listens on.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
+        let (mut g, slept) = unwaiting(&format!("http://127.0.0.1:{port}"));
+        g.outage_wait = Duration::from_secs(600);
+        let mut sink = Collect::default();
+        let e = g.complete(&ask(), &mut sink).await.expect_err("never back").to_string();
+        assert!(
+            e.starts_with("the gateway could not be reached (") && e.ends_with(", and still after waiting 600 s"),
+            "{e}"
+        );
+        let total: Duration = slept.lock().expect("slept").iter().sum();
+        assert_eq!(total.as_secs(), 600);
+        assert!(sink.notices.iter().all(|n| n.contains("waiting for the gateway")), "{:?}", sink.notices);
+    }
+
+    #[tokio::test]
+    async fn without_a_wait_the_tries_are_as_before_and_other_failures_never_wait_longer() {
+        // A chat: five tries, and the notices as they were.
+        let server = away(503, 6).await;
+        let (g, slept) = unwaiting(&server.uri());
+        let mut sink = Collect::default();
+        let e = g.complete(&ask(), &mut sink).await.expect_err("gave up").to_string();
+        assert!(e.ends_with("and still after 5 tries"), "{e}");
+        assert_eq!(slept.lock().expect("slept").len(), 5);
+        assert!(sink.notices[4].ends_with(" s (5 of 5)"), "{:?}", sink.notices);
+        // Unattended, an overload or a server error is not an outage.
+        for status in [500u16, 529, 429] {
+            let server = away(status, 6).await;
+            let (mut g, slept) = unwaiting(&server.uri());
+            g.outage_wait = Duration::from_secs(600);
+            let e = g.complete(&ask(), &mut Quiet).await.expect_err("gave up").to_string();
+            assert!(e.ends_with("and still after 5 tries"), "{status}: {e}");
+            assert_eq!(slept.lock().expect("slept").len(), 5);
+        }
+    }
+
+    #[test]
+    fn a_certificate_or_a_name_is_not_an_outage() {
+        use ca_net::NetError;
+        let url = || "https://gateway".to_string();
+        assert!(!away_for_now(&NetError::Certificate { host: url() }));
+        assert!(!away_for_now(&NetError::Resolve { url: url() }));
+        assert!(away_for_now(&NetError::Connect { url: url(), message: "refused".into() }));
+        assert!(away_for_now(&NetError::Timeout { url: url() }));
+    }
+
+    #[tokio::test]
+    async fn an_outage_after_a_wait_in_the_line_is_waited_for_anew() {
+        let server = MockServer::start().await;
+        let busy = ResponseTemplate::new(429)
+            .set_body_json(serde_json::json!({"error": {"message": "m is busy. Try again in 1 seconds."}}));
+        for (answer, times) in [(ResponseTemplate::new(503), 5), (busy, 1), (ResponseTemplate::new(503), 2)] {
+            Mock::given(method("POST")).respond_with(answer).up_to_n_times(times).mount(&server).await;
+        }
+        let body = sse(&[r#"{"choices":[{"delta":{"content":"back"},"finish_reason":"stop"}]}"#, "[DONE]"]);
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&server)
+            .await;
+        let (mut g, _slept) = unwaiting(&server.uri());
+        // The five waits before the line take 62 s of it or more: the two after it would not both fit in the rest.
+        g.outage_wait = Duration::from_secs(100);
+        let c = g.complete(&ask(), &mut Quiet).await.expect("back");
+        assert_eq!(c.message.content, "back");
+    }
+
+    /// Ends the wait the moment it is said.
+    struct Stop(std::sync::Arc<tokio::sync::Notify>);
+    impl Sink for Stop {
+        fn text(&mut self, _: &str) {}
+        fn reasoning(&mut self, _: &str) {}
+        fn notice(&mut self, _: &str) {
+            self.0.notify_one();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wait_dropped_by_stop_asks_no_more() {
+        let server = away(503, 100).await;
+        let mut g = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gateway");
+        g.retry_delay = Duration::from_secs(60);
+        g.outage_wait = Duration::from_secs(600);
+        let said = std::sync::Arc::new(tokio::sync::Notify::new());
+        let mut sink = Stop(said.clone());
+        let request = ask();
+        tokio::select! {
+            r = g.complete(&request, &mut sink) => panic!("went on waiting: {r:?}"),
+            () = said.notified() => {}
+        }
+        assert_eq!(server.received_requests().await.expect("requests").len(), 1);
     }
 
     #[tokio::test]

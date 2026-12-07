@@ -206,6 +206,7 @@ fn start(
                     let Some(mut own) = s.crew.lock().ok().and_then(|c| c.clone()) else { continue };
                     let mode = unattended(own.policy.mode(), edits);
                     own.policy.force(mode);
+                    own.gateway.unattended();
                     let denied = match &s.asking {
                         Some(asking) => {
                             let (approver, denied) = (asking.ask)(id);
@@ -456,6 +457,40 @@ mod tests {
         assert!(!r.made(), "plan: the run only reads");
         assert_eq!(r.told(), (1, 1));
         assert!(r.reports.lock().expect("reports")[0].contains("Done."), "{:?}", r.reports);
+    }
+
+    #[tokio::test]
+    async fn a_loops_run_waits_through_an_outage_that_a_chats_tries_would_not() {
+        let mut r = rig(Mode::AutoEdit).await;
+        // The session's own gateway, as a chat has it: no wait of its own. Away six times, one more than its tries.
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(wiremock::ResponseTemplate::new(503))
+            .up_to_n_times(6)
+            .with_priority(1)
+            .mount(&r._model)
+            .await;
+        {
+            let mut crew = r.crew.lock().expect("crew");
+            let gateway = &mut crew.as_mut().expect("crew").gateway;
+            gateway.retry_delay = Duration::from_millis(1);
+            gateway.unattended_wait = Duration::from_secs(600);
+        }
+        let _l = r.begin();
+        // Its first call is reached only once the gateway answered; a run given up files its report instead.
+        within(async {
+            tokio::select! {
+                () = r.reached.notified() => {}
+                () = async {
+                    while r.reports.lock().expect("reports").is_empty() {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                } => panic!("the run gave up: {:?}", r.reports),
+            }
+        })
+        .await;
+        *r.crew.lock().expect("crew") = None;
+        r.let_go().await;
+        assert!(r.made(), "it went on to its work");
     }
 
     #[tokio::test]

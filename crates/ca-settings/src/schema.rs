@@ -472,6 +472,16 @@ pub static REMOTE_SEND_KEY: Setting = Setting {
     section: "Remote",
 };
 
+pub static OUTAGE_WAIT: Setting = Setting {
+    key: "agent.outageWait",
+    kind: Kind::Integer { min: 0, max: 86_400 },
+    default: "600",
+    description: "Seconds an unattended run (-p, a loop, a schedule) waits for a gateway that is away (a connection refused, 502, 503, 504) before it gives up. 0: a few tries over about a minute, as in a chat.",
+    scope: Scope::User,
+    env: None,
+    section: "Agent",
+};
+
 pub static SERVER_WAIT: Setting = Setting {
     key: "mcp.startWait",
     kind: Kind::Integer { min: 0, max: 120 },
@@ -647,6 +657,7 @@ pub static ALL: &[&Setting] = &[
     &CONTEXT,
     &COMPACT_AT,
     &COMPACT_TARGET,
+    &OUTAGE_WAIT,
     &SHELL,
     &SHELL_TIMEOUT,
     &ALLOWED_PATHS,
