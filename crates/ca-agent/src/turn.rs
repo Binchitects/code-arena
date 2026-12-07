@@ -1320,8 +1320,10 @@ impl Agent {
             Ok(None) | Err(_) => fallback_summary(&older, &self.notes[..kept_from.min(self.notes.len())]),
         };
         let summary = format!("{body}{lists}");
-        let plain = model_wrote
-            .then(|| format!("{}{lists}", fallback_summary(&older, &self.notes[..kept_from.min(self.notes.len())])));
+        let plain = model_wrote.then(|| {
+            let text = fallback_summary(&older, &self.notes[..kept_from.min(self.notes.len())]);
+            format!("{}{lists}", self.words_within(&text, allowed, &lists))
+        });
         let kept_recorded =
             (kept_from..self.history.len()).filter(|&i| !self.notes.get(i).copied().unwrap_or(false)).count();
         // What the session keeps is counted from its end: once this turn's steps were summarized, fewer of them are
@@ -1453,7 +1455,10 @@ impl Agent {
         let summary = format!("{body}{lists}");
         // What stands in the summary's place where the safeguards refuse it: only what the person's messages and the
         // calls say, none of the model's words. Not needed where the summary is that already.
-        let plain = model_wrote.then(|| format!("{}{lists}", fallback_summary(&older, &vec![false; older.len()])));
+        let plain = model_wrote.then(|| {
+            let text = fallback_summary(&older, &vec![false; older.len()]);
+            format!("{}{lists}", self.words_within(&text, allowed, &lists))
+        });
         // Kept with the session too, so that a session taken up again reads the summary, not the whole turn. What the
         // session keeps reads from its last summary on, so this one carries the summary before it (not the plan that
         // went with it then: the plan is the session's own) and the person's message (its words, cut when they are

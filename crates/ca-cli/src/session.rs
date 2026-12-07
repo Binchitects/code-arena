@@ -912,6 +912,8 @@ fn read_again(agent: &mut Agent, store: &Store, id: &str) -> anyhow::Result<()> 
     agent.notes =
         history.iter().enumerate().map(|(i, m)| i == 0 && m.content.starts_with(ca_agent::EARLIER_PART)).collect();
     agent.history = history;
+    // The plain summary was of the history just replaced.
+    agent.plain_summary = None;
     Ok(())
 }
 
