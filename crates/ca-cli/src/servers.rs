@@ -638,14 +638,14 @@ fn within(
     for (i, t) in listed.iter().enumerate() {
         let name = t.def().name;
         let before = if i == 0 {
-            " Its tools are listed, not loaded: call load_tools with the names you need (or call one by name): "
+            " These of its tools are listed, not loaded: call load_tools with the names you need (or call one by name): "
         } else {
             ", "
         };
         // `load_tools` names the first of them too, so a list past the room is counted.
         if names.len() + before.len() + name.len() + COUNT_CHARS > left {
             names.push_str(&match i {
-                0 => format!(" It has {} tools listed, not loaded: load_tools loads them by name", listed.len()),
+                0 => format!(" {} of its tools are listed, not loaded: load_tools loads them by name", listed.len()),
                 _ => format!(", and {} more", listed.len() - i),
             });
             break;

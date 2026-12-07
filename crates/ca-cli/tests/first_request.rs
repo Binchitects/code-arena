@@ -414,6 +414,12 @@ async fn a_large_window_gets_what_it_did_before() {
 }
 
 #[tokio::test]
+async fn the_fewer_tools_stop_at_forty_thousand_tokens() {
+    assert_eq!(tool_names(&with_server(39_999, json!({})).await).len(), CORE.len());
+    assert_eq!(tool_names(&with_server(40_000, json!({})).await), WIDE_TOOLS);
+}
+
+#[tokio::test]
 async fn on_demand_chars_of_zero_keeps_every_tool_in_a_small_window() {
     let body = with_server(16_384, json!({"tools.onDemandChars": 0})).await;
     let names = tool_names(&body);

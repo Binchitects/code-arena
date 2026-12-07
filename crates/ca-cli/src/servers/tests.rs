@@ -482,7 +482,7 @@ fn a_short_note_with_no_room_for_a_name_counts_the_tools() {
     let n = listed.len();
     let said = "é".repeat(4_000);
     let note = within(said.clone(), Some(&room), "(Code Arena: entrepôt joined.", Some(&said), &listed);
-    assert!(note.contains(&format!("joined. It has {n} tools listed")), "{note}");
+    assert!(note.contains(&format!("joined. {n} of its tools are listed")), "{note}");
     assert!(note.contains("\"id\":\"r7\"") && !note.contains("joined.,"), "{note}");
 }
 
