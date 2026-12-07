@@ -1354,10 +1354,12 @@ impl Agent {
                 paths_of.insert(c.id.as_str(), p);
             }
         }
-        // Reads a later one covers go first, wherever they are: nothing is lost with them. Then the others before
-        // what is kept, the newest first.
+        // In a small window, reads a later one covers go first, wherever they are: nothing is lost with them. A bigger
+        // one keeps the start of its request as the engine has it cached. Then the others before what is kept, the
+        // newest first.
         let reads = self.reads_shown();
-        let superseded: Vec<usize> = reads.keys().copied().filter(|&i| self.superseded(i, &reads)).collect();
+        let small = self.window.size < HEADROOM_UNDER;
+        let superseded: Vec<usize> = reads.keys().copied().filter(|&i| small && self.superseded(i, &reads)).collect();
         let others = (0..kept_from).rev().filter(|i| {
             let id = self.history[*i].tool_call_id.as_deref();
             !superseded.contains(i) && !id.and_then(|id| paths_of.get(id)).is_some_and(|p| written.contains(p))
@@ -5119,9 +5121,26 @@ mod tests {
         assert_eq!(a.ctx.reads.status(&kept), ca_tools::stamps::Read::Whole, "what is still there stays read");
     }
 
+    /// In a window with room for it, clearing stays near the end of the request: the engine has its start cached,
+    /// which an old read cleared for a later one would make it read again.
+    #[tokio::test]
+    async fn from_32k_a_covered_read_far_back_does_not_move_where_the_request_changes() {
+        let (_s, mut a, _d) = reading_agent().await;
+        for n in 0..22 {
+            match n {
+                0 => read_of(&mut a, n, "a.rs", (1, 40), 90),
+                20 => read_of(&mut a, n, "a.rs", (1, 90), 90),
+                _ => read_of(&mut a, n, &format!("f{n}.rs"), (1, 90), 90),
+            }
+        }
+        assert!(a.clear_turn_results() > 0);
+        assert!(cleared_at(&a)[0] > 2, "{:?}", cleared_at(&a));
+    }
+
     #[tokio::test]
     async fn a_read_a_later_one_covers_is_cleared_first_and_the_file_stays_read() {
         let (_s, mut a, _d) = reading_agent().await;
+        a.window = Window::new(Some(32_767), Some(4_096), Some(80), 25);
         for n in 0..22 {
             match n {
                 // The oldest result of all, read again whole near the end.
