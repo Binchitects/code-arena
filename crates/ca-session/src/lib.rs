@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use ca_llm::Message;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
 #[derive(Debug, thiserror::Error)]
@@ -163,6 +163,43 @@ fn text_hash(text: &str) -> i64 {
     h as i64
 }
 
+/// How long one try of a write waits for another process's lock.
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Tries of a write that found the store busy, after the first.
+const BUSY_TRIES: u32 = 3;
+
+/// Whether another connection's lock refused it: the same asked again may well pass.
+fn busy(e: &SessionError) -> bool {
+    matches!(e, SessionError::Sql(rusqlite::Error::SqliteFailure(f, _))
+        if matches!(f.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
+}
+
+/// `f`, tried again (after a short, growing pause) while the store is busy.
+fn retried<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut tries = 0;
+    loop {
+        match f() {
+            Err(e) if tries < BUSY_TRIES && busy(&e) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20 * u64::from(tries)));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// `f` in one write transaction, begun as a write (`BEGIN IMMEDIATE`): another process's write is waited for before
+/// anything is read, so what is read is what is written over. A transaction that read first and then asked to write
+/// is refused at once ("database is locked"), the busy timeout not asked.
+fn writing<T>(db: &Connection, mut f: impl FnMut(&Connection) -> Result<T>) -> Result<T> {
+    retried(|| {
+        let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
+    })
+}
+
 /// The columns of `ADDED` the store lacks.
 fn missing(db: &Connection) -> Result<Vec<&'static (&'static str, &'static str, &'static str)>> {
     let mut out = Vec::new();
@@ -181,21 +218,19 @@ fn missing(db: &Connection) -> Result<Vec<&'static (&'static str, &'static str, 
 
 /// Adds to the store the columns of `ADDED` it lacks, in one write transaction with the look for them: two processes
 /// opening the store at once add each column once, the second finding it there.
-fn add_missing(db: &mut Connection) -> Result<()> {
-    if missing(db)?.is_empty() {
-        db.execute_batch(ADDED_INDEXES)?;
-        return Ok(());
+fn add_missing(db: &Connection) -> Result<()> {
+    if retried(|| missing(db))?.is_empty() {
+        return retried(|| Ok(db.execute_batch(ADDED_INDEXES)?));
     }
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    for (table, column, decl) in missing(&tx)? {
-        tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
-        if *column == "rating_inherited" {
-            forks_keep_their_parents_ratings(&tx)?;
+    writing(db, |tx| {
+        for (table, column, decl) in missing(tx)? {
+            tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
+            if *column == "rating_inherited" {
+                forks_keep_their_parents_ratings(tx)?;
+            }
         }
-    }
-    tx.execute_batch(ADDED_INDEXES)?;
-    tx.commit()?;
-    Ok(())
+        Ok(tx.execute_batch(ADDED_INDEXES)?)
+    })
 }
 
 /// A fork made before ratings were sent by the sync holds its parent's ratings as they were then, shared or not, and
@@ -321,28 +356,36 @@ impl Store {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let mut db = Connection::open(path)?;
+        let db = Connection::open(path)?;
         // Before all else: another process may be opening the store at the same time.
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.busy_timeout(BUSY_WAIT)?;
+        retried(|| Ok(db.pragma_update(None, "journal_mode", "WAL")?))?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "foreign_keys", "ON")?;
-        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version == 0 {
-            db.execute_batch(CREATE)?;
-            db.pragma_update(None, "user_version", SCHEMA)?;
-        } else if (1..SCHEMA).contains(&version) {
-            if version == 1 {
-                db.execute_batch(UPGRADE_1)?;
-            }
-            if version <= 2 {
-                db.execute_batch(UPGRADE_2)?;
-            }
-            if version <= 3 {
-                db.execute_batch(UPGRADE_3)?;
-            }
-            db.execute_batch(UPGRADE_4)?;
-            db.pragma_update(None, "user_version", SCHEMA)?;
+        let read = |db: &Connection| -> Result<i64> { Ok(db.pragma_query_value(None, "user_version", |r| r.get(0))?) };
+        let version = retried(|| read(&db))?;
+        if (0..SCHEMA).contains(&version) {
+            // Read again with the write lock: another process may have made or upgraded it meanwhile.
+            writing(&db, |db| {
+                let version = read(db)?;
+                if version == 0 {
+                    db.execute_batch(CREATE)?;
+                } else if (1..SCHEMA).contains(&version) {
+                    if version == 1 {
+                        db.execute_batch(UPGRADE_1)?;
+                    }
+                    if version <= 2 {
+                        db.execute_batch(UPGRADE_2)?;
+                    }
+                    if version <= 3 {
+                        db.execute_batch(UPGRADE_3)?;
+                    }
+                    db.execute_batch(UPGRADE_4)?;
+                } else {
+                    return Ok(());
+                }
+                Ok(db.pragma_update(None, "user_version", SCHEMA)?)
+            })?;
         } else if version != SCHEMA {
             drop(db);
             let aside = path.with_extension(format!("v{version}.db"));
@@ -350,7 +393,7 @@ impl Store {
                 .map_err(|e| SessionError::Sql(rusqlite::Error::InvalidPath(aside.join(e.to_string()))))?;
             return Self::open(path);
         }
-        add_missing(&mut db)?;
+        add_missing(&db)?;
         Ok(Self { db })
     }
 
@@ -362,18 +405,17 @@ impl Store {
 
     /// A new session in `folder`. Its id says when it began (`20261126-091530-3f2a1c`).
     pub fn create(&self, folder: &str, model: &str, mode: &str) -> Result<String> {
-        let t = chrono::Local::now();
-        let id = format!(
-            "{}-{:06x}",
-            t.format("%Y%m%d-%H%M%S"),
-            (t.timestamp_subsec_nanos() ^ std::process::id()) & 0xff_ffff
-        );
-        let at = now();
-        self.db.execute(
-            "INSERT INTO sessions (id, folder, model, mode, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-            params![id, folder, model, mode, at],
-        )?;
-        Ok(id)
+        self.write(|db| insert_session(db, folder, model, mode))
+    }
+
+    /// A write, alone in its transaction (see `writing`).
+    fn write<T>(&self, f: impl FnMut(&Connection) -> Result<T>) -> Result<T> {
+        writing(&self.db, f)
+    }
+
+    /// One statement that writes; the rows it changed.
+    fn exec(&self, sql: &str, p: impl rusqlite::Params + Copy) -> Result<usize> {
+        self.write(|db| Ok(db.execute(sql, p)?))
     }
 
     pub fn summary(&self, id: &str) -> Result<Summary> {
@@ -403,58 +445,34 @@ impl Store {
 
     /// Appends a message, on disk before this returns. A person's message begins a turn. Its place is given back.
     pub fn append(&self, id: &str, message: &Message, begins_turn: bool) -> Result<i64> {
-        let tx = self.db.unchecked_transaction()?;
-        let (messages, turns): (i64, i64) = tx
-            .query_row("SELECT messages, turns FROM sessions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?
-            .ok_or_else(|| SessionError::NotFound(id.to_string()))?;
-        let turn = if begins_turn { turns + 1 } else { turns.max(1) };
-        let role = serde_json::to_value(message.role)?.as_str().unwrap_or("user").to_string();
-        let body = serde_json::to_string(message)?;
-        let at = now();
-        tx.execute(
-            "INSERT INTO messages (session, seq, turn, role, body, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, messages, turn, role, body, at],
-        )?;
-        if !message.content.is_empty() {
-            tx.execute(
-                "INSERT INTO messages_text (text, session, seq) VALUES (?1, ?2, ?3)",
-                params![message.content, id, messages],
-            )?;
-        }
-        let title_update = if begins_turn && messages == 0 { Some(title_of(&message.content)) } else { None };
-        tx.execute(
-            "UPDATE sessions SET messages = ?2, turns = ?3, updated = ?4, title = COALESCE(?5, title) WHERE id = ?1",
-            params![id, messages + 1, turn, at, title_update],
-        )?;
-        tx.execute("DELETE FROM drafts WHERE session = ?1", [id])?;
-        tx.commit()?;
-        Ok(messages)
+        self.write(|db| append_in(db, id, message, begins_turn))
     }
 
     /// Merges these fields into what the faces show with a message (`details`): each named field takes the place of
     /// one of the same name, a null one is taken away. A message that is not there is left alone.
     pub fn merge_details(&self, id: &str, seq: i64, fields: &serde_json::Map<String, serde_json::Value>) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
-        let was: Option<Option<String>> = tx
-            .query_row("SELECT details FROM messages WHERE session = ?1 AND seq = ?2", params![id, seq], |r| r.get(0))
-            .optional()?;
-        let Some(was) = was else { return Ok(()) };
-        let mut all = was
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-        for (k, v) in fields {
-            if v.is_null() {
-                all.remove(k);
-            } else {
-                all.insert(k.clone(), v.clone());
+        self.write(|tx| {
+            let was: Option<Option<String>> = tx
+                .query_row("SELECT details FROM messages WHERE session = ?1 AND seq = ?2", params![id, seq], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            let Some(was) = was else { return Ok(()) };
+            let mut all = was
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            for (k, v) in fields {
+                if v.is_null() {
+                    all.remove(k);
+                } else {
+                    all.insert(k.clone(), v.clone());
+                }
             }
-        }
-        let text = (!all.is_empty()).then(|| serde_json::Value::Object(all).to_string());
-        tx.execute("UPDATE messages SET details = ?3 WHERE session = ?1 AND seq = ?2", params![id, seq, text])?;
-        tx.commit()?;
-        Ok(())
+            let text = (!all.is_empty()).then(|| serde_json::Value::Object(all).to_string());
+            tx.execute("UPDATE messages SET details = ?3 WHERE session = ?1 AND seq = ?2", params![id, seq, text])?;
+            Ok(())
+        })
     }
 
     /// What the faces show with the messages from `from` on, by their places: only those that have any.
@@ -474,7 +492,7 @@ impl Store {
     }
 
     pub fn set_model(&self, id: &str, model: &str, mode: &str) -> Result<()> {
-        self.db.execute("UPDATE sessions SET model = ?2, mode = ?3 WHERE id = ?1", params![id, model, mode])?;
+        self.exec("UPDATE sessions SET model = ?2, mode = ?3 WHERE id = ?1", params![id, model, mode])?;
         Ok(())
     }
 
@@ -524,7 +542,7 @@ impl Store {
 
     /// A compaction: the model reads `summary` in place of messages up to `through`. Every message stays.
     pub fn compact(&self, id: &str, through: i64, summary: &str) -> Result<()> {
-        self.db.execute(
+        self.exec(
             "INSERT OR REPLACE INTO compactions (session, through, summary, at) VALUES (?1, ?2, ?3, ?4)",
             params![id, through, summary, now()],
         )?;
@@ -539,50 +557,50 @@ impl Store {
     /// sends each to Arena (once, to its own chat), so the fork never sends them, and none shares the chat (the
     /// person was offered to share the other one). A rating changed in the fork is the fork's, sent to its chat.
     pub fn fork(&self, id: &str, before: Option<i64>) -> Result<String> {
-        let s = self.summary(id)?;
-        let cut = before.unwrap_or(s.messages).clamp(0, s.messages);
-        let new = self.create(&s.folder, &s.model, &s.mode)?;
-        let tx = self.db.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO messages (session, seq, turn, role, body, at, details, usage, rating) SELECT ?2, seq, turn, role, body, at, details, usage, rating FROM messages WHERE session = ?1 AND seq < ?3",
-            params![id, new, cut],
-        )?;
-        let rated: Vec<(i64, String)> = {
-            let mut q = tx.prepare("SELECT seq, rating FROM messages WHERE session = ?1 AND rating IS NOT NULL")?;
-            q.query_map([&new], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
-        };
-        for (seq, rating) in rated {
-            let mut r: serde_json::Value = serde_json::from_str(&rating)?;
-            r["share"] = serde_json::Value::Bool(false);
+        self.write(|tx| {
+            let s = self.summary(id)?;
+            let cut = before.unwrap_or(s.messages).clamp(0, s.messages);
+            let new = insert_session(tx, &s.folder, &s.model, &s.mode)?;
             tx.execute(
-                "UPDATE messages SET rating = ?3, rating_sent = ?3, rating_inherited = 1 WHERE session = ?1 AND seq = ?2",
-                params![new, seq, r.to_string()],
+                "INSERT INTO messages (session, seq, turn, role, body, at, details, usage, rating) SELECT ?2, seq, turn, role, body, at, details, usage, rating FROM messages WHERE session = ?1 AND seq < ?3",
+                params![id, new, cut],
             )?;
-        }
-        tx.execute(
-            "INSERT INTO messages_text (text, session, seq) SELECT text, ?2, seq FROM messages_text WHERE session = ?1 AND seq < ?3",
-            params![id, new, cut],
-        )?;
-        tx.execute(
-            "INSERT INTO compactions (session, through, summary, at) SELECT ?2, through, summary, at FROM compactions WHERE session = ?1 AND through < ?3",
-            params![id, new, cut],
-        )?;
-        tx.execute(
-            "INSERT INTO results (session, id, text, len, hash) SELECT ?2, id, text, len, hash FROM results WHERE session = ?1",
-            params![id, new],
-        )?;
-        let turns: i64 =
-            tx.query_row("SELECT COALESCE(MAX(turn), 0) FROM messages WHERE session = ?1", [&new], |r| r.get(0))?;
-        let whole = cut == s.messages;
-        tx.execute(
-            "UPDATE sessions SET messages = ?2, turns = ?3, title = ?4, parent = ?5, parent_seq = ?6,
-               plan = CASE WHEN ?7 THEN (SELECT plan FROM sessions WHERE id = ?5) END, plan_sent = 0,
-               goals = CASE WHEN ?7 THEN (SELECT goals FROM sessions WHERE id = ?5) END, goals_sent = 0
-             WHERE id = ?1",
-            params![new, cut, turns, s.title, id, cut, whole],
-        )?;
-        tx.commit()?;
-        Ok(new)
+            let rated: Vec<(i64, String)> = {
+                let mut q = tx.prepare("SELECT seq, rating FROM messages WHERE session = ?1 AND rating IS NOT NULL")?;
+                q.query_map([&new], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+            };
+            for (seq, rating) in rated {
+                let mut r: serde_json::Value = serde_json::from_str(&rating)?;
+                r["share"] = serde_json::Value::Bool(false);
+                tx.execute(
+                    "UPDATE messages SET rating = ?3, rating_sent = ?3, rating_inherited = 1 WHERE session = ?1 AND seq = ?2",
+                    params![new, seq, r.to_string()],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO messages_text (text, session, seq) SELECT text, ?2, seq FROM messages_text WHERE session = ?1 AND seq < ?3",
+                params![id, new, cut],
+            )?;
+            tx.execute(
+                "INSERT INTO compactions (session, through, summary, at) SELECT ?2, through, summary, at FROM compactions WHERE session = ?1 AND through < ?3",
+                params![id, new, cut],
+            )?;
+            tx.execute(
+                "INSERT INTO results (session, id, text, len, hash) SELECT ?2, id, text, len, hash FROM results WHERE session = ?1",
+                params![id, new],
+            )?;
+            let turns: i64 =
+                tx.query_row("SELECT COALESCE(MAX(turn), 0) FROM messages WHERE session = ?1", [&new], |r| r.get(0))?;
+            let whole = cut == s.messages;
+            tx.execute(
+                "UPDATE sessions SET messages = ?2, turns = ?3, title = ?4, parent = ?5, parent_seq = ?6,
+                   plan = CASE WHEN ?7 THEN (SELECT plan FROM sessions WHERE id = ?5) END, plan_sent = 0,
+                   goals = CASE WHEN ?7 THEN (SELECT goals FROM sessions WHERE id = ?5) END, goals_sent = 0
+                 WHERE id = ?1",
+                params![new, cut, turns, s.title, id, cut, whole],
+            )?;
+            Ok(new)
+        })
     }
 
     /// What the turn just ended used (`{prompt, cached, completion, ms, tools_ms?, wait_ms?, model, cost?}`), kept on
@@ -590,7 +608,7 @@ impl Store {
     /// again after a reload. Whether it was kept: a turn the model said nothing in (stopped at once) has no message of
     /// the model's to keep it on.
     pub fn set_usage(&self, id: &str, request: i64, usage: &serde_json::Value) -> Result<bool> {
-        let changed = self.db.execute(
+        let changed = self.exec(
             "UPDATE messages SET usage = ?3 WHERE session = ?1 AND seq = (SELECT MAX(seq) FROM messages
                WHERE session = ?1 AND role = 'assistant' AND seq > ?2)",
             params![id, request, usage.to_string()],
@@ -616,7 +634,7 @@ impl Store {
     /// back), shown again after a reload. Only a message of the model's takes one.
     /// A fork's rating changed is its own from then on.
     pub fn set_rating(&self, id: &str, seq: i64, rating: Option<&serde_json::Value>) -> Result<()> {
-        self.db.execute(
+        self.exec(
             "UPDATE messages SET rating = ?3, rating_inherited = CASE WHEN rating IS ?3 THEN rating_inherited END
                WHERE session = ?1 AND seq = ?2 AND role = 'assistant'",
             params![id, seq, rating.map(|r| r.to_string())],
@@ -635,19 +653,19 @@ impl Store {
         (from, to): (i64, Option<i64>),
         rating: Option<&serde_json::Value>,
     ) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
-        tx.execute(
-            "UPDATE messages SET rating = NULL, rating_inherited = NULL
-               WHERE session = ?1 AND seq >= ?2 AND seq < ?3 AND seq != ?4 AND rating IS NOT NULL",
-            params![id, from, to.unwrap_or(i64::MAX), seq],
-        )?;
-        tx.execute(
-            "UPDATE messages SET rating = ?3, rating_inherited = CASE WHEN rating IS ?3 THEN rating_inherited END
-               WHERE session = ?1 AND seq = ?2 AND role = 'assistant'",
-            params![id, seq, rating.map(|r| r.to_string())],
-        )?;
-        tx.commit()?;
-        Ok(())
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE messages SET rating = NULL, rating_inherited = NULL
+                   WHERE session = ?1 AND seq >= ?2 AND seq < ?3 AND seq != ?4 AND rating IS NOT NULL",
+                params![id, from, to.unwrap_or(i64::MAX), seq],
+            )?;
+            tx.execute(
+                "UPDATE messages SET rating = ?3, rating_inherited = CASE WHEN rating IS ?3 THEN rating_inherited END
+                   WHERE session = ?1 AND seq = ?2 AND role = 'assistant'",
+                params![id, seq, rating.map(|r| r.to_string())],
+            )?;
+            Ok(())
+        })
     }
 
     /// The model's last message from `from` to before `to` (none: to the end): where the answer to a question
@@ -695,7 +713,7 @@ impl Store {
     /// What Arena has now of the rating of the answer kept as message `seq`: the rating sent (none: none there). A
     /// rating changed while it was sent differs from it, and is sent next.
     pub fn rating_sent(&self, id: &str, seq: i64, sent: Option<&serde_json::Value>) -> Result<()> {
-        self.db.execute(
+        self.exec(
             "UPDATE messages SET rating_sent = ?3 WHERE session = ?1 AND seq = ?2",
             params![id, seq, sent.map(|r| r.to_string())],
         )?;
@@ -730,26 +748,26 @@ impl Store {
 
     /// The session cut back to before message `seq` (a rewind): later messages and compactions go.
     pub fn truncate(&self, id: &str, seq: i64) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
-        let sent: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM messages WHERE session = ?1 AND seq >= ?2 AND arena IS NOT NULL",
-            params![id, seq],
-            |r| r.get(0),
-        )?;
-        if sent > 0 {
-            tx.execute("UPDATE sessions SET chat_branch = 1 WHERE id = ?1", [id])?;
-        }
-        tx.execute("DELETE FROM messages WHERE session = ?1 AND seq >= ?2", params![id, seq])?;
-        tx.execute("DELETE FROM messages_text WHERE session = ?1 AND seq >= ?2", params![id, seq])?;
-        tx.execute("DELETE FROM compactions WHERE session = ?1 AND through >= ?2", params![id, seq])?;
-        let turns: i64 =
-            tx.query_row("SELECT COALESCE(MAX(turn), 0) FROM messages WHERE session = ?1", [id], |r| r.get(0))?;
-        tx.execute(
-            "UPDATE sessions SET messages = ?2, turns = ?3, updated = ?4 WHERE id = ?1",
-            params![id, seq, turns, now()],
-        )?;
-        tx.commit()?;
-        Ok(())
+        self.write(|tx| {
+            let sent: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM messages WHERE session = ?1 AND seq >= ?2 AND arena IS NOT NULL",
+                params![id, seq],
+                |r| r.get(0),
+            )?;
+            if sent > 0 {
+                tx.execute("UPDATE sessions SET chat_branch = 1 WHERE id = ?1", [id])?;
+            }
+            tx.execute("DELETE FROM messages WHERE session = ?1 AND seq >= ?2", params![id, seq])?;
+            tx.execute("DELETE FROM messages_text WHERE session = ?1 AND seq >= ?2", params![id, seq])?;
+            tx.execute("DELETE FROM compactions WHERE session = ?1 AND through >= ?2", params![id, seq])?;
+            let turns: i64 =
+                tx.query_row("SELECT COALESCE(MAX(turn), 0) FROM messages WHERE session = ?1", [id], |r| r.get(0))?;
+            tx.execute(
+                "UPDATE sessions SET messages = ?2, turns = ?3, updated = ?4 WHERE id = ?1",
+                params![id, seq, turns, now()],
+            )?;
+            Ok(())
+        })
     }
 
     /// A tool result kept aside (`r1`, `r2`…), for `read_result`. The same text kept again keeps its name, so a pass
@@ -757,21 +775,23 @@ impl Store {
     /// is read to be compared.
     pub fn keep_result(&self, id: &str, text: &str) -> Result<String> {
         let (len, hash) = (text.len() as i64, text_hash(text));
-        let mut same =
-            self.db.prepare_cached("SELECT id, text FROM results WHERE session = ?1 AND len = ?2 AND hash = ?3")?;
-        let mut rows = same.query(params![id, len, hash])?;
-        while let Some(r) = rows.next()? {
-            if r.get_ref(1)?.as_str().is_ok_and(|t| t == text) {
-                return Ok(r.get(0)?);
+        self.write(|db| {
+            let mut same =
+                db.prepare_cached("SELECT id, text FROM results WHERE session = ?1 AND len = ?2 AND hash = ?3")?;
+            let mut rows = same.query(params![id, len, hash])?;
+            while let Some(r) = rows.next()? {
+                if r.get_ref(1)?.as_str().is_ok_and(|t| t == text) {
+                    return Ok(r.get(0)?);
+                }
             }
-        }
-        let n: i64 = self.db.query_row("SELECT COUNT(*) FROM results WHERE session = ?1", [id], |r| r.get(0))?;
-        let rid = format!("r{}", n + 1);
-        self.db.execute(
-            "INSERT INTO results (session, id, text, len, hash) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, rid, text, len, hash],
-        )?;
-        Ok(rid)
+            let n: i64 = db.query_row("SELECT COUNT(*) FROM results WHERE session = ?1", [id], |r| r.get(0))?;
+            let rid = format!("r{}", n + 1);
+            db.execute(
+                "INSERT INTO results (session, id, text, len, hash) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, rid, text, len, hash],
+            )?;
+            Ok(rid)
+        })
     }
 
     /// The length in bytes of the result kept as `rid`, when the session keeps one by that name: what tells a handle
@@ -797,7 +817,7 @@ impl Store {
 
     /// The answer being written, kept every few seconds; a crash leaves it to be recovered.
     pub fn draft(&self, id: &str, content: &str, reasoning: &str) -> Result<()> {
-        self.db.execute(
+        self.exec(
             "INSERT OR REPLACE INTO drafts (session, content, reasoning, at) VALUES (?1, ?2, ?3, ?4)",
             params![id, content, reasoning, now()],
         )?;
@@ -806,15 +826,18 @@ impl Store {
 
     /// A draft left by a run that ended before its answer did, appended as the answer it got to.
     pub fn recover_draft(&self, id: &str) -> Result<Option<Message>> {
-        let d: Option<(String, String)> = self
-            .db
-            .query_row("SELECT content, reasoning FROM drafts WHERE session = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?;
-        let Some((content, reasoning)) = d else { return Ok(None) };
-        let mut m = Message::assistant(format!("{content}\n\n(Code Arena closed before this answer ended.)"));
-        m.reasoning = (!reasoning.is_empty()).then_some(reasoning);
-        self.append(id, &m, false)?;
-        Ok(Some(m))
+        self.write(|db| {
+            let d: Option<(String, String)> = db
+                .query_row("SELECT content, reasoning FROM drafts WHERE session = ?1", [id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()?;
+            let Some((content, reasoning)) = d else { return Ok(None) };
+            let mut m = Message::assistant(format!("{content}\n\n(Code Arena closed before this answer ended.)"));
+            m.reasoning = (!reasoning.is_empty()).then_some(reasoning);
+            append_in(db, id, &m, false)?;
+            Ok(Some(m))
+        })
     }
 
     /// Where the session stands with its chat in Arena.
@@ -834,35 +857,38 @@ impl Store {
 
     /// The session is kept with this chat from now on.
     pub fn link_chat(&self, id: &str, chat: &str) -> Result<()> {
-        self.db.execute("UPDATE sessions SET chat = ?2, chat_off = 0 WHERE id = ?1", params![id, chat])?;
+        self.exec("UPDATE sessions SET chat = ?2, chat_off = 0 WHERE id = ?1", params![id, chat])?;
         Ok(())
     }
 
     /// Kept apart from Arena (or with it again).
     pub fn set_chat_off(&self, id: &str, off: bool) -> Result<()> {
-        self.db.execute("UPDATE sessions SET chat_off = ?2 WHERE id = ?1", params![id, off as i64])?;
+        self.exec("UPDATE sessions SET chat_off = ?2 WHERE id = ?1", params![id, off as i64])?;
         Ok(())
     }
 
     /// The chat is gone (deleted in Arena): what the session sent there is forgotten, so it goes again to a new one,
     /// its ratings too (a fork's taken ratings were never sent there, and are not sent).
     pub fn forget_chat(&self, id: &str) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
-        tx.execute("UPDATE sessions SET chat = NULL, chat_stamp = NULL, chat_branch = 0 WHERE id = ?1", [id])?;
-        tx.execute("UPDATE messages SET arena = NULL WHERE session = ?1", [id])?;
-        tx.execute("UPDATE messages SET rating_sent = NULL WHERE session = ?1 AND rating_inherited IS NOT 1", [id])?;
-        tx.execute("UPDATE compactions SET sent = 0 WHERE session = ?1", [id])?;
-        tx.commit()?;
-        Ok(())
+        self.write(|tx| {
+            tx.execute("UPDATE sessions SET chat = NULL, chat_stamp = NULL, chat_branch = 0 WHERE id = ?1", [id])?;
+            tx.execute("UPDATE messages SET arena = NULL WHERE session = ?1", [id])?;
+            tx.execute(
+                "UPDATE messages SET rating_sent = NULL WHERE session = ?1 AND rating_inherited IS NOT 1",
+                [id],
+            )?;
+            tx.execute("UPDATE compactions SET sent = 0 WHERE session = ?1", [id])?;
+            Ok(())
+        })
     }
 
     pub fn set_chat_stamp(&self, id: &str, stamp: Option<&str>) -> Result<()> {
-        self.db.execute("UPDATE sessions SET chat_stamp = ?2 WHERE id = ?1", params![id, stamp])?;
+        self.exec("UPDATE sessions SET chat_stamp = ?2 WHERE id = ?1", params![id, stamp])?;
         Ok(())
     }
 
     pub fn set_chat_branch(&self, id: &str, branch: bool) -> Result<()> {
-        self.db.execute("UPDATE sessions SET chat_branch = ?2 WHERE id = ?1", params![id, branch as i64])?;
+        self.exec("UPDATE sessions SET chat_branch = ?2 WHERE id = ?1", params![id, branch as i64])?;
         Ok(())
     }
 
@@ -936,20 +962,22 @@ impl Store {
 
     /// Arena took these messages: each place with its id there. What the session sends next follows them.
     pub fn mark_sent(&self, id: &str, sent: &[(i64, String)]) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
-        for (seq, arena) in sent {
-            tx.execute("UPDATE messages SET arena = ?3 WHERE session = ?1 AND seq = ?2", params![id, seq, arena])?;
-        }
-        tx.execute("UPDATE sessions SET chat_branch = 0 WHERE id = ?1", [id])?;
-        tx.commit()?;
-        Ok(())
+        self.write(|tx| {
+            for (seq, arena) in sent {
+                tx.execute("UPDATE messages SET arena = ?3 WHERE session = ?1 AND seq = ?2", params![id, seq, arena])?;
+            }
+            tx.execute("UPDATE sessions SET chat_branch = 0 WHERE id = ?1", [id])?;
+            Ok(())
+        })
     }
 
     /// A message the web added, kept with its id there: the next turn's model reads it.
     pub fn append_from_arena(&self, id: &str, message: &Message, arena: &str, begins_turn: bool) -> Result<i64> {
-        let seq = self.append(id, message, begins_turn)?;
-        self.db.execute("UPDATE messages SET arena = ?3 WHERE session = ?1 AND seq = ?2", params![id, seq, arena])?;
-        Ok(seq)
+        self.write(|db| {
+            let seq = append_in(db, id, message, begins_turn)?;
+            db.execute("UPDATE messages SET arena = ?3 WHERE session = ?1 AND seq = ?2", params![id, seq, arena])?;
+            Ok(seq)
+        })
     }
 
     /// The last summary Arena does not have, once Arena has the message it covers up to.
@@ -967,8 +995,7 @@ impl Store {
 
     /// Arena has the summary up to `through` (and every one before it).
     pub fn summary_sent(&self, id: &str, through: i64) -> Result<()> {
-        self.db
-            .execute("UPDATE compactions SET sent = 1 WHERE session = ?1 AND through <= ?2", params![id, through])?;
+        self.exec("UPDATE compactions SET sent = 1 WHERE session = ?1 AND through <= ?2", params![id, through])?;
         Ok(())
     }
 
@@ -982,7 +1009,7 @@ impl Store {
 
     /// A summary the web's compaction wrote, kept as Arena has it already.
     pub fn compact_from_arena(&self, id: &str, through: i64, summary: &str) -> Result<()> {
-        self.db.execute(
+        self.exec(
             "INSERT OR REPLACE INTO compactions (session, through, summary, at, sent) VALUES (?1, ?2, ?3, ?4, 1)",
             params![id, through, summary, now()],
         )?;
@@ -992,7 +1019,7 @@ impl Store {
     /// The session's working plan changed (JSON; none: cleared): kept, and to be sent to Arena. A plan carried on
     /// elsewhere and changed here again is this session's own once more.
     pub fn set_plan(&self, id: &str, plan: Option<&str>) -> Result<()> {
-        self.db.execute(
+        self.exec(
             "UPDATE sessions SET plan = ?2, plan_sent = 0, plan_taken_by = NULL, updated = ?3 WHERE id = ?1",
             params![id, plan, now()],
         )?;
@@ -1013,13 +1040,13 @@ impl Store {
 
     pub fn plan_sent(&self, id: &str, plan: Option<&str>) -> Result<()> {
         // Only the plan that went: one changed meanwhile goes too.
-        self.db.execute("UPDATE sessions SET plan_sent = 1 WHERE id = ?1 AND plan IS ?2", params![id, plan])?;
+        self.exec("UPDATE sessions SET plan_sent = 1 WHERE id = ?1 AND plan IS ?2", params![id, plan])?;
         Ok(())
     }
 
     /// The session's goals changed (JSON; none: cleared): kept, and to be sent to Arena.
     pub fn set_goals(&self, id: &str, goals: Option<&str>) -> Result<()> {
-        self.db.execute("UPDATE sessions SET goals = ?2, goals_sent = 0 WHERE id = ?1", params![id, goals])?;
+        self.exec("UPDATE sessions SET goals = ?2, goals_sent = 0 WHERE id = ?1", params![id, goals])?;
         Ok(())
     }
 
@@ -1035,7 +1062,7 @@ impl Store {
     }
 
     pub fn goals_sent(&self, id: &str, goals: Option<&str>) -> Result<()> {
-        self.db.execute("UPDATE sessions SET goals_sent = 1 WHERE id = ?1 AND goals IS ?2", params![id, goals])?;
+        self.exec("UPDATE sessions SET goals_sent = 1 WHERE id = ?1 AND goals IS ?2", params![id, goals])?;
         Ok(())
     }
 
@@ -1054,17 +1081,19 @@ impl Store {
 
     /// The session is open in the process `by` (none: no longer): the process lets go of any other it held.
     pub fn hold(&self, id: &str, by: Option<&str>) -> Result<()> {
-        if let Some(b) = by {
-            self.db.execute("UPDATE sessions SET held = NULL WHERE held = ?1 AND id <> ?2", params![b, id])?;
-        }
-        self.db.execute("UPDATE sessions SET held = ?2 WHERE id = ?1", params![id, by])?;
-        Ok(())
+        self.write(|db| {
+            if let Some(b) = by {
+                db.execute("UPDATE sessions SET held = NULL WHERE held = ?1 AND id <> ?2", params![b, id])?;
+            }
+            db.execute("UPDATE sessions SET held = ?2 WHERE id = ?1", params![id, by])?;
+            Ok(())
+        })
     }
 
     /// The process `by` let go of the session (it ended, or moved to another): no longer held, unless another holds
     /// it by now.
     pub fn let_go(&self, id: &str, by: &str) -> Result<()> {
-        self.db.execute("UPDATE sessions SET held = NULL WHERE id = ?1 AND held = ?2", params![id, by])?;
+        self.exec("UPDATE sessions SET held = NULL WHERE id = ?1 AND held = ?2", params![id, by])?;
         Ok(())
     }
 
@@ -1078,14 +1107,14 @@ impl Store {
     }
 
     pub fn set_plan_left_off(&self, id: &str, from: &str) -> Result<()> {
-        self.db.execute("UPDATE sessions SET plan_left_off = ?2 WHERE id = ?1", params![id, from])?;
+        self.exec("UPDATE sessions SET plan_left_off = ?2 WHERE id = ?1", params![id, from])?;
         Ok(())
     }
 
     /// The plan session `from` left was carried on by session `by`: it is no longer offered as left (its row keeps
     /// it, for `from` resumed).
     pub fn plan_taken(&self, from: &str, by: &str) -> Result<()> {
-        self.db.execute("UPDATE sessions SET plan_taken_by = ?2 WHERE id = ?1", params![from, by])?;
+        self.exec("UPDATE sessions SET plan_taken_by = ?2 WHERE id = ?1", params![from, by])?;
         Ok(())
     }
 
@@ -1147,6 +1176,48 @@ pub enum Scope<'a> {
     Own(&'a str),
     /// Every session of the folder but this one.
     Others(&'a str),
+}
+
+/// `Store::append`, inside a write transaction.
+fn append_in(tx: &Connection, id: &str, message: &Message, begins_turn: bool) -> Result<i64> {
+    let (messages, turns): (i64, i64) = tx
+        .query_row("SELECT messages, turns FROM sessions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?
+        .ok_or_else(|| SessionError::NotFound(id.to_string()))?;
+    let turn = if begins_turn { turns + 1 } else { turns.max(1) };
+    let role = serde_json::to_value(message.role)?.as_str().unwrap_or("user").to_string();
+    let body = serde_json::to_string(message)?;
+    let at = now();
+    tx.execute(
+        "INSERT INTO messages (session, seq, turn, role, body, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, messages, turn, role, body, at],
+    )?;
+    if !message.content.is_empty() {
+        tx.execute(
+            "INSERT INTO messages_text (text, session, seq) VALUES (?1, ?2, ?3)",
+            params![message.content, id, messages],
+        )?;
+    }
+    let title_update = if begins_turn && messages == 0 { Some(title_of(&message.content)) } else { None };
+    tx.execute(
+        "UPDATE sessions SET messages = ?2, turns = ?3, updated = ?4, title = COALESCE(?5, title) WHERE id = ?1",
+        params![id, messages + 1, turn, at, title_update],
+    )?;
+    tx.execute("DELETE FROM drafts WHERE session = ?1", [id])?;
+    Ok(messages)
+}
+
+/// A new session's row; its id.
+fn insert_session(db: &Connection, folder: &str, model: &str, mode: &str) -> Result<String> {
+    let t = chrono::Local::now();
+    let id =
+        format!("{}-{:06x}", t.format("%Y%m%d-%H%M%S"), (t.timestamp_subsec_nanos() ^ std::process::id()) & 0xff_ffff);
+    let at = now();
+    db.execute(
+        "INSERT INTO sessions (id, folder, model, mode, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+        params![id, folder, model, mode, at],
+    )?;
+    Ok(id)
 }
 
 fn row_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<Summary> {
@@ -1393,6 +1464,108 @@ mod tests {
             // Upgraded once: a second backfill would take the rating at 3, its share taken off, for the fork's own.
             let s = Store::open(path).expect("opened after");
             the_fork_keeps_its_parents_ratings(&s, &id, &fork);
+        }
+    }
+
+    /// Set by the busy handler a test gives a connection: that connection waits for another's lock.
+    static WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    #[test]
+    fn a_write_waits_for_another_process_that_commits_meanwhile_instead_of_saying_the_database_is_locked() {
+        use std::sync::atomic::Ordering;
+        let d = tempfile::tempdir().expect("temp");
+        let path = d.path().join("sessions.db");
+        let s = Store::open(&path).expect("open");
+        let id = s.create("/p", "m", "ask").expect("session");
+        s.db.busy_handler(Some(|_| {
+            WAITS.store(true, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            true
+        }))
+        .expect("handler");
+        // Another process in the middle of a write.
+        let other = Connection::open(&path).expect("other");
+        other.execute_batch("BEGIN IMMEDIATE; UPDATE sessions SET title = 'theirs';").expect("its write");
+        let append = std::thread::spawn(move || s.append(&id, &Message::user("mine"), true).map_err(|e| e.to_string()));
+        while !WAITS.load(Ordering::SeqCst) && !append.is_finished() {
+            std::thread::yield_now();
+        }
+        other.execute_batch("COMMIT;").expect("commit");
+        let appended = append.join().expect("joined");
+        assert_eq!(appended, Ok(0));
+    }
+
+    #[test]
+    fn a_busy_store_is_tried_again_a_few_times_and_nothing_else_is() {
+        let failed = |code| SessionError::Sql(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None));
+        let mut calls = 0;
+        let done = retried(|| {
+            calls += 1;
+            if calls < 3 { Err(failed(rusqlite::ffi::SQLITE_BUSY)) } else { Ok(calls) }
+        });
+        assert_eq!(done.expect("passes"), 3);
+        for (code, tries) in [(rusqlite::ffi::SQLITE_LOCKED, 1 + BUSY_TRIES), (rusqlite::ffi::SQLITE_CONSTRAINT, 1)] {
+            let mut calls = 0;
+            let done: Result<()> = retried(|| {
+                calls += 1;
+                Err(failed(code))
+            });
+            assert!(done.is_err());
+            assert_eq!(calls, tries, "code {code}");
+        }
+    }
+
+    #[test]
+    fn two_connections_writing_one_session_at_once_lose_nothing() {
+        const EACH: usize = 150;
+        let d = tempfile::tempdir().expect("temp");
+        let path = d.path().join("sessions.db");
+        let id = Store::open(&path).expect("open").create("/p", "m", "ask").expect("session");
+        let at_once = std::sync::Barrier::new(2);
+        let (at_once, path, id) = (&at_once, &path, id.as_str());
+        let failed: Vec<String> = std::thread::scope(|t| {
+            let both = [0, 1].map(|who| {
+                t.spawn(move || {
+                    let s = Store::open(path).expect("open");
+                    at_once.wait();
+                    let mut failed = Vec::new();
+                    for n in 0..EACH {
+                        let text = format!("{who} {n}");
+                        if let Err(e) = s.append(id, &Message::user(&text), false) {
+                            failed.push(format!("append: {e}"));
+                        }
+                        if let Err(e) = s.keep_result(id, &text) {
+                            failed.push(format!("keep_result: {e}"));
+                        }
+                    }
+                    failed
+                })
+            });
+            both.into_iter().flat_map(|h| h.join().expect("joined")).collect()
+        });
+        assert_eq!(failed, Vec::<String>::new());
+        let s = Store::open(path).expect("open");
+        assert_eq!(s.summary(id).expect("summary").messages, 2 * EACH as i64);
+        assert!(s.result(id, &format!("r{}", 2 * EACH)).expect("last result").is_some());
+    }
+
+    #[test]
+    fn two_processes_making_a_new_store_at_once_both_open_it() {
+        for round in 0..16 {
+            let d = tempfile::tempdir().expect("temp");
+            let path = d.path().join("sessions.db");
+            let at_once = std::sync::Barrier::new(2);
+            let (at_once, path) = (&at_once, &path);
+            let opened: Vec<std::result::Result<(), String>> = std::thread::scope(|t| {
+                let both = [(); 2].map(|_| {
+                    t.spawn(move || {
+                        at_once.wait();
+                        Store::open(path).map(drop).map_err(|e| e.to_string())
+                    })
+                });
+                both.map(|h| h.join().expect("opened")).into()
+            });
+            assert_eq!(opened, [Ok(()), Ok(())], "round {round}");
         }
     }
 
