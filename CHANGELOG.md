@@ -3,8 +3,9 @@
 One `##` per release, newest first. Under it, only the sections that release has. Each release's
 full notes are also in its annotated tag (`git tag -n99 v0.5.0`) and on its GitHub release.
 
-Before 1.0 the product's own formats may change between versions; compatibility with Farzan Arena
-servers from 8.0 on is kept throughout.
+Up to 0.9 the product's own formats could change between versions. From 1.0 on, the settings, session
+and memory formats and the command line are kept from one version to the next, and a change that breaks one
+is listed under Breaking changes. Compatibility with Farzan Arena servers from 8.0 on is kept throughout.
 
 Sections used:
 
@@ -13,6 +14,33 @@ Sections used:
 - `:bug:` **Bugs fixed**
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
+
+## v1.0.0 (2026-12-07)
+
+The agent's memory, context and tool calls, brought to the level of the best coding harnesses: edits that land, a context that is sized from the room the window leaves, a memory that does not wait on a server, and calls that a weaker model gets wrong are recovered. 1.0 also ends the "formats may change before 1.0" promise: from here the formats are kept.
+
+### :rocket: Epics and highlights
+
+- **Edits that land.** `edit_file` forgives pasted line numbers and whitespace slips when exactly one place fits, names the nearest lines when nothing does, answers in one line, and takes several edits in one call, applied together or not at all. `write_file` replaces a file only once it was read whole, and `edit_file` says when the file changed since it was read.
+- **What is wrong in the file, in the result of the write.** JSON, Python and JavaScript files are checked as they are written; in the IDE the language server's errors for the file come back with the result.
+- **A context sized from its window.** Compaction, the kept tail, tool results and @-mentions are sized from the room above the fixed prefix, not from fixed numbers. Used results are condensed only under pressure, a turn's older results are cleared before any summary, a summary extends the request that was cached and takes a resumption shape, and a summary that follows another is merged into it.
+- **Memory that does not wait.** A session starts from the cached note within 2 seconds instead of waiting on Arena, recall runs only when it can help and returns ranked sections of `.remember/`, writes survive an Arena outage, and session search ranks by relevance. After a turn that taught something, one short background request keeps it in `.remember/` and says so ("Remembered: …").
+- **Calls a model gets wrong are recovered.** A tool call written as text (`<tool_call>`, `<function=…>`, bare JSON) is run when its markup ends the answer; a quote inside a code argument stays in its string; a call that cannot be parsed is shown where it went wrong.
+
+### :sparkles: New features & Enhancements
+
+- A built-in read-only `explore` sub-agent; sub-agents that may change the folder work one at a time, and every sub-agent has a step limit after which it is made to report. A sub-agent waiting for its turn can be stopped.
+- Chat requests are tried again after 408, 429, 5xx and overloads, with `Retry-After`, doubling waits and jitter. A direct provider's models get the window they are known to have. Anthropic requests carry rolling cache marks.
+- Repeated calls are seen over a window, in three levels, the last of which takes the tools away and asks for an answer; at the end of a turn a check of written code is asked for when tests were not run.
+- The skills note lists the built-in skills by name on one line, the seven `vm_*` tools are offered through `load_tools` instead of sent in every request, and the system prompt has rules for tool choice, fixing a fault and what to report. Plan mode has a note of its own.
+- Instruction files take 8% of a window under 128K, cut on a line with a note to read the rest; every folder from the root down is read. `/init` writes `ARENA.md` and starts the project's memory from the manifests.
+- `grep` groups lines by file and takes `output`, `limit` and `literal`.
+- The quality gate has a t11 suite of nine tasks (edit drift, several edits, diagnostics, memory), per-run metrics, a first-request byte pin and a memory eval.
+
+### :boom: Breaking changes & Deprecations
+
+- `write_file` refuses to replace a file that has content unless it was read whole in the session; appends, new files and empty files are exempt.
+- The first request is about 100 bytes larger for `edit_file` and `grep`, and about 16% smaller in tokens on the T10 tasks of the quality gate.
 
 ## v0.9.0 (2026-12-06)
 
