@@ -334,6 +334,8 @@ impl Gateway {
         loop {
             match self.stream_once(&url, &auth, &body, &names, sink).await {
                 Err(Attempt::Busy { message, again }) => {
+                    // It answered: an outage after this one is waited for anew.
+                    away = None;
                     let since = *waiting_since.get_or_insert_with(tokio::time::Instant::now);
                     if since.elapsed() >= LINE_WAIT {
                         return Err(LlmError::Refused(message));
@@ -474,8 +476,12 @@ impl Gateway {
         let res = match tokio::time::timeout(self.stall, send).await {
             Err(_) => return Err(Attempt::Fail(LlmError::Stalled(self.stall.as_secs()))),
             Ok(Err(e)) if e.is_connect() => {
-                let why = format!("the gateway could not be reached ({})", ca_net::explain(&e));
-                return Err(Attempt::Retry { why, after: None, outage: true });
+                let net = ca_net::explain(&e);
+                // A certificate not trusted or a name that does not resolve is not an outage: the tries alone, so
+                // that a wrong address or a missing --ca is not waited on for minutes.
+                let outage = !matches!(net, ca_net::NetError::Certificate { .. } | ca_net::NetError::Resolve { .. });
+                let why = format!("the gateway could not be reached ({net})");
+                return Err(Attempt::Retry { why, after: None, outage });
             }
             Ok(Err(e)) => return Err(Attempt::Fail(LlmError::Net(ca_net::explain(&e)))),
             Ok(Ok(r)) => r,
@@ -1397,6 +1403,35 @@ mod tests {
             assert!(e.ends_with("and still after 5 tries"), "{status}: {e}");
             assert_eq!(slept.lock().expect("slept").len(), 5);
         }
+    }
+
+    #[tokio::test]
+    async fn a_name_that_does_not_resolve_is_not_waited_on() {
+        let (mut g, slept) = unwaiting("http://gateway.invalid");
+        g.outage_wait = Duration::from_secs(600);
+        let e = g.complete(&ask(), &mut Quiet).await.expect_err("no such name").to_string();
+        assert!(e.contains("does not resolve") && e.ends_with("and still after 5 tries"), "{e}");
+        assert_eq!(slept.lock().expect("slept").len(), 5);
+    }
+
+    #[tokio::test]
+    async fn an_outage_after_a_wait_in_the_line_is_waited_for_anew() {
+        let server = MockServer::start().await;
+        let busy = ResponseTemplate::new(429)
+            .set_body_json(serde_json::json!({"error": {"message": "m is busy. Try again in 1 seconds."}}));
+        for (answer, times) in [(ResponseTemplate::new(503), 5), (busy, 1), (ResponseTemplate::new(503), 2)] {
+            Mock::given(method("POST")).respond_with(answer).up_to_n_times(times).mount(&server).await;
+        }
+        let body = sse(&[r#"{"choices":[{"delta":{"content":"back"},"finish_reason":"stop"}]}"#, "[DONE]"]);
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&server)
+            .await;
+        let (mut g, _slept) = unwaiting(&server.uri());
+        // The five waits before the line take 62 s of it or more: the two after it would not both fit in the rest.
+        g.outage_wait = Duration::from_secs(100);
+        let c = g.complete(&ask(), &mut Quiet).await.expect("back");
+        assert_eq!(c.message.content, "back");
     }
 
     /// Ends the wait the moment it is said.
