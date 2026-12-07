@@ -114,6 +114,7 @@ pub fn agent(
         window,
         aside: Some(Box::new(Kept::default())),
         notes: vec![],
+        opening: vec![],
         plain_summary: None,
         streamed: Default::default(),
         tags: vec![],

@@ -96,7 +96,8 @@ fn http(name: &str, url: &str) -> Server {
 /// Connects the servers as a session does, waiting for each.
 async fn joined(servers: Vec<Server>) -> (Vec<Joined>, mpsc::UnboundedReceiver<Joined>, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("dir");
-    let (first, later) = start(Arc::new(servers), vec![], Duration::from_secs(20), 0, dir.path().join("media")).await;
+    let (first, later) =
+        start(Arc::new(servers), vec![], Duration::from_secs(20), 0, dir.path().join("media"), None).await;
     (first, later, dir)
 }
 
@@ -471,4 +472,43 @@ done
     assert_eq!(echo.run(json!({}), &ctx).await.text, "done");
     let written = std::fs::read_to_string(&calls).expect("calls");
     assert_eq!(written.lines().collect::<Vec<_>>(), vec!["hang", "echo"]);
+}
+
+/// A note shortened where there is no room even for one name still reads as sentences, and cuts on characters.
+#[test]
+fn a_short_note_with_no_room_for_a_name_counts_the_tools() {
+    let room = Room { chars: 0, keep: Arc::new(|_| Some("r7".to_string())) };
+    let listed: Vec<Arc<dyn Tool>> = ca_tools::builtin();
+    let n = listed.len();
+    let said = "é".repeat(4_000);
+    let note = within(said.clone(), Some(&room), "(Code Arena: entrepôt joined.", Some(&said), &listed);
+    assert!(note.contains(&format!("joined. {n} of its tools are listed")), "{note}");
+    assert!(note.contains("\"id\":\"r7\"") && !note.contains("joined.,"), "{note}");
+}
+
+/// A short note keeps to its room, whatever the room, once there is any beside its first and last sentence.
+#[test]
+fn a_short_note_keeps_to_its_room() {
+    let listed: Vec<Arc<dyn Tool>> = ca_tools::builtin();
+    let said = "Ask the warehouse first. ".repeat(400);
+    for chars in 300..1_500 {
+        let room = Room { chars, keep: Arc::new(|_| Some("r7".to_string())) };
+        let note = within(said.clone(), Some(&room), "(Code Arena: stock joined.", Some(&said), &listed);
+        assert!(note.chars().count() <= chars, "{chars}: {} characters: {note}", note.chars().count());
+    }
+}
+
+/// A change's note cut short still says which tools are gone and which changed.
+#[test]
+fn a_short_note_of_a_change_names_what_was_taken_away_and_changed() {
+    let s = http("stock", "http://127.0.0.1:9");
+    let change = Change {
+        added: vec![],
+        removed: vec!["count".into(), "move".into()],
+        changed: (0..50).map(|i| format!("shelf_{i}")).collect(),
+    };
+    let head = change_head(&s, &change, 120);
+    assert!(head.contains("Taken away (a call to one fails now): mcp__stock__count, mcp__stock__move."), "{head}");
+    assert!(head.contains("Changed: mcp__stock__shelf_0, ") && head.contains(" more."), "{head}");
+    assert!(head.chars().count() < 400, "{head}");
 }

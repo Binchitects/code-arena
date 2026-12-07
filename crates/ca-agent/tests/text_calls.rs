@@ -72,6 +72,7 @@ async fn run(answers: Vec<&str>) -> (ca_agent::TurnOutcome, Vec<Value>) {
         window: Window::new(Some(131_000), Some(32_768), Some(80), 25),
         aside: None,
         notes: vec![],
+        opening: vec![],
         plain_summary: None,
         streamed: Default::default(),
         tags: vec![],

@@ -313,6 +313,9 @@ pub struct Agent {
     pub aside: Option<Box<dyn Aside>>,
     /// Which history entries are Code Arena's own notes (read by the model, not kept in the session).
     pub notes: Vec<bool>,
+    /// The notes of the session's start (the browser's, each server's): said again after a compaction, which would
+    /// leave the model without them.
+    pub opening: Vec<String>,
     /// The note that holds the model's last summary (its place in the history), and the same note as a plain summary
     /// that quotes none of the model's words: put in its place where Arena's safeguards refuse the request that
     /// carries it.
@@ -369,9 +372,15 @@ pub struct Joined {
     pub deferred: Vec<Arc<dyn Tool>>,
     /// Code Arena's note for the model: the server's instructions, the tools it may load.
     pub note: Option<String>,
+    /// The note says what changed since the server joined: read once, not said again after a compaction.
+    pub changed: bool,
 }
 
 const LOAD_TOOLS: &str = "load_tools";
+
+/// The most of the window the opening notes may take when said again, in percent: twice what a small window gives
+/// the servers' notes, so those sized at the start are left as they are.
+const OPENING_PERCENT: usize = 16;
 
 /// The most characters of names `load_tools` says: past them, the rest are left to Code Arena's notes.
 const MOST_LISTED: usize = 2000;
@@ -470,9 +479,12 @@ impl Agent {
             counts.push(j.tools.len() + j.deferred.len());
             self.tools.extend(j.tools);
             self.deferred.extend(j.deferred);
-            if let Some(n) = j.note {
-                // A note of Code Arena's: the model reads it; the session does not keep it (it is said again next time).
-                self.note(n);
+            // A note of Code Arena's: the model reads it; the session does not keep it (it is said again next time).
+            match j.note {
+                // A server may change its tools many times: those notes are not piled up to be said again.
+                Some(n) if j.changed => self.note(n),
+                Some(n) => self.opening_note(n),
+                None => {}
             }
         }
         counts
@@ -830,8 +842,9 @@ impl Agent {
         {
             return false;
         }
-        if let (Some(tool), Some(key)) =
-            (self.tools.iter().find(|t| t.def().name.ends_with("change_impact")).cloned(), self.repo_key.clone())
+        // A small window lists the servers' tools rather than sending them whole: found there too.
+        let impact = self.tools.iter().chain(&self.deferred).find(|t| t.def().name.ends_with("change_impact"));
+        if let (Some(tool), Some(key)) = (impact.cloned(), self.repo_key.clone())
             && let Some((_, repo)) = key.split_once('/')
         {
             let mut looked = 0;
@@ -1162,13 +1175,17 @@ impl Agent {
 
     /// The characters of the recent part a compaction keeps whole, with `stays` tokens of the history kept before
     /// the summary. In a small window, no more than leaves the request at [`COMPACTED_TO`] percent of the threshold
-    /// with the prefix, the longest summary and the plan that goes with it.
+    /// with the prefix, the longest summary, the plan that goes with it and the opening notes said again after it.
     fn tail_chars(&self, stays: u64) -> usize {
         let b = self.budgets();
         let mut kept = b.kept;
         if self.window.size < HEADROOM_UNDER {
             // The summary note's heading too.
-            let beside = self.prefix_tokens() + stays + b.summary + self.window.tokens(self.plan_text().len() + 120);
+            let beside = self.prefix_tokens()
+                + stays
+                + b.summary
+                + self.window.tokens(self.plan_text().len() + 120)
+                + self.window.tokens(self.opening_chars());
             kept = kept.min(self.compacted_to().saturating_sub(beside));
         }
         (kept as f64 * self.window.chars_per_token) as usize
@@ -1455,7 +1472,9 @@ impl Agent {
                 return Ok(earlier);
             }
             let from = (0..self.history.len()).rev().find(|&i| self.is_persons(i)).unwrap_or(0);
-            let stays = self.window.tokens(self.history.iter().take(from + 1).map(context::message_chars).sum());
+            // The opening notes are counted apart, wherever they stand.
+            let before = (0..self.history.len().min(from + 1)).filter(|&i| !self.is_opening(i));
+            let stays = self.window.tokens(before.map(|i| context::message_chars(&self.history[i])).sum());
             let steps_chars = self.tail_chars(stays);
             // A summary just made rewrote the history: what was sent no longer stands at the same places.
             let sent = sent.filter(|_| earlier.is_none());
@@ -1465,7 +1484,7 @@ impl Agent {
         // kept, or the system prompt and the tools, keep passing. Any other note (a `!` command's output, a hook's)
         // is summarized as a message is. When the window refused a request, the earlier summary is summarized
         // shorter still.
-        let only_summaries = (0..kept_from).all(|i| self.is_summary(i));
+        let only_summaries = (0..kept_from).all(|i| self.is_summary(i) || self.is_opening(i));
         if kept_from == 0 || only_summaries && !force {
             return Ok(None);
         }
@@ -1543,6 +1562,7 @@ impl Agent {
         self.note(format!("{EARLIER_PART} is summarized here; every message is kept.)\n\n{summary}{plan_text}"));
         self.plain_summary =
             plain.map(|p| (0, format!("{EARLIER_PART} is summarized here; every message is kept.)\n\n{p}{plan_text}")));
+        self.say_opening_again(&kept);
         self.history.extend(kept);
         self.notes.extend(kept_notes);
         events.notice(&format!("Compacted: the model now reads about {} tokens.", self.context_used()));
@@ -1621,11 +1641,12 @@ impl Agent {
                 .find(|&i| self.history[i].role == ca_llm::Role::Assistant)
                 .unwrap_or(self.history.len());
         }
-        if keep_from <= from + 2 {
+        if keep_from <= from + 2 || (from + 1..keep_from).all(|i| self.is_summary(i) || self.is_opening(i)) {
             return Ok(None);
         }
         events.notice("Compacting this turn's earlier steps: the work so far is summarized, your message kept.");
         let older: Vec<Message> = self.history[from + 1..keep_from].to_vec();
+        let older_notes = self.notes[from + 1..keep_from].to_vec();
         let allowed = self.budgets().summary;
         // The request that extends the one last sent: the history up to the steps kept (the notes before the
         // person's message too), as it was sent. Where the window refuses that, or refused the last request: the
@@ -1648,13 +1669,13 @@ impl Agent {
         let model_wrote = matches!(tried, Ok(Some(_)));
         let body = match tried {
             Ok(Some(text)) => self.words_within(&text, allowed, &lists),
-            Ok(None) | Err(_) => self.carried_summary(&older, &vec![false; older.len()], allowed, &lists),
+            Ok(None) | Err(_) => self.carried_summary(&older, &older_notes, allowed, &lists),
         };
         let summary = format!("{body}{lists}");
         // What stands in the summary's place where the safeguards refuse it: only what the person's messages and the
         // calls say, none of the model's words but its last answer. Not needed where the summary is that already.
         let plain = (model_wrote || !earlier_summaries(&older).is_empty()).then(|| {
-            let text = fallback_summary(&older, &vec![false; older.len()]);
+            let text = fallback_summary(&older, &older_notes);
             format!("{}{lists}", self.words_within(&text, allowed, &lists))
         });
         // Kept with the session too, so that a session taken up again reads the summary, not the whole turn. What the
@@ -1708,6 +1729,7 @@ impl Agent {
         self.note(format!("{STEPS_PART}; every step is kept.)\n\n{summary}{plan_text}"));
         self.plain_summary =
             plain.map(|p| (self.history.len() - 1, format!("{STEPS_PART}; every step is kept.)\n\n{p}{plan_text}")));
+        self.say_opening_again(&kept);
         self.history.extend(kept);
         self.notes.extend(kept_notes);
         events.notice(&format!("Compacted: the model now reads about {} tokens.", self.context_used()));
@@ -2304,6 +2326,63 @@ impl Agent {
         self.notes.push(true);
     }
 
+    /// A note of the session's start: read now, and again after each compaction that takes it out.
+    pub fn opening_note(&mut self, text: String) {
+        self.opening.push(text.clone());
+        self.note(text);
+    }
+
+    fn is_opening(&self, i: usize) -> bool {
+        self.notes.get(i).copied().unwrap_or(false) && self.opening.contains(&self.history[i].content)
+    }
+
+    /// The most characters the opening notes may take of the window when said again.
+    fn opening_cap(&self) -> usize {
+        (self.window.size as f64 * self.window.chars_per_token) as usize * OPENING_PERCENT / 100
+    }
+
+    /// The characters the opening notes take once said again.
+    fn opening_chars(&self) -> usize {
+        self.opening.iter().map(|n| n.chars().count()).sum::<usize>().min(self.opening_cap())
+    }
+
+    /// The opening notes that a compaction took out, said again after its summary (`kept` follows them). Where they
+    /// are now past their share of the window (it was not said at the start, or is smaller since), each is cut to it,
+    /// the whole kept aside: said whole they would fill the window again after every compaction.
+    fn say_opening_again(&mut self, kept: &[Message]) {
+        let cap = self.opening_cap();
+        let all: usize = self.opening.iter().map(|n| n.chars().count()).sum();
+        let share = cap / self.opening.len().max(1);
+        for i in 0..self.opening.len() {
+            let mut n = self.opening[i].clone();
+            if self.history.iter().chain(kept).any(|m| m.content == n) {
+                continue;
+            }
+            if all > cap && n.chars().count() > share {
+                let rest = match self.handle_for(&n).0 {
+                    Some(h) => format!(" read_result {{\"id\":\"{h}\"}} reads the whole note."),
+                    None => String::new(),
+                };
+                let end = format!("\n(Cut for this window.{rest})");
+                n = crate::instructions::cut_at_boundary(&n, share.saturating_sub(end.chars().count())) + &end;
+                self.opening[i].clone_from(&n);
+            }
+            self.note(n);
+        }
+    }
+
+    /// The history was read again from the session's store (a rewind, the web's messages), which keeps no notes:
+    /// the opening ones are put back where they were, at its start or after its summary.
+    pub fn restore_opening(&mut self) {
+        self.sync_notes();
+        let at = usize::from(!self.history.is_empty() && self.is_summary(0));
+        let rest = self.history.split_off(at);
+        let rest_notes = self.notes.split_off(at);
+        self.say_opening_again(&rest);
+        self.history.extend(rest);
+        self.notes.extend(rest_notes);
+    }
+
     /// History given whole (a resumed session) has no flags yet: its entries are the session's.
     fn sync_notes(&mut self) {
         if self.notes.len() < self.history.len() {
@@ -2550,6 +2629,7 @@ mod tests {
             window: Window::new(Some(45_720), Some(4_096), Some(80), 25),
             aside: None,
             notes: vec![],
+            opening: vec![],
             plain_summary: None,
             streamed: Streamed::default(),
             tags: vec![],
@@ -3936,6 +4016,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_proposed_plan_is_grounded_and_read_again_once() {
+        grounded_and_read_again(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_plan_is_grounded_by_a_change_impact_that_is_only_listed() {
+        grounded_and_read_again(true).await;
+    }
+
+    async fn grounded_and_read_again(listed: bool) {
         let plan = r#"{"title":"Pay","steps":[{"title":"Change parse","symbols":["parse_amount"]}]}"#;
         let call = |args: &str| {
             let ev = serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "p1", "function": {"name": "plan", "arguments": args}}]}, "finish_reason": "tool_calls"}]});
@@ -3953,7 +4042,7 @@ mod tests {
         .await;
         a.second_reading = true;
         a.repo_key = Some("gitlab.corp/payments/api".into());
-        a.tools.push(Arc::new(Impact));
+        if listed { &mut a.deferred } else { &mut a.tools }.push(Arc::new(Impact));
         let out = a.turn("change how amounts parse", &mut Quiet).await.expect("turn");
         assert!(out.answer.ends_with("Noted: I would add a check."), "{}", out.answer);
         let p = a.ctx.plan.get();

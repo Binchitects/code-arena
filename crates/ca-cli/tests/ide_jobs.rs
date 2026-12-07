@@ -62,6 +62,11 @@ async fn ide(home: &Path, folder: &Path, gateway: &str) -> (Kill, Page) {
     (child, page)
 }
 
+thread_local! {
+    /// The messages passed over, for [`event`] (the test runs on one thread).
+    static PASSED: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// The next message that is the one waited for; the others are passed over.
 async fn until(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
     loop {
@@ -75,7 +80,16 @@ async fn until(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
             if is(&v) {
                 return v;
             }
+            PASSED.with_borrow_mut(|p| p.push(v));
         }
+    }
+}
+
+/// What happens of itself, said once: it may have come before the reply that was waited for first.
+async fn event(page: &mut Page, is: impl Fn(&Value) -> bool) -> Value {
+    match PASSED.with_borrow(|p| p.iter().find(|v| is(v)).cloned()) {
+        Some(v) => v,
+        None => until(page, is).await,
     }
 }
 
@@ -165,7 +179,7 @@ async fn stop(page: &mut Page, id: &str) -> Value {
 
 /// Waits for the task's `agent` event that says it is `status`.
 async fn task_is(page: &mut Page, id: &str, status: &str) {
-    until(page, |v| v["type"] == "agent" && v["id"] == id && v["status"] == status).await;
+    event(page, |v| v["type"] == "agent" && v["id"] == id && v["status"] == status).await;
 }
 
 #[tokio::test]
@@ -258,10 +272,10 @@ async fn every_kind_of_job_is_listed_once_stopped_by_its_own_store_and_told_apar
     // Each stop goes to its own store, and the list then says so.
     let said = stop(page, shell["id"].as_str().expect("id")).await;
     assert!(said["error"].is_null(), "{said}");
-    until(page, |v| v["type"] == "tasks" && v["jobs"][0]["status"] == "stopped").await;
+    event(page, |v| v["type"] == "tasks" && v["jobs"][0]["status"] == "stopped").await;
     let said = stop(page, "task:serve").await;
     assert!(said["error"].is_null(), "{said}");
-    until(page, |v| v["type"] == "task_ended" && v["label"] == "serve").await;
+    event(page, |v| v["type"] == "task_ended" && v["label"] == "serve").await;
     let said = stop(page, the(&all, "sub-agent", "Hold the drafts").0["id"].as_str().expect("id")).await;
     assert!(said["error"].is_null(), "{said}");
     task_is(page, &stopped, "stopped").await;
@@ -317,6 +331,7 @@ async fn every_kind_of_job_is_listed_once_stopped_by_its_own_store_and_told_apar
 /// The jobs a new IDE lists on the same data, the four ends of the person's tasks told apart in it, once the
 /// session they were begun in is taken up again and another task is begun there.
 async fn jobs_after(home: &Path, root: &Path, gateway: &str, session: &str) {
+    PASSED.with_borrow_mut(Vec::clear);
     let (_child, mut page) = ide(home, root, gateway).await;
     let page = &mut page;
     until(page, |v| v["type"] == "state").await;

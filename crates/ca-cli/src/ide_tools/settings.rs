@@ -180,6 +180,8 @@ pub fn apply(sh: &Shared, p: &mut Prepared) {
     let s = settle(lists, &levels, &groups_off, &p.assistant_off, &was_off, &locked);
     p.agent.policy.approvals = s.approvals;
     p.tools_off = s.off.into_iter().collect();
+    // A small window holds back what was just given back, as it does the rest.
+    crate::session::fit_tool_set(&mut p.agent, &mut p.held);
     // The sub-agents start from the tools and the policy as they are now.
     crate::session::refresh_crew(p, p.ui);
 }

@@ -23,6 +23,16 @@ const CHARS_PER_TOKEN: f64 = 3.5;
 /// The most characters of the note that says a file was cut, kept out of its share.
 const NOTE_CHARS: usize = 160;
 
+/// Below this window (tokens) a session starts with less: only the core tools go whole, and the notes of the
+/// servers are short.
+pub const SMALL_WINDOW: u64 = 40_000;
+
+/// What the servers' opening notes may take together in a window of `window` tokens, in characters (none: no
+/// limit, from [`SMALL_WINDOW`] on): the share the instruction files have.
+pub fn notes_budget(window: u64) -> Option<usize> {
+    budget(window).filter(|_| window < SMALL_WINDOW)
+}
+
 /// One file of instructions, as read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instruction {
@@ -190,7 +200,7 @@ fn fit(files: &mut [Instruction], window: u64) {
 }
 
 /// The first `n` characters of `text`, back to the last blank line or else the last line end in their second half.
-fn cut_at_boundary(text: &str, n: usize) -> String {
+pub fn cut_at_boundary(text: &str, n: usize) -> String {
     let Some((end, _)) = text.char_indices().nth(n) else { return text.to_string() };
     let head = &text[..end];
     let half = head.char_indices().nth(n / 2).map_or(0, |(b, _)| b);
