@@ -287,6 +287,15 @@ async fn with_server(window: u64, more: Value) -> Value {
     first_request_with(Some(settings)).await
 }
 
+fn tool_names(body: &Value) -> Vec<String> {
+    body["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap_or("?").to_string())
+        .collect()
+}
+
 /// The note of the server's joining, as the request holds it.
 fn server_note(body: &Value) -> String {
     body["messages"]
@@ -312,11 +321,73 @@ fn sizes(what: &str, body: &Value) {
     );
 }
 
+/// The tools of a first request where the window is large, in order, as they were before small windows got fewer.
+const WIDE_TOOLS: &[&str] = &[
+    "read_file",
+    "write_file",
+    "edit_file",
+    "list_dir",
+    "glob",
+    "grep",
+    "run_shell",
+    "command_output",
+    "stop_command",
+    "git",
+    "plan",
+    "code_search",
+    "code_symbol",
+    "code_outline",
+    "read_result",
+    "session_search",
+    "session_read",
+    "search_sessions",
+    "skill",
+    "remember_project",
+    "skill_save",
+    "remember",
+    "recall",
+    "search_history",
+    "open_chat",
+    "checklist_check",
+    "goal_check",
+    "task",
+    "run_steps",
+    "run_code",
+    "load_tools",
+];
+
+const CORE: &[&str] = &[
+    "read_file",
+    "write_file",
+    "edit_file",
+    "list_dir",
+    "glob",
+    "grep",
+    "run_shell",
+    "command_output",
+    "stop_command",
+    "plan",
+    "read_result",
+    "skill",
+    "task",
+    "load_tools",
+];
+
 #[tokio::test]
-async fn a_small_window_gets_a_short_note_of_a_server() {
+async fn a_small_window_gets_the_core_tools_and_short_notes() {
     let body = with_server(16_384, json!({})).await;
     sizes("16K", &body);
+    println!("16K tools: {:?}", tool_names(&body));
     assert_ne!(body["tool_choice"], "none", "no summary before the first answer");
+    let mut names = tool_names(&body);
+    names.sort();
+    let mut core: Vec<String> = CORE.iter().map(|s| s.to_string()).collect();
+    core.sort();
+    assert_eq!(names, core);
+    let load = body["tools"].as_array().expect("tools").last().expect("load_tools").to_string();
+    for listed in ["git", "skill_save", "remember_project", "run_code", "vm_list"] {
+        assert!(load.contains(listed), "{listed} in {load}");
+    }
     let note = server_note(&body);
     // 8% of 16,384 tokens at 3.5 characters a token.
     assert!(note.chars().count() <= 4_587, "{} characters", note.chars().count());
@@ -330,6 +401,8 @@ async fn a_small_window_gets_a_short_note_of_a_server() {
 async fn a_large_window_gets_what_it_did_before() {
     let body = with_server(131_072, json!({})).await;
     sizes("131K", &body);
+    println!("131K tools: {:?}", tool_names(&body));
+    assert_eq!(tool_names(&body), WIDE_TOOLS);
     let lines: String = (1..=MCP_TOOLS)
         .map(|i| format!("- mcp__stock__stock_tool_{i:02}: Moves the stock of shelf {i} from one warehouse to another, counts what is left there, and says exactly what was moved.\n"))
         .collect();
@@ -338,4 +411,13 @@ async fn a_large_window_gets_what_it_did_before() {
         mcp_instructions().trim()
     );
     assert_eq!(server_note(&body), want);
+}
+
+#[tokio::test]
+async fn on_demand_chars_of_zero_keeps_every_tool_in_a_small_window() {
+    let body = with_server(16_384, json!({"tools.onDemandChars": 0})).await;
+    let names = tool_names(&body);
+    for t in ["git", "skill_save", "run_code", "mcp__stock__stock_tool_40"] {
+        assert!(names.iter().any(|n| n == t), "{t} in {names:?}");
+    }
 }

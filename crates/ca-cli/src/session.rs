@@ -1,6 +1,7 @@
 //! What `-p` and the chat share: the folder, the project's settings and `.code-arena/`, the model, the agent, and
 //! the session it is kept in.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -64,6 +65,8 @@ pub struct Prepared {
     pub assistant_off: Vec<String>,
     /// The tools turned off by their own settings (Configure Tools), by name: back when turned on.
     pub tools_off: Vec<String>,
+    /// The tools a small window holds back.
+    pub held: Held,
     /// The chat in Arena this session is kept with, when there is an Arena to keep it with.
     pub sync: Option<Arc<ca_sync::ChatSync>>,
     /// What went on in the background (the chat's sync), said at the next prompt.
@@ -220,6 +223,38 @@ fn defer_vm_tools(agent: &mut Agent) {
 
 const VM_TOOLS: &[&str] = &["vm_list", "vm_power", "vm_snapshot", "vm_screenshot", "vm_run", "vm_copy", "vm_test"];
 
+/// The tools a small window is sent whole ([`instructions::SMALL_WINDOW`]); the others are listed in `load_tools`'
+/// roster and loaded by name. Beside reading, writing and running: `read_result` (what is cleared from a small window
+/// is read with it), `skill` (the system prompt names skills for it) and `task` (the prompt names it for searches).
+const CORE_TOOLS: &[&str] = &[
+    "read_file",
+    "write_file",
+    "edit_file",
+    "list_dir",
+    "glob",
+    "grep",
+    "run_shell",
+    "command_output",
+    "stop_command",
+    "plan",
+    "read_result",
+    "skill",
+    "task",
+];
+
+/// The tools a small window has taken out of the requests.
+#[derive(Debug, Default)]
+pub struct Held {
+    /// The person keeps every tool whole (`tools.onDemandChars` is 0).
+    pub keep_all: bool,
+    /// Nothing has said the model's window: it is taken as 32,768 to compact by, which is no reason to hold tools back.
+    unsaid: bool,
+    /// Those held back; one the model loaded since stays with those sent.
+    names: BTreeSet<String>,
+    /// The order the tools had, to give back where the window is large again.
+    order: Vec<String>,
+}
+
 /// Whether nothing says `model`'s window: not the list, not the person's setting, not what an engine was found to hold.
 fn window_unsaid(app: &App, model: &str, listed: &[ca_llm::ModelInfo], said: &(u64, String)) -> bool {
     listed.iter().find(|m| m.id == model).and_then(|m| m.context).is_none()
@@ -232,6 +267,42 @@ fn window_unsaid(app: &App, model: &str, listed: &[ca_llm::ModelInfo], said: &(u
 fn told_window(agent: &Agent, unsaid: bool) -> u64 {
     let taken = ca_agent::Window::new(None, None, None, 25).size;
     if unsaid && agent.window.size == taken { u64::MAX } else { agent.window.size }
+}
+
+/// The tools sent whole, as the window is now: in a small one the core ones (and `run_code` where the servers' tools
+/// are only its functions), the others listed first, so that `load_tools` names Code Arena's own; in a large one
+/// again all that this held back, in their order. One the model loaded is left as it is.
+fn fit_tool_set(agent: &mut Agent, held: &mut Held) {
+    let name = |t: &Arc<dyn ca_tools::Tool>| t.def().name;
+    if !held.keep_all && told_window(agent, held.unsaid) < instructions::SMALL_WINDOW {
+        let as_code = agent.tool_mode == ca_agent::code_mode::ToolMode::Code;
+        for n in agent.tools.iter().map(name) {
+            if !held.order.contains(&n) {
+                held.order.push(n);
+            }
+        }
+        let (mut hold, send): (Vec<_>, Vec<_>) = std::mem::take(&mut agent.tools).into_iter().partition(|t| {
+            let n = name(t);
+            !(CORE_TOOLS.contains(&n.as_str())
+                || as_code && n == ca_agent::code_mode::RUN_CODE
+                || held.names.contains(&n))
+        });
+        agent.tools = send;
+        held.names.extend(hold.iter().map(name));
+        hold.append(&mut agent.deferred);
+        agent.deferred = hold;
+    } else if !held.names.is_empty() {
+        let (back, listed): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut agent.deferred).into_iter().partition(|t| held.names.contains(&name(t)));
+        agent.deferred = listed;
+        agent.tools.extend(back);
+        agent.tools.sort_by_cached_key(|t| {
+            let n = name(t);
+            held.order.iter().position(|o| *o == n).unwrap_or(usize::MAX)
+        });
+        held.names.clear();
+        held.order.clear();
+    }
 }
 
 /// The window for `model`, as the list describes it and the settings say (when it compacts: as the person set it
@@ -306,7 +377,9 @@ pub fn take_account(app: &App, p: &mut Prepared, account: &Account) -> bool {
     let (window, said) = window_for(app, &p.agent.gateway, &p.agent.model, &p.listed, account.compact_at);
     p.agent.window = window;
     p.agent.window.chars_per_token = learned;
+    p.held.unsaid = window_unsaid(app, &p.agent.model, &p.listed, &said);
     p.window_said = said;
+    fit_tool_set(&mut p.agent, &mut p.held);
     // The sub-agents (background tasks, loops) take the model, the gateway and the window at once, not at the next
     // message.
     refresh_crew(p, p.ui);
@@ -476,6 +549,8 @@ pub fn settings_changed(
             rt.spawn(async move { b.shut().await });
         }
     }
+    // Which tools a small window is sent holds from the next turn.
+    p.held.keep_all = app.settings.integer(&schema::TOOL_CHARS) == 0;
     // Whether runs are safe holds from the next call, their limits from the next safe interpreter.
     safe_code(&mut p.agent, app);
     (!said.is_empty()).then(|| said.join(" "))
@@ -624,6 +699,7 @@ fn tell_plan_kept(agent: &mut Agent) {
 
 /// Before a turn: what the web added comes in (said, and read again by the model), and the chat is held.
 pub async fn begin_turn(p: &mut Prepared, ui: crate::ui::Ui, words: &str) {
+    fit_tool_set(&mut p.agent, &mut p.held);
     tell_plan_kept(&mut p.agent);
     refresh_crew(p, ui);
     let Some(sync) = p.sync.clone() else { return };
@@ -1782,12 +1858,14 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let servers: crate::servers::Servers = Arc::new(configured);
     let wait = if o.interactive { app.settings.integer(&schema::SERVER_WAIT).max(0) as u64 } else { 25 };
     let on_demand = app.settings.integer(&schema::TOOL_CHARS).max(0) as usize;
-    // In a small window each server's note keeps to its share of it.
+    // In a small window every server's tools are listed, and its note keeps to its share of the window.
+    let keep_all = on_demand == 0;
     let unsaid = window_unsaid(app, &agent.model, &listed, &window_said);
     // The notes are sized from the window as said: an unsaid one keeps them whole.
     let notes_room = Some(told_window(&agent, unsaid))
         .filter(|w| *w < instructions::SMALL_WINDOW)
         .and_then(instructions::notes_budget);
+    let on_demand = if notes_room.is_some() && !keep_all { 1 } else { on_demand };
     let room = notes_room.map(|all| {
         let (store, id) = (store.clone(), session.clone());
         crate::servers::Room {
@@ -1825,6 +1903,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         _hold: Hold::take(&store, &session),
         assistant_off: vec![],
         tools_off: vec![],
+        held: Held { keep_all, unsaid, ..Held::default() },
         window_said,
         listed,
         defaulted,
@@ -1850,6 +1929,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     };
     // Each tool's own settings (Configure Tools): off, how it asks, what the model is told of it.
     crate::ide_tools::settings::first(&mut prepared, &app.paths, &ws_root);
+    fit_tool_set(&mut prepared.agent, &mut prepared.held);
     refresh_crew(&mut prepared, ui);
     // SessionStart: what the person's hooks say goes to the model first.
     if prepared.agent.hooks.has("SessionStart") {
@@ -1988,6 +2068,35 @@ pub fn rewind_to(p: &mut Prepared, n: usize, code: bool, chat: bool) -> anyhow::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_window_holds_back_all_but_the_core_tools_and_a_large_one_gives_them_back() {
+        let dir = tempfile::tempdir().expect("temp");
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let window = ca_agent::Window::new(Some(16_384), None, Some(80), 25);
+        let mut agent = kept_agent("http://127.0.0.1:9", &store, "s", dir.path(), window);
+        let names = |v: &[Arc<dyn ca_tools::Tool>]| v.iter().map(|t| t.def().name).collect::<Vec<_>>();
+        let before = names(&agent.tools);
+        let mut held = Held::default();
+        fit_tool_set(&mut agent, &mut held);
+        assert!(names(&agent.tools).iter().all(|n| CORE_TOOLS.contains(&n.as_str())), "{:?}", names(&agent.tools));
+        assert!(names(&agent.deferred).contains(&"git".to_string()));
+        // Loaded by the model: it stays with those sent, at the next turn too.
+        let at = agent.deferred.iter().position(|t| t.def().name == "git").expect("git");
+        let git = agent.deferred.remove(at);
+        agent.tools.push(git);
+        fit_tool_set(&mut agent, &mut held);
+        assert_eq!(names(&agent.tools).last().map(String::as_str), Some("git"));
+        // A larger window: all again, as they were.
+        agent.window = ca_agent::Window::new(Some(131_072), None, Some(80), 25);
+        fit_tool_set(&mut agent, &mut held);
+        assert_eq!(names(&agent.tools), before);
+        assert!(agent.deferred.is_empty());
+        // Kept whole by the person.
+        agent.window = ca_agent::Window::new(Some(16_384), None, Some(80), 25);
+        fit_tool_set(&mut agent, &mut Held { keep_all: true, ..Held::default() });
+        assert_eq!(names(&agent.tools), before);
+    }
 
     /// The gate's lever (`scripts/quality/gate.py`): an `engine-windows.json` entry for a model, made with the
     /// window the list says, still shortens the window when the list says it from the known-windows table.

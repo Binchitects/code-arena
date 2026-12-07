@@ -346,7 +346,7 @@ pub static TOOL_CHARS: Setting = Setting {
     key: "tools.onDemandChars",
     kind: Kind::Integer { min: 0, max: 10_000_000 },
     default: "6000",
-    description: "Past this many characters of the servers' tool definitions, only the tools loaded go whole in each request; the others are listed for the model to load with load_tools. 0 sends them whole always.",
+    description: "Past this many characters of the servers' tool definitions, only the tools loaded go whole in each request; the others are listed for the model to load with load_tools. In a window under 40,000 tokens only the core tools go whole and all others are listed. 0 sends every tool whole always.",
     scope: Scope::User,
     env: None,
     section: "Tools",
