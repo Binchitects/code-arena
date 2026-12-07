@@ -2820,7 +2820,9 @@ mod tests {
         agent.tools.push(Arc::new(BigOutput));
         // A window whose threshold is 5K tokens above what the tools and the instructions take: a result of 41 KB is
         // over a tenth of it, so it is kept aside, and the requests are past three fifths of where it compacts, so
-        // used results are condensed, and none is past it.
+        // used results are condensed, and none is past it. Instructions of 30K tokens make the window one whose result
+        // budget holds the whole view, 80 lines of the start and 40 of the end.
+        agent.system.push_str(&"s".repeat(105_000));
         let prefix = agent.context_used();
         agent.window = ca_agent::Window::new(Some((prefix + 5_000) * 100 / 80), Some(256), Some(80), 25);
         agent.turn("one", &mut Quiet).await.expect("turn 1");

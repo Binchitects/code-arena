@@ -333,34 +333,80 @@ const CLEARED_KEPT: &str = " characters) is kept as ";
 const VIEW_GAP: &str = "… ";
 const VIEW_OF: &str = " of ";
 const VIEW_NOT_SHOWN: &str = " lines not shown (";
-const VIEW_KEPT: &str = " characters in all). It is kept as ";
-/// The lines a view shows of a big result's start and of its end.
+const VIEW_ALL: &str = " characters in all";
+const VIEW_FIRST: &str = ", of which the first ";
+const VIEW_LAST: &str = " lines and the last ";
+const VIEW_KEPT: &str = "). It is kept as ";
+/// The most characters the line between a view's start and its end takes, with the newlines around it.
+const VIEW_LINE_CHARS: usize = 340;
+/// The most lines a view shows of a big result's start and of its end.
 const VIEW_HEAD: usize = 80;
 const VIEW_TAIL: usize = 40;
 
 /// What follows a view's end when it lists the lines left out that look like errors.
 const VIEW_ERRORS: &str = "Lines not shown that look like errors, by their numbers:";
 
-/// A big result as the model reads it: its start and its end, and how to read the rest by its handle. With
-/// `errors` (a command's long output), the lines left out that look like errors follow, within a fifth of `most`.
-pub fn aside_view(text: &str, handle: &str, errors: Option<usize>) -> String {
+/// A big result as the model reads it, within `most` characters: its start and its end, and how to read the rest by
+/// its handle. With `errors` (a command's long output), the lines left out that look like errors follow, within a
+/// fifth of `most`. Up to [`VIEW_HEAD`] lines of its start and [`VIEW_TAIL`] of its end where they fit; where they do
+/// not, as many as fit, and the line between them says how many each is.
+pub fn aside_view(text: &str, handle: &str, most: usize, errors: bool) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let head: Vec<&str> = lines.iter().take(VIEW_HEAD).copied().collect();
-    let tail_at = lines.len().saturating_sub(VIEW_TAIL).max(head.len());
-    let tail: Vec<&str> = lines.iter().skip(tail_at).copied().collect();
-    let shown = |v: &[&str]| v.iter().map(|l| l.chars().take(300).collect::<String>()).collect::<Vec<_>>().join("\n");
-    let not_shown = lines.len().saturating_sub(head.len() + tail.len());
+    let head = lines.len().min(VIEW_HEAD);
+    let tail = lines.len().saturating_sub(head).min(VIEW_TAIL);
+    let full = view_of(&lines, text.len(), handle, (head, tail), (300, errors.then_some(most / 5)), false);
+    if full.chars().count() <= most {
+        return full;
+    }
+    // The line between and, for a command, its error lines come first; the start has two thirds of what is left.
+    let errors = errors.then_some(most / 5);
+    let flagged = errors.is_some_and(|b| !ca_tools::text::error_lines(lines.iter().copied(), 1, b).is_empty());
+    let apart = VIEW_LINE_CHARS + if flagged { most / 5 + VIEW_ERRORS.len() + 2 } else { 0 };
+    let room = most.saturating_sub(apart);
+    let cut = (room / 3).clamp(40, 300);
+    let chars = |l: &&str| l.chars().take(cut).count() + 1;
+    let fit = |at: &mut dyn Iterator<Item = &&str>, room: usize| {
+        let (mut n, mut used) = (0, 0);
+        for l in at {
+            if used + chars(l) > room {
+                break;
+            }
+            used += chars(l);
+            n += 1;
+        }
+        (n, used)
+    };
+    let (head, used) = fit(&mut lines.iter().take(VIEW_HEAD), room * 2 / 3);
+    let head = head.max(1).min(lines.len());
+    let (tail, _) = fit(&mut lines[head..].iter().rev().take(VIEW_TAIL), room.saturating_sub(used));
+    let tail = tail.max(1).min(lines.len() - head);
+    view_of(&lines, text.len(), handle, (head, tail), (cut, errors), true)
+}
+
+/// A view of `head` lines of the start and `tail` of the end, each cut at `cut` characters; `counted`: the line
+/// between says how many each is (fewer than [`VIEW_HEAD`] and [`VIEW_TAIL`] where there were that many).
+fn view_of(
+    lines: &[&str],
+    bytes: usize,
+    handle: &str,
+    (head, tail): (usize, usize),
+    (cut, errors): (usize, Option<usize>),
+    counted: bool,
+) -> String {
+    let tail_at = lines.len() - tail;
+    let shown = |v: &[&str]| v.iter().map(|l| l.chars().take(cut).collect::<String>()).collect::<Vec<_>>().join("\n");
+    let not_shown = tail_at - head;
     // Nothing left out (its lines only cut): read on from its first line, whole.
-    let from = if not_shown == 0 { 1 } else { head.len() + 1 };
+    let from = if not_shown == 0 { 1 } else { head + 1 };
+    let counts = if counted { format!("{VIEW_FIRST}{head}{VIEW_LAST}{tail}") } else { String::new() };
     let mut view = format!(
-        "{}\n{VIEW_GAP}{not_shown}{VIEW_OF}{}{VIEW_NOT_SHOWN}{}{VIEW_KEPT}{handle}: read_result {{\"id\":\"{handle}\",\"from\":{from},\"lines\":200}} reads on, and {{\"id\":\"{handle}\",\"find\":\"text\"}} gives the lines that hold some text.\n{}",
-        shown(&head),
+        "{}\n{VIEW_GAP}{not_shown}{VIEW_OF}{}{VIEW_NOT_SHOWN}{bytes}{VIEW_ALL}{counts}{VIEW_KEPT}{handle}: read_result {{\"id\":\"{handle}\",\"from\":{from},\"lines\":200}} reads on, and {{\"id\":\"{handle}\",\"find\":\"text\"}} gives the lines that hold some text.\n{}",
+        shown(&lines[..head]),
         lines.len(),
-        text.len(),
-        shown(&tail)
+        shown(&lines[tail_at..])
     );
-    if let Some(most) = errors {
-        let flagged = ca_tools::text::error_lines(lines[head.len()..tail_at].iter().copied(), head.len() + 1, most / 5);
+    if let Some(budget) = errors {
+        let flagged = ca_tools::text::error_lines(lines[head..tail_at].iter().copied(), head + 1, budget);
         if !flagged.is_empty() {
             view.push_str(&format!("\n{VIEW_ERRORS}\n{}", flagged.join("\n")));
         }
@@ -413,17 +459,23 @@ impl Gap<'_> {
     }
 }
 
-/// A view's gap line, only where [`aside_view`] puts it: after the head, which is the whole result's first lines (all
-/// of them, and then nothing is left out), with the end's lines after it.
+/// A view's gap line, only where [`aside_view`] puts it: after the head, which is the whole result's first lines (as
+/// many as the line says, or else all of them up to [`VIEW_HEAD`]), with the end's lines after it.
 fn view_gap<'a>(lines: &[&'a str]) -> Option<Gap<'a>> {
     lines.iter().take(VIEW_HEAD + 1).enumerate().find_map(|(at, l)| {
         let (left_out, rest) = l.strip_prefix(VIEW_GAP)?.split_once(VIEW_OF)?;
         let (total, rest) = rest.split_once(VIEW_NOT_SHOWN)?;
-        let (bytes, rest) = rest.split_once(VIEW_KEPT)?;
+        let (bytes, rest) = rest.split_once(VIEW_ALL)?;
+        let (counts, rest) = rest.split_once(VIEW_KEPT)?;
         let (left_out, total, bytes) = (number(left_out)?, number(total)?, number(bytes)?);
         // Numbers from a result's text: any size, so none of them may overflow what follows from them.
         let tail = total.checked_sub(at.checked_add(left_out)?)?;
-        let fits = at == total.min(VIEW_HEAD) && tail <= VIEW_TAIL && (left_out == 0 || tail == VIEW_TAIL);
+        let fits = if counts.is_empty() {
+            at == total.min(VIEW_HEAD) && tail <= VIEW_TAIL && (left_out == 0 || tail == VIEW_TAIL)
+        } else {
+            let (head, said) = counts.strip_prefix(VIEW_FIRST)?.split_once(VIEW_LAST)?;
+            at == number(head)? && tail == number(said)? && tail <= VIEW_TAIL
+        };
         fits.then_some(Gap { at, left_out, total, bytes, handle: handle_at(rest, ':')? })
     })
 }
@@ -706,7 +758,7 @@ mod tests {
     fn a_view_condensed_keeps_the_handle_of_the_whole_result_its_line_numbers_and_where_to_read() {
         let whole: String =
             (1..=300).map(|i| format!("out {i}{}\n", if i == 150 { " error: bad" } else { "" })).collect();
-        let view = aside_view(&whole, "r1", None);
+        let view = aside_view(&whole, "r1", 48_000, false);
         assert!(view.contains("\n… 180 of 300 lines not shown ("), "{view}");
         assert_eq!(kept_handle(&view), Some(("r1", Some(whole.len()))));
         // A note after the view (a mended call's) is no line of the result.
@@ -736,28 +788,51 @@ mod tests {
         assert_eq!(cleared(5, None), "(Cleared to make room in the window: this result had 5 characters.)");
         // A view that leaves nothing out (its lines only cut) reads on from its first line, and has no more hints.
         let long: String = (1..=100).map(|i| format!("{i} {}\n", "y".repeat(400))).collect();
-        let view = aside_view(&long, "r2", None);
+        let view = aside_view(&long, "r2", 48_000, false);
         assert!(view.contains("\n… 0 of 100 lines not shown (") && view.contains("\"from\":1,"), "{view}");
         let c = condensed(&view, named(&view), true);
         assert!(c.contains("  100: 100 y") && c.ends_with("reads it again.)"), "{c}");
         let short: String = (1..=20).map(|i| format!("{i} {}\n", "y".repeat(1000))).collect();
-        assert_eq!(kept_handle(&aside_view(&short, "r3", None)), Some(("r3", Some(short.len()))));
+        assert_eq!(kept_handle(&aside_view(&short, "r3", 48_000, false)), Some(("r3", Some(short.len()))));
     }
 
     #[test]
     fn a_commands_view_lists_the_error_lines_it_leaves_out_by_their_numbers() {
         let whole: String =
             (1..=500).map(|i| format!("{}\n", if i == 250 { "error: it broke" } else { "ok" })).collect();
-        let view = aside_view(&whole, "r3", Some(16_000));
+        let view = aside_view(&whole, "r3", 16_000, true);
         assert!(
             view.ends_with("\nLines not shown that look like errors, by their numbers:\n   250: error: it broke"),
             "{view}"
         );
-        assert!(!aside_view(&whole, "r3", None).contains("error"), "only a command's view lists them");
+        assert!(!aside_view(&whole, "r3", 16_000, false).contains("error"), "only a command's view lists them");
         // Condensed, the listed lines keep their own numbers, and the handle stays.
         let c = condensed(&view, named(&view), true);
         assert!(c.contains("\n   250: error: it broke\n") && c.contains("\nLines not shown that look"), "{c}");
         assert!(c.contains("(It is kept whole as r3: read_result {\"id\":\"r3\"} reads it again; its lines 81-460"));
+    }
+
+    #[test]
+    fn a_view_too_long_for_its_budget_shows_fewer_lines_and_says_how_many_where_its_handle_is_read() {
+        let whole: String = (1..=300).map(|i| format!("{i} {}\n", "w".repeat(200))).collect();
+        let view = aside_view(&whole, "r9", 5_733, false);
+        assert!(view.chars().count() <= 5_733, "{}", view.len());
+        let gap = view.lines().find(|l| l.starts_with(VIEW_GAP)).expect("gap");
+        assert_eq!(
+            gap,
+            format!(
+                "… 274 of 300 lines not shown ({} characters in all, of which the first 17 lines and the last 9). It is kept as r9: read_result {{\"id\":\"r9\",\"from\":18,\"lines\":200}} reads on, and {{\"id\":\"r9\",\"find\":\"text\"}} gives the lines that hold some text.",
+                whole.len()
+            )
+        );
+        assert_eq!(kept_handle(&view), Some(("r9", Some(whole.len()))));
+        let c = condensed(&view, Some("r9"), true);
+        assert!(c.contains("its lines 18-291 were never shown") && c.contains("  300: 300 w"), "{c}");
+        // Read back with a line before it, its start is not as long as it says: not its own handle.
+        assert_eq!(kept_handle(&format!("#7 (tool):\n{view}")), None);
+        // The least budget a batch of reads leaves still names the handle, with a line of each end.
+        let view = aside_view(&whole, "r9", 500, false);
+        assert!(view.chars().count() <= 600 && kept_handle(&view).is_some(), "{view}");
     }
 
     #[test]
@@ -770,11 +845,11 @@ mod tests {
         assert_eq!(kept_handle(&quoted), None);
         // A view read back with a line before it (session_read's "#N (tool):"): its gap is not where a view has it.
         let whole: String = (1..=50).map(|i| format!("{i} {}\n", "z".repeat(400))).collect();
-        let view = aside_view(&whole, "r4", None);
+        let view = aside_view(&whole, "r4", 48_000, false);
         assert!(kept_handle(&view).is_some());
         assert_eq!(kept_handle(&format!("#7 (tool):\n{view}")), None);
         let whole: String = (1..=300).map(|i| format!("{i}\n")).collect();
-        assert_eq!(kept_handle(&format!("#7 (tool):\n{}", aside_view(&whole, "r4", None))), None);
+        assert_eq!(kept_handle(&format!("#7 (tool):\n{}", aside_view(&whole, "r4", 48_000, false))), None);
         // A cleared result is never condensed or cleared again: its line names no handle to reuse.
         assert_eq!(named(&cleared(12_000, Some("r5"))), None);
         assert_eq!(
@@ -786,7 +861,7 @@ mod tests {
     #[test]
     fn a_gap_line_with_numbers_past_what_a_count_holds_is_no_view() {
         let gap = |left_out: &str, total: &str| {
-            format!("{VIEW_GAP}{left_out}{VIEW_OF}{total}{VIEW_NOT_SHOWN}1{VIEW_KEPT}r1: read_result")
+            format!("{VIEW_GAP}{left_out}{VIEW_OF}{total}{VIEW_NOT_SHOWN}1{VIEW_ALL}{VIEW_KEPT}r1: read_result")
         };
         let most = usize::MAX.to_string();
         // At any of a command's first lines, past its exit code: no handle, and nothing overflows.
@@ -824,7 +899,7 @@ mod tests {
         assert!(c.contains("\nThis call was mended") && !c.contains(": This call"), "{c}");
         // A view of a read: its head and its end keep their numbers.
         let big: String = (1..=2000).map(|i| format!("{i:>6}\tline {i}\n")).collect();
-        let c = condensed(&aside_view(&big, "r6", None), Some("r6"), true);
+        let c = condensed(&aside_view(&big, "r6", 48_000, false), Some("r6"), true);
         assert!(c.contains("\n     1\tline 1\n") && c.contains("\n  2000\tline 2000\n") && !c.contains(":   "), "{c}");
         // Counts before a tab (du, git's numstat) are not line numbers: the lines get theirs.
         let sizes: String = (1..=300).map(|i| format!("{}\tdir{i}\n", i * 40)).collect();

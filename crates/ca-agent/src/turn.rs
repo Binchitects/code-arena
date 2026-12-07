@@ -2123,7 +2123,7 @@ impl Agent {
         let mut text = if full.chars().count() > most
             && let Some(h) = self.aside.as_mut().and_then(|a| a.keep(full))
         {
-            context::aside_view(full, &h, o.whole.is_some().then_some(most))
+            context::aside_view(full, &h, most, o.whole.is_some())
         } else {
             ca_tools::text::cut_middle(&o.text, most)
         };
@@ -3084,7 +3084,7 @@ mod tests {
         let named = |a: &mut Agent, text: &str| a.handle_for(text);
         let whole: String = (1..=300).map(|i| format!("out {i}\n")).collect();
         assert_eq!(named(&mut a, &whole), (Some("r1".into()), false));
-        let view = context::aside_view(&whole, "r1", None);
+        let view = context::aside_view(&whole, "r1", BUDGET, false);
         assert_eq!(named(&mut a, &view), (Some("r1".into()), true), "the view's own handle");
         let used = a.condense(&view);
         assert!(used.contains("\n  300: out 300\n") && used.contains("its lines 81-260 were never shown"), "{used}");
@@ -3092,14 +3092,14 @@ mod tests {
         assert_eq!(kept.lock().expect("lock").len(), 1, "nothing kept twice");
         // A view naming a handle this session does not keep (history written in from elsewhere): kept anew, under a
         // name of its own, so no later result is given that name for other text; condensed as the text it is.
-        let stranger = context::aside_view(&whole, "r7", None);
+        let stranger = context::aside_view(&whole, "r7", BUDGET, false);
         let used = a.condense(&stranger);
         assert!(used.ends_with("(It is kept whole as r2: read_result {\"id\":\"r2\"} reads it again.)"), "{used}");
         assert!(!used.contains("never shown") && !used.contains("  300: out 300"), "its own lines: {used}");
         assert!(used.contains("\n  121: out 300\n"), "{used}");
         // One naming a handle kept here, but of another size: another result's, kept anew too.
         let other: String = (1..=300).map(|i| format!("other {i}\n")).collect();
-        let wrong = context::aside_view(&other, "r1", None);
+        let wrong = context::aside_view(&other, "r1", BUDGET, false);
         assert_eq!(named(&mut a, &wrong), (Some("r3".into()), false));
         let c = context::condensed(&view, Some("r9"), true);
         assert_eq!(named(&mut a, &c), (Some("r4".into()), false));
