@@ -1119,6 +1119,26 @@ impl Agent {
         context::summary_within(context::without_file_lists(text), cap, self.window.chars_per_token)
     }
 
+    /// The body that stands for a summary the model did not give: the earlier summary of what is summarized, then
+    /// what happened since, within what a summary may take less the lists of files. What happened since has half of
+    /// it at most when both do not fit; the earlier summary's first lines are the ones kept.
+    fn carried_summary(&self, older: &[Message], notes: &[bool], allowed: u64, lists: &str) -> String {
+        let since = fallback_summary(older, notes);
+        let earlier = earlier_summaries(older);
+        if earlier.is_empty() {
+            return self.words_within(&since, allowed, lists);
+        }
+        let cap = allowed.saturating_sub(self.window.tokens(lists.len())).max(allowed / 2);
+        // The heading between them and the two lines that say a part was cut, in tokens.
+        let cap = cap.saturating_sub(self.window.tokens(160));
+        let since_tokens =
+            self.window.tokens(since.len()).min(cap.saturating_sub(self.window.tokens(earlier.len())).max(cap / 2));
+        let since = context::summary_within(since, since_tokens, self.window.chars_per_token);
+        let earlier_tokens = cap.saturating_sub(self.window.tokens(since.len()));
+        let earlier = context::summary_within(earlier, earlier_tokens, self.window.chars_per_token);
+        format!("{earlier}\n\n## Since that summary\n{since}")
+    }
+
     /// What a compaction keeps and writes now, from the room above the fixed prefix (the target share of the window
     /// and the answer's reserve where the prefix leaves none to size from).
     fn budgets(&self) -> context::Budgets {
@@ -1345,10 +1365,13 @@ impl Agent {
         let model_wrote = matches!(tried, Ok(Some(_)));
         let body = match tried {
             Ok(Some(text)) => self.words_within(&text, allowed, &lists),
-            Ok(None) | Err(_) => fallback_summary(&older, &self.notes[..kept_from.min(self.notes.len())]),
+            Ok(None) | Err(_) => {
+                self.carried_summary(&older, &self.notes[..kept_from.min(self.notes.len())], allowed, &lists)
+            }
         };
         let summary = format!("{body}{lists}");
-        let plain = model_wrote.then(|| {
+        // The model's words are in it where it wrote the summary, or an earlier one is carried.
+        let plain = (model_wrote || !earlier_summaries(&older).is_empty()).then(|| {
             let text = fallback_summary(&older, &self.notes[..kept_from.min(self.notes.len())]);
             format!("{}{lists}", self.words_within(&text, allowed, &lists))
         });
@@ -1478,12 +1501,12 @@ impl Agent {
         let model_wrote = matches!(tried, Ok(Some(_)));
         let body = match tried {
             Ok(Some(text)) => self.words_within(&text, allowed, &lists),
-            Ok(None) | Err(_) => fallback_summary(&older, &vec![false; older.len()]),
+            Ok(None) | Err(_) => self.carried_summary(&older, &vec![false; older.len()], allowed, &lists),
         };
         let summary = format!("{body}{lists}");
         // What stands in the summary's place where the safeguards refuse it: only what the person's messages and the
-        // calls say, none of the model's words. Not needed where the summary is that already.
-        let plain = model_wrote.then(|| {
+        // calls say, none of the model's words but its last answer. Not needed where the summary is that already.
+        let plain = (model_wrote || !earlier_summaries(&older).is_empty()).then(|| {
             let text = fallback_summary(&older, &vec![false; older.len()]);
             format!("{}{lists}", self.words_within(&text, allowed, &lists))
         });
@@ -2207,30 +2230,48 @@ fn asked_words(text: &str) -> String {
     format!("{start}\n(Cut here: the message has {n} characters.)")
 }
 
-/// A summary that could not be made: what the older messages held, from the person's messages and the files and
-/// commands the tools touched. The turn goes on.
+/// A summary that could not be made: what the older messages held, from the person's messages, the last answer and
+/// the calls, the latest first, so that a cut takes the oldest calls. Earlier summaries are not in it: none of the
+/// model's words but its last answer.
 fn fallback_summary(older: &[Message], notes: &[bool]) -> String {
     let mut s = String::from(
         "## State\nThe model gave no summary; this is what the earlier messages held.\n\n## The person asked\n",
     );
     for (i, m) in older.iter().enumerate() {
-        if m.role == ca_llm::Role::User && !notes.get(i).copied().unwrap_or(false) {
+        if m.role == ca_llm::Role::User && !notes.get(i).copied().unwrap_or(false) && !is_summary_text(&m.content) {
             s.push_str(&format!(
                 "- {}\n",
                 m.content.lines().next().unwrap_or("").chars().take(200).collect::<String>()
             ));
         }
     }
-    s.push_str("\n## Calls made\n");
-    for m in older {
-        for c in &m.tool_calls {
-            s.push_str(&format!("- {} {}\n", c.name, c.arguments.chars().take(120).collect::<String>()));
-        }
-    }
     if let Some(last) = older.iter().rev().find(|m| m.role == ca_llm::Role::Assistant && !m.content.is_empty()) {
         s.push_str(&format!("\n## The last answer\n{}\n", last.content.chars().take(1500).collect::<String>()));
     }
+    s.push_str("\n## Calls made, the latest first\n");
+    for c in older.iter().rev().flat_map(|m| m.tool_calls.iter().rev()) {
+        s.push_str(&format!("- {} {}\n", c.name, c.arguments.chars().take(120).collect::<String>()));
+    }
     s
+}
+
+/// Whether a message is a summary of Code Arena's, by how it begins.
+fn is_summary_text(text: &str) -> bool {
+    text.starts_with(EARLIER_PART) || text.starts_with(STEPS_PART)
+}
+
+/// What the summaries among `older` say, without their headings, plans and lists of files (which go on apart).
+fn earlier_summaries(older: &[Message]) -> String {
+    let said: Vec<String> = older
+        .iter()
+        .filter(|m| m.role == ca_llm::Role::User && is_summary_text(&m.content))
+        .filter_map(|m| {
+            let (_, body) = m.content.split_once("\n\n")?;
+            let body = body.rsplit_once(PLAN_HEADING).map_or(body, |(s, _)| s);
+            Some(context::without_file_lists(body))
+        })
+        .collect();
+    said.join("\n\n")
 }
 
 /// Gives each of a step's calls an id no other call of the session has: a model may number each answer's calls from

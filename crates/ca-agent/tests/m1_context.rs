@@ -1,4 +1,5 @@
-//! A small window's context: large results within their budget, and summary requests that can finish.
+//! A small window's context: large results within their budget, summary requests that can finish, and a summary
+//! that fails without losing the one before it.
 
 mod common;
 
@@ -6,11 +7,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ca_agent::policy::Mode;
-use ca_agent::{Agent, Window};
+use ca_agent::{Agent, EARLIER_PART, Window};
 use ca_llm::Message;
 use common::*;
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, Request as WireRequest, Respond, ResponseTemplate};
+
+/// How a summary of a turn's own steps begins.
+const STEPS: &str = "(Code Arena: the earlier steps of this turn are summarized here";
 
 /// One answer per request, whatever it asks; a request past the last one is refused.
 struct InOrder {
@@ -99,6 +103,57 @@ async fn a_retry_that_fails_leaves_what_the_cut_summary_said() {
     assert_eq!(seen.lock().expect("lock").len(), 2);
     let note = &a.history[0].content;
     assert!(note.contains("- fix the parser") && !note.contains("## Progr"), "{note}");
+}
+
+#[tokio::test]
+async fn a_failed_summary_keeps_the_one_before_it_and_adds_what_happened_since() {
+    let (_s, mut a, _d, _) = small(vec![], 7_500).await;
+    a.note(format!(
+        "{EARLIER_PART} is summarized here; every message is kept.)\n\n## Next steps (in order)\n- patch lexer\n## Critical context\n- FINDING-7: the offset is off by one\n{}",
+        "- another fact that was found and kept\n".repeat(200)
+    ));
+    a.history.push(Message::user("Check the tests too."));
+    a.history.push(Message::assistant("ANSWER-SINCE: the tests fail in lexer_spans."));
+    a.history.push(Message::user("Go on."));
+    a.compact(&mut Quiet, true).await.expect("compaction").expect("a summary");
+    let note = a.history[0].content.clone();
+    assert!(note.contains("FINDING-7: the offset is off by one"), "{note}");
+    assert!(note.contains("\n\n## Since that summary\n## State\n"), "{note}");
+    assert!(note.contains("Check the tests too.") && note.contains("ANSWER-SINCE"), "{note}");
+    assert_eq!(note.matches(EARLIER_PART).count(), 1, "{note}");
+    let kept = (1_367.0 * a.window.chars_per_token) as usize;
+    assert!(note.len() <= kept + 200, "within the summary's cap and its heading: {} of {kept}", note.len());
+}
+
+/// Two summaries of a turn's steps fail one after the other: what the first one the model wrote found is still there.
+#[tokio::test]
+async fn a_finding_survives_two_failed_summaries_of_a_turns_steps() {
+    let (_s, mut a, _d, seen) = small(vec![], 7_500).await;
+    a.history.push(Message::user("Fix the lexer."));
+    a.note(format!(
+        "{STEPS}; every step is kept.)\n\n## Critical context\n- FINDING-7: the offset is off by one\n{}",
+        "- another fact that was found and kept\n".repeat(200)
+    ));
+    for round in 0..2 {
+        for n in 0..6 {
+            let mut m = Message::assistant(format!("Round {round} step {n}."));
+            m.tool_calls = vec![ca_llm::ToolCall {
+                id: format!("r{round}-{n}"),
+                name: "grep".into(),
+                arguments: json!({"pattern": format!("needle-{round}-{n}")}).to_string(),
+            }];
+            a.history.push(m);
+            a.history.push(Message::tool(format!("r{round}-{n}"), "z".repeat(3_000)));
+        }
+        a.compact(&mut Quiet, true).await.expect("compaction").expect("a summary");
+        let note = &a.history[1].content;
+        assert!(note.starts_with(STEPS), "{note}");
+        assert!(note.contains("FINDING-7: the offset is off by one"), "round {round}: {note}");
+        assert!(note.contains(&format!("needle-{round}-")), "round {round}: what happened since: {note}");
+        let kept = (1_367.0 * a.window.chars_per_token) as usize;
+        assert!(note.len() <= kept + 200, "{} of {kept}", note.len());
+    }
+    assert!(seen.lock().expect("lock").len() >= 2, "a summary was asked for each time");
 }
 
 #[cfg(unix)]
