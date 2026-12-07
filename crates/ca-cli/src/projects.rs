@@ -98,6 +98,9 @@ pub async fn take_up(p: &mut Prepared, said: bool) -> Option<Work> {
     let chat = sync.chat_id()?;
     let work = sync.arena().project_work(&chat).await.ok().flatten();
     p.agent.tools.retain(|t| t.group() != "Arena's project");
+    // Those a small window holds back are in the listed ones.
+    p.agent.deferred.retain(|t| t.group() != "Arena's project");
+    crate::session::fit_tool_set(&mut p.agent, &mut p.held);
     if let Some(w) = &work {
         for f in &w.functions {
             let name: &'static str = match f.as_str() {
@@ -310,7 +313,15 @@ pub fn tool_groups(p: &mut Prepared, groups: Option<&Vec<String>>) -> usize {
     p.disabled = keep;
     let n = back.len();
     p.agent.tools.extend(back);
-    let Some(groups) = groups else { return n };
+    if let Some(groups) = groups {
+        set_aside(p, groups);
+    }
+    // One set aside is not taken for one the model loaded when it is put back.
+    crate::session::fit_tool_set(&mut p.agent, &mut p.held);
+    n
+}
+
+fn set_aside(p: &mut Prepared, groups: &[String]) {
     let (tools, aside) = outside_groups(std::mem::take(&mut p.agent.tools), groups);
     p.agent.tools = tools;
     let (deferred, aside_later) = outside_groups(std::mem::take(&mut p.agent.deferred), groups);
@@ -319,7 +330,6 @@ pub fn tool_groups(p: &mut Prepared, groups: Option<&Vec<String>>) -> usize {
         p.assistant_off.push(t.def().name);
         p.disabled.push(t);
     }
-    n
 }
 
 /// `/assistant`: the person's assistants; `/assistant N|NAME` works as one (its instructions, model, thinking and

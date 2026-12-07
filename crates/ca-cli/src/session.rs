@@ -272,8 +272,13 @@ fn told_window(agent: &Agent, unsaid: bool) -> u64 {
 /// The tools sent whole, as the window is now: in a small one the core ones (and `run_code` where the servers' tools
 /// are only its functions), the others listed first, so that `load_tools` names Code Arena's own; in a large one
 /// again all that this held back, in their order. One the model loaded is left as it is.
-fn fit_tool_set(agent: &mut Agent, held: &mut Held) {
+pub(crate) fn fit_tool_set(agent: &mut Agent, held: &mut Held) {
     let name = |t: &Arc<dyn ca_tools::Tool>| t.def().name;
+    // One taken away (turned off, another project's) and given back later is held again, not taken as loaded.
+    if !held.names.is_empty() {
+        let here: BTreeSet<String> = agent.tools.iter().chain(&agent.deferred).map(name).collect();
+        held.names.retain(|n| here.contains(n));
+    }
     if !held.keep_all && told_window(agent, held.unsaid) < instructions::SMALL_WINDOW {
         let as_code = agent.tool_mode == ca_agent::code_mode::ToolMode::Code;
         for n in agent.tools.iter().map(name) {
@@ -1004,6 +1009,7 @@ fn read_again(agent: &mut Agent, store: &Store, id: &str) -> anyhow::Result<()> 
     agent.history = history;
     // The plain summary was of the history just replaced.
     agent.plain_summary = None;
+    agent.restore_opening();
     Ok(())
 }
 
@@ -2092,10 +2098,48 @@ mod tests {
         fit_tool_set(&mut agent, &mut held);
         assert_eq!(names(&agent.tools), before);
         assert!(agent.deferred.is_empty());
+        // Turned off while held, then back: held again, not taken for one the model loaded.
+        agent.window = ca_agent::Window::new(Some(16_384), None, Some(80), 25);
+        fit_tool_set(&mut agent, &mut held);
+        let at = agent.deferred.iter().position(|t| t.def().name == "git").expect("git");
+        let off = agent.deferred.remove(at);
+        fit_tool_set(&mut agent, &mut held);
+        agent.tools.push(off);
+        fit_tool_set(&mut agent, &mut held);
+        assert!(names(&agent.deferred).contains(&"git".to_string()), "{:?}", names(&agent.tools));
+        agent.window = ca_agent::Window::new(Some(131_072), None, Some(80), 25);
+        fit_tool_set(&mut agent, &mut held);
         // Kept whole by the person.
         agent.window = ca_agent::Window::new(Some(16_384), None, Some(80), 25);
         fit_tool_set(&mut agent, &mut Held { keep_all: true, ..Held::default() });
         assert_eq!(names(&agent.tools), before);
+    }
+
+    /// A rewind, or the web's messages coming in, reads the history again from the store, which keeps no notes.
+    #[test]
+    fn a_history_read_again_keeps_the_opening_notes_once() {
+        let dir = tempfile::tempdir().expect("temp");
+        let store = Arc::new(Mutex::new(Store::in_memory().expect("store")));
+        let id = store.lock().expect("store").create("/f", "m", "ask").expect("a session");
+        let window = ca_agent::Window::new(Some(16_384), None, Some(80), 25);
+        let mut agent = kept_agent("http://127.0.0.1:9", &store, &id, dir.path(), window);
+        agent.opening_note("(Code Arena: stock joined.)".into());
+        let said = [ca_llm::Message::user("question"), ca_llm::Message::assistant("an answer")];
+        for (i, m) in said.iter().enumerate() {
+            store.lock().expect("store").append(&id, m, i == 0).expect("kept");
+        }
+        for _ in 0..2 {
+            read_again(&mut agent, &store.lock().expect("store"), &id).expect("read");
+            let read: Vec<&str> = agent.history.iter().map(|m| m.content.as_str()).collect();
+            assert_eq!(read, ["(Code Arena: stock joined.)", "question", "an answer"]);
+            assert_eq!(agent.notes, [true, false, false]);
+        }
+        // With a summary kept, they follow it.
+        store.lock().expect("store").compact(&id, 0, "the goal").expect("compacted");
+        read_again(&mut agent, &store.lock().expect("store"), &id).expect("read");
+        assert!(agent.history[0].content.starts_with(ca_agent::EARLIER_PART), "{}", agent.history[0].content);
+        assert_eq!(agent.history[1].content, "(Code Arena: stock joined.)");
+        assert_eq!(agent.notes[..2], [true, true]);
     }
 
     /// The gate's lever (`scripts/quality/gate.py`): an `engine-windows.json` entry for a model, made with the

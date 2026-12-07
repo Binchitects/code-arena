@@ -637,16 +637,20 @@ fn within(
     let mut names = String::new();
     for (i, t) in listed.iter().enumerate() {
         let name = t.def().name;
-        // `load_tools` names the first of them too, so a list past the room is counted.
-        if names.len() + name.len() > left {
-            names.push_str(&format!(", and {} more", listed.len() - i));
-            break;
-        }
-        names.push_str(if i == 0 {
+        let before = if i == 0 {
             " Its tools are listed, not loaded: call load_tools with the names you need (or call one by name): "
         } else {
             ", "
-        });
+        };
+        // `load_tools` names the first of them too, so a list past the room is counted.
+        if names.len() + before.len() + name.len() + COUNT_CHARS > left {
+            names.push_str(&match i {
+                0 => format!(" It has {} tools listed, not loaded: load_tools loads them by name", listed.len()),
+                _ => format!(", and {} more", listed.len() - i),
+            });
+            break;
+        }
+        names.push_str(before);
         names.push_str(&name);
     }
     if !names.is_empty() {
@@ -665,6 +669,9 @@ fn within(
     s.push_str(&end);
     s
 }
+
+/// Room kept for the count of the names that did not fit, and the full stop.
+const COUNT_CHARS: usize = 20;
 
 /// Fewer characters of a server's instructions than this say nothing: they are left to the whole note.
 const LEAST_INSTRUCTIONS: usize = 200;
@@ -724,7 +731,7 @@ pub async fn start(
                             let head = format!("(Code Arena: {} joined.", s.title);
                             within(full, room.as_ref(), &head, instructions.as_deref(), &listed)
                         });
-                        let _ = tx.send(Joined { tools: sent, deferred: listed, note });
+                        let _ = tx.send(Joined { tools: sent, deferred: listed, note, changed: false });
                         if first_try {
                             let _ = settled_tx.send(());
                         }
@@ -839,6 +846,29 @@ fn change_note(s: &Server, change: &Change, now: &[ToolInfo], listed: &[Arc<dyn 
     n
 }
 
+/// The start of a change's note where it is cut short: the tools taken away or changed are still named (the new
+/// ones follow as those listed), in at most `most` characters each, the rest counted.
+fn change_head(s: &Server, change: &Change, most: usize) -> String {
+    let mut head = format!("(Code Arena: {}'s tools changed.", s.title);
+    let told = [(" Taken away (a call to one fails now): ", &change.removed), (" Changed: ", &change.changed)];
+    for (what, names) in told {
+        let mut said = String::new();
+        for (i, n) in names.iter().enumerate() {
+            let n = called(s, n);
+            if said.len() + n.len() > most {
+                said.push_str(&format!("{}{} more", if i == 0 { "" } else { ", and " }, names.len() - i));
+                break;
+            }
+            said.push_str(if i == 0 { "" } else { ", " });
+            said.push_str(&n);
+        }
+        if !said.is_empty() {
+            head.push_str(&format!("{what}{said}."));
+        }
+    }
+    head
+}
+
 /// Lists a server's tools again whenever it says they changed, while its connection is kept (the session's): the
 /// tools it adds join, and the model is told of the change. Nothing it was sent is rewritten.
 fn watch_tools(
@@ -888,9 +918,9 @@ fn watch_tools(
             let made: Vec<Arc<dyn Tool>> =
                 make_tools(&s, added, &names, &media_dir).into_iter().map(|(_, t)| t).collect();
             let (tools, deferred) = if deferring { (vec![], made) } else { (made, vec![]) };
-            let head = format!("(Code Arena: {}'s tools changed.", s.title);
+            let head = change_head(&s, &change, room.as_ref().map_or(0, |r| r.chars / 4));
             let note = within(change_note(&s, &change, &now, &deferred), room.as_ref(), &head, None, &deferred);
-            if tx.send(Joined { tools, deferred, note: Some(note) }).is_err() {
+            if tx.send(Joined { tools, deferred, note: Some(note), changed: true }).is_err() {
                 return;
             }
             known = now;

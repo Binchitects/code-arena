@@ -815,6 +815,8 @@ fn tools_command(rest: &str, p: &mut Prepared, ui: Ui) {
             agent.deferred = on2;
             let n = off.len() + off2.len();
             p.disabled.extend(off.into_iter().chain(off2));
+            // One turned off is not taken for one the model loaded when it is turned on again.
+            session::fit_tool_set(&mut p.agent, &mut p.held);
             ui.say(&if n == 0 {
                 format!("No tool or group named {name}.")
             } else {
