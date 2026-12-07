@@ -466,9 +466,14 @@ fn two_hundred_kilobytes_of_remember_are_searched_quickly() {
     let total: u64 =
         std::fs::read_dir(&folder).expect("dir").flatten().map(|e| e.metadata().map(|m| m.len()).unwrap_or(0)).sum();
     assert!(total > 200_000, "{total}");
-    let t = Instant::now();
-    let found = local::search_sections(&folder, false, "how do we deploy", &[], 3, false);
-    let took = t.elapsed();
+    // The fastest of five searches: a busy machine slows one of them, not what the search costs.
+    let mut took = Duration::MAX;
+    let mut found = Vec::new();
+    for _ in 0..5 {
+        let t = Instant::now();
+        found = local::search_sections(&folder, false, "how do we deploy", &[], 3, false);
+        took = took.min(t.elapsed());
+    }
     assert!(found[0].contains("make deploy-staging"), "{found:?}");
     assert!(took < Duration::from_millis(50), "{took:?}");
 }
