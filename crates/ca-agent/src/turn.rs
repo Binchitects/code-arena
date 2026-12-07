@@ -29,6 +29,9 @@ const CLEAR_AT_LEAST: u64 = 10;
 const KEEP_RESULTS: usize = 3;
 const KEEP_OF_WINDOW: u64 = 25;
 const WRITTEN_STEPS: usize = 5;
+/// A summary request may answer with this many tokens at least, where the window has them: more than what is kept of
+/// the summary, so that a small window's summary ends rather than being cut.
+const SUMMARY_OUTPUT: u64 = 2_048;
 
 /// How the note of a compaction's summary begins (the session's own, read back, says which messages it covers).
 pub const EARLIER_PART: &str = "(Code Arena: the earlier part of this conversation";
@@ -1058,31 +1061,56 @@ impl Agent {
         }
     }
 
-    /// The request that asks for a summary: the instructions, the tools, `prefix` and `ask`, with no tool to call.
+    /// The request that asks for a summary: the instructions, the tools, `prefix` and `ask`, with no tool to call and
+    /// no thinking, which would take the answer's room. It may answer with [`SUMMARY_OUTPUT`] tokens where the window
+    /// has them beside what it holds, and with what is `allowed` at least.
     fn summary_request(&self, prefix: &[Message], ask: &str, allowed: u64) -> Request {
         let mut request = self.request(self.defs(), Some("none"));
         request.messages.truncate(1);
         request.messages.extend(prefix.iter().cloned());
         request.messages.push(Message::user(ask));
-        request.max_tokens = Some(allowed as u32);
+        request.thinking = Thinking::Off;
+        let holds = self.window.tokens(context::request_chars(&self.system, &request.messages[1..], &request.tools));
+        // A margin of a twentieth: the count is an estimate.
+        let free = self.window.size.saturating_sub(holds + self.window.size / 20);
+        request.max_tokens = Some(SUMMARY_OUTPUT.min(free).max(allowed) as u32);
         request
     }
 
-    /// A summary asked for. `None` when what came back is no summary (empty, a loop, cut at its limit).
+    /// A summary asked for, once more and shorter when it was cut at its limit. `None` when what came back is no
+    /// summary (empty, a loop, cut with hardly a line whole).
     async fn summary_of(&mut self, request: Request, allowed: u64) -> Result<Option<String>, LlmError> {
-        let c = self.gateway.complete(&request, &mut ca_llm::Quiet).await?;
+        let first = self.gateway.complete(&request, &mut ca_llm::Quiet).await?;
+        if first.finish != Finish::Length {
+            return Ok(self.summary_text(first, allowed));
+        }
+        let mut again = request;
+        if let Some(ask) = again.messages.last_mut() {
+            ask.content.push_str(&context::shorter_ask(allowed));
+        }
+        let second = self.gateway.complete(&again, &mut ca_llm::Quiet).await.ok();
+        let cut_again = second.as_ref().is_none_or(|c| c.finish == Finish::Length);
+        let second = second.and_then(|c| self.summary_text(c, allowed));
+        // A second that ended is the summary; else whichever left one, the first (the fuller) before it.
+        Ok(match second {
+            Some(s) if !cut_again => Some(s),
+            second => self.summary_text(first, allowed).or(second),
+        })
+    }
+
+    /// What an answer gives as a summary within the `allowed` tokens.
+    fn summary_text(&self, c: ca_llm::Completion, allowed: u64) -> Option<String> {
         let text = c.message.content;
         if text.trim().is_empty() || context::looped(&text) {
-            return Ok(None);
+            return None;
         }
-        // Cut at its limit (the room is small in a small window): what it said, to its last whole line, is more than
-        // the first lines of each message would be.
+        // Cut at its limit: what it said, to its last whole line, is more than the first lines of each message would be.
         let text = match (c.finish == Finish::Length, text.rfind('\n')) {
             (true, Some(at)) if at > text.len() / 2 => text[..at].to_string(),
-            (true, _) => return Ok(None),
+            (true, _) => return None,
             _ => text,
         };
-        Ok(Some(context::summary_within(text, allowed, self.window.chars_per_token)))
+        Some(context::summary_within(text, allowed, self.window.chars_per_token))
     }
 
     /// A model's summary within what it may take less the lists of files that follow it, and without lists of its own.
@@ -4843,15 +4871,16 @@ mod tests {
     async fn a_summary_cut_at_its_limit_is_kept_to_its_last_whole_line() {
         let cut = say("## Goal\nanswer questions\n## Progress\nread two files, then the thir", "length");
         let (_s, mut a, _d, seen) =
-            agent(vec![say("one", "stop"), say("two", "stop"), cut, say("three", "stop")], Mode::Ask).await;
+            agent(vec![say("one", "stop"), say("two", "stop"), cut.clone(), cut, say("three", "stop")], Mode::Ask)
+                .await;
         a.tools.clear();
         a.turn(&"a".repeat(2_000), &mut Quiet).await.expect("turn 1");
         a.turn(&"b".repeat(2_000), &mut Quiet).await.expect("turn 2");
         a.window = Window::new(Some(1_200), Some(100), Some(80), 25);
         a.turn("third question", &mut Quiet).await.expect("turn 3");
         let seen = seen.lock().expect("lock");
-        assert_eq!(seen[2]["tool_choice"], "none");
-        let note = seen[3]["messages"][1]["content"].as_str().expect("t").to_string();
+        assert_eq!((&seen[2]["tool_choice"], &seen[3]["tool_choice"]), (&"none".into(), &"none".into()));
+        let note = seen[4]["messages"][1]["content"].as_str().expect("t").to_string();
         assert!(note.contains("## Goal\nanswer questions\n## Progress"), "{note}");
         assert!(!note.contains("thir"), "the half line is dropped, not the whole summary: {note}");
     }

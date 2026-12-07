@@ -573,8 +573,11 @@ fn words_in(tokens: u64) -> u64 {
     (tokens * 35 / 100 / 10 * 10).max(100)
 }
 
-/// The sections a summary has, as the model that carries on from it reads them.
-const SECTIONS: &str = "Write exactly these sections, as terse bullets, and leave out a section that has nothing in it:
+/// The sections a summary has, as the model that carries on from it reads them: what it needs first comes first, so
+/// that a summary cut at its limit loses what matters least.
+const SECTIONS: &str = "Write exactly these sections, in this order, as terse bullets, and leave out a section that has nothing in it:
+## Next steps (in order)
+## Critical context (what you would need again: exact names, values, errors)
 ## Goal
 ## Constraints and preferences
 ## Decisions (what was decided, and why)
@@ -582,8 +585,6 @@ const SECTIONS: &str = "Write exactly these sections, as terse bullets, and leav
 ### Done
 ### In progress
 ### Blocked
-## Next steps (in order)
-## Critical context (what you would need again: exact names, values, errors)
 Keep exact paths, commands and error messages. Each section is at most eight bullets. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password.";
 
 /// The request that asks for a summary of the older part of the conversation, in about `tokens` tokens.
@@ -614,8 +615,16 @@ pub fn steps_ask(tokens: u64, merge: bool) -> String {
         ("", "")
     };
     format!(
-        "(Code Arena: summarize the steps above{again}, of the task this message gave you{update}, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. Within about {} words.)",
+        "(Code Arena: summarize the steps above{again}, of the task this message gave you{update}, for yourself to go on from, in this order: what is left to do, next first; what you would need again (exact names, values, errors); what was changed (files, and how); what was found; what was tried and failed. Facts, not a story; keep paths, names, commands and numbers. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. Within about {} words.)",
         words_in(tokens)
+    )
+}
+
+/// What the ask for a summary of `tokens` tokens gets after it, when the first try was cut at its limit.
+pub fn shorter_ask(tokens: u64) -> String {
+    format!(
+        " (A first try was cut off at its limit. Be much shorter: at most {} words, what is left to do first.)",
+        (words_in(tokens) / 2).max(50)
     )
 }
 
@@ -1006,19 +1015,9 @@ mod tests {
     fn what_a_summary_is_asked_for_is_pinned() {
         let ask = summary_ask(1_007);
         assert!(ask.starts_with("Summarize the conversation so far for yourself, to carry on the work from your summary alone. Write exactly these sections"));
-        for h in [
-            "## Goal",
-            "## Constraints and preferences",
-            "## Decisions (what was decided, and why)",
-            "## Progress",
-            "### Done",
-            "### In progress",
-            "### Blocked",
-            "## Next steps (in order)",
-            "## Critical context",
-        ] {
-            assert!(ask.contains(&format!("\n{h}")), "{h}");
-        }
+        assert!(ask.contains(
+            "Write exactly these sections, in this order, as terse bullets, and leave out a section that has nothing in it:\n## Next steps (in order)\n## Critical context (what you would need again: exact names, values, errors)\n## Goal\n## Constraints and preferences\n## Decisions (what was decided, and why)\n## Progress\n### Done\n### In progress\n### Blocked\nKeep exact paths"
+        ));
         assert!(ask.ends_with("In all, within about 350 words. Do not call any tool."), "{ask}");
         assert!(ask.contains("Each section is at most eight bullets. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. In all"));
         let merge = merge_ask(1_007);
@@ -1029,9 +1028,13 @@ mod tests {
         );
         assert_eq!(
             steps_ask(512, false),
-            "(Code Arena: summarize the steps above, of the task this message gave you, for yourself to go on from: what was found, what was changed (files, and how), what was tried and failed, and what is left. Facts, not a story; keep paths, names, commands and numbers. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. Within about 170 words.)"
+            "(Code Arena: summarize the steps above, of the task this message gave you, for yourself to go on from, in this order: what is left to do, next first; what you would need again (exact names, values, errors); what was changed (files, and how); what was found; what was tried and failed. Facts, not a story; keep paths, names, commands and numbers. Write names and values in prose (the skill called gate-fix-X), not as `name: value` lines, and copy nothing that looks like a key, a token or a password. Within about 170 words.)"
         );
         assert!(steps_ask(512, true).starts_with("(Code Arena: summarize the steps above again, of the task this message gave you, as an update of the summary of earlier steps"));
+        assert_eq!(
+            shorter_ask(1_007),
+            " (A first try was cut off at its limit. Be much shorter: at most 175 words, what is left to do first.)"
+        );
     }
 
     #[test]
