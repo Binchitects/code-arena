@@ -218,11 +218,13 @@ def window_record(bin_: str, window: int) -> tuple[dict, dict]:
         env = {**os.environ, "CODE_ARENA_HOME": str(home)}
         base = gateway_base(bin_, env)
         models = listed_models(bin_, env)
+        settings = json.loads((home / "config" / "settings.json").read_text())
+        configured = settings.get("agent.context") or (settings.get("agent") or {}).get("context")
     finally:
         shutil.rmtree(home, ignore_errors=True)
     forced = {}
     for model, said in models:
-        said = said or 32768  # no window listed: the fallback (agent.context unset)
+        said = said or configured or 32768  # no window listed: agent.context, else the program's fallback
         if window < said:
             record[f"{base} {model}"] = {"said": said, "holds": window}
             forced[model] = window
@@ -858,6 +860,12 @@ def selfcheck_infra() -> int:
 FAKE_BIN = r"""#!/usr/bin/env python3
 import json, os, sys, time
 from pathlib import Path
+if sys.argv[1] == "doctor":
+    print("  gateway   http://gw.invalid/v1")
+    sys.exit(0)
+if sys.argv[1] == "models":
+    print("big  131,072 tokens\nunsaid  its window not said")
+    sys.exit(0)
 if "--version" in sys.argv:
     print("code-arena 0.0.0-fake")
     sys.exit(0)
@@ -982,6 +990,11 @@ def selfcheck_runs() -> int:
         gate("fail", root / "two", tasks="t11-memory-auto")
         homes = [json.loads(x)["home"] for x in seen.read_text().splitlines()]
         check("a task's second session has the first's home", (len(homes), len(set(homes))), (2, 1))
+        (person / "config" / "settings.json").write_text('{"agent": {"context": 65536}}')
+        record, forced = window_record(str(fake), 32768)
+        check("windows forced, by the window the program takes for each model",
+              (forced, {k: v["said"] for k, v in record.items()}),
+              ({"big": 32768, "unsaid": 32768}, {"http://gw.invalid big": 131072, "http://gw.invalid unsaid": 65536}))
         (person / "config" / "settings.json").write_text("{ not settings")
         try:
             gate("pass", root / "bad")

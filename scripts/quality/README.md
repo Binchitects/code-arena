@@ -78,8 +78,8 @@ same command (exit 3 while any is pending). The judge comes first: a run that pa
 no request at all was answered (`no_engine`) the gate stops at once. Told by how the turn's error starts, so these are
 not seen: an error the gateway sends inside an answer's stream, and an outage that only a sub-agent or a summary met
 while the turn went on. A limit that comes while the last line is a "trying again" notice counts as waiting. Safeguard
-refusals, window refusals and plain time-outs are task failures (so is a 4xx the gateway answers, but 408 and 429; a
-refusal it words itself, before any request was answered, still reads as infrastructure). A limit spent waiting counts
+refusals, window refusals and plain time-outs are task failures. Before any request was answered, a 400 or 403 in the
+gateway's own words still reads as infrastructure, though the request itself may be at fault. A limit spent waiting counts
 toward `--halt-after`.
 
 The scales above are the baseline's (T10 1,800 s a task, R6 7,500 s a run: on a local model at 2 tokens a second one compaction takes half an hour): keep them when comparing a wave
