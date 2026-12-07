@@ -420,3 +420,27 @@ fn a_call_allowed_once_needs_a_run_taken_up_again() {
     assert_eq!(v["is_error"], true, "{v}");
     assert!(v["result"].as_str().is_some_and(|r| r.contains("--resume SESSION")), "{v}");
 }
+
+#[tokio::test]
+async fn an_unattended_run_outlasts_more_refusals_of_an_away_gateway_than_a_chat_tries() {
+    let g = gateway(vec![says("Back.")]).await;
+    // Away six times: one more than the five tries. `Retry-After: 0` keeps the first five waits to nothing.
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(503).insert_header("retry-after", "0"))
+        .up_to_n_times(6)
+        .with_priority(1)
+        .mount(&g)
+        .await;
+    let home = tempfile::tempdir().expect("home");
+    let folder = tempfile::tempdir().expect("folder");
+    let mut c = code_arena(home.path());
+    c.args(["-p", "hello", "--output", "json", "-C"]).arg(folder.path());
+    signed_in(&mut c, &g.uri());
+    let out = c.output().expect("runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout: {stdout}\nstderr: {stderr}");
+    let v: Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(v["result"], "Back.", "{v}");
+    assert!(stderr.contains("waiting for the gateway"), "{stderr}");
+}

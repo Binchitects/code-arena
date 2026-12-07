@@ -1506,6 +1506,10 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         Err(_) if o.modelless => ca_llm::Gateway::standalone(Vec::new(), app.ca())?,
         Err(e) => return Err(e),
     };
+    // Nobody watches it (-p, a schedule's run): an outage is waited through.
+    if !o.interactive {
+        gateway.unattended();
+    }
     // Managed: Arena's admins decide whether the person's own providers are used (its chat config's
     // codeArenaProviders; not said: they are), and the account when it compacts. The IDE takes them as they were
     // kept and asks again in the background.
