@@ -15,6 +15,38 @@ code-arena doctor                         # what this Arena has, feature by feat
 code-arena -p "list the TODOs in src/"    # answer once, and exit
 ```
 
+## Benchmarks
+
+The quality gate (`scripts/quality/gate.py`) runs Code Arena as a person would, on real repositories made fresh
+for each run, and judges the repository afterwards. **T10** is ten small bug fixes. **R6** is six long tasks run
+with the context window forced to 16,384 or 32,768 tokens, so the session must compact and still finish.
+
+Measured on 2026-12-07 against a self-hosted `Qwen3.8-27B-UD-Q4_K_XL`. A run that hits its time limit counts as
+failed, even when the files it left were right.
+
+| Suite | v0.9.0 | v1.0.0 (release candidate) |
+|---|---|---|
+| T10 passed | 10 of 10 | 10 of 10 |
+| T10 median prompt tokens per task | 95,354 | 79,618 |
+| T10 median time per task | 529 s | 526 s |
+| R6 at 32K passed | 3 of 5 (incomplete) | 9 of 12 |
+| R6 at 16K passed | 9 of 12 | 1 of 3 (stopped early) |
+
+What these numbers do not show:
+
+- **v1.0.0 is worse at a 16K window.** It keeps to the window, where v0.9.0 ran past it, and compacts after nearly
+  every step. This is open.
+- Both builds ran at the same time against one model server, so the times are higher than for one session alone.
+- The runs are few, and some were cut short. The t11 suite has no valid result yet.
+- No other harness has been run on the same model and tasks, so these numbers do not compare Code Arena with any.
+
+To run it (needs a signed-in Code Arena and takes hours on a small server):
+
+```bash
+BIN=/path/to/code-arena python3 scripts/quality/gate.py run --suite all --out gate-results
+python3 scripts/quality/gate.py selfcheck   # offline: each judge fails as made, passes once fixed
+```
+
 ## Building it
 
 Everything builds inside the build image; nothing needs installing on the host but Docker.
