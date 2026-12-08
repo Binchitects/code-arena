@@ -79,5 +79,7 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   scope is disposed (`close_tree`). Floem disposed the scope alone, so what a view had told the app of itself stayed
   with its signals gone: an editor window closed just as it was given the keys left its editor named as its group's,
   and the timer that gave the keys read it and closed the app.
+- `src/app_handle.rs`: a window closed before its GPU was ready is passed over when the GPU answers. Floem
+  unwrapped it: the PET turned off and on again before its window was made ended the app.
 
 Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the same.

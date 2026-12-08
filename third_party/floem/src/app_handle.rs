@@ -61,10 +61,11 @@ impl ApplicationHandle {
                 event_loop.exit();
             }
             UserEvent::GpuResourcesUpdate { window_id } => {
-                self.window_handles
-                    .get_mut(&window_id)
-                    .unwrap()
-                    .init_renderer();
+                // Code Arena: a window closed before its GPU was ready is gone by now (the request is answered by an
+                // event queued behind the close), and there is nothing to draw it with.
+                if let Some(handle) = self.window_handles.get_mut(&window_id) {
+                    handle.init_renderer();
+                }
             }
         }
     }
