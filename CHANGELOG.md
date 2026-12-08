@@ -28,6 +28,7 @@ Sections used:
 - The terminal asks one question at a time when sub-agents ask together.
 - With two or more MCP servers, those that connect while the session waits for them now give their tools and notes to the model in the order they are configured, not the order they happened to connect in (and a tool that both Arena and Core Intel serve is then Arena's alone), so the model server can reuse more of an earlier request.
 - When a command's long output is cut, the lines listed as looking like errors take a failed test's or compiler's lines first (its name, what it compared and where, as cargo, pytest, unittest, jest, Go and rustc print them), and leave out lines that report a pass. Coloured output is listed much as before.
+- Code completion no longer keeps the model busy with answers nothing waits for: a request is ended when you edit the text, when a turn begins and when completion is turned off, and after a turn the next one is asked after a short pause. Repeated failures (no answer, a time-out, a server's error) rest the asking for 30, 60, 120, 300 and then 600 seconds, and a model with no completions, or one that refuses, for 600; turning completion off and on asks again at once, and so does choosing another model, signing in or out, or adding or removing a provider. What is sent to the model is as before.
 
 ## v1.1.0 (2026-12-08)
 

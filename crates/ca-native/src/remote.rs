@@ -688,7 +688,9 @@ mod tests {
                    "down": true})
         };
         // The window's own asks: no words.
-        for of in ["ls", "stat", "watch", "state", "keep_view_state", "lsp_send", "complete", "git_status"] {
+        for of in
+            ["ls", "stat", "watch", "state", "keep_view_state", "lsp_send", "complete", "complete_stop", "git_status"]
+        {
             take(ui, &down(of), &send);
         }
         assert_eq!(toasts(), 0);

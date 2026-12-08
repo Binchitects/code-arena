@@ -3,8 +3,12 @@
 //! driver's `ide_complete`); the answer (`completion{id, text}`) is shown only when it is still the newest asked and
 //! the caret and the text are where they were. Not asked after nothing but blanks, in a file over 1 MB, with a
 //! selection, or while the agent works (asked once it is done); answers are kept for the same text around the caret,
-//! and typing the ghost's own next letters keeps the rest of it without asking again. A key past its limit (429)
-//! rests the asking for 30 s. On when `codeArena.inlineCompletion.enabled` (the person's own) and
+//! and typing the ghost's own next letters keeps the rest of it without asking again. A request nothing waits for any
+//! more is ended (`complete_stop{id}`): the text is edited, a turn begins, or completions are turned off. One a turn
+//! ended, or one held back by it, is asked a pause after the turn, not in the moment between two turns. A failure
+//! rests the asking for as long as the driver says (`retry_after`), 30 s when it does not; the rest is the asked model's
+//! alone, and ends when the connection may be another (the session told whole, as after signing in or out; a provider
+//! added or removed; the models listed anew). On when `codeArena.inlineCompletion.enabled` (the person's own) and
 //! `editor.inlineSuggest.enabled` are; the status bar's "Complete" / "Complete off" turns it on and off, and pulses
 //! while an answer is awaited.
 
@@ -65,7 +69,7 @@ impl State for Inline {
     }
 }
 
-/// A request asked: its file, the caret's offset and the edits counted then, and its text's key.
+/// A request asked: its file, the caret's offset and the edits counted then, its text's key and the model then.
 #[derive(Clone)]
 struct Asked {
     id: u64,
@@ -73,6 +77,7 @@ struct Asked {
     offset: usize,
     edited: u64,
     key: u64,
+    model: String,
 }
 
 /// A suggestion shown: its file, where it begins and its whole text (typing its next letters keeps the rest).
@@ -90,9 +95,12 @@ thread_local! {
     static ASKED: RefCell<Option<Asked>> = const { RefCell::new(None) };
     static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
     static KEPT: RefCell<VecDeque<(u64, String)>> = const { RefCell::new(VecDeque::new()) };
-    static RESTING: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// After a failure: until when nothing is asked of the model it was asked of.
+    static RESTING: RefCell<Option<(Instant, String)>> = const { RefCell::new(None) };
     /// The agent was working when it was time to ask: asked once it is done.
     static PENDING: Cell<bool> = const { Cell::new(false) };
+    /// The turns begun, counted: a pause begun after one is void once another begins.
+    static TURNS: Cell<u64> = const { Cell::new(0) };
     /// The status item's pulse is running.
     static PULSING: Cell<bool> = const { Cell::new(false) };
 }
@@ -183,6 +191,17 @@ fn set_if<T: PartialEq + Clone + 'static>(s: RwSignal<T>, v: T) {
     }
 }
 
+/// Ends the request being waited for, when there is one: the driver is told, and nothing is waited for here (an
+/// ended request is answered by nothing).
+fn stop(ui: Ui, send: &Send) -> bool {
+    let Some(asked) = ASKED.with(|a| a.borrow_mut().take()) else { return false };
+    send(json!({"type": "complete_stop", "id": asked.id}));
+    let me = ui.state::<Inline>();
+    set_if(me.waiting, false);
+    set_if(me.dim, false);
+    true
+}
+
 /// An edit of an open file: the ghost's next letters typed keep the rest of it; otherwise a completion is asked
 /// once typing pauses (an edit not typed, such as an undo, a reload or the merge editor's buttons, asks none).
 fn edited(ui: Ui, send: &Send) {
@@ -190,6 +209,8 @@ fn edited(ui: Ui, send: &Send) {
         p.set(p.get() + 1);
         p.get()
     });
+    // Its answer would be for a text that is no more.
+    stop(ui, send);
     // The caret moves after the edit is told: read on the next turn of the loop.
     exec_after(Duration::ZERO, move |_| through(ui));
     if !crate::complete::typed_lately() {
@@ -231,6 +252,12 @@ fn through(ui: Ui) {
     }
 }
 
+/// What a failure left behind, forgotten: its rest and its words in the status item's tooltip.
+fn forget(ui: Ui) {
+    RESTING.with(|r| r.borrow_mut().take());
+    set_if(ui.state::<Inline>().error, String::new());
+}
+
 /// Asks for a completion at the caret of the editor shown, when it may be asked.
 fn ask(ui: Ui, send: &Send) {
     let Some((path, editor, offset)) = live(ui) else { return };
@@ -240,8 +267,13 @@ fn ask(ui: Ui, send: &Send) {
     if crate::complete::ghost_shown().is_some_and(|(p, o, _)| p == path && o == offset) {
         return;
     }
-    if RESTING.with(Cell::get).is_some_and(|until| Instant::now() < until) {
-        return;
+    let model = ui.model.get_untracked();
+    if let Some((until, failed)) = RESTING.with(|r| r.borrow().clone()) {
+        if failed != model {
+            forget(ui);
+        } else if Instant::now() < until {
+            return;
+        }
     }
     if ui.running.get_untracked() {
         PENDING.with(|p| p.set(true));
@@ -262,7 +294,7 @@ fn ask(ui: Ui, send: &Send) {
         n.set(n.get() + 1);
         n.get()
     });
-    let asked = Asked { id, path: path.clone(), offset, edited: ui.edited.get_untracked(), key };
+    let asked = Asked { id, path: path.clone(), offset, edited: ui.edited.get_untracked(), key, model };
     ASKED.with(|a| *a.borrow_mut() = Some(asked));
     send(json!({"type": "complete", "id": id, "path": path, "prefix": prefix, "suffix": suffix}));
     let me = ui.state::<Inline>();
@@ -304,7 +336,7 @@ fn answered(ui: Ui, m: &Value) {
     if let Some(error) = m["error"].as_str() {
         // Any failure rests the asking (a gateway without completions would be asked at every pause otherwise).
         let rest = m["retry_after"].as_u64().filter(|&s| s > 0).map_or(REST, Duration::from_secs);
-        RESTING.with(|r| r.set(Some(Instant::now() + rest)));
+        RESTING.with(|r| *r.borrow_mut() = Some((Instant::now() + rest, asked.model)));
         set_if(me.error, error.to_string());
         return;
     }
@@ -331,16 +363,15 @@ fn toggle(ui: Ui, send: &Send) {
         send(json!({"type": "set_setting", "key": "editor.inlineSuggest.enabled", "value": true}));
     }
     if on {
-        ASKED.with(|a| a.borrow_mut().take());
+        stop(ui, send);
         SHOWN.with(|s| s.borrow_mut().take());
         PENDING.with(|p| p.set(false));
-        set_if(ui.state::<Inline>().waiting, false);
         if let Some((path, _)) = ui.live.get_untracked() {
             crate::complete::ghost_clear(ui, &path);
         }
     } else {
         // Turned on again: asked at once, not after the rest of a failure before.
-        RESTING.with(|r| r.set(None));
+        forget(ui);
     }
 }
 
@@ -359,6 +390,48 @@ fn tip(on: bool, error: &str) -> String {
     if error.is_empty() { said.to_string() } else { format!("{said}\n\nThe last completion failed: {error}") }
 }
 
+/// A turn that begins ends the request being waited for. What it ended or held back is asked a pause after the turn:
+/// not when another turn begins meanwhile (it is asked after that one), nor when the text is edited meanwhile.
+fn around_turns(ui: Ui, send: Send, later: crate::Later) {
+    ui.scope.create_effect(move |was: Option<bool>| {
+        let running = ui.running.get();
+        if running && was != Some(true) {
+            TURNS.with(|t| t.set(t.get() + 1));
+            if stop(ui, &send) {
+                PENDING.with(|p| p.set(true));
+            }
+        } else if !running && was == Some(true) && PENDING.with(Cell::get) {
+            let (turns, edits) = (TURNS.with(Cell::get), PAUSED.with(Cell::get));
+            let send = send.clone();
+            later(
+                PAUSE,
+                Box::new(move || {
+                    // Typing meanwhile asks by itself.
+                    if TURNS.with(Cell::get) == turns
+                        && PENDING.with(|p| p.replace(false))
+                        && PAUSED.with(Cell::get) == edits
+                    {
+                        ask(ui, &send);
+                    }
+                }),
+            );
+        }
+        running
+    });
+}
+
+/// Turned off other than by the status item (the Settings page, a settings file): the request waited for is ended.
+fn turned_off(ui: Ui, send: Send) {
+    ui.scope.create_effect(move |_| {
+        // Read to run again when the settings change.
+        crate::settings::setting(ui, "codeArena.inlineCompletion.enabled", None);
+        let path = ASKED.with(|a| a.borrow().as_ref().map(|a| a.path.clone()));
+        if path.is_some_and(|path| !enabled(ui, &path)) {
+            stop(ui, &send);
+        }
+    });
+}
+
 /// What it adds to the window's registries, once at start.
 pub fn register(ui: Ui, send: &Send) {
     {
@@ -371,16 +444,8 @@ pub fn register(ui: Ui, send: &Send) {
             }
         });
     }
-    {
-        let send = send.clone();
-        ui.scope.create_effect(move |was: Option<bool>| {
-            let running = ui.running.get();
-            if was == Some(true) && !running && PENDING.with(|p| p.replace(false)) {
-                ask(ui, &send);
-            }
-            running
-        });
-    }
+    around_turns(ui, send.clone(), crate::window_later());
+    turned_off(ui, send.clone());
     statusbar::add("status.complete", Side::Right, 270, |ui, send| {
         let t = ui.colors;
         let me = ui.state::<Inline>();
@@ -404,16 +469,209 @@ pub fn register(ui: Ui, send: &Send) {
 
 /// The session's messages that are this part's, taken in; true takes one away from the parts after it.
 pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
-    if m["type"] == "completion" {
-        answered(ui, m);
-        return true;
+    match m["type"].as_str().unwrap_or("") {
+        "completion" => {
+            answered(ui, m);
+            return true;
+        }
+        // The connection may be another: what failed on the one before says nothing of it.
+        "state" => forget(ui),
+        "provider_added" | "provider_removed" if m["ok"] == true => forget(ui),
+        "settings_changed" if m["models"].as_array().is_some_and(|all| !all.is_empty()) => forget(ui),
+        _ => {}
     }
     false
 }
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
+    use floem::views::editor::core::selection::Selection;
+
     use super::*;
+
+    /// A window with an editor shown, its caret after some text, and what it sends.
+    fn window() -> (Ui, Send, Rc<RefCell<Vec<Value>>>) {
+        // A font for the editor's lines to be laid out in.
+        crate::icons::load();
+        let ui = Ui::new();
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let send: Send = {
+            let to = said.clone();
+            Rc::new(move |v: Value| to.borrow_mut().push(v))
+        };
+        let editor = floem::views::text_editor("let x = ").editor().clone();
+        editor.cursor.update(|c| c.set_insert(Selection::caret(8)));
+        ui.live.set(Some(("a.rs".into(), editor)));
+        (ui, send, said)
+    }
+
+    /// The types and ids of what was sent since the last time, of the completion's own messages.
+    fn sent(said: &Rc<RefCell<Vec<Value>>>) -> Vec<(String, u64)> {
+        said.borrow_mut()
+            .drain(..)
+            .filter(|m| m["type"].as_str().is_some_and(|t| t.starts_with("complete")))
+            .map(|m| (m["type"].as_str().unwrap_or("").to_string(), m["id"].as_u64().unwrap_or(0)))
+            .collect()
+    }
+
+    fn asks(id: u64) -> Vec<(String, u64)> {
+        vec![("complete".into(), id)]
+    }
+
+    fn stops(id: u64) -> Vec<(String, u64)> {
+        vec![("complete_stop".into(), id)]
+    }
+
+    #[test]
+    fn a_request_no_longer_waited_for_is_ended_once_and_its_answer_ignored() {
+        let (ui, send, said) = window();
+        let waiting = ui.state::<Inline>().waiting;
+        ask(ui, &send);
+        assert_eq!((sent(&said), waiting.get_untracked()), (asks(1), true));
+        assert!(stop(ui, &send));
+        assert_eq!((sent(&said), waiting.get_untracked()), (stops(1), false));
+        assert!(!stop(ui, &send));
+        assert_eq!(sent(&said), []);
+        take(ui, &json!({"type": "completion", "id": 1, "error": "late"}), &send);
+        assert_eq!(ui.state::<Inline>().error.get_untracked(), "");
+        assert!(RESTING.with(|r| r.borrow().is_none()));
+        // An edit ends it too, typed or not.
+        ask(ui, &send);
+        sent(&said);
+        edited(ui, &send);
+        assert_eq!((sent(&said), waiting.get_untracked()), (stops(2), false));
+    }
+
+    /// Asks, and has the answer be a failure that rests the asking the longest.
+    fn refused(ui: Ui, send: &Send, said: &Rc<RefCell<Vec<Value>>>, id: u64) {
+        ask(ui, send);
+        assert_eq!(sent(said), asks(id));
+        take(ui, &json!({"type": "completion", "id": id, "error": "no", "retry_after": 600}), send);
+        ask(ui, send);
+        assert_eq!(sent(said), [], "resting");
+    }
+
+    #[test]
+    fn a_failures_rest_is_its_models_alone() {
+        let (ui, send, said) = window();
+        ui.model.set("a".into());
+        refused(ui, &send, &said, 1);
+        // The session says the same model again, as it does around every turn.
+        ui.take(&json!({"type": "status", "model": "a", "mode": "ask", "running": false}), &send);
+        sent(&said);
+        ask(ui, &send);
+        assert_eq!(sent(&said), []);
+        ui.model.set("b".into());
+        ask(ui, &send);
+        assert_eq!(sent(&said), asks(2));
+        assert_eq!(ui.state::<Inline>().error.get_untracked(), "");
+        // Changed while it was asked: its failure rests nothing for the model chosen since.
+        ui.model.set("c".into());
+        take(ui, &json!({"type": "completion", "id": 2, "error": "no", "retry_after": 600}), &send);
+        ask(ui, &send);
+        assert_eq!(sent(&said), asks(3));
+    }
+
+    #[test]
+    fn a_connection_that_changed_ends_a_failures_rest() {
+        let (ui, send, said) = window();
+        let mut id = 0;
+        for message in [
+            // Signed in or out, or the window joined again.
+            json!({"type": "state"}),
+            json!({"type": "provider_added", "name": "p", "ok": true}),
+            json!({"type": "provider_removed", "name": "p", "ok": true}),
+            json!({"type": "settings_changed", "models": ["m"]}),
+        ] {
+            id += 1;
+            refused(ui, &send, &said, id);
+            assert!(!take(ui, &message, &send), "left to the parts after: {message}");
+            assert_eq!(ui.state::<Inline>().error.get_untracked(), "", "{message}");
+            id += 1;
+            ask(ui, &send);
+            assert_eq!(sent(&said), asks(id), "{message}");
+            take(ui, &json!({"type": "completion", "id": id, "text": ""}), &send);
+            KEPT.with(|k| k.borrow_mut().clear());
+        }
+        // What changes no connection leaves the rest.
+        refused(ui, &send, &said, id + 1);
+        for message in [
+            json!({"type": "provider_added", "name": "p", "ok": false}),
+            json!({"type": "provider_removed", "name": "p", "ok": false}),
+            json!({"type": "settings_changed"}),
+            json!({"type": "status", "model": ""}),
+        ] {
+            take(ui, &message, &send);
+            ask(ui, &send);
+            assert_eq!(sent(&said), [], "{message}");
+        }
+    }
+
+    #[test]
+    fn turning_completions_off_ends_the_request() {
+        let (ui, send, said) = window();
+        ask(ui, &send);
+        sent(&said);
+        toggle(ui, &send);
+        assert_eq!(sent(&said), stops(1));
+        assert!(!ui.state::<Inline>().waiting.get_untracked());
+        // Off by the settings, not the status item.
+        turned_off(ui, send.clone());
+        ask(ui, &send);
+        sent(&said);
+        let off = json!({"type": "settings", "values": {"codeArena.inlineCompletion.enabled": false}});
+        crate::settings::take(ui, &off, &send);
+        assert_eq!(sent(&said), stops(2));
+    }
+
+    #[test]
+    fn what_a_turn_ends_is_asked_a_pause_after_it_and_not_between_two_turns() {
+        let (ui, send, said) = window();
+        let timers: Rc<RefCell<Vec<crate::Then>>> = Rc::default();
+        let later: crate::Later = {
+            let to = timers.clone();
+            Rc::new(move |_, then| to.borrow_mut().push(then))
+        };
+        let pass = || {
+            let due: Vec<_> = timers.borrow_mut().drain(..).collect();
+            due.into_iter().for_each(|then| then());
+        };
+        around_turns(ui, send.clone(), later);
+        ask(ui, &send);
+        sent(&said);
+        ui.running.set(true);
+        assert_eq!(sent(&said), stops(1));
+        assert!(!ui.state::<Inline>().waiting.get_untracked());
+        ui.running.set(false);
+        assert_eq!(sent(&said), [], "not the moment the turn ends");
+        // Another turn at once: the pause before it asks nothing, even once that turn is over too.
+        ui.running.set(true);
+        ui.running.set(false);
+        let mut due: Vec<_> = timers.borrow_mut().drain(..).collect();
+        assert_eq!(due.len(), 2);
+        let (last, first) = (due.pop().expect("last"), due.pop().expect("first"));
+        first();
+        assert_eq!(sent(&said), []);
+        last();
+        assert_eq!(sent(&said), asks(2));
+        // The text edited during the pause: its own pause asks, this one does not.
+        ui.running.set(true);
+        ui.running.set(false);
+        sent(&said);
+        PAUSED.with(|p| p.set(p.get() + 1));
+        pass();
+        assert_eq!(sent(&said), []);
+        // Turned off during the pause: nothing is asked.
+        ask(ui, &send);
+        ui.running.set(true);
+        ui.running.set(false);
+        sent(&said);
+        toggle(ui, &send);
+        pass();
+        assert_eq!(sent(&said), []);
+    }
 
     #[test]
     fn the_text_around_the_caret_is_cut_by_characters() {

@@ -4,51 +4,129 @@
 //! fields in `state` and `tasks`, its part around a turn).
 //!
 //! - `complete{id, path, prefix, suffix}` [T] → `completion{id, text}` (empty: nothing worth showing) or
-//!   `completion{id, error, retry_after?}` (`retry_after`, in seconds: the key is past its limit). The session's
+//!   `completion{id, error, retry_after?}` (`retry_after`, in seconds: how long the window should ask nothing: what
+//!   a key past its limit says, 600 when the model has no completions or refuses, and after a request that got no
+//!   answer, timed out or met a server's error 30, 60, 120, 300 then 600 as they follow each other on one model). The session's
 //!   model fills in the middle (`Gateway::fill`: its family's tokens, `/v1/completions`, 96 tokens at most, 15 s at
 //!   most), its requests counted where the session's are. One at a time: a newer request ends the one before, which
 //!   is then answered by nothing (the window asks only for the newest). Neither the prefix nor the suffix is kept
 //!   or written anywhere.
+//! - `complete_stop{id}` [T]: the request of that id, when it is the one being asked, is ended and answered by
+//!   nothing (the window no longer waits for it). A turn that begins ends the one being asked too.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use ca_llm::LlmError;
 use serde_json::{Value, json};
+use tokio::task::AbortHandle;
 
-use crate::ide_ext::{Area, Rule, Shared, kind, send};
+use crate::ide_ext::{Area, Ctx, Rule, Shared, kind, send};
+
+/// The rests asked for as failures that may pass follow each other, in seconds; the last is the longest there is.
+const RESTS: [u64; 5] = [30, 60, 120, 300, 600];
 
 /// This area in the driver.
 pub struct Here;
 
-/// The request being asked, ended when a newer one comes.
+/// The request being asked, with its id, and the failures that may pass counted in a row, with their model.
 #[derive(Default)]
-struct Asking(Mutex<Option<tokio::task::AbortHandle>>);
+struct Asking {
+    now: Mutex<Option<(Value, AbortHandle)>>,
+    failed: Mutex<(String, u32)>,
+}
+
+impl Asking {
+    fn now(&self) -> MutexGuard<'_, Option<(Value, AbortHandle)>> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A request begins: the one before is ended.
+    fn begin(&self, id: Value, task: AbortHandle) {
+        if let Some((_, before)) = self.now().replace((id, task)) {
+            before.abort();
+        }
+    }
+
+    /// Ends the request of this id, when it is the one being asked (a stop that comes late ends no newer one).
+    fn stop(&self, id: &Value) {
+        if let Some((_, task)) = self.now().take_if(|(asked, _)| asked == id) {
+            task.abort();
+        }
+    }
+
+    /// Ends whatever is being asked.
+    fn stop_all(&self) {
+        if let Some((_, task)) = self.now().take() {
+            task.abort();
+        }
+    }
+
+    /// How long the window should rest after what a model said, in seconds. An answer or another model ends the row
+    /// of failures; a request ended before its answer is never counted here.
+    fn rest(&self, model: &str, said: Result<(), &LlmError>) -> Option<u64> {
+        let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        if said.is_ok() || failed.0 != model {
+            *failed = (model.to_string(), 0);
+        }
+        let e = said.err()?;
+        let before = failed.1;
+        if may_pass(e) {
+            failed.1 = before.saturating_add(1);
+        }
+        rest_after(e, before)
+    }
+}
+
+/// A failure that may pass by itself: no answer (a time-out too) or a server's error.
+fn may_pass(e: &LlmError) -> bool {
+    matches!(e, LlmError::Net(_) | LlmError::Stalled(_) | LlmError::Status { status: 500.., .. })
+}
+
+/// The rest after a failure, `before` failures that may pass having come right before it. `None`: the window's own.
+fn rest_after(e: &LlmError, before: u32) -> Option<u64> {
+    let longest = RESTS[RESTS.len() - 1];
+    match e {
+        LlmError::TooMany { again, .. } => Some(again.as_secs()),
+        LlmError::NoApi { .. } | LlmError::Refused(_) | LlmError::Status { status: 404, .. } => Some(longest),
+        e if may_pass(e) => Some(RESTS.get(before as usize).copied().unwrap_or(longest)),
+        _ => None,
+    }
+}
 
 impl Area for Here {
-    const MESSAGES: &'static [(&'static str, Rule)] = &[("complete", Rule::Turn)];
+    const MESSAGES: &'static [(&'static str, Rule)] = &[("complete", Rule::Turn), ("complete_stop", Rule::Turn)];
 
     fn shared(sh: &Shared, m: &Value) -> bool {
-        if kind(m) != "complete" {
-            return false;
+        match kind(m) {
+            "complete" => {}
+            "complete_stop" => {
+                sh.kept.of::<Asking>().stop(&m["id"]);
+                return true;
+            }
+            _ => return false,
         }
         let id = m["id"].clone();
         let text = |k: &str| m[k].as_str().unwrap_or("").to_string();
         let (path, prefix, suffix) = (text("path"), text("prefix"), text("suffix"));
-        let sh2 = sh.clone();
+        let asking = sh.kept.of::<Asking>();
+        let (sh2, id2, asking2) = (sh.clone(), id.clone(), asking.clone());
         let task = tokio::spawn(async move {
             let said = sh2.gateway.fill(&sh2.was.model, &path, &prefix, &suffix, &sh2.tags).await;
-            send(&sh2.out, answer(id, said));
+            let rest = asking2.rest(&sh2.was.model, said.as_ref().map(|_| ()));
+            send(&sh2.out, answer(id2, said, rest));
         });
-        let asking = sh.kept.of::<Asking>();
-        let before = asking.0.lock().unwrap_or_else(PoisonError::into_inner).replace(task.abort_handle());
-        if let Some(before) = before {
-            before.abort();
-        }
+        asking.begin(id, task.abort_handle());
         true
+    }
+
+    // The turn has the model to itself: what is being asked would only make it wait.
+    async fn before_turn(ctx: &mut Ctx<'_>, _message: &str) {
+        ctx.sh.kept.of::<Asking>().stop_all();
     }
 }
 
-/// The reply to a request, carrying its id.
-fn answer(id: Value, said: Result<(String, ca_llm::Usage), ca_llm::LlmError>) -> Value {
+/// The reply to a request, carrying its id and how long to rest.
+fn answer(id: Value, said: Result<(String, ca_llm::Usage), LlmError>, rest: Option<u64>) -> Value {
     match said {
         Ok((text, u)) => json!({
             "type": "completion",
@@ -56,10 +134,13 @@ fn answer(id: Value, said: Result<(String, ca_llm::Usage), ca_llm::LlmError>) ->
             "text": text,
             "usage": {"prompt": u.prompt, "cached": u.cached, "completion": u.completion},
         }),
-        Err(ca_llm::LlmError::TooMany { message, again }) => {
-            json!({"type": "completion", "id": id, "error": message, "retry_after": again.as_secs()})
+        Err(e) => {
+            let mut v = json!({"type": "completion", "id": id, "error": e.to_string()});
+            if let Some(rest) = rest {
+                v["retry_after"] = json!(rest);
+            }
+            v
         }
-        Err(e) => json!({"type": "completion", "id": id, "error": e.to_string()}),
     }
 }
 
@@ -73,15 +154,59 @@ mod tests {
     #[test]
     fn a_request_is_answered_at_once_with_its_id() {
         assert_eq!(rule("complete"), Some(Rule::Turn));
-        let ok =
-            answer(json!(7), Ok(("x + 1".into(), ca_llm::Usage { prompt: 9, cached: 0, completion: 3, reasoning: 0 })));
+        assert_eq!(rule("complete_stop"), Some(Rule::Turn));
+        let usage = ca_llm::Usage { prompt: 9, cached: 0, completion: 3, reasoning: 0 };
+        let ok = answer(json!(7), Ok(("x + 1".into(), usage)), None);
         assert_eq!((ok["id"].as_u64(), ok["text"].as_str()), (Some(7), Some("x + 1")));
         assert_eq!(ok["usage"]["completion"], 3);
-        let limit = ca_llm::LlmError::TooMany { message: "slow down".into(), again: Duration::from_secs(30) };
-        let busy = answer(json!(8), Err(limit));
+        let limit = LlmError::TooMany { message: "slow down".into(), again: Duration::from_secs(30) };
+        let busy = answer(json!(8), Err(limit), Some(30));
         assert_eq!((busy["id"].as_u64(), busy["retry_after"].as_u64()), (Some(8), Some(30)));
-        let other = answer(json!(9), Err(ca_llm::LlmError::Parse("bad".into())));
+        assert_eq!(busy["error"], "slow down");
+        let other = answer(json!(9), Err(LlmError::Parse("bad".into())), None);
         assert_eq!(other["error"], "bad");
         assert!(other.get("retry_after").is_none());
+    }
+
+    #[test]
+    fn failures_in_a_row_rest_longer_each_time_until_an_answer_comes() {
+        let status = |status| LlmError::Status { status, message: "no".into() };
+        let asking = Asking::default();
+        let rests: Vec<_> = (0..7).map(|_| asking.rest("m", Err(&status(503)))).collect();
+        assert_eq!(rests, [30, 60, 120, 300, 600, 600, 600].map(Some));
+        assert_eq!(asking.rest("m", Ok(())), None);
+        assert_eq!(asking.rest("m", Err(&LlmError::Stalled(15))), Some(30), "an answer ends the row");
+        // A key's limit says its own time, and counts for nothing in the row.
+        let limit = LlmError::TooMany { message: "slow down".into(), again: Duration::from_secs(7) };
+        assert_eq!(asking.rest("m", Err(&limit)), Some(7));
+        assert_eq!(asking.rest("m", Err(&status(500))), Some(60));
+        // Another model's row is its own.
+        assert_eq!(asking.rest("n", Err(&status(500))), Some(30));
+        // What will not pass by itself rests the longest at once.
+        for e in [LlmError::NoApi { url: "u".into() }, LlmError::Refused("no".into()), status(404)] {
+            assert_eq!(rest_after(&e, 0), Some(600), "{e}");
+        }
+        // Anything else is left to the window.
+        for e in [LlmError::Key, LlmError::Parse("bad".into()), status(422)] {
+            assert_eq!(rest_after(&e, 3), None, "{e}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_only_the_request_of_its_id() {
+        let waits = || tokio::spawn(std::future::pending::<()>());
+        let asking = Asking::default();
+        let (first, second, third) = (waits(), waits(), waits());
+        asking.begin(json!(1), first.abort_handle());
+        asking.begin(json!(2), second.abort_handle());
+        assert!(first.await.expect_err("a newer one ends it").is_cancelled());
+        asking.stop(&json!(1));
+        tokio::task::yield_now().await;
+        assert!(!second.is_finished(), "an older id's stop ends nothing");
+        asking.stop(&json!(2));
+        assert!(second.await.expect_err("stopped").is_cancelled());
+        asking.begin(json!(3), third.abort_handle());
+        asking.stop_all();
+        assert!(third.await.expect_err("stopped").is_cancelled());
     }
 }
