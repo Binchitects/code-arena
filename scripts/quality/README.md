@@ -101,7 +101,7 @@ session shares it):
 
 - `config/`: links to the person's `credentials.json` and `arena-ca.pem` (the login is never copied), and a copy of
   their `settings.json` without `mcpServers`, `hooks` and `plugins.enabled`, with `mcp.context7`, `arena.syncChats`
-  and `update.check` off. So the model and the agent settings are theirs; their instructions, skills, plugins and MCP
+  and `update.check` off and `tools.sandbox` on. So the model and the agent settings are theirs; their instructions, skills, plugins and MCP
   servers are not there.
 - `data/`: only `engine-windows.json`. No session store, history, memory or trust of theirs; the run's sessions go
   with the folder (the stream and the usage log stay in `OUT/runs/`).
@@ -110,10 +110,12 @@ Not isolated, as it comes with the login: Arena's and Core Intel's tools (as `mc
 `mcp.coreIntelTools` say), and what Arena keeps on its server for the account (memory, and its skills, which the
 program fetches).
 
-Nor are the person's real folders hidden from a run's commands: the program's sandbox hides the folders it was given,
-here the run's own, so a command can read their real `credentials.json`, sessions and memory. The gate takes the
-login's keys out of a run's files (and says so), but not other things a command printed: read `OUT/runs/` before
-sharing it.
+The person's real config and data folders are hidden from a run's commands: the gate names them in
+`CODE_ARENA_SANDBOX_HIDE`, which the program's sandbox hides besides the run's own, and sets `tools.sandbox` on, so
+that a run does not start where no sandbox can be made. A binary from before the variable hides only the run's own
+folders: the gate warns, and `meta.json` says `hides_person_folders: false`. The gate also takes the login's keys out
+of a run's files (and says so), but not other things a command printed: read `OUT/runs/` before sharing it.
+
 A settings file the gate cannot read stops it before any run. `meta.json` records what was left out and set. An OUT
 made before runs were isolated is read by `summary` but not added to, and its numbers do not compare: without the
 person's own servers, instructions and skills the fixed prefix may be smaller (R6's 32K pressure above was reckoned

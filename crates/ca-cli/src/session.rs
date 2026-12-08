@@ -482,7 +482,7 @@ fn sandbox(app: &App, ws: &Workspace) -> Result<Option<ca_tools::sandbox::Sandbo
         }
     })?;
     let extra: Vec<PathBuf> = app.settings.strings(&schema::SANDBOX_WRITABLE).into_iter().map(PathBuf::from).collect();
-    let own = vec![app.paths.config.clone(), app.paths.data.clone()];
+    let own = app.private_paths();
     let runtime = app.settings.env().get("XDG_RUNTIME_DIR").map(PathBuf::from);
     Ok(Some(ca_tools::sandbox::Sandbox::new(
         kind,
@@ -584,7 +584,7 @@ pub fn safe_code(agent: &mut Agent, app: &App) {
         *l = limits;
     }
     agent.safe_code.home = dirs::home_dir();
-    agent.safe_code.own = vec![app.paths.config.clone(), app.paths.data.clone()];
+    agent.safe_code.own = app.private_paths();
     // On disk, in Code Arena's own folder (hidden from the runs but for their own scratch folder).
     agent.safe_code.place = Some(app.paths.data.join("safe"));
     agent.safe_code.runtime_dir = s.env().get("XDG_RUNTIME_DIR").map(PathBuf::from);

@@ -36,6 +36,17 @@ impl App {
         Ok(App { paths, settings, connection, ui, home })
     }
 
+    /// What the agent's commands never see of Code Arena's: its own settings and data folders, and the paths named in
+    /// `CODE_ARENA_SANDBOX_HIDE` (written as `PATH` is; only whole ones count). The variable only ever hides more: a
+    /// run with a home of its own (the quality gate's) names the person's real folders there.
+    pub fn private_paths(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.paths.config.clone(), self.paths.data.clone()];
+        if let Some(more) = self.settings.env().get("CODE_ARENA_SANDBOX_HIDE") {
+            out.extend(std::env::split_paths(&more).filter(|p| p.is_absolute()));
+        }
+        out
+    }
+
     /// The other agents whose files are read too (`compat.agents`).
     pub fn agents(&self) -> ca_core::compat::Agents {
         ca_core::compat::Agents::new(&self.settings.strings(&ca_settings::schema::COMPAT_AGENTS))

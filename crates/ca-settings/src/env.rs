@@ -21,6 +21,7 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
     ("XDG_CONFIG_HOME", "where settings go on Linux, as the system says"),
     ("XDG_DATA_HOME", "where data goes on Linux, as the system says"),
     ("XDG_RUNTIME_DIR", "where the person's sockets are (Podman's, Docker's), kept out of the sandbox"),
+    ("CODE_ARENA_SANDBOX_HIDE", "more folders the agent's commands cannot see (a list as PATH is written)"),
     ("NO_COLOR", "no colours in the terminal"),
     (USAGE_LOG, "a file each request's counts are appended to, a JSON line each (never its words, never a key)"),
     ("ANTHROPIC_API_KEY", "Anthropic's key, for the provider anthropic; never printed"),

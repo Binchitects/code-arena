@@ -15,7 +15,7 @@ Isolation. Each run has its own Code Arena home (CODE_ARENA_HOME, a temp folder 
 ends; a task's follow-up session shares it). Its data folder starts empty but for the engine windows: no session
 store, history, memory or plugins of the person's. Its config folder links to the person's login (never copied) and
 holds their settings without their own MCP servers, hooks and plugins, with Context7, chat sync and the update check
-off. What comes with the login is not isolated: Arena's and Core Intel's tools, and what Arena keeps for the account
+off and the command sandbox on. Their real folders are hidden from the run's commands (CODE_ARENA_SANDBOX_HIDE). What comes with the login is not isolated: Arena's and Core Intel's tools, and what Arena keeps for the account
 (memory, skills).
 
 A run that failed because the gateway or the engine was not there is marked `infra`: not counted as run or failed,
@@ -78,7 +78,10 @@ LINKED = ("credentials.json", "arena-ca.pem")
 # Settings left out of a run's copy (their values are never written anywhere: they may hold tokens), and those it sets.
 # Arena's own tools stay as the person has them: they come with the login, and are what a signed-in run is offered.
 DROPPED = ("mcpServers", "hooks", "plugins.enabled")
-FORCED = {"mcp.context7": False, "arena.syncChats": False, "update.check": False}
+# `tools.sandbox` is on: without a sandbox nothing would be hidden from a run's commands, so a run does not start.
+FORCED = {"mcp.context7": False, "arena.syncChats": False, "update.check": False, "tools.sandbox": "on"}
+# The program's variable that names more folders its sandbox hides (crates/ca-cli/src/app.rs, `private_paths`).
+HIDE = "CODE_ARENA_SANDBOX_HIDE"
 
 
 def person_folders() -> tuple[Path, Path]:
@@ -89,6 +92,16 @@ def person_folders() -> tuple[Path, Path]:
     config = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     data = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
     return Path(config).resolve() / "code-arena", Path(data).resolve() / "code-arena"
+
+
+def hidden_from_a_run() -> list[str]:
+    """What a run's commands must not see of the person's: the config and data folders Code Arena uses for them, the
+    system's usual ones too (a portable copy leaves those behind), and where a linked file of the login really is."""
+    config, data = person_folders()
+    usual = (Path.home() / ".config" / "code-arena", Path.home() / ".local" / "share" / "code-arena")
+    found = [config, data, *(p.resolve() for p in usual), *((config / n).resolve() for n in LINKED)]
+    more = os.environ.get(HIDE, "").split(os.pathsep)
+    return list(dict.fromkeys([str(p) for p in found] + [m for m in more if m]))
 
 
 def parse_jsonc(text: str):
@@ -163,8 +176,8 @@ def person_secrets() -> list[str]:
 
 
 def redact(run_dir: Path) -> int:
-    """Takes the person's keys out of a run's files; returns how many files held one. A run's commands can read the
-    person's real folders (the program hides only the run's own), and what they print is kept."""
+    """Takes the person's keys out of a run's files; returns how many files held one. A second guard: the person's
+    folders are hidden from a run's commands only by a binary that knows how (`supports_hiding`)."""
     keys, held = [k.encode() for k in person_secrets()], 0
     for path in run_dir.iterdir():
         data = clean = path.read_bytes()
@@ -236,6 +249,11 @@ def window_record(bin_: str, window: int) -> tuple[dict, dict]:
 def supports_usage_log(bin_: str) -> bool:
     with open(bin_, "rb") as f:
         return b"CODE_ARENA_USAGE_LOG" in f.read()
+
+
+def supports_hiding(bin_: str) -> bool:
+    with open(bin_, "rb") as f:
+        return HIDE.encode() in f.read()
 
 
 # The texts the program writes that the failure signals are counted from (crates/ca-agent/src/{mend,repeats,turn}.rs).
@@ -413,6 +431,7 @@ def run_in(home: Path, bin_: str, sha: str, task: T.Task, n: int, window: int | 
     env = dict(os.environ)
     env["CODE_ARENA_USAGE_LOG"] = str(run_dir / "usage.jsonl")
     env["CODE_ARENA_HOME"] = str(home)
+    env[HIDE] = os.pathsep.join(hidden_from_a_run())
     limit = int(task.timeout * timeout_scale)
     started = time.monotonic()
     # One session, or two: a task with a follow-up runs it as a fresh session in the same repository once the first
@@ -874,7 +893,8 @@ repo = Path(sys.argv[sys.argv.index("-C") + 1])
 seen = {"home": str(home), "config": sorted(p.name for p in (home / "config").iterdir()),
         "data": sorted(p.name for p in (home / "data").iterdir()),
         "linked": (home / "config" / "credentials.json").is_symlink(),
-        "settings": json.loads((home / "config" / "settings.json").read_text())}
+        "settings": json.loads((home / "config" / "settings.json").read_text()),
+        "hide": os.environ.get("CODE_ARENA_SANDBOX_HIDE", "").split(os.pathsep)}
 with open(os.environ["GATE_FAKE_SEEN"], "a") as f:
     f.write(json.dumps(seen) + "\n")
 (home / "data" / "sessions.db").write_text("this run's")
@@ -978,6 +998,10 @@ def selfcheck_runs() -> int:
         check("a run's settings", first["settings"],
               {"agent.model": "fake-model", "note": "a // b, }", "mcp": {"startWait": 3, "arenaTools": False},
                "plugins": {}, **FORCED})
+        check("the person's folders are named to the sandbox",
+              [str((person / d).resolve()) in first["hide"] for d in ("config", "data")], [True, True])
+        check("and the run's own are not (the program hides those itself)",
+              [p for p in first["hide"] if p.startswith(first["home"])], [])
         check("every run had its own home", len({x["home"] for x in looks}), len(looks))
         check("the homes are gone after", [x["home"] for x in looks if Path(x["home"]).exists()], [])
         check("the person's files are as they were",
@@ -1038,7 +1062,8 @@ def cmd_run(args) -> int:
     out.mkdir(parents=True, exist_ok=True)
     sha = subprocess.run(["sha256sum", bin_], capture_output=True, text=True).stdout.split()[0]
     version = subprocess.run([bin_, "--version"], capture_output=True, text=True).stdout.splitlines()[0]
-    meta = {"bin": bin_, "sha256": sha, "version": version, "usage_log": supports_usage_log(bin_)}
+    meta = {"bin": bin_, "sha256": sha, "version": version, "usage_log": supports_usage_log(bin_),
+            "hides_person_folders": supports_hiding(bin_)}
     windows = [int(w) for w in args.windows.split(",") if w.strip()]
     records = {}
     for t in pick(args):
@@ -1058,6 +1083,9 @@ def cmd_run(args) -> int:
     meta["forced"] = {**kept.get("forced", {}), **{str(w): f for w, (_, f) in records.items()}}
     (out / "meta.json").write_text(json.dumps(meta, indent=2))
     print(f"gate: {version}, sha256 {sha}; usage log {'on' if meta['usage_log'] else 'not supported'}", flush=True)
+    if not meta["hides_person_folders"]:
+        print(f"gate: WARNING: this binary does not know {HIDE}: a run's commands can read your real folders "
+              f"(credentials, sessions, memory)", flush=True)
     # A run already in results.jsonl for this binary is not run again, so a stopped baseline carries on where it
     # was; a run cut off before its line was written is made again from the start.
     done = {(r["task"], r["window"], r["run"]) for r in latest_runs(read_results(out), sha, kept.get("sha256"))}
