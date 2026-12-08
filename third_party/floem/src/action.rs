@@ -155,6 +155,27 @@ pub fn timers_armed() -> u64 {
     TIMERS_ARMED.with(|n| n.get())
 }
 
+/// Code Arena: the timers armed on this thread that no event loop has taken yet, run now whatever their time, and how
+/// many ran. For the app's tests, which have no event loop: what a timer does after its view has gone can be tried.
+pub fn run_timers() -> usize {
+    let due = crate::app::APP_UPDATE_EVENTS.with(|events| {
+        let mut events = events.borrow_mut();
+        let (timers, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *events)
+            .into_iter()
+            .partition(|e| matches!(e, AppUpdateEvent::RequestTimer { .. }));
+        *events = rest;
+        timers
+    });
+    let mut ran = 0;
+    for event in due {
+        if let AppUpdateEvent::RequestTimer { timer } = event {
+            (timer.action)(timer.token);
+            ran += 1;
+        }
+    }
+    ran
+}
+
 /// Execute a callback after a specified duration
 pub fn exec_after(duration: Duration, action: impl FnOnce(TimerToken) + 'static) -> TimerToken {
     let view = get_current_view();

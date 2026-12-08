@@ -625,10 +625,21 @@ pub fn give_keys_back(ui: Ui) {
     give_keys(ui, focused(ui));
 }
 
+/// Whether an editor's signals are still there. One a tab of a kind drew (a compare's side) goes when that view is
+/// drawn again or closed, and nothing takes it out of its group.
+pub(super) fn alive(editor: &Editor) -> bool {
+    editor.cursor.try_get_untracked().is_some()
+}
+
+/// The editor a group has on screen, with its file; none when the one it had has gone.
+pub(super) fn editor_of(g: Groups, id: u64) -> Option<(String, Editor)> {
+    g.editors.with_untracked(|e| e.get(&id).filter(|(_, e)| alive(e)).cloned())
+}
+
 /// The keys given to a group's editor, once it is drawn.
 fn give_keys(ui: Ui, id: u64) {
     floem::action::exec_after(std::time::Duration::from_millis(20), move |_| {
-        if let Some((_, e)) = groups(ui).editors.with_untracked(|m| m.get(&id).cloned()) {
+        if let Some((_, e)) = editor_of(groups(ui), id) {
             super::focus(&e);
         }
     });
@@ -726,7 +737,7 @@ pub fn open_to_side(ui: Ui, path: &str, send: &Send) {
 pub fn split(ui: Ui, vertical: Option<bool>, after: bool) {
     let g = groups(ui);
     let from = focused(ui);
-    let live = g.editors.with_untracked(|e| e.get(&from).map(|(p, e)| (p.clone(), Place::of(e))));
+    let live = editor_of(g, from).map(|(p, e)| (p, Place::of(&e)));
     change(ui, |m, _| {
         if let Some(v) = vertical {
             m.orient(v);
@@ -743,8 +754,9 @@ pub fn split(ui: Ui, vertical: Option<bool>, after: bool) {
 
 /// Where each tab was left, for the layout kept: the place kept for it, or, on screen, where it is now.
 fn place_of(g: Groups, id: u64, path: &str) -> Option<Place> {
-    g.editors
-        .with_untracked(|e| e.get(&id).filter(|(p, _)| p == path).map(|(_, e)| Place::of(e)))
+    editor_of(g, id)
+        .filter(|(p, _)| p == path)
+        .map(|(_, e)| Place::of(&e))
         .or_else(|| g.places.with_untracked(|p| p.get(&(id, path.to_string())).copied()))
 }
 

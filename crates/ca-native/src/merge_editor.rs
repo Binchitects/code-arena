@@ -687,6 +687,7 @@ fn layout(ui: Ui, send: &Send, e: &Rc<Entry>, result: Tab, narrow: floem::reacti
             }
         });
     }
+    let mine = [incoming.id(), current.id(), res.id()];
     *e.editors.borrow_mut() = Some(Editors { incoming, current, result: res });
     // The rule between the two sides lies across them while they are one column.
     let rule = move |between: bool| {
@@ -701,7 +702,15 @@ fn layout(ui: Ui, send: &Send, e: &Rc<Entry>, result: Tab, narrow: floem::reacti
         let s = s.width_full().flex_basis(0.0).min_height(0.0);
         if narrow.get() { s.flex_col().flex_grow(2.0_f32) } else { s.flex_row().flex_grow(1.0_f32) }
     });
-    v_stack((top, rule(false), rv.style(grow).style(|s| s.width_full()))).style(|s| s.size_full()).into_any()
+    v_stack((top, rule(false), rv.style(grow).style(|s| s.width_full())))
+        // Gone from the screen: the window's commands are left no editor that has gone.
+        .on_cleanup(move || {
+            if ui.live.with_untracked(|l| l.as_ref().is_some_and(|(_, e)| mine.contains(&e.id()))) {
+                ui.live.set(None);
+            }
+        })
+        .style(|s| s.size_full())
+        .into_any()
 }
 
 /// A small action in words, as a CodeLens's or a header's: 'Accept Incoming'.

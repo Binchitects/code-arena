@@ -15,6 +15,17 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v1.0.1 (unreleased)
+
+### :bug: Bugs fixed
+
+- Showing another view right after typing in Search no longer closes the app, and what was typed is still searched for.
+- An editor window closed just as it was given the keys no longer closes the app.
+- The PET turned off and on again before its window had appeared no longer closes the app.
+- A compare moved to a window of its own no longer closes the app when that window is closed.
+- A notebook that goes from the screen just as one of its cells is given the keys no longer closes the app.
+- A closed floating or editor window is freed: memory grew by about 1 MB with each one, now by about 0.1 MB.
+
 ## v1.0.0 (2026-12-07)
 
 The agent's memory, context and tool calls, brought to the level of the best coding harnesses: edits that land, a context that is sized from the room the window leaves, a memory that does not wait on a server, and calls that a weaker model gets wrong are recovered. 1.0 also ends the "formats may change before 1.0" promise: from here the formats are kept.

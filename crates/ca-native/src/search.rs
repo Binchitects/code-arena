@@ -93,6 +93,8 @@ struct Search {
     replace_box: RwSignal<Option<floem::ViewId>>,
     /// The kept state taken in already (once a window).
     restored: RwSignal<bool>,
+    /// The changes of the query and its options so far: only the last one's moment searches.
+    typed: RwSignal<u64>,
 }
 
 impl crate::ext::State for Search {
@@ -114,6 +116,7 @@ impl crate::ext::State for Search {
             query_box: s.create_rw_signal(None),
             replace_box: s.create_rw_signal(None),
             restored: s.create_rw_signal(false),
+            typed: s.create_rw_signal(0),
         }
     }
 }
@@ -364,8 +367,9 @@ fn icon_button(ui: Ui, name: &'static str, tip: &'static str, run: impl Fn() + '
 pub fn view(ui: Ui, send: Send) -> impl IntoView {
     let t = ui.colors;
     let st = state(ui);
-    // Asked a moment after the last key, as VS Code searches while one types.
-    let typed = create_rw_signal(0u64);
+    // Asked a moment after the last key, as VS Code searches while one types. The count is the window's, not this
+    // view's: another view may be shown before the moment is over, and what was typed is still searched for.
+    let typed = st.typed;
     {
         let send = send.clone();
         create_effect(move |first: Option<()>| {
@@ -877,6 +881,21 @@ mod tests {
         let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let to = said.clone();
         (std::rc::Rc::new(move |v: Value| to.borrow_mut().push(v)), said)
+    }
+
+    #[test]
+    fn another_view_shown_as_one_types_still_searches_and_ends_nothing() {
+        let ui = Ui::new();
+        let (send, said) = sender();
+        floem::action::run_timers();
+        let shown = ui.scope.create_child();
+        let _view = floem::reactive::with_scope(shown, || view(ui, send.clone()));
+        ui.search_query.set("cart".into());
+        shown.dispose();
+        floem::action::run_timers();
+        let asked: Vec<Value> = said.borrow().iter().filter(|m| m["type"] == "search").cloned().collect();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["query"], "cart");
     }
 
     #[test]

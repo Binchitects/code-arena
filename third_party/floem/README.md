@@ -38,7 +38,8 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   a group's title (a `dyn_container`) built its child again in a scope disposed with the dock's old tree and read a
   signal disposed with it, so switching from Coding to Workflow mode while a command ran closed the window.
 - `src/action.rs`: `timers_armed()`, the number of timers `exec_after` has armed on this thread, so the app's tests
-  can count the timers a part of the window keeps running.
+  can count the timers a part of the window keeps running. And `run_timers()`, which runs the ones no event loop
+  has taken, so a test can try what a timer does once its view has gone.
 - `src/id.rs`, `src/update.rs`, `src/app_state.rs`, `src/window_handle.rs`: `ViewId::request_focus_within()`, the
   keys given to the first view in a subtree that may take them (as Tab would move them there; none may: the view
   that had them gives them up). It is resolved once the window is styled, so a part shown in the same turn may take
@@ -75,5 +76,14 @@ and two thirds of one once the Search view's box had been shown; now it uses non
 - `src/profiler.rs`, `src/inspector.rs`, `src/animate.rs`, `src/views/editor/text.rs`: the compiler's warnings, with
   no change in behaviour: `flex_grow(1.0_f32)` (the literal's type was a fallback the compiler is phasing out), `Cow<'_, [FamilyOwned]>`
   (an elided lifetime was hidden in the return type), and the extension-mode pass's `elapsed` is bound where it is read, not assigned over.
+- `src/window_handle.rs`: a window that closes has its views removed, so their cleanup listeners run, before its
+  scope is disposed (`close_tree`). Floem disposed the scope alone, so what a view had told the app of itself stayed
+  with its signals gone: an editor window closed just as it was given the keys left its editor named as its group's,
+  and the timer that gave the keys read it and closed the app.
+- `src/window_handle.rs`, `src/id.rs`: a message for a view that was removed and has no window left is dropped
+  (`route_central_messages`, split from the window for its test). With a closed window's views now removed, what was
+  still sent to them was kept and gone through on every update: about ten messages more for each window closed.
+- `src/app_handle.rs`: a window closed before its GPU was ready is passed over when the GPU answers. Floem
+  unwrapped it: the PET turned off and on again before its window was made ended the app.
 
 Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the same.

@@ -727,10 +727,19 @@ fn side_by_side(ui: Ui, e: &Rc<Entry>) -> AnyView {
             }
         });
     }
+    let mine = [left.id(), right.id()];
     *e.editors.borrow_mut() = Some((left, right));
     let t = ui.colors;
     let line = empty().style(move |s| s.width(1.0).height_full().background(t.get().group_border));
-    h_stack((lv, line, rv)).style(|s| s.size_full()).into_any()
+    h_stack((lv, line, rv))
+        // Gone from the screen: the window's commands are left no editor that has gone.
+        .on_cleanup(move || {
+            if ui.live.with_untracked(|l| l.as_ref().is_some_and(|(_, e)| mine.contains(&e.id()))) {
+                ui.live.set(None);
+            }
+        })
+        .style(|s| s.size_full())
+        .into_any()
 }
 
 /// One side's editor, with its empty rows hatched under its text.

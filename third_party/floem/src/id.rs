@@ -54,6 +54,11 @@ impl ViewId {
         });
     }
 
+    /// Code Arena: whether the view was removed: it has no window and never will again.
+    pub(crate) fn is_gone(&self) -> bool {
+        VIEW_STORAGE.with_borrow(|s| !s.view_ids.contains_key(*self))
+    }
+
     pub(crate) fn taffy(&self) -> Rc<RefCell<TaffyTree>> {
         VIEW_STORAGE.with_borrow(|s| s.taffy.clone())
     }
