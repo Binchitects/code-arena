@@ -385,8 +385,7 @@ mod tests {
     fn the_keys_given_to_an_editor_that_has_gone_are_given_to_none() {
         crate::icons::load();
         let shown = floem::reactive::Scope::new();
-        let editor =
-            floem::reactive::with_scope(shown, || floem::views::text_editor("gone").editor().clone());
+        let editor = floem::reactive::with_scope(shown, || floem::views::text_editor("gone").editor().clone());
         shown.dispose();
         focus(&editor);
     }
