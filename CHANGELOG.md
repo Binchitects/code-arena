@@ -17,36 +17,38 @@ Sections used:
 
 ## v1.1.0 (2026-12-08)
 
-Small context windows and long unattended runs: summaries that finish, compactions that leave room, fewer tools sent where the window is small, runs that wait out a gateway outage, and several ways the window could close on its own are gone.
+Small context windows and long unattended runs: summaries with room to finish, compactions that leave room, fewer tools sent where the window is small, runs that wait out a gateway outage, and several ways the window could close on its own are gone.
 
 ### :rocket: Epics and highlights
 
-- **A small window keeps working.** A summary is asked for with thinking off and room to end, is asked again when cut, and one that cannot be made keeps the one before it. Under 32,768 tokens a compaction ends well below where the next would start, where the newest step allows, and under 40,000 tokens the tools sent whole are the core ones and `load_tools`.
-- **Work is not lost to what is around it.** An unattended run waits through a gateway outage, two processes on one session store no longer fail with "database is locked", and a plan step whose check can never match no longer holds a run for ever.
+- **Made for small windows.** A summary is asked for with thinking off and room to end, is asked again when cut, and one that cannot be made keeps the one before it. Under 32,768 tokens a compaction ends well below where the next would start, where the newest step allows, and under 40,000 tokens the tools sent whole are the core ones and `load_tools`.
+- **Work is not lost to what is around it.** An unattended run waits out a gateway outage of up to ten minutes, two processes on one session store wait for each other instead of failing at once with "database is locked", and a plan step whose check can never match no longer holds a run for ever.
 
 ### :sparkles: New features & Enhancements
 
 - In a window under 40,000 tokens only the core tools are sent whole: reading, writing, editing, listing and searching files, running commands, `plan`, `read_result`, `skill` and `task` (and `run_code` where the servers' tools are its functions). All the others are listed by name and loaded with `load_tools`, and each server's opening note keeps to a share of the window, the whole of it kept for `read_result`. To keep every tool whole, set `tools.onDemandChars` to `0`. A model whose window nothing has said keeps all its tools.
 - `-p` runs, schedules and loop runs keep trying a gateway that is away (a refused connection, 502, 503 or 504) for `agent.outageWait` seconds, 600 by default, and say what they wait for; Stop and Ctrl+C end the wait. A chat tries as before, and a certificate that is not trusted or a name that does not resolve is not waited for.
 - `CODE_ARENA_SANDBOX_HIDE` names more folders, written as `PATH` is, that the agent's sandboxed commands and full `run_code` runs cannot see. Only absolute paths count, and it needs the sandbox (`tools.sandbox`).
-- The list of files a summary keeps says which lines of a partly read file were read and how often a file was changed, and goes on from one summary to the next. A cleared read is read again from the file as it is now, and has to be before the file is overwritten.
-- The quality gate runs each task in a home of its own, without the person's MCP servers, hooks, plugins, sessions or memory files, counts runs lost to the gateway or the engine apart and makes them again, and has a `report` command that prints one table to publish. Its numbers from before this release do not compare with new ones.
+- The list of files a summary keeps says which lines of a partly read file were read and how often a file was changed, and goes on from one summary to the next. A cleared read points back to the file as it is now, not to a kept copy (a file that is gone keeps its text), and what was cleared has to be read again before the file is overwritten.
+- The quality gate runs each task in a home of its own, without the person's MCP servers, hooks, plugins, sessions or memory files, counts runs lost to the gateway or the engine apart, to be made again by the next run of the gate, and has a `report` command that prints one table to publish. What comes with the login, such as Arena's tools and the account's memory, is still there. Its numbers from before this release do not compare with new ones.
 
 ### :bug: Bugs fixed
 
-- A summary is no longer cut off before its next steps, and in a small window older results are cleared before a summary is asked for, where every step used to summarize.
+- A summary is asked for in fewer words and for its next steps first, so a cut no longer takes them before the rest, and in a small window older results are cleared before a summary is asked for, where every step used to summarize.
 - The view of a large result fits the result budget of the window.
 - Opening notes keep to their share when said again after a compaction, and come back after a rewind or when messages come in from the web.
 - A request refused by Arena's safeguards right after a summary is asked once more with a plain summary instead of ending the turn.
-- A plan check written as a sentence no longer keeps its step from being done; a command check that has not passed is refused twice, then the step is taken as done and says that its check did not pass.
+- Two processes writing to one session store, or opening a new one at once, wait for each other.
+- A plan check that goes on as a sentence no longer keeps its step from being done; a command check that has not passed is refused twice, then the step is taken as done and says that its check did not pass.
 - Showing another view right after typing in Search no longer closes the app, and what was typed is still searched for.
 - An editor window closed just as it was given the keys no longer closes the app.
-- A compare moved to a window of its own no longer closes the app when that window is closed, and what is left of a closed compare or merge editor no longer closes it on a split, a change of editor group or parameter hints.
-- A closed floating or editor window is freed: memory grew by about 1 MB with each one, now by about 0.1 MB.
+- A compare moved to a window of its own no longer closes the app when that window is closed, and what is left of a closed compare no longer closes it on a split or a change of editor group.
+- Turning the PET off and on again before its window was made no longer closes the app.
+- Closing a floating or editor window now frees most of what it held. In one measurement of 300 windows opened and closed, memory grew by about 1 MB with each before and about 0.1 MB now; what is left is not explained.
 
 ### Known limits at release
 
-- Two segmentation faults seen on Linux under Wayland with an NVIDIA GPU are not explained and not fixed in this release.
+- Two segmentation faults of 0.9.0 seen on Linux under Wayland with an NVIDIA GPU are not explained and not fixed in this release.
 
 GATE: to be filled
 
