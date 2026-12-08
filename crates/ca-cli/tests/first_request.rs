@@ -11,6 +11,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use wiremock::matchers::path;
@@ -426,4 +427,68 @@ async fn on_demand_chars_of_zero_keeps_every_tool_in_a_small_window() {
     for t in ["git", "skill_save", "run_code", "mcp__stock__stock_tool_40"] {
         assert!(names.iter().any(|n| n == t), "{t} in {names:?}");
     }
+}
+
+/// A fake MCP server that is `after` late to agree the protocol: instructions and one tool, named for it.
+struct Late {
+    name: &'static str,
+    after: Duration,
+}
+
+impl wiremock::Respond for Late {
+    fn respond(&self, r: &wiremock::Request) -> ResponseTemplate {
+        let b: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+        let answer = |result: Value| {
+            ResponseTemplate::new(200).set_body_json(json!({"jsonrpc": "2.0", "id": b["id"], "result": result}))
+        };
+        match (r.method.as_str(), b["method"].as_str()) {
+            ("POST", Some("initialize")) => answer(json!({"protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {}}, "serverInfo": {"name": self.name},
+                "instructions": format!("Ask {} first.", self.name)}))
+            .set_delay(self.after),
+            ("POST", Some("tools/list")) => answer(json!({"tools": [{"name": format!("{}_tool", self.name),
+                "description": "A tool.", "inputSchema": {"type": "object"}}]})),
+            ("GET", _) => ResponseTemplate::new(405),
+            _ => ResponseTemplate::new(202),
+        }
+    }
+}
+
+/// The tool block and the servers' notes of a first request, with two servers that late to connect.
+async fn with_two_servers(alpha: u64, beta: u64) -> (Value, Vec<String>) {
+    let mut fakes = Vec::new();
+    let mut servers = json!({});
+    for (name, after) in [("alpha", alpha), ("beta", beta)] {
+        let server = MockServer::start().await;
+        let late = Late { name, after: Duration::from_millis(after) };
+        Mock::given(wiremock::matchers::any()).respond_with(late).mount(&server).await;
+        servers[name] = json!({"url": server.uri()});
+        fakes.push(server);
+    }
+    let body = first_request_with(Some(json!({"agent.context": 131_072, "mcp.arenaTools": false,
+        "mcp.coreIntelTools": false, "mcp.context7": false, "mcpServers": servers})))
+    .await;
+    let notes = body["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter_map(|m| m["content"].as_str())
+        .filter(|c| c.starts_with("(Code Arena: alpha joined.") || c.starts_with("(Code Arena: beta joined."))
+        .map(str::to_string)
+        .collect();
+    (body["tools"].clone(), notes)
+}
+
+#[tokio::test]
+async fn the_tools_and_notes_do_not_depend_on_which_server_connects_first() {
+    let (tools, notes) = with_two_servers(700, 0).await;
+    let (tools_again, notes_again) = with_two_servers(0, 700).await;
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].contains("alpha joined.") && notes[1].contains("beta joined."), "{notes:?}");
+    assert_eq!(notes, notes_again);
+    let body = json!({"tools": tools});
+    let names = tool_names(&body);
+    let at = |n: &str| names.iter().position(|t| t == n).unwrap_or_else(|| panic!("{n} in {names:?}"));
+    assert!(at("mcp__alpha__alpha_tool") < at("mcp__beta__beta_tool"), "{names:?}");
+    assert_eq!(body["tools"].to_string(), tools_again.to_string());
 }

@@ -690,8 +690,39 @@ fn deferred_note(server: &Server, tools: &[Arc<dyn Tool>], instructions: Option<
     s
 }
 
-/// Connects every server in the background. Those that answer within `wait` are in the first list; the rest join
-/// the agent through the channel when they connect, as do the tools a server adds later.
+/// What every server's joining takes.
+#[derive(Clone)]
+struct Joining {
+    tx: mpsc::UnboundedSender<Joined>,
+    names: Arc<Mutex<Vec<String>>>,
+    on_demand: usize,
+    media_dir: PathBuf,
+    room: Option<Room>,
+}
+
+impl Joining {
+    /// A connected server's tools and note, its tools' names claimed now; its changes are watched from here on.
+    fn join(&self, s: &Server, opened: Opened) -> Joined {
+        let Opened { tools, instructions, .. } = opened;
+        let made = make_tools(s, tools.clone(), &self.names, &self.media_dir);
+        let chars: usize =
+            made.iter().map(|(_, t)| t.def().description.len() + t.def().parameters.to_string().len()).sum();
+        let deferring = self.on_demand > 0 && chars > self.on_demand;
+        let made: Vec<Arc<dyn Tool>> = made.into_iter().map(|(_, t)| t).collect();
+        let (sent, listed) = if deferring { (vec![], made) } else { (made, vec![]) };
+        let note = (instructions.is_some() || !listed.is_empty()).then(|| {
+            let full = deferred_note(s, &listed, instructions.as_deref());
+            let head = format!("(Code Arena: {} joined.", s.title);
+            within(full, self.room.as_ref(), &head, instructions.as_deref(), &listed)
+        });
+        watch_tools(s, tools, self.clone(), deferring);
+        Joined { tools: sent, deferred: listed, note, changed: false }
+    }
+}
+
+/// Connects every server in the background. Those that answer within `wait` are in the first list, in the order they
+/// are configured, and claim their tools' names in that order (so that the request starts the same from run to run);
+/// the rest join the agent through the channel when they connect, as do the tools a server adds later.
 pub async fn start(
     servers: Servers,
     taken: Vec<String>,
@@ -703,39 +734,32 @@ pub async fn start(
     let (tx, rx) = mpsc::unbounded_channel();
     // Each server says once that its first try is over, connected or not: the wait ends when all have.
     let (settled_tx, mut settled) = mpsc::unbounded_channel::<()>();
-    let names = Arc::new(Mutex::new(taken));
-    for s in servers.iter() {
+    let joining = Joining { tx, names: Arc::new(Mutex::new(taken)), on_demand, media_dir, room };
+    // Those that connect while they are waited for are held here until the wait is over; none after it.
+    let held = Arc::new(Mutex::new(Some(Vec::<(usize, Server, Opened)>::new())));
+    for (order, s) in servers.iter().enumerate() {
         let s = s.clone();
-        let tx = tx.clone();
         let settled_tx = settled_tx.clone();
-        let names = names.clone();
-        let media_dir = media_dir.clone();
-        let room = room.clone();
+        let joining = joining.clone();
+        let held = held.clone();
         tokio::spawn(async move {
             let mut delay = Duration::from_secs(5);
             let mut first_try = true;
             loop {
                 match s.open().await {
-                    Ok(Opened { tools, instructions, protocol }) => {
-                        s.set(State::Connected { tools: tools.len(), protocol });
-                        let made = make_tools(&s, tools.clone(), &names, &media_dir);
-                        let chars: usize = made
-                            .iter()
-                            .map(|(_, t)| t.def().description.len() + t.def().parameters.to_string().len())
-                            .sum();
-                        let deferring = on_demand > 0 && chars > on_demand;
-                        let made: Vec<Arc<dyn Tool>> = made.into_iter().map(|(_, t)| t).collect();
-                        let (sent, listed) = if deferring { (vec![], made) } else { (made, vec![]) };
-                        let note = (instructions.is_some() || !listed.is_empty()).then(|| {
-                            let full = deferred_note(&s, &listed, instructions.as_deref());
-                            let head = format!("(Code Arena: {} joined.", s.title);
-                            within(full, room.as_ref(), &head, instructions.as_deref(), &listed)
-                        });
-                        let _ = tx.send(Joined { tools: sent, deferred: listed, note, changed: false });
+                    Ok(opened) => {
+                        s.set(State::Connected { tools: opened.tools.len(), protocol: opened.protocol.clone() });
+                        if let Ok(mut held) = held.lock() {
+                            match held.as_mut() {
+                                Some(waiting) => waiting.push((order, s.clone(), opened)),
+                                None => {
+                                    let _ = joining.tx.send(joining.join(&s, opened));
+                                }
+                            }
+                        }
                         if first_try {
                             let _ = settled_tx.send(());
                         }
-                        watch_tools(&s, tools, tx, names, media_dir, deferring, room);
                         return;
                     }
                     Err(e) => {
@@ -769,10 +793,7 @@ pub async fn start(
             }
         });
     }
-    drop(tx);
     drop(settled_tx);
-    let mut first = Vec::new();
-    let mut rx = rx;
     let mut left = servers.len();
     let deadline = tokio::time::Instant::now() + wait;
     while left > 0 {
@@ -781,9 +802,13 @@ pub async fn start(
             _ = tokio::time::sleep_until(deadline) => break,
         }
     }
-    // What connected meanwhile is in the first list; the rest joins later.
-    while let Ok(j) = rx.try_recv() {
-        first.push(j);
+    // What connected meanwhile is the first list; the rest joins later. The lock is kept while these claim their
+    // names, so that one connecting just now claims after them.
+    let mut first = Vec::new();
+    if let Ok(mut held) = held.lock() {
+        let mut waiting = held.take().unwrap_or_default();
+        waiting.sort_by_key(|(order, ..)| *order);
+        first.extend(waiting.into_iter().map(|(_, s, opened)| joining.join(&s, opened)));
     }
     (first, rx)
 }
@@ -871,15 +896,8 @@ fn change_head(s: &Server, change: &Change, most: usize) -> String {
 
 /// Lists a server's tools again whenever it says they changed, while its connection is kept (the session's): the
 /// tools it adds join, and the model is told of the change. Nothing it was sent is rewritten.
-fn watch_tools(
-    s: &Server,
-    known: Vec<ToolInfo>,
-    tx: mpsc::UnboundedSender<Joined>,
-    names: Arc<Mutex<Vec<String>>>,
-    media_dir: PathBuf,
-    deferring: bool,
-    room: Option<Room>,
-) {
+fn watch_tools(s: &Server, known: Vec<ToolInfo>, joining: Joining, deferring: bool) {
+    let Joining { tx, names, media_dir, room, .. } = joining;
     // The connection is not kept alive by the watching: a session that ends lets it go.
     let conn = Arc::downgrade(&s.conn);
     let mut template = s.clone();

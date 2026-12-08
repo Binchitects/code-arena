@@ -339,6 +339,92 @@ fn a_change_is_what_was_added_taken_away_or_changed() {
     assert!(Change::of(&[t("a", "1")], &[t("a", "1")]).is_empty());
 }
 
+/// A fake MCP server that is `after` late to agree the protocol, with one tool.
+struct Late {
+    tool: &'static str,
+    about: &'static str,
+    after: Duration,
+}
+
+impl wiremock::Respond for Late {
+    fn respond(&self, r: &Request) -> ResponseTemplate {
+        let b = body(r);
+        let ok = |result: Value| ResponseTemplate::new(200).set_body_json(answer(&b["id"], result));
+        match (r.method.as_str(), b["method"].as_str()) {
+            ("POST", Some("initialize")) => ok(
+                json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "late"}}),
+            )
+            .set_delay(self.after),
+            ("POST", Some("tools/list")) => ok(
+                json!({"tools": [{"name": self.tool, "description": self.about, "inputSchema": {"type": "object"}}]}),
+            ),
+            ("GET", _) => ResponseTemplate::new(405),
+            _ => ResponseTemplate::new(202),
+        }
+    }
+}
+
+#[tokio::test]
+async fn servers_come_in_the_order_configured_whatever_order_they_connect_in() {
+    let mut fakes = Vec::new();
+    let mut servers = Vec::new();
+    // The first configured connects last, the last configured first.
+    for (name, after) in [("a", 1000), ("b", 500), ("c", 0)] {
+        let server = MockServer::start().await;
+        let late = Late { tool: "t", about: "A tool.", after: Duration::from_millis(after) };
+        Mock::given(wiremock::matchers::any()).respond_with(late).mount(&server).await;
+        servers.push(http(name, &server.uri()));
+        fakes.push(server);
+    }
+    let (first, _later, _dir) = joined(servers).await;
+    let names: Vec<String> = first.iter().flat_map(|j| j.tools.iter().map(|t| t.def().name)).collect();
+    assert_eq!(names, ["mcp__a__t", "mcp__b__t", "mcp__c__t"]);
+}
+
+/// Arena's server and Core Intel's, both serving `x`, that late to connect: the first list's names and words.
+async fn arenas_two(arena: u64, core: u64) -> Vec<(String, String)> {
+    let mut fakes = Vec::new();
+    let mut servers = Vec::new();
+    for (name, after) in [("arena", arena), ("core-intel", core)] {
+        let server = MockServer::start().await;
+        let late = Late { tool: "x", about: name, after: Duration::from_millis(after) };
+        Mock::given(wiremock::matchers::any()).respond_with(late).mount(&server).await;
+        let mut s = http(name, &server.uri());
+        s.prefixed = false;
+        servers.push(s);
+        fakes.push(server);
+    }
+    let (first, _later, _dir) = joined(servers).await;
+    first.iter().flat_map(|j| j.tools.iter().map(|t| (t.def().name, t.def().description))).collect()
+}
+
+#[tokio::test]
+async fn a_name_two_servers_share_goes_to_the_one_configured_first_whatever_order_they_connect_in() {
+    let arenas = [("x".to_string(), "arena".to_string())];
+    assert_eq!(arenas_two(500, 0).await, arenas, "Core Intel connects first");
+    assert_eq!(arenas_two(0, 500).await, arenas, "Arena connects first");
+}
+
+#[tokio::test]
+async fn a_server_that_misses_the_wait_joins_later() {
+    let mut fakes = Vec::new();
+    let mut servers = Vec::new();
+    for (name, after) in [("slow", 3000), ("quick", 0)] {
+        let server = MockServer::start().await;
+        let late = Late { tool: "t", about: name, after: Duration::from_millis(after) };
+        Mock::given(wiremock::matchers::any()).respond_with(late).mount(&server).await;
+        servers.push(http(name, &server.uri()));
+        fakes.push(server);
+    }
+    let dir = tempfile::tempdir().expect("dir");
+    let (first, mut later) =
+        start(Arc::new(servers), vec![], Duration::from_millis(1500), 0, dir.path().join("media"), None).await;
+    let names = |j: &Joined| j.tools.iter().map(|t| t.def().name).collect::<Vec<_>>();
+    assert_eq!(first.iter().flat_map(names).collect::<Vec<_>>(), ["mcp__quick__t"]);
+    let j = tokio::time::timeout(Duration::from_secs(10), later.recv()).await.expect("in time").expect("joined");
+    assert_eq!(names(&j), ["mcp__slow__t"]);
+}
+
 /// How many calls of a tool reached the server, of what it told the test.
 fn calls_seen(seen: &mut mpsc::UnboundedReceiver<Value>) -> usize {
     std::iter::from_fn(|| seen.try_recv().ok()).filter(|v| v["method"] == "tools/call").count()

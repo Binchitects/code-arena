@@ -26,6 +26,7 @@ Sections used:
 - `@files` written by the model into a sub-agent's task, or into a goal's condition, are no longer attached to it; it reads them with `read_file`. Those you write in a loop or a background task still are.
 - A read that a `PreToolUse` hook rewrites or answers with "ask" is now asked about when it was run together with other reads.
 - The terminal asks one question at a time when sub-agents ask together.
+- With two or more MCP servers, those that connect while the session waits for them now give their tools and notes to the model in the order they are configured, not the order they happened to connect in (and a tool that both Arena and Core Intel serve is then Arena's alone), so the model server can reuse more of an earlier request.
 
 ## v1.1.0 (2026-12-08)
 
