@@ -232,7 +232,8 @@ impl Provider {
     }
 }
 
-/// The body a provider of OpenAI's kind takes: Arena's own fields left out (its template switches, its usage tags), the
+/// The body a provider of OpenAI's kind takes: Arena's own fields left out (its template switches, its thinking budget,
+/// its usage tags), the
 /// thinking level as `reasoning_effort` where the provider takes it, and its cache hint. `session` is the session the
 /// request is for, which OpenAI's cache key is made from (else the chat's, from its tag).
 pub fn openai_body(
@@ -244,6 +245,7 @@ pub fn openai_body(
 ) -> Value {
     if let Some(o) = body.as_object_mut() {
         o.remove("chat_template_kwargs");
+        o.remove("thinking_budget_tokens");
         let chat = o.remove("metadata").and_then(|m| {
             m["tags"]
                 .as_array()?
@@ -579,7 +581,9 @@ mod tests {
     #[test]
     fn an_openai_body_has_only_what_openai_takes() {
         let body = json!({"model": "openai:gpt-x", "messages": [], "stream": true, "stream_options": {"include_usage": true},
-            "chat_template_kwargs": {"enable_thinking": false}, "metadata": {"tags": ["chat:1"]}});
+            "chat_template_kwargs": {"enable_thinking": false}, "thinking_budget_tokens": 0,
+            "metadata": {"tags": ["chat:1"]}});
+        assert!(anthropic_body(&body, "m", &Thinking::Off).get("thinking_budget_tokens").is_none());
         let mistral = Provider::parse("mistral", &json!({})).expect("p");
         let b = openai_body(body.clone(), "mistral-large", &Thinking::Level("high".into()), &mistral, None);
         assert_eq!(b, json!({"model": "mistral-large", "messages": [], "stream": true}));

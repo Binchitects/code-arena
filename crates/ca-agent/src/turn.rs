@@ -616,7 +616,7 @@ impl Agent {
             request.what = Some(if stopping { "wrapup" } else { "turn" });
             // Skipped: this turn thinks no more.
             if self.skip.asked() {
-                request.thinking = Thinking::Off;
+                self.without_thinking(&mut request);
             }
             let chars = context::request_chars(&self.system, &self.history, &defs);
             let said = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -630,7 +630,7 @@ impl Agent {
                     said: said.clone(),
                 };
                 let skip = self.skip.clone();
-                let thinking = request.thinking != Thinking::Off;
+                let thinking = request.thinking != Thinking::Off && !request.zero_thinking_budget;
                 let asking = self.gateway.complete(&request, &mut sink);
                 tokio::pin!(asking);
                 loop {
@@ -649,7 +649,7 @@ impl Agent {
                 Some(r) => r,
                 None => {
                     events.notice("Thinking skipped: the model answers now.");
-                    request.thinking = Thinking::Off;
+                    self.without_thinking(&mut request);
                     self.streamed = Streamed::default();
                     let mut sink = EventSink {
                         events: &mut *events,
@@ -968,6 +968,18 @@ impl Agent {
             tags: self.tags.clone(),
             tool_choice: tool_choice.map(str::to_string),
             what: None,
+            zero_thinking_budget: false,
+        }
+    }
+
+    /// The session's request asked to answer without thinking. On Arena's gateway its template's switches stay as
+    /// they are, so the server's cache of the session holds; elsewhere, and where thinking is off already,
+    /// `Thinking::Off`.
+    fn without_thinking(&self, request: &mut Request) {
+        if request.thinking != Thinking::Off && self.gateway.thinking_off_works(&self.model) {
+            request.zero_thinking_budget = true;
+        } else {
+            request.thinking = Thinking::Off;
         }
     }
 
@@ -1132,7 +1144,7 @@ impl Agent {
         request.messages.truncate(1);
         request.messages.extend(prefix.iter().cloned());
         request.messages.push(Message::user(ask));
-        request.thinking = Thinking::Off;
+        self.without_thinking(&mut request);
         let holds = self.window.tokens(context::request_chars(&self.system, &request.messages[1..], &request.tools));
         // A margin of a twentieth: the count is an estimate.
         let free = self.window.size.saturating_sub(holds + self.window.size / 20);
@@ -1150,7 +1162,22 @@ impl Agent {
             request.max_tokens = Some(allowed as u32);
             first = self.gateway.complete(&request, &mut ca_llm::Quiet).await;
         }
-        let first = first?;
+        let mut first = first?;
+        // An engine that ignores the budget thinks all the same, and leaves no answer or spends the cap on it: asked
+        // once more with thinking switched off in the template, at the price of the cache.
+        let thought = first.usage.reasoning > 0 || first.message.reasoning.as_deref().is_some_and(|r| !r.is_empty());
+        if request.zero_thinking_budget
+            && (first.message.content.trim().is_empty() || first.finish == Finish::Length && thought)
+        {
+            request.zero_thinking_budget = false;
+            request.thinking = Thinking::Off;
+            // One that fails or says nothing leaves what the first said.
+            if let Ok(c) = self.gateway.complete(&request, &mut ca_llm::Quiet).await
+                && !c.message.content.trim().is_empty()
+            {
+                first = c;
+            }
+        }
         if first.finish != Finish::Length {
             return Ok(self.summary_text(first, allowed));
         }
@@ -3747,8 +3774,27 @@ mod tests {
 
     #[tokio::test]
     async fn tab_cuts_the_thinking_and_the_model_answers_at_once() {
+        for thinking in [Thinking::Default, Thinking::parse("high")] {
+            let bodies = skipped(thinking.clone()).await;
+            assert_eq!(bodies.len(), 3, "{thinking:?}");
+            assert!(bodies[0].get("thinking_budget_tokens").is_none(), "{}", bodies[0]);
+            // Asked again at once, then the turn's next step: the template's switches as the turn's own request had
+            // them, to the byte.
+            for b in &bodies[1..] {
+                assert_eq!(kwargs(b), kwargs(&bodies[0]), "{thinking:?}");
+                assert_eq!(b["thinking_budget_tokens"], 0, "{thinking:?}: {b}");
+            }
+        }
+    }
+
+    fn kwargs(body: &Value) -> Option<String> {
+        body.get("chat_template_kwargs").map(Value::to_string)
+    }
+
+    /// A turn whose thinking is skipped, then goes on for one step: the requests it made.
+    async fn skipped(thinking: Thinking) -> Vec<Value> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        // A model that thinks without end the first time, and answers when asked not to think.
+        // A model that thinks without end the first time; asked not to think, it calls a tool, then answers.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -3779,12 +3825,19 @@ mod tests {
                                 .unwrap_or(0);
                             if got.len() >= end + 4 + len {
                                 let body = String::from_utf8_lossy(&got[end + 4..end + 4 + len]).to_string();
-                                b3.lock().expect("bodies").push(body.clone());
+                                let before = {
+                                    let mut bodies = b3.lock().expect("bodies");
+                                    bodies.push(body.clone());
+                                    bodies.len() - 1
+                                };
                                 let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
                                 let _ = sock.write_all(head.as_bytes()).await;
-                                if body.contains("enable_thinking") {
-                                    let ev =
-                                        r#"{"choices":[{"delta":{"content":"The answer."},"finish_reason":"stop"}]}"#;
+                                if body.contains("thinking_budget_tokens") {
+                                    let ev = if before == 1 {
+                                        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"list_dir","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#
+                                    } else {
+                                        r#"{"choices":[{"delta":{"content":"The answer."},"finish_reason":"stop"}]}"#
+                                    };
                                     let _ = sock.write_all(format!("data: {ev}\n\ndata: [DONE]\n\n").as_bytes()).await;
                                     return;
                                 }
@@ -3802,6 +3855,7 @@ mod tests {
         });
         let (_server, mut a, _dir, _seen) = agent(vec![], Mode::Ask).await;
         a.gateway = Gateway::new(&format!("http://{addr}"), Secret::new("sk-test"), None).expect("gw");
+        a.thinking = thinking;
         let skip = a.skip.clone();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut w = Watch(tx, String::new());
@@ -3815,8 +3869,76 @@ mod tests {
         };
         assert_eq!(out.answer, "The answer.");
         let bodies = bodies.lock().expect("bodies");
-        assert_eq!(bodies.len(), 2);
-        assert!(bodies[1].contains("\"enable_thinking\":false"), "{}", bodies[1]);
+        bodies.iter().map(|b| serde_json::from_str(b).expect("json")).collect()
+    }
+
+    /// Two turns and a compaction, the summary answered by `summaries`: the first turn's request, the requests of the
+    /// summary, and the summary the model reads. With `provider`, the model is one of a provider of OpenAI's kind
+    /// that takes a thinking level.
+    async fn summarized_at(thinking: Thinking, provider: bool, summaries: Vec<String>) -> (Value, Vec<Value>, String) {
+        let n = summaries.len();
+        let mut answers = vec![say("One.", "stop"), say("Two.", "stop")];
+        answers.extend(summaries);
+        let (s, mut a, _d, seen) = agent(answers, Mode::Ask).await;
+        if provider {
+            let p = ca_llm::providers::Provider::parse("openai", &serde_json::json!({"url": s.uri()})).expect("p");
+            a.gateway.set_providers(vec![(p, Secret::new("sk-other"))]);
+            a.model = "openai:m".into();
+        }
+        a.thinking = thinking;
+        a.turn("first", &mut Quiet).await.expect("turn");
+        a.turn("second", &mut Quiet).await.expect("turn");
+        a.compact(&mut Quiet, true).await.expect("compaction").expect("a summary");
+        let seen = seen.lock().expect("lock");
+        assert_eq!(seen.len(), 2 + n, "{seen:?}");
+        (seen[0].clone(), seen[2..].to_vec(), a.history[0].content.clone())
+    }
+
+    #[tokio::test]
+    async fn a_summary_keeps_the_templates_switches_of_the_session_and_gives_no_thinking_budget() {
+        for thinking in [Thinking::Default, Thinking::parse("high")] {
+            let (turn, asked, _) = summarized_at(thinking.clone(), false, vec![say("## Goal\n- x", "stop")]).await;
+            assert_eq!(kwargs(&asked[0]), kwargs(&turn), "{thinking:?}");
+            assert_eq!(kwargs(&turn).is_some(), thinking != Thinking::Default);
+            assert_eq!(asked[0]["thinking_budget_tokens"], 0, "{thinking:?}");
+            assert!(turn.get("thinking_budget_tokens").is_none(), "{turn}");
+        }
+        // Thinking off already: sent as it always was.
+        let (turn, asked, _) = summarized_at(Thinking::Off, false, vec![say("## Goal\n- x", "stop")]).await;
+        assert_eq!(kwargs(&asked[0]), kwargs(&turn));
+        assert_eq!(asked[0]["chat_template_kwargs"], serde_json::json!({"enable_thinking": false}));
+        assert!(asked[0].get("thinking_budget_tokens").is_none(), "{}", asked[0]);
+    }
+
+    #[tokio::test]
+    async fn a_providers_summary_is_asked_as_before() {
+        let (turn, asked, _) = summarized_at(Thinking::parse("high"), true, vec![say("## Goal\n- x", "stop")]).await;
+        assert_eq!(turn["reasoning_effort"], "high");
+        for field in ["thinking_budget_tokens", "chat_template_kwargs", "reasoning_effort"] {
+            assert!(asked[0].get(field).is_none(), "{field}: {}", asked[0]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_summary_from_an_engine_that_thinks_all_the_same_is_asked_once_more_with_thinking_off() {
+        let thought = |text: &str, finish: &str| {
+            let event = serde_json::json!({"choices": [{"delta": {"reasoning_content": "Hm.", "content": text}, "finish_reason": finish}]});
+            format!("data: {event}\n\ndata: [DONE]\n\n")
+        };
+        for first in [thought("", "length"), thought("## Goal\n- half\n## Prog", "length"), say("", "stop")] {
+            let (turn, asked, note) =
+                summarized_at(Thinking::parse("high"), false, vec![first, say("## Goal\n- whole", "stop")]).await;
+            assert_eq!(asked[0]["thinking_budget_tokens"], 0);
+            assert_eq!(kwargs(&asked[0]), kwargs(&turn));
+            assert_eq!(asked[1]["chat_template_kwargs"], serde_json::json!({"enable_thinking": false}));
+            assert!(asked[1].get("thinking_budget_tokens").is_none(), "{}", asked[1]);
+            assert_eq!(asked[1]["messages"], asked[0]["messages"]);
+            assert!(note.contains("- whole"), "{note}");
+        }
+        // The old way fails too: what the first said is kept.
+        let first = thought("## Goal\n- all of this line\n## P", "length");
+        let (_, asked, note) = summarized_at(Thinking::Default, false, vec![first, FAIL.into(), FAIL.into()]).await;
+        assert!(note.contains("- all of this line"), "{} {note}", asked.len());
     }
 
     /// A model that reads notes.txt four times, then answers; asked for a summary (no tools to call), it gives one.

@@ -195,6 +195,7 @@ pub fn request(model: &str, turn: &Turn) -> Request {
         tags: Vec::new(),
         tool_choice: None,
         what: Some("memory"),
+        zero_thinking_budget: false,
     }
 }
 

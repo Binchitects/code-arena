@@ -969,7 +969,8 @@ fn usage_line(request: &Request, body: &Value, c: &Completion, said: Said, taken
     let u = c.usage;
     let system: usize = request.messages.iter().filter(|m| m.role == Role::System).map(|m| m.content.len()).sum();
     let tools: Vec<Value> = request.tools.iter().map(crate::ToolDef::to_wire).collect();
-    let think = think_word(&request.thinking);
+    // A request with no thinking budget says so, whatever level its template is sent with.
+    let think = if request.zero_thinking_budget { Some("budget0") } else { think_word(&request.thinking) };
     let line = serde_json::json!({
         "time": time_ms,
         "model": request.model,
@@ -1309,6 +1310,12 @@ mod tests {
         assert_eq!((l["what"].as_str(), l["session"].as_str()), (Some("turn"), Some("s-1")));
         assert!(l["agent"].is_null() && l["think"].is_null() && l["choice"].is_null(), "{l}");
         assert_eq!((lines[1]["think"].as_str(), lines[1]["choice"].as_str()), (Some("off"), Some("none")));
+        let skipped = Request { thinking: Thinking::parse("high"), zero_thinking_budget: true, ..main.clone() };
+        g.complete(&skipped, &mut Quiet).await.expect("completes");
+        let last: Value =
+            serde_json::from_str(std::fs::read_to_string(&log).expect("log").lines().last().expect("a line"))
+                .expect("json");
+        assert_eq!(last["think"], "budget0");
         assert_eq!(think_word(&Thinking::parse("my own words")), Some("other"));
         assert_eq!(think_word(&Thinking::parse("high")), Some("high"));
         assert!(lines[2]["what"].is_null(), "{}", lines[2]);

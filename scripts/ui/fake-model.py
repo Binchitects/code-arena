@@ -432,7 +432,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 {"description": d, "prompt": p})}} for i, (d, p) in enumerate(asks)]}, "tool_calls")
         elif "think" in text:
             # Asked without thinking (Skip thinking asks again so): the answer at once.
-            thinks = body.get("chat_template_kwargs", {}).get("enable_thinking") is not False
+            thinks = (body.get("thinking_budget_tokens") != 0
+                      and body.get("chat_template_kwargs", {}).get("enable_thinking") is not False)
             for word in ("Let me weigh this. " * 40 if thinks else "").split(" ")[:-1]:
                 ev({"reasoning_content": word + " "})
                 time.sleep(0.08)

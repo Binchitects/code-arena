@@ -137,6 +137,11 @@ pub struct Request {
     pub tool_choice: Option<String>,
     /// What the request is for, as the usage log says it (`turn`, `summary`, …). Never sent.
     pub what: Option<&'static str>,
+    /// No thinking for this request, with `thinking` sent as the session has it: the top-level
+    /// `thinking_budget_tokens: 0`. `chat_template_kwargs` shape the head of the prompt, so changing them loses the
+    /// server's cache of the session's requests. Not a level a person can type; for Arena's gateway only (providers
+    /// are not sent it).
+    pub zero_thinking_budget: bool,
 }
 
 impl Request {
@@ -152,6 +157,9 @@ impl Request {
         }
         if let Some(k) = self.thinking.kwargs() {
             body["chat_template_kwargs"] = k;
+        }
+        if self.zero_thinking_budget {
+            body["thinking_budget_tokens"] = json!(0);
         }
         if let Some(m) = self.max_tokens {
             body["max_tokens"] = json!(m);
@@ -258,6 +266,11 @@ mod tests {
         assert_eq!(r.to_wire()["chat_template_kwargs"], json!({"enable_thinking": false}));
         r.thinking = Thinking::parse("high");
         assert_eq!(r.to_wire()["chat_template_kwargs"], json!({"reasoning_effort": "high"}));
+        assert!(r.to_wire().get("thinking_budget_tokens").is_none());
+        // No budget to think in: the template's switches stay as they are.
+        r.zero_thinking_budget = true;
+        assert_eq!(r.to_wire()["chat_template_kwargs"], json!({"reasoning_effort": "high"}));
+        assert_eq!(r.to_wire()["thinking_budget_tokens"], 0);
     }
 
     #[test]

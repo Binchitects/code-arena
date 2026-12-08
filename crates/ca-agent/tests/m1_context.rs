@@ -83,7 +83,8 @@ async fn a_summary_request_does_not_think_has_room_to_finish_and_is_asked_once_m
     assert_eq!(seen.len(), 2, "cut at its limit: asked once more");
     for r in seen.iter() {
         assert_eq!(r["tool_choice"], "none");
-        assert_eq!(r["chat_template_kwargs"], json!({"enable_thinking": false}));
+        assert!(r.get("chat_template_kwargs").is_none(), "the session's own, which has none: {r}");
+        assert_eq!(r["thinking_budget_tokens"], 0);
         assert_eq!(r["max_tokens"], 2_048, "room to finish, past the {} kept", 1_367);
     }
     let (first, second) = (asked(&seen[0]), asked(&seen[1]));
