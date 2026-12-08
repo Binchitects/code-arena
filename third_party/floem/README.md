@@ -38,7 +38,8 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   a group's title (a `dyn_container`) built its child again in a scope disposed with the dock's old tree and read a
   signal disposed with it, so switching from Coding to Workflow mode while a command ran closed the window.
 - `src/action.rs`: `timers_armed()`, the number of timers `exec_after` has armed on this thread, so the app's tests
-  can count the timers a part of the window keeps running.
+  can count the timers a part of the window keeps running. And `run_timers()`, which runs the ones no event loop
+  has taken, so a test can try what a timer does once its view has gone.
 - `src/id.rs`, `src/update.rs`, `src/app_state.rs`, `src/window_handle.rs`: `ViewId::request_focus_within()`, the
   keys given to the first view in a subtree that may take them (as Tab would move them there; none may: the view
   that had them gives them up). It is resolved once the window is styled, so a part shown in the same turn may take
