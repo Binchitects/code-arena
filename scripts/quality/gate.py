@@ -264,7 +264,8 @@ REPEAT_NOTES = ("The model is repeating itself", "The model is still repeating i
 # Both clearings: the earlier turns' results, and this turn's older ones.
 CLEARING_NOTES = ("Cleared earlier tool results", "Cleared this turn's older tool results")
 # A notice that the program is waiting to ask the gateway again (crates/ca-llm/src/gateway.rs).
-WAITING_NOTE = re.compile(r": trying again in \d+ s \(\d+ of \d+\)$|Waiting in its line: asking again")
+WAITING_NOTE = re.compile(r": trying again in \d+ s \(\d+ of \d+\)$|Waiting in its line: asking again"
+                          r"|: waiting for the gateway, trying again in \d+ s \(")
 # How a turn's error starts when the gateway or the engine failed it, not the task (the words of
 # crates/ca-llm/src/gateway.rs, crates/ca-net/src/lib.rs and crates/ca-cli/src/session.rs).
 INFRA_ERRORS = [
@@ -817,7 +818,8 @@ SOURCE_WORDS = {
     "crates/ca-agent/src/repeats.rs": list(REPEAT_NOTES),
     "crates/ca-agent/src/mend.rs": [MENDED_NOTE],
     "crates/ca-llm/src/gateway.rs": [
-        "the gateway could not be reached", ": trying again in {} s ({tries} of {})",
+        "the gateway could not be reached", ": trying again in {} s ({counted} of {})",
+        ": waiting for the gateway, trying again in {} s (",
         "Waiting in its line: asking again", "the gateway answered {status}", "the model is overloaded",
         "the stream broke before it began", "the answer stalled", "the gateway refused your API key",
         "has no OpenAI API (404)"],
@@ -863,7 +865,10 @@ def selfcheck_infra() -> int:
     try:
         retry = {"type": "notice", "text": "the gateway answered 503: trying again in 60 s (1 of 5)"}
         busy = {"type": "notice", "text": "m is busy. Waiting in its line: asking again every 30 s (Stop ends it)."}
+        away = {"type": "notice", "text": "the gateway answered 503: waiting for the gateway, trying again in 30 s "
+                                          "(60 s of at most 600 s waited; Ctrl+C or Stop ends the wait)"}
         for what, lines, want in [
+            ("a limit reached while waiting out an outage", [away], "timed out waiting for the gateway"),
             ("a limit reached while trying again", [retry], "timed out waiting for the gateway"),
             ("a limit reached while waiting in the line", [busy], "timed out waiting for the gateway"),
             ("a limit reached once the model answered again", [retry, {"type": "thinking", "text": "So"}], None),
