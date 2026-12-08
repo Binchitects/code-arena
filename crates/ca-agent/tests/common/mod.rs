@@ -125,6 +125,7 @@ pub fn agent(
         hooks: Arc::default(),
         attached: Default::default(),
         by_itself: false,
+        persons_words: true,
         tool_mode: ca_agent::code_mode::ToolMode::Direct,
         kernel: None,
         safe_code: Default::default(),

@@ -53,6 +53,10 @@ struct OnlyItsCheck(Option<String>);
 #[async_trait::async_trait]
 impl Approver for OnlyItsCheck {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
+        // A read that asks (a file that may hold secrets) was put to nobody: not "the person said no".
+        if q.tool == "read_file" {
+            return None;
+        }
         Some(match &self.0 {
             Some(check) if q.tool == "run_shell" && q.subject.trim() == check => Answer::Yes,
             _ => Answer::No,
@@ -747,6 +751,9 @@ mod tests {
             withdrawn: None,
         };
         assert_eq!(OnlyItsCheck(None).ask(&q).await, Some(Answer::No));
+        // A read that asks was put to nobody: not answered for the person.
+        let read = Question { tool: "read_file", subject: "x.pem", ..q };
+        assert_eq!(OnlyItsCheck(None).ask(&read).await, None);
     }
 
     #[cfg(unix)]

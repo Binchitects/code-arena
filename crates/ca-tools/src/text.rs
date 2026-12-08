@@ -142,6 +142,39 @@ pub fn cut_middle(text: &str, max: usize) -> String {
     out
 }
 
+/// Whether a file is one that holds secrets, by its name: an environment file (not an example of one), a private
+/// key, a key store, or a file where a program keeps a sign-in. Narrower than the code index's list on purpose:
+/// reading one asks the person, so source files named after secrets are not on it. The path is read as the system
+/// opens it: past a trailing `/`, `/.` or `x/..`, and past the dots, spaces and stream names Windows ignores.
+pub fn holds_secrets(path: &str) -> bool {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    let file = parts.last().map(|f| f.trim_end_matches(['.', ' ']).to_lowercase()).unwrap_or_default();
+    secret_file(&file) || file.split_once(':').is_some_and(|(f, _)| secret_file(f.trim_end_matches(['.', ' '])))
+}
+
+fn secret_file(file: &str) -> bool {
+    let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
+    if file == ".env" || file.starts_with(".env.") || ext == "env" {
+        return !["example", "sample", "template", "dist", "defaults", "tpl"]
+            .iter()
+            .any(|w| ext == *w || stem.contains(w));
+    }
+    if ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].iter().any(|k| file.starts_with(k)) {
+        return matches!(ext, "" | "bak" | "old" | "orig" | "pem" | "key");
+    }
+    matches!(file, ".netrc" | "_netrc" | ".pgpass" | ".pypirc" | ".git-credentials")
+        || matches!(ext, "pem" | "key" | "p12" | "pfx" | "keystore" | "jks" | "kdbx")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

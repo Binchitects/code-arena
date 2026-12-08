@@ -135,11 +135,14 @@ type Pending = Arc<Mutex<Option<oneshot::Sender<Answer>>>>;
 struct KeyApprover {
     ui: Ui,
     pending: Pending,
+    /// Held while a question waits: sub-agents reading together ask one after another.
+    asking: tokio::sync::Mutex<()>,
 }
 
 #[async_trait::async_trait]
 impl Approver for KeyApprover {
     async fn ask(&self, q: &Question<'_>) -> Option<Answer> {
+        let _one = self.asking.lock().await;
         // Made before the answer's channel, so that it is let go after it.
         let _taken_back = TakenBack { approver: self, why: q.withdrawn };
         let (tx, rx) = oneshot::channel();
@@ -275,7 +278,7 @@ pub struct ChatArgs {
 pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     let ui = app.ui;
     let pending: Pending = Arc::new(Mutex::new(None));
-    let approver = Arc::new(KeyApprover { ui, pending: pending.clone() });
+    let approver = Arc::new(KeyApprover { ui, pending: pending.clone(), asking: Default::default() });
     let mut resume = args.resume.clone();
     if args.choose {
         let chosen = choose_session(app, &args.opts)?;

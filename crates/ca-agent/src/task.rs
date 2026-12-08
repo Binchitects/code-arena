@@ -200,11 +200,20 @@ impl Drop for Ending {
 pub struct TaskTool {
     pub crew: Arc<Mutex<Option<Crew>>>,
     pub at_once: Arc<tokio::sync::Semaphore>,
+    /// The prompts are the person's own words (a loop, a background task), whose `@files` are
+    /// sent with them. Never for the model's own calls.
+    persons_words: bool,
 }
 
 impl TaskTool {
     pub fn new(crew: Arc<Mutex<Option<Crew>>>) -> Self {
-        TaskTool { crew, at_once: Arc::new(tokio::sync::Semaphore::new(4)) }
+        TaskTool { crew, at_once: Arc::new(tokio::sync::Semaphore::new(4)), persons_words: false }
+    }
+
+    /// For a run whose prompt the person wrote.
+    pub fn of_the_persons_words(mut self) -> Self {
+        self.persons_words = true;
+        self
     }
 }
 
@@ -487,6 +496,7 @@ impl Tool for TaskTool {
             hooks: crew.hooks.clone(),
             attached: Default::default(),
             by_itself: false,
+            persons_words: self.persons_words,
             // A sub-agent calls its tools one by one: run_code is the session's.
             tool_mode: crate::code_mode::ToolMode::Direct,
             kernel: None,

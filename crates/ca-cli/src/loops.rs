@@ -221,7 +221,7 @@ fn start(
                     own.say = Arc::new(|_| {});
                     let (prompt, ctx) = (prompt.clone(), s.ctx.clone());
                     run = Some(Box::pin(async move {
-                        let t = ca_agent::task::TaskTool::new(Arc::new(Mutex::new(Some(own))));
+                        let t = ca_agent::task::TaskTool::new(Arc::new(Mutex::new(Some(own)))).of_the_persons_words();
                         let work = t.run(serde_json::json!({"description": format!("loop {id}"), "prompt": prompt}), &ctx);
                         let Some(mut denied) = denied else { return work.await };
                         // The person said no to a call it waited on: the run ends there, as failed.

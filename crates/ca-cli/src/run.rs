@@ -473,6 +473,9 @@ fn say_refused(ui: Ui, refused: &[ca_agent::Refused], mode: ca_agent::Mode, sess
         ui.say(&ui.dim("(… cut short here: --output json has each call whole, as --allow-once must name it)"));
     }
     ui.say(&ui.dim(&refused_hint(mode, session)));
+    if refused.iter().any(|r| r.tool == "read_file" && ca_tools::text::holds_secrets(&r.subject)) {
+        ui.say(&ui.dim("A file that may hold secrets is read with read_file(PATH) under permissions.allow, or --mode yolo; auto-edit does not read it."));
+    }
 }
 
 /// A refused call's subject as stderr shows it: its first line, 200 characters at most, marked `…` when cut; and

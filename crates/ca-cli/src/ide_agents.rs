@@ -668,7 +668,7 @@ async fn run_own(sh: Shared, mut crew: ca_agent::task::Crew, id: String, asked: 
     ctx.call = Some(id.clone());
     // Its commands and edits are its own: the session's Stop and rewind leave them alone.
     ctx.owner = ca_tools::Owner::Apart(apart(&id));
-    let tool = ca_agent::task::TaskTool::new(Arc::new(Mutex::new(Some(crew))));
+    let tool = ca_agent::task::TaskTool::new(Arc::new(Mutex::new(Some(crew)))).of_the_persons_words();
     let work = tool.run(json!({"description": asked.title, "prompt": asked.prompt}), &ctx);
     tokio::pin!(work);
     let o = tokio::select! {

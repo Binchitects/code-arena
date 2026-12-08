@@ -8,6 +8,7 @@ use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, SearcherBuilder, Sink, SinkContext, SinkContextKind, SinkMatch};
 use serde_json::{Value, json};
 
+use crate::text::holds_secrets;
 use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 
 const MOST_FILES: usize = 2000;
@@ -199,6 +200,7 @@ impl Tool for Grep {
             let started = Instant::now();
             let files: Vec<PathBuf> =
                 if target.is_file() { vec![target.clone()] } else { walk(&target, &ctx2).collect() };
+            let mut secret = 0usize;
             let mut searcher = SearcherBuilder::new()
                 .binary_detection(BinaryDetection::quit(0))
                 .line_number(true)
@@ -222,6 +224,13 @@ impl Tool for Grep {
                     if !g.is_match(rel) && !rel.file_name().is_some_and(|n| g.is_match(n)) {
                         continue;
                     }
+                }
+                // Not what may hold secrets, by its name or the name a link leads to: read_file asks for those.
+                if holds_secrets(&f.to_string_lossy())
+                    || std::fs::canonicalize(f).is_ok_and(|real| holds_secrets(&real.to_string_lossy()))
+                {
+                    secret += 1;
+                    continue;
                 }
                 searched += 1;
                 let mut hit = Hit { shown: ctx2.workspace.display(f), entries: Vec::new(), count: 0 };
@@ -247,12 +256,19 @@ impl Tool for Grep {
                     break;
                 }
             }
-            (hits, more, searched, skipped_big, left)
+            (hits, more, searched, skipped_big, left, secret)
         })
         .await;
-        let Ok((hits, more, searched, skipped_big, left)) = result else { return Output::error("the search stopped") };
+        let Ok((hits, more, searched, skipped_big, left, secret)) = result else {
+            return Output::error("the search stopped");
+        };
+        let unsearched = match secret {
+            0 => String::new(),
+            1 => "\n(1 file that may hold secrets was not searched: read it with read_file.)".into(),
+            n => format!("\n({n} files that may hold secrets were not searched: read each with read_file.)"),
+        };
         if hits.is_empty() {
-            return Output::ok(format!("No match for {pattern} in {searched} files searched."));
+            return Output::ok(format!("No match for {pattern} in {searched} files searched.{unsearched}"));
         }
         let mut out = String::new();
         for h in &hits {
@@ -282,6 +298,7 @@ impl Tool for Grep {
         if left > 0 {
             out.push_str(&format!("\n(The search stopped after 30 s, with {left} files left.)"));
         }
+        out.push_str(&unsearched);
         Output::ok(out)
     }
 }
@@ -406,6 +423,22 @@ mod tests {
         assert_eq!(o.text, "a.txt\n 2: x = a.b");
         let o = Grep.run(json!({"pattern": "foo("}), &ctx).await;
         assert!(o.is_error && o.text.ends_with("(set literal: true to search the text as it is)"), "{}", o.text);
+    }
+
+    #[tokio::test]
+    async fn grep_leaves_files_that_may_hold_secrets_unsearched_and_says_so() {
+        let (d, ctx) = context();
+        std::fs::write(d.path().join(".env"), "NEEDLE=do-not-show\n").expect("write");
+        std::fs::write(d.path().join(".env.example"), "NEEDLE=example\n").expect("write");
+        std::fs::write(d.path().join("a.txt"), "NEEDLE\n").expect("write");
+        let o = Grep.run(json!({"pattern": "NEEDLE"}), &ctx).await;
+        assert!(o.text.contains("a.txt") && o.text.contains(".env.example"), "{}", o.text);
+        assert!(!o.text.contains("do-not-show"), "{}", o.text);
+        assert!(o.text.contains("1 file that may hold secrets was not searched"), "{}", o.text);
+        let o = Grep.run(json!({"pattern": "NEEDLE", "path": ".env"}), &ctx).await;
+        assert!(!o.text.contains("do-not-show") && o.text.contains("read_file"), "{}", o.text);
+        let o = Grep.run(json!({"pattern": "absent"}), &ctx).await;
+        assert!(o.text.starts_with("No match for absent in 2 files searched.\n(1 file"), "{}", o.text);
     }
 
     #[tokio::test]

@@ -833,6 +833,8 @@ pub struct Policy {
     /// Its mode was forced (a research step's plan, a worker's auto-edit, a loop's run): the session's mode makes it
     /// stricter at once, never looser.
     forced: bool,
+    /// Where `read_file`'s paths are opened from, so that a link is judged by where it leads.
+    files: Option<Arc<ca_workspace::Workspace>>,
     /// The mode the system prompt says: the one it was made with (or forced).
     prompted: Mode,
     pub rules: Rules,
@@ -859,6 +861,7 @@ impl Policy {
             mode,
             live: None,
             forced: false,
+            files: None,
             prompted: mode,
             rules,
             always: Arc::default(),
@@ -937,6 +940,36 @@ impl Policy {
         laya.0.check(waits(subject).2).await
     }
 
+    /// Where the session's files are opened from.
+    pub fn look_in(&mut self, files: Arc<ca_workspace::Workspace>) {
+        self.files = Some(files);
+    }
+
+    /// Whether a call reads a file that holds secrets, by the path given or the file it leads to.
+    pub(crate) fn secret_read(&self, tool: &str, subject: &str) -> bool {
+        use ca_tools::text::holds_secrets;
+        tool == "read_file"
+            && (holds_secrets(subject)
+                || self
+                    .files
+                    .as_ref()
+                    .and_then(|w| w.resolve(subject).ok())
+                    .is_some_and(|real| holds_secrets(&real.to_string_lossy())))
+    }
+
+    /// Why a run that cannot ask did not read `subject`, when it is the secret in it that asked: not a tool the
+    /// person set to ask, which no rule lifts.
+    pub(crate) fn secret_refusal(&self, tool: &str, subject: &str) -> Option<String> {
+        if !self.secret_read(tool, subject) || self.approvals.get(tool) == Some(&crate::tool_settings::Approval::Ask) {
+            return None;
+        }
+        // A copy whose mode is forced (a loop's run, a worker) takes no --mode of the person's.
+        let yolo = if self.forced { "" } else { ", or run with --mode yolo" };
+        Some(format!(
+            "This run cannot ask, and reading {subject} asks first, as it may hold secrets: it was not read. The person can add read_file({subject}) under permissions.allow{yolo}."
+        ))
+    }
+
     pub fn decide(&self, tool: &str, kind: Kind, subject: &str) -> Decision {
         if let Some(r) = self.rules.deny.iter().find(|r| r.matches(tool, subject)) {
             let shown = match &r.pattern {
@@ -964,6 +997,16 @@ impl Policy {
             Some(crate::tool_settings::Approval::Ask) => return Decision::Ask,
             Some(crate::tool_settings::Approval::Allow) if kind != Kind::Read => return Decision::Run,
             _ => {}
+        }
+        // A file that holds secrets is read only with the person's word: what is read goes to the model and into the
+        // session.
+        if self.secret_read(tool, subject) && mode != Mode::Yolo {
+            let said = self.approvals.get(tool) == Some(&crate::tool_settings::Approval::Allow)
+                || self.rules.allow.iter().any(|r| r.matches_all(tool, subject))
+                || self
+                    .always_key(tool, kind, subject)
+                    .is_some_and(|k| self.always.read().is_ok_and(|a| a.contains(&k)));
+            return if said { Decision::Run } else { Decision::Ask };
         }
         if kind == Kind::Read || mode == Mode::Yolo {
             return Decision::Run;
@@ -1007,6 +1050,7 @@ impl Policy {
                 };
                 format!("for commands that start with \"{}\"{how}", first_words(subject))
             }
+            _ if self.secret_read(tool, subject) => format!("about reading {subject}"),
             _ if self.safe(tool, subject) => format!("for {tool} in safe mode"),
             _ => match ca_tools::browser::site(subject) {
                 Some(site) if tool.starts_with("browser_") => format!("for {tool} on {site}"),
@@ -1019,6 +1063,8 @@ impl Policy {
     fn always_key(&self, tool: &str, kind: Kind, subject: &str) -> Option<String> {
         match (tool, kind) {
             ("stop_command", _) => None,
+            // For this file alone.
+            _ if self.secret_read(tool, subject) => Some(format!("{tool}:{subject}")),
             (_, Kind::Edit) => Some("edit".into()),
             // How it waits stays in the key: "always" for one way of waiting does not cover another.
             ("run_shell", Kind::Shell) => {
@@ -1051,6 +1097,54 @@ fn first_words(subject: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_file_that_may_hold_secrets_is_read_only_with_the_persons_word() {
+        let p = |mode| Policy::new(mode, Rules::default());
+        let read = |p: &Policy, f: &str| p.decide("read_file", Kind::Read, f);
+        for mode in [Mode::Ask, Mode::AutoEdit, Mode::Plan] {
+            for f in [".env", "app/.env.local", "app\\.env", "prod.env", "keys/server.pem", "id_ed25519", ".netrc"] {
+                assert_eq!(read(&p(mode), f), Decision::Ask, "{mode:?} {f}");
+            }
+            for f in [".env.example", "env.sample.env", "id_rsa.pub", "app/secrets.py", "aws_credentials.ts", "a.txt"] {
+                assert_eq!(read(&p(mode), f), Decision::Run, "{mode:?} {f}");
+            }
+        }
+        assert_eq!(read(&p(Mode::Yolo), ".env"), Decision::Run);
+        let allowed = Policy::new(Mode::Ask, Rules::from_setting(&json!({"allow": ["read_file(*.env)"]})));
+        assert_eq!(read(&allowed, "app/.env"), Decision::Run);
+        assert_eq!(read(&allowed, "id_rsa"), Decision::Ask);
+        // "Always" is for that file alone, and says so.
+        let ask = p(Mode::Ask);
+        let said = ask.always_text("read_file", Kind::Read, ".env").expect("offered");
+        assert!(said.contains(".env") && !said.contains("for read_file"), "{said}");
+        ask.remember("read_file", Kind::Read, ".env");
+        assert_eq!(read(&ask, ".env"), Decision::Run);
+        assert_eq!(read(&ask, "id_rsa"), Decision::Ask);
+        let denied = Policy::new(Mode::Yolo, Rules::from_setting(&json!({"deny": ["read_file(.env*)"]})));
+        assert!(matches!(read(&denied, ".env"), Decision::Refuse(_)));
+    }
+
+    #[test]
+    fn a_secret_file_is_known_however_its_path_is_written_or_linked() {
+        let ask = Policy::new(Mode::Ask, Rules::default());
+        for f in [".env/", ".env/.", ".env/x/..", "k/server.pem.", ".netrc.", ".env ", "prod.env::$DATA", "id_rsa.bak"]
+        {
+            assert_eq!(ask.decide("read_file", Kind::Read, f), Decision::Ask, "{f:?}");
+        }
+        for f in [".env.defaults", ".env.tpl", "id_rsa_test.go", "id_ed25519.rs", ".env.example.", ".env/.."] {
+            assert_eq!(ask.decide("read_file", Kind::Read, f), Decision::Run, "{f:?}");
+        }
+        #[cfg(unix)]
+        {
+            let d = tempfile::tempdir().expect("dir");
+            std::fs::write(d.path().join(".env"), "x").expect("write");
+            std::os::unix::fs::symlink(".env", d.path().join("settings.txt")).expect("link");
+            let mut p = Policy::new(Mode::Ask, Rules::default());
+            p.look_in(Arc::new(ca_workspace::Workspace::open(d.path(), &[]).expect("workspace")));
+            assert_eq!(p.decide("read_file", Kind::Read, "settings.txt"), Decision::Ask);
+        }
+    }
 
     #[test]
     fn plan_mode_has_a_note_of_its_own_and_a_refusal_that_names_the_plan_tool() {

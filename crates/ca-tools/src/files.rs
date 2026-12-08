@@ -487,6 +487,14 @@ impl Tool for EditFile {
             Ok(t) => t,
             Err(o) => return o,
         };
+        // A miss names the nearest lines of the file: not of one that holds secrets, which only read_file shows.
+        let secret = text::holds_secrets(&shown) || text::holds_secrets(&real.to_string_lossy());
+        let miss = |m: edit::Miss, n: Option<usize>, replace_all_ok: bool| match m {
+            edit::Miss::Absent(_) if secret => format!(
+                "old_string was not found in {shown}. Its lines are not shown, as it may hold secrets: read_file asks the person for them."
+            ),
+            m => miss_words(&shown, m, n, replace_all_ok),
+        };
         let crlf = text::uses_crlf(&text);
         let before = ctx.reads.status(&real);
         let (changed, said) = if all {
@@ -495,7 +503,7 @@ impl Tool for EditFile {
             let count = text.matches(&old).count();
             if count == 0 {
                 return Output::error(match edit::locate(&text, &old, &new) {
-                    Err(m @ edit::Miss::Absent(_)) => miss_words(&shown, m, None, true),
+                    Err(m @ edit::Miss::Absent(_)) => miss(m, None, true),
                     _ => {
                         format!("old_string was not found in {shown} as written: replace_all takes only exact matches")
                     }
@@ -515,7 +523,7 @@ impl Tool for EditFile {
                     if crlf { (text::to_crlf(old), text::to_crlf(new)) } else { (old.clone(), new.clone()) };
                 match edit::locate(&text, &old, &new) {
                     Ok(f) => found.push((i + 1, f)),
-                    Err(m) => return Output::error(miss_words(&shown, m, listed.then_some(i + 1), !listed)),
+                    Err(m) => return Output::error(miss(m, listed.then_some(i + 1), !listed)),
                 }
             }
             found.sort_by_key(|(_, f)| f.start);
@@ -1178,5 +1186,21 @@ mod tests {
         std::fs::create_dir(d.path().join(".git")).expect("mkdir");
         std::fs::write(d.path().join("Cargo.toml"), "x").expect("write");
         assert_eq!(ListDir.run(json!({}), &ctx).await.text, "src/\nCargo.toml (1 bytes)");
+    }
+
+    #[tokio::test]
+    async fn a_missed_edit_of_a_secret_file_quotes_none_of_its_lines() {
+        let d = tempfile::tempdir().expect("dir");
+        let mut ctx = crate::Context::new(
+            std::sync::Arc::new(ca_workspace::Workspace::open(d.path(), &[]).expect("workspace")),
+            None,
+            std::time::Duration::from_secs(30),
+        );
+        ctx.result_chars = 16_000;
+        std::fs::write(d.path().join(".env"), "API_KEY=do-not-show\n").expect("write");
+        let o = EditFile
+            .run(serde_json::json!({"path": ".env", "old_string": "API_KEY=changeme", "new_string": "x"}), &ctx)
+            .await;
+        assert!(o.is_error && !o.text.contains("do-not-show") && o.text.contains("read_file"), "{}", o.text);
     }
 }

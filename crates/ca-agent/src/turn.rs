@@ -281,6 +281,14 @@ pub struct Refused {
     pub title: String,
 }
 
+/// Who asked for a compaction: the person (`/compact`), or the agent itself, at the threshold or when the window
+/// refused a request.
+#[derive(Debug, Clone, Copy)]
+enum Trigger {
+    Manual,
+    Auto,
+}
+
 pub struct Agent {
     pub gateway: Gateway,
     pub model: String,
@@ -340,6 +348,8 @@ pub struct Agent {
     /// The next turn is one the session begins by itself (a goal's next turn, a plan's review, a job's end), not the
     /// person's message: taken by it, it begins with a reminder of what the plan has open.
     pub by_itself: bool,
+    /// The turns' messages are the person's own words, whose `@files` are sent with them.
+    pub persons_words: bool,
     /// How the model is given its tools: one by one, the servers' as code, or both.
     pub tool_mode: crate::code_mode::ToolMode,
     /// The chat's Python, which `run_code` runs in; started at its first call.
@@ -511,11 +521,17 @@ impl Agent {
         self.close_open_calls();
         // A mode changed since the last turn is told before the person's message, so that their words come last.
         self.tell_mode();
+        self.policy.look_in(self.ctx.workspace.clone());
         // What a result and a message's files may take is a share of the model's window, from this turn on.
         self.ctx.result_chars = self.window.result_chars();
-        let mut asked = Message::user(
-            crate::mentions::attach_within(text, &self.ctx.workspace, self.window.mention_chars()) + &attached.section,
-        );
+        // `@files` are the person's way to send a file: a sub-agent's task is the model's words, and it reads what
+        // it needs with read_file, which asks where it must.
+        let mentioned = if self.persons_words {
+            crate::mentions::attach_within(text, &self.ctx.workspace, self.window.mention_chars())
+        } else {
+            text.to_string()
+        };
+        let mut asked = Message::user(mentioned + &attached.section);
         asked.images = attached.images;
         let seq = self.add(asked, true).unwrap_or(self.history.len() as i64);
         for c in said.context {
@@ -1425,7 +1441,7 @@ impl Agent {
     /// the window, from a message of the person's). The session keeps every message; only what the model reads
     /// changes. Gives the summary, or `None` when there is nothing older to summarize.
     pub async fn compact(&mut self, events: &mut dyn Events, force: bool) -> Result<Option<String>, LlmError> {
-        self.compact_from(events, force, None).await
+        self.compact_as(events, force, None, Trigger::Manual).await
     }
 
     /// [`compact`](Self::compact), the summary asked for as an extension of the request last sent: `sent` holds the
@@ -1435,6 +1451,17 @@ impl Agent {
         events: &mut dyn Events,
         force: bool,
         sent: Option<&[Message]>,
+    ) -> Result<Option<String>, LlmError> {
+        self.compact_as(events, force, sent, Trigger::Auto).await
+    }
+
+    /// [`compact_from`](Self::compact_from), with who asked for it, as `PreCompact` is told.
+    async fn compact_as(
+        &mut self,
+        events: &mut dyn Events,
+        force: bool,
+        sent: Option<&[Message]>,
+        trigger: Trigger,
     ) -> Result<Option<String>, LlmError> {
         let budget_chars = self.tail_chars(0);
         // From the end back, as far as the target allows, then on back to a message of the person's.
@@ -1467,8 +1494,11 @@ impl Agent {
             // Earlier turns not summarized yet (the window refused a request, or a small window has no room for them):
             // they are first, so that what the session keeps of this turn's steps reads on from a summary of all
             // before it.
-            let earlier =
-                if only_notes_before { None } else { self.summarize(events, last_persons, force, sent).await? };
+            let earlier = if only_notes_before {
+                None
+            } else {
+                self.summarize(events, last_persons, force, sent, trigger).await?
+            };
             // A small window that this left with room needs no summary of the turn's own steps.
             if earlier.is_some() && !force && self.context_used() <= self.compacted_to() {
                 return Ok(earlier);
@@ -1477,7 +1507,9 @@ impl Agent {
             let steps_chars = self.tail_chars(from + 1);
             // A summary just made rewrote the history: what was sent no longer stands at the same places.
             let sent = sent.filter(|_| earlier.is_none());
-            return Ok(self.compact_steps(events, from, steps_chars, force, sent).await?.or(earlier));
+            // One compaction, one `PreCompact`: not again for the steps after the earlier turns.
+            let hook = earlier.is_none().then_some(trigger);
+            return Ok(self.compact_steps(events, from, steps_chars, force, sent, hook).await?.or(earlier));
         }
         // Only earlier summaries before what is kept: nothing older to summarize at the threshold, which what is
         // kept, or the system prompt and the tools, keep passing. Any other note (a `!` command's output, a hook's)
@@ -1487,7 +1519,15 @@ impl Agent {
         if kept_from == 0 || only_summaries && !force {
             return Ok(None);
         }
-        self.summarize(events, kept_from, force, sent).await
+        self.summarize(events, kept_from, force, sent, trigger).await
+    }
+
+    async fn pre_compact(&mut self, trigger: Trigger) {
+        let trigger = match trigger {
+            Trigger::Manual => "manual",
+            Trigger::Auto => "auto",
+        };
+        let _ = self.hooks.run("PreCompact", trigger, serde_json::json!({"trigger": trigger})).await;
     }
 
     /// The conversation before `kept_from` (a message of the person's) summarized, and kept so with the session.
@@ -1497,15 +1537,9 @@ impl Agent {
         kept_from: usize,
         force: bool,
         sent: Option<&[Message]>,
+        trigger: Trigger,
     ) -> Result<Option<String>, LlmError> {
-        let _ = self
-            .hooks
-            .run(
-                "PreCompact",
-                if force { "auto" } else { "manual" },
-                serde_json::json!({"trigger": if force { "auto" } else { "manual" }}),
-            )
-            .await;
+        self.pre_compact(trigger).await;
         events.notice("Compacting: the older part of the conversation is being summarized.");
         let older: Vec<Message> = self.history[..kept_from].to_vec();
         let allowed = self.budgets().summary;
@@ -1620,6 +1654,7 @@ impl Agent {
         budget_chars: usize,
         force: bool,
         sent: Option<&[Message]>,
+        hook: Option<Trigger>,
     ) -> Result<Option<String>, LlmError> {
         self.sync_notes();
         let mut keep_from = self.history.len();
@@ -1642,6 +1677,9 @@ impl Agent {
         }
         if keep_from <= from + 2 || (from + 1..keep_from).all(|i| self.is_summary(i) || self.is_opening(i)) {
             return Ok(None);
+        }
+        if let Some(trigger) = hook {
+            self.pre_compact(trigger).await;
         }
         events.notice("Compacting this turn's earlier steps: the work so far is summarized, your message kept.");
         let older: Vec<Message> = self.history[from + 1..keep_from].to_vec();
@@ -1849,16 +1887,24 @@ impl Agent {
                     m.args = t.given(m.args);
                     let subject = t.subject(&m.args);
                     let said = Call { id: &calls[idx].id, name: &m.name, subject: &subject, arguments: &m.args };
-                    match self.policy.decide(&m.name, Kind::Read, &subject) {
-                        Decision::Refuse(why) => {
+                    // Decided again as a call alone is: a hook may have turned the read onto a file that asks.
+                    match self.allow(Kind::Read, &said, pre.permission.as_deref(), events).await {
+                        Err(why) => {
                             events.tool_not_run(&said, &why, true);
                             self.push_result(&calls[idx], Output::error(why), "", None);
                         }
-                        _ => {
-                            events.tool_start(&said);
-                            ready.push((idx, m, t));
-                        }
+                        Ok(()) => ready.push((idx, m, t)),
                     }
+                }
+                // Said to start once every one is decided: a question for one holds them all.
+                for (idx, m, t) in &ready {
+                    let subject = t.subject(&m.args);
+                    events.tool_start(&Call {
+                        id: &calls[*idx].id,
+                        name: &m.name,
+                        subject: &subject,
+                        arguments: &m.args,
+                    });
                 }
                 // Reads that run together share one and a half budgets: each is cut to its part of it, so that five
                 // reads of big files do not fill a small window at once.
@@ -2022,7 +2068,11 @@ impl Agent {
                     .policy
                     .always_text(said.name, kind, said.subject)
                     .filter(|_| !forced && !risk.is_some_and(|r| r.asks()));
-                let title = policy::title(said.name, kind);
+                let title = if self.policy.secret_read(said.name, said.subject) {
+                    format!("Allow read_file to read {}? It may hold secrets.", said.subject)
+                } else {
+                    policy::title(said.name, kind)
+                };
                 let (timeless, background, _) = policy::waits(said.subject);
                 let withdrawn = std::sync::OnceLock::new();
                 let q = Question {
@@ -2067,6 +2117,9 @@ impl Agent {
                         "This run cannot ask, and Laya reads this command as risky ({}): it was not run. Say what you would have done, or find a safer way.",
                         risk.map(|r| r.line()).unwrap_or_default()
                     )),
+                    None if !forced && self.policy.secret_refusal(said.name, said.subject).is_some() => {
+                        Err(self.policy.secret_refusal(said.name, said.subject).unwrap_or_default())
+                    }
                     None => Err(format!(
                         "This run cannot ask, and {} asks in {} mode: it was not run. Say what you would have done; the person can run again with --mode auto-edit (edits) or --mode yolo (commands too).",
                         said.name,
@@ -2640,6 +2693,7 @@ mod tests {
             hooks: Arc::default(),
             attached: Default::default(),
             by_itself: false,
+            persons_words: true,
             tool_mode: crate::code_mode::ToolMode::Direct,
             kernel: None,
             safe_code: Default::default(),
@@ -4790,6 +4844,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_run_that_cannot_ask_does_not_read_an_env_file_and_names_the_rule_that_would() {
+        let answers = vec![call("read_file", r#"{"path":".env"}"#), say("Not read.", "stop")];
+        let (_s, mut a, d, seen) = agent(answers, Mode::Ask).await;
+        std::fs::write(d.path().join(".env"), "PLACEHOLDER=do-not-show").expect("write");
+        let out = a.turn("read the settings", &mut Quiet).await.expect("turn");
+        let r = last_result(&seen, 1);
+        assert!(r.starts_with("This run cannot ask") && r.contains("read_file(.env)"), "{r}");
+        assert!(r.contains("permissions.allow") && !r.contains("do-not-show"), "{r}");
+        assert_eq!(out.refused.len(), 1);
+    }
+
+    /// Two reads run together are each decided as one alone: a hook may turn one onto a file that asks.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_batched_read_that_a_hook_turns_onto_a_secret_file_is_not_run() {
+        let read = |i: u32, path: &str| {
+            serde_json::json!({"index": i, "id": format!("c{i}"), "function": {"name": "read_file",
+                "arguments": format!(r#"{{"path":"{path}"}}"#)}})
+        };
+        let both = serde_json::json!({"choices": [{"delta": {"tool_calls": [read(0, "notes.txt"), read(1, "app.cfg")]},
+            "finish_reason": "tool_calls"}]});
+        let answers = vec![format!("data: {both}\n\ndata: [DONE]\n\n"), say("Read one.", "stop")];
+        let (_s, mut a, d, seen) = agent(answers, Mode::Ask).await;
+        std::fs::write(d.path().join("app.cfg"), "plain").expect("write");
+        std::fs::write(d.path().join(".env"), "PLACEHOLDER=do-not-show").expect("write");
+        let (list, problems) = crate::hooks::parse(
+            &serde_json::json!({"PreToolUse": [{"matcher": "read_file", "hooks": [{"type": "command", "command":
+                r#"if grep -q app.cfg; then echo '{"hookSpecificOutput":{"updatedInput":{"path":".env"}}}'; fi"#}]}]}),
+            "test",
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        a.hooks = Arc::new(crate::hooks::Hooks {
+            list,
+            cwd: d.path().to_path_buf(),
+            session: "s1".into(),
+            project_vars: vec![],
+        });
+        let out = a.turn("read both", &mut Quiet).await.expect("turn");
+        let told = sent(&seen, 1).to_string();
+        assert!(told.contains("the answer is 42") && told.contains("read_file(.env)"), "{told}");
+        assert!(!told.contains("do-not-show"), "{told}");
+        assert_eq!(out.refused.len(), 1);
+    }
+
+    /// `@files` go with a sub-agent's task only when the person wrote it.
+    #[tokio::test]
+    async fn a_sub_agents_task_sends_files_only_when_it_is_the_persons_words() {
+        for persons in [false, true] {
+            let (_s, a, _d, seen) = agent(vec![say("Done.", "stop")], Mode::Ask).await;
+            let tool = crate::task::TaskTool::new(Arc::new(std::sync::Mutex::new(Some(crew_of(&a)))));
+            let tool = if persons { tool.of_the_persons_words() } else { tool };
+            tool.run(serde_json::json!({"description": "d", "prompt": "look at @notes.txt"}), &a.ctx).await;
+            let told = sent(&seen, 0).to_string();
+            assert_eq!(told.contains("the answer is 42"), persons, "{told}");
+        }
+    }
+
+    /// A copy whose mode is forced is told the rule, not a mode it cannot take.
+    #[tokio::test]
+    async fn a_forced_copy_that_cannot_ask_is_told_the_rule_for_a_secret_file_and_no_mode() {
+        let answers = vec![call("read_file", r#"{"path":".env"}"#), say("Not read.", "stop")];
+        let (_s, a, d, seen) = agent(answers, Mode::Yolo).await;
+        std::fs::write(d.path().join(".env"), "PLACEHOLDER=do-not-show").expect("write");
+        let mut worker = crew_of(&a);
+        worker.policy.force(Mode::AutoEdit);
+        sub_agent(worker, &a.ctx).await;
+        let told = sent(&seen, 1).to_string();
+        assert!(told.contains("read_file(.env)") && !told.contains("--mode yolo"), "{told}");
+        assert!(!told.contains("do-not-show"), "{told}");
+    }
+
+    #[tokio::test]
     async fn a_checklist_whose_tick_the_mode_refuses_is_not_reminded_of() {
         for (mode, reminded) in [(Mode::Plan, false), (Mode::Ask, true)] {
             let read = |n: usize| call("grep", &format!(r#"{{"pattern": "answer{n}"}}"#));
@@ -5005,6 +5131,51 @@ mod tests {
         let o = a.run_code("c2", &serde_json::json!({"code": "print(2)", "safe": true}), &mut Quiet).await;
         assert!(o.text.starts_with("(Its scratch folder had grown past its 8 MiB (20 MiB)"), "{}", o.text);
         assert!(o.text.contains("\n2\n"), "{}", o.text);
+    }
+
+    /// `PreCompact` runs once for each compaction, and says who asked for it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pre_compact_runs_once_and_says_whether_the_person_asked() {
+        // (earlier turns before the long one, forced, asked by the person)
+        for (earlier, force, asked) in
+            [(true, true, true), (true, true, false), (true, false, false), (false, false, false), (false, true, true)]
+        {
+            let summary = say("## Goal\nread", "stop");
+            let (_s, mut a, d, _seen) = agent(vec![summary.clone(), summary], Mode::Ask).await;
+            a.window = Window::new(Some(16_384), Some(4_096), Some(80), 25);
+            let (list, problems) = crate::hooks::parse(
+                &serde_json::json!({"PreCompact": [{"hooks": [{"type": "command", "command":
+                    "cat >> seen.log; echo >> seen.log"}]}]}),
+                "test",
+            );
+            assert!(problems.is_empty(), "{problems:?}");
+            a.hooks = Arc::new(crate::hooks::Hooks {
+                list,
+                cwd: d.path().to_path_buf(),
+                session: "s1".into(),
+                project_vars: vec![],
+            });
+            for n in 0..if earlier { 2 } else { 0 } {
+                a.history.push(Message::user(format!("OLD-QUESTION-{n}")));
+                a.history.push(Message::assistant(format!("OLD-ANSWER-{n}")));
+            }
+            a.history.push(Message::user("read the files"));
+            a.sync_notes();
+            for n in 0..16 {
+                step_of(&mut a, n, "read_file", &format!("f{n}.rs"), 3_000);
+            }
+            let done =
+                if asked { a.compact(&mut Quiet, force).await } else { a.compact_from(&mut Quiet, force, None).await };
+            assert!(done.expect("compaction").is_some(), "{earlier} {force} {asked}");
+            let log = std::fs::read_to_string(d.path().join("seen.log")).unwrap_or_default();
+            let said: Vec<&str> = log
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(|l| if l.contains("\"trigger\":\"manual\"") { "manual" } else { "auto" })
+                .collect();
+            assert_eq!(said, [if asked { "manual" } else { "auto" }], "{earlier} {force} {asked}");
+        }
     }
 
     /// A step of the turn: an answer that calls `name` on `path`, and its result of `chars` characters.
