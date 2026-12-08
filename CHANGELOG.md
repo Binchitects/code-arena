@@ -15,23 +15,37 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## v1.1.1 (not released)
+## v1.2.0 (2026-12-09)
+
+Less time lost to the model server re-reading and to answers nobody waits for, and a usage log that says where the time goes. Reading a file that holds secrets now asks first.
+
+### :rocket: Epics and highlights
+
+- **Summaries keep the prompt cache.** On the measured server, asking for a summary with thinking switched off made the engine read the whole conversation again (about two minutes at 17,000 tokens). It is now asked in a way that keeps what the engine has already read.
+- **Files that hold secrets are asked about before they are read.** See Breaking changes if a script reads one.
+
+### :sparkles: New features & Enhancements
+
+- A summary asked of Arena's gateway now keeps the session's thinking setting as it is sent and asks for no thinking in another way (`thinking_budget_tokens`): on the measured server a summary no longer re-reads the whole conversation.
+- The two small requests made beside the conversation, the second reading of a proposed plan and the grouping of changes into commits, are now sent to Arena's gateway with thinking off and a smaller cap (800 tokens for the reading; 800 and 40 for each hunk, 4,000 at most, for the commits), so the model no longer thinks at length before these short answers. This changes what is sent to the model. An answer cut at the smaller cap is asked again with the room it had before (the reading only when no line of it ended, else its whole lines are kept), and half a line of a cut reading is no longer passed on after its whole lines. Models of your own providers are asked as before.
+- Code completion no longer keeps the model busy with answers nothing waits for: a request is ended when you edit the text, when a turn begins and when completion is turned off, and after a turn the next one is asked after a short pause. Repeated failures (no answer, a time-out, a server's error) rest the asking for 30, 60, 120, 300 and then 600 seconds, and a model or route with no completions for 600 (any other refusal, which may be about the one file, rests it 30); turning completion off and on asks again at once, and so does choosing another model, signing in or out, or adding or removing a provider. What is sent to the model is as before.
+- With two or more MCP servers, those that connect while the session waits for them now give their tools and notes to the model in the order they are configured, not the order they happened to connect in (and a tool that both Arena and Core Intel serve is then Arena's alone).
+- Skip thinking asks Arena's gateway in the same way. If the model thinks on all the same, that request is ended and asked again with thinking switched off, and the rest of the turn is asked so.
+- The usage log (`CODE_ARENA_USAGE_LOG`) now says what each request was for, which agent and session made it, the tokens read again, how long it took and waited, how much thinking text came back (a count, never the words), and writes a line for code completions. `scripts/quality/usage_report.py` prints which requests lost the prompt cache and why. The gate reports the same, and `gate.py run --thinking LEVEL` runs every task at one thinking level.
 
 ### :bug: Bugs fixed
 
-- `read_file` asks before it reads a file that holds secrets by its name: an environment file (not `.env.example` and the like), a private key, a key store, `.netrc`, `.pgpass`, `.pypirc` or `.git-credentials`. `--mode yolo`, an allow rule such as `read_file(*.env)` and "always" for that file let it through. `--mode yolo` does not cover the sub-agents of `run_steps`, loop runs, background agents or the reviewer: they need the allow rule (or ask, where they can). A run that cannot ask (`-p`) now refuses the read and names the rule, so a script that reads or rewrites such a file needs one.
-- `grep` no longer searches those files, and says how many it left out. Commands, `run_code` and the `git` tool are not changed by this: they can still show them. `edit_file` no longer quotes their nearest lines when its text is not found. Every `.pem` and `.key` file counts, public certificates too.
 - `PreCompact` hooks are told "manual" for `/compact` and "auto" for a compaction the agent starts; it was the other way round for `/compact` and the threshold.
 - A compaction in the middle of a long turn runs the `PreCompact` hooks too.
-- `@files` that you did not write are no longer attached: those in a sub-agent's task the model wrote, in a goal check the agent wrote down, in a check's result, in the note that a job ended, and in what Code Arena writes around your words in a plan's review. The model reads them with `read_file`. Those you write in a goal, its `--check` or `--when`, a plan's review, a loop or a background task still are.
 - A read that a `PreToolUse` hook rewrites or answers with "ask" is now asked about when it was run together with other reads.
 - The terminal asks one question at a time when sub-agents ask together.
-- With two or more MCP servers, those that connect while the session waits for them now give their tools and notes to the model in the order they are configured, not the order they happened to connect in (and a tool that both Arena and Core Intel serve is then Arena's alone).
 - When a command's long output is cut, the lines listed as looking like errors take a failed test's or compiler's lines first (its name, what it compared and where, as cargo, pytest, unittest, jest, Go and rustc print them), and leave out lines that report a pass. Coloured output is listed much as before.
-- Code completion no longer keeps the model busy with answers nothing waits for: a request is ended when you edit the text, when a turn begins and when completion is turned off, and after a turn the next one is asked after a short pause. Repeated failures (no answer, a time-out, a server's error) rest the asking for 30, 60, 120, 300 and then 600 seconds, and a model or route with no completions for 600 (any other refusal, which may be about the one file, rests it 30); turning completion off and on asks again at once, and so does choosing another model, signing in or out, or adding or removing a provider. What is sent to the model is as before.
-- The two small requests made beside the conversation, the second reading of a proposed plan and the grouping of changes into commits, are now sent to Arena's gateway with thinking off and a smaller cap (800 tokens for the reading; 800 and 40 for each hunk, 4,000 at most, for the commits), so the model no longer thinks at length before these short answers. This changes what is sent to the model. An answer cut at the smaller cap is asked again with the room it had before (the reading only when no line of it ended, else its whole lines are kept), and half a line of a cut reading is no longer passed on after its whole lines. Models of your own providers are asked as before.
-- A summary asked of Arena's gateway now keeps the session's thinking setting as it is sent and asks for no thinking in another way (`thinking_budget_tokens`): on the measured server a summary no longer re-reads the whole conversation.
-- Skip thinking asks Arena's gateway in the same way. If the model thinks on all the same, that request is ended and asked again with thinking switched off, and the rest of the turn is asked so.
+
+### :boom: Breaking changes & Deprecations
+
+- `read_file` asks before it reads a file that holds secrets by its name: an environment file (not `.env.example` and the like), a private key, a key store, `.netrc`, `.pgpass`, `.pypirc` or `.git-credentials`. `--mode yolo`, an allow rule such as `read_file(*.env)` and "always" for that file let it through. `--mode yolo` does not cover the sub-agents of `run_steps`, loop runs, background agents or the reviewer: they need the allow rule (or ask, where they can). A run that cannot ask (`-p`) now refuses the read and names the rule, so a script that reads or rewrites such a file needs one.
+- `grep` no longer searches those files, and says how many it left out. Commands, `run_code` and the `git` tool are not changed by this: they can still show them. `edit_file` no longer quotes their nearest lines when its text is not found. Every `.pem` and `.key` file counts, public certificates too.
+- `@files` that you did not write are no longer attached: those in a sub-agent's task the model wrote, in a goal check the agent wrote down, in a check's result, in the note that a job ended, and in what Code Arena writes around your words in a plan's review. The model reads them with `read_file`. Those you write in a goal, its `--check` or `--when`, a plan's review, a loop or a background task still are.
 
 ## v1.1.0 (2026-12-08)
 
