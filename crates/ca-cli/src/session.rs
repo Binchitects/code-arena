@@ -1088,11 +1088,6 @@ pub fn review_plan(p: &mut Prepared, action: &str, rest: &str) -> Result<String,
     } else {
         format!(": {words}{}", if words.ends_with(['.', '!', '?']) { "" } else { "." })
     };
-    p.said_words = match action {
-        "change" => words.split_once(char::is_whitespace).map(|(_, what)| what.to_string()),
-        "another" | "reject" => Some(words.to_string()),
-        _ => None,
-    };
     match action {
         "approve" => {
             let ask = words.eq_ignore_ascii_case("ask");
@@ -1112,10 +1107,15 @@ pub fn review_plan(p: &mut Prepared, action: &str, rest: &str) -> Result<String,
             if what.trim().is_empty() {
                 return Err(format!("Say what should change in step {n}."));
             }
+            p.said_words = Some(what.trim().to_string());
             Ok(format!("Change step {n} of the plan ({}): {}\n\nThen propose the plan again.", step.title, what.trim()))
         }
-        "another" => Ok(format!("Propose another way to do this{why} Make the plan again with the plan tool.")),
+        "another" => {
+            p.said_words = Some(words.to_string());
+            Ok(format!("Propose another way to do this{why} Make the plan again with the plan tool."))
+        }
         "reject" => {
+            p.said_words = Some(words.to_string());
             p.agent.ctx.plan.set(ca_tools::plan::Plan::default());
             Ok(format!("I reject the plan{why} Do not carry it out; I will say what to do next."))
         }

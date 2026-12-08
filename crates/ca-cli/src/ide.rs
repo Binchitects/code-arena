@@ -2134,6 +2134,10 @@ async fn turn(
     ide_ext::after_turn(&mut Ctx { app: &mut *app, p: &mut *p, side: &mut *side, drv: &mut *drv, sh: &*sh }, &end)
         .await;
     chain_ends(&end, &mut p.said_next);
+    // A review dropped with the chain takes its words with it.
+    if p.said_next.is_none() {
+        p.said_words = None;
+    }
     session::keep_window(app, p);
     settled(sh, p, app, drv, side);
     send(&out, status(p, sh));

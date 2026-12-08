@@ -442,7 +442,7 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
         let live = p.agent.policy.live().cloned();
         // A plan's review, a goal's next turn, a job's end: the session's own turn begins with what the plan has open.
         p.agent.by_itself = carry_on;
-        p.agent.persons_part = session::persons_part(&mut p.said_words, &p.goals.get(), &message, carry_on);
+        p.agent.persons_part = session::persons_part(&mut p.said_words, &p.goals.get(), &line, carry_on);
         let result = {
             let turn = p.agent.turn(&message, &mut progress);
             tokio::pin!(turn);
