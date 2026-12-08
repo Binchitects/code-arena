@@ -27,6 +27,7 @@ Sections used:
 - A read that a `PreToolUse` hook rewrites or answers with "ask" is now asked about when it was run together with other reads.
 - The terminal asks one question at a time when sub-agents ask together.
 - With two or more MCP servers, those that connect while the session waits for them now give their tools and notes to the model in the order they are configured, not the order they happened to connect in (and a tool that both Arena and Core Intel serve is then Arena's alone), so the model server can reuse more of an earlier request.
+- When a command's long output is cut, the lines listed as looking like errors take a failed test's or compiler's lines first (its name, what it compared and where, as cargo, pytest, unittest, jest, Go and rustc print them), and leave out lines that report a pass. Coloured output is listed much as before.
 
 ## v1.1.0 (2026-12-08)
 

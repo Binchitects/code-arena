@@ -360,7 +360,7 @@ pub fn aside_view(text: &str, handle: &str, most: usize, errors: bool) -> String
     }
     // The line between and, for a command, its error lines come first; the start has two thirds of what is left.
     let errors = errors.then_some(most / 5);
-    let flagged = errors.is_some_and(|b| !ca_tools::text::error_lines(lines.iter().copied(), 1, b).is_empty());
+    let flagged = errors.is_some_and(|b| !ca_tools::text::command_error_lines(lines.iter().copied(), 1, b).is_empty());
     let apart = VIEW_LINE_CHARS + if flagged { most / 5 + VIEW_ERRORS.len() + 2 } else { 0 };
     let room = most.saturating_sub(apart);
     let cut = (room / 3).clamp(40, 300);
@@ -406,7 +406,7 @@ fn view_of(
         shown(&lines[tail_at..])
     );
     if let Some(budget) = errors {
-        let flagged = ca_tools::text::error_lines(lines[head..tail_at].iter().copied(), head + 1, budget);
+        let flagged = ca_tools::text::command_error_lines(lines[head..tail_at].iter().copied(), head + 1, budget);
         if !flagged.is_empty() {
             view.push_str(&format!("\n{VIEW_ERRORS}\n{}", flagged.join("\n")));
         }
@@ -937,6 +937,29 @@ mod tests {
         let c = condensed(&view, named(&view), true);
         assert!(c.contains("\n   250: error: it broke\n") && c.contains("\nLines not shown that look"), "{c}");
         assert!(c.contains("(It is kept whole as r3: read_result {\"id\":\"r3\"} reads it again; its lines 81-460"));
+    }
+
+    #[test]
+    fn a_commands_view_lists_a_failed_tests_lines_and_keeps_its_handle() {
+        let failure = "=== RUN   TestX\n    x_test.go:12: got 1 want 2\n--- FAIL: TestX (0.00s)\n";
+        // Short lines: the view shows its usual start and end. Long ones: as many as fit, which its line counts.
+        for (pad, counted) in [(0, false), (150, true)] {
+            let noise: String = (1..=200).map(|i| format!("ok {i} {}\n", "w".repeat(pad))).collect();
+            let whole = format!("{noise}{failure}{noise}");
+            let view = aside_view(&whole, "r5", 4_000, true);
+            assert!(view.chars().count() <= 4_000, "{}", view.len());
+            assert_eq!(view.contains(VIEW_FIRST), counted, "{view}");
+            assert!(
+                view.ends_with(&format!(
+                    "\n{VIEW_ERRORS}\n   202:     x_test.go:12: got 1 want 2\n   203: --- FAIL: TestX (0.00s)"
+                )),
+                "{view}"
+            );
+            assert_eq!(kept_handle(&view), Some(("r5", Some(whole.len()))));
+            let c = condensed(&view, named(&view), true);
+            assert!(c.contains("\n   203: --- FAIL: TestX (0.00s)\n"), "{c}");
+            assert_eq!(kept_handle(&c), Some(("r5", None)));
+        }
     }
 
     #[test]
