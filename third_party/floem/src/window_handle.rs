@@ -1630,6 +1630,7 @@ fn close_tree(app_state: &mut AppState, root: ViewId, scope: Scope) {
     scope.dispose();
 }
 
+// Code Arena: `close_tree`'s test.
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
