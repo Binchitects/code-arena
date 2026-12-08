@@ -219,6 +219,13 @@ async fn check(window: u64, most: usize, most_passes: usize) {
     let mut deepest = 0;
     let mut previous: Option<Value> = None;
     let mut last = Value::Null;
+    // Across compactions too: the system prompt and the note never change, the tools only by the one loaded.
+    let (mut systems, mut tool_blocks, mut said_notes) = (Vec::new(), Vec::new(), Vec::new());
+    let keep = |all: &mut Vec<String>, one: String| {
+        if !all.contains(&one) {
+            all.push(one);
+        }
+    };
     for (summary, raw) in &run.requests {
         let body: Value = serde_json::from_str(raw).expect("json");
         assert_eq!(&serde_json::to_string(&body).expect("json"), raw, "read back, the bytes sent");
@@ -239,6 +246,12 @@ async fn check(window: u64, most: usize, most_passes: usize) {
         let messages = body["messages"].as_array().expect("messages");
         let notes = messages.iter().filter(|m| m["content"].as_str().is_some_and(|c| c.starts_with(NOTE))).count();
         assert_eq!(notes, 1, "{window}: request {main} has the server's note {notes} times");
+        keep(&mut systems, messages[0].to_string());
+        keep(&mut tool_blocks, body["tools"].to_string());
+        assert_eq!(tool_blocks.len(), 1 + usize::from(main > LOADS_AT), "{window}: request {main}: the tools");
+        for m in messages.iter().filter(|m| m["content"].as_str().is_some_and(|c| c.starts_with(NOTE))) {
+            keep(&mut said_notes, m.to_string());
+        }
         if let Some(prev) = &previous {
             let before = prev["messages"].as_array().expect("messages");
             assert_eq!(before[0], messages[0], "{window}: request {main}: the system prompt changed");
@@ -281,6 +294,7 @@ async fn check(window: u64, most: usize, most_passes: usize) {
     );
     // The calls, the answer, and the answer again after Code Arena asks for the plan left open.
     assert_eq!(main, STEPS + 2, "{window}");
+    assert_eq!((systems.len(), said_notes.len()), (1, 1), "{window}: the system prompt and the note, byte for byte");
     assert!(summaries >= 1, "{window}: the session was long enough to compact");
     assert!(summaries <= most, "{window}: {summaries} summaries, over {most}");
     assert!(rewrites <= most_passes, "{window}: {rewrites} passes of rewritten results, over {most_passes}");

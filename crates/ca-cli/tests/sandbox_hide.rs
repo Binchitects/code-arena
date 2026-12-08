@@ -19,8 +19,9 @@ fn sse(delta: Value, finish: &str) -> ResponseTemplate {
         .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
 }
 
-/// What a `cat` of the person's files, run by the agent, gave the model; `hide` is the variable's value, if set.
-async fn cat(person: &Path, hide: Option<&std::ffi::OsStr>) -> String {
+/// What a `cat` of the person's files, run by the agent, and then a `read_file` of one gave the model; `hide` is the
+/// variable's value, if set.
+async fn cat(person: &Path, hide: Option<&std::ffi::OsStr>) -> (String, String) {
     let gateway = MockServer::start().await;
     let command = format!(
         "cat {p}/config/credentials.json {p}/data/sessions.db {p}/data/memory/notes.md 2>&1; echo ran",
@@ -29,6 +30,13 @@ async fn cat(person: &Path, hide: Option<&std::ffi::OsStr>) -> String {
     let call = json!({"index": 0, "id": "c1", "function": {"name": "run_shell", "arguments": json!({"command": command}).to_string()}});
     Mock::given(path("/v1/chat/completions"))
         .respond_with(sse(json!({"tool_calls": [call]}), "tool_calls"))
+        .up_to_n_times(1)
+        .mount(&gateway)
+        .await;
+    let file = json!({"path": person.join("config/credentials.json")}).to_string();
+    let read = json!({"index": 0, "id": "c2", "function": {"name": "read_file", "arguments": file}});
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(sse(json!({"tool_calls": [read]}), "tool_calls"))
         .up_to_n_times(1)
         .mount(&gateway)
         .await;
@@ -61,8 +69,12 @@ async fn cat(person: &Path, hide: Option<&std::ffi::OsStr>) -> String {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let seen = gateway.received_requests().await.expect("requests");
     let body: Value = serde_json::from_slice(&seen.last().expect("a request").body).expect("json");
-    let result = body["messages"].as_array().expect("messages").iter().find(|m| m["role"] == "tool");
-    result.expect("the command's result")["content"].as_str().expect("text").to_string()
+    let result = |id: &str| {
+        let all = body["messages"].as_array().expect("messages");
+        let m = all.iter().find(|m| m["role"] == "tool" && m["tool_call_id"] == id).expect("the call's result");
+        m["content"].as_str().expect("text").to_string()
+    };
+    (result("c1"), result("c2"))
 }
 
 #[tokio::test]
@@ -79,13 +91,16 @@ async fn a_runs_commands_cannot_read_the_folders_it_is_told_to_hide() {
     for f in ["config/credentials.json", "data/sessions.db", "data/memory/notes.md"] {
         std::fs::write(person.join(f), format!("{SENTINEL} {f}\n")).expect("a file");
     }
-    let open = cat(&person, None).await;
+    let (open, file) = cat(&person, None).await;
+    // The file tools keep to the project whatever the sandbox hides.
+    assert!(!file.contains(SENTINEL), "read_file outside the project: {file}");
     assert_eq!(
         open.matches(SENTINEL).count(),
         3,
         "without the variable they are read, so the check means something: {open}"
     );
     let hide = std::env::join_paths([person.join("config"), person.join("data")]).expect("paths");
-    let shut = cat(&person, Some(&hide)).await;
+    let (shut, file) = cat(&person, Some(&hide)).await;
     assert!(shut.contains("ran") && !shut.contains(SENTINEL), "{shut}");
+    assert!(!file.contains(SENTINEL), "{file}");
 }
