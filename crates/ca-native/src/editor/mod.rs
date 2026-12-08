@@ -65,9 +65,9 @@ pub(super) fn live(ui: Ui, path: &str) -> Option<Editor> {
     ui.live.with_untracked(|l| l.as_ref().filter(|(p, _)| p == path).map(|(_, e)| e.clone()))
 }
 
-/// The keys go to an editor.
+/// The keys go to an editor; to none when it has gone since they were to be given to it.
 pub(super) fn focus(editor: &Editor) {
-    if let Some(id) = editor.editor_view_id.get_untracked() {
+    if let Some(id) = editor.editor_view_id.try_get_untracked().flatten() {
         id.request_focus();
     }
 }
@@ -380,6 +380,16 @@ fn body(ui: Ui, shown: groups::Shown) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keys_given_to_an_editor_that_has_gone_are_given_to_none() {
+        crate::icons::load();
+        let shown = floem::reactive::Scope::new();
+        let editor =
+            floem::reactive::with_scope(shown, || floem::views::text_editor("gone").editor().clone());
+        shown.dispose();
+        focus(&editor);
+    }
 
     #[test]
     fn the_group_and_the_outline_are_built_and_follow_the_tabs() {

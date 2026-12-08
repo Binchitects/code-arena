@@ -1301,7 +1301,8 @@ fn cell_editor(ui: Ui, send: &Send, book: &Rc<Book>, l: &Rc<Live>) -> AnyView {
         book.focus_wanted.set(None);
         let ed = editor.clone();
         floem::action::exec_after(Duration::ZERO, move |_| {
-            if let Some(v) = ed.editor_view_id.get_untracked() {
+            // None when another tab was shown meanwhile (this cell's editor is gone then).
+            if let Some(v) = ed.editor_view_id.try_get_untracked().flatten() {
                 v.request_focus();
                 v.scroll_to(None);
             }

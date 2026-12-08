@@ -310,9 +310,15 @@ fn sent_here(ui: Ui) -> Vec<String> {
     })
 }
 
+/// The editor of the box on screen. One whose signals are gone (its view's scope disposed with no cleanup run) is
+/// none.
+fn on_screen(ui: Ui) -> Option<Editor> {
+    ui.state::<Composer>().live.get_untracked().filter(|e| e.cursor.try_get_untracked().is_some())
+}
+
 /// The box's text as it is now.
 pub(crate) fn text(ui: Ui) -> String {
-    match ui.state::<Composer>().live.get_untracked() {
+    match on_screen(ui) {
         Some(editor) => editor.text().to_string(),
         None => ui.draft.get_untracked(),
     }
@@ -329,7 +335,7 @@ fn edit(editor: &Editor, from: usize, to: usize, with: &str) {
 
 /// The box's text made this, the caret at its end.
 fn set_text(ui: Ui, new: &str) {
-    if let Some(editor) = ui.state::<Composer>().live.get_untracked() {
+    if let Some(editor) = on_screen(ui) {
         let len = editor.text().len();
         edit(&editor, 0, len, new);
     }
@@ -340,7 +346,7 @@ fn set_text(ui: Ui, new: &str) {
 
 /// Words put after what the box holds, the caret or the selection left where it is: the person may be typing.
 fn append(ui: Ui, more: &str) {
-    if let Some(editor) = ui.state::<Composer>().live.get_untracked() {
+    if let Some(editor) = on_screen(ui) {
         let (offset, chosen) = editor.cursor.with_untracked(|c| (c.offset(), c.get_selection()));
         let len = editor.text().len();
         editor.doc().edit_single(Selection::region(len, len), more, EditType::Other);
@@ -360,7 +366,7 @@ fn append(ui: Ui, more: &str) {
 
 /// A part of the box's text (from, to, in bytes) made another.
 fn replace(ui: Ui, from: usize, to: usize, with: &str) {
-    match ui.state::<Composer>().live.get_untracked() {
+    match on_screen(ui) {
         Some(editor) => edit(&editor, from, to, with),
         None => ui.draft.update(|d| {
             let to = to.min(d.len());
@@ -381,7 +387,7 @@ fn focus_soon(ui: Ui) {
 fn focus_now(ui: Ui) {
     let me = ui.state::<Composer>();
     if me.focus_wanted.get_untracked()
-        && let Some(id) = me.live.get_untracked().and_then(|e| e.editor_view_id.get_untracked())
+        && let Some(id) = on_screen(ui).and_then(|e| e.editor_view_id.get_untracked())
     {
         me.focus_wanted.set(false);
         id.request_focus();
@@ -955,7 +961,7 @@ fn mention_of(piece: &Piece) -> String {
 
 /// Where the caret is in the box and in the window.
 fn caret(ui: Ui) -> Option<Caret> {
-    let editor = ui.state::<Composer>().live.get_untracked()?;
+    let editor = on_screen(ui)?;
     let (offset, affinity) = editor.cursor.with_untracked(|c| (c.offset(), c.affinity));
     let (above, below) = editor.points_of_offset(offset, affinity);
     let (origin, seen) = (editor.window_origin.get_untracked(), editor.viewport.get_untracked());
@@ -1480,6 +1486,22 @@ mod tests {
             assert!(commands::run(ui, &send, &mode_command(mode)));
             assert_eq!(*said.borrow().last().expect("sent"), json!({"type": "mode", "mode": mode}));
         }
+    }
+
+    #[test]
+    fn a_box_whose_signals_are_gone_is_no_box() {
+        crate::icons::load();
+        let ui = Ui::new();
+        let (send, _said) = sender();
+        ui.draft.set("kept".into());
+        let shown = ui.scope.create_child();
+        let _box = floem::reactive::with_scope(shown, || input(ui, send.clone(), create_rw_signal(Rect::ZERO)));
+        shown.dispose();
+        append(ui, " and more");
+        focus_soon(ui);
+        floem::action::run_timers();
+        assert!(caret(ui).is_none());
+        assert_eq!(text(ui), "kept and more");
     }
 
     #[test]
