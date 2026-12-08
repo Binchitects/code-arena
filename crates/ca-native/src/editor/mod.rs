@@ -128,7 +128,14 @@ pub(crate) fn tell(ui: Ui, what: impl FnOnce(&Send)) {
 /// focused group shows no file's text.
 fn make_live(ui: Ui, id: u64) {
     let g = groups::groups(ui);
-    let mine = g.editors.with_untracked(|e| e.get(&id).cloned());
+    let mine = groups::editor_of(g, id);
+    // A tab of a kind drew its editors again: the window has the new one already, and keeps it.
+    if mine.is_none()
+        && let Some((path, _)) = g.editors.with_untracked(|e| e.get(&id).cloned())
+        && ui.live.with_untracked(|l| l.as_ref().is_some_and(|(p, e)| *p == path && groups::alive(e)))
+    {
+        return;
+    }
     let same = ui.live.with_untracked(|l| match (l, &mine) {
         (None, None) => true,
         (Some((p, a)), Some((q, b))) => p == q && a.id() == b.id(),
@@ -163,7 +170,7 @@ fn body(ui: Ui, shown: groups::Shown) -> impl IntoView {
     create_effect(move |_| {
         if shown.focused.get() {
             make_live(ui, id);
-            if let Some((_, e)) = g.editors.with_untracked(|m| m.get(&id).cloned()) {
+            if let Some((_, e)) = groups::editor_of(g, id) {
                 let (line, col) = e.offset_to_line_col(e.cursor.with_untracked(|c| c.offset()));
                 ui.caret.set((line + 1, col + 1));
             }
@@ -201,7 +208,8 @@ fn body(ui: Ui, shown: groups::Shown) -> impl IntoView {
                         e.insert(id, made);
                     });
                     if !shown.focused.get_untracked() {
-                        ui.live.set(before);
+                        // (It may have gone while the kind was drawn: a window closed, its tabs coming back.)
+                        ui.live.set(before.filter(|(_, e)| groups::alive(e)));
                     }
                 }
                 view
@@ -388,6 +396,30 @@ mod tests {
         let editor = floem::reactive::with_scope(shown, || floem::views::text_editor("gone").editor().clone());
         shown.dispose();
         focus(&editor);
+    }
+
+    #[test]
+    fn a_groups_editor_that_has_gone_is_none() {
+        crate::icons::load();
+        let ui = Ui::new();
+        let g = groups::groups(ui);
+        let id = groups::focused(ui);
+        ui.take(&serde_json::json!({"type": "file", "path": "a.rs", "text": "a", "modified": 1}), &nobody());
+        let shown = floem::reactive::Scope::new();
+        let editor = floem::reactive::with_scope(shown, || floem::views::text_editor("gone").editor().clone());
+        g.editors.update(|e| {
+            e.insert(id, ("a.rs".into(), editor.clone()));
+        });
+        shown.dispose();
+        // What reads it: the window's editor, the layout kept, a split.
+        make_live(ui, id);
+        assert!(ui.live.with_untracked(Option::is_none));
+        groups::kept(ui);
+        groups::split(ui, None, true);
+    }
+
+    fn nobody() -> Send {
+        Rc::new(|_| {})
     }
 
     #[test]
