@@ -1145,7 +1145,7 @@ impl WindowHandle {
 
     pub(crate) fn destroy(&mut self) {
         self.event(Event::WindowClosed);
-        self.scope.dispose();
+        close_tree(&mut self.app_state, self.id, self.scope);
         remove_window_id_mapping(&self.id, &self.window_id);
     }
 
@@ -1619,5 +1619,42 @@ impl View for WindowView {
 
     fn debug_name(&self) -> std::borrow::Cow<'static, str> {
         "Window".into()
+    }
+}
+
+/// Code Arena: a closing window's views removed, each cleanup listener run, and only then the window's scope
+/// disposed, so a cleanup still reads the signals made in it. Floem disposed the scope alone: no cleanup ran, and
+/// what a view had told the rest of the app of itself (its editor, say) stayed, with its signals gone.
+fn close_tree(app_state: &mut AppState, root: ViewId, scope: Scope) {
+    app_state.remove_view(root);
+    scope.dispose();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use floem_reactive::SignalGet;
+
+    use super::*;
+    use crate::views::empty;
+    use crate::IntoView;
+
+    #[test]
+    fn a_closed_windows_views_are_cleaned_up_while_its_signals_live() {
+        let scope = Scope::new();
+        let signal = scope.create_rw_signal(7);
+        let seen = Rc::new(Cell::new(None));
+        let told = seen.clone();
+        let root = ViewId::new();
+        let child = container(empty().on_cleanup(move || told.set(signal.try_get_untracked())));
+        root.set_children(vec![child.into_view()]);
+        let mut state = AppState::new(root);
+
+        close_tree(&mut state, root, scope);
+
+        assert_eq!(seen.get(), Some(7));
+        assert_eq!(signal.try_get_untracked(), None);
     }
 }

@@ -75,5 +75,9 @@ and two thirds of one once the Search view's box had been shown; now it uses non
 - `src/profiler.rs`, `src/inspector.rs`, `src/animate.rs`, `src/views/editor/text.rs`: the compiler's warnings, with
   no change in behaviour: `flex_grow(1.0_f32)` (the literal's type was a fallback the compiler is phasing out), `Cow<'_, [FamilyOwned]>`
   (an elided lifetime was hidden in the return type), and the extension-mode pass's `elapsed` is bound where it is read, not assigned over.
+- `src/window_handle.rs`: a window that closes has its views removed, so their cleanup listeners run, before its
+  scope is disposed (`close_tree`). Floem disposed the scope alone, so what a view had told the app of itself stayed
+  with its signals gone: an editor window closed just as it was given the keys left its editor named as its group's,
+  and the timer that gave the keys read it and closed the app.
 
 Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the same.
