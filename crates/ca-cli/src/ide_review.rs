@@ -378,6 +378,7 @@ fn reviewer(crew: &Crew, words: &str) -> Result<Crew, String> {
         return Err("The reviewer has no tool to read the files with.".into());
     }
     crew.system = format!("{}\n\n{words}", crew.system);
+    crew.gateway.agent = Some("review".into());
     crew.policy.force(ca_agent::Mode::Plan);
     crew.approver = Arc::new(ca_agent::NoAsking);
     crew.say = Arc::new(|_| {});

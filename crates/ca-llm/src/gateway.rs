@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::providers::{self, AnthropicStream, Kind, Provider};
 use crate::sse::SseReader;
-use crate::types::{Completion, Finish, Message, Request, Role, Sink, ToolCall, Usage};
+use crate::types::{Completion, Finish, Message, Request, Role, Sink, Thinking, ToolCall, Usage};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LlmError {
@@ -81,6 +81,9 @@ pub struct Gateway {
     /// The session its requests are for: what a provider's prompt cache is keyed by (OpenAI's `prompt_cache_key`,
     /// hashed). Never sent to Arena.
     pub session: Option<String>,
+    /// The agent its requests are for when it is not the session's own: its sort, its process's mark and a number
+    /// (`sub-3fa9c1-2`, `explore-3fa9c1-3`). Only the usage log reads it. Never a name the person gave.
+    pub agent: Option<String>,
 }
 
 impl std::fmt::Debug for Gateway {
@@ -107,6 +110,7 @@ impl Gateway {
             stall: Duration::from_secs(15 * 60),
             usage_log: None,
             session: None,
+            agent: None,
         })
     }
 
@@ -331,7 +335,9 @@ impl Gateway {
         let mut away: Option<(tokio::time::Instant, Duration)> = None;
         let mut waiting_since: Option<tokio::time::Instant> = None;
         let mut last_said: Option<tokio::time::Instant> = None;
+        let began = std::time::Instant::now();
         loop {
+            let tried = std::time::Instant::now();
             match self.stream_once(&url, &auth, &body, &names, sink).await {
                 Err(Attempt::Busy { message, again }) => {
                     // It answered: an outage after this one is waited for anew.
@@ -392,9 +398,17 @@ impl Gateway {
                         None => e,
                     });
                 }
-                Ok((c, said)) => {
+                Ok((c, said, first)) => {
                     if let Some(log) = &self.usage_log {
-                        log_usage(log, request, &body, &c, said);
+                        let taken = Taken {
+                            session: self.session.as_deref(),
+                            agent: self.agent.as_deref(),
+                            ms: millis(tried.elapsed()),
+                            first_ms: first.map(millis),
+                            waited_ms: millis(tried.duration_since(began)),
+                            tries,
+                        };
+                        append_line(log, &usage_line(request, &body, &c, said, &taken, now_ms()));
                     }
                     return Ok(c);
                 }
@@ -425,6 +439,7 @@ impl Gateway {
         if !tags.is_empty() && self.route(model).is_none() {
             body["metadata"] = serde_json::json!({"tags": tags});
         }
+        let started = std::time::Instant::now();
         let res = self
             .http
             .post(&url)
@@ -454,6 +469,25 @@ impl Gateway {
         let v: Value = serde_json::from_str(&text).map_err(|e| LlmError::Parse(format!("{url}: {e}")))?;
         let said = v.pointer("/choices/0/text").and_then(Value::as_str).unwrap_or("");
         let usage = read_usage(&v["usage"]);
+        if let Some(log) = &self.usage_log {
+            let cached = Said::of(&v["usage"]).cached;
+            let line = serde_json::json!({
+                "time": now_ms(),
+                "model": model,
+                "purpose": "side",
+                "what": "completion",
+                "session": self.session,
+                "ms": millis(started.elapsed()),
+                "bytes": serde_json::to_vec(&body).map(|b| b.len()).unwrap_or(0),
+                "prompt": usage.prompt,
+                "cached": cached.then_some(usage.cached),
+                "reread": cached.then(|| usage.prompt.saturating_sub(usage.cached)),
+                "completion": usage.completion,
+                "thought_chars": 0,
+                "finish": v.pointer("/choices/0/finish_reason").and_then(Value::as_str),
+            });
+            append_line(log, &format!("{line}\n"));
+        }
         Ok((crate::fim::tidy(name, said, suffix), usage))
     }
 
@@ -464,7 +498,7 @@ impl Gateway {
         body: &Value,
         names: &[String],
         sink: &mut dyn Sink,
-    ) -> Result<(Completion, Said), Attempt> {
+    ) -> Result<(Completion, Said, Option<Duration>), Attempt> {
         let url = url.to_string();
         let r = self.http.post(&url).json(body);
         let r = match auth {
@@ -472,6 +506,9 @@ impl Gateway {
             Auth::Anthropic(k) => r.header("x-api-key", k.expose()).header("anthropic-version", ANTHROPIC_VERSION),
         };
         let anthropic = matches!(auth, Auth::Anthropic(_));
+        let started = std::time::Instant::now();
+        // When the first of the answer came.
+        let mut first: Option<Duration> = None;
         let send = r.send();
         let res = match tokio::time::timeout(self.stall, send).await {
             Err(_) => return Err(Attempt::Fail(LlmError::Stalled(self.stall.as_secs()))),
@@ -536,7 +573,10 @@ impl Gateway {
                     None => answer.take(&data, sink),
                 };
                 match took {
-                    Ok(true) => shown = true,
+                    Ok(true) => {
+                        shown = true;
+                        first.get_or_insert_with(|| started.elapsed());
+                    }
                     Ok(false) => {}
                     // An overload said in the stream's first event, before any of the answer.
                     Err(LlmError::Refused(m)) if !shown && m.to_ascii_lowercase().contains("overloaded") => {
@@ -544,14 +584,21 @@ impl Gateway {
                     }
                     Err(e) => return Err(Attempt::Fail(e)),
                 }
+                // Anthropic's tool call counts for the time alone: a stream broken inside one is still tried again.
+                if anth.as_ref().is_some_and(AnthropicStream::calling) {
+                    first.get_or_insert_with(|| started.elapsed());
+                }
             }
         }
         if let Some(data) = reader.finish() {
-            match anth.as_mut() {
+            let took = match anth.as_mut() {
                 Some(a) => answer.take_anthropic(a, &data, sink),
                 None => answer.take(&data, sink),
             }
             .map_err(Attempt::Fail)?;
+            if took || anth.as_ref().is_some_and(AnthropicStream::calling) {
+                first.get_or_insert_with(|| started.elapsed());
+            }
         }
         if let Some(a) = anth {
             answer.calls = a.calls();
@@ -561,7 +608,7 @@ impl Gateway {
             answer.said = Said { cached: true, reasoning: false };
         }
         let said = answer.said;
-        Ok((answer.done(), said))
+        Ok((answer.done(), said, first))
     }
 }
 
@@ -875,34 +922,71 @@ fn purpose(request: &Request) -> &'static str {
     }
 }
 
+/// What the usage log says of a request beside its counts: whose it was, and how long it took.
+struct Taken<'a> {
+    session: Option<&'a str>,
+    agent: Option<&'a str>,
+    /// The attempt that answered.
+    ms: u64,
+    /// From that attempt's start to the first of the answer (the queue and the prompt's reading); none when nothing
+    /// streamed.
+    first_ms: Option<u64>,
+    /// Before that attempt: tries that failed, their waits, the model's line.
+    waited_ms: u64,
+    tries: u32,
+}
+
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(millis).unwrap_or(0)
+}
+
 /// One line of the usage log: the request's counts, as one write (requests that run at once each append whole).
-fn usage_line(request: &Request, body: &Value, c: &Completion, said: Said, time_ms: u128) -> String {
+fn usage_line(request: &Request, body: &Value, c: &Completion, said: Said, taken: &Taken, time_ms: u64) -> String {
     let u = c.usage;
     let system: usize = request.messages.iter().filter(|m| m.role == Role::System).map(|m| m.content.len()).sum();
     let tools: Vec<Value> = request.tools.iter().map(crate::ToolDef::to_wire).collect();
+    let think = match &request.thinking {
+        Thinking::Default => None,
+        Thinking::Off => Some("off"),
+        Thinking::Level(l) => Some(l.as_str()),
+    };
     let line = serde_json::json!({
-        "time": time_ms as u64,
+        "time": time_ms,
         "model": request.model,
         "purpose": purpose(request),
+        "what": request.what,
+        "agent": taken.agent,
+        "session": taken.session,
         "bytes": serde_json::to_vec(body).map(|b| b.len()).unwrap_or(0),
         // What of it is the start every request shares: the system prompt's words, and the tools as sent.
         "system_bytes": system,
         "tools": tools.len(),
         "tools_bytes": serde_json::to_vec(&tools).map(|b| b.len()).unwrap_or(0),
         "messages": request.messages.len(),
+        "think": think,
+        "choice": request.tool_choice,
         "prompt": u.prompt,
         "cached": said.cached.then_some(u.cached),
+        "reread": said.cached.then(|| u.prompt.saturating_sub(u.cached)),
         "completion": u.completion,
         "reasoning": said.reasoning.then_some(u.reasoning),
+        // How much thinking came with the answer: a count of its characters, never the words.
+        "thought_chars": c.message.reasoning.as_deref().map_or(0, |r| r.chars().count()),
         "finish": c.finish.word(),
+        "ms": taken.ms,
+        "first_ms": taken.first_ms,
+        "waited_ms": taken.waited_ms,
+        "tries": taken.tries,
     });
     format!("{line}\n")
 }
 
-fn log_usage(log: &Path, request: &Request, body: &Value, c: &Completion, said: Said) {
+fn append_line(log: &Path, line: &str) {
     use std::io::Write;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let line = usage_line(request, body, c, said, now);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
         let _ = f.write_all(line.as_bytes());
     }
@@ -1166,6 +1250,7 @@ mod tests {
         let log = dir.path().join("usage.jsonl");
         let mut g = gateway(&server);
         g.usage_log = Some(log.clone());
+        g.session = Some("s-1".into());
         let tool = crate::ToolDef {
             name: "read_file".into(),
             description: "Reads".into(),
@@ -1177,11 +1262,14 @@ mod tests {
             tools: vec![tool],
             ..Default::default()
         };
-        let summary = Request { tool_choice: Some("none".into()), ..main.clone() };
+        let main = Request { what: Some("turn"), ..main };
+        let summary = Request { tool_choice: Some("none".into()), thinking: Thinking::Off, ..main.clone() };
         let side = Request { model: "m".into(), messages: vec![Message::user("a title")], ..Default::default() };
-        for r in [&main, &summary, &side] {
+        for r in [&main, &summary] {
             g.complete(r, &mut Quiet).await.expect("completes");
         }
+        g.agent = Some("sub-7".into());
+        g.complete(&side, &mut Quiet).await.expect("completes");
         let text = std::fs::read_to_string(&log).expect("log");
         assert!(!text.contains("words") && !text.contains("secret") && !text.contains("sk-test"), "{text}");
         let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).expect("a JSON line")).collect();
@@ -1202,6 +1290,79 @@ mod tests {
         );
         let tools = serde_json::to_vec(&main.to_wire()["tools"]).expect("bytes").len() as u64;
         assert_eq!(l["tools_bytes"].as_u64(), Some(tools));
+        assert_eq!((l["what"].as_str(), l["session"].as_str()), (Some("turn"), Some("s-1")));
+        assert!(l["agent"].is_null() && l["think"].is_null() && l["choice"].is_null(), "{l}");
+        assert_eq!((lines[1]["think"].as_str(), lines[1]["choice"].as_str()), (Some("off"), Some("none")));
+        assert!(lines[2]["what"].is_null(), "{}", lines[2]);
+        assert_eq!(lines[2]["agent"].as_str(), Some("sub-7"));
+        assert_eq!((l["reread"].as_u64(), l["thought_chars"].as_u64()), (Some(132), Some(0)));
+        let (ms, first) = (l["ms"].as_u64().expect("ms"), l["first_ms"].as_u64().expect("first_ms"));
+        assert!(ms >= first, "{l}");
+        assert_eq!((l["tries"].as_u64(), l["waited_ms"].is_u64()), (Some(0), true));
+    }
+
+    #[tokio::test]
+    async fn the_usage_log_counts_the_thinking_and_keeps_none_of_it() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&[
+                r#"{"choices":[{"delta":{"reasoning_content":"héllo "}}]}"#,
+                r#"{"choices":[{"delta":{"reasoning_content":"pondering"}}]}"#,
+                r#"{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#,
+                r#"{"choices":[],"usage":{"prompt_tokens":50,"completion_tokens":5}}"#,
+                "[DONE]",
+            ])))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("temp");
+        let log = dir.path().join("usage.jsonl");
+        let mut g = gateway(&server);
+        g.usage_log = Some(log.clone());
+        let req = Request { model: "m".into(), messages: vec![Message::user("hi")], ..Default::default() };
+        g.complete(&req, &mut Quiet).await.expect("completes");
+        let text = std::fs::read_to_string(&log).expect("log");
+        assert!(!text.contains("pondering") && !text.contains("llo"), "{text}");
+        let l: Value = serde_json::from_str(text.trim()).expect("one JSON line");
+        assert_eq!(l["thought_chars"].as_u64(), Some(15), "characters, not bytes: {l}");
+        assert!(l["cached"].is_null() && l["reread"].is_null(), "not said, so not 0: {l}");
+        assert_eq!((l["tries"].as_u64(), l["waited_ms"].is_u64()), (Some(1), true));
+    }
+
+    #[tokio::test]
+    async fn what_the_usage_log_is_told_is_never_sent() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&[
+                r#"{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#,
+                "[DONE]",
+            ])))
+            .mount(&server)
+            .await;
+        let plain = Request {
+            model: "m".into(),
+            messages: vec![Message::system("s"), Message::user("hi")],
+            thinking: Thinking::Off,
+            max_tokens: Some(10),
+            tags: vec!["chat:1".into()],
+            ..Default::default()
+        };
+        let labelled = Request { what: Some("turn"), ..plain.clone() };
+        assert_eq!(plain.to_wire(), labelled.to_wire());
+        let dir = tempfile::tempdir().expect("temp");
+        let mut g = gateway(&server);
+        g.complete(&plain, &mut Quiet).await.expect("completes");
+        g.usage_log = Some(dir.path().join("usage.jsonl"));
+        g.session = Some("s-1".into());
+        g.agent = Some("sub-7".into());
+        g.complete(&labelled, &mut Quiet).await.expect("completes");
+        let sent = server.received_requests().await.expect("recorded");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].body, sent[1].body);
     }
 
     #[tokio::test]
@@ -1783,7 +1944,10 @@ mod tests {
             )
             .mount(&server)
             .await;
-        let g = gateway(&server);
+        let dir = tempfile::tempdir().expect("temp");
+        let log = dir.path().join("usage.jsonl");
+        let mut g = gateway(&server);
+        g.usage_log = Some(log.clone());
         let (text, usage) = g.fill("qwen", "a.rs", "fn f() { g(", ");\n}", &["chat:1".into()]).await.expect("filled");
         assert_eq!(text, "a + b");
         assert_eq!((usage.prompt, usage.completion), (40, 4));
@@ -1791,6 +1955,13 @@ mod tests {
             Err(LlmError::TooMany { again, .. }) => assert_eq!(again, Duration::from_secs(12)),
             other => panic!("not a limit: {other:?}"),
         }
+        // The answered one has its line, with none of the file's text; the refused one has none.
+        let text = std::fs::read_to_string(&log).expect("log");
+        assert!(!text.contains("fn f") && !text.contains("a + b") && !text.contains("a.rs"), "{text}");
+        let l: Value = serde_json::from_str(text.trim()).expect("one JSON line");
+        assert_eq!((l["what"].as_str(), l["purpose"].as_str()), (Some("completion"), Some("side")));
+        assert_eq!((l["prompt"].as_u64(), l["completion"].as_u64()), (Some(40), Some(4)));
+        assert!(l["ms"].is_u64() && l["reread"].is_null() && l["thought_chars"] == 0, "{l}");
     }
 
     #[tokio::test]
@@ -1921,6 +2092,35 @@ mod tests {
         let wrong = Gateway::standalone(vec![(p, Secret::new("sk-wrong"))], None).expect("g");
         let e = wrong.complete(&req, &mut Quiet).await.expect_err("refused");
         assert!(e.to_string().contains("ANTHROPIC_API_KEY") || e.to_string().contains("anthropic"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn an_anthropic_answer_of_a_tool_call_alone_has_a_first_time_in_the_usage_log() {
+        let server = MockServer::start().await;
+        let events = [
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":5}}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"read_file"}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}"#,
+            r#"{"type":"message_stop"}"#,
+        ];
+        Mock::given(path("/v1/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sse(&events)))
+            .mount(&server)
+            .await;
+        let p = Provider::parse("anthropic", &serde_json::json!({"url": server.uri()})).expect("p");
+        let mut g = Gateway::standalone(vec![(p, Secret::new("sk-ant-test"))], None).expect("g");
+        let dir = tempfile::tempdir().expect("temp");
+        let log = dir.path().join("usage.jsonl");
+        g.usage_log = Some(log.clone());
+        let req =
+            Request { model: "anthropic:model-x".into(), messages: vec![Message::user("hi")], ..Default::default() };
+        let done = g.complete(&req, &mut Quiet).await.expect("answered");
+        assert_eq!(done.message.tool_calls.len(), 1);
+        let text = std::fs::read_to_string(&log).expect("log");
+        let l: Value = serde_json::from_str(text.trim()).expect("one JSON line");
+        let (ms, first) = (l["ms"].as_u64().expect("ms"), l["first_ms"].as_u64().expect("first_ms"));
+        assert!(ms >= first, "{l}");
     }
 
     #[tokio::test]

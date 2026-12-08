@@ -99,6 +99,7 @@ pub async fn propose(gateway: &Gateway, model: &str, hunks: &[Hunk], subjects: &
             messages: messages.clone(),
             tools: vec![tool()],
             max_tokens: Some(4000),
+            what: Some("commits"),
             ..Default::default()
         };
         let Ok(c) = gateway.complete(&ask, &mut ca_llm::Quiet).await else { break };

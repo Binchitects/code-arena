@@ -604,6 +604,7 @@ impl Agent {
             self.make_room(events, false, &mut pressure, sent.as_deref()).await;
             let defs = self.defs();
             let mut request = self.request(defs.clone(), stopping.then_some("none"));
+            request.what = Some(if stopping { "wrapup" } else { "turn" });
             // Skipped: this turn thinks no more.
             if self.skip.asked() {
                 request.thinking = Thinking::Off;
@@ -907,6 +908,7 @@ impl Agent {
                 ],
                 max_tokens: Some(1500),
                 tags: self.tags.clone(),
+                what: Some("second-reading"),
                 ..Default::default()
             };
             if let Ok(c) = self.gateway.complete(&ask, &mut ca_llm::Quiet).await {
@@ -940,6 +942,7 @@ impl Agent {
             max_tokens: self.max_tokens,
             tags: self.tags.clone(),
             tool_choice: tool_choice.map(str::to_string),
+            what: None,
         }
     }
 
@@ -1100,6 +1103,7 @@ impl Agent {
     /// has them beside what it holds, and with what is `allowed` at least.
     fn summary_request(&self, prefix: &[Message], ask: &str, allowed: u64) -> Request {
         let mut request = self.request(self.defs(), Some("none"));
+        request.what = Some("summary");
         request.messages.truncate(1);
         request.messages.extend(prefix.iter().cloned());
         request.messages.push(Message::user(ask));

@@ -53,6 +53,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tasks as T  # noqa: E402
+import usage_report as U  # noqa: E402
 
 GIT = ["git", "-c", "user.name=gate", "-c", "user.email=gate@example.invalid", "-c", "commit.gpgsign=false"]
 
@@ -397,6 +398,30 @@ def parse_usage_log(path: Path) -> dict | None:
             out["log_summary_prompt"] += int(v.get("prompt") or 0)
             out["log_summary_completion"] += int(v.get("completion") or 0)
         out["log_cut"] += v.get("finish") == "length"
+    out.update(time_and_cache(U.read_lines(path)))
+    return out
+
+
+def time_and_cache(lines: list[dict]) -> dict:
+    """What the log says of re-reading and of time: the flags are usage_report.py's. The times are None for a log
+    whose lines carry none."""
+    rows = U.classify(lines)
+    timed = any(r["ms"] is not None for r in rows)
+
+    def total(k: str) -> int:
+        return sum(r[k] or 0 for r in rows)
+    out = {"log_reread": total("reread"), "log_reread_of": sum(r["prompt"] for r in rows if r["reread"] is not None)}
+    for flag, key in (("cold", "log_cold"), ("fell back", "log_fell")):
+        found = [r for r in rows if r["flag"] == flag]
+        out[key], out[f"{key}_tok"] = len(found), sum(r["reread"] for r in found)
+    out["log_ms"] = total("ms") if timed else None
+    out["log_first_ms"] = total("first_ms") if timed else None
+    out["log_write_ms"] = sum(r["ms"] - r["first_ms"] for r in rows
+                              if r["ms"] is not None and r["first_ms"] is not None) if timed else None
+    out["log_waited_ms"] = total("waited_ms") if timed else None
+    out["log_by_what"] = U.by_what(rows)
+    out["log_flags"] = [{k: r[k] for k in ("index", "what", "agent", "prompt", "cached", "flag", "cause")}
+                        for r in rows if r["flag"] in ("cold", "fell back")]
     return out
 
 
@@ -582,6 +607,55 @@ def signals_table(groups: dict, logged: bool) -> list[str]:
     return lines
 
 
+def time_tables(groups: dict) -> list[str]:
+    """Where the time and the re-read prompt tokens went: by task and window, by what the requests were for, and each
+    cold request. A row written before these were counted shows `-`."""
+    lines = ["Re-reading and time, as means per run. `re-read` are prompt tokens the cache did not hold; `cold` and "
+             "`fell back` are usage_report.py's flags (requests/tokens); `request s` the answered attempts, of which "
+             "`to first token` (queue and prompt reading) and `writing`; `waited` is retries and the model's line; "
+             "the last column is the wall time outside requests and waits (`-` where requests ran at once and add up "
+             "to more than the wall time).\n",
+             "| task | window | re-read tok | re-read % | cold n/tok | fell back n/tok | request s | to first token s "
+             "| writing s | waited s | wall minus requests s |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+    totals: dict = {}
+    cold = []
+    for (suite, task, window), rs in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2] or 0)):
+        counted = [r for r in rs if r.get("log_reread") is not None]
+        timed = [r for r in rs if r.get("log_ms") is not None]
+
+        def mean(of: list, k: str, per: int = 1) -> str:
+            return f"{statistics.mean(r[k] for r in of) / per:.0f}" if of else "-"
+
+        def pair(key: str) -> str:
+            if not counted:
+                return "-"
+            return f"{statistics.mean(r[key] for r in counted):.1f}/{fmt(round(statistics.mean(r[key + '_tok'] for r in counted)))}"
+        reread = sum(r["log_reread"] for r in counted)
+        of = sum(r["log_reread_of"] for r in counted)
+        outside = (statistics.mean(r["wall_s"] - (r["log_ms"] + r["log_waited_ms"]) / 1000 for r in timed)
+                   if timed else None)
+        lines.append(f"| {task} | {window or 'as listed'} "
+                     f"| {fmt(round(reread / len(counted))) if counted else '-'} "
+                     f"| {f'{reread * 100 / of:.0f}%' if of else '-'} | {pair('log_cold')} | {pair('log_fell')} "
+                     f"| {mean(timed, 'log_ms', 1000)} | {mean(timed, 'log_first_ms', 1000)} "
+                     f"| {mean(timed, 'log_write_ms', 1000)} | {mean(timed, 'log_waited_ms', 1000)} "
+                     f"| {f'{outside:.0f}' if outside is not None and outside >= 0 else '-'} |")
+        for r in sorted(rs, key=lambda r: r["run"]):
+            U.add(totals, r.get("log_by_what") or {})
+            cold += [(task, window, r["run"], f) for f in r.get("log_flags") or [] if f["flag"] == "cold"]
+    if totals:
+        lines.append("\nBy what the requests were for, over every run. `thought chars` counts the reasoning text that "
+                     "came with the answers; `completion tok/s` is over the time after the first token; "
+                     "`re-read tok/s` is approximate (the time to the first token includes queueing).\n")
+        lines += U.what_table(totals)
+    if cold:
+        lines.append("\nCold requests (`#` is the line in the run's usage log):\n")
+        lines += ["| task | window | run | # | what | prompt tok | cached | cause |", "|---|---|---|---|---|---|---|---|"]
+        lines += [f"| {task} | {window or 'as listed'} | {run} | {f['index']} | {f['what']} | {f['prompt']:,} "
+                  f"| {f['cached']:,} | {f['cause']} |" for task, window, run, f in cold]
+    return lines
+
+
 def summarize(out: Path) -> str:
     meta = {}
     if (out / "meta.json").exists():
@@ -645,6 +719,9 @@ def summarize(out: Path) -> str:
     lines.append("")
     lines += signals_table(groups, logged)
     lines.append("")
+    if logged:
+        lines += time_tables(groups)
+        lines.append("")
     for (suite, window), (p, n, pr, ca, co, comp) in sorted(totals.items(), key=lambda kv: (kv[0][0], kv[0][1] or 0)):
         line = f"- {suite.upper()}{f' at {window}' if window else ''}: {p}/{n} passed"
         if logged:
@@ -782,6 +859,26 @@ def selfcheck_metrics() -> int:
     check("usage log: prompt tokens", u.get("log_prompt"), 33000)
     check("usage log: summary prompt, peak prompt", (u.get("log_summary_prompt"), u.get("log_peak_prompt")), (13000, 13000))
     check("usage log: answers cut at their length", u.get("log_cut"), 1)
+    check("usage log without times: none are made up",
+          (u.get("log_ms"), u.get("log_first_ms"), u.get("log_write_ms"), u.get("log_waited_ms")), (None,) * 4)
+    t = parse_usage_log(FIXTURES / "usage_log_timed.jsonl") or {}
+    check("timed log: cold requests and their tokens", (t.get("log_cold"), t.get("log_cold_tok")), (2, 21000))
+    check("timed log: fell back and its tokens", (t.get("log_fell"), t.get("log_fell_tok")), (2, 12000))
+    check("timed log: flags and causes (a sub-agent's first, an unsaid cache and a completion have none)",
+          [(f["index"], f["flag"], f["cause"]) for f in t.get("log_flags", [])],
+          [(3, "cold", "summary request"), (4, "fell back", "after summary"), (5, "cold", "tools changed"),
+           (9, "fell back", "history rewritten")])
+    rows = U.classify(U.read_lines(FIXTURES / "usage_log_timed.jsonl"))
+    check("timed log: the firsts", [r["index"] for r in rows if r["flag"] == "first"], [1, 6])
+    check("timed log: re-read tokens and the prompts they are of",
+          (t.get("log_reread"), t.get("log_reread_of")), (52000, 70000))
+    check("timed log: time sums",
+          (t.get("log_ms"), t.get("log_first_ms"), t.get("log_write_ms"), t.get("log_waited_ms")),
+          (105500, 51000, 54000, 2000))
+    whats = t.get("log_by_what", {})
+    check("timed log: by what", sorted(whats), ["completion|session", "summary|session", "turn|session", "turn|sub-agent"])
+    check("timed log: thought characters", (whats["turn|session"]["thought_chars"], whats["turn|sub-agent"]["thought_chars"]),
+          (300, 50))
     # The summary: one passing run built from the fixtures prints the new columns.
     out = Path(tempfile.mkdtemp(prefix="gate-selfcheck-"))
     try:
@@ -792,6 +889,19 @@ def selfcheck_metrics() -> int:
         text = summarize(out)
         want = "| t11-edit-drift | as listed | 4 | 3 / 1 | 1 | 1 | 1 | 39% | 13.0k | 34.6k |"
         check("summary row", want in text.splitlines(), True)
+        check("a log without times shows - for them", "| - | - | - | - | - |" in text, True)
+        (out / "results.jsonl").write_text(json.dumps({**row, **t}) + "\n")
+        text = summarize(out)
+        check("timed summary: the task's row", "| t11-edit-drift | as listed | 52.0k | 74% | 2.0/21.0k | 2.0/12.0k "
+              "| 106 | 51 | 54 | 2 | - |" in text.splitlines(), True)
+        check("timed summary: by what, with thought characters",
+              any(l.startswith("| turn | sub-agent | 1 | 5,000 | 5,000 | 100 | 50 | 6 |") for l in text.splitlines()), True)
+        check("timed summary: each cold request",
+              "| t11-edit-drift | as listed | 1 | 5 | turn | 9,000 | 0 | tools changed |" in text.splitlines(), True)
+        older = {k: v for k, v in row.items() if k not in time_and_cache([])}
+        (out / "results.jsonl").write_text(json.dumps(older) + "\n")
+        check("a row from before these were counted",
+              "| t11-edit-drift | as listed | - | - | - | - | - | - | - | - | - |" in summarize(out).splitlines(), True)
     finally:
         shutil.rmtree(out, ignore_errors=True)
     import prefix_breakdown as P

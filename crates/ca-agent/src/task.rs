@@ -12,8 +12,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use ca_llm::{Gateway, Thinking, ToolDef};
@@ -459,8 +459,18 @@ impl Tool for TaskTool {
         ctx.plan = Arc::new(ca_tools::plan::PlanBook::default());
         // Whose work it is: the calling turn's, or the work apart that started it (not the crew's, read before).
         ctx.owner = owner;
+        // The usage log's name for it: its sort, this process's mark and a number, never the name the person gave an
+        // agent. A session resumed appends to the same log, so the number alone would name two sub-agents the same.
+        let mut gateway = crew.gateway.clone();
+        let kind = gateway.agent.take().unwrap_or_else(|| if explorer { "explore" } else { "sub" }.into());
+        static NUMBER: AtomicU32 = AtomicU32::new(1);
+        static RUN: LazyLock<u32> = LazyLock::new(|| {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos());
+            (now.unwrap_or(0) as u32 ^ std::process::id()) & 0xff_ffff
+        });
+        gateway.agent = Some(format!("{kind}-{:06x}-{}", *RUN, NUMBER.fetch_add(1, Ordering::Relaxed)));
         let mut sub = Agent {
-            gateway: crew.gateway.clone(),
+            gateway,
             model: def
                 .as_ref()
                 .and_then(|d| d.model.clone())

@@ -543,6 +543,11 @@ impl AnthropicStream {
         Ok(Piece::default())
     }
 
+    /// Whether a tool call has begun: no `Piece` says so, as nothing of it is shown.
+    pub(crate) fn calling(&self) -> bool {
+        !self.calls.is_empty()
+    }
+
     pub fn calls(&self) -> Vec<crate::ToolCall> {
         self.calls
             .iter()

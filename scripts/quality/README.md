@@ -137,6 +137,14 @@ than the listed one is not forced. Nothing of the person's is changed.
   purpose, prompt, cached, completion and reasoning tokens, the summary requests' prompt and completion, the
   largest single prompt (`log_peak_prompt`) and the answers cut at their length (`log_cut`). `meta.json` says
   whether the binary supports it (its name is in the binary).
+  Each line also says what the request was for (`what`: turn, wrapup, summary, second-reading, commits, memory,
+  completion), whose it was (`agent`, null for the session's own; `session`), what was re-read (`reread`), how much
+  thinking came with the answer (`thought_chars`, a count of characters, never the text) and its times (`ms`,
+  `first_ms`, `waited_ms`, `tries`). Failed or cancelled requests write no line.
+- **re-reading and time** (the tables after the failure signals): re-read tokens, cold and fallen-back requests,
+  request, first-token, writing and waiting seconds per run; totals by `what`; and each cold request with its cause.
+  `python3 scripts/quality/usage_report.py usage.jsonl` prints the same for any usage log, a line per request; its
+  thresholds are constants at its head.
 - **steps**: `step_end` lines in the stream, one per main request.
 - **stream tokens** (`prompt`, `cached`, `completion`): the `result` line's usage, the turn's main requests only;
   a run that ends on an error or a time-out has none. The table uses them only for a binary with no usage log.

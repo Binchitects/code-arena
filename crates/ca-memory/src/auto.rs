@@ -194,6 +194,7 @@ pub fn request(model: &str, turn: &Turn) -> Request {
         max_tokens: Some(400),
         tags: Vec::new(),
         tool_choice: None,
+        what: Some("memory"),
     }
 }
 

@@ -135,6 +135,8 @@ pub struct Request {
     pub tags: Vec<String>,
     /// `none`: the tools are offered but not to be called (a summary).
     pub tool_choice: Option<String>,
+    /// What the request is for, as the usage log says it (`turn`, `summary`, …). Never sent.
+    pub what: Option<&'static str>,
 }
 
 impl Request {
