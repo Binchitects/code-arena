@@ -19,12 +19,12 @@ fn sse(delta: Value, finish: &str) -> ResponseTemplate {
         .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
 }
 
-/// What a `cat` of the person's files, run by the agent, and then a `read_file` of one gave the model; `hide` is the
-/// variable's value, if set.
-async fn cat(person: &Path, hide: Option<&std::ffi::OsStr>) -> (String, String) {
+/// What a `cat` of the person's files, run by the agent, a `read_file` of one and a full `run_code` that opens them
+/// gave the model; `hide` is the variable's value, if set.
+async fn cat(person: &Path, hide: Option<&std::ffi::OsStr>) -> (String, String, String) {
     let gateway = MockServer::start().await;
     let command = format!(
-        "cat {p}/config/credentials.json {p}/data/sessions.db {p}/data/memory/notes.md 2>&1; echo ran",
+        "cat {p}/config/credentials.json {p}/data/sessions.db {p}/data/memory/notes.md {p}/elsewhere/ca.pem 2>&1; echo ran",
         p = person.display()
     );
     let call = json!({"index": 0, "id": "c1", "function": {"name": "run_shell", "arguments": json!({"command": command}).to_string()}});
@@ -37,6 +37,17 @@ async fn cat(person: &Path, hide: Option<&std::ffi::OsStr>) -> (String, String) 
     let read = json!({"index": 0, "id": "c2", "function": {"name": "read_file", "arguments": file}});
     Mock::given(path("/v1/chat/completions"))
         .respond_with(sse(json!({"tool_calls": [read]}), "tool_calls"))
+        .up_to_n_times(1)
+        .mount(&gateway)
+        .await;
+    let code = format!(
+        "for f in ['config/credentials.json', 'data/sessions.db', 'elsewhere/ca.pem']:\n    try:\n        print(open('{}/' + f).read())\n    except OSError as e:\n        print(e)\nprint('ran')",
+        person.display()
+    );
+    let args = json!({"code": code, "safe": false}).to_string();
+    let run = json!({"index": 0, "id": "c3", "function": {"name": "run_code", "arguments": args}});
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(sse(json!({"tool_calls": [run]}), "tool_calls"))
         .up_to_n_times(1)
         .mount(&gateway)
         .await;
@@ -74,7 +85,7 @@ async fn cat(person: &Path, hide: Option<&std::ffi::OsStr>) -> (String, String) 
         let m = all.iter().find(|m| m["role"] == "tool" && m["tool_call_id"] == id).expect("the call's result");
         m["content"].as_str().expect("text").to_string()
     };
-    (result("c1"), result("c2"))
+    (result("c1"), result("c2"), result("c3"))
 }
 
 #[tokio::test]
@@ -88,19 +99,36 @@ async fn a_runs_commands_cannot_read_the_folders_it_is_told_to_hide() {
     let person = std::fs::canonicalize(kept.path()).expect("canon");
     std::fs::create_dir_all(person.join("config")).expect("config");
     std::fs::create_dir_all(person.join("data/memory")).expect("data");
-    for f in ["config/credentials.json", "data/sessions.db", "data/memory/notes.md"] {
+    std::fs::create_dir_all(person.join("elsewhere")).expect("elsewhere");
+    for f in ["config/credentials.json", "data/sessions.db", "data/memory/notes.md", "elsewhere/ca.pem"] {
         std::fs::write(person.join(f), format!("{SENTINEL} {f}\n")).expect("a file");
     }
-    let (open, file) = cat(&person, None).await;
+    // A file of the login that is a link to elsewhere.
+    std::os::unix::fs::symlink(person.join("elsewhere/ca.pem"), person.join("config/arena-ca.pem")).expect("a link");
+    let (open, file, code) = cat(&person, None).await;
     // The file tools keep to the project whatever the sandbox hides.
     assert!(!file.contains(SENTINEL), "read_file outside the project: {file}");
     assert_eq!(
         open.matches(SENTINEL).count(),
-        3,
+        4,
         "without the variable they are read, so the check means something: {open}"
     );
-    let hide = std::env::join_paths([person.join("config"), person.join("data")]).expect("paths");
-    let (shut, file) = cat(&person, Some(&hide)).await;
+    assert_eq!(code.matches(SENTINEL).count(), 3, "and by a full run of code: {code}");
+    // The list as the quality gate writes it: folders, a file within one of them, where a link of the login leads, and
+    // what is not there. With `/`, which holds the project and so is not hidden, and a relative one, which counts for
+    // nothing.
+    let hide = std::env::join_paths([
+        person.join("config"),
+        person.join("data"),
+        person.join("config/credentials.json"),
+        person.join("elsewhere/ca.pem"),
+        person.join("not-there"),
+        "/".into(),
+        std::path::PathBuf::from("relative"),
+    ])
+    .expect("paths");
+    let (shut, file, code) = cat(&person, Some(&hide)).await;
     assert!(shut.contains("ran") && !shut.contains(SENTINEL), "{shut}");
     assert!(!file.contains(SENTINEL), "{file}");
+    assert!(code.contains("ran") && !code.contains(SENTINEL), "{code}");
 }

@@ -301,7 +301,15 @@ async fn check(window: u64, most: usize, most_passes: usize) {
     // The first is the requests before the first summary; each after it, those between two.
     assert!(gaps.iter().skip(1).all(|&g| g >= 3), "{window}: compactions with hardly a step between: {gaps:?}");
     assert!(said.contains(FINDING), "{window}: what was found early: {said}");
-    assert!(said.contains(PLAN_STEP), "{window}: the plan");
+    // The plan goes with the summary itself, not only with the reminders that follow.
+    let summary = last["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter_map(|m| m["content"].as_str())
+        .find(|c| c.contains("<read-files>"))
+        .unwrap_or("");
+    assert!(summary.contains(PLAN_STEP), "{window}: the plan with the summary: {summary}");
     let list = |open: &str, close: &str| {
         said.split_once(open).and_then(|(_, r)| r.split_once(close)).map_or("", |(l, _)| l).to_string()
     };
