@@ -159,6 +159,10 @@ fn impact_line(symbol: &str, found: &Value) -> String {
     t
 }
 
+/// The most a request given a thinking budget of nothing may think, in bytes, before the engine is taken to ignore the
+/// budget: one that heeds it ends the thinking at once.
+const BUDGET_IGNORED_AFTER: usize = 200;
+
 /// "Skip thinking" for the turn running (Tab in the terminal, the web's "Answer now"): the thinking stops and the model
 /// answers at once, and the rest of the turn does not think.
 #[derive(Debug, Default)]
@@ -201,6 +205,8 @@ struct EventSink<'a> {
     kept: std::time::Instant,
     /// The answer's words began (a skip then does not cut it).
     said: Arc<std::sync::atomic::AtomicBool>,
+    /// Told when the thinking passes [`BUDGET_IGNORED_AFTER`].
+    thought: Arc<tokio::sync::Notify>,
 }
 
 impl EventSink<'_> {
@@ -227,6 +233,9 @@ impl Sink for EventSink<'_> {
     fn reasoning(&mut self, d: &str) {
         self.events.reasoning(d);
         self.streamed.reasoning.push_str(d);
+        if self.streamed.reasoning.trim().len() > BUDGET_IGNORED_AFTER {
+            self.thought.notify_one();
+        }
         self.keep();
     }
     fn notice(&mut self, t: &str) {
@@ -582,6 +591,8 @@ impl Agent {
         let mut tracker = crate::verify::Tracker::default();
         let mut stopping = false;
         let mut pressure = context::Pressure::default();
+        // The engine thought on a skip's request all the same: the rest of the turn switches thinking off instead.
+        let mut budget_ignored = false;
         self.skip.reset();
         self.refused.clear();
         let plan_at_start = self.ctx.plan.get();
@@ -616,49 +627,61 @@ impl Agent {
             request.what = Some(if stopping { "wrapup" } else { "turn" });
             // Skipped: this turn thinks no more.
             if self.skip.asked() {
-                self.without_thinking(&mut request);
+                if budget_ignored {
+                    request.thinking = Thinking::Off;
+                } else {
+                    self.without_thinking(&mut request);
+                }
             }
             let chars = context::request_chars(&self.system, &self.history, &defs);
-            let said = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            self.streamed = Streamed::default();
-            let answered = {
+            // Asked once, and again each time it is cut for thinking it was not to do.
+            let answered = loop {
+                let said = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let thought = Arc::new(tokio::sync::Notify::new());
+                self.streamed = Streamed::default();
                 let mut sink = EventSink {
                     events: &mut *events,
                     recorder: self.recorder.as_mut(),
                     streamed: &mut self.streamed,
                     kept: std::time::Instant::now(),
                     said: said.clone(),
+                    thought: thought.clone(),
                 };
                 let skip = self.skip.clone();
-                let thinking = request.thinking != Thinking::Off && !request.zero_thinking_budget;
-                let asking = self.gateway.complete(&request, &mut sink);
-                tokio::pin!(asking);
-                loop {
-                    tokio::select! {
-                        r = &mut asking => break Some(r),
-                        _ = skip.notify.notified(), if thinking => {
-                            // Still only thinking: cut, and asked again at once without it.
-                            if !said.load(std::sync::atomic::Ordering::SeqCst) {
-                                break None;
+                let budget = request.zero_thinking_budget;
+                let thinking = request.thinking != Thinking::Off && !budget;
+                let answered = {
+                    let asking = self.gateway.complete(&request, &mut sink);
+                    tokio::pin!(asking);
+                    loop {
+                        // Still only thinking: cut, and asked again at once without it.
+                        tokio::select! {
+                            r = &mut asking => break Some(r),
+                            _ = skip.notify.notified(), if thinking => {
+                                if !said.load(std::sync::atomic::Ordering::SeqCst) {
+                                    break None;
+                                }
+                            }
+                            _ = thought.notified(), if budget => {
+                                if !said.load(std::sync::atomic::Ordering::SeqCst) {
+                                    break None;
+                                }
                             }
                         }
                     }
-                }
-            };
-            let answered = match answered {
-                Some(r) => r,
-                None => {
-                    events.notice("Thinking skipped: the model answers now.");
-                    self.without_thinking(&mut request);
-                    self.streamed = Streamed::default();
-                    let mut sink = EventSink {
-                        events: &mut *events,
-                        recorder: self.recorder.as_mut(),
-                        streamed: &mut self.streamed,
-                        kept: std::time::Instant::now(),
-                        said,
-                    };
-                    self.gateway.complete(&request, &mut sink).await
+                };
+                match answered {
+                    Some(r) => break r,
+                    None if budget => {
+                        // The template's switch, then, at the price of the server's cache.
+                        budget_ignored = true;
+                        request.zero_thinking_budget = false;
+                        request.thinking = Thinking::Off;
+                    }
+                    None => {
+                        events.notice("Thinking skipped: the model answers now.");
+                        self.without_thinking(&mut request);
+                    }
                 }
             };
             let mut c = match answered {
@@ -3775,7 +3798,7 @@ mod tests {
     #[tokio::test]
     async fn tab_cuts_the_thinking_and_the_model_answers_at_once() {
         for thinking in [Thinking::Default, Thinking::parse("high")] {
-            let bodies = skipped(thinking.clone()).await;
+            let bodies = skipped(thinking.clone(), false).await;
             assert_eq!(bodies.len(), 3, "{thinking:?}");
             assert!(bodies[0].get("thinking_budget_tokens").is_none(), "{}", bodies[0]);
             // Asked again at once, then the turn's next step: the template's switches as the turn's own request had
@@ -3787,14 +3810,29 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_skip_the_engine_ignores_is_asked_again_with_thinking_off() {
+        for thinking in [Thinking::Default, Thinking::parse("high")] {
+            let bodies = skipped(thinking.clone(), true).await;
+            // The turn's request, the budget's, then thinking off: at once and for the turn's next step.
+            assert_eq!(bodies.len(), 4, "{thinking:?}");
+            assert_eq!(bodies[1]["thinking_budget_tokens"], 0, "{thinking:?}");
+            for b in &bodies[2..] {
+                assert_eq!(b["chat_template_kwargs"], serde_json::json!({"enable_thinking": false}), "{thinking:?}");
+                assert!(b.get("thinking_budget_tokens").is_none(), "{thinking:?}: {b}");
+            }
+        }
+    }
+
     fn kwargs(body: &Value) -> Option<String> {
         body.get("chat_template_kwargs").map(Value::to_string)
     }
 
-    /// A turn whose thinking is skipped, then goes on for one step: the requests it made.
-    async fn skipped(thinking: Thinking) -> Vec<Value> {
+    /// A turn whose thinking is skipped, then goes on for one step: the requests it made. With `ignores`, the engine
+    /// pays the thinking budget no heed, and only the template's switch stops it.
+    async fn skipped(thinking: Thinking, ignores: bool) -> Vec<Value> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        // A model that thinks without end the first time; asked not to think, it calls a tool, then answers.
+        // A model that thinks without end until asked not to; then it calls a tool, then answers.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -3825,15 +3863,23 @@ mod tests {
                                 .unwrap_or(0);
                             if got.len() >= end + 4 + len {
                                 let body = String::from_utf8_lossy(&got[end + 4..end + 4 + len]).to_string();
-                                let before = {
+                                let off = |b: &str| {
+                                    if ignores {
+                                        b.contains(r#""enable_thinking":false"#)
+                                    } else {
+                                        b.contains("thinking_budget_tokens")
+                                    }
+                                };
+                                let first_off = {
                                     let mut bodies = b3.lock().expect("bodies");
+                                    let first = !bodies.iter().any(|b| off(b));
                                     bodies.push(body.clone());
-                                    bodies.len() - 1
+                                    first
                                 };
                                 let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
                                 let _ = sock.write_all(head.as_bytes()).await;
-                                if body.contains("thinking_budget_tokens") {
-                                    let ev = if before == 1 {
+                                if off(&body) {
+                                    let ev = if first_off {
                                         r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"list_dir","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#
                                     } else {
                                         r#"{"choices":[{"delta":{"content":"The answer."},"finish_reason":"stop"}]}"#
@@ -3841,7 +3887,8 @@ mod tests {
                                     let _ = sock.write_all(format!("data: {ev}\n\ndata: [DONE]\n\n").as_bytes()).await;
                                     return;
                                 }
-                                let ev = r#"{"choices":[{"delta":{"reasoning_content":"Let me think about it"}}]}"#;
+                                let thought = "Let me think about it. ".repeat(20);
+                                let ev = serde_json::json!({"choices": [{"delta": {"reasoning_content": thought}}]});
                                 let _ = sock.write_all(format!("data: {ev}\n\n").as_bytes()).await;
                                 let _ = sock.flush().await;
                                 // Thinks on, until cut.
@@ -3861,12 +3908,15 @@ mod tests {
         let mut w = Watch(tx, String::new());
         let turn = a.turn("why?", &mut w);
         tokio::pin!(turn);
-        let out = loop {
-            tokio::select! {
-                r = &mut turn => break r.expect("answered"),
-                Some(()) = rx.recv() => { skip.ask(); }
+        let answered = async {
+            loop {
+                tokio::select! {
+                    r = &mut turn => break r.expect("answered"),
+                    Some(()) = rx.recv() => { skip.ask(); }
+                }
             }
         };
+        let out = tokio::time::timeout(Duration::from_secs(20), answered).await.expect("it thinks on");
         assert_eq!(out.answer, "The answer.");
         let bodies = bodies.lock().expect("bodies");
         bodies.iter().map(|b| serde_json::from_str(b).expect("json")).collect()
@@ -4458,6 +4508,7 @@ mod tests {
                 streamed: &mut a.streamed,
                 kept: std::time::Instant::now(),
                 said: Arc::default(),
+                thought: Arc::default(),
             };
             sink.reasoning(reasoning);
             sink.text(text);
