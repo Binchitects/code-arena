@@ -1284,7 +1284,11 @@ def main() -> int:
     ap.add_argument("--keep", action="store_true", help="keep each run's repository")
     ap.add_argument("--timeout-scale", type=float, default=1.0, help="multiplies every task's time limit")
     ap.add_argument("--halt-after", type=int, default=2, help="stop a window after this many of its runs in a row time out")
+    ap.add_argument("--thinking", choices=["default", "off", "low", "medium", "high", "xhigh"],
+                    help="every run's agent.thinking (default: the person's own setting), to compare effort levels")
     args = ap.parse_args()
+    if args.thinking:
+        FORCED["agent.thinking"] = args.thinking
     args.out = args.out or ["gate-out"]
     if args.command == "report":
         print(report([Path(o).resolve() for o in args.out]), end="")
