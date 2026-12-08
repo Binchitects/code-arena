@@ -166,8 +166,10 @@ async fn run(window: u64) -> Run {
         .await;
     let home = tempfile::tempdir().expect("home");
     std::fs::create_dir_all(home.path().join("config")).expect("config");
-    let settings =
-        json!({"agent.context": window, "mcp.coreIntelTools": false, "mcpServers": {"stock": {"url": server.uri()}}});
+    // No browser: its tools and their note are there only where one is installed, and the counts below are for the
+    // same requests on every machine.
+    let settings = json!({"agent.context": window, "mcp.coreIntelTools": false, "browser.enabled": false,
+        "mcpServers": {"stock": {"url": server.uri()}}});
     std::fs::write(home.path().join("config/settings.json"), settings.to_string()).expect("settings");
     let project = tempfile::tempdir().expect("project");
     std::fs::create_dir(project.path().join(".git")).expect("a repository");
