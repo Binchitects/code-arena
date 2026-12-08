@@ -80,6 +80,9 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   scope is disposed (`close_tree`). Floem disposed the scope alone, so what a view had told the app of itself stayed
   with its signals gone: an editor window closed just as it was given the keys left its editor named as its group's,
   and the timer that gave the keys read it and closed the app.
+- `src/window_handle.rs`, `src/id.rs`: a message for a view that was removed and has no window left is dropped
+  (`route_central_messages`, split from the window for its test). With a closed window's views now removed, what was
+  still sent to them was kept and gone through on every update: about ten messages more for each window closed.
 - `src/app_handle.rs`: a window closed before its GPU was ready is passed over when the GPU answers. Floem
   unwrapped it: the PET turned off and on again before its window was made ended the app.
 

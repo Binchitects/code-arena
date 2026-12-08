@@ -773,63 +773,9 @@ impl WindowHandle {
         paint || mem::take(&mut self.app_state.request_paint)
     }
 
-    fn process_central_messages(&self) {
-        CENTRAL_UPDATE_MESSAGES.with_borrow_mut(|central_msgs| {
-            if !central_msgs.is_empty() {
-                UPDATE_MESSAGES.with_borrow_mut(|msgs| {
-                    // We need to retain any messages which are for a view that either belongs
-                    // to a different window, or which does not yet have a root
-                    let removed_central_msgs =
-                        std::mem::replace(central_msgs, Vec::with_capacity(central_msgs.len()));
-                    for (id, msg) in removed_central_msgs {
-                        if let Some(root) = id.root() {
-                            let msgs = msgs.entry(root).or_default();
-                            msgs.push(msg);
-                        } else {
-                            // Messages that are not for our root get put back - they may
-                            // belong to another window, or may be construction-time messages
-                            // for a View that does not yet have a window but will momentarily.
-                            //
-                            // Note that if there is a plethora of events for ids which were created
-                            // but never assigned to any view, they will probably pile up in here,
-                            // and if that becomes a real problem, we may want a garbage collection
-                            // mechanism, or give every message a max-touch-count and discard it
-                            // if it survives too many iterations through here. Unclear if there
-                            // are real-world app development patterns where that could actually be
-                            // an issue. Since any such mechanism would have some overhead, there
-                            // should be a proven need before building one.
-                            central_msgs.push((id, msg));
-                        }
-                    }
-                });
-            }
-        });
-
-        CENTRAL_DEFERRED_UPDATE_MESSAGES.with(|central_msgs| {
-            if !central_msgs.borrow().is_empty() {
-                DEFERRED_UPDATE_MESSAGES.with(|msgs| {
-                    let mut msgs = msgs.borrow_mut();
-                    let removed_central_msgs = std::mem::replace(
-                        &mut *central_msgs.borrow_mut(),
-                        Vec::with_capacity(msgs.len()),
-                    );
-                    let unprocessed = &mut *central_msgs.borrow_mut();
-                    for (id, msg) in removed_central_msgs {
-                        if let Some(root) = id.root() {
-                            let msgs = msgs.entry(root).or_default();
-                            msgs.push((id, msg));
-                        } else {
-                            unprocessed.push((id, msg));
-                        }
-                    }
-                });
-            }
-        });
-    }
-
     fn process_update_messages(&mut self) {
         loop {
-            self.process_central_messages();
+            route_central_messages();
             let msgs =
                 UPDATE_MESSAGES.with(|msgs| msgs.borrow_mut().remove(&self.id).unwrap_or_default());
             if msgs.is_empty() {
@@ -1052,7 +998,7 @@ impl WindowHandle {
     }
 
     fn process_deferred_update_messages(&mut self) {
-        self.process_central_messages();
+        route_central_messages();
         let msgs = DEFERRED_UPDATE_MESSAGES
             .with(|msgs| msgs.borrow_mut().remove(&self.id).unwrap_or_default());
         let mut cx = UpdateCx {
@@ -1622,6 +1568,68 @@ impl View for WindowView {
     }
 }
 
+// Code Arena: apart from the window (it never used it), for its test.
+fn route_central_messages() {
+    CENTRAL_UPDATE_MESSAGES.with_borrow_mut(|central_msgs| {
+        if !central_msgs.is_empty() {
+            UPDATE_MESSAGES.with_borrow_mut(|msgs| {
+                // We need to retain any messages which are for a view that either belongs
+                // to a different window, or which does not yet have a root
+                let removed_central_msgs =
+                    std::mem::replace(central_msgs, Vec::with_capacity(central_msgs.len()));
+                for (id, msg) in removed_central_msgs {
+                    if let Some(root) = id.root() {
+                        let msgs = msgs.entry(root).or_default();
+                        msgs.push(msg);
+                    } else {
+                        // Messages that are not for our root get put back - they may
+                        // belong to another window, or may be construction-time messages
+                        // for a View that does not yet have a window but will momentarily.
+                        //
+                        // Note that if there is a plethora of events for ids which were created
+                        // but never assigned to any view, they will probably pile up in here,
+                        // and if that becomes a real problem, we may want a garbage collection
+                        // mechanism, or give every message a max-touch-count and discard it
+                        // if it survives too many iterations through here. Unclear if there
+                        // are real-world app development patterns where that could actually be
+                        // an issue. Since any such mechanism would have some overhead, there
+                        // should be a proven need before building one.
+                        //
+                        // Code Arena: but not one for a view that was removed. Since `close_tree`
+                        // removes a closed window's views, what was still sent to them (about ten
+                        // messages a window) found no root and was gone through again on every
+                        // update from then on.
+                        if !id.is_gone() {
+                            central_msgs.push((id, msg));
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    CENTRAL_DEFERRED_UPDATE_MESSAGES.with(|central_msgs| {
+        if !central_msgs.borrow().is_empty() {
+            DEFERRED_UPDATE_MESSAGES.with(|msgs| {
+                let mut msgs = msgs.borrow_mut();
+                let removed_central_msgs = std::mem::replace(
+                    &mut *central_msgs.borrow_mut(),
+                    Vec::with_capacity(msgs.len()),
+                );
+                let unprocessed = &mut *central_msgs.borrow_mut();
+                for (id, msg) in removed_central_msgs {
+                    if let Some(root) = id.root() {
+                        let msgs = msgs.entry(root).or_default();
+                        msgs.push((id, msg));
+                    } else if !id.is_gone() {
+                        unprocessed.push((id, msg));
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// Code Arena: a closing window's views removed, each cleanup listener run, and only then the window's scope
 /// disposed, so a cleanup still reads the signals made in it. Floem disposed the scope alone: no cleanup ran, and
 /// what a view had told the rest of the app of itself (its editor, say) stayed, with its signals gone.
@@ -1657,5 +1665,25 @@ mod tests {
 
         assert_eq!(seen.get(), Some(7));
         assert_eq!(signal.try_get_untracked(), None);
+    }
+
+    #[test]
+    fn what_is_sent_to_a_removed_view_is_dropped_not_kept_for_ever() {
+        let waiting = || {
+            (
+                CENTRAL_UPDATE_MESSAGES.with_borrow(|m| m.len()),
+                CENTRAL_DEFERRED_UPDATE_MESSAGES.with(|m| m.borrow().len()),
+            )
+        };
+        let (gone, not_yet_in_a_window) = (ViewId::new(), ViewId::new());
+        gone.remove();
+        for id in [gone, not_yet_in_a_window] {
+            id.request_focus();
+            id.update_state_deferred(());
+        }
+
+        route_central_messages();
+
+        assert_eq!(waiting(), (1, 1));
     }
 }
