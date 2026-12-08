@@ -125,6 +125,19 @@ async fn model() -> MockServer {
         .with_priority(1)
         .mount(&gateway)
         .await;
+    for (word, status, message) in [
+        ("odd-content", 400, "Arena's safeguards refused the request: it holds a password."),
+        ("not-yours", 403, "This key may not send that."),
+        ("chat-only", 400, "This model does not support the completions API."),
+        ("nowhere", 404, "Not Found"),
+    ] {
+        Mock::given(path("/v1/completions"))
+            .and(body_string_contains(word))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({"error": {"message": message}})))
+            .with_priority(1)
+            .mount(&gateway)
+            .await;
+    }
     Mock::given(path("/v1/completions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"choices": [{"text": "1;"}]})).set_delay(SLOW))
         .mount(&gateway)
@@ -181,4 +194,20 @@ async fn failures_that_follow_each_other_ask_for_longer_rests() {
         rests.push(said["retry_after"].as_u64());
     }
     assert_eq!(rests, [Some(30), Some(60), Some(120), None, Some(30)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_model_without_completions_rests_the_longest() {
+    let (gateway, home) = (model().await, home());
+    let folder = tempfile::tempdir().expect("folder");
+    let (_ide, mut page) = ide(home.path(), folder.path(), &gateway.uri()).await;
+    let mut rests = Vec::new();
+    for (id, prefix) in [(1, "odd-content"), (2, "not-yours"), (3, "chat-only"), (4, "nowhere")] {
+        complete(&mut page, id, prefix).await;
+        let said = until(&mut page, completion(id)).await.pop().expect("answered");
+        assert!(said["error"].is_string(), "{said}");
+        rests.push(said["retry_after"].as_u64());
+    }
+    // No time said: the window rests its own 30 s.
+    assert_eq!(rests, [None, None, Some(600), Some(600)]);
 }

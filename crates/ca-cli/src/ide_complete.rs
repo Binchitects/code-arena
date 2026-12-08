@@ -5,8 +5,9 @@
 //!
 //! - `complete{id, path, prefix, suffix}` [T] → `completion{id, text}` (empty: nothing worth showing) or
 //!   `completion{id, error, retry_after?}` (`retry_after`, in seconds: how long the window should ask nothing: what
-//!   a key past its limit says, 600 when the model has no completions or refuses, and after a request that got no
-//!   answer, timed out or met a server's error 30, 60, 120, 300 then 600 as they follow each other on one model). The session's
+//!   a key past its limit says, 600 when the model or its route has no completions, and after a request that got no
+//!   answer, timed out or met a server's error 30, 60, 120, 300 then 600 as they follow each other on one model; none
+//!   for any other refusal, which may be about the one file: the window's own 30 s). The session's
 //!   model fills in the middle (`Gateway::fill`: its family's tokens, `/v1/completions`, 96 tokens at most, 15 s at
 //!   most), its requests counted where the session's are. One at a time: a newer request ends the one before, which
 //!   is then answered by nothing (the window asks only for the newest). Neither the prefix nor the suffix is kept
@@ -82,12 +83,22 @@ fn may_pass(e: &LlmError) -> bool {
     matches!(e, LlmError::Net(_) | LlmError::Stalled(_) | LlmError::Status { status: 500.., .. })
 }
 
+/// Whether a refusal says that the model or its route has no completions: `Gateway::fill`'s own words for a provider
+/// without them and a model no provider has, or a server's that completions are not supported.
+fn no_completions(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    m.starts_with("no provider has the model")
+        || m.contains("has no code completion")
+        || m.contains("completion") && ["not supported", "not support"].iter().any(|w| m.contains(w))
+}
+
 /// The rest after a failure, `before` failures that may pass having come right before it. `None`: the window's own.
 fn rest_after(e: &LlmError, before: u32) -> Option<u64> {
     let longest = RESTS[RESTS.len() - 1];
     match e {
         LlmError::TooMany { again, .. } => Some(again.as_secs()),
-        LlmError::NoApi { .. } | LlmError::Refused(_) | LlmError::Status { status: 404, .. } => Some(longest),
+        LlmError::NoApi { .. } | LlmError::Status { status: 404, .. } => Some(longest),
+        LlmError::Refused(m) if no_completions(m) => Some(longest),
         e if may_pass(e) => Some(RESTS.get(before as usize).copied().unwrap_or(longest)),
         _ => None,
     }
@@ -183,13 +194,25 @@ mod tests {
         // Another model's row is its own.
         assert_eq!(asking.rest("n", Err(&status(500))), Some(30));
         // What will not pass by itself rests the longest at once.
-        for e in [LlmError::NoApi { url: "u".into() }, LlmError::Refused("no".into()), status(404)] {
+        let unsupported = LlmError::Refused("This model does not support the Completions API".into());
+        for e in [LlmError::NoApi { url: "u".into() }, unsupported, status(404)] {
             assert_eq!(rest_after(&e, 0), Some(600), "{e}");
         }
         // Anything else is left to the window.
-        for e in [LlmError::Key, LlmError::Parse("bad".into()), status(422)] {
+        let refused = LlmError::Refused("Arena's safeguards refused the request".into());
+        for e in [LlmError::Key, LlmError::Parse("bad".into()), status(422), refused] {
             assert_eq!(rest_after(&e, 3), None, "{e}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_route_without_completions_rests_the_longest() {
+        let mut g = ca_llm::Gateway::new("http://127.0.0.1:9", ca_core::Secret::new("sk-test"), None).expect("gw");
+        let p = ca_llm::providers::Provider::parse("anthropic", &json!({})).expect("p");
+        g.set_providers(vec![(p, ca_core::Secret::new("sk-other"))]);
+        let e = g.fill("anthropic:m", "a.rs", "", "", &[]).await.expect_err("it has none");
+        assert_eq!(rest_after(&e, 0), Some(600), "{e}");
+        assert!(no_completions("no provider has the model m"));
     }
 
     #[tokio::test]
