@@ -38,6 +38,8 @@ What these numbers do not show:
   every step. This is open.
 - Both builds ran at the same time against one model server, so the times are higher than for one session alone.
 - The runs are few, and some were cut short. The t11 suite has no valid result yet.
+- They were measured with the gate as it was before 1.1.0. It now gives each run a home of its own and counts runs
+  lost to the model server apart, so these numbers do not compare with new ones.
 - No other harness has been run on the same model and tasks, so these numbers do not compare Code Arena with any.
 
 To run it (needs a signed-in Code Arena and takes hours on a small server):
@@ -45,6 +47,7 @@ To run it (needs a signed-in Code Arena and takes hours on a small server):
 ```bash
 BIN=/path/to/code-arena python3 scripts/quality/gate.py run --suite all --out gate-results
 python3 scripts/quality/gate.py selfcheck   # offline: each judge fails as made, passes once fixed
+python3 scripts/quality/gate.py report --out gate-results   # one table of the results, to publish
 ```
 
 ## Building it
