@@ -347,6 +347,8 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         let said = p.goals.change(|b| b.set(g)).map_err(anyhow::Error::msg)?;
         ui.say(&ui.dim(&said));
         if let Some(first) = p.goals.get().prompt() {
+            // A goal taken up from the session brings the agent's check and what it said: their files are not sent.
+            p.agent.persons_part = Some(format!("{}\n{prompt}", p.goals.get().persons_words().unwrap_or_default()));
             prompt = format!("{first}\n\n{prompt}");
         }
     }
@@ -402,6 +404,7 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
                 prompt = n;
                 // The goal's next turn, begun by the run itself: it begins with what the plan has open.
                 p.agent.by_itself = true;
+                p.agent.persons_part = session::persons_part(&mut p.said_words, &p.goals.get(), &prompt, true);
             }
             _ => break,
         }

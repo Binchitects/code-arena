@@ -1995,6 +1995,7 @@ async fn turn(
         p.agent.attached = std::mem::take(&mut sent.attached);
         // A plan's review, a goal's next turn: the session's own turn begins with what the plan has open.
         p.agent.by_itself = how.by_itself();
+        p.agent.persons_part = session::persons_part(&mut p.said_words, &p.goals.get(), &message, how.by_itself());
         let running = crate::ide_chat::times::own(p.agent.turn(&message, &mut events));
         tokio::pin!(running);
         loop {

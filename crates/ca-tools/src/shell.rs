@@ -7,7 +7,7 @@ use ca_llm::ToolDef;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
-use crate::text::cut_middle;
+use crate::text::{cut_command, cut_middle};
 use crate::{Context, Kind, Output, Tool, arg_bool, arg_str, arg_u64};
 
 /// What the model reads of an output; the middle of a longer one is cut (the whole goes aside with the result).
@@ -239,8 +239,8 @@ impl Tool for RunShell {
         };
         let text = captured.text();
         let text = text.trim_end();
-        let shown = cut_middle(text, SHOWN);
-        // Cut here (by its count, as `cut_middle` decides, never by a length the cut text may have by chance), or
+        let shown = cut_command(text, SHOWN);
+        // Cut here (by its count, as `cut_command` decides, never by a length the cut text may have by chance), or
         // past what the model reads of one result with its head: the whole goes aside with the result, and the
         // model's view of it, of the whole, lists the lines it leaves out that look like errors.
         let n = text.chars().count();
@@ -482,13 +482,27 @@ mod tests {
         let text = (0..1_500)
             .find_map(|filler| {
                 let t = format!("{}\n{}\n{errors}\n{}", "a".repeat(12_000), "y".repeat(filler), "b".repeat(12_000));
-                (t.len() > SHOWN && cut_middle(&t, SHOWN).len() == t.len()).then_some(t)
+                (t.len() > SHOWN && cut_command(&t, SHOWN).len() == t.len()).then_some(t)
             })
             .expect("an output whose cut text is as long as it");
         std::fs::write(d.path().join("out.txt"), &text).expect("write");
         let o = RunShell.run(json!({"command": "cat out.txt"}), &ctx).await;
         assert_ne!(o.text, format!("Exit code 0\n{text}"), "cut");
         assert_eq!(o.whole, Some(format!("Exit code 0\n{text}")));
+    }
+
+    /// What a command shows of a long output lists a failed test, not the passes with error words in their names.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_long_outputs_cut_lists_a_failed_test_before_passes() {
+        let d = tempfile::tempdir().expect("temp");
+        let ws = crate::Workspace::open(d.path(), &[]).expect("ws");
+        let ctx = Context::new(std::sync::Arc::new(ws), None, Duration::from_secs(30));
+        let passes = "test parse_error ... ok\n".repeat(1_000);
+        std::fs::write(d.path().join("out.txt"), format!("{passes}test t ... FAILED\n{passes}")).expect("write");
+        let o = RunShell.run(json!({"command": "cat out.txt"}), &ctx).await;
+        assert!(o.text.contains(": test t ... FAILED"), "{}", o.text);
+        assert!(!o.text.contains(": test parse_error ... ok"), "{}", o.text);
     }
 
     #[tokio::test]

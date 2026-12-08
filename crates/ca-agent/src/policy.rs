@@ -1103,10 +1103,16 @@ mod tests {
         let p = |mode| Policy::new(mode, Rules::default());
         let read = |p: &Policy, f: &str| p.decide("read_file", Kind::Read, f);
         for mode in [Mode::Ask, Mode::AutoEdit, Mode::Plan] {
-            for f in [".env", "app/.env.local", "app\\.env", "prod.env", "keys/server.pem", "id_ed25519", ".netrc"] {
+            for f in [".env", "app/.env.local", "app\\.env", "prod.env", "keys/server.pem", "id_ed25519", ".netrc"]
+                .into_iter()
+                .chain(["distribution.env", "distributed.env", "template-service.env"])
+            {
                 assert_eq!(read(&p(mode), f), Decision::Ask, "{mode:?} {f}");
             }
-            for f in [".env.example", "env.sample.env", "id_rsa.pub", "app/secrets.py", "aws_credentials.ts", "a.txt"] {
+            for f in [".env.example", "env.sample.env", "id_rsa.pub", "app/secrets.py", "aws_credentials.ts", "a.txt"]
+                .into_iter()
+                .chain([".env.example.local", ".env.defaults", ".env.tpl"])
+            {
                 assert_eq!(read(&p(mode), f), Decision::Run, "{mode:?} {f}");
             }
         }

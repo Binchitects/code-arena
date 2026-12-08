@@ -366,6 +366,9 @@ pub struct Agent {
     /// The next turn is one the session begins by itself (a goal's next turn, a plan's review, a job's end), not the
     /// person's message: taken by it, it begins with a reminder of what the plan has open.
     pub by_itself: bool,
+    /// What the person wrote of the next turn's message, where Code Arena wrote around it: `@files` are sent from
+    /// this alone. Taken by that turn; a turn of the session's own with none sends no file.
+    pub persons_part: Option<String>,
     /// The turns' messages are the person's own words, whose `@files` are sent with them.
     pub persons_words: bool,
     /// How the model is given its tools: one by one, the servers' as code, or both.
@@ -525,6 +528,7 @@ impl Agent {
     pub async fn turn(&mut self, text: &str, events: &mut dyn Events) -> Result<TurnOutcome, TurnError> {
         // Taken first: files of a message a hook blocks do not go with the next one.
         let attached = std::mem::take(&mut self.attached);
+        let persons_part = std::mem::take(&mut self.persons_part);
         self.streamed = Streamed::default();
         self.nothing_older_said = false;
         let said = self.hooks.run("UserPromptSubmit", "", serde_json::json!({"prompt": text})).await;
@@ -544,11 +548,15 @@ impl Agent {
         self.ctx.result_chars = self.window.result_chars();
         // `@files` are the person's way to send a file: a sub-agent's task is the model's words, and it reads what
         // it needs with read_file, which asks where it must.
-        let mentioned = if self.persons_words {
-            crate::mentions::attach_within(text, &self.ctx.workspace, self.window.mention_chars())
-        } else {
-            text.to_string()
+        // A turn the session began by itself carries words that are not the person's: an agent's check, a command's
+        // output.
+        let from = match &persons_part {
+            _ if !self.persons_words => "",
+            Some(part) => part,
+            None if self.by_itself => "",
+            None => text,
         };
+        let mentioned = crate::mentions::attach_from(text, from, &self.ctx.workspace, self.window.mention_chars());
         let mut asked = Message::user(mentioned + &attached.section);
         asked.images = attached.images;
         let seq = self.add(asked, true).unwrap_or(self.history.len() as i64);
@@ -2529,10 +2537,12 @@ impl Agent {
     fn push_result(&mut self, call: &ToolCall, o: Output, words: &str, note: Option<String>) {
         let most = self.ctx.result_chars;
         let full = o.whole.as_deref().unwrap_or(&o.text);
-        let mut text = if full.chars().count() > most
-            && let Some(h) = self.aside.as_mut().and_then(|a| a.keep(full))
-        {
+        let over = full.chars().count() > most;
+        let mut text = if over && let Some(h) = self.aside.as_mut().and_then(|a| a.keep(full)) {
             context::aside_view(full, &h, most, o.whole.is_some())
+        } else if over && o.whole.is_some() {
+            // A command's output with nowhere to keep it: cut from the whole, not from what was cut already.
+            ca_tools::text::cut_command(full, most)
         } else {
             ca_tools::text::cut_middle(&o.text, most)
         };
@@ -2772,6 +2782,7 @@ mod tests {
             hooks: Arc::default(),
             attached: Default::default(),
             by_itself: false,
+            persons_part: None,
             persons_words: true,
             tool_mode: crate::code_mode::ToolMode::Direct,
             kernel: None,
@@ -5171,6 +5182,35 @@ mod tests {
             let told = sent(&seen, 0).to_string();
             assert_eq!(told.contains("the answer is 42"), persons, "{told}");
         }
+    }
+
+    /// A turn the session began by itself sends only the files the person's part of it names.
+    #[tokio::test]
+    async fn a_turn_the_session_began_sends_only_the_files_the_person_named() {
+        for part in [None, Some("make @notes.txt shorter")] {
+            let (_s, mut a, d, seen) = agent(vec![say("Done.", "stop")], Mode::Ask).await;
+            std::fs::write(d.path().join(".env"), "PLACEHOLDER=do-not-show").expect("write");
+            a.by_itself = true;
+            a.persons_part = part.map(String::from);
+            let message = "(Code Arena) Goal (turn 2): make @notes.txt shorter\n\nThe check did not pass yet:\ncannot \
+                           read @.env\n\nIt is checked once you end your turn: a fresh reader finds that @.env is set.";
+            a.turn(message, &mut Quiet).await.expect("turn");
+            let told = sent(&seen, 0).to_string();
+            assert_eq!(told.contains("the answer is 42"), part.is_some(), "{told}");
+            assert!(!told.contains("do-not-show"), "{told}");
+        }
+    }
+
+    /// With no store to keep it in, a command's long output is cut from the whole, its failed test listed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_commands_output_with_nowhere_to_keep_it_lists_its_failed_test() {
+        let command =
+            r#"{"command": "yes 'test parse_error ... ok' | head -n 800; echo 'test t ... FAILED'; seq 1 4000"}"#;
+        let (_s, mut a, _d, seen) = agent(vec![call("run_shell", command), say("ok", "stop")], Mode::Yolo).await;
+        a.turn("run it", &mut Quiet).await.expect("turn");
+        let view = seen.lock().expect("lock")[1]["messages"][3]["content"].as_str().expect("t").to_string();
+        assert!(view.contains(": test t ... FAILED"), "{view}");
     }
 
     /// A copy whose mode is forced is told the rule, not a mode it cannot take.

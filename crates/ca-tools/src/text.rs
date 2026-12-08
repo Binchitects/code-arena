@@ -322,6 +322,15 @@ pub fn command_error_lines<'a>(lines: impl Iterator<Item = &'a str>, first: usiz
 /// An output past `max` characters, cut in the middle: its start and its end, and the lines of the cut part that
 /// look like errors, with their numbers.
 pub fn cut_middle(text: &str, max: usize) -> String {
+    cut_listing(text, max, |lines, first, budget| error_lines(lines.into_iter(), first, budget))
+}
+
+/// [`cut_middle`] for a command's output: the cut part's lines are listed as [`command_error_lines`] lists them.
+pub fn cut_command(text: &str, max: usize) -> String {
+    cut_listing(text, max, |lines, first, budget| command_error_lines(lines.into_iter(), first, budget))
+}
+
+fn cut_listing(text: &str, max: usize, list: fn(Vec<&str>, usize, usize) -> Vec<String>) -> String {
     let count = text.chars().count();
     if count <= max {
         return text.to_string();
@@ -332,7 +341,7 @@ pub fn cut_middle(text: &str, max: usize) -> String {
     let tail: String = text.chars().skip(count - tail_n).collect();
     let head_lines = head.matches('\n').count();
     let middle: String = text.chars().skip(head_n).take(count - head_n - tail_n).collect();
-    let flagged = error_lines(middle.lines(), head_lines + 1, max / 5);
+    let flagged = list(middle.lines().collect(), head_lines + 1, max / 5);
     let mut out = head;
     out.push_str(&format!("\n… {} characters cut from the middle …\n", count - head_n - tail_n));
     if !flagged.is_empty() {
@@ -366,9 +375,9 @@ pub fn holds_secrets(path: &str) -> bool {
 fn secret_file(file: &str) -> bool {
     let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
     if file == ".env" || file.starts_with(".env.") || ext == "env" {
-        return !["example", "sample", "template", "dist", "defaults", "tpl"]
-            .iter()
-            .any(|w| ext == *w || stem.contains(w));
+        // The word is the extension or the last part of the name before it: `distribution.env` is no example.
+        let last = stem.rsplit(['.', '-', '_']).next().unwrap_or(stem);
+        return !["example", "sample", "template", "dist", "defaults", "tpl"].iter().any(|w| ext == *w || last == *w);
     }
     if ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].iter().any(|k| file.starts_with(k)) {
         return matches!(ext, "" | "bak" | "old" | "orig" | "pem" | "key");

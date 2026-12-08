@@ -264,6 +264,15 @@ impl Goals {
         true
     }
 
+    /// What the person wrote of the goal worked on: its text, and its check where they gave it.
+    pub fn persons_words(&self) -> Option<String> {
+        let g = self.current.as_ref().filter(|g| g.status == WORKING)?;
+        Some(match g.check.as_ref().filter(|c| c.by == "person") {
+            Some(c) => format!("{}\n{}", g.text, c.text),
+            None => g.text.clone(),
+        })
+    }
+
     /// The message the next goal turn starts with (`None`: no goal is worked on).
     pub fn prompt(&self) -> Option<String> {
         let g = self.current.as_ref().filter(|g| g.status == WORKING)?;
@@ -417,7 +426,8 @@ impl GoalBook {
 #[async_trait::async_trait]
 pub trait Checker: Send + Sync {
     async fn command(&self, text: &str) -> (bool, String);
-    async fn condition(&self, text: &str) -> (bool, String);
+    /// `persons`: the condition is the person's own words, not one the agent wrote down.
+    async fn condition(&self, text: &str, persons: bool) -> (bool, String);
 }
 
 /// What a goal turn spent and whether it did anything.
@@ -484,8 +494,11 @@ pub async fn after_turn(book: &GoalBook, spent: TurnSpent, checker: &dyn Checker
             }
         });
     };
-    let (passed, said) =
-        if check.kind == "command" { checker.command(&check.text).await } else { checker.condition(&check.text).await };
+    let (passed, said) = if check.kind == "command" {
+        checker.command(&check.text).await
+    } else {
+        checker.condition(&check.text, check.by == "person").await
+    };
     goal.passed = Some(passed);
     goal.said = Some(said.clone());
     let one_line =
@@ -591,7 +604,7 @@ mod tests {
             *i += 1;
             (r, if r { "Exit code 0.".into() } else { "Exit code 1.\n2 tests failed".into() })
         }
-        async fn condition(&self, _t: &str) -> (bool, String) {
+        async fn condition(&self, _t: &str, _persons: bool) -> (bool, String) {
             (true, "the README says so".into())
         }
     }
@@ -644,7 +657,7 @@ mod tests {
             self.0.change(self.1);
             (false, "Exit code 1.".into())
         }
-        async fn condition(&self, t: &str) -> (bool, String) {
+        async fn condition(&self, t: &str, _persons: bool) -> (bool, String) {
             self.command(t).await
         }
     }
@@ -741,7 +754,7 @@ mod tests {
         async fn command(&self, _t: &str) -> (bool, String) {
             std::future::pending().await
         }
-        async fn condition(&self, _t: &str) -> (bool, String) {
+        async fn condition(&self, _t: &str, _persons: bool) -> (bool, String) {
             std::future::pending().await
         }
     }
@@ -791,6 +804,44 @@ mod tests {
         let g = book.get();
         assert_eq!(g.current.as_ref().map(|c| c.text.as_str()), Some("docs"));
         assert!(g.prompt().expect("prompt").contains("write down how it will be checked with goal_check"));
+    }
+
+    #[test]
+    fn the_persons_words_of_a_goal_leave_out_what_the_agent_and_the_check_said() {
+        let mut g = Goals::default();
+        let check = |by: &str| Check { kind: "condition".into(), text: "@a is set".into(), by: by.into() };
+        g.set(Goal::new("read @notes", Some(check("agent")), Budget::default())).expect("set");
+        let c = g.current.as_mut().expect("goal");
+        c.said = Some("see @.env".into());
+        assert_eq!(g.persons_words().as_deref(), Some("read @notes"));
+        g.current.as_mut().expect("goal").check = Some(check("person"));
+        assert_eq!(g.persons_words().as_deref(), Some("read @notes\n@a is set"));
+        g.current.as_mut().expect("goal").status = PAUSED.into();
+        assert_eq!(g.persons_words(), None);
+    }
+
+    /// The checker is told whose words a condition is: only the person's take their files with them.
+    #[tokio::test]
+    async fn a_checker_is_told_whether_the_person_wrote_the_condition() {
+        struct Told(Mutex<Vec<bool>>);
+        #[async_trait::async_trait]
+        impl Checker for Told {
+            async fn command(&self, _t: &str) -> (bool, String) {
+                (false, String::new())
+            }
+            async fn condition(&self, _t: &str, persons: bool) -> (bool, String) {
+                self.0.lock().expect("told").push(persons);
+                (false, String::new())
+            }
+        }
+        let told = Told(Mutex::default());
+        for by in ["person", "agent"] {
+            let book = GoalBook::default();
+            let when = Check { kind: "condition".into(), text: "it holds".into(), by: by.into() };
+            book.change(|g| g.set(Goal::new("x", Some(when), Budget::default()))).expect("set");
+            after_turn(&book, spent(1), &told).await;
+        }
+        assert_eq!(*told.0.lock().expect("told"), [true, false]);
     }
 
     #[tokio::test]

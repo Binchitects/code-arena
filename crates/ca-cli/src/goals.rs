@@ -28,8 +28,10 @@ impl Checker for SessionChecker {
         (!o.is_error, tail.join("\n"))
     }
 
-    async fn condition(&self, text: &str) -> (bool, String) {
+    async fn condition(&self, text: &str, persons: bool) -> (bool, String) {
         let t = ca_agent::task::TaskTool::new(self.crew.clone());
+        // A condition the person wrote takes its `@files` with it.
+        let t = if persons { t.of_the_persons_words() } else { t };
         let o = t
             .run(
                 json!({"description": "checking the goal", "prompt": format!(

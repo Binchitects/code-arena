@@ -85,28 +85,38 @@ fn parse(raw: &str) -> Mention {
 
 /// What goes with the message: each mentioned file or folder the tools may read, after the words typed.
 pub fn attach(text: &str, ws: &Workspace) -> String {
-    expand(text, ws, (FILE_CHARS, MESSAGE_CHARS)).0
+    expand(text, text, ws, (FILE_CHARS, MESSAGE_CHARS)).0
 }
 
 /// What goes with the message, within `(file, message)` characters (a share of the model's window: see
 /// `Window::mention_chars`).
 pub fn attach_within(text: &str, ws: &Workspace, budget: (usize, usize)) -> String {
-    expand(text, ws, budget).0
+    expand(text, text, ws, budget).0
+}
+
+/// [`attach_within`] with the mentions taken from `from` alone: the part of the message the person wrote.
+pub fn attach_from(text: &str, from: &str, ws: &Workspace, budget: (usize, usize)) -> String {
+    expand(text, from, ws, budget).0
 }
 
 /// What `attach` sends with the message, each as a chip names it: the path as people read it, a folder's with `/`
 /// after it, a range of lines as `:40-60` (`:40` for one). What is not sent (not a file the tools may read, past
 /// the message's budget) is not named.
 pub fn attached(text: &str, ws: &Workspace) -> Vec<String> {
-    expand(text, ws, (FILE_CHARS, MESSAGE_CHARS)).1
+    expand(text, text, ws, (FILE_CHARS, MESSAGE_CHARS)).1
 }
 
 /// The message with what goes with it, and the names of what went.
-fn expand(text: &str, ws: &Workspace, (file_chars, message_chars): (usize, usize)) -> (String, Vec<String>) {
+fn expand(
+    text: &str,
+    from: &str,
+    ws: &Workspace,
+    (file_chars, message_chars): (usize, usize),
+) -> (String, Vec<String>) {
     let mut names = Vec::new();
     let mut out = String::new();
     let mut budget = message_chars;
-    for m in find(text) {
+    for m in find(from) {
         let Ok(real) = ws.resolve(&m.path) else { continue };
         let shown = ws.display(&real);
         let name = if real.is_dir() {

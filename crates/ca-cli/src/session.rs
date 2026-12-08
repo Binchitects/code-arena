@@ -73,6 +73,8 @@ pub struct Prepared {
     pub notices: Notices,
     /// Words a command says to the agent as the person's next message (a plan's review).
     pub said_next: Option<String>,
+    /// What the person typed of a plan's review that waits in `said_next` (the rest is Code Arena's words).
+    pub said_words: Option<String>,
     pub memory: Arc<ca_memory::Memory>,
     /// The last turn was long: the next is reminded to keep what it worked out.
     pub nudge: bool,
@@ -1086,6 +1088,11 @@ pub fn review_plan(p: &mut Prepared, action: &str, rest: &str) -> Result<String,
     } else {
         format!(": {words}{}", if words.ends_with(['.', '!', '?']) { "" } else { "." })
     };
+    p.said_words = match action {
+        "change" => words.split_once(char::is_whitespace).map(|(_, what)| what.to_string()),
+        "another" | "reject" => Some(words.to_string()),
+        _ => None,
+    };
     match action {
         "approve" => {
             let ask = words.eq_ignore_ascii_case("ask");
@@ -1766,6 +1773,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         repo_key: Some(ca_memory::keys::project_key(&ws_root)).filter(|k| !k.starts_with("local/")),
         attached: Default::default(),
         by_itself: false,
+        persons_part: None,
         persons_words: true,
         tool_mode: tool_mode(&app.settings),
         kernel: None,
@@ -1929,6 +1937,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         sync,
         notices,
         said_next: None,
+        said_words: None,
         memory,
         nudge: false,
         crew,
@@ -2007,6 +2016,24 @@ fn start_sync(
 pub fn questions(p: &Prepared) -> anyhow::Result<Vec<(usize, i64, String)>> {
     let store = p.store.lock().map_err(|_| anyhow::anyhow!("the session's store"))?;
     questions_in(&store, &p.session)
+}
+
+/// What the person wrote of a turn's message, for its `@files` (`Agent::persons_part`): of a turn the session begins by
+/// itself, the words of the plan's review that waits and of the goal it carries on. `None` for the person's own message.
+pub fn persons_part(
+    said_words: &mut Option<String>,
+    goals: &ca_agent::goal::Goals,
+    message: &str,
+    by_itself: bool,
+) -> Option<String> {
+    if !by_itself {
+        return None;
+    }
+    let mut parts: Vec<String> = said_words.take().into_iter().collect();
+    if message.starts_with("(Code Arena) Goal") {
+        parts.extend(goals.persons_words());
+    }
+    Some(parts.join("\n"))
 }
 
 /// A request that is a note of Code Arena's own (a job's end, a goal's turn), not the person's words.
@@ -2621,6 +2648,7 @@ mod tests {
             hooks: Arc::default(),
             attached: Default::default(),
             by_itself: false,
+            persons_part: None,
             persons_words: true,
             tool_mode: ca_agent::code_mode::ToolMode::Direct,
             kernel: None,
@@ -3057,5 +3085,25 @@ mod tests {
         assert_eq!(end_turn(&s, &id, Ended::Interrupted), None);
         drop(s);
         assert_eq!(ended(&store, &id, seq), serde_json::Value::Null);
+    }
+}
+
+#[cfg(test)]
+mod persons_part_tests {
+    use ca_agent::goal::{Budget, Goal, Goals};
+
+    #[test]
+    fn a_turn_the_session_begins_has_the_persons_part_alone() {
+        let mut goals = Goals::default();
+        goals.set(Goal::new("read @notes", None, Budget::default())).expect("set");
+        let first = goals.prompt().expect("prompt");
+        let part = |words: &mut Option<String>, message: &str, by_itself| {
+            super::persons_part(words, &goals, message, by_itself)
+        };
+        let mut words = Some("use @plan.md".to_string());
+        assert_eq!(part(&mut words, "typed @a", false), None);
+        assert_eq!(part(&mut words, "Change step 1 (@.env): use @plan.md", true).as_deref(), Some("use @plan.md"));
+        assert_eq!(part(&mut words, &first, true).as_deref(), Some("read @notes"));
+        assert_eq!(part(&mut words, "(Code Arena: job 1 `cat @.env` ended.)", true).as_deref(), Some(""));
     }
 }

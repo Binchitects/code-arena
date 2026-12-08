@@ -19,11 +19,11 @@ Sections used:
 
 ### :bug: Bugs fixed
 
-- `read_file` asks before it reads a file that holds secrets by its name: an environment file (not `.env.example` and the like), a private key, a key store, `.netrc`, `.pgpass`, `.pypirc` or `.git-credentials`. `--mode yolo`, an allow rule such as `read_file(*.env)` and "always" for that file let it through. A run that cannot ask (`-p`) now refuses the read and names the rule, so a script that reads or rewrites such a file needs one.
+- `read_file` asks before it reads a file that holds secrets by its name: an environment file (not `.env.example` and the like), a private key, a key store, `.netrc`, `.pgpass`, `.pypirc` or `.git-credentials`. `--mode yolo`, an allow rule such as `read_file(*.env)` and "always" for that file let it through. `--mode yolo` does not cover the sub-agents of `run_steps`, loop runs, background agents or the reviewer: they need the allow rule (or ask, where they can). A run that cannot ask (`-p`) now refuses the read and names the rule, so a script that reads or rewrites such a file needs one.
 - `grep` no longer searches those files, and says how many it left out. Commands, `run_code` and the `git` tool are not changed by this: they can still show them. `edit_file` no longer quotes their nearest lines when its text is not found. Every `.pem` and `.key` file counts, public certificates too.
 - `PreCompact` hooks are told "manual" for `/compact` and "auto" for a compaction the agent starts; it was the other way round for `/compact` and the threshold.
 - A compaction in the middle of a long turn runs the `PreCompact` hooks too.
-- `@files` written by the model into a sub-agent's task, or into a goal's condition, are no longer attached to it; it reads them with `read_file`. Those you write in a loop or a background task still are.
+- `@files` that you did not write are no longer attached: those in a sub-agent's task the model wrote, in a goal check the agent wrote down, in a check's result, in the note that a job ended, and in what Code Arena writes around your words in a plan's review. The model reads them with `read_file`. Those you write in a goal, its `--check` or `--when`, a plan's review, a loop or a background task still are.
 - A read that a `PreToolUse` hook rewrites or answers with "ask" is now asked about when it was run together with other reads.
 - The terminal asks one question at a time when sub-agents ask together.
 - With two or more MCP servers, those that connect while the session waits for them now give their tools and notes to the model in the order they are configured, not the order they happened to connect in (and a tool that both Arena and Core Intel serve is then Arena's alone).
