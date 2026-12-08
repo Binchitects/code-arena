@@ -138,9 +138,8 @@ async fn check(size: u64, most: usize) {
             for (i, (was, now)) in before.iter().zip(messages).enumerate() {
                 let said = now["content"].as_str().unwrap_or("");
                 assert!(
-                    was.to_string() == now.to_string()
-                        || now["role"] == "tool"
-                            && (said.starts_with("(Cleared") || said.starts_with("(Summarised")),
+                    serde_json::to_string(was).ok() == serde_json::to_string(now).ok()
+                        || now["role"] == "tool" && (said.starts_with("(Cleared") || said.starts_with("(Summarised")),
                     "{size}: request {n}, message {i}: {was}\nbecame {now}"
                 );
             }

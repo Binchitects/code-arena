@@ -92,7 +92,8 @@ impl Respond for Model {
         if step == 3 {
             text = format!("I note it: {FINDING}.\n{text}");
         }
-        let call = json!({"index": 0, "id": format!("c{step}"), "function": {"name": name, "arguments": args.to_string()}});
+        let call =
+            json!({"index": 0, "id": format!("c{step}"), "function": {"name": name, "arguments": args.to_string()}});
         sse(json!({"content": text, "tool_calls": [call]}), "tool_calls")
     }
 }
@@ -256,7 +257,7 @@ async fn check(window: u64, most: usize, most_passes: usize) {
             assert!(messages.len() > before.len(), "{window}: request {main} is shorter with no compaction");
             let mut rewritten = false;
             for (i, (was, now)) in before.iter().zip(messages).enumerate() {
-                if was.to_string() != now.to_string() {
+                if serde_json::to_string(was).ok() != serde_json::to_string(now).ok() {
                     assert!(said_rewrite(now), "{window}: request {main}, message {i}: {was}\nbecame {now}");
                     if !rewritten {
                         deepest = deepest.max(before.len() - i);

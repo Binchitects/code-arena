@@ -80,7 +80,11 @@ async fn a_runs_commands_cannot_read_the_folders_it_is_told_to_hide() {
         std::fs::write(person.join(f), format!("{SENTINEL} {f}\n")).expect("a file");
     }
     let open = cat(&person, None).await;
-    assert_eq!(open.matches(SENTINEL).count(), 3, "without the variable they are read, so the check means something: {open}");
+    assert_eq!(
+        open.matches(SENTINEL).count(),
+        3,
+        "without the variable they are read, so the check means something: {open}"
+    );
     let hide = std::env::join_paths([person.join("config"), person.join("data")]).expect("paths");
     let shut = cat(&person, Some(&hide)).await;
     assert!(shut.contains("ran") && !shut.contains(SENTINEL), "{shut}");
