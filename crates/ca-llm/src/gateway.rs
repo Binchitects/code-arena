@@ -163,6 +163,13 @@ impl Gateway {
         self.providers.iter().find(|(p, _)| p.name == name).map(|(p, k)| (p, k, rest))
     }
 
+    /// Whether `Thinking::Off` is sent as a switch Arena's gateway takes: the model is not a provider's. A provider of
+    /// OpenAI's kind is not sent the switch (`openai_body`) and its model may think all the same, so a caller makes a
+    /// cap smaller only where this holds.
+    pub fn thinking_off_works(&self, model: &str) -> bool {
+        self.primary && self.route(model).is_none()
+    }
+
     /// A provider's models, as its API lists them (or as its settings name them).
     async fn provider_models(&self, p: &Provider, key: &Secret) -> Result<Vec<ModelInfo>, LlmError> {
         let ids: Vec<String> = if !p.models.is_empty() {
@@ -1973,6 +1980,20 @@ mod tests {
         assert_eq!((l["what"].as_str(), l["purpose"].as_str()), (Some("completion"), Some("side")));
         assert_eq!((l["prompt"].as_u64(), l["completion"].as_u64()), (Some(40), Some(4)));
         assert!(l["ms"].is_u64() && l["reread"].is_null() && l["thought_chars"] == 0, "{l}");
+    }
+
+    #[test]
+    fn thinking_off_is_arenas_gateways_alone() {
+        let mut g = Gateway::new("http://127.0.0.1:9", Secret::new("sk-test"), None).expect("gw");
+        let local = Provider::parse("local", &serde_json::json!({"url": "http://127.0.0.1:9"})).expect("p");
+        let anthropic = Provider::parse("anthropic", &serde_json::json!({})).expect("p");
+        g.set_providers(vec![(local, Secret::default()), (anthropic, Secret::default())]);
+        // A colon in a name that no provider has is the gateway's model.
+        for (model, works) in [("m", true), ("qwen:27b", true), ("local:m", false), ("anthropic:claude", false)] {
+            assert_eq!(g.thinking_off_works(model), works, "{model}");
+        }
+        let alone = Gateway::standalone(vec![], None).expect("gw");
+        assert!(!alone.thinking_off_works("m"), "there is no gateway of Arena's");
     }
 
     #[tokio::test]

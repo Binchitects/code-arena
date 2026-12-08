@@ -3,7 +3,7 @@
 //! why) and its hunks. Every hunk must be in exactly one group; a proposal that is not is asked once more with why,
 //! and failing again, one commit is made of all of it.
 
-use ca_llm::{Gateway, Message, Request, ToolDef};
+use ca_llm::{Finish, Gateway, Message, Request, Thinking, ToolDef};
 use ca_tools::commits::Hunk;
 use serde_json::{Value, json};
 
@@ -23,6 +23,12 @@ fn tool() -> ToolDef {
         }, "required": ["message", "hunks"]}}}, "required": ["groups"]}),
     }
 }
+
+/// The most an answer may be, in tokens, and what the first asking with thinking off may be: a base and a share for
+/// each hunk.
+const MOST_TOKENS: u32 = 4000;
+const BASE_TOKENS: u32 = 800;
+const HUNK_TOKENS: u32 = 40;
 
 /// Every hunk in exactly one group, only hunks there are, each message with a subject under 72 characters.
 pub fn check(groups: &[Group], hunks: &[Hunk]) -> Result<(), String> {
@@ -92,17 +98,39 @@ pub async fn propose(gateway: &Gateway, model: &str, hunks: &[Hunk], subjects: &
             ca_tools::commits::shown(hunks, 60_000)
         )),
     ];
+    // With thinking off the answer is the call alone, so less room is enough; where the model may think, which counts
+    // against the cap, it has all of it.
+    let off = gateway.thinking_off_works(model);
+    let mut cap = if off {
+        u32::try_from(hunks.len())
+            .unwrap_or(u32::MAX)
+            .saturating_mul(HUNK_TOKENS)
+            .saturating_add(BASE_TOKENS)
+            .min(MOST_TOKENS)
+    } else {
+        MOST_TOKENS
+    };
     let mut best: Option<String> = None;
-    for _ in 0..2 {
+    let mut asked = 0;
+    while asked < 2 {
         let ask = Request {
             model: model.to_string(),
             messages: messages.clone(),
             tools: vec![tool()],
-            max_tokens: Some(4000),
+            thinking: if off { Thinking::Off } else { Thinking::Default },
+            max_tokens: Some(cap),
             what: Some("commits"),
             ..Default::default()
         };
         let Ok(c) = gateway.complete(&ask, &mut ca_llm::Quiet).await else { break };
+        // Cut at the short cap: asked again as it was with all the room, which is not one of the two askings. Nothing
+        // of the cut answer is used or sent back: its arguments are broken, and mending them can close a message in
+        // the middle into a proposal that holds.
+        if c.finish == Finish::Length && cap < MOST_TOKENS {
+            cap = MOST_TOKENS;
+            continue;
+        }
+        asked += 1;
         let args = c
             .message
             .tool_calls
@@ -135,6 +163,12 @@ pub async fn propose(gateway: &Gateway, model: &str, hunks: &[Hunk], subjects: &
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use ca_core::Secret;
+    use ca_llm::providers::Provider;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
     use super::*;
 
     fn hunk(id: &str) -> Hunk {
@@ -150,5 +184,107 @@ mod tests {
         assert!(check(&[g("fix: a", &["h1", "h2"]), g("x", &["h2"])], &hs).expect_err("twice").contains("two groups"));
         assert!(check(&[g("fix: a", &["h9"])], &hs).is_err());
         assert!(check(&[g(&"x".repeat(80), &["h1", "h2"])], &hs).expect_err("long").contains("72"));
+    }
+
+    /// A `propose_commits` call with these arguments, ended as `finish` says.
+    fn answer(arguments: &str, finish: &str) -> String {
+        let event = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "propose_commits", "arguments": arguments}}]}, "finish_reason": finish}]});
+        format!("data: {event}\n\ndata: [DONE]\n\n")
+    }
+
+    const TWO: &str = r#"{"groups":[{"message":"fix: a","hunks":["h1"]},{"message":"feat: b","hunks":["h2"]}]}"#;
+
+    /// What is proposed for `hunks` hunks when the model's answers are `answers` (the last one again after them),
+    /// and the requests made. With `provider`, the model is one of a provider of OpenAI's kind.
+    async fn proposed(answers: Vec<String>, hunks: usize, provider: bool) -> (Vec<Group>, Vec<Value>) {
+        struct Script(Vec<String>, Arc<Mutex<Vec<Value>>>);
+        impl wiremock::Respond for Script {
+            fn respond(&self, r: &wiremock::Request) -> ResponseTemplate {
+                let mut seen = self.1.lock().expect("seen");
+                seen.push(serde_json::from_slice(&r.body).expect("json"));
+                let at = (seen.len() - 1).min(self.0.len() - 1);
+                ResponseTemplate::new(200).set_body_string(self.0[at].clone())
+            }
+        }
+        let server = MockServer::start().await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(Script(answers, seen.clone()))
+            .mount(&server)
+            .await;
+        let mut gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
+        let mut model = "m";
+        if provider {
+            let p = Provider::parse("local", &json!({"kind": "openai", "url": server.uri()})).expect("provider");
+            gateway.set_providers(vec![(p, Secret::new("sk-local"))]);
+            model = "local:m";
+        }
+        let hs: Vec<Hunk> = (1..=hunks).map(|n| hunk(&format!("h{n}"))).collect();
+        let groups = propose(&gateway, model, &hs, &[], "Group them.").await;
+        let seen = seen.lock().expect("seen").clone();
+        (groups, seen)
+    }
+
+    fn messages(groups: &[Group]) -> Vec<&str> {
+        groups.iter().map(|g| g.message.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn the_commits_are_asked_without_thinking_and_with_room_by_the_hunks() {
+        let (groups, seen) = proposed(vec![answer(TWO, "tool_calls")], 2, false).await;
+        assert_eq!(messages(&groups), ["fix: a", "feat: b"]);
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0]["chat_template_kwargs"], json!({"enable_thinking": false}));
+        assert_eq!(seen[0]["max_tokens"], 880);
+        // Never more room than before.
+        let (_, seen) = proposed(vec![answer(TWO, "tool_calls")], 200, false).await;
+        assert_eq!(seen[0]["max_tokens"], 4000);
+    }
+
+    #[tokio::test]
+    async fn a_proposal_cut_at_the_short_cap_is_asked_again_as_it_was_with_more_room() {
+        // The second is cut inside its last message, which mending closes into a proposal that holds.
+        let mends =
+            r#"{"groups":[{"hunks":["h1"],"message":"fix: a"},{"hunks":["h2"],"message":"feat: b\n\nBecause the"#;
+        for cut in [r#"{"groups":[{"message":"fix: a","hu"#, mends] {
+            let (groups, seen) = proposed(vec![answer(cut, "length"), answer(TWO, "tool_calls")], 2, false).await;
+            assert_eq!(messages(&groups), ["fix: a", "feat: b"], "{cut}");
+            assert_eq!(seen.len(), 2);
+            assert_eq!(seen[0]["messages"], seen[1]["messages"], "nothing of the cut answer is sent back");
+            assert_eq!((&seen[0]["max_tokens"], &seen[1]["max_tokens"]), (&880.into(), &4000.into()));
+            assert_eq!(seen[0]["chat_template_kwargs"], seen[1]["chat_template_kwargs"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cut_at_the_short_cap_does_not_take_one_of_the_two_askings() {
+        let short = r#"{"groups":[{"message":"fix: a","hunks":["h1"]}]}"#;
+        let (groups, seen) =
+            proposed(vec![answer("{", "length"), answer(short, "tool_calls"), answer(TWO, "tool_calls")], 2, false)
+                .await;
+        assert_eq!(messages(&groups), ["fix: a", "feat: b"]);
+        assert_eq!(seen.len(), 3);
+        assert!(seen[2]["messages"].to_string().contains("does not hold"));
+        // Cut every time: it ends, with one commit of everything.
+        let (groups, seen) = proposed(vec![answer("{", "length")], 2, false).await;
+        assert_eq!(seen.len(), 3);
+        assert_eq!(messages(&groups), ["chore: the changes of a Code Arena session"]);
+        assert_eq!(groups[0].hunks, ["h1", "h2"]);
+    }
+
+    #[tokio::test]
+    async fn a_whole_proposal_that_does_not_hold_is_answered_with_why() {
+        let short = r#"{"groups":[{"message":"fix: a","hunks":["h1"]}]}"#;
+        let (_, seen) = proposed(vec![answer(short, "tool_calls"), answer(TWO, "tool_calls")], 2, false).await;
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1]["messages"].to_string().contains("That proposal does not hold: h2 not in any group"));
+        assert_eq!(seen[0]["max_tokens"], seen[1]["max_tokens"]);
+    }
+
+    #[tokio::test]
+    async fn a_providers_commits_keep_their_room() {
+        let (_, seen) = proposed(vec![answer(TWO, "tool_calls")], 2, true).await;
+        assert_eq!(seen[0]["max_tokens"], 4000);
+        assert!(seen[0].get("chat_template_kwargs").is_none(), "{}", seen[0]);
     }
 }

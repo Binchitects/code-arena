@@ -17,6 +17,10 @@ const HOOK_WORDS: usize = 4_000;
 /// What is kept aside of a hook's longer words at most, in characters: their start and their end, as a command's
 /// output is kept (a hook's output has no bound of its own).
 const HOOK_KEPT: usize = 512 * 1024;
+/// The most the plan's second reading may answer, in tokens: with thinking off (`Gateway::thinking_off_works`), and
+/// where the model may think, which counts against it.
+const READING_TOKENS: u32 = 800;
+const THINKING_READING_TOKENS: u32 = 1500;
 /// Times in a row an answer cut at the output limit, or by a dropped stream, is carried on.
 const CARRY_ON: usize = 8;
 /// Used results are condensed only once the request is past this share of the threshold (percent).
@@ -102,6 +106,11 @@ const MOST_GROUNDED: usize = 8;
 
 /// What a second reading answers when the plan holds as it is.
 const PLAN_HOLDS: &str = "The plan holds.";
+
+/// What `text` says in lines that ended, without the one it was cut in; none when no line with words ended.
+fn ended_lines(text: &str) -> Option<&str> {
+    text.rfind('\n').map(|at| &text[..at]).filter(|t| !t.trim().is_empty())
+}
 
 /// What `change_impact` said of a symbol, in a line: which lines use it, where, who depends on the repository, which
 /// tests name it.
@@ -889,7 +898,8 @@ impl Agent {
             events.notice("Reading the plan again with fresh eyes before your review.");
             let asked =
                 (0..self.history.len()).rev().find(|&i| self.is_persons(i)).map(|i| self.history[i].content.clone());
-            let ask = Request {
+            let off = self.gateway.thinking_off_works(&self.model);
+            let mut ask = Request {
                 model: self.model.clone(),
                 messages: vec![
                     Message::system(
@@ -906,13 +916,28 @@ impl Agent {
                         plan.text()
                     )),
                 ],
-                max_tokens: Some(1500),
+                thinking: if off { Thinking::Off } else { Thinking::Default },
+                max_tokens: Some(if off { READING_TOKENS } else { THINKING_READING_TOKENS }),
                 tags: self.tags.clone(),
                 what: Some("second-reading"),
                 ..Default::default()
             };
-            if let Ok(c) = self.gateway.complete(&ask, &mut ca_llm::Quiet).await {
-                let t = c.message.content.trim().to_string();
+            let mut read = self.gateway.complete(&ask, &mut ca_llm::Quiet).await.ok();
+            // Cut at the short cap before a line ended (a model that thinks all the same spends it on that): asked
+            // once more with the room a thinking model has.
+            if off
+                && read
+                    .as_ref()
+                    .is_some_and(|c| c.finish == Finish::Length && ended_lines(&c.message.content).is_none())
+            {
+                ask.max_tokens = Some(THINKING_READING_TOKENS);
+                read = self.gateway.complete(&ask, &mut ca_llm::Quiet).await.ok().or(read);
+            }
+            if let Some(c) = read {
+                let said = c.message.content.as_str();
+                // Of an answer cut at its cap, the lines that ended; one line alone is kept as it is.
+                let said = if c.finish == Finish::Length { ended_lines(said).unwrap_or(said) } else { said };
+                let t = said.trim().to_string();
                 if !t.is_empty() && !t.to_ascii_lowercase().starts_with(&PLAN_HOLDS.to_ascii_lowercase()) {
                     notes = t.chars().take(4000).collect();
                 }
@@ -4115,6 +4140,76 @@ mod tests {
         let seen = seen.lock().expect("seen");
         assert_eq!(seen.len(), 4, "the reading once, then one more step");
         assert!(seen[3].to_string().contains("a second reading of your plan"));
+        // The reading alone has thinking off and the short cap; the turn's own requests are as they were.
+        assert_eq!(seen[2]["chat_template_kwargs"], serde_json::json!({"enable_thinking": false}));
+        assert_eq!(seen[2]["max_tokens"], 800);
+        for i in [0, 1, 3] {
+            assert!(seen[i].get("chat_template_kwargs").is_none(), "{i}: {}", seen[i]);
+        }
+    }
+
+    /// A turn that proposes a plan, whose second reading is answered by `readings`: the notes kept, and the requests
+    /// of the reading. With `provider`, the model is one of a provider of OpenAI's kind.
+    async fn second_reading(readings: Vec<String>, provider: bool) -> (String, Vec<Value>) {
+        let plan = r#"{"title":"Pay","steps":[{"title":"Change parse"}]}"#;
+        let n = readings.len();
+        let mut answers = vec![call("plan", plan), say("Here is the plan.", "stop")];
+        answers.extend(readings);
+        answers.push(say("Noted.", "stop"));
+        let (s, mut a, _d, seen) = agent(answers, Mode::Plan).await;
+        if provider {
+            let p = ca_llm::providers::Provider::parse("local", &serde_json::json!({"kind": "openai", "url": s.uri()}))
+                .expect("provider");
+            a.gateway.set_providers(vec![(p, Secret::new("sk-local"))]);
+            a.model = "local:m".into();
+        }
+        a.second_reading = true;
+        a.turn("change how amounts parse", &mut Quiet).await.expect("turn");
+        let notes = a.ctx.plan.get().critique.expect("read again");
+        let seen = seen.lock().expect("seen");
+        // With no notes, the turn ends at the reading: no step follows it.
+        (notes, seen[2..2 + n].to_vec())
+    }
+
+    #[tokio::test]
+    async fn a_second_reading_cut_at_its_cap_keeps_only_its_whole_lines() {
+        let (notes, asked) = second_reading(vec![say("Step 1 has no check.\nStep 2 is ri", "length")], false).await;
+        assert_eq!(notes, "Step 1 has no check.");
+        assert_eq!(asked.len(), 1);
+        // The cut fell just after a line's end: that line is whole.
+        let (notes, _) = second_reading(vec![say("Step 1 has no check.\nStep 2 is risky.\n", "length")], false).await;
+        assert_eq!(notes, "Step 1 has no check.\nStep 2 is risky.");
+    }
+
+    #[tokio::test]
+    async fn a_second_reading_cut_before_a_whole_line_is_asked_again_with_more_room() {
+        // A model that thinks all the same spends the short cap before it says anything.
+        for first in ["", "Step 1 has no"] {
+            let (notes, asked) =
+                second_reading(vec![say(first, "length"), say("Step 1 has no check.", "stop")], false).await;
+            assert_eq!(notes, "Step 1 has no check.", "{first:?}");
+            assert_eq!((&asked[0]["max_tokens"], &asked[1]["max_tokens"]), (&800.into(), &1500.into()));
+            assert_eq!(asked[0]["messages"], asked[1]["messages"]);
+            assert_eq!(asked[0]["chat_template_kwargs"], asked[1]["chat_template_kwargs"]);
+        }
+        // Cut again with one line only: what it said is kept, as before.
+        let (notes, _) =
+            second_reading(vec![say("Step 1 has", "length"), say("Step 1 has no check and", "length")], false).await;
+        assert_eq!(notes, "Step 1 has no check and");
+        // The second asking fails: what the first said is kept.
+        let (notes, _) = second_reading(vec![say("Step 1 has no", "length"), FAIL.into()], false).await;
+        assert_eq!(notes, "Step 1 has no");
+    }
+
+    #[tokio::test]
+    async fn a_providers_second_reading_keeps_its_room() {
+        let (notes, asked) = second_reading(vec![say("Step 1 has no check.", "stop")], true).await;
+        assert_eq!(notes, "Step 1 has no check.");
+        assert_eq!(asked[0]["max_tokens"], 1500);
+        assert!(asked[0].get("chat_template_kwargs").is_none(), "{}", asked[0]);
+        // One line cut at that room is kept as it is, and it is not asked again.
+        let (notes, asked) = second_reading(vec![say("Step 1 has no", "length")], true).await;
+        assert_eq!((notes.as_str(), asked.len()), ("Step 1 has no", 1));
     }
 
     /// A recorder that keeps what it is given, in order.
