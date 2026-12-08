@@ -50,7 +50,7 @@ Small context windows and long unattended runs: summaries with room to finish, c
 
 - Two segmentation faults of 0.9.0 seen on Linux under Wayland with an NVIDIA GPU are not explained and not fixed in this release.
 
-GATE: to be filled
+The live gate results are added before this version is tagged.
 
 ## v1.0.0 (2026-12-07)
 
