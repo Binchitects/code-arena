@@ -1996,7 +1996,7 @@ mod tests {
         let anthropic = Provider::parse("anthropic", &serde_json::json!({})).expect("p");
         g.set_providers(vec![(local, Secret::default()), (anthropic, Secret::default())]);
         // A colon in a name that no provider has is the gateway's model.
-        for (model, works) in [("m", true), ("qwen:27b", true), ("local:m", false), ("anthropic:claude", false)] {
+        for (model, works) in [("m", true), ("qwen:27b", true), ("local:m", false), ("anthropic:other", false)] {
             assert_eq!(g.thinking_off_works(model), works, "{model}");
         }
         let alone = Gateway::standalone(vec![], None).expect("gw");
