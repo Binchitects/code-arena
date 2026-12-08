@@ -944,16 +944,25 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(millis).unwrap_or(0)
 }
 
+/// The thinking level as the usage log says it. A level can be typed by hand (`/thinking <words>`): only the known
+/// ones are written down.
+fn think_word(thinking: &Thinking) -> Option<&str> {
+    match thinking {
+        Thinking::Default => None,
+        Thinking::Off => Some("off"),
+        Thinking::Level(l) => Some(match l.as_str() {
+            "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => l,
+            _ => "other",
+        }),
+    }
+}
+
 /// One line of the usage log: the request's counts, as one write (requests that run at once each append whole).
 fn usage_line(request: &Request, body: &Value, c: &Completion, said: Said, taken: &Taken, time_ms: u64) -> String {
     let u = c.usage;
     let system: usize = request.messages.iter().filter(|m| m.role == Role::System).map(|m| m.content.len()).sum();
     let tools: Vec<Value> = request.tools.iter().map(crate::ToolDef::to_wire).collect();
-    let think = match &request.thinking {
-        Thinking::Default => None,
-        Thinking::Off => Some("off"),
-        Thinking::Level(l) => Some(l.as_str()),
-    };
+    let think = think_word(&request.thinking);
     let line = serde_json::json!({
         "time": time_ms,
         "model": request.model,
@@ -1293,6 +1302,8 @@ mod tests {
         assert_eq!((l["what"].as_str(), l["session"].as_str()), (Some("turn"), Some("s-1")));
         assert!(l["agent"].is_null() && l["think"].is_null() && l["choice"].is_null(), "{l}");
         assert_eq!((lines[1]["think"].as_str(), lines[1]["choice"].as_str()), (Some("off"), Some("none")));
+        assert_eq!(think_word(&Thinking::parse("my own words")), Some("other"));
+        assert_eq!(think_word(&Thinking::parse("high")), Some("high"));
         assert!(lines[2]["what"].is_null(), "{}", lines[2]);
         assert_eq!(lines[2]["agent"].as_str(), Some("sub-7"));
         assert_eq!((l["reread"].as_u64(), l["thought_chars"].as_u64()), (Some(132), Some(0)));
