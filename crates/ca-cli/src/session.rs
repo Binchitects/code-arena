@@ -2592,7 +2592,9 @@ mod tests {
             model: "m".into(),
             thinking: Thinking::Default,
             max_tokens: None,
-            tools: ca_tools::builtin(),
+            // Without the VM tools, which are there only where a hypervisor is: the small windows of these tests are
+            // sized for the same tools on every machine.
+            tools: ca_tools::builtin().into_iter().filter(|t| !VM_TOOLS.contains(&t.def().name.as_str())).collect(),
             deferred: vec![],
             joins: None,
             ctx: Context::new(Arc::new(ws), None, Duration::from_secs(30)),

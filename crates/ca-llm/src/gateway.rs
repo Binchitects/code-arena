@@ -1373,9 +1373,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_connection_is_waited_for_until_the_time_is_up_and_says_so() {
-        // A port nothing listens on.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
-        let (mut g, slept) = unwaiting(&format!("http://127.0.0.1:{port}"));
+        // A port nothing listens on. Not one bound and let go: a test's server running beside this one may take it.
+        let (mut g, slept) = unwaiting("http://127.0.0.1:9");
         g.outage_wait = Duration::from_secs(600);
         let mut sink = Collect::default();
         let e = g.complete(&ask(), &mut sink).await.expect_err("never back").to_string();
