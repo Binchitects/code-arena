@@ -1173,19 +1173,21 @@ impl Agent {
         })
     }
 
-    /// The characters of the recent part a compaction keeps whole, with `stays` tokens of the history kept before
-    /// the summary. In a small window, no more than leaves the request at [`COMPACTED_TO`] percent of the threshold
-    /// with the prefix, the longest summary, the plan that goes with it and the opening notes said again after it.
-    fn tail_chars(&self, stays: u64) -> usize {
+    /// The characters of the recent part a compaction keeps whole, where the history before `stay` is kept before the
+    /// summary. In a small window, no more than leaves the request at [`COMPACTED_TO`] percent of the threshold with
+    /// the prefix, what stays, the longest summary, the plan that goes with it and the opening notes said again
+    /// after it.
+    fn tail_chars(&self, stay: usize) -> usize {
         let b = self.budgets();
         let mut kept = b.kept;
         if self.window.size < HEADROOM_UNDER {
-            // The summary note's heading too.
+            let stay = &self.history[..stay.min(self.history.len())];
             let beside = self.prefix_tokens()
-                + stays
+                + self.window.tokens(stay.iter().map(context::message_chars).sum())
                 + b.summary
+                // The summary note's heading too.
                 + self.window.tokens(self.plan_text().len() + 120)
-                + self.window.tokens(self.opening_chars());
+                + self.window.tokens(self.opening_chars(stay));
             kept = kept.min(self.compacted_to().saturating_sub(beside));
         }
         (kept as f64 * self.window.chars_per_token) as usize
@@ -1472,10 +1474,7 @@ impl Agent {
                 return Ok(earlier);
             }
             let from = (0..self.history.len()).rev().find(|&i| self.is_persons(i)).unwrap_or(0);
-            // The opening notes are counted apart, wherever they stand.
-            let before = (0..self.history.len().min(from + 1)).filter(|&i| !self.is_opening(i));
-            let stays = self.window.tokens(before.map(|i| context::message_chars(&self.history[i])).sum());
-            let steps_chars = self.tail_chars(stays);
+            let steps_chars = self.tail_chars(from + 1);
             // A summary just made rewrote the history: what was sent no longer stands at the same places.
             let sent = sent.filter(|_| earlier.is_none());
             return Ok(self.compact_steps(events, from, steps_chars, force, sent).await?.or(earlier));
@@ -2341,9 +2340,10 @@ impl Agent {
         (self.window.size as f64 * self.window.chars_per_token) as usize * OPENING_PERCENT / 100
     }
 
-    /// The characters the opening notes take once said again.
-    fn opening_chars(&self) -> usize {
-        self.opening.iter().map(|n| n.chars().count()).sum::<usize>().min(self.opening_cap())
+    /// The characters the opening notes take once said again: those not among `standing`, which are not said again.
+    fn opening_chars(&self, standing: &[Message]) -> usize {
+        let again = self.opening.iter().filter(|&n| !standing.iter().any(|m| &m.content == n));
+        again.map(|n| n.chars().count()).sum::<usize>().min(self.opening_cap())
     }
 
     /// The opening notes that a compaction took out, said again after its summary (`kept` follows them). Where they
