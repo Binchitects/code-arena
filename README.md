@@ -21,6 +21,28 @@ The quality gate (`scripts/quality/gate.py`) runs Code Arena as a person would, 
 for each run, and judges the repository afterwards. **T10** is ten small bug fixes. **R6** is six long tasks run
 with the context window forced to 16,384 or 32,768 tokens, so the session must compact and still finish.
 
+### v1.1.0
+
+Measured on 2026-12-08 against a self-hosted `Qwen3.8-27B-UD-Q4_K_XL`, one run of each task.
+
+| Suite | Passed | Median prompt tokens per task | Median time per task |
+|---|---|---|---|
+| T10 | 10 of 10 | 78,354 | 294 s |
+| R6 at 16K | 6 of 6 | 115,706 | 1,975 s |
+| R6 at 32K | 1 of 1 (one task of six) | 105,360 | 1,199 s |
+
+What these numbers do not show:
+
+- One run of each task is little evidence. The t11 suite was not run.
+- The runs were made with a build from before the last fixes to the native IDE's windows, which do not alter what is sent to the model.
+- The time limits were three (T10) and five (R6) times the gate's own.
+- No other harness has been run on the same model and tasks, so these numbers do not compare Code Arena with any.
+
+### Earlier: v0.9.0 and v1.0.0
+
+These were measured with the gate as it was before 1.1.0. It now gives each run a home of its own and counts runs
+lost to the model server apart, so they **do not compare** with the numbers above.
+
 Measured on 2026-12-07 against a self-hosted `Qwen3.8-27B-UD-Q4_K_XL`. A run that hits its time limit counts as
 failed, even when the files it left were right.
 
@@ -35,11 +57,9 @@ failed, even when the files it left were right.
 What these numbers do not show:
 
 - **v1.0.0 is worse at a 16K window.** It keeps to the window, where v0.9.0 ran past it, and compacts after nearly
-  every step. This is open.
+  every step. This was open at 1.0.0.
 - Both builds ran at the same time against one model server, so the times are higher than for one session alone.
 - The runs are few, and some were cut short. The t11 suite has no valid result yet.
-- They were measured with the gate as it was before 1.1.0. It now gives each run a home of its own and counts runs
-  lost to the model server apart, so these numbers do not compare with new ones.
 - No other harness has been run on the same model and tasks, so these numbers do not compare Code Arena with any.
 
 To run it (needs a signed-in Code Arena and takes hours on a small server):

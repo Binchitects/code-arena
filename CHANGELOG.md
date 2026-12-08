@@ -50,7 +50,17 @@ Small context windows and long unattended runs: summaries with room to finish, c
 
 - Two segmentation faults of 0.9.0 seen on Linux under Wayland with an NVIDIA GPU are not explained and not fixed in this release.
 
-The live gate results are added before this version is tagged.
+- At a 32,768 window only one of the six long tasks of the quality gate was run, and the t11 suite was not run.
+
+### Live quality gate
+
+Measured on 2026-12-08 against a self-hosted `Qwen3.8-27B-UD-Q4_K_XL`, one run of each task: all 17 passed.
+
+- R6 at a 16,384 window: 6 of 6 tasks passed, with 9 compactions between them.
+- R6 at a 32,768 window: 1 of 1 passed (`r6-rare-tool`, which needed no compaction there).
+- T10: 10 of 10 passed.
+
+The runs were made with the build of commit `411a133d`. The changes after it do not alter what is sent to the model: they are tests, fixes for the native windows and the version number. One run of each task is little evidence, and the time limits were three (T10) and five (R6) times the gate's own.
 
 ## v1.0.0 (2026-12-07)
 
