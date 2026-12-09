@@ -47,6 +47,18 @@ Less time lost to the model server re-reading and to answers nobody waits for, a
 - `grep` no longer searches those files, and says how many it left out. Commands, `run_code` and the `git` tool are not changed by this: they can still show them. `edit_file` no longer quotes their nearest lines when its text is not found. Every `.pem` and `.key` file counts, public certificates too.
 - `@files` that you did not write are no longer attached: those in a sub-agent's task the model wrote, in a goal check the agent wrote down, in a check's result, in the note that a job ended, and in what Code Arena writes around your words in a plan's review. The model reads them with `read_file`. Those you write in a goal, its `--check` or `--when`, a plan's review, a loop or a background task still are.
 
+### Live quality gate
+
+Measured on 2026-12-09 against a self-hosted `Qwen3.8-27B-UD-Q4_K_XL`, one run of each task. A shortened gate: 6 runs, all passed.
+
+- R6 at a 16,384 window: 3 of 3 tasks run passed (`r6-error-early`, `r6-rare-tool`, `r6-skill`). `r6-fanout`, the other R6 tasks and the 32,768 window were not run.
+- T10: 3 of 3 tasks run passed (of 10).
+- Summaries: 4 of 5 re-read 138 to 170 tokens, where the same kind of request re-read 12,319 before this release, and none of the 5 came with thinking text. The fifth re-read everything because a tool was loaded just before it, which changes the start of the request. One of the 5 was far shorter than any seen before (44 tokens); the run went on without redoing work and passed.
+- No speed gain over whole runs is claimed: one run of each task varies too much to show one.
+- Skip thinking and sub-agents had no live run on this release.
+
+The runs were made with the build of commit `65f0bc95`; the one change after it is a test.
+
 ## v1.1.0 (2026-12-08)
 
 Small context windows and long unattended runs: summaries with room to finish, compactions that leave room, fewer tools sent where the window is small, runs that wait out a gateway outage, and several ways the window could close on its own are gone.

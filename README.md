@@ -21,6 +21,18 @@ The quality gate (`scripts/quality/gate.py`) runs Code Arena as a person would, 
 for each run, and judges the repository afterwards. **T10** is ten small bug fixes. **R6** is six long tasks run
 with the context window forced to 16,384 or 32,768 tokens, so the session must compact and still finish.
 
+### v1.2.0
+
+Measured on 2026-12-09 against a self-hosted `Qwen3.8-27B-UD-Q4_K_XL`, one run of each task. This gate was shortened.
+
+| Suite | Passed | Median prompt tokens per task | Median time per task |
+|---|---|---|---|
+| T10 | 3 of 3 (three tasks of ten) | 96,230 | 224 s |
+| R6 at 16K | 3 of 3 (three tasks of six) | 125,967 | 1,296 s |
+
+These do not compare with the table below, which covers more tasks. The [changelog](CHANGELOG.md) says what the
+summaries re-read, which is what this release changed.
+
 ### v1.1.0
 
 Measured on 2026-12-08 against a self-hosted `Qwen3.8-27B-UD-Q4_K_XL`, one run of each task.
