@@ -12,6 +12,7 @@ pub mod keep_plan;
 pub mod library;
 pub mod mend;
 pub mod mentions;
+pub mod validate;
 pub mod output_style;
 pub mod policy;
 pub mod repeats;

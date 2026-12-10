@@ -297,6 +297,24 @@ pub async fn doctor_to(app: &App, ui: Ui, say: &mut (dyn FnMut(String) + Send)) 
     say(format!("  settings  {}", app.paths.config.display()));
     say(format!("  data      {}", app.paths.data.display()));
     say(format!("  edition   {}", app.edition().name()));
+    if let Ok(root) = std::env::current_dir() {
+        let sources = crate::session::library_sources(app, &root);
+        let mut r = ca_agent::validate::check(&sources, &[]);
+        for name in ["ARENA.md", "AGENTS.md", "CLAUDE.md"] {
+            ca_agent::validate::instruction_file(&root.join(name), &mut r);
+        }
+        say(format!("\n{}", ui.bold("This folder's set-up (skills, sub-agents, commands, instructions)")));
+        for line in r.text().lines() {
+            let line = if line.starts_with("error") {
+                ui.red(line)
+            } else if line.starts_with("warning") {
+                ui.yellow(line)
+            } else {
+                line.to_string()
+            };
+            say(format!("  {line}"));
+        }
+    }
     let c = &app.connection;
     let providers = app.providers();
     if !providers.is_empty() {
