@@ -154,7 +154,7 @@ impl Approver for KeyApprover {
         let keys = if q.always.is_some() { "[y]es  [n]o  [a]lways for this session" } else { "[y]es  [n]o" };
         ui::out(&format!(
             "\x07{} {}{laya}\n  {}  ",
-            self.ui.yellow(&format!("Allow {}?", q.tool)),
+            self.ui.accent(&format!("Allow {}?", q.tool)),
             self.ui.dim(&shown),
             self.ui.bold(keys)
         ));
@@ -296,9 +296,10 @@ pub async fn run(app: &mut App, args: ChatArgs) -> anyhow::Result<i32> {
     let hist = InputHistory::new(&app.paths.data, p.agent.ctx.workspace.cwd());
     let mut ed = Editor::new(hist.load());
 
+    let dot = ui.dim("·");
     ui.say(&format!(
-        "{} {} {} · {} · {} · {}",
-        ui.bold(ca_core::PRODUCT),
+        "{} {} {} {dot} {} {dot} {} {dot} {}",
+        ui.accent(ca_core::PRODUCT),
         ca_core::VERSION,
         ui.dim(app.edition().name()),
         p.agent.model,

@@ -107,6 +107,10 @@ impl Ui {
     pub fn yellow(&self, text: &str) -> String {
         self.paint("33", text)
     }
+    /// The accent: bold cyan, for the name and the marks that lead the eye (plain text without colours).
+    pub fn accent(&self, text: &str) -> String {
+        self.paint("1;36", text)
+    }
 
     /// A line of progress on stderr (or to the capture this `Ui` belongs to; nowhere once that capture is gone).
     pub fn say(&self, text: &str) {
