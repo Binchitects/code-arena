@@ -116,12 +116,8 @@ impl Router {
     /// The route a request takes: a request after tool results takes `followup` where there is one, else its kind's.
     pub fn for_request(&self, request: &Request) -> Option<&Route> {
         let kind = kind_of(request)?;
-        if kind == "turn" && request.after_tools {
-            if let Some(r) = self.routes.get("followup") {
-                return Some(r);
-            }
-        }
-        self.routes.get(kind)
+        let followup = (kind == "turn" && request.after_tools).then(|| self.routes.get("followup")).flatten();
+        followup.or_else(|| self.routes.get(kind))
     }
 }
 
@@ -256,9 +252,9 @@ mod tests {
 
     #[test]
     fn a_wrong_route_says_what_is_wrong() {
-        let e = Router::parse(&json!({"sumary": {}})).unwrap_err();
+        let e = Router::parse(&json!({"sumary": {}})).expect_err("a wrong route");
         assert!(e.contains("no kind \"sumary\"") && e.contains("summary"), "{e}");
-        let e = Router::parse(&json!({"summary": {"modle": "x"}})).unwrap_err();
+        let e = Router::parse(&json!({"summary": {"modle": "x"}})).expect_err("a wrong route");
         assert!(e.contains("no part \"modle\""), "{e}");
         assert!(Router::parse(&json!({"summary": {"model": 3}})).is_err());
         assert!(Router::parse(&json!({"summary": {"fallback": "x"}})).is_err());
@@ -285,9 +281,9 @@ mod tests {
             panic!("a set");
         };
         assert_eq!(r.describe(), "model small, thinking off, then a, b");
-        assert!(command("sumary off").unwrap_err().contains("no kind"));
-        assert!(command("summary").unwrap_err().contains("needs"));
-        assert!(command("summary model=").unwrap_err().contains("say model="));
+        assert!(command("sumary off").expect_err("a wrong route").contains("no kind"));
+        assert!(command("summary").expect_err("a wrong route").contains("needs"));
+        assert!(command("summary model=").expect_err("a wrong route").contains("say model="));
         assert!(show(&Router::default()).starts_with("No routes"));
         let mut r = Router::default();
         r.set("memory", Some(Route { thinking: Some(Thinking::Off), ..Default::default() }));

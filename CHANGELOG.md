@@ -15,6 +15,21 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v1.3.0 (unreleased)
+
+A model router that can turn thinking off for the steps that do not need it, a check of a folder's skills and agents, a smoother streamed answer in the web chat, and a revised look in the web page, the native window and the terminal.
+
+### :rocket: Epics and highlights
+
+- **Model routing.** The new `agent.routes` setting says, for a kind of request, which model answers it, how much it thinks and which models are asked when it fails. The kinds are `turn` (a step's first request), `followup` (a step after tool results), `wrapup`, `summary`, `second-reading`, `memory` and `commits`. A kind with no route is asked as before, so nothing changes until you write one. `/route` shows and changes them for one session (`/route followup thinking=off`, `/route summary model=small fallback=big`, `/route off`). A failure that is the model's (not there, the server away, a stall) is followed by the next model of the fallback list; a bad key, a window that is too small or a limit is not asked again of another model. On the measured server (Qwen3-4B, a six-file read turn, five runs each) a `followup` route with thinking off took the median from 17 s to 11 s: the first step of a turn still thinks. The IDE page lists `/route` but does not run it yet.
+- **A new look.** The web page has a design layer (tokens, hover, press and focus states, motion that respects reduced-motion, lifted overlays, a segmented mode switch), the native window has its own look (`widgets/look.rs`), and the terminal chat has an accent colour. The native window has not been seen on a screen by the people who changed it.
+
+### :sparkles: New features & Enhancements
+
+- `code-arena doctor` checks the folder's skills, sub-agents, commands and instruction files the way the loader reads them, and says what the loader would drop without a word: a skill with no description, a name already taken, a file past 200 kB, a sub-agent that is never chosen. It also measures the characters that are in every request and warns past 6,000 (after harness2's validator, Google Research).
+- The web chat joins the words of a streamed answer into one update per frame. On the local server the page made 0.19 DOM updates per answer character, against 0.43 before (two different answers: an indication, not a controlled test). The terminal and the native window already did not need it.
+- `crates/ca-agent/tests/speed.rs` times the agent loop with a model that answers at once: about 1 ms a request, flat as the history grows to 120 steps.
+
 ## v1.2.0 (2026-12-09)
 
 Less time lost to the model server re-reading and to answers nobody waits for, and a usage log that says where the time goes. Reading a file that holds secrets now asks first.

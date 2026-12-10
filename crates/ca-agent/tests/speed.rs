@@ -7,14 +7,18 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use ca_agent::policy::Mode;
 use ca_agent::Window;
+use ca_agent::policy::Mode;
 use common::*;
 use serde_json::json;
 
 /// A turn of `steps` steps: each one a call of `tool`, then an answer; the model answers at once. Gives the
 /// milliseconds the whole turn took and how many requests were sent.
-async fn turn_of(steps: usize, files: usize, calls: impl Fn(usize) -> (String, serde_json::Value)) -> (Duration, usize) {
+async fn turn_of(
+    steps: usize,
+    files: usize,
+    calls: impl Fn(usize) -> (String, serde_json::Value),
+) -> (Duration, usize) {
     let dir = tempfile::tempdir().expect("temp");
     for i in 0..files {
         let body: String = (0..120).map(|l| format!("fn f{i}_{l}() -> usize {{ {l} }}\n")).collect();
@@ -45,7 +49,11 @@ async fn turn_of(steps: usize, files: usize, calls: impl Fn(usize) -> (String, s
 
 fn per_step(label: &str, took: Duration, requests: usize) -> f64 {
     let ms = took.as_secs_f64() * 1000.0 / requests as f64;
-    println!("SPEED {label:<44} {:>8.1} ms total {:>7.2} ms per request ({requests} requests)", took.as_secs_f64() * 1000.0, ms);
+    println!(
+        "SPEED {label:<44} {:>8.1} ms total {:>7.2} ms per request ({requests} requests)",
+        took.as_secs_f64() * 1000.0,
+        ms
+    );
     ms
 }
 

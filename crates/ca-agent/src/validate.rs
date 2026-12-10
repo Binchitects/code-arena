@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::library::{front_matter, Library, Source};
+use crate::library::{Library, Source, front_matter};
 
 /// The most characters of always-on text before it is said to be too much: the skills' lines, the sub-agents' lines
 /// and the commands' lines each (what the loader puts in every request), and one instruction file.
@@ -98,7 +98,8 @@ pub fn check(sources: &[Source], tools: &[String]) -> Report {
     // The skills' note, as the model reads it: a line for each of the project's and the person's.
     let skills_note = lib.skills_note().unwrap_or_default();
     r.always_on.insert("skills", skills_note.chars().count());
-    let agents_note: usize = lib.agents.iter().map(|a| a.name.len() + a.description.lines().next().unwrap_or("").len() + 6).sum();
+    let agents_note: usize =
+        lib.agents.iter().map(|a| a.name.len() + a.description.lines().next().unwrap_or("").len() + 6).sum();
     r.always_on.insert("sub-agents", agents_note);
 
     let mut names: BTreeMap<String, PathBuf> = BTreeMap::new();
@@ -170,14 +171,14 @@ fn skills_of(src: &Source, r: &mut Report, names: &mut BTreeMap<String, PathBuf>
             }),
             _ => {}
         }
-        if let Some(n) = fm.get("name") {
-            if n != &folder {
-                r.findings.push(Finding {
-                    level: Level::Warning,
-                    path: file.clone(),
-                    what: format!("named \"{n}\" in its front matter but kept in the folder \"{folder}\": it is loaded as \"{n}\""),
-                });
-            }
+        if let Some(n) = fm.get("name").filter(|n| **n != folder) {
+            r.findings.push(Finding {
+                level: Level::Warning,
+                path: file.clone(),
+                what: format!(
+                    "named \"{n}\" in its front matter but kept in the folder \"{folder}\": it is loaded as \"{n}\""
+                ),
+            });
         }
         if !crate::library::good_skill_name(&name) {
             r.findings.push(Finding {
@@ -187,7 +188,11 @@ fn skills_of(src: &Source, r: &mut Report, names: &mut BTreeMap<String, PathBuf>
             });
         }
         if body.trim().is_empty() {
-            r.findings.push(Finding { level: Level::Warning, path: file.clone(), what: "no instructions after the front matter".into() });
+            r.findings.push(Finding {
+                level: Level::Warning,
+                path: file.clone(),
+                what: "no instructions after the front matter".into(),
+            });
         }
         match names.get(&name) {
             Some(first) => r.findings.push(Finding {
@@ -219,19 +224,20 @@ fn agents_of(src: &Source, r: &mut Report, tools: &[String]) {
             });
         }
         if body.trim().is_empty() {
-            r.findings.push(Finding { level: Level::Error, path: file.clone(), what: "no instructions after the front matter".into() });
+            r.findings.push(Finding {
+                level: Level::Error,
+                path: file.clone(),
+                what: "no instructions after the front matter".into(),
+            });
         }
-        if !tools.is_empty() {
-            if let Some(list) = fm.get("tools") {
-                for t in list.split(',').map(str::trim).filter(|t| !t.is_empty()) {
-                    if !tools.iter().any(|k| k.eq_ignore_ascii_case(t)) {
-                        r.findings.push(Finding {
-                            level: Level::Warning,
-                            path: file.clone(),
-                            what: format!("lists the tool \"{t}\", which is not one of Code Arena's: it is ignored"),
-                        });
-                    }
-                }
+        let listed = fm.get("tools").filter(|_| !tools.is_empty());
+        for t in listed.iter().flat_map(|l| l.split(',')).map(str::trim).filter(|t| !t.is_empty()) {
+            if !tools.iter().any(|k| k.eq_ignore_ascii_case(t)) {
+                r.findings.push(Finding {
+                    level: Level::Warning,
+                    path: file.clone(),
+                    what: format!("lists the tool \"{t}\", which is not one of Code Arena's: it is ignored"),
+                });
             }
         }
     }
@@ -247,7 +253,11 @@ fn commands_of(src: &Source, r: &mut Report) {
         let Some(text) = read(&file, r) else { continue };
         let (_, body) = front_matter(&text);
         if body.trim().is_empty() {
-            r.findings.push(Finding { level: Level::Error, path: file, what: "a command with no prompt after the front matter".into() });
+            r.findings.push(Finding {
+                level: Level::Error,
+                path: file,
+                what: "a command with no prompt after the front matter".into(),
+            });
         }
     }
 }
@@ -290,7 +300,11 @@ mod tests {
     fn a_sound_set_up_has_nothing_wrong() {
         let d = tempfile::tempdir().expect("dir");
         write(d.path(), "skills/ship/SKILL.md", "---\nname: ship\ndescription: When to ship a release\n---\nSteps.\n");
-        write(d.path(), "agents/review.md", "---\nname: review\ndescription: Reviews a change\ntools: read_file, grep\n---\nLook.\n");
+        write(
+            d.path(),
+            "agents/review.md",
+            "---\nname: review\ndescription: Reviews a change\ntools: read_file, grep\n---\nLook.\n",
+        );
         write(d.path(), "commands/fix.md", "---\ndescription: Fix it\n---\nFix $ARGUMENTS\n");
         let r = check(&src(d.path()), &["read_file".into(), "grep".into()]);
         assert_eq!(what(&r), Vec::<String>::new());

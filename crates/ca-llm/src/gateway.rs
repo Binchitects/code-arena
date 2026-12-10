@@ -2251,7 +2251,9 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/v1/chat/completions"))
-            .and(body_partial_json(serde_json::json!({"model": "small", "chat_template_kwargs": {"enable_thinking": false}})))
+            .and(body_partial_json(
+                serde_json::json!({"model": "small", "chat_template_kwargs": {"enable_thinking": false}}),
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_string(one_word("routed")))
             .mount(&server)
             .await;
@@ -2262,7 +2264,12 @@ mod tests {
             .mount(&server)
             .await;
         let g = routed(&server, serde_json::json!({"summary": {"model": "small", "thinking": "off"}}));
-        let ask = |what| Request { model: "big".into(), messages: vec![Message::user("x")], what: Some(what), ..Default::default() };
+        let ask = |what| Request {
+            model: "big".into(),
+            messages: vec![Message::user("x")],
+            what: Some(what),
+            ..Default::default()
+        };
         assert_eq!(g.complete(&ask("summary"), &mut Quiet).await.expect("summary").message.content, "routed");
         assert_eq!(g.complete(&ask("turn"), &mut Quiet).await.expect("turn").message.content, "as the session has it");
     }
@@ -2308,7 +2315,11 @@ mod tests {
         let mut sink = Collect::default();
         let done = g.complete(&req, &mut sink).await.expect("the second answers");
         assert_eq!(done.message.content, "from the second");
-        assert!(sink.notices.iter().any(|n| n.contains("down failed") && n.contains("asking up")), "{:?}", sink.notices);
+        assert!(
+            sink.notices.iter().any(|n| n.contains("down failed") && n.contains("asking up")),
+            "{:?}",
+            sink.notices
+        );
     }
 
     #[tokio::test]
