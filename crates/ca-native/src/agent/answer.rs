@@ -26,6 +26,7 @@ use super::slots::{self, ItemSlot};
 use crate::icons::icon;
 use crate::model::{Answer, Item, Kind, Thought, Usage};
 use crate::state::{Send, Ui};
+use crate::widgets::look;
 use crate::widgets::tip::tooltip;
 
 pub(super) fn view(ui: Ui, answer: Answer, send: Send) -> impl IntoView {
@@ -474,7 +475,7 @@ fn thinking(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
                 .padding_horiz(8.0)
                 .padding_vert(1.0)
                 .border(1.0)
-                .border_radius(10.0)
+                .border_radius(look::R_XL)
                 .border_color(c.widget_border)
                 .color(c.fg)
                 .cursor(CursorStyle::Pointer)

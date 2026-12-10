@@ -200,19 +200,17 @@ pub fn hide() {
 
 /// VS Code's hover: its widget's colours, a 1 px border, a small padding and 12 px text.
 fn look(s: Style, c: &Colors) -> Style {
-    s.border(1.0)
+    let s = s
+        .border(1.0)
         .border_color(c.hover_border)
-        .border_radius(3.0)
-        .padding_horiz(8.0)
-        .padding_vert(4.0)
+        .border_radius(super::look::R_MD)
+        .padding_horiz(9.0)
+        .padding_vert(5.0)
         .background(c.hover_bg)
         .color(c.hover_fg)
         .font_family(super::UI_FONT.clone())
-        .font_size(12.0)
-        .box_shadow_blur(8.0)
-        .box_shadow_h_offset(0.0)
-        .box_shadow_v_offset(2.0)
-        .box_shadow_color(c.shadow)
+        .font_size(12.0);
+    super::look::lift(s, c, super::look::Lift::Low)
 }
 
 /// The children of `id` laid out, the rectangle they cover returned (Floem's own way, which it keeps to itself).

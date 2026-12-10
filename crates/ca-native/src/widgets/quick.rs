@@ -57,6 +57,8 @@ use floem::views::{
 use floem::{AnyView, IntoView, View, ViewId};
 use serde_json::Value;
 
+use crate::widgets::look;
+
 use crate::colors::Colors;
 use crate::icons::icon;
 use crate::keymap::TakesKeys;
@@ -808,7 +810,7 @@ fn row_view(ui: Ui, i: usize, row: Row) -> impl IntoView {
             .color(c.quick_fg)
             .apply_if(line, |s| s.border_top(1.0).border_color(c.picker_group_border));
         if selected.get() {
-            s.border_radius(3.0).background(c.quick_focus_bg).color(c.quick_focus_fg)
+            s.border_radius(look::R_SM).background(c.quick_focus_bg).color(c.quick_focus_fg)
         } else {
             s.hover(|s| s.background(c.list_hover))
         }
@@ -1019,18 +1021,17 @@ fn host_view(ui: Ui, _send: Send) -> AnyView {
         })
         .style(move |s| {
             let c = t.get();
-            s.width(WIDTH)
+            let s = s
+                .width(WIDTH)
                 .max_width((ui.window.get().0 - 20.0).max(100.0))
                 .margin_top(TOP)
                 .border(1.0)
-                .border_radius(6.0)
+                .border_radius(look::R_XL)
                 .border_color(c.quick_border)
                 .background(c.quick_bg)
                 .color(c.quick_fg)
-                .font_size(13.0)
-                .box_shadow_blur(8.0)
-                .box_shadow_spread(2.0)
-                .box_shadow_color(c.shadow)
+                .font_size(13.0);
+            look::lift(s, &c, look::Lift::Panel)
         });
     stack((
         empty()

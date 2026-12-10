@@ -24,6 +24,7 @@ use crate::state::Ui;
 
 pub mod dialog;
 pub mod form;
+pub mod look;
 pub mod popup;
 pub mod quick;
 pub mod spin;
@@ -67,18 +68,19 @@ pub static SEMIBOLD: std::sync::LazyLock<floem::text::Weight> = std::sync::LazyL
 
 pub type Theme = RwSignal<Colors>;
 
-/// A toolbar action: a 16 px codicon in a 22 px square, rounded, with VS Code's hover background.
+/// A toolbar action: a 16 px codicon in a 24 px rounded square, with the theme's hover and a firmer pressed background.
 pub fn action(t: Theme, name: &'static str, on: impl Fn() + 'static) -> impl IntoView {
     container(icon(name, 16.0)).on_click_stop(move |_| on()).style(move |s| {
         let c = t.get();
-        s.width(22.0)
-            .height(22.0)
+        s.width(24.0)
+            .height(24.0)
             .items_center()
             .justify_center()
-            .border_radius(5.0)
+            .border_radius(look::R_MD)
             .color(c.icon)
             .cursor(CursorStyle::Pointer)
             .hover(|s| s.background(c.toolbar_hover))
+            .active(|s| s.background(look::pressed(c.toolbar_hover)))
     })
 }
 
@@ -98,13 +100,15 @@ pub fn action_dim(
     });
     container(glyph).on_click_stop(move |_| on()).style(move |s| {
         let c = t.get();
-        s.width(22.0)
-            .height(22.0)
+        s.width(24.0)
+            .height(24.0)
             .items_center()
             .justify_center()
-            .border_radius(5.0)
+            .border_radius(look::R_MD)
             .cursor(CursorStyle::Pointer)
-            .apply_if(!dim(), |s| s.hover(|s| s.background(c.toolbar_hover)))
+            .apply_if(!dim(), |s| {
+                s.hover(|s| s.background(c.toolbar_hover)).active(|s| s.background(look::pressed(c.toolbar_hover)))
+            })
     })
 }
 
@@ -113,14 +117,15 @@ pub fn action_lit(t: Theme, name: impl Fn() -> &'static str + 'static, on: impl 
     let shown = floem::views::dyn_container(name, move |n| icon(n, 16.0));
     container(shown).on_click_stop(move |_| on()).style(move |s| {
         let c = t.get();
-        s.width(22.0)
-            .height(22.0)
+        s.width(24.0)
+            .height(24.0)
             .items_center()
             .justify_center()
-            .border_radius(5.0)
+            .border_radius(look::R_MD)
             .color(c.icon)
             .cursor(CursorStyle::Pointer)
             .hover(|s| s.background(c.toolbar_hover))
+            .active(|s| s.background(look::pressed(c.toolbar_hover)))
     })
 }
 
@@ -134,15 +139,16 @@ pub fn toggle(t: Theme, name: &'static str, on: RwSignal<bool>, tip: &'static st
             .items_center()
             .justify_center()
             .border(1.0)
-            .border_radius(3.0)
+            .border_radius(look::R_SM)
             .font_size(12.0)
             .cursor(CursorStyle::Pointer)
             .selectable(false)
-            // VS Code's inputOption.active* while it is on.
+            // The theme's inputOption.active* while it is on.
             .border_color(if lit { c.option_border } else { Color::TRANSPARENT })
             .background(if lit { c.option_bg } else { Color::TRANSPARENT })
             .color(if lit { c.option_fg } else { c.input_fg })
             .hover(|s| s.background(c.toolbar_hover))
+            .active(|s| s.background(look::pressed(c.toolbar_hover)))
     });
     crate::widgets::tip::tooltip(button, move || label(move || tip))
 }
@@ -156,12 +162,12 @@ pub fn button(t: Theme, text: &'static str, primary: bool, on: impl Fn() + 'stat
         } else {
             (c.button2_bg, c.button2_fg, c.button2_hover)
         };
-        // VS Code's: a 1 px button.border (Dark Modern's a faint white) and 2 px corners.
-        s.padding_horiz(13.0)
-            .padding_vert(3.0)
+        // A 1 px button.border, rounded as the other controls, a little taller than VS Code's for a surer target.
+        s.padding_horiz(14.0)
+            .padding_vert(5.0)
             .border(1.0)
             .border_color(c.button_border)
-            .border_radius(2.0)
+            .border_radius(look::R_MD)
             .font_size(13.0)
             .line_height(1.4)
             .background(bg)
@@ -169,6 +175,7 @@ pub fn button(t: Theme, text: &'static str, primary: bool, on: impl Fn() + 'stat
             .cursor(CursorStyle::Pointer)
             .selectable(false)
             .hover(|s| s.background(hover))
+            .active(|s| s.background(mix(hover, Color::rgb8(0, 0, 0), 0.18)))
     })
 }
 
@@ -220,7 +227,7 @@ pub fn bold(s: Style) -> Style {
     s.font_weight(Weight::BOLD)
 }
 
-/// A sash: the 4 px strip between two parts that resizes them, lit in `sash.hoverBorder` while it is pointed at or
+/// A sash: the 6 px strip between two parts that resizes them, lit in `sash.hoverBorder` while it is pointed at or
 /// dragged. It follows the pointer exactly: `to` gets the size the part would have, its size when the drag began
 /// and how far the pointer has gone since (across when `vertical`, else down, `sign` -1 when the part grows the
 /// other way), in the window's pixels.
@@ -255,9 +262,9 @@ pub fn sash(t: Theme, vertical: bool, sign: f64, size: RwSignal<f64>, to: impl F
         let c = t.get();
         let on = lit.get() || down.get().is_some();
         let s = if vertical {
-            s.width(4.0).height_full().margin_horiz(-2.0).cursor(CursorStyle::ColResize)
+            s.width(6.0).height_full().margin_horiz(-3.0).cursor(CursorStyle::ColResize)
         } else {
-            s.height(4.0).width_full().margin_vert(-2.0).cursor(CursorStyle::RowResize)
+            s.height(6.0).width_full().margin_vert(-3.0).cursor(CursorStyle::RowResize)
         };
         s.z_index(10).background(if on { c.sash } else { Color::TRANSPARENT })
     })

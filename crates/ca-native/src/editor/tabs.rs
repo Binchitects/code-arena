@@ -36,7 +36,7 @@ use crate::commands::{self, command};
 use crate::icons::icon;
 use crate::menus::{self, Menu, item};
 use crate::state::{Send, Tab, Ui};
-use crate::widgets::{action, button, popup, toast};
+use crate::widgets::{action, button, look, popup, toast};
 
 /// The tabs' own state: each group's preview, the pinned tabs, the files asked for as previews, the tabs to close
 /// once saved, the tab dragged.
@@ -545,13 +545,14 @@ pub(super) fn tabs(ui: Ui, group: Shown) -> impl IntoView {
             })
             .style(move |s| {
                 let c = t.get();
-                s.width(22.0)
-                    .height(22.0)
+                s.width(24.0)
+                    .height(24.0)
                     .items_center()
                     .justify_center()
-                    .border_radius(5.0)
+                    .border_radius(look::R_MD)
                     .cursor(CursorStyle::Pointer)
                     .hover(|s| s.background(c.toolbar_hover))
+                    .active(|s| s.background(look::pressed(c.toolbar_hover)))
             }),
         ))
         .style(move |s| s.gap(2.0).padding_horiz(8.0).items_center().apply_if(empty(), |s| s.hide())),
@@ -946,17 +947,16 @@ fn question(ui: Ui) -> impl IntoView {
     .on_click_stop(|_| {})
     .style(move |s| {
         let c = t.get();
-        s.width(440.0)
+        let s = s
+            .width(440.0)
             .max_width_pct(90.0)
             .padding(20.0)
             .border(1.0)
-            .border_radius(6.0)
+            .border_radius(look::R_XL)
             .border_color(c.widget_border)
             .background(c.widget)
-            .color(c.fg)
-            .box_shadow_blur(16.0)
-            .box_shadow_v_offset(4.0)
-            .box_shadow_color(c.shadow)
+            .color(c.fg);
+        look::lift(s, &c, look::Lift::Panel)
     });
     let cancel = move || ui.closing.set(None);
     let over = container(dialog);

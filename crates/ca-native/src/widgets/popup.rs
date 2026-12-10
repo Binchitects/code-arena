@@ -36,7 +36,7 @@ use serde_json::Value;
 use crate::icons::icon;
 use crate::menus::{Menu, Row};
 use crate::state::{Send, Ui};
-use crate::widgets::{Keep, cover, mix, solid, text_width, window_size};
+use crate::widgets::{Keep, cover, look, mix, solid, text_width, window_size};
 
 /// What is drawn before a row's name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -525,19 +525,19 @@ fn panel(ui: Ui, state: Open, all: Rc<Vec<Item>>, level: usize, place: (f64, f64
         v_stack_from_iter(rows.into_iter().enumerate().map(|(i, item)| row(ui, state, all.clone(), level, i, item)))
             .style(move |s| {
                 let c = t.get();
-                s.absolute()
+                let s = s
+                    .absolute()
                     .inset_left(place.0)
                     .inset_top(place.1)
                     .width(place.2)
-                    .padding_vert(4.0)
+                    .padding_vert(5.0)
                     .border(1.0)
                     .border_color(c.menu_border)
-                    .border_radius(6.0)
+                    .border_radius(look::R_LG)
                     .background(c.menu_bg)
-                    .box_shadow_blur(8.0)
-                    .box_shadow_color(c.shadow)
                     .font_size(13.0)
-                    .selectable(false)
+                    .selectable(false);
+                look::lift(s, &c, look::Lift::Menu)
             });
     solid(list, keep)
 }
@@ -592,8 +592,8 @@ fn row(ui: Ui, state: Open, all: Rc<Vec<Item>>, level: usize, i: usize, item: It
             .height(ROW)
             .items_center()
             .padding_right(if opens { 4.0 } else { AFTER })
-            .border_radius(4.0)
-            .margin_horiz(4.0);
+            .border_radius(look::R_SM)
+            .margin_horiz(5.0);
         if !enabled {
             // A row that cannot be chosen: its text nearer the menu's own colour.
             s.color(mix(c.menu_fg, c.menu_bg, 0.6))

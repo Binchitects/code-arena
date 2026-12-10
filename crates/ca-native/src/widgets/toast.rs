@@ -35,7 +35,7 @@ use crate::colors::Colors;
 use crate::icons::icon;
 use crate::layers::{self, Place};
 use crate::state::{Send, Ui};
-use crate::widgets::{action, caps};
+use crate::widgets::{action, caps, look};
 
 /// The list shown or hidden, and everything in it cleared: VS Code's commands.
 pub const SHOW_LIST: &str = "notifications.showList";
@@ -399,14 +399,13 @@ fn note_view(ui: Ui, send: Send, note: Rc<Note>, listed: bool) -> impl IntoView 
             if listed {
                 st.border_top(1.0).border_color(c.notify_border)
             } else {
-                st.margin_top(8.0)
+                let st = st
+                    .margin_top(8.0)
                     .border(1.0)
                     .border_color(c.notify_outline)
-                    .border_radius(4.0)
-                    .background(c.notify_bg)
-                    .box_shadow_blur(8.0)
-                    .box_shadow_spread(2.0)
-                    .box_shadow_color(c.shadow)
+                    .border_radius(look::R_XL)
+                    .background(c.notify_bg);
+                look::lift(st, &c, look::Lift::Menu)
             }
         })
 }

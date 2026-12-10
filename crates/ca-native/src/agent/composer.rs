@@ -49,7 +49,7 @@ use crate::icons::icon;
 use crate::model::Kind;
 use crate::state::{Picker, Send, Ui};
 use crate::widgets::tip::tooltip;
-use crate::widgets::{Theme, UI_FONT, bold};
+use crate::widgets::{Theme, UI_FONT, bold, look};
 
 /// The box's text: its size and the height of a row of it.
 const FONT: usize = 13;
@@ -661,7 +661,7 @@ fn cards(ui: Ui, send: Send, at_first: impl Fn() -> bool + Copy + 'static) -> im
                 .flex_grow(1.0_f32)
                 .flex_basis(0.0)
                 .border(1.0)
-                .border_radius(8.0)
+                .border_radius(look::R_LG)
                 .border_color(c.widget_border)
                 .background(c.widget)
                 .color(c.desc)
@@ -924,7 +924,7 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
             .gap(4.0)
             .border(1.0)
             .border_color(if focused.get() { c.focus } else { c.input_border })
-            .border_radius(6.0)
+            .border_radius(look::R_LG)
             .background(c.input_bg)
             .apply_if(at_first(), |s| s.max_width(WIDEST_AT_FIRST))
     });
