@@ -472,6 +472,16 @@ pub static REMOTE_SEND_KEY: Setting = Setting {
     section: "Remote",
 };
 
+pub static ROUTES: Setting = Setting {
+    key: "agent.routes",
+    kind: Kind::Object,
+    default: "{}",
+    description: "Which model answers a kind of request, how much it thinks, and what is asked when it fails: {\"followup\": {\"thinking\": \"off\"}, \"summary\": {\"model\": \"small\", \"thinking\": \"off\", \"fallback\": [\"big\"]}}. The kinds: turn (a step's first request), followup (a step after tool results), wrapup, summary, second-reading, memory, commits. A kind with no route is asked as the session has it. /route shows and changes them for one session.",
+    scope: Scope::User,
+    env: None,
+    section: "Agent",
+};
+
 pub static OUTAGE_WAIT: Setting = Setting {
     key: "agent.outageWait",
     kind: Kind::Integer { min: 0, max: 86_400 },
@@ -657,6 +667,7 @@ pub static ALL: &[&Setting] = &[
     &CONTEXT,
     &COMPACT_AT,
     &COMPACT_TARGET,
+    &ROUTES,
     &OUTAGE_WAIT,
     &SHELL,
     &SHELL_TIMEOUT,

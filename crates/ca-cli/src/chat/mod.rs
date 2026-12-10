@@ -217,6 +217,7 @@ fn help() -> &'static str {
 /model [name]         show the models, or switch\n\
 /mode [mode]          show the mode, or switch: ask, auto-edit, plan, yolo\n\
 /thinking [level]     default, off, low, medium, high, xhigh\n\
+/route [KIND ...]     which model and thinking a kind of request takes: /route summary model=small thinking=off\n\
 /cost                 tokens spent in this session\n\
 /context              what fills the model's window, piece by piece\n\
 /compact              summarize the older part of the conversation now\n\
@@ -1024,6 +1025,21 @@ pub(crate) async fn command(
             p.agent.thinking = ca_llm::Thinking::parse(rest);
             ui.say(&format!("Thinking: {}.", if rest.is_empty() { "default" } else { rest }));
         }
+        "/route" => match ca_llm::route::command(rest) {
+            Ok(ca_llm::route::Change::Show) => ui.say(&ca_llm::route::show(&p.agent.gateway.router)),
+            Ok(ca_llm::route::Change::Set(kind, route)) => {
+                p.agent.gateway.router.set(kind, Some(route));
+                ui.say(&ca_llm::route::show(&p.agent.gateway.router));
+            }
+            Ok(ca_llm::route::Change::Clear(kind)) => {
+                match kind {
+                    Some(k) => p.agent.gateway.router.set(k, None),
+                    None => p.agent.gateway.router = Default::default(),
+                }
+                ui.say(&ca_llm::route::show(&p.agent.gateway.router));
+            }
+            Err(e) => ui.say(&ui.red(&e)),
+        },
         "/cost" => ui.say(&format!(
             "This run: {} in ({} read from the cache) · {} out.",
             ui::thousands(usage.prompt),

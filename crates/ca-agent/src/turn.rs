@@ -1000,6 +1000,8 @@ impl Agent {
             tool_choice: tool_choice.map(str::to_string),
             what: None,
             zero_thinking_budget: false,
+            after_tools: self.history.last().is_some_and(|m| m.role == ca_llm::types::Role::Tool),
+            fallback: Vec::new(),
         }
     }
 

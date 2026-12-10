@@ -5,6 +5,7 @@ mod gateway;
 pub mod limits;
 pub mod overflow;
 pub mod providers;
+pub mod route;
 mod sse;
 mod textcalls;
 pub mod types;

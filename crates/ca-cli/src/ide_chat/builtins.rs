@@ -53,6 +53,7 @@ pub const BUILTINS: &[Builtin] = &[
     b("/model", "Show the models, or switch to one"),
     b("/mode", "Show the mode, or switch: ask, auto-edit, plan, yolo"),
     b("/thinking", "Set the thinking: default, off, low, medium, high, xhigh"),
+    b("/route", "Show or set which model and thinking a kind of request takes: /route summary thinking=off"),
     b("/cost", "Show the tokens spent in this session"),
     b("/context", "Show what fills the model's window"),
     b("/compact", "Summarize the older part of the conversation now"),

@@ -142,6 +142,11 @@ pub struct Request {
     /// server's cache of the session's requests. Not a level a person can type; for Arena's gateway only (providers
     /// are not sent it).
     pub zero_thinking_budget: bool,
+    /// The request comes after tool results (a step that goes on, not the first after the person's words): the router's
+    /// `followup` kind. Never sent.
+    pub after_tools: bool,
+    /// Models asked in this order when `model` fails before anything was shown (the router's `fallback`). Never sent.
+    pub fallback: Vec<String>,
 }
 
 impl Request {
