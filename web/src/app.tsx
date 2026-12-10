@@ -473,7 +473,7 @@ function ContextPanel() {
                 {(k) => (
                   <li>
                     <span class="kind">{k.kind}</span>
-                    <span class="bar">
+                    <span class="meter">
                       <span style={{ width: `${(100 * k.tokens) / total()}%` }} />
                     </span>
                     <span class="num">{short(k.tokens)}</span>

@@ -626,14 +626,14 @@ button.small {
   margin: 4px 0;
 }
 
-.bar {
+.meter {
   height: 6px;
   background: var(--code);
   border-radius: 3px;
   overflow: hidden;
 }
 
-.bar span {
+.meter span {
   display: block;
   height: 100%;
   background: var(--accent);
@@ -1607,3 +1607,571 @@ body {
   background: var(--selection);
 }
 
+
+/* ==========================================================================
+   Design layer. Colours still come only from the theme's variables (themes.ts);
+   this layer adds what they lack: scale, motion, states, depth, accessibility.
+   ========================================================================== */
+:root {
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 10px;
+  --r-xl: 14px;
+  --dur-fast: 120ms;
+  --dur: 180ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --hover: color-mix(in srgb, var(--text) 8%, transparent);
+  --pressed: color-mix(in srgb, var(--text) 14%, transparent);
+  --ring: color-mix(in srgb, var(--accent) 45%, transparent);
+  --hairline: color-mix(in srgb, var(--line) 70%, transparent);
+  --shadow-pop: 0 16px 48px rgb(0 0 0 / 0.38), 0 2px 8px rgb(0 0 0 / 0.2);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.18);
+}
+
+:root[data-theme-kind="light"],
+:root[data-theme-kind="hcLight"] {
+  --shadow-pop: 0 16px 48px rgb(0 0 0 / 0.16), 0 2px 8px rgb(0 0 0 / 0.08);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.08);
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* The chat is for reading: a size above the workbench's 13px. */
+.agent-face {
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+/* Scrollbars: thin, quiet, and theirs only where the browser supports it. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent;
+}
+
+/* Controls: every one answers hover, press and focus. */
+button,
+select,
+input,
+textarea {
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+button {
+  border-radius: var(--r-md);
+  line-height: 1.4;
+}
+
+button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--panel) 88%, var(--text));
+}
+
+button:active:not(:disabled) {
+  background: color-mix(in srgb, var(--panel) 80%, var(--text));
+}
+
+button.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--button) 86%, white);
+  border-color: transparent;
+}
+
+button.primary:active:not(:disabled) {
+  background: color-mix(in srgb, var(--button) 88%, black);
+}
+
+button.quiet:hover:not(:disabled),
+.tree-row:hover,
+.hit:hover,
+.tab-name:hover,
+.tab-close:hover,
+.term-name:hover,
+.term-close:hover,
+.views button:hover,
+.faces button:hover:not(.on),
+.quick-list button:hover,
+.menu button:hover,
+.bar-line:hover:not(.static),
+.commands .command:hover {
+  background: var(--hover);
+}
+
+button.quiet:active:not(:disabled) {
+  background: var(--pressed);
+}
+
+button.link {
+  background: none;
+}
+
+button.link:hover:not(:disabled) {
+  background: none;
+  text-decoration-style: solid;
+}
+
+/* A focus ring on everything that takes focus, in the theme's accent: never removed without a replacement. */
+:is(button, a, select, input, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--ring);
+}
+
+.tree-row:focus-visible,
+.tab-name:focus-visible,
+.activity-item:focus-visible,
+.quick-list button:focus-visible,
+.menu button:focus-visible,
+.bar-line:focus-visible,
+.hit:focus-visible,
+.commands .command:focus-visible {
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+input,
+select {
+  border-radius: var(--r-md);
+}
+
+.search-form input:focus,
+.quick input:focus {
+  border-color: var(--accent);
+}
+
+/* The box: it lifts when it has the keyboard. */
+.box {
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-sm);
+  transition:
+    border-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
+}
+
+.box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+.box textarea:focus-visible {
+  box-shadow: none;
+  outline: none;
+}
+
+.box button {
+  border-radius: var(--r-lg);
+  padding: 6px 14px;
+  font-weight: 500;
+}
+
+.bottom {
+  background: linear-gradient(to bottom, transparent, var(--bg) 12px);
+  border-top-color: var(--hairline);
+}
+
+/* The thread: calmer bubbles, a rhythm of 8px, answers that arrive rather than appear. */
+.user {
+  border-radius: var(--r-xl) var(--r-xl) var(--r-sm) var(--r-xl);
+  border: 1px solid var(--hairline);
+}
+
+.assistant {
+  margin: 12px 0 18px;
+}
+
+.prose p {
+  margin: 0 0 10px;
+}
+
+.prose p:last-child {
+  margin-bottom: 0;
+}
+
+pre {
+  border-radius: var(--r-lg);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 4%, transparent);
+}
+
+code.inline {
+  padding: 1px 5px;
+}
+
+.empty {
+  max-width: 460px;
+  margin-inline: auto;
+}
+
+.empty h1 {
+  font-size: 26px;
+  letter-spacing: -0.015em;
+}
+
+.empty p {
+  line-height: 1.6;
+  text-wrap: balance;
+}
+
+.tools-line {
+  border-radius: var(--r-sm);
+  padding: 2px 6px 2px 2px;
+  margin-left: -2px;
+}
+
+.tools-line:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.card {
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+/* A permission question has to be seen: an accent edge and a little weight. */
+.card.ask {
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+}
+
+.notice,
+.error {
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+
+.error {
+  border-left-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  padding: 6px 10px;
+  border-radius: 0 var(--r-md) var(--r-md) 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .assistant,
+  .user,
+  .card,
+  .notice,
+  .error {
+    animation: arrive var(--dur) var(--ease) both;
+  }
+
+  .quick-back {
+    animation: fade var(--dur-fast) var(--ease) both;
+  }
+
+  .quick,
+  .menu {
+    animation: pop var(--dur) var(--ease) both;
+  }
+
+  .dot:not(.on) {
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* The slim bars above the box: one family. */
+.bar {
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+
+.bar-line {
+  min-height: 32px;
+}
+
+.progress {
+  border-radius: 999px;
+}
+
+.progress span {
+  transition: width var(--dur) var(--ease);
+}
+
+.meter span {
+  transition: width var(--dur) var(--ease);
+}
+
+/* The status line: legible, aligned, quiet. */
+.status {
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dot.on {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent);
+}
+
+.pick select {
+  border-radius: var(--r-sm);
+  padding: 2px 4px;
+}
+
+.pick select:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.ring {
+  border-radius: var(--r-sm);
+}
+
+.ring:hover {
+  background: var(--hover);
+}
+
+/* The top bar: a segmented control. */
+.top {
+  padding: 6px 12px;
+  border-bottom-color: var(--hairline);
+}
+
+.faces {
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  border-color: var(--hairline);
+}
+
+.faces button {
+  border-radius: var(--r-md);
+  padding: 3px 14px;
+}
+
+.faces button.on {
+  background: var(--bg);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Palette, theme picker and menus: lifted, with the page behind them dimmed and softened. */
+.quick-back {
+  background: rgb(0 0 0 / 0.4);
+  backdrop-filter: blur(2px);
+}
+
+.quick,
+.menu {
+  border-color: var(--hairline);
+  box-shadow: var(--shadow-pop);
+}
+
+.quick {
+  border-radius: var(--r-xl);
+}
+
+.quick input {
+  padding: 12px 16px;
+  font-size: 14px;
+}
+
+.quick-list {
+  padding: 6px;
+}
+
+.quick-list button {
+  border-radius: var(--r-md);
+  padding: 6px 10px;
+}
+
+.quick-group {
+  padding: 8px 10px 2px;
+}
+
+.menu {
+  border-radius: var(--r-lg);
+  padding: 4px;
+}
+
+.menu button {
+  border-radius: var(--r-sm);
+  padding: 5px 10px;
+}
+
+/* The workbench: quieter lines, a firmer active state. */
+.activity,
+.container.primary,
+.container.secondary,
+.container.panel,
+.tabs,
+.tab,
+.panel-bar,
+.status-row {
+  border-color: var(--hairline);
+}
+
+.activity-item {
+  transition: opacity var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
+}
+
+.activity-item:hover {
+  background: var(--hover);
+}
+
+.activity-item.on::before {
+  border-radius: 0 2px 2px 0;
+}
+
+.container-title {
+  text-transform: uppercase;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.container-tab {
+  transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+
+.container-tab.on {
+  border-bottom-width: 2px;
+}
+
+.icon-button {
+  transition: opacity var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
+}
+
+.tab {
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.tab-close {
+  opacity: 0;
+  border-radius: var(--r-sm);
+}
+
+.tab:hover .tab-close,
+.tab.active .tab-close,
+.tab-close:focus-visible {
+  opacity: 1;
+}
+
+.tree-row {
+  border-radius: var(--r-sm);
+}
+
+.tree-row.active {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* A splitter you can find: a wider hit area, a thin line that lights up. */
+.splitter.col {
+  margin: 0 -3px;
+  width: 6px;
+}
+
+.splitter.row {
+  height: 6px;
+  margin: -3px 0;
+}
+
+.splitter {
+  transition: background-color var(--dur) var(--ease) 120ms;
+}
+
+.splitter:hover,
+.splitter:active {
+  background: color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
+/* Fingers: targets of 44px where the pointer is coarse. */
+@media (pointer: coarse) {
+  button,
+  select,
+  .tree-row,
+  .activity-item {
+    min-height: 44px;
+  }
+
+  .tab-close {
+    opacity: 1;
+  }
+
+  .user-actions {
+    opacity: 1;
+  }
+}
+
+/* Narrow windows: the chat's column gives up its side padding. */
+@media (max-width: 560px) {
+  .column {
+    padding: 0 12px;
+  }
+
+  .user {
+    max-width: 94%;
+  }
+
+  .status {
+    flex-wrap: wrap;
+  }
+
+  .pick select {
+    max-width: 140px;
+  }
+}
+
+/* Reduced motion: state changes stay, movement goes. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Windows high contrast: let the system's colours and borders carry the states. */
+@media (forced-colors: active) {
+  .faces button.on,
+  .tab.active,
+  .tree-row.active,
+  .container-tab.on {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .dot {
+    forced-color-adjust: none;
+  }
+}
