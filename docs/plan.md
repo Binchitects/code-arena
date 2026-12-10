@@ -148,7 +148,14 @@ which an MIT product cannot take; Slint's licences do not fit an MIT product.
    24 px codicons; side bars with 35 px titles, 22 px section headers and 22 px rows; 35 px
    editor tabs with breadcrumbs; the panel with its tabs; a 22 px status bar), VS Code's
    colour ids for every part, its codicon font (CC BY 4.0, from Monaco), its fonts and its
-   hover, focus and selection states. Agent mode is the chat view in the secondary side bar,
+   hover, focus and selection states. *Changed (2026-12-10), by the person's choice ("I want new look
+   and feel"): the workbench's regions, colour ids and fonts stay VS Code's, but the controls take a look of
+   their own, kept in `crates/ca-native/src/widgets/look.rs` and shared with the page's design layer
+   (`web/src/style.css`): radii 4/6/8/12 px (VS Code's 2-3 px), actions 24 px (was 22), buttons 5 px
+   taller with 6 px corners, sashes with a 6 px grab (was 4), a firmer background while pressed, and
+   menus, the quick pick, toasts, tips and dialogs lifted on soft shadows. Region sizes above are as
+   before. The "checked against VS Code's own by screenshot" rule holds for the regions, not for these
+   controls.* Agent mode is the chat view in the secondary side bar,
    as VS Code's chat is. Each region is checked against VS Code's own by screenshot. Then the activity bar, the side bars, the panel, the views dragged between them,
    the layout kept per folder, VS Code's keys; the layout's rules shared with the page's.
    *Changed (2026-11-26), by the person's choice: "I want be able to move panes manually and place

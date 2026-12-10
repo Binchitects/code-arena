@@ -17,7 +17,7 @@ A new, modern and robust look and feel for Code Arena: the web IDE, the native w
 - The native window was compiled and unit-tested, but not looked at on a screen (no display here): sizes (24px actions, 6px sash, button padding) may need a visual pass.
 - Web unit tests cannot run on Node 22.22 (no TS stripping); they fail the same on untouched code.
 - Chat and workbench pages of the web IDE were not seen: they need a running code-arena backend.
-- docs/plan.md's parity checklist and the manual do not yet say which sizes changed.
+- The manual (`docs/code-arena.md`) does not say which sizes changed; docs/plan.md does (item 2 of the native window).
 
 ## Next step
 Run the native window and the web IDE against a backend, look at both themes, then adjust. Update docs/plan.md's parity checklist for the departures.
