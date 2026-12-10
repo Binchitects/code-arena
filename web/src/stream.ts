@@ -5,6 +5,7 @@ import { createStore, produce } from "solid-js/store";
 import { type Mode as CallsMode, type Tool, callOf, modeOf as callsModeOf } from "./calls";
 import { canRate, endLine, ratingOf, startedHere } from "./answer";
 import { type Item, current, fromStored, lastAnswer, rated, request } from "./thread";
+import { Deltas } from "./deltas";
 import { Asked, type Mode, modeOf } from "./mode";
 import { listedModels } from "./models";
 import { PLAN_REPLIES, planReply } from "./replies";
@@ -121,7 +122,16 @@ export function listen(f: Listener): () => void {
   return () => listeners.delete(f);
 }
 
+// The words of an answer, joined into one update per frame (see deltas.ts); with no page to draw (a test), at once.
+const words = new Deltas(
+  (kind, text) => setItems(produce((l) => void (current(l)[kind === "text" ? "text" : "reasoning"] += text))),
+  (f) => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(f) : (setTimeout(f, 0) as unknown as number)),
+  (id) => (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame(id) : clearTimeout(id)),
+);
+
 function onMessage(m: any): void {
+  // What is not a word is shown after the words that came before it.
+  if (m.type !== "text" && m.type !== "reasoning") words.flush();
   for (const f of listeners) f(m);
   switch (m.type) {
     case "state":
@@ -193,10 +203,8 @@ function onMessage(m: any): void {
       setSession({ running: true, startedAt: startedHere(m.at, m.now, Date.now()) });
       break;
     case "text":
-      setItems(produce((l) => void (current(l).text += m.delta)));
-      break;
     case "reasoning":
-      setItems(produce((l) => void (current(l).reasoning += m.delta)));
+      words.push(m.type, m.delta);
       break;
     case "tool_waiting":
     case "tool_start":
