@@ -432,6 +432,31 @@ mod tests {
     }
 
     #[test]
+    fn the_shared_parts_take_their_radii_and_shadows_from_the_look() {
+        let sources = [
+            ("dialog.rs", include_str!("dialog.rs")),
+            ("form.rs", include_str!("form.rs")),
+            ("popup.rs", include_str!("popup.rs")),
+            ("quick.rs", include_str!("quick.rs")),
+            ("tip.rs", include_str!("tip.rs")),
+            ("toast.rs", include_str!("toast.rs")),
+            ("tree.rs", include_str!("tree.rs")),
+            ("../palette.rs", include_str!("../palette.rs")),
+        ];
+        for (name, source) in sources {
+            for (at, line) in source.lines().enumerate() {
+                let radius = line.split("border_radius(").nth(1);
+                assert!(
+                    !radius.is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit())),
+                    "{name}:{}: {line}",
+                    at + 1
+                );
+                assert!(!line.contains("box_shadow_blur("), "{name}:{}: a shadow of its own: {line}", at + 1);
+            }
+        }
+    }
+
+    #[test]
     fn the_keys_that_press_a_control_stop_at_it() {
         assert!(presses(&Key::Named(NamedKey::Enter)) && presses(&Key::Named(NamedKey::Space)));
         assert!(!presses(&Key::Named(NamedKey::Escape)) && !presses(&Key::Named(NamedKey::Tab)));

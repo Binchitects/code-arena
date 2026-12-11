@@ -1,7 +1,12 @@
 //! A question asked over the window, as VS Code's dialog: what is asked, what follows from it, a box to tick, and
 //! the buttons, the first of them the one Enter takes unless another is said. It is drawn over the whole of the
 //! window it is asked in (a view may float in a window of its own), dimmed, and has the keys until it is answered:
-//! Enter takes the button lit, Tab and the arrows light another, Space ticks the box, Escape cancels.
+//! Enter takes the button lit, Tab and the arrows light another, Space ticks the box, Escape cancels. The button
+//! Enter takes at first is the one filled in the accent (or the error's colour, when it destroys), and a ring says
+//! which one is lit.
+//!
+//! The box, its words and its buttons (`panel`, `heading`, `button_look`) are also the editor's question before a
+//! tab with changes closes (`editor/tabs.rs`), so the two look and work alike.
 //!
 //! ```ignore
 //! dialog::ask("Are you sure you want to delete 'notes.txt'?")
@@ -29,14 +34,18 @@ use std::rc::Rc;
 use floem::action::remove_overlay;
 use floem::keyboard::{Key, Modifiers, NamedKey};
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith};
-use floem::style::{CursorStyle, FlexWrap, TextOverflow};
+use floem::style::{CursorStyle, FlexWrap, Style, TextOverflow};
 use floem::views::{Decorators, container, empty, h_stack, h_stack_from_iter, label, v_stack};
 use floem::{AnyView, IntoView, ViewId};
 use serde_json::Value;
 
+use crate::colors::Colors;
 use crate::icons::icon;
 use crate::state::{Send, Ui};
-use crate::widgets::{cover, solid, window_size};
+use crate::widgets::{SEMIBOLD, Theme, cover, look, mix, solid, window_size};
+
+/// The box's width, where the window has room for it.
+const WIDTH: f64 = 460.0;
 
 /// What a dialog is about: the icon before what it asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,7 +188,8 @@ impl Dialog {
         let buttons = self.drawn();
         let b = Buttons { named: buttons.len() - usize::from(self.cancel.is_some()), total: buttons.len() };
         let has_box = self.checkbox.is_some();
-        state.lit.set(Lit::Button(self.default.min(b.named.saturating_sub(1))));
+        let first = self.default.min(b.named.saturating_sub(1));
+        state.lit.set(Lit::Button(first));
         state.checked.set(self.checkbox.as_ref().is_some_and(|(_, on)| *on));
         state.back.set(self.back);
         state.done.set(Some(Rc::new(RefCell::new(Some(Box::new(done))))));
@@ -204,7 +214,7 @@ impl Dialog {
             key,
             || {},
             move |keep| {
-                container(solid(body(ui, state, self, buttons, b, size.width), keep))
+                container(solid(body(ui, state, self, buttons, b, first, size.width), keep))
                     .style(|s| s.absolute().inset(0.0).size_full().items_center().justify_center())
                     .into_any()
             },
@@ -254,7 +264,7 @@ pub enum Did {
     Answer(Option<usize>),
 }
 
-fn press_of(key: &Key, m: Modifiers) -> Option<Press> {
+pub fn press_of(key: &Key, m: Modifiers) -> Option<Press> {
     Some(match key {
         Key::Named(NamedKey::Tab) if m.contains(Modifiers::SHIFT) => Press::Before,
         Key::Named(NamedKey::Tab | NamedKey::ArrowRight | NamedKey::ArrowDown) => Press::Next,
@@ -362,25 +372,99 @@ pub fn choose(ui: Ui, button: usize) {
     answer(ui, Some(button));
 }
 
+/// A question's box: its width in a window `window` wide, the floating surface, its border and its lift.
+pub fn panel(s: Style, c: &Colors, window: f64) -> Style {
+    let s = s
+        .width(WIDTH.min(window - 40.0).max(120.0))
+        .padding(look::GAP_LG + look::GAP)
+        .border(1.0)
+        .border_color(c.widget_border)
+        .border_radius(look::R_XL)
+        .background(c.widget)
+        .color(c.fg)
+        .font_size(look::TEXT)
+        .selectable(false);
+    look::lift(s, c, look::Lift::Panel)
+}
+
+/// What is asked, in larger and heavier letters, and under it what follows from it (none: nothing). Both wrap:
+/// nothing a question says is cut short.
+pub fn heading(
+    t: Theme,
+    message: impl Fn() -> String + 'static,
+    detail: impl Fn() -> String + 'static,
+) -> impl IntoView {
+    let detail = Rc::new(detail);
+    let said = detail.clone();
+    v_stack((
+        label(message).style(|s| {
+            s.font_size(look::TEXT_LG).font_weight(*SEMIBOLD).line_height(1.4).text_overflow(TextOverflow::Wrap)
+        }),
+        label(move || said()).style(move |s| {
+            s.margin_top(look::GAP)
+                .line_height(1.5)
+                .color(t.get().desc)
+                .text_overflow(TextOverflow::Wrap)
+                .apply_if(detail().is_empty(), |s| s.hide())
+        }),
+    ))
+}
+
+/// How a button of a question is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// The one Enter takes when the question is asked: filled in the accent.
+    Default,
+    /// It takes something away for good: in the colour of an error.
+    Danger,
+    /// Any other, quiet.
+    Other,
+}
+
+/// A button of a question: the shared button's size, and a 2 px ring round the one lit, in the text's colour on a
+/// filled one (where the accent's own would not show).
+pub fn button_look(s: Style, c: &Colors, tone: Tone, lit: bool) -> Style {
+    let (bg, fg, hover) = match tone {
+        Tone::Default => (c.button_bg, c.button_fg, c.button_hover),
+        Tone::Danger => (c.danger_bg, c.danger_fg, c.danger_hover),
+        Tone::Other => (c.button2_bg, c.button2_fg, c.button2_hover),
+    };
+    s.height(look::H_LG)
+        .items_center()
+        .justify_center()
+        .padding_horiz(look::PAD_BUTTON)
+        .border(1.0)
+        .border_color(c.button_border)
+        .border_radius(look::R_MD)
+        .font_size(look::TEXT)
+        .background(bg)
+        .color(fg)
+        .cursor(CursorStyle::Pointer)
+        .selectable(false)
+        .outline(if lit { look::RING_STRONG } else { 0.0 })
+        .outline_color(if tone == Tone::Other { c.focus } else { c.fg })
+        .hover(move |s| s.background(hover))
+        .active(move |s| s.background(mix(hover, floem::peniko::Color::rgb8(0, 0, 0), 0.18)))
+}
+
+/// The row of a question's buttons, at its right.
+pub fn button_row(s: Style) -> Style {
+    s.margin_top(look::GAP_LG + look::GAP).gap(look::GAP).justify_end().flex_wrap(FlexWrap::Wrap)
+}
+
 /// The dialog's box: the icon and the question, what follows from it, the box to tick, the buttons at the right.
-fn body(ui: Ui, state: Open, d: Dialog, buttons: Vec<Button>, b: Buttons, window: f64) -> impl IntoView {
+fn body(ui: Ui, state: Open, d: Dialog, buttons: Vec<Button>, b: Buttons, first: usize, window: f64) -> impl IntoView {
     let t = ui.colors;
     let Dialog { message, detail, kind, checkbox, .. } = d;
-    let mark = |name: &'static str| icon(name, 28.0).style(|s| s.margin_right(12.0));
+    let mark = |name: &'static str| icon(name, 28.0).style(|s| s.margin_right(look::GAP_LG).flex_shrink(0.0_f32));
     let mark: AnyView = match kind {
         Kind::Question => empty().into_any(),
         Kind::Info => mark("info").style(move |s| s.color(t.get().notify_info)).into_any(),
         Kind::Warning => mark("warning").style(move |s| s.color(t.get().notify_warning)).into_any(),
         Kind::Error => mark("error").style(move |s| s.color(t.get().notify_error)).into_any(),
     };
-    let has_detail = !detail.is_empty();
-    let words = v_stack((
-        label(move || message.clone()).style(|s| s.font_size(18.0).line_height(1.25).text_overflow(TextOverflow::Wrap)),
-        label(move || detail.clone()).style(move |s| {
-            s.margin_top(10.0).line_height(1.4).text_overflow(TextOverflow::Wrap).apply_if(!has_detail, |s| s.hide())
-        }),
-    ))
-    .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0));
+    let words = heading(t, move || message.clone(), move || detail.clone())
+        .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0));
     let tick: AnyView = match checkbox {
         None => empty().into_any(),
         Some((text, _)) => h_stack((
@@ -393,13 +477,15 @@ fn body(ui: Ui, state: Open, d: Dialog, buttons: Vec<Button>, b: Buttons, window
                         .items_center()
                         .justify_center()
                         .border(1.0)
-                        .border_radius(3.0)
+                        .border_radius(look::R_SM)
                         .border_color(if lit { c.focus } else { c.checkbox_border })
+                        .outline(if lit { look::RING_STRONG } else { 0.0 })
+                        .outline_color(c.focus)
                         .background(c.checkbox_bg)
                         .color(c.checkbox_fg)
                 },
             ),
-            label(move || text.clone()).style(|s| s.margin_left(8.0)),
+            label(move || text.clone()).style(|s| s.margin_left(look::GAP)),
         ))
         .on_click_stop(move |_| {
             state.checked.update(|on| *on = !*on);
@@ -412,44 +498,24 @@ fn body(ui: Ui, state: Open, d: Dialog, buttons: Vec<Button>, b: Buttons, window
     };
     let row = h_stack_from_iter(buttons.into_iter().enumerate().map(move |(i, button)| {
         let Button { label: text, destructive } = button;
-        label(move || text.clone()).on_click_stop(move |_| answer(ui, answer_of(b, i))).style(move |s| {
-            let c = t.get();
-            let lit = state.lit.get() == Lit::Button(i);
-            // The first button is VS Code's first button; the others, and the one that cancels, its second.
-            let (bg, fg, hover) = if destructive {
-                (c.danger_bg, c.danger_fg, c.danger_hover)
-            } else if i == 0 {
-                (c.button_bg, c.button_fg, c.button_hover)
-            } else {
-                (c.button2_bg, c.button2_fg, c.button2_hover)
-            };
-            s.padding_horiz(14.0)
-                .padding_vert(4.0)
-                .border_radius(4.0)
-                .font_size(13.0)
-                .line_height(1.4)
-                .background(bg)
-                .color(fg)
-                .cursor(CursorStyle::Pointer)
-                .outline(if lit { 1.0 } else { 0.0 })
-                .outline_color(c.focus)
-                .hover(|s| s.background(hover))
-        })
+        let tone = tone_of(i, first, destructive);
+        label(move || text.clone())
+            .on_click_stop(move |_| answer(ui, answer_of(b, i)))
+            .style(move |s| button_look(s, &t.get(), tone, state.lit.get() == Lit::Button(i)))
     }))
-    .style(|s| s.margin_top(20.0).gap(8.0).justify_end().flex_wrap(FlexWrap::Wrap));
-    v_stack((h_stack((mark, words)).style(|s| s.items_start()), tick, row)).style(move |s| {
-        let c = t.get();
-        s.width(450.0_f64.min(window - 40.0).max(120.0))
-            .padding(20.0)
-            .border(1.0)
-            .border_color(c.widget_border)
-            .border_radius(6.0)
-            .background(c.widget)
-            .color(c.fg)
-            .box_shadow_blur(16.0)
-            .box_shadow_color(c.shadow)
-            .selectable(false)
-    })
+    .style(button_row);
+    v_stack((h_stack((mark, words)).style(|s| s.items_start()), tick, row)).style(move |s| panel(s, &t.get(), window))
+}
+
+/// The tone of the button at `i`, `first` being the one Enter takes when the dialog opens.
+fn tone_of(i: usize, first: usize, destructive: bool) -> Tone {
+    if destructive {
+        Tone::Danger
+    } else if i == first {
+        Tone::Default
+    } else {
+        Tone::Other
+    }
 }
 
 /// What it adds to the window's registries, once at start: nothing (a dialog is asked by the part it is of).
@@ -513,6 +579,21 @@ mod tests {
         assert_eq!(lit, Lit::Check);
         assert_eq!(press(TWO, true, &mut lit, Press::Next), Did::Nothing);
         assert_eq!(lit, Lit::Button(0));
+    }
+
+    #[test]
+    fn the_button_enter_takes_is_marked_and_the_one_lit_is_ringed() {
+        use floem::style::{Height, Outline};
+        assert_eq!(tone_of(0, 0, false), Tone::Default);
+        assert_eq!((tone_of(0, 1, false), tone_of(1, 1, false)), (Tone::Other, Tone::Default), "the default said");
+        assert_eq!(tone_of(0, 0, true), Tone::Danger);
+        let c = Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "code-arena-dark", true));
+        for tone in [Tone::Default, Tone::Danger, Tone::Other] {
+            let lit = button_look(Style::new(), &c, tone, true);
+            assert_eq!(lit.get(Outline).0.width, look::RING_STRONG);
+            assert_eq!(lit.get(Height), floem::unit::PxPctAuto::Px(look::H_LG));
+            assert_eq!(button_look(Style::new(), &c, tone, false).get(Outline).0.width, 0.0);
+        }
     }
 
     #[test]

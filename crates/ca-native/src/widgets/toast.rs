@@ -1,5 +1,6 @@
 //! What the window says in its corner, as VS Code's notifications: a toast at the bottom right (its kind's icon,
-//! what it says, its buttons, a cross), at most three at a time, each going by itself after a while; and the list
+//! what it says, its buttons, a cross), at most three at a time, each going by itself after a while; where the chat
+//! is at the right of the editor, the corner is the editor's, so the composer stays in sight. And the list
 //! of everything said, which the status bar's bell opens (Clear All, Hide). A toast that has gone from the corner
 //! stays in the list until it is cleared.
 //!
@@ -25,26 +26,29 @@ use std::time::Duration;
 
 use floem::action::exec_after;
 use floem::event::EventListener;
-use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_rw_signal};
-use floem::style::{CursorStyle, FlexWrap, TextOverflow};
+use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith};
+use floem::style::{CursorStyle, FlexWrap, Style, TextOverflow};
 use floem::views::{Decorators, container, dyn_stack, empty, h_stack, h_stack_from_iter, label, scroll, v_stack};
 use floem::{AnyView, IntoView};
 use serde_json::Value;
 
 use crate::colors::Colors;
+use crate::dock::{Dir, Node};
 use crate::icons::icon;
 use crate::layers::{self, Place};
+use crate::layout::View;
 use crate::state::{Send, Ui};
-use crate::widgets::{action, caps, look};
+use crate::widgets::{action, caps, look, pressable};
 
 /// The list shown or hidden, and everything in it cleared: VS Code's commands.
 pub const SHOW_LIST: &str = "notifications.showList";
 pub const HIDE_LIST: &str = "notifications.hideList";
 pub const CLEAR_ALL: &str = "notifications.clearAll";
 
-/// The toasts in the corner at most (VS Code's three), and their width.
+/// The toasts in the corner at most (VS Code's three), their width, and the least they are drawn in beside the chat.
 const MOST: usize = 3;
 const WIDTH: f64 = 450.0;
+const NARROW: f64 = 280.0;
 
 /// How grave what is said is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,6 +315,44 @@ fn in_corner(all: &[Rc<Note>], toasts: &[u64], open: bool) -> Vec<Rc<Note>> {
     all.iter().rev().filter(|n| toasts.contains(&n.id)).take(MOST).cloned().collect()
 }
 
+/// How much of the window's width, from its right, belongs to the part `chat` and to what is right of it: where the
+/// part is at the right of the editor, the widths of the parts from it to the window's edge; elsewhere none.
+/// `width` is a part's width as drawn (none: hidden).
+fn taken_right(n: &Node, chat: u32, width: &dyn Fn(&Node) -> f64) -> f64 {
+    let Node::Split { dir, kids, .. } = n else { return 0.0 };
+    let editor = kids.iter().position(Node::has_editor);
+    let holds = |k: &Node| {
+        let mut groups = Vec::new();
+        k.groups(&mut groups);
+        groups.contains(&chat)
+    };
+    let mine = kids.iter().position(|k| holds(k) && !k.has_editor());
+    match (dir, editor, mine) {
+        (Dir::Row, Some(e), Some(m)) if m > e && width(&kids[m]) > 0.0 => kids[m..].iter().map(width).sum(),
+        _ => kids.iter().map(|k| taken_right(k, chat, width)).sum(),
+    }
+}
+
+/// Where the toasts are across a window `window` wide of whose right `taken` is the chat's: how far from the
+/// window's right edge, and how wide at most. Left of the chat when there is room for a toast there, else in the
+/// window's corner.
+fn across(window: f64, taken: f64) -> (f64, f64) {
+    let taken = if window - taken - 16.0 >= NARROW { taken } else { 0.0 };
+    (taken + 8.0, (window - taken - 16.0).max(100.0))
+}
+
+/// What the chat takes of the window's right now (followed: the layout's, the groups hidden, the parts' sizes).
+fn chat_right(ui: Ui) -> f64 {
+    ui.drawn().with(|d| {
+        let Some(chat) = d.group_of(View::Agent) else { return 0.0 };
+        taken_right(&d.root, chat, &|part| {
+            let mut groups = Vec::new();
+            part.groups(&mut groups);
+            if groups.iter().any(|g| !ui.hidden(*g)) { ui.size(part.id()).get() } else { 0.0 }
+        })
+    })
+}
+
 /// A notification drawn, in the corner or in the list: its icon, what it says, a cross; then who says it and its
 /// buttons.
 fn note_view(ui: Ui, send: Send, note: Rc<Note>, listed: bool) -> impl IntoView {
@@ -318,60 +360,30 @@ fn note_view(ui: Ui, send: Send, note: Rc<Note>, listed: bool) -> impl IntoView 
     let s = ui.state::<Notes>();
     let id = note.id;
     let Toast { severity, text, source, actions, .. } = note.toast.clone();
-    let over = create_rw_signal(false);
     let head = h_stack((
         icon(severity.icon(), 16.0).style(move |st| st.margin_top(3.0).color(severity.colour(&t.get()))),
         label(move || text.clone()).style(|st| {
             st.flex_grow(1.0_f32)
                 .flex_basis(0.0)
                 .min_width(0.0)
-                .margin_left(8.0)
+                .margin_left(look::GAP)
                 .line_height(1.7)
                 .text_overflow(TextOverflow::Wrap)
         }),
-        // The cross, drawn while the pointer is on the notification.
-        container(icon("close", 16.0).style(move |st| st.apply_if(!over.get(), |st| st.hide())))
-            .on_click_stop(move |_| dismiss(ui, id))
-            .style(move |st| {
-                let c = t.get();
-                st.width(22.0)
-                    .height(22.0)
-                    .margin_left(4.0)
-                    .flex_shrink(0.0_f32)
-                    .items_center()
-                    .justify_center()
-                    .border_radius(5.0)
-                    .cursor(CursorStyle::Pointer)
-                    .color(c.icon)
-                    .hover(|st| st.background(c.toolbar_hover))
-            }),
+        // The cross, always drawn, and reached by Tab.
+        container(action(t, "close", move || dismiss(ui, id)))
+            .style(|st| st.margin_left(look::GAP_SM).flex_shrink(0.0_f32)),
     ))
     .style(|st| st.width_full().items_start());
     let has_foot = !source.is_empty() || !actions.is_empty();
     let buttons = h_stack_from_iter(actions.into_iter().enumerate().map(move |(i, (name, run))| {
         let send = send.clone();
-        label(move || name.clone())
-            .on_click_stop(move |_| {
-                // Cleared first: what it runs may say something of its own.
-                dismiss(ui, id);
-                run(ui, &send);
-            })
-            .style(move |st| {
-                let c = t.get();
-                let (bg, fg, hover) = if i == 0 {
-                    (c.button_bg, c.button_fg, c.button_hover)
-                } else {
-                    (c.button2_bg, c.button2_fg, c.button2_hover)
-                };
-                st.padding_horiz(10.0)
-                    .padding_vert(3.0)
-                    .border_radius(2.0)
-                    .font_size(12.0)
-                    .background(bg)
-                    .color(fg)
-                    .cursor(CursorStyle::Pointer)
-                    .hover(|st| st.background(hover))
-            })
+        pressable(label(move || name.clone()), move || {
+            // Cleared first: what it runs may say something of its own.
+            dismiss(ui, id);
+            run(ui, &send);
+        })
+        .style(move |st| button_look(st, &t.get(), i == 0))
     }))
     .style(|st| st.gap(8.0).justify_end().flex_wrap(FlexWrap::Wrap));
     let foot = h_stack((
@@ -382,13 +394,11 @@ fn note_view(ui: Ui, send: Send, note: Rc<Note>, listed: bool) -> impl IntoView 
     .style(move |st| st.width_full().items_center().margin_top(6.0).apply_if(!has_foot, |st| st.hide()));
     v_stack((head, foot))
         .on_event_cont(EventListener::PointerEnter, move |_| {
-            over.set(true);
             if !listed {
                 put(s.pointed, Some(id));
             }
         })
         .on_event_cont(EventListener::PointerLeave, move |_| {
-            over.set(false);
             if !listed && s.pointed.get_untracked() == Some(id) {
                 s.pointed.set(None);
             }
@@ -408,6 +418,23 @@ fn note_view(ui: Ui, send: Send, note: Rc<Note>, listed: bool) -> impl IntoView 
                 look::lift(st, &c, look::Lift::Menu)
             }
         })
+}
+
+/// A notification's button: the first in the accent, the others quiet, with the ring the keys show.
+fn button_look(st: Style, c: &Colors, first: bool) -> Style {
+    let (bg, fg, hover) =
+        if first { (c.button_bg, c.button_fg, c.button_hover) } else { (c.button2_bg, c.button2_fg, c.button2_hover) };
+    let st = st
+        .height(look::H_MD)
+        .items_center()
+        .padding_horiz(look::GAP_LG)
+        .border_radius(look::R_MD)
+        .font_size(look::TEXT_SM)
+        .background(bg)
+        .color(fg)
+        .cursor(CursorStyle::Pointer)
+        .hover(move |s| s.background(hover));
+    if first { look::focus_ring_on_accent(st, c) } else { look::focus_ring(st, c) }
 }
 
 /// The corner: the list when it is open, else the toasts. For the window's layers; it takes no room while there
@@ -438,6 +465,7 @@ fn corner(ui: Ui, send: Send) -> AnyView {
             .gap(2.0)
             .padding_left(10.0)
             .padding_right(6.0)
+            .border_radius(look::R_LG)
             .background(c.notify_header_bg)
             .color(c.notify_header_fg)
     });
@@ -453,25 +481,24 @@ fn corner(ui: Ui, send: Send) -> AnyView {
         .on_event_stop(EventListener::PointerDown, |_| {})
         .style(move |st| {
             let c = t.get();
-            st.width_full()
+            let st = st
+                .width_full()
                 .border(1.0)
                 .border_color(c.notify_outline)
-                .border_radius(4.0)
+                .border_radius(look::R_LG)
                 .background(c.notify_bg)
-                .color(c.notify_fg)
-                .box_shadow_blur(8.0)
-                .box_shadow_spread(2.0)
-                .box_shadow_color(c.shadow)
-                .apply_if(!s.open.get(), |st| st.hide())
+                .color(c.notify_fg);
+            look::lift(st, &c, look::Lift::Menu).apply_if(!s.open.get(), |st| st.hide())
         });
     v_stack((list, toasts))
         .style(move |st| {
             let nothing = !s.open.get() && s.toasts.with(Vec::is_empty);
+            let (right, most) = across(ui.window.get().0, if nothing { 0.0 } else { chat_right(ui) });
             st.absolute()
-                .inset_right(8.0)
+                .inset_right(right)
                 .inset_bottom(30.0)
                 .width(WIDTH)
-                .max_width((ui.window.get().0 - 16.0).max(100.0))
+                .max_width(most)
                 .font_family(crate::widgets::UI_FONT.clone())
                 .font_size(13.0)
                 .apply_if(nothing, |st| st.hide())
@@ -552,6 +579,27 @@ mod tests {
         dismiss(ui, all[4]);
         assert_eq!(corner_ids(ui), [all[3], all[2], all[1]], "an older one takes its place");
         assert_eq!(count(ui), 4);
+    }
+
+    #[test]
+    fn a_toast_is_left_of_a_chat_that_is_at_the_right_of_the_editor() {
+        // The default layout: the side bar, the editor over the panel, the secondary side bar (with the chat).
+        let ui = Ui::new();
+        assert_eq!(chat_right(ui), ui.size(5).get_untracked());
+        let (right, most) = across(1280.0, chat_right(ui));
+        assert_eq!(right, 380.0 + 8.0, "its right edge is left of the chat");
+        assert!(most >= WIDTH);
+        ui.hidden.update(|h| {
+            h.insert(5);
+        });
+        assert_eq!(chat_right(ui), 0.0, "hidden: the window's own corner");
+        // Workflow mode has the chat at the window's left: the corner.
+        let ui = Ui::new();
+        ui.dock.set(crate::dock::Dock::workflow(&crate::layout::ready()));
+        assert_eq!(chat_right(ui), 0.0);
+        // A window with no room beside the chat: the corner too, as wide as the window lets it be.
+        assert_eq!(across(600.0, 380.0), (8.0, 584.0));
+        assert_eq!(across(1280.0, 0.0), (8.0, 1264.0));
     }
 
     #[test]

@@ -203,7 +203,7 @@ fn look(s: Style, c: &Colors) -> Style {
     let s = s
         .border(1.0)
         .border_color(c.hover_border)
-        .border_radius(super::look::R_MD)
+        .border_radius(super::look::R_LG)
         .padding_horiz(9.0)
         .padding_vert(5.0)
         .background(c.hover_bg)

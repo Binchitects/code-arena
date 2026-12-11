@@ -45,6 +45,7 @@ use serde_json::Value;
 
 use crate::icons::icon;
 use crate::state::{Send, Ui};
+use crate::widgets::look;
 use crate::widgets::popup::At;
 use crate::widgets::tip::tooltip;
 
@@ -547,11 +548,11 @@ fn row_view(shared: Shared, node: Node) -> impl IntoView {
         let button =
             button.on_event_stop(EventListener::PointerDown, |_| {}).on_click_stop(move |_| run()).style(move |s| {
                 let c = t.get();
-                s.width(20.0)
-                    .height(20.0)
+                s.width(look::H_SM)
+                    .height(look::H_SM)
                     .items_center()
                     .justify_center()
-                    .border_radius(5.0)
+                    .border_radius(look::R_SM)
                     .cursor(CursorStyle::Pointer)
                     .hover(|s| s.background(c.toolbar_hover))
             });

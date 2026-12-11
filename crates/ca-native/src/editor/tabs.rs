@@ -20,12 +20,12 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use floem::event::{Event, EventListener, EventPropagation};
-use floem::keyboard::{Key, NamedKey};
+use floem::keyboard::{Key, Modifiers};
 use floem::kurbo::{Point, Rect};
 use floem::reactive::{
     Memo, RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith, create_effect, create_memo, create_rw_signal,
 };
-use floem::style::{CursorStyle, TextOverflow};
+use floem::style::CursorStyle;
 use floem::views::{Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, scroll, stack, v_stack};
 use floem::{IntoView, View, ViewId};
 use serde_json::Value;
@@ -36,7 +36,8 @@ use crate::commands::{self, command};
 use crate::icons::icon;
 use crate::menus::{self, Menu, item};
 use crate::state::{Send, Tab, Ui};
-use crate::widgets::{action, button, look, popup, toast};
+use crate::widgets::dialog::{self, Buttons, Did, Lit, Tone};
+use crate::widgets::{action, look, popup, toast};
 
 /// The tabs' own state: each group's preview, the pinned tabs, the files asked for as previews, the tabs to close
 /// once saved, the tab dragged.
@@ -909,63 +910,84 @@ pub(super) fn close_question(ui: Ui, here: Memo<bool>) -> impl IntoView {
         }
     });
     let busy = move || ui.closing.with(|c| c.is_some()) || st.drag.with(|d| d.is_some());
-    stack((question(ui), over.style(|s| s.hide()), drawn))
+    stack((question(ui, here), over.style(|s| s.hide()), drawn))
         .style(move |s| s.absolute().inset(0.0).z_index(30).apply_if(!busy() || !here.get(), |s| s.hide()))
 }
 
+/// The question's buttons: Save and Don't Save, then Cancel.
+const ASKED: Buttons = Buttons { named: 2, total: 3 };
+
+/// What a key does in the question: Tab and the arrows light another button, Enter and Space take the one lit,
+/// Escape cancels. The answer is the button taken (0 Save, 1 Don't Save; none: cancelled); `None` while there is no
+/// answer yet. A key with Ctrl, Alt or the system's key held does nothing.
+fn asked_key(lit: &mut Lit, key: &Key, m: Modifiers) -> Option<Option<usize>> {
+    if m.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META) {
+        return None;
+    }
+    match dialog::press(ASKED, false, lit, dialog::press_of(key, m)?) {
+        Did::Answer(button) => Some(button),
+        Did::Nothing | Did::Tick => None,
+    }
+}
+
+/// The question answered: saved and then closed, closed as it is, or kept open.
+fn answer_close(ui: Ui, button: Option<usize>) {
+    let Some(path) = ui.closing.get_untracked() else { return };
+    match button {
+        Some(0) => {
+            ui.close_saved.set(Some(path.clone()));
+            ui.closing.set(None);
+            tell(ui, |send| ui.save_tab(&path, send));
+        }
+        Some(_) => ui.close_now(&path),
+        None => ui.closing.set(None),
+    }
+}
+
 /// Asked before a tab with changes not saved closes, as VS Code asks: Save (it closes once saved), Don't Save,
-/// Cancel; over the editor group, which takes no clicks meanwhile.
-fn question(ui: Ui) -> impl IntoView {
+/// Cancel; over the editor group, which takes no clicks meanwhile. It has the keys while it is asked, Save lit
+/// (`asked_key`).
+fn question(ui: Ui, here: Memo<bool>) -> impl IntoView {
     let t = ui.colors;
     // The file's name: a tab of a kind is asked about by its file too ("settings.json", not "user:settings.json").
     let name = move || {
         let named = |p: &str| ui.tab(p).map_or_else(|| p.rsplit('/').next().unwrap_or(p).to_string(), |tab| tab.name());
         ui.closing.with(|c| c.as_deref().map(named)).unwrap_or_default()
     };
-    let dialog = v_stack((
-        label(move || format!("Do you want to save the changes you made to {}?", name()))
-            .style(|s| s.font_size(15.0).text_overflow(TextOverflow::Wrap)),
-        label(|| "Your changes will be lost if you don't save them.")
-            .style(move |s| s.margin_top(8.0).color(t.get().desc).text_overflow(TextOverflow::Wrap)),
-        h_stack((
-            button(t, "Save", true, move || {
-                if let Some(path) = ui.closing.get_untracked() {
-                    ui.close_saved.set(Some(path.clone()));
-                    ui.closing.set(None);
-                    tell(ui, |send| ui.save_tab(&path, send));
-                }
-            }),
-            button(t, "Don't Save", false, move || {
-                if let Some(path) = ui.closing.get_untracked() {
-                    ui.close_now(&path);
-                }
-            }),
-            button(t, "Cancel", false, move || ui.closing.set(None)),
-        ))
-        .style(|s| s.margin_top(20.0).gap(8.0).justify_end()),
+    let lit = create_rw_signal(Lit::Button(0));
+    let asked = move |i: usize, text: &'static str| {
+        let tone = if i == 0 { Tone::Default } else { Tone::Other };
+        let answered = (i < ASKED.named).then_some(i);
+        label(move || text)
+            .on_click_stop(move |_| answer_close(ui, answered))
+            .style(move |s| dialog::button_look(s, &t.get(), tone, lit.get() == Lit::Button(i)))
+    };
+    let boxed = v_stack((
+        dialog::heading(
+            t,
+            move || format!("Save the changes to {}?", name()),
+            || "Your changes will be lost if you don't save them.".to_string(),
+        ),
+        h_stack((asked(0, "Save"), asked(1, "Don't Save"), asked(2, "Cancel"))).style(dialog::button_row),
     ))
-    .on_click_stop(|_| {})
-    .style(move |s| {
-        let c = t.get();
-        let s = s
-            .width(440.0)
-            .max_width_pct(90.0)
-            .padding(20.0)
-            .border(1.0)
-            .border_radius(look::R_XL)
-            .border_color(c.widget_border)
-            .background(c.widget)
-            .color(c.fg);
-        look::lift(s, &c, look::Lift::Panel)
+    .style(move |s| dialog::panel(s, &t.get(), ui.window.get().0).max_width_pct(90.0));
+    let box_id = boxed.id();
+    // A press in the box leaves the question its keys.
+    let boxed = boxed.on_click_stop(|_| {}).on_event_stop(EventListener::PointerDown, move |_| {
+        if let Some(over) = box_id.parent() {
+            over.request_focus();
+        }
     });
-    let cancel = move || ui.closing.set(None);
-    let over = container(dialog);
-    let id = over.id();
-    // The keys are the question's while it is asked (Escape cancels), and the editor's again after.
+    let over = container(boxed);
+    let over_id = over.id();
+    // The keys are the question's while it is asked, and the editor's again after.
     create_effect(move |was: Option<bool>| {
         let asked = ui.closing.with(|c| c.is_some());
         if asked {
-            id.request_focus();
+            lit.set(Lit::Button(0));
+            if here.get_untracked() {
+                over_id.request_focus();
+            }
         } else if was == Some(true)
             && let Some(editor) = ui.live.get_untracked().map(|(_, e)| e)
         {
@@ -974,9 +996,19 @@ fn question(ui: Ui) -> impl IntoView {
         asked
     });
     over.keyboard_navigable()
-        .on_key_down(Key::Named(NamedKey::Escape), |_| true, move |_| cancel())
+        .on_event_stop(EventListener::KeyDown, move |e| {
+            let Event::KeyDown(k) = e else { return };
+            let mut now = lit.get_untracked();
+            let answered = asked_key(&mut now, &k.key.logical_key, k.modifiers);
+            if lit.get_untracked() != now {
+                lit.set(now);
+            }
+            if let Some(button) = answered {
+                answer_close(ui, button);
+            }
+        })
         .on_click_stop(|_| {})
-        .on_event_stop(EventListener::PointerDown, |_| {})
+        .on_event_stop(EventListener::PointerDown, move |_| over_id.request_focus())
         .on_event_stop(EventListener::PointerWheel, |_| {})
         .style(move |s| {
             s.absolute()
@@ -1356,6 +1388,47 @@ mod tests {
         let saved = json!({"type": "saved", "path": "a.rs", "modified": 2});
         ui.take(&saved, &send);
         assert!(open(ui).is_empty());
+    }
+
+    #[test]
+    fn the_question_before_a_tab_closes_is_answered_by_the_keys() {
+        use floem::keyboard::NamedKey;
+        let none = Modifiers::empty();
+        let key = |k: NamedKey| Key::Named(k);
+        // Save is lit when it is asked: Enter saves.
+        let mut lit = Lit::Button(0);
+        assert_eq!(asked_key(&mut lit, &key(NamedKey::Enter), none), Some(Some(0)));
+        // Tab goes round the three buttons, and the arrows both ways.
+        for (k, m, at) in [
+            (NamedKey::Tab, none, 1),
+            (NamedKey::Tab, none, 2),
+            (NamedKey::Tab, none, 0),
+            (NamedKey::Tab, Modifiers::SHIFT, 2),
+            (NamedKey::ArrowLeft, none, 1),
+            (NamedKey::ArrowRight, none, 2),
+        ] {
+            assert_eq!(asked_key(&mut lit, &key(k), m), None);
+            assert_eq!(lit, Lit::Button(at));
+        }
+        assert_eq!(asked_key(&mut lit, &key(NamedKey::Space), none), Some(None), "Cancel is lit");
+        assert_eq!(asked_key(&mut lit, &key(NamedKey::ArrowLeft), none), None);
+        assert_eq!(asked_key(&mut lit, &key(NamedKey::Enter), none), Some(Some(1)), "Don't Save");
+        assert_eq!(asked_key(&mut lit, &key(NamedKey::Escape), none), Some(None));
+        assert_eq!(asked_key(&mut lit, &key(NamedKey::Enter), Modifiers::CONTROL), None);
+        assert_eq!(asked_key(&mut lit, &Key::Character("w".into()), Modifiers::CONTROL), None);
+    }
+
+    #[test]
+    fn cancelling_the_question_keeps_the_tab_and_dont_save_closes_it() {
+        let (ui, send, _) = window();
+        file(ui, &send, "a.rs");
+        ui.tab("a.rs").expect("open").dirty.set(true);
+        ui.closing.set(Some("a.rs".into()));
+        answer_close(ui, None);
+        assert_eq!((open(ui), ui.closing.get_untracked()), (s(&["a.rs"]), None));
+        ui.closing.set(Some("a.rs".into()));
+        answer_close(ui, Some(1));
+        assert!(open(ui).is_empty() && ui.closing.get_untracked().is_none());
     }
 
     #[test]

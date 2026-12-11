@@ -1,7 +1,7 @@
 # floem_tiny_skia_renderer 0.2.0, patched
 
 Floem's software renderer (MIT licence, https://github.com/lapce/floem), the one a window draws with when it has no
-GPU (and the UI tests' default, `FLOEM_FORCE_TINY_SKIA=1`), kept here with two changes, used through
+GPU (and the UI tests' default, `FLOEM_FORCE_TINY_SKIA=1`), kept here with three changes, used through
 `[patch.crates-io]` in the workspace's Cargo.toml. Each change is marked in the source with a comment starting
 "Code Arena:".
 
@@ -16,5 +16,8 @@ GPU (and the UI tests' default, `FLOEM_FORCE_TINY_SKIA=1`), kept here with two c
   hundreds of items under the thread's clip, and this was half of each frame: with a 300-step turn on screen, a
   frame took 14 to 18 ms (median) before and 6 to 10 ms after. The mask is kept by the clip's box on the pixmap,
   its corners and its scale; a clip under a transform that turns it is made each time as before.
+- A blurred fill is drawn soft (`fill`, `fill_soft`): the published crate ignores the blur, so a box shadow under a
+  menu, a dialog or the quick pick was a hard slab offset below it. The GPU renderer draws it soft already.
 
-Drop this folder and the `[patch.crates-io]` entry once Floem itself clips rectangles and keeps its clip's mask.
+Drop this folder and the `[patch.crates-io]` entry once Floem itself clips rectangles, keeps its clip's mask and draws a
+blur.

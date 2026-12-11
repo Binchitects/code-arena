@@ -157,6 +157,22 @@ fn clipped(rect: Rect, transform: Affine, clip: Option<Rect>) -> Clipped {
     }
 }
 
+/// Code Arena: the box a soft fill is drawn from (a rectangle or a rounded one), and its corners' radius.
+fn soft_box(shape: &impl Shape) -> Option<(Rect, f64)> {
+    match (shape.as_rect(), shape.as_rounded_rect()) {
+        (Some(rect), _) => Some((rect, 0.0)),
+        (None, Some(r)) => Some((r.rect(), r.radii().top_left)),
+        _ => None,
+    }
+}
+
+/// Code Arena: how much of a blurred fill's colour is left `d` outside its box's edge (negative: inside it), when it
+/// fades over `reach` on each side of the edge: all of it inside, half at the edge, none beyond.
+fn shade(d: f64, reach: f64) -> f64 {
+    let t = ((d + reach) / (2.0 * reach)).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
 /// Code Arena: a clip's rectangle as the mask holds it: its box on the pixmap, its corners' radii and how much the
 /// transform scales them. One under a transform that turns it is not kept (its mask is made again each time).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -204,6 +220,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_shadow_fades_from_its_middle_to_nothing() {
+        assert_eq!(shade(-8.0, 8.0), 1.0);
+        assert_eq!(shade(0.0, 8.0), 0.5);
+        assert_eq!(shade(8.0, 8.0), 0.0);
+        assert_eq!(shade(20.0, 8.0), 0.0);
+        assert!((-7..8).all(|d| shade(f64::from(d), 8.0) > shade(f64::from(d + 1), 8.0)));
+    }
+
+    #[test]
     fn a_clip_given_back_through_other_transforms_is_the_mask_it_was() {
         // A scroll view's clip at its place, then given back by a view two levels in (the clip moved with it).
         let clip = Rect::new(900.0, 60.0, 1270.0, 700.0);
@@ -246,6 +271,29 @@ fn to_color(color: Color) -> tiny_skia::Color {
 
 fn to_point(point: Point) -> tiny_skia::Point {
     tiny_skia::Point::from_xy(point.x as f32, point.y as f32)
+}
+
+impl<W: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle> TinySkiaRenderer<W> {
+    /// Code Arena: a box shadow: the middle filled once, then thin rings out over the fade, each fainter than the
+    /// one inside it. The rings cover only the edge, so it costs about what the hard fill did.
+    fn fill_soft(&mut self, rect: Rect, radius: f64, color: Color, blur: f64) {
+        let reach = (blur / 2.0).min(rect.width().min(rect.height()) / 2.0);
+        if reach <= 0.0 {
+            return;
+        }
+        let rounded = |d: f64| rect.inflate(d, d).to_rounded_rect((radius + d).max(0.0));
+        self.fill(&rounded(-reach), color, 0.0);
+        let rings = (2.0 * reach * self.scale).ceil().clamp(1.0, 24.0);
+        let step = 2.0 * reach / rings;
+        for i in 0..rings as u32 {
+            let d = -reach + (f64::from(i) + 0.5) * step;
+            let a = (f64::from(color.a) * shade(d, reach)).round() as u8;
+            if a > 0 {
+                let ring = Color::rgba8(color.r, color.g, color.b, a);
+                self.stroke(&rounded(d), ring, &peniko::kurbo::Stroke::new(step));
+            }
+        }
+    }
 }
 
 impl<W> TinySkiaRenderer<W> {
@@ -528,8 +576,15 @@ impl<W: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle
         );
     }
 
-    fn fill<'b>(&mut self, shape: &impl Shape, brush: impl Into<BrushRef<'b>>, _blur_radius: f64) {
-        // FIXME: Handle _blur_radius
+    fn fill<'b>(&mut self, shape: &impl Shape, brush: impl Into<BrushRef<'b>>, blur_radius: f64) {
+        let brush: BrushRef<'b> = brush.into();
+        // Code Arena: a blurred fill (a box shadow) is drawn soft. It was filled hard, a slab under a floating part.
+        if let (true, &BrushRef::Solid(color), Some((rect, radius))) =
+            (blur_radius > 0.0, &brush, soft_box(shape))
+        {
+            self.fill_soft(rect, radius, color, blur_radius);
+            return;
+        }
 
         let paint = try_ret!(self.brush_to_paint(brush));
         if let Some(rect) = shape.as_rect() {

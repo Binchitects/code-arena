@@ -68,14 +68,23 @@ use crate::widgets::UI_FONT;
 
 /// The most rows drawn unless the caller says another number (the old Code Arena's).
 pub const MOST: usize = 200;
-/// VS Code's row, and how many of them the list shows before it scrolls.
-const ROW: f64 = 22.0;
+/// A row (a menu's), and how many of them the list shows before it scrolls.
+pub const ROW: f64 = look::ROW_MENU;
 const SHOWN: usize = 20;
-/// The widget's width, and how far under the window's top it is.
+/// The widget's width, and how far under the window's top it is: under the 35 px title bar, which stays in sight.
 const WIDTH: f64 = 600.0;
-const TOP: f64 = 6.0;
+pub const TOP: f64 = 35.0 + look::GAP_SM;
+/// What of a window's height is not the list's: the room above the widget, its input and its margins, and some
+/// left under it.
+const AROUND: f64 = TOP + 120.0;
 /// What an input box says under its box while what is typed may be taken.
 const PROMPT: &str = "Press 'Enter' to confirm your input or 'Escape' to cancel";
+
+/// How many rows a list of `n` shows in a window `window` high, before it scrolls.
+pub fn rows_shown(n: usize, window: f64) -> usize {
+    let fit = ((window - AROUND) / ROW).floor().max(3.0) as usize;
+    n.min(SHOWN).min(fit)
+}
 
 /// One choice of a pick.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -923,11 +932,11 @@ fn host_view(ui: Ui, _send: Send) -> AnyView {
     let title = label(move || asked().map(|a| a.title.clone()).unwrap_or_default()).style(move |s| {
         let c = t.get();
         s.width_full()
-            .height(27.0)
+            .height(look::H_LG)
             .items_center()
             .justify_center()
-            .font_size(13.0)
-            .border_radius(5.0)
+            .font_size(look::TEXT)
+            .border_radius(look::R_XL)
             .background(c.quick_title_bg)
             .selectable(false)
             .apply_if(host.open.with(|o| o.as_ref().is_none_or(|a| a.title.is_empty())), |s| s.hide())
@@ -939,10 +948,10 @@ fn host_view(ui: Ui, _send: Send) -> AnyView {
         s.margin_horiz(6.0)
             .margin_top(8.0)
             .margin_bottom(6.0)
-            .height(26.0)
+            .height(look::H_LG)
             .items_center()
             .border(1.0)
-            .border_radius(2.0)
+            .border_radius(look::R_MD)
             .border_color(if wrong.get().is_some() { c.input_error } else { c.focus })
             .background(c.input_bg)
     });
@@ -999,7 +1008,7 @@ fn host_view(ui: Ui, _send: Send) -> AnyView {
         .style(move |s| {
             let n = host.rows.with(im::Vector::len);
             s.margin_horiz(6.0)
-                .height(n.min(SHOWN) as f64 * ROW)
+                .height(rows_shown(n, ui.window.get().1) as f64 * ROW)
                 .apply_if(n > 0, |s| s.margin_bottom(6.0))
                 .apply_if(n == 0, |s| s.hide())
         });
@@ -1033,10 +1042,12 @@ fn host_view(ui: Ui, _send: Send) -> AnyView {
                 .font_size(13.0);
             look::lift(s, &c, look::Lift::Panel)
         });
+    // The window is dimmed behind it, unless the pick shows what is lit in the window itself (a live preview).
+    let dim = create_memo(move |_| host.open.with(|o| o.as_ref().is_some_and(|a| a.on_active.is_none())));
     stack((
-        empty()
-            .on_event_stop(EventListener::PointerDown, move |_| cancel(ui))
-            .style(|s| s.position(Position::Absolute).inset(0.0).size_full()),
+        empty().on_event_stop(EventListener::PointerDown, move |_| cancel(ui)).style(move |s| {
+            s.position(Position::Absolute).inset(0.0).size_full().apply_if(dim.get(), |s| s.background(look::scrim()))
+        }),
         widget,
     ))
     .style(move |s| {

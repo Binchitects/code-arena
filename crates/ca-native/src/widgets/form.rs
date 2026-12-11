@@ -25,7 +25,11 @@ use floem::{AnyView, IntoView, View as _, ViewId};
 use crate::icons::icon;
 use crate::keymap::{Focus, TakesKeys};
 use crate::state::Ui;
-use crate::widgets::mix;
+use crate::widgets::{SEMIBOLD, look, mix, pressable};
+
+/// A radio's round mark, and the dot in it.
+const ROUND: f64 = 16.0;
+const DOT: f64 = 8.0;
 
 /// A form's own signals; Copy, so its parts' closures hold it.
 #[derive(Clone, Copy)]
@@ -150,10 +154,10 @@ impl Form {
             let s = s
                 .width_full()
                 .min_width(0.0)
-                .height(26.0)
+                .height(look::H_LG)
                 .padding_horiz(6.0)
                 .border(1.0)
-                .border_radius(2.0)
+                .border_radius(look::R_MD)
                 .border_color(if focused.get() { c.focus } else { c.input_border })
                 .background(c.input_bg)
                 .color(c.input_fg)
@@ -211,10 +215,10 @@ impl Form {
             let c = t.get();
             s.width_full()
                 .min_width(0.0)
-                .height(26.0)
+                .height(look::H_LG)
                 .padding_horiz(6.0)
                 .border(1.0)
-                .border_radius(2.0)
+                .border_radius(look::R_MD)
                 .border_color(if focused.get() { c.focus } else { c.input_border })
                 .background(c.input_bg)
                 .color(c.input_fg)
@@ -252,7 +256,7 @@ impl Form {
                 .items_center()
                 .justify_center()
                 .border(1.0)
-                .border_radius(3.0)
+                .border_radius(look::R_SM)
                 .border_color(c.checkbox_border)
                 .background(c.checkbox_bg)
                 .color(c.checkbox_fg)
@@ -277,22 +281,22 @@ impl Form {
     ) -> AnyView {
         let t = ui.colors;
         let dot = empty().style(move |s| {
-            s.width(8.0)
-                .height(8.0)
-                .border_radius(4.0)
+            s.width(DOT)
+                .height(DOT)
+                .border_radius(DOT / 2.0)
                 .background(t.get().checkbox_fg)
                 .apply_if(chosen.get() != value, |s| s.hide())
         });
         let ring = container(dot).style(move |s| {
             let c = t.get();
-            s.width(16.0)
-                .height(16.0)
+            s.width(ROUND)
+                .height(ROUND)
                 .flex_shrink(0.0_f32)
                 .margin_top(1.0)
                 .items_center()
                 .justify_center()
                 .border(1.0)
-                .border_radius(8.0)
+                .border_radius(ROUND / 2.0)
                 .border_color(c.checkbox_border)
                 .background(c.checkbox_bg)
         });
@@ -318,7 +322,7 @@ impl Form {
     ) -> AnyView {
         let t = ui.colors;
         let head = v_stack((
-            label(title).style(|s| s.font_size(15.0).font_bold().line_height(1.3)),
+            label(title).style(|s| s.font_size(look::TEXT_LG).font_weight(*SEMIBOLD).line_height(1.4)),
             label(detail).style(move |s| {
                 s.margin_top(6.0).font_size(12.0).line_height(1.4).color(t.get().desc).text_overflow(TextOverflow::Wrap)
             }),
@@ -342,26 +346,23 @@ impl Form {
             })
             .style(move |s| {
                 let c = t.get();
-                s.width(480.0_f64.min(ui.window.get().0 - 40.0).max(160.0))
+                let s = s
+                    .width(480.0_f64.min(ui.window.get().0 - 40.0).max(160.0))
                     .padding(20.0)
                     .border(1.0)
                     .border_color(c.widget_border)
-                    .border_radius(6.0)
+                    .border_radius(look::R_XL)
                     .background(c.widget)
                     .color(c.fg)
                     .font_size(13.0)
-                    .box_shadow_blur(16.0)
-                    .box_shadow_color(c.shadow)
-                    .focus_visible(|s| s.outline(0.0))
+                    .focus_visible(|s| s.outline(0.0));
+                look::lift(s, &c, look::Lift::Panel)
             });
         self.boxed.set(Some(card.id()));
         stack((
-            empty().on_event_stop(EventListener::PointerDown, move |_| self.close()).style(|s| {
-                s.position(Position::Absolute)
-                    .inset(0.0)
-                    .size_full()
-                    .background(floem::peniko::Color::rgba8(0, 0, 0, 0x4D))
-            }),
+            empty()
+                .on_event_stop(EventListener::PointerDown, move |_| self.close())
+                .style(|s| s.position(Position::Absolute).inset(0.0).size_full().background(look::scrim())),
             card,
         ))
         .style(move |s| {
@@ -405,33 +406,35 @@ pub fn button(
     on: impl Fn() + 'static,
 ) -> AnyView {
     let t = ui.colors;
-    label(words)
-        .on_click_stop(move |_| {
-            if able() {
-                on();
-            }
-        })
-        .style(move |s| {
-            let c = t.get();
-            let (bg, fg, hover) = if primary {
-                (c.button_bg, c.button_fg, c.button_hover)
-            } else {
-                (c.button2_bg, c.button2_fg, c.button2_hover)
-            };
-            let on = able();
-            // Given up: half way to the box's own colour.
-            let (bg, fg) = if on { (bg, fg) } else { (mix(bg, c.widget, 0.5), mix(fg, c.widget, 0.5)) };
-            s.padding_horiz(14.0)
-                .padding_vert(4.0)
-                .border_radius(4.0)
-                .font_size(13.0)
-                .line_height(1.4)
-                .background(bg)
-                .color(fg)
-                .selectable(false)
-                .apply_if(on, |s| s.cursor(CursorStyle::Pointer).hover(|s| s.background(hover)))
-        })
-        .into_any()
+    pressable(label(words), move || {
+        if able() {
+            on();
+        }
+    })
+    .into_view()
+    .style(move |s| {
+        let c = t.get();
+        let (bg, fg, hover) = if primary {
+            (c.button_bg, c.button_fg, c.button_hover)
+        } else {
+            (c.button2_bg, c.button2_fg, c.button2_hover)
+        };
+        let on = able();
+        // Given up: half way to the box's own colour.
+        let (bg, fg) = if on { (bg, fg) } else { (mix(bg, c.widget, 0.5), mix(fg, c.widget, 0.5)) };
+        let s = s
+            .height(look::H_LG)
+            .items_center()
+            .padding_horiz(look::PAD_BUTTON)
+            .border_radius(look::R_MD)
+            .font_size(look::TEXT)
+            .background(bg)
+            .color(fg)
+            .selectable(false)
+            .apply_if(on, |s| s.cursor(CursorStyle::Pointer).hover(|s| s.background(hover)));
+        if primary { look::focus_ring_on_accent(s, &c) } else { look::focus_ring(s, &c) }
+    })
+    .into_any()
 }
 
 /// The buttons at a form's foot, in a row at its right.

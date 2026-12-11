@@ -25,7 +25,8 @@ use serde_json::{Value, json};
 use crate::colors::Colors;
 use crate::commands::Command;
 use crate::state::{Send, Ui};
-use crate::widgets::{Theme, UI_FONT};
+use crate::widgets::quick::{ROW, TOP, rows_shown};
+use crate::widgets::{Theme, UI_FONT, look};
 
 /// What the quick input is opened on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,12 +44,8 @@ pub enum Mode {
 
 /// The most rows ranked and drawn.
 pub const MOST: usize = 50;
-/// VS Code's row, and how many of them the list shows before it scrolls.
-const ROW: f64 = 22.0;
-const SHOWN: usize = 20;
-/// The widget's width, and how far under the window's top it is (over the command centre, as VS Code's).
+/// The widget's width. Its rows, how many show and how far down it is are the quick pick's.
 const WIDTH: f64 = 600.0;
-const TOP: f64 = 6.0;
 
 /// The commands the palette lists now: every command that is there and is not a key's own, in the order added.
 pub fn commands(ui: Ui) -> Vec<Rc<Command>> {
@@ -627,7 +624,7 @@ fn keys_view(t: Theme, keys: &str) -> impl IntoView + use<> {
                             .padding_horiz(5.0)
                             .padding_vert(3.0)
                             .border(1.0)
-                            .border_radius(3.0)
+                            .border_radius(look::R_SM)
                             .border_color(c.key_border)
                             .background(c.key_bg)
                             .color(c.key_fg)
@@ -672,7 +669,7 @@ fn row_view(ui: Ui, send: Send, i: usize, row: Row) -> impl IntoView {
                 .min_width(0.0)
                 .items_center()
                 .padding_horiz(6.0)
-                .border_radius(3.0)
+                .border_radius(look::R_SM)
                 .cursor(CursorStyle::Pointer)
                 .selectable(false)
                 .color(c.quick_fg)
@@ -681,7 +678,12 @@ fn row_view(ui: Ui, send: Send, i: usize, row: Row) -> impl IntoView {
         })
 }
 
-/// The quick input, over the window: for the root's stack. Hidden while it is closed.
+/// Whether the window is dimmed behind the quick input: not where it shows the row chosen in the window itself
+/// (a theme, a line, a symbol), which is to be seen as it is.
+fn dims(mode: Mode) -> bool {
+    !matches!(mode, Mode::Themes | Mode::Line | Mode::Symbols)
+}
+
 /// A key of the quick input's list, not its text's: the arrows, Enter (Ctrl+Enter: a file to the side), Ctrl+P and
 /// Ctrl+Shift+P (the files, the commands again). False: another key.
 fn list_key(ui: Ui, send: &Send, key: &Key, m: Modifiers) -> bool {
@@ -715,6 +717,7 @@ pub fn key(ui: Ui, send: &Send, key: &Key, m: Modifiers) {
     }
 }
 
+/// The quick input, over the window: for the root's stack. Hidden while it is closed.
 pub fn view(ui: Ui, send: Send) -> impl IntoView {
     let t = ui.colors;
     create_effect(move |_| refresh(ui));
@@ -776,10 +779,10 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         s.margin_horiz(6.0)
             .margin_top(8.0)
             .margin_bottom(6.0)
-            .height(26.0)
+            .height(look::H_LG)
             .items_center()
             .border(1.0)
-            .border_radius(2.0)
+            .border_radius(look::R_MD)
             .border_color(c.focus)
             .background(c.input_bg)
     });
@@ -816,7 +819,7 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         .style(move |s| {
             let n = ui.quick_rows.with(|r| r.len());
             s.margin_horiz(6.0)
-                .height(n.min(SHOWN) as f64 * ROW)
+                .height(rows_shown(n, ui.window.get().1) as f64 * ROW)
                 .apply_if(n > 0, |s| s.margin_bottom(6.0))
                 .apply_if(n == 0, |s| s.hide())
         });
@@ -838,23 +841,25 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         .on_event_stop(EventListener::PointerDown, move |_| input_id.request_focus())
         .style(move |s| {
             let c = t.get();
-            s.width(WIDTH)
+            let s = s
+                .width(WIDTH)
                 .max_width((ui.window.get().0 - 20.0).max(100.0))
                 .margin_top(TOP)
                 .border(1.0)
-                .border_radius(6.0)
+                .border_radius(look::R_XL)
                 .border_color(c.quick_border)
                 .background(c.quick_bg)
                 .color(c.quick_fg)
-                .font_size(13.0)
-                .box_shadow_blur(8.0)
-                .box_shadow_spread(2.0)
-                .box_shadow_color(c.shadow)
+                .font_size(13.0);
+            look::lift(s, &c, look::Lift::Panel)
         });
     stack((
-        empty()
-            .on_event_stop(EventListener::PointerDown, move |_| close(ui))
-            .style(|s| s.position(Position::Absolute).inset(0.0).size_full()),
+        empty().on_event_stop(EventListener::PointerDown, move |_| close(ui)).style(move |s| {
+            s.position(Position::Absolute)
+                .inset(0.0)
+                .size_full()
+                .apply_if(shown(ui).is_some_and(dims), |s| s.background(look::scrim()))
+        }),
         widget,
     ))
     .style(move |s| {
