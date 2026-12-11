@@ -11,6 +11,7 @@
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use floem::context::PaintCx;
+use floem::event::EventPropagation;
 use floem::kurbo::{Arc, BezPath, Cap, Circle, ParamCurve, PathSeg, Shape, Stroke};
 use floem::peniko::Color;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_memo};
@@ -23,10 +24,11 @@ use floem_renderer::Renderer as _;
 use serde_json::{Value, json};
 
 use crate::agent::slots::{self, Slot};
+use crate::agent::{control, escapes};
 use crate::colors::Colors;
 use crate::layers::{self, Place};
 use crate::state::{Send, Ui};
-use crate::widgets::{Theme, window_size};
+use crate::widgets::{Theme, look, pressable, window_size};
 
 /// How full the window is and when it compacts, as the session last said.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -393,33 +395,36 @@ fn ring(ui: Ui) -> impl IntoView {
         t.with(|_| ());
         id.request_paint();
     });
-    let button = h_stack((
+    let face = h_stack((
         drawn.style(|s| s.width(16.0).height(16.0)),
         label(move || format!("{}%", shown.get().0)).style(|s| s.font_size(12.0).selectable(false)),
-    ));
+    ))
+    .style(|s| s.gap(4.0).items_center());
+    let button = pressable(container(face), move || {
+        let open = !st.open.get_untracked();
+        st.open.set(open);
+    })
+    .into_view();
     let me = button.id();
     st.ring.set(Some(me));
     let tip = move || {
         let w = st.window.get();
         format!("Context: {}% full. Details and compact", w.percent())
     };
+    let button = button.style(move |s| {
+        let c = t.get();
+        let s = s
+            .height(look::H_MD)
+            .padding_horiz(4.0)
+            .items_center()
+            .border_radius(look::R_MD)
+            .color(c.desc)
+            .cursor(CursorStyle::Pointer)
+            .hover(|s| s.background(c.toolbar_hover));
+        look::focus_ring(s, &c)
+    });
     crate::widgets::tip::tooltip(button, move || label(tip))
-        .on_click_stop(move |_| {
-            let open = !st.open.get_untracked();
-            st.open.set(open);
-        })
-        .style(move |s| {
-            let c = t.get();
-            s.height(24.0)
-                .padding_horiz(4.0)
-                .gap(4.0)
-                .items_center()
-                .border_radius(4.0)
-                .color(c.desc)
-                .cursor(CursorStyle::Pointer)
-                .hover(|s| s.background(c.toolbar_hover))
-                .apply_if(shown.get().2 == 0, |s| s.hide())
-        })
+        .style(move |s| s.apply_if(shown.get().2 == 0, |s| s.hide()))
 }
 
 /// The width of the popover, and of its bar within.
@@ -437,7 +442,9 @@ fn note(t: Theme, text: String) -> impl IntoView {
 fn kind_row(t: Theme, color: Color, name: String, tokens: u64, size: u64) -> impl IntoView {
     let share = tokens * 100 / size.max(1);
     h_stack((
-        empty().style(move |s| s.width(10.0).height(10.0).border_radius(2.0).background(color).flex_shrink(0.0_f32)),
+        empty().style(move |s| {
+            s.width(10.0).height(10.0).border_radius(look::R_SM).background(color).flex_shrink(0.0_f32)
+        }),
         label(move || name.clone()).style(|s| s.flex_grow(1.0_f32).min_width(0.0).text_ellipsis()),
         label(move || short(tokens)).style(move |s| s.color(t.get().desc)),
         label(move || format!("{share}%")).style(move |s| s.width(36.0).justify_end().color(t.get().desc)),
@@ -482,7 +489,8 @@ pub fn bar(t: Theme, w: &Window, d: Option<&Detail>, width: f64) -> AnyView {
         .style(move |s| {
             s.width(width)
                 .height(10.0)
-                .border_radius(5.0)
+                // Half its height: a rounded bar.
+                .border_radius(10.0 / 2.0)
                 .background(c.input_bg)
                 .border(1.0)
                 .border_color(c.widget_border)
@@ -562,12 +570,13 @@ fn body(ui: Ui, send: Send, w: Window, d: Option<Detail>) -> AnyView {
     let (details, compact) = (send.clone(), send);
     let running = ui.running;
     let act = move |text: &'static str, icon: &'static str, on: Box<dyn Fn()>, off: Box<dyn Fn() -> bool>| {
-        h_stack((crate::icons::icon(icon, 14.0), label(move || text)))
-            .on_click_stop(move |_| {
-                if !off() {
-                    on();
-                }
-            })
+        let face = h_stack((crate::icons::icon(icon, 14.0), label(move || text)));
+        let press = move || {
+            if !off() {
+                on();
+            }
+        };
+        escapes(control(t, face, press), move || st.open.set(false))
             .style(move |s| {
                 let c = t.get();
                 s.flex_grow(1.0_f32)
@@ -575,12 +584,10 @@ fn body(ui: Ui, send: Send, w: Window, d: Option<Detail>) -> AnyView {
                     .justify_center()
                     .items_center()
                     .gap(6.0)
-                    .padding_vert(4.0)
-                    .border_radius(4.0)
+                    .height(look::H_MD)
                     .font_size(12.0)
                     .background(c.button2_bg)
                     .color(c.button2_fg)
-                    .cursor(CursorStyle::Pointer)
                     .hover(|s| s.background(c.button2_hover))
             })
             .into_any()
@@ -647,13 +654,12 @@ fn popover(ui: Ui, send: &Send) -> AnyView {
             .padding(12.0)
             .border(1.0)
             .border_color(c.widget_border)
-            .border_radius(6.0)
+            .border_radius(look::R_LG)
             .background(c.widget)
             .color(c.fg)
             .font_size(13.0)
-            .box_shadow_blur(8.0)
-            .box_shadow_color(c.shadow)
             .selectable(false)
+            .apply(look::lift(floem::style::Style::new(), &c, look::Lift::Menu))
     });
     let layer = container(panel).keyboard_navigable();
     let id = layer.id();
@@ -668,12 +674,15 @@ fn popover(ui: Ui, send: &Send) -> AnyView {
     });
     layer
         .on_event_stop(floem::event::EventListener::PointerDown, move |_| st.open.set(false))
-        .on_event_stop(floem::event::EventListener::KeyDown, move |e| {
-            if let floem::event::Event::KeyDown(k) = e
-                && k.key.logical_key == floem::keyboard::Key::Named(floem::keyboard::NamedKey::Escape)
-            {
-                st.open.set(false);
+        .on_event(floem::event::EventListener::KeyDown, move |e| {
+            use floem::keyboard::{Key, NamedKey};
+            let floem::event::Event::KeyDown(k) = e else { return EventPropagation::Continue };
+            match k.key.logical_key {
+                Key::Named(NamedKey::Tab) => return EventPropagation::Continue,
+                Key::Named(NamedKey::Escape) => st.open.set(false),
+                _ => {}
             }
+            EventPropagation::Stop
         })
         .style(move |s| s.absolute().inset(0.0).apply_if(!st.open.get(), |s| s.hide()))
         .into_any()

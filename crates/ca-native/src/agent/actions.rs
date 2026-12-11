@@ -34,7 +34,7 @@ use crate::icons::icon;
 use crate::model::{Item, Kind, Question};
 use crate::state::{Send, Ui};
 use crate::widgets::tip::tooltip;
-use crate::widgets::{self, dialog, popup, toast};
+use crate::widgets::{self, dialog, look, popup, pressable, toast};
 
 /// What is said when one is asked while an answer is written.
 const BUSY: &str = "Wait for the answer, or stop it, to ask again.";
@@ -54,8 +54,9 @@ struct Asked {
 /// The actions' state in a window.
 #[derive(Clone, Copy)]
 struct Actions {
-    /// The request the pointer is over.
+    /// The request the pointer is over, and the one whose actions have the keys.
     hovered: RwSignal<Option<u64>>,
+    focused: RwSignal<Option<u64>>,
     /// The request being edited, its words and the quote it keeps (empty: taken away).
     editing: RwSignal<Option<u64>>,
     words: RwSignal<String>,
@@ -71,6 +72,7 @@ impl State for Actions {
     fn new(ui: Ui) -> Self {
         Actions {
             hovered: ui.scope.create_rw_signal(None),
+            focused: ui.scope.create_rw_signal(None),
             editing: ui.scope.create_rw_signal(None),
             words: ui.scope.create_rw_signal(String::new()),
             quote: ui.scope.create_rw_signal(String::new()),
@@ -175,9 +177,14 @@ fn typed(q: &Question) -> String {
     if q.typed.is_empty() { q.text.clone() } else { q.typed.clone() }
 }
 
-/// A request of the thread as one its actions show over: the pointer coming in and going out of it.
-pub(super) fn hovering(ui: Ui, id: u64, view: AnyView) -> AnyView {
+/// A request of the thread as one its actions show over: the pointer coming in and going out of it. With actions
+/// (`acts`), their row is the space to what follows, in place of the thread's gap, so the request stays with its
+/// answer; not under the last item, which would then end past the list.
+pub(super) fn hovering(ui: Ui, id: u64, acts: bool, view: AnyView) -> AnyView {
     let a = ui.state::<Actions>();
+    let tight = create_memo(move |_| {
+        acts && a.editing.get() != Some(id) && ui.items.with(|l| l.last().is_some_and(|i| i.id != id))
+    });
     container(view)
         .on_event_cont(EventListener::PointerEnter, move |_| {
             if a.hovered.get_untracked() != Some(id) {
@@ -189,7 +196,7 @@ pub(super) fn hovering(ui: Ui, id: u64, view: AnyView) -> AnyView {
                 a.hovered.set(None);
             }
         })
-        .style(|s| s.width_full().min_width(0.0))
+        .style(move |s| s.width_full().min_width(0.0).apply_if(tight.get(), |s| s.margin_bottom(-super::thread::GAP)))
         .into_any()
 }
 
@@ -221,17 +228,54 @@ fn tipped(view: impl IntoView + 'static, tip: impl Fn() -> String + 'static) -> 
     })
 }
 
-/// The row of actions: at the right, shown while the pointer is over the request (its room always kept, so the
-/// thread does not move).
-fn row(ui: Ui, send: Send, id: u64, q: &Question) -> impl IntoView {
+/// An action of a request's row: there for the keys always, drawn while the row is (`seen`), greyed while `dim`.
+fn button(
+    ui: Ui,
+    id: u64,
+    glyph: impl Fn() -> &'static str + 'static,
+    dim: impl Fn() -> bool + 'static,
+    on: impl Fn() + 'static,
+) -> impl IntoView {
     let (a, t) = (ui.state::<Actions>(), ui.colors);
+    let seen = move || a.hovered.get() == Some(id) || a.focused.get() == Some(id);
+    // The glyph is left out, not painted clear: a clear icon is drawn black by one of the renderers.
+    let shown = dyn_container(glyph, |name| icon(name, look::ICON)).style(move |s| s.apply_if(!seen(), |s| s.hide()));
+    pressable(container(shown), on)
+        .on_event_cont(EventListener::FocusGained, move |_| a.focused.set(Some(id)))
+        .on_event_cont(EventListener::FocusLost, move |_| {
+            if a.focused.get_untracked() == Some(id) {
+                a.focused.set(None);
+            }
+        })
+        .style(move |s| {
+            let c = t.get();
+            let color = if dim() { widgets::mix(c.icon, c.side_bg, look::DISABLED) } else { c.icon };
+            let s = s
+                .width(look::H_MD)
+                .height(look::H_MD)
+                .items_center()
+                .justify_center()
+                .border_radius(look::R_MD)
+                .color(color)
+                .cursor(CursorStyle::Pointer)
+                .apply_if(seen(), |s| s.hover(|s| s.background(c.toolbar_hover)));
+            look::focus_ring(s, &c)
+        })
+}
+
+/// The row of actions: at the right, drawn while the pointer is over the request or the keys are on one of them (its
+/// room always kept, so the thread does not move).
+fn row(ui: Ui, send: Send, id: u64, q: &Question) -> impl IntoView {
+    let a = ui.state::<Actions>();
     let words = typed(q);
     let copied = create_memo(move |_| a.copied.get() == Some(id));
     let copy = {
         let words = words.clone();
-        widgets::action_lit(
-            t,
+        button(
+            ui,
+            id,
             move || if copied.get() { "check" } else { "copy" },
+            || false,
             move || {
                 let _ = floem::Clipboard::set_contents(words.clone());
                 a.copied.set(Some(id));
@@ -253,15 +297,21 @@ fn row(ui: Ui, send: Send, id: u64, q: &Question) -> impl IntoView {
     // Each of the others, dimmed while an answer is written (and saying why when pressed).
     let gated = move |name: &'static str, tip: &'static str, asks: bool, run: Rc<dyn Fn()>| {
         let dim = move || busy() || covered(asks);
-        let button = widgets::action_dim(t, name, dim, move || {
-            if ui.running.get_untracked() {
-                busy_said(ui)
-            } else if covered_now(asks) {
-                toast::info(ui, super::compaction::COVERED);
-            } else {
-                run()
-            }
-        });
+        let button = button(
+            ui,
+            id,
+            move || name,
+            dim,
+            move || {
+                if ui.running.get_untracked() {
+                    busy_said(ui)
+                } else if covered_now(asks) {
+                    toast::info(ui, super::compaction::COVERED);
+                } else {
+                    run()
+                }
+            },
+        );
         tipped(button, move || {
             if ui.running.get_untracked() {
                 BUSY.into()
@@ -303,9 +353,8 @@ fn row(ui: Ui, send: Send, id: u64, q: &Question) -> impl IntoView {
     let (quote, rewind_words) = (q.quote.clone(), words);
     let rewind =
         gated("discard", REWIND, false, Rc::new(move || ask_rewind(ui, &send, n, rewind_words.clone(), quote.clone())));
-    let shown = create_memo(move |_| a.hovered.get() == Some(id));
-    container(h_stack((copy, edit, again, rewind)).style(move |s| s.gap(2.0).apply_if(!shown.get(), |s| s.hide())))
-        .style(|s| s.width_full().height(24.0).margin_top(2.0).flex_row().justify_end().items_center())
+    h_stack((copy, edit, again, rewind))
+        .style(|s| s.width_full().height(look::H_MD).gap(2.0).justify_end().items_center())
 }
 
 fn busy_said(ui: Ui) {
@@ -401,7 +450,7 @@ fn editor(ui: Ui, send: Send, q: u64) -> impl IntoView {
             .items_center()
             .padding_left(6.0)
             .border(1.0)
-            .border_radius(4.0)
+            .border_radius(look::R_SM)
             .border_color(c.widget_border)
             .color(c.desc)
             .max_width_full()
@@ -430,7 +479,7 @@ fn editor(ui: Ui, send: Send, q: u64) -> impl IntoView {
                 .padding_vert(6.0)
                 .font_size(13.0)
                 .border(1.0)
-                .border_radius(4.0)
+                .border_radius(look::R_MD)
                 .border_color(c.focus)
                 .background(c.input_bg)
                 .color(c.input_fg);
@@ -447,7 +496,12 @@ fn editor(ui: Ui, send: Send, q: u64) -> impl IntoView {
     v_stack((chip, input, buttons))
         .style(move |s| {
             let c = t.get();
-            s.gap(6.0).width_full().padding(8.0).border_radius(8.0).background(c.chat_request).cursor(CursorStyle::Text)
+            s.gap(6.0)
+                .width_full()
+                .padding(8.0)
+                .border_radius(look::R_LG)
+                .background(c.chat_request)
+                .cursor(CursorStyle::Text)
         })
         .on_event_stop(EventListener::PointerDown, |_| {})
 }

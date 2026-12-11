@@ -30,16 +30,18 @@ use floem::{IntoView, View as _, ViewId};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+use super::control;
 use crate::icons::icon;
 use crate::model::{Item, Kind, turn_of};
 use crate::state::{Send, Ui};
+use crate::widgets::look;
 use crate::widgets::popup;
 
 /// How near the bottom (px) the thread is still read at its end, and so follows what comes.
 pub const NEAR_END: f64 = 80.0;
 
 /// The space between the thread's rows.
-const GAP: f64 = 16.0;
+pub(super) const GAP: f64 = 16.0;
 
 /// Where the running turn stands, for the line under the thread.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -609,7 +611,7 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
                     view
                 },
             )
-            .style(|s| s.flex_col().width_full().gap(16.0));
+            .style(|s| s.flex_col().width_full().gap(GAP));
             f.stack.set(Some(items.id()));
             let list = v_stack((earlier_row(ui, ask), items, tail(ui)))
                 .on_resize(move |r: Rect| list_laid(ui, r.height()))
@@ -796,13 +798,12 @@ fn earlier_row(ui: Ui, send: Send) -> impl IntoView {
         let (turns, steps) = kept.get();
         if f.asked.get().is_some() { "Loading…".to_string() } else { earlier_words(f.earlier.get() + turns, steps) }
     };
-    label(words).on_click_stop(move |_| show_earlier(ui, &send)).style(move |s| {
+    control(t, label(words), move || show_earlier(ui, &send)).style(move |s| {
         let t = t.get();
         s.apply_if(f.earlier.get() + kept.get().0 <= 0, |s| s.hide())
             .margin_horiz(floem::unit::PxPctAuto::Auto)
             .font_size(12.0)
             .color(t.link)
-            .cursor(CursorStyle::Pointer)
             .hover(|s| s.color(t.link_active))
     })
 }
@@ -841,13 +842,13 @@ fn jump(ui: Ui) -> impl IntoView {
     let (f, t) = (ui.state::<Follow>(), ui.colors);
     let away = floem::reactive::create_memo(move |_| !f.stick.get() && f.content.get() > f.seen.get() + NEAR_END);
     // Back at the end, the steps read back up to are let go again, as when the turn's next step ends.
-    let back = move |_: &floem::event::Event| {
+    let back = move || {
         change(f.above, None);
         change(f.pending, false);
         f.follow_on();
         trim(ui, 0);
     };
-    h_stack((icon("arrow-down", 14.0), label(|| "Jump to the latest"))).on_click_stop(back).style(move |s| {
+    control(t, h_stack((icon("arrow-down", 14.0), label(|| "Jump to the latest"))), back).style(move |s| {
         let t = t.get();
         s.apply_if(!away.get(), |s| s.hide())
             .position(Position::Absolute)
@@ -855,12 +856,13 @@ fn jump(ui: Ui) -> impl IntoView {
             .inset_left_pct(50.0)
             .margin_left(-70.0)
             .width(140.0)
-            .height(24.0)
+            .height(look::H_MD)
             .justify_center()
             .items_center()
             .gap(4.0)
             .font_size(12.0)
-            .border_radius(12.0)
+            // R_XL is half the height: a pill.
+            .border_radius(look::R_XL)
             .border(1.0)
             .border_color(t.widget_border)
             .background(t.button2_bg)
@@ -1000,9 +1002,10 @@ fn item(ui: Ui, i: Item, send: Send) -> impl IntoView {
             around_item(ui, &send, ItemSlot::QuestionTop, own, ItemSlot::QuestionFoot, &i)
         }
         Kind::User(question) => {
+            let acts = !question.note;
             let own = with_menu(ui, i.id, super::question::bubble(ui, question).into_any());
             let around = around_item(ui, &send, ItemSlot::QuestionTop, own, ItemSlot::QuestionFoot, &i);
-            super::actions::hovering(ui, i.id, around)
+            super::actions::hovering(ui, i.id, acts, around)
         }
         Kind::Assistant(answer) => {
             // A step whose calls are all in the line of the step before it, and that says nothing, takes no room (but

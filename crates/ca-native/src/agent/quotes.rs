@@ -19,11 +19,12 @@ use floem::event::{Event, EventListener, EventPropagation};
 use floem::keyboard::{Key, NamedKey};
 use floem::kurbo::Rect;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
-use floem::style::{CursorStyle, Position, TextOverflow};
+use floem::style::{Position, TextOverflow};
 use floem::views::{Decorators, dyn_container, empty, h_stack, h_stack_from_iter, label, stack, text_input, v_stack};
 use floem::{AnyView, IntoView, View, ViewId};
 use serde_json::{Value, json};
 
+use super::control;
 use super::slots::{self, Slot};
 use crate::chat_bridge;
 use crate::commands::{self, command};
@@ -31,6 +32,7 @@ use crate::icons::icon;
 use crate::model::{Answer, Kind};
 use crate::prose::{Picked, Quoting};
 use crate::state::{Send, Ui};
+use crate::widgets::look;
 
 /// The command that replies quoting the words selected in an answer.
 pub const REPLY: &str = "workbench.action.chat.replyWithQuote";
@@ -253,14 +255,13 @@ fn toolbar(ui: Ui, send: Send, answer: RwSignal<String>) -> impl IntoView {
             .position(Position::Absolute)
             .padding(3.0)
             .border(1.0)
-            .border_radius(6.0)
+            .border_radius(look::R_LG)
             .border_color(c.widget_border)
             .background(c.widget)
             .color(c.fg)
             .font_size(12.0)
-            .box_shadow_blur(8.0)
-            .box_shadow_color(floem::peniko::Color::rgba8(0, 0, 0, 0x40))
             .z_index(5);
+        let s = look::lift(s, &c, look::Lift::Menu);
         match at {
             Some((rect, w)) => {
                 let (left, top) = place(rect, w, (width(asking), if asking { ASKING } else { BAR }));
@@ -279,16 +280,13 @@ fn if_asking(asking: f64, not: f64) -> impl Fn(bool) -> f64 + Copy {
 /// A button of the toolbar: its icon and words; it keeps the words selected while it is pressed.
 fn button(ui: Ui, name: &'static str, words: impl Fn() -> String + 'static, on: impl Fn() + 'static) -> impl IntoView {
     let t = ui.colors;
-    h_stack((icon(name, 14.0), label(words)))
+    control(t, h_stack((icon(name, 14.0), label(words))), on)
         .on_event_cont(EventListener::PointerDown, move |_| hold(ui, true))
-        .on_click_stop(move |_| on())
         .style(move |s| {
             s.items_center()
                 .gap(5.0)
-                .height(22.0)
+                .height(look::H_MD)
                 .padding_horiz(6.0)
-                .border_radius(4.0)
-                .cursor(CursorStyle::Pointer)
                 .selectable(false)
                 .hover(|s| s.background(t.get().toolbar_hover))
         })
@@ -363,11 +361,11 @@ fn asking(ui: Ui, send: Send) -> impl IntoView {
             let s = s
                 .flex_grow(1.0_f32)
                 .min_width(0.0)
-                .height(26.0)
+                .height(look::H_LG)
                 .padding_horiz(6.0)
                 .font_size(12.0)
                 .border(1.0)
-                .border_radius(4.0)
+                .border_radius(look::R_MD)
                 .border_color(c.focus)
                 .background(c.input_bg)
                 .color(c.input_fg);
@@ -377,19 +375,16 @@ fn asking(ui: Ui, send: Send) -> impl IntoView {
     let go = button(ui, "send", String::new, move || ask(ui, &on_go, &me.question.get_untracked()));
     let offered = h_stack_from_iter(ASKS.iter().map(|a| {
         let send = send.clone();
-        label(move || a.to_string())
+        control(t, label(move || a.to_string()), move || ask(ui, &send, a))
             .on_event_cont(EventListener::PointerDown, move |_| hold(ui, false))
-            .on_click_stop(move |_| ask(ui, &send, a))
             .style(move |s| {
                 let c = t.get();
-                s.height(22.0)
+                s.height(look::H_MD)
                     .items_center()
                     .padding_horiz(7.0)
                     .border(1.0)
-                    .border_radius(4.0)
                     .border_color(c.widget_border)
                     .font_size(11.0)
-                    .cursor(CursorStyle::Pointer)
                     .selectable(false)
                     .hover(|s| s.background(c.toolbar_hover))
             })
@@ -410,12 +405,8 @@ fn chip(ui: Ui) -> impl IntoView {
     let shown =
         create_memo(move |_| now.with(|q| q.as_ref().map(|q| super::question::two_lines(&q.text)).unwrap_or_default()));
     let x = crate::widgets::tip::tooltip(
-        floem::views::container(icon("close", 14.0)).on_click_stop(move |_| me.quote.set(None)).style(move |s| {
-            s.padding(3.0)
-                .border_radius(4.0)
-                .cursor(CursorStyle::Pointer)
-                .hover(|s| s.background(t.get().toolbar_hover))
-        }),
+        control(t, floem::views::container(icon("close", 14.0)), move || me.quote.set(None))
+            .style(move |s| s.padding(3.0).hover(|s| s.background(t.get().toolbar_hover))),
         || label(|| "Remove the quote"),
     );
     h_stack((
@@ -454,7 +445,7 @@ fn chip(ui: Ui) -> impl IntoView {
             .padding_right(3.0)
             .border_left(2.0)
             .border_color(c.quote_border)
-            .border_radius(4.0)
+            .border_radius(look::R_SM)
             .background(c.widget)
             .apply_if(now.with(Option::is_none), |s| s.hide())
     })

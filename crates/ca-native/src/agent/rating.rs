@@ -10,7 +10,7 @@
 
 use floem::event::{Event, EventListener, EventPropagation};
 use floem::keyboard::{Key, NamedKey};
-use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
+use floem::reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::CursorStyle;
 use floem::views::{
     Decorators, container, dyn_container, empty, h_stack, h_stack_from_iter, label, text_input, v_stack,
@@ -18,13 +18,13 @@ use floem::views::{
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
 
-use super::slots::{self, ItemSlot};
+use super::control;
 use crate::icons::icon;
 use crate::keymap::{Focus, TakesKeys};
 use crate::model::{Answer, Item, Kind, Rated};
 use crate::state::{Send, Ui};
-use crate::widgets::button;
 use crate::widgets::tip::tooltip;
+use crate::widgets::{button, look, pressable};
 
 /// The reasons a down vote may give, as Arena names them and its web chat says them.
 pub const REASONS: &[(&str, &str)] = &[
@@ -69,24 +69,23 @@ struct Told {
     share: RwSignal<bool>,
 }
 
-/// What it adds to the window's registries, once at start: the thumbs under an answer.
-pub fn register(_ui: Ui, _send: &Send) {
-    // Built only where answers can be rated, under a turn's last step.
-    slots::add_item(ItemSlot::AnswerFoot, "rating", 30, |ui, send, item| match &item.kind {
-        Kind::Assistant(answer) => {
-            let (id, answer, can) = (item.id, *answer, ui.state::<Rating>().can);
-            slots::when(
-                move || {
-                    can.get()
-                        && (answer.rating.with(Option::is_some)
-                            || ((answer.usage.with(Option::is_some) || !ui.running.get())
-                                && super::tools::ends(ui).with(|e| e.last.contains(&id))))
-                },
-                move || thumbs(ui, send.clone(), id, answer).into_any(),
-            )
-        }
-        _ => empty().into_any(),
-    });
+/// What it adds to the window's registries, once at start: nothing of its own; the thumbs stand in the answer's
+/// footer (`answer.rs`).
+pub fn register(_ui: Ui, _send: &Send) {}
+
+/// Whether the step `id` has thumbs: only where answers can be rated, under a turn's last step. (Tracked.)
+pub(super) fn wanted(ui: Ui, id: u64, answer: Answer) -> bool {
+    ui.state::<Rating>().can.get()
+        && (answer.rating.with(Option::is_some)
+            || ((answer.usage.with(Option::is_some) || !ui.running.get())
+                && super::tools::ends(ui).with(|e| e.last.contains(&id))))
+}
+
+/// The thumbs of an answer's footer, the box one opens (under the footer), and whether they are shown.
+pub(super) struct Thumbs {
+    pub row: AnyView,
+    pub more: AnyView,
+    pub shown: Memo<bool>,
 }
 
 /// The session's messages that are this part's, taken in: whether answers can be rated (`state`), and a rating
@@ -222,7 +221,7 @@ pub fn tip(up: bool, given: bool) -> &'static str {
 
 /// The thumbs under a finished answer (one that ended in a step of calls only too), and the box one opens. Hidden
 /// while the session's answers cannot be rated and while the answer is written.
-fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
+pub(super) fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> Thumbs {
     let t = ui.colors;
     let can = ui.state::<Rating>().can;
     let Answer { text, usage, rating, rated, .. } = answer;
@@ -250,42 +249,44 @@ fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
             true => ("thumbsup", "thumbsup-filled"),
             false => ("thumbsdown", "thumbsdown-filled"),
         };
-        let b = container(dyn_container(move || given.get(), move |g| icon(if g { name.1 } else { name.0 }, 14.0)))
-            .on_click_stop(move |_| {
-                let Some(q) = q_of() else { return };
-                if told.side.get_untracked() == Some(up) {
-                    told.side.set(None);
-                    return;
-                }
-                // Kept at once; what the box says is more, and it opens with what was said with this side before.
-                if rating.get_untracked() != Some(up) {
-                    rating.set(Some(up));
-                    rated.set(Some(Rated { up, ..Rated::default() }));
-                    send(request(q, Some(up), None, "", false));
-                }
-                let said = rated.get_untracked().filter(|r| r.up == up).unwrap_or_default();
-                let reason =
-                    said.reason.as_deref().and_then(|r| REASONS.iter().find(|(v, _)| *v == r)).map(|(v, _)| *v);
-                put(told.reason, reason);
-                put(told.comment, said.comment);
-                put(told.share, said.share);
-                told.side.set(Some(up));
-            })
-            .style(move |s| {
-                let c = t.get();
-                s.width(22.0)
-                    .height(22.0)
-                    .items_center()
-                    .justify_center()
-                    .border_radius(5.0)
-                    .color(c.icon)
-                    .cursor(CursorStyle::Pointer)
-                    .hover(|s| s.background(c.toolbar_hover))
-                    .apply_if(told.side.get() == Some(up), |s| s.background(c.toolbar_hover))
-            });
+        let glyph = container(dyn_container(move || given.get(), move |g| icon(if g { name.1 } else { name.0 }, 14.0)));
+        let b = pressable(glyph, move || {
+            let Some(q) = q_of() else { return };
+            if told.side.get_untracked() == Some(up) {
+                told.side.set(None);
+                return;
+            }
+            // Kept at once; what the box says is more, and it opens with what was said with this side before.
+            if rating.get_untracked() != Some(up) {
+                rating.set(Some(up));
+                rated.set(Some(Rated { up, ..Rated::default() }));
+                send(request(q, Some(up), None, "", false));
+            }
+            let said = rated.get_untracked().filter(|r| r.up == up).unwrap_or_default();
+            let reason = said.reason.as_deref().and_then(|r| REASONS.iter().find(|(v, _)| *v == r)).map(|(v, _)| *v);
+            put(told.reason, reason);
+            put(told.comment, said.comment);
+            put(told.share, said.share);
+            told.side.set(Some(up));
+        })
+        .style(move |s| {
+            let c = t.get();
+            let s = s
+                .width(look::H_MD)
+                .height(look::H_MD)
+                .items_center()
+                .justify_center()
+                .border_radius(look::R_MD)
+                .color(c.icon)
+                .cursor(CursorStyle::Pointer)
+                .hover(|s| s.background(c.toolbar_hover))
+                .apply_if(told.side.get() == Some(up), |s| s.background(c.toolbar_hover));
+            look::focus_ring(s, &c)
+        });
         tooltip(b, move || label(move || tip(up, given.get())))
     };
-    let row = h_stack((thumb(true), thumb(false))).style(|s| s.gap(2.0).items_center());
+    let row = h_stack((thumb(true), thumb(false)))
+        .style(move |s| s.gap(2.0).items_center().apply_if(!shown.get(), |s| s.hide()));
     let open = create_memo(move |_| told.side.get());
     let more = dyn_container(
         move || open.get(),
@@ -294,7 +295,8 @@ fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
             None => empty().into_any(),
         },
     );
-    v_stack((row, more)).style(move |s| s.margin_top(2.0).gap(4.0).width_full().apply_if(!shown.get(), |s| s.hide()))
+    let more = more.style(move |s| s.width_full().apply_if(!shown.get(), |s| s.hide()));
+    Thumbs { row: row.into_any(), more: more.into_any(), shown }
 }
 
 /// The box a thumb opens: what was wrong (a reason) or good, some words, whether the admins may read the chat, and
@@ -334,22 +336,22 @@ fn boxed(
         .style(|s| crate::widgets::bold(s.font_size(12.0)));
     let reasons = h_stack_from_iter(REASONS.iter().map(|&(value, words)| {
         let on = create_memo(move |_| told.reason.get() == Some(value));
-        label(move || words)
-            .on_click_stop(move |_| told.reason.set(if on.get_untracked() { None } else { Some(value) }))
-            .style(move |s| {
-                let c = t.get();
-                s.height(22.0)
-                    .items_center()
-                    .padding_horiz(8.0)
-                    .border(1.0)
-                    .border_radius(11.0)
-                    .border_color(if on.get() { c.focus } else { c.widget_border })
-                    .font_size(11.0)
-                    .cursor(CursorStyle::Pointer)
-                    .selectable(false)
-                    .apply_if(on.get(), |s| s.background(c.toolbar_hover))
-                    .hover(|s| s.background(c.toolbar_hover))
-            })
+        let pick = move || told.reason.set(if on.get_untracked() { None } else { Some(value) });
+        control(t, label(move || words), pick).style(move |s| {
+            let c = t.get();
+            s.height(look::H_MD)
+                .items_center()
+                .padding_horiz(8.0)
+                .border(1.0)
+                // R_XL is half the height: a pill.
+                .border_radius(look::R_XL)
+                .border_color(if on.get() { c.focus } else { c.widget_border })
+                .font_size(11.0)
+                .cursor(CursorStyle::Pointer)
+                .selectable(false)
+                .apply_if(on.get(), |s| s.background(c.toolbar_hover))
+                .hover(|s| s.background(c.toolbar_hover))
+        })
     }))
     .style(move |s| s.gap(4.0).flex_wrap(floem::style::FlexWrap::Wrap).apply_if(up, |s| s.hide()));
     let on_enter = go.clone();
@@ -370,11 +372,11 @@ fn boxed(
             let s = s
                 .width_full()
                 .min_width(0.0)
-                .height(26.0)
+                .height(look::H_LG)
                 .padding_horiz(6.0)
-                .font_size(12.0)
+                .font_size(look::TEXT_SM)
                 .border(1.0)
-                .border_radius(2.0)
+                .border_radius(look::R_MD)
                 .border_color(c.widget_border)
                 .background(c.input_bg)
                 .color(c.input_fg)
@@ -390,7 +392,7 @@ fn boxed(
             .items_center()
             .justify_center()
             .border(1.0)
-            .border_radius(3.0)
+            .border_radius(look::R_SM)
             .border_color(c.checkbox_border)
             .background(c.checkbox_bg)
             .color(c.checkbox_fg)
@@ -404,9 +406,8 @@ fn boxed(
         .style(move |s| s.font_size(11.0).color(t.get().desc)),
     ))
     .style(|s| s.gap(2.0).min_width(0.0).flex_shrink(1.0_f32));
-    let tick = h_stack((mark, said))
-        .on_click_stop(move |_| share.update(|o| *o = !*o))
-        .style(move |s| s.gap(8.0).items_start().cursor(CursorStyle::Pointer).apply_if(!arena.get(), |s| s.hide()));
+    let tick = control(t, h_stack((mark, said)), move || share.update(|o| *o = !*o))
+        .style(move |s| s.gap(8.0).items_start().apply_if(!arena.get(), |s| s.hide()));
     let here = label(|| "Kept with this session, and told to Arena once the chat is kept there.")
         .style(move |s| s.font_size(11.0).color(t.get().desc).apply_if(arena.get(), |s| s.hide()));
     let buttons = h_stack((
@@ -423,7 +424,7 @@ fn boxed(
                 .width_full()
                 .max_width(420.0)
                 .border(1.0)
-                .border_radius(4.0)
+                .border_radius(look::R_LG)
                 .border_color(c.widget_border)
                 .background(c.widget)
                 .color(c.fg)

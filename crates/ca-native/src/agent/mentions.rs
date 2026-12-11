@@ -29,12 +29,14 @@ use floem::style::{CursorStyle, FlexWrap, Position};
 use floem::views::{Decorators, clip, dyn_stack, empty, h_stack, label, rich_text, scroll, v_stack};
 use serde_json::{Value, json};
 
+use super::control;
 use super::slots::{ItemSlot, add_item};
 use crate::icons::icon;
 use crate::layers::{self, Place};
 use crate::model::Kind;
 use crate::palette::{Files, Query, Row, layout_of, path_row, positions};
 use crate::state::{Send, Ui};
+use crate::widgets::look;
 
 /// The rows listed at a time, and a row's height, as VS Code's suggest widget has them.
 const PAGE: usize = 50;
@@ -633,10 +635,8 @@ fn menu(ui: Ui, send: Send) -> impl IntoView {
             .padding_vert(4.0)
             .border(1.0)
             .border_color(c.menu_border)
-            .border_radius(6.0)
+            .border_radius(look::R_LG)
             .background(c.quick_bg)
-            .box_shadow_blur(8.0)
-            .box_shadow_color(c.shadow)
             .font_size(13.0)
             .z_index(100)
             .apply_if(me.open.with(Option::is_none), |s| s.hide())
@@ -665,16 +665,22 @@ fn chips(ui: Ui, send: Send, q: u64) -> impl IntoView {
             let target = chip_target(&l);
             let folder = target.is_none();
             let send = send.clone();
-            h_stack((
+            let chip = h_stack((
                 icon(if folder { "folder" } else { "file" }, 14.0),
                 label(move || l.clone()).style(|s| s.font_size(12.0).text_ellipsis()),
-            ))
-            .on_click_stop(move |_| match &target {
-                Some((path, line)) if *line > 0 => ui.open_at(path, *line, &send),
-                Some((path, _)) => ui.open(path, &send),
-                None => {}
-            })
-            .style(move |s| {
+            ));
+            // A folder's chip says what was sent and opens nothing.
+            let chip = if folder {
+                chip.into_any()
+            } else {
+                control(t, chip, move || match &target {
+                    Some((path, line)) if *line > 0 => ui.open_at(path, *line, &send),
+                    Some((path, _)) => ui.open(path, &send),
+                    None => {}
+                })
+                .into_any()
+            };
+            chip.style(move |s| {
                 let c = t.get();
                 s.gap(4.0)
                     .items_center()
@@ -682,10 +688,10 @@ fn chips(ui: Ui, send: Send, q: u64) -> impl IntoView {
                     .padding_vert(1.0)
                     .border(1.0)
                     .border_color(c.widget_border)
-                    .border_radius(4.0)
+                    .border_radius(look::R_SM)
                     .color(c.link)
                     .max_width_full()
-                    .apply_if(!folder, |s| s.cursor(CursorStyle::Pointer).hover(|s| s.background(c.list_hover)))
+                    .apply_if(!folder, |s| s.hover(|s| s.background(c.list_hover)))
             })
         },
     )

@@ -12,8 +12,10 @@ use floem::style::{CursorStyle, TextOverflow};
 use floem::views::{Decorators, dyn_container, dyn_stack, empty, h_stack, label, scroll, v_stack};
 use serde_json::{Value, json};
 
+use super::control;
 use crate::icons::icon;
 use crate::state::{Send, Ui};
+use crate::widgets::look;
 use crate::widgets::{MONO_FONT, bold};
 
 /// The output of an open job that runs is asked for every [`ASK_EVERY`] ticks of the window's clock.
@@ -183,9 +185,9 @@ pub(super) fn view(ui: Ui, send: Send) -> impl IntoView {
         label(|| "Commands with no time limit").style(move |s| bold(s).font_size(12.0).flex_shrink(0.0_f32)),
         label(move || bar.jobs.with(|js| format!(" · {}", header(js))))
             .style(move |s| s.font_size(12.0).color(t.get().desc).min_width(0.0).text_overflow(TextOverflow::Ellipsis)),
-    ))
-    .style(|s| s.gap(5.0).items_center().width_full().cursor(CursorStyle::Pointer))
-    .on_click_stop(move |_| bar.folded.update(|f| *f = !*f));
+    ));
+    let head =
+        control(t, head, move || bar.folded.update(|f| *f = !*f)).style(|s| s.gap(5.0).items_center().width_full());
     let rows = dyn_container(
         move || folded.get(),
         move |f| {
@@ -243,39 +245,34 @@ fn row(ui: Ui, bar: Bar, send: Send, j: Job) -> impl IntoView {
     let name = format!("job {id}");
     let (command, words) = (j.command.clone(), standing(&j));
     let tip = j.command.clone();
-    let stop =
-        {
-            let send = send.clone();
-            label(move || {
-                if bar.stopping.with(|s| s.contains(&id)) {
-                    "Stopping…".to_string()
-                } else {
-                    format!("Stop job {id}")
-                }
-            })
-            .on_click_stop(move |_| {
-                if !bar.stopping.with_untracked(|s| s.contains(&id)) {
-                    bar.stopping.update(|s| {
-                        s.insert(id);
-                    });
-                    send(json!({"type": "stop_job", "id": id}));
-                }
-            })
-            .style(move |s| {
-                let c = t.get();
-                s.padding_horiz(8.0)
-                    .padding_vert(1.0)
-                    .border_radius(3.0)
-                    .font_size(12.0)
-                    .flex_shrink(0.0_f32)
-                    .background(c.button2_bg)
-                    .color(c.button2_fg)
-                    .cursor(CursorStyle::Pointer)
-                    .selectable(false)
-                    .hover(|s| s.background(c.button2_hover))
-                    .apply_if(!running, |s| s.hide())
-            })
-        };
+    let stop = {
+        let send = send.clone();
+        let words = label(move || {
+            if bar.stopping.with(|s| s.contains(&id)) { "Stopping…".to_string() } else { format!("Stop job {id}") }
+        });
+        control(t, words, move || {
+            if !bar.stopping.with_untracked(|s| s.contains(&id)) {
+                bar.stopping.update(|s| {
+                    s.insert(id);
+                });
+                send(json!({"type": "stop_job", "id": id}));
+            }
+        })
+        .style(move |s| {
+            let c = t.get();
+            s.padding_horiz(8.0)
+                .padding_vert(1.0)
+                .border_radius(look::R_SM)
+                .font_size(12.0)
+                .flex_shrink(0.0_f32)
+                .background(c.button2_bg)
+                .color(c.button2_fg)
+                .cursor(CursorStyle::Pointer)
+                .selectable(false)
+                .hover(|s| s.background(c.button2_hover))
+                .apply_if(!running, |s| s.hide())
+        })
+    };
     let line = h_stack((
         chevron,
         mark,
@@ -298,9 +295,8 @@ fn row(ui: Ui, bar: Bar, send: Send, j: Job) -> impl IntoView {
                 .text_overflow(TextOverflow::Ellipsis)
         }),
         stop,
-    ))
-    .style(|s| s.gap(6.0).items_center().width_full().min_width(0.0).cursor(CursorStyle::Pointer))
-    .on_click_stop(move |_| {
+    ));
+    let line = control(t, line, move || {
         let opening = !is_open.get_untracked();
         bar.open.update(|o| {
             if opening {
@@ -312,7 +308,8 @@ fn row(ui: Ui, bar: Bar, send: Send, j: Job) -> impl IntoView {
         if opening {
             ask(&send, id);
         }
-    });
+    })
+    .style(|s| s.gap(6.0).items_center().width_full().min_width(0.0));
     let text = create_memo(move |_| bar.output.with(|o| o.get(&id).cloned()));
     let out = dyn_container(
         move || is_open.get(),

@@ -22,7 +22,7 @@ use floem::keyboard::{Key, Modifiers, NamedKey};
 use floem::kurbo::Rect;
 use floem::peniko::Color;
 use floem::reactive::{RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith, create_effect, create_memo};
-use floem::style::{CursorStyle, FlexDirection, Position, TextOverflow};
+use floem::style::{CursorStyle, FlexDirection, FlexWrap, Position, TextOverflow};
 use floem::text::{FamilyOwned, Weight};
 use floem::views::editor::Editor;
 use floem::views::editor::command::CommandExecuted;
@@ -41,6 +41,7 @@ use floem::views::{
 use floem::{AnyView, IntoView, View, ViewId};
 use serde_json::{Value, json};
 
+use super::control;
 use super::pickers::pill;
 use super::slots::{self, Slot};
 use crate::chat_bridge::{self, Bridge, Caret, Piece};
@@ -48,6 +49,7 @@ use crate::commands::{self, command};
 use crate::icons::icon;
 use crate::model::Kind;
 use crate::state::{Picker, Send, Ui};
+use crate::widgets::pressable;
 use crate::widgets::tip::tooltip;
 use crate::widgets::{Theme, UI_FONT, bold, look};
 
@@ -68,7 +70,8 @@ const HINTS_SHORT: f64 = 440.0;
 const HINTS_WHOLE: f64 = 600.0;
 
 const ASK: &str = "Ask Code Arena to read, change or run something";
-const ASK_MEANWHILE: &str = "Code Arena is working… type the next message: it is sent when this answer ends";
+// One line of the box at the panel's default width: it is not cut.
+const ASK_MEANWHILE: &str = "Type to queue the next message";
 
 /// What a card of the empty view sends: its icon and its words.
 const FIRST_MESSAGES: [(&str, &str); 3] = [
@@ -526,8 +529,12 @@ fn key_in_box(ui: Ui, send: &Send, map: &KeypressMap, editor: &Editor, press: &K
                     submit(ui, send);
                     return true;
                 }
-                // A tab is no part of a message: the key is left to the menus over the box.
-                Key::Named(NamedKey::Tab) => return true,
+                // A tab is no part of a message: the menus over the box had it first, and else it takes the keys on
+                // to the toolbar's controls (the box otherwise keeps them for ever).
+                Key::Named(NamedKey::Tab) => {
+                    super::pickers::focus_first(ui);
+                    return true;
+                }
                 Key::Named(NamedKey::ArrowUp) if stepped(Recall::Up) => return true,
                 Key::Named(NamedKey::ArrowDown) if stepped(Recall::Down) => return true,
                 Key::Named(NamedKey::Escape) => {
@@ -616,17 +623,25 @@ pub(super) fn welcome(ui: Ui) -> impl IntoView {
 }
 
 /// A round button of the box's toolbar: the one that sends (`primary`), or Stop. Dimmed while it is not `lit`.
-fn round(t: Theme, name: &'static str, primary: bool, lit: impl Fn() -> bool + 'static) -> impl IntoView {
-    container(icon(name, 14.0)).style(move |s| {
+fn round(
+    t: Theme,
+    name: &'static str,
+    primary: bool,
+    lit: impl Fn() -> bool + 'static,
+    on: impl Fn() + 'static,
+) -> impl IntoView {
+    pressable(container(icon(name, 14.0)), on).style(move |s| {
         let c = t.get();
         let (bg, fg, hover) = if primary {
             (c.button_bg, c.button_fg, c.button_hover)
         } else {
             (c.button2_bg, c.button2_fg, c.button2_hover)
         };
-        let s = s.width(22.0).height(22.0).items_center().justify_center().border_radius(11.0);
+        // R_XL is half the height: a circle.
+        let s = s.width(look::H_MD).height(look::H_MD).items_center().justify_center().border_radius(look::R_XL);
         // The second colour is the box's own in most themes: a ring tells the button from it.
         let s = s.apply_if(!primary, |s| s.border(1.0).border_color(c.icon.multiply_alpha(0.35)));
+        let s = if primary { look::focus_ring_on_accent(s, &c) } else { look::focus_ring(s, &c) };
         if lit() {
             s.color(fg).background(bg).cursor(CursorStyle::Pointer).hover(|s| s.background(hover))
         } else {
@@ -641,13 +656,13 @@ fn cards(ui: Ui, send: Send, at_first: impl Fn() -> bool + Copy + 'static) -> im
     let me = ui.state::<Composer>();
     let all = FIRST_MESSAGES.map(|(name, words)| {
         let send = send.clone();
-        h_stack((
+        let card = h_stack((
             icon(name, 16.0).style(move |s| s.color(t.get().link).margin_top(1.0).flex_shrink(0.0_f32)),
             label(move || words).style(|s| {
                 s.font_family(UI_FONT.clone()).min_width(0.0).line_height(1.4).text_overflow(TextOverflow::Wrap)
             }),
-        ))
-        .on_click_stop(move |_| {
+        ));
+        control(t, card, move || {
             // The keys stay in the box: what is typed there goes on.
             if say(ui, &send, words, "") {
                 focus_soon(ui);
@@ -662,12 +677,12 @@ fn cards(ui: Ui, send: Send, at_first: impl Fn() -> bool + Copy + 'static) -> im
                 .flex_basis(0.0)
                 .border(1.0)
                 .border_radius(look::R_LG)
-                .border_color(c.widget_border)
+                .border_color(c.input_border)
                 .background(c.widget)
-                .color(c.desc)
-                .cursor(CursorStyle::Pointer)
+                // The window's text colour: in the secondary one they read as switched off.
+                .color(c.fg)
                 .selectable(false)
-                .hover(|s| s.color(c.fg).border_color(c.focus.multiply_alpha(0.6)))
+                .hover(|s| s.background(c.list_hover).border_color(c.focus))
         })
         .into_any()
     });
@@ -877,37 +892,43 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
     };
     let stop = {
         let send = send.clone();
-        let button = round(t, "debug-stop", false, || true).on_click_stop(move |_| send(json!({"type": "stop"})));
+        let button = round(t, "debug-stop", false, || true, move || send(json!({"type": "stop"})));
         tooltip(button, || label(|| "Stop")).style(move |s| if running.get() { s } else { s.hide() })
     };
     let go = {
         let send = send.clone();
-        let button = round(t, "arrow-up", true, move || can_send.get()).on_click_stop(move |_| {
-            // The keys stay in the box, as when Enter sends.
-            submit(ui, &send);
-            focus_soon(ui);
-        });
+        let button = round(
+            t,
+            "arrow-up",
+            true,
+            move || can_send.get(),
+            move || {
+                // The keys stay in the box, as when Enter sends.
+                submit(ui, &send);
+                focus_soon(ui);
+            },
+        );
         // While an answer is written the button is there only with something to queue.
         tooltip(button, move || label(move || if running.get() { "Queue" } else { "Send" }))
             .style(move |s| if running.get() && !can_send.get() { s.hide() } else { s })
     };
-    // The toolbar: the pickers, what other parts add after them, the room between, what they add before the
-    // buttons, and they.
-    let mut tools = vec![
-        pill(ui, Picker::Mode, anchor).into_any(),
-        pill(ui, Picker::Model, anchor).into_any(),
-        pill(ui, Picker::Thinking, anchor).into_any(),
-    ];
-    // The buttons keep their size: on a narrow panel the pickers' words give way (ellipsed), not the send button.
+    // The toolbar: the pickers, then what other parts add after them, the room between, what they add before the
+    // buttons, and they. Where one row has no room for all of it, the pickers keep a row and the rest goes under.
+    let pickers =
+        h_stack((pill(ui, Picker::Mode, anchor), pill(ui, Picker::Model, anchor), pill(ui, Picker::Thinking, anchor)))
+            .style(|s| s.flex_wrap(FlexWrap::Wrap).gap(2.0).items_center().min_width(0.0).max_width_pct(100.0));
+    // The buttons keep their size.
     let whole = |v: AnyView| v.style(|s| s.flex_shrink(0.0_f32)).into_any();
-    tools.extend(slots::row(ui, &send, Slot::BoxLeft).into_iter().map(whole));
+    let mut tools: Vec<AnyView> = slots::row(ui, &send, Slot::BoxLeft).into_iter().map(whole).collect();
     tools.push(empty().style(|s| s.flex_grow(1.0_f32)).into_any());
     tools.extend(slots::row(ui, &send, Slot::BoxRight).into_iter().map(whole));
     tools.push(whole(stop.into_any()));
     tools.push(whole(go.into_any()));
+    let tools = h_stack_from_iter(tools).style(|s| s.flex_grow(1.0_f32).gap(2.0).items_center().min_width(0.0));
     // The toolbar's own font: the pills' words were otherwise at times drawn in the editor's.
-    let toolbar = h_stack_from_iter(tools)
-        .style(|s| s.font_family(UI_FONT.clone()).gap(2.0).items_center().width_full().min_width(0.0));
+    let toolbar = h_stack((pickers, tools)).style(|s| {
+        s.font_family(UI_FONT.clone()).flex_wrap(FlexWrap::Wrap).gap(2.0).items_center().width_full().min_width(0.0)
+    });
     let dropping = send.clone();
     let frame = v_stack_from_iter([text, toolbar.into_any()]);
     // Files dropped on the box from the system go to the part that attaches them.
@@ -1135,6 +1156,12 @@ mod tests {
 
     fn list(texts: &[&str]) -> Vec<String> {
         texts.iter().map(|t| t.to_string()).collect()
+    }
+
+    #[test]
+    fn what_the_box_says_while_an_answer_is_written_fits_its_one_line() {
+        // About 340 px at the panel's default width, some 7 px a letter at the box's size.
+        assert!(ASK_MEANWHILE.chars().count() <= 45, "{ASK_MEANWHILE}");
     }
 
     #[test]

@@ -19,11 +19,13 @@ use floem::views::{Decorators, container, dyn_container, empty, h_stack, h_stack
 use floem::{AnyView, IntoView, View};
 use serde_json::{Value, json};
 
+use super::control;
 use crate::icons::icon;
 use crate::layers::{self, Place};
 use crate::media::{self as files, Media, Picture};
 use crate::model::Tool;
 use crate::state::{Send, Ui};
+use crate::widgets::look;
 use crate::widgets::{action, quick};
 
 /// Where a tool's results are kept, from the project's top.
@@ -291,7 +293,7 @@ fn thumb(ui: Ui, path: String, pictures: Vec<String>) -> impl IntoView {
     });
     let name = name_of(&path).to_string();
     let at = pictures.iter().position(|p| *p == path).unwrap_or(0);
-    dyn_container(
+    let thumb = dyn_container(
         move || ready.get().map(|p| p.map(|p| Rc::as_ptr(&p) as usize)),
         move |_| match ready.get_untracked() {
             Ok(Some(p)) => files::drawn(p, false).style(|s| s.size_full()).into_any(),
@@ -303,9 +305,8 @@ fn thumb(ui: Ui, path: String, pictures: Vec<String>) -> impl IntoView {
                     .into_any()
             }
         },
-    )
-    .on_click_stop(move |_| st.open(pictures.clone(), at))
-    .style(move |s| {
+    );
+    control(t, thumb, move || st.open(pictures.clone(), at)).style(move |s| {
         let c = t.get();
         s.width(THUMB.0)
             .height(THUMB.1)
@@ -313,10 +314,9 @@ fn thumb(ui: Ui, path: String, pictures: Vec<String>) -> impl IntoView {
             .justify_center()
             .border(1.0)
             .border_color(c.widget_border)
-            .border_radius(4.0)
+            .border_radius(look::R_MD)
             .background(c.code)
             .color(c.desc)
-            .cursor(CursorStyle::Pointer)
             .hover(|s| s.border_color(c.focus))
     })
 }
@@ -332,7 +332,7 @@ fn player(ui: Ui, send: Send, path: String, glyph: &'static str) -> impl IntoVie
         _ => String::new(),
     });
     let name = name_of(&path).to_string();
-    h_stack((
+    let file = h_stack((
         icon(glyph, 16.0),
         v_stack((
             label(move || name.clone()).style(move |s| s.color(t.get().fg).text_ellipsis().min_width(0.0)),
@@ -340,9 +340,8 @@ fn player(ui: Ui, send: Send, path: String, glyph: &'static str) -> impl IntoVie
         ))
         .style(|s| s.min_width(0.0).flex_shrink(1.0_f32)),
         icon("link-external", 14.0),
-    ))
-    .on_click_stop(move |_| send(json!({"type": "media_open", "path": path})))
-    .style(move |s| {
+    ));
+    control(t, file, move || send(json!({"type": "media_open", "path": path}))).style(move |s| {
         let c = t.get();
         s.gap(8.0)
             .items_center()
@@ -351,9 +350,8 @@ fn player(ui: Ui, send: Send, path: String, glyph: &'static str) -> impl IntoVie
             .max_width(280.0)
             .border(1.0)
             .border_color(c.widget_border)
-            .border_radius(4.0)
+            .border_radius(look::R_MD)
             .color(c.desc)
-            .cursor(CursorStyle::Pointer)
             .hover(|s| s.background(c.list_hover))
     })
 }
@@ -483,7 +481,8 @@ fn viewer(ui: Ui, send: Send) -> AnyView {
                 .height(40.0)
                 .items_center()
                 .justify_center()
-                .border_radius(20.0)
+                // Half its size: round.
+                .border_radius(40.0 / 2.0)
                 .flex_shrink(0.0_f32)
                 .color(c.fg)
                 .cursor(CursorStyle::Pointer)

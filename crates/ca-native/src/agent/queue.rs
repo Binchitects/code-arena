@@ -20,15 +20,17 @@ use floem::keyboard::{Key, NamedKey};
 use floem::kurbo::Stroke;
 use floem::peniko::Brush;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
-use floem::style::{CursorStyle, TextOverflow};
-use floem::views::{Decorators, dyn_container, empty, h_stack, label, text_input, v_stack};
+use floem::style::TextOverflow;
+use floem::views::{Decorators, container, dyn_container, empty, h_stack, label, text_input, v_stack};
 use floem::{AnyView, IntoView, View};
 use serde_json::{Value, json};
 
+use super::control;
 use crate::ext::State;
 use crate::icons::icon;
 use crate::model::{Item, Kind, Question};
 use crate::state::{Send, Ui};
+use crate::widgets::look;
 use crate::widgets::tip::tooltip;
 
 /// What a queued message says when the session could not change or take it back: the answer read it first.
@@ -237,25 +239,31 @@ pub fn bubble(ui: Ui, send: Send, item: &Item) -> AnyView {
         label(|| NOTE).style(move |s| {
             s.font_size(11.0).color(t.get().desc).flex_grow(1.0_f32).min_width(0.0).text_overflow(TextOverflow::Wrap)
         }),
-        label(|| "Clear all").on_click_stop(move |_| send_clear(json!({"type": "queue_clear"}))).style(move |s| {
+        control(t, label(|| "Clear all"), move || send_clear(json!({"type": "queue_clear"}))).style(move |s| {
             let c = t.get();
-            s.font_size(11.0).color(c.link).cursor(CursorStyle::Pointer)
+            s.font_size(11.0).color(c.link)
         }),
     ))
     .style(move |s| s.gap(8.0).items_center().width_full().apply_if(!first.get() || number.is_none(), |s| s.hide()));
-    // Drawn only while the pointer is over the bubble, but their room is kept, so the bubble keeps its width.
-    let shown = create_memo(move |_| hovered.get() || failed.get());
+    // Drawn only while the pointer is over the bubble or the keys are on one of them, but their room is kept, so the
+    // bubble keeps its width.
+    let keyed = floem::reactive::create_rw_signal(false);
+    let shown = create_memo(move |_| hovered.get() || failed.get() || keyed.get());
     let tool = move |name: &'static str, tip: &'static str, run: Box<dyn Fn()>| {
-        let button = icon(name, 16.0).on_click_stop(move |_| run()).style(move |s| {
-            let c = t.get();
-            s.padding(2.0)
-                .width(20.0)
-                .height(20.0)
-                .border_radius(4.0)
-                .color(if shown.get() { c.fg } else { floem::peniko::Color::TRANSPARENT })
-                .cursor(CursorStyle::Pointer)
-                .hover(|s| s.background(c.toolbar_hover))
-        });
+        // The glyph is left out, not painted clear: a clear icon is drawn black by one of the renderers.
+        let glyph = icon(name, look::ICON).style(move |s| s.apply_if(!shown.get(), |s| s.hide()));
+        let button = control(t, container(glyph), run)
+            .on_event_cont(EventListener::FocusGained, move |_| keyed.set(true))
+            .on_event_cont(EventListener::FocusLost, move |_| keyed.set(false))
+            .style(move |s| {
+                let c = t.get();
+                s.width(look::H_SM)
+                    .height(look::H_SM)
+                    .items_center()
+                    .justify_center()
+                    .color(c.fg)
+                    .hover(|s| s.background(c.toolbar_hover))
+            });
         tooltip(button, move || label(move || tip))
     };
     let edit_words = words.clone();
@@ -318,7 +326,7 @@ pub fn bubble(ui: Ui, send: Send, item: &Item) -> AnyView {
             let c = t.get();
             s.padding_horiz(12.0)
                 .padding_vert(6.0)
-                .border_radius(8.0)
+                .border_radius(look::R_LG)
                 .border(Stroke::new(1.0).with_dashes(0.0, [4.0, 3.0]))
                 .border_color(if editing.get() { c.focus } else { c.widget_border })
                 .gap(2.0)
@@ -369,7 +377,7 @@ fn field(ui: Ui, send: Send, me: u64, number: Option<u64>) -> impl IntoView {
                 .padding_horiz(4.0)
                 .padding_vert(2.0)
                 .border(1.0)
-                .border_radius(2.0)
+                .border_radius(look::R_SM)
                 .border_color(c.focus)
                 .background(c.input_bg)
                 .color(c.input_fg)

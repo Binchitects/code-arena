@@ -29,6 +29,7 @@ use crate::icons::icon;
 use crate::layers::{self, Place};
 use crate::state::{Send, Ui};
 use crate::widgets::MONO_FONT;
+use crate::widgets::look;
 
 /// A row's height, and the most rows shown before the list scrolls.
 const ROW: f64 = 24.0;
@@ -353,10 +354,8 @@ fn menu(ui: Ui) -> impl IntoView {
                 .padding_horiz(4.0)
                 .border(1.0)
                 .border_color(c.menu_border)
-                .border_radius(6.0)
+                .border_radius(look::R_LG)
                 .background(c.menu_bg)
-                .box_shadow_blur(8.0)
-                .box_shadow_color(c.shadow)
                 .color(c.menu_fg)
                 .font_size(13.0)
                 .z_index(100)
@@ -400,7 +399,7 @@ fn row(ui: Ui, n: usize, e: Entry) -> impl IntoView {
             .items_center()
             .gap(6.0)
             .padding_horiz(6.0)
-            .border_radius(4.0)
+            .border_radius(look::R_SM)
             .cursor(CursorStyle::Pointer)
             .selectable(false)
             .apply_if(lit(), |s| s.background(c.menu_selected).color(c.menu_selected_fg))

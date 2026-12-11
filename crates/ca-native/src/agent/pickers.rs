@@ -16,7 +16,7 @@ use floem::event::EventListener;
 use floem::keyboard::{Key, NamedKey};
 use floem::kurbo::Rect;
 use floem::peniko::Color;
-use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_rw_signal};
+use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect};
 use floem::style::{CursorStyle, Position, TextOverflow};
 use floem::views::{Decorators, container, dyn_stack, empty, h_stack, label, scroll, stack, v_stack};
 use floem::{IntoView, View, ViewId};
@@ -24,11 +24,15 @@ use serde_json::{Value, json};
 
 use crate::icons::icon;
 use crate::state::{Picker, Send, Ui};
-use crate::widgets::toast;
+use crate::widgets::look::{self, Lift};
+use crate::widgets::{pressable, toast};
 
-/// A menu's least and most width.
-const MENU_WIDTH: f64 = 160.0;
-const MENU_MOST: f64 = 460.0;
+/// A menu's width: the least, the thinking's, and the mode's and the model's, whose rows say more of each choice.
+const MENU_LEAST: f64 = 160.0;
+const MENU_SHORT: f64 = 180.0;
+const MENU_LONG: f64 = 300.0;
+/// How wide a pill's words may be before they are cut: a long model id's. A short name is never cut.
+const PILL_WORDS: f64 = 200.0;
 
 /// The modes the session takes (what runs without asking), and how much it may think, when a session says none. A
 /// safe Python run (run_code) is contained on Linux only: there it runs unasked in auto-edit mode and runs in plan
@@ -149,6 +153,8 @@ pub struct Pickers {
     modes: RwSignal<Vec<(String, String)>>,
     /// Chosen while a turn ran, not yet in force: the session takes it when the turn ends.
     pending: RwSignal<Vec<(Picker, String)>>,
+    /// The first of the pills on screen: where Tab goes from the box.
+    first: RwSignal<Option<ViewId>>,
 }
 
 impl crate::ext::State for Pickers {
@@ -158,7 +164,19 @@ impl crate::ext::State for Pickers {
             levels: ui.scope.create_rw_signal(Vec::new()),
             modes: ui.scope.create_rw_signal(Vec::new()),
             pending: ui.scope.create_rw_signal(Vec::new()),
+            first: ui.scope.create_rw_signal(None),
         }
+    }
+}
+
+/// Gives the keys to the pills: Tab from the box goes to the first of them, and on from there as Tab does.
+pub fn focus_first(ui: Ui) -> bool {
+    match ui.state::<Pickers>().first.get_untracked() {
+        Some(id) => {
+            id.request_focus_within();
+            true
+        }
+        None => false,
     }
 }
 
@@ -387,14 +405,18 @@ pub(super) fn pill(ui: Ui, which: Picker, anchor: RwSignal<Rect>) -> impl IntoVi
                 _ => named(which, &now),
             }
         })
-        .style(|s| s.min_width(0.0).text_overflow(TextOverflow::Ellipsis)),
+        .style(|s| s.min_width(0.0).max_width(PILL_WORDS).text_ellipsis()),
         // Chosen while a turn runs: it waits for the next turn.
         icon("watch", 12.0)
             .style(move |s| s.apply_if(me.pending.with(|p| pending_of(p, which).is_none()), |s| s.hide())),
         icon("chevron-down", 12.0),
     ));
+    let view = view.into_view();
     let id = view.id();
-    view.on_event_stop(EventListener::PointerDown, move |_| {
+    if which == Picker::Mode {
+        me.first.set(Some(id));
+    }
+    pressable(view, move || {
         if ui.picker.get_untracked() == Some(which) {
             ui.picker.set(None);
             return;
@@ -409,26 +431,22 @@ pub(super) fn pill(ui: Ui, which: Picker, anchor: RwSignal<Rect>) -> impl IntoVi
         let now = current(ui, which);
         let hidden = which == Picker::Thinking && !me.infos.with(|i| thinks(i, &current(ui, Picker::Model)));
         let lit = ui.picker.get() == Some(which);
-        s.gap(2.0)
+        let s = s
+            .gap(2.0)
             .items_center()
-            // The model's and thinking's words give way on a narrow panel, but never to nothing.
-            .min_width(if which == Picker::Mode { 0.0 } else { 56.0 })
+            // The toolbar wraps before a pill gives way: only one wider than the whole row is cut.
+            .min_width(0.0)
             .padding_horiz(6.0)
-            .height(22.0)
-            .border_radius(5.0)
-            .font_size(12.0)
+            .height(look::H_MD)
+            .border_radius(look::R_MD)
+            .font_size(look::TEXT_SM)
             .selectable(false)
-            // Thinking's words give way first, the model's only once Thinking's are at their least.
-            .flex_shrink(match which {
-                Picker::Mode => 0.0_f32,
-                Picker::Thinking => 50.0,
-                _ => 1.0,
-            })
             .color(tone_color(&c, tone(which, &now), c.desc))
             .cursor(CursorStyle::Pointer)
             .apply_if(lit, |s| s.background(c.toolbar_hover))
             .hover(|s| s.background(c.toolbar_hover))
-            .apply_if(hidden, |s| s.hide())
+            .apply_if(hidden, |s| s.hide());
+        look::focus_ring(s, &c)
     })
 }
 
@@ -455,6 +473,16 @@ pub(super) fn menu(ui: Ui, send: Send, anchor: RwSignal<Rect>, frame: ViewId, ba
             choose(ui, &send, which, &o.value);
         }
     });
+    // How wide the open menu is, and where it stands from the view's left.
+    let place = move || {
+        let (pill, view) = (anchor.get(), frame.layout_rect());
+        let want = match ui.picker.get() {
+            Some(Picker::Thinking) => MENU_SHORT,
+            _ => MENU_LONG,
+        };
+        placed(pill.x0 - view.x0, view.width(), want)
+    };
+    let across = move || place().1;
     let items = {
         let pick = pick.clone();
         dyn_stack(
@@ -474,21 +502,26 @@ pub(super) fn menu(ui: Ui, send: Send, anchor: RwSignal<Rect>, frame: ViewId, ba
                         icon("check", 16.0).style(move |s| s.apply_if(current(ui, which) != value, |s| s.hide())),
                     )
                     .style(|s| s.width(16.0).height(16.0).flex_shrink(0.0_f32)),
-                    label(move || name.clone()).style(move |s| {
-                        let c = t.get();
-                        let lit = ui.picker_at.get() == n && enabled;
-                        s.flex_shrink(0.0_f32).apply_if(!lit, |s| s.color(tone_color(&c, tint, c.menu_fg)))
-                    }),
-                    label(move || detail.clone()).style(move |s| {
-                        let c = t.get();
-                        let lit = ui.picker_at.get() == n && enabled;
-                        s.min_width(0.0)
-                            .margin_left(6.0)
-                            .font_size(12.0)
-                            .text_overflow(TextOverflow::Ellipsis)
-                            .apply_if(!lit, |s| s.color(c.desc))
-                            .apply_if(no_detail, |s| s.hide())
-                    }),
+                    v_stack((
+                        label(move || name.clone()).style(move |s| {
+                            let c = t.get();
+                            let lit = ui.picker_at.get() == n && enabled;
+                            s.apply_if(!lit, |s| s.color(tone_color(&c, tint, c.menu_fg)))
+                        }),
+                        // What a mode lets run is read whole before it is chosen: it wraps, never cut.
+                        label(move || detail.clone()).style(move |s| {
+                            let c = t.get();
+                            let lit = ui.picker_at.get() == n && enabled;
+                            s.width_full()
+                                .min_width(0.0)
+                                .font_size(look::TEXT_SM)
+                                .line_height(1.35)
+                                .text_overflow(TextOverflow::Wrap)
+                                .apply_if(!lit, |s| s.color(c.desc))
+                                .apply_if(no_detail, |s| s.hide())
+                        }),
+                    ))
+                    .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0).gap(1.0)),
                 ))
                 // On the press: a press takes the keys from the menu, and so would close it before a click.
                 .on_event_stop(EventListener::PointerDown, move |_| pick(which, o.clone()))
@@ -500,13 +533,13 @@ pub(super) fn menu(ui: Ui, send: Send, anchor: RwSignal<Rect>, frame: ViewId, ba
                 .style(move |s| {
                     let c = t.get();
                     let s = s
-                        .height(26.0)
-                        .items_center()
+                        .min_height(look::ROW_MENU)
+                        .items_start()
                         .gap(6.0)
-                        .padding_left(6.0)
-                        .padding_right(20.0)
+                        .padding_horiz(6.0)
+                        .padding_vert(4.0)
                         .margin_horiz(4.0)
-                        .border_radius(4.0)
+                        .border_radius(look::R_SM)
                         .color(c.menu_fg);
                     if enabled {
                         s.cursor(CursorStyle::Pointer).apply_if(ui.picker_at.get() == n, |s| {
@@ -518,7 +551,7 @@ pub(super) fn menu(ui: Ui, send: Send, anchor: RwSignal<Rect>, frame: ViewId, ba
                 })
             },
         )
-        .style(|s| s.flex_col().min_width(MENU_WIDTH).padding_vert(4.0))
+        .style(move |s| s.flex_col().width(across() - 2.0).padding_vert(4.0))
     };
     let step = move |by: isize| {
         let all = ui.picker.get_untracked().map(|w| options(ui, w)).unwrap_or_default();
@@ -550,8 +583,6 @@ pub(super) fn menu(ui: Ui, send: Send, anchor: RwSignal<Rect>, frame: ViewId, ba
             .apply_if(!none && !ui.running.get(), |s| s.hide())
     });
     let behind = empty().on_event_stop(EventListener::PointerDown, move |_| close()).style(|s| s.size_full());
-    // How wide the menu is drawn, so it moves left to show its rows whole rather than cut them at the view's edge.
-    let wide = create_rw_signal(0.0);
     let list = v_stack((scroll(items).style(|s| s.min_height(0.0).flex_shrink(1.0_f32)), foot))
         .keyboard_navigable()
         .on_key_down(Key::Named(NamedKey::Escape), |_| true, move |_| close())
@@ -569,28 +600,23 @@ pub(super) fn menu(ui: Ui, send: Send, anchor: RwSignal<Rect>, frame: ViewId, ba
             },
         )
         .on_event_cont(EventListener::FocusLost, move |_| ui.picker.set(None))
-        .on_resize(move |r| {
-            if wide.get_untracked() != r.width() {
-                wide.set(r.width());
-            }
-        })
         .style(move |s| {
             let c = t.get();
             let (pill, view) = (anchor.get(), frame.layout_rect());
-            let (left, most) = placed(pill.x0 - view.x0, view.width(), wide.get());
-            s.position(Position::Absolute)
+            let (left, width) = place();
+            let s = s
+                .position(Position::Absolute)
                 .inset_left(left)
                 .inset_bottom(view.y1 - pill.y0 + 4.0)
-                .max_width(most)
+                .width(width)
                 .max_height((pill.y0 - view.y0 - 12.0).clamp(60.0, 360.0))
                 .border(1.0)
                 .border_color(c.menu_border)
-                .border_radius(6.0)
+                .border_radius(look::R_LG)
                 .background(c.menu_bg)
-                .box_shadow_blur(8.0)
-                .box_shadow_color(c.shadow)
-                .font_size(13.0)
-                .selectable(false)
+                .font_size(look::TEXT)
+                .selectable(false);
+            look::lift(s, &c, Lift::Menu)
         });
     let id = list.id();
     create_effect(move |_| {
@@ -603,12 +629,11 @@ pub(super) fn menu(ui: Ui, send: Send, anchor: RwSignal<Rect>, frame: ViewId, ba
     })
 }
 
-/// Where a menu `wide` across stands in a view `view` across, from its pill's left: over the pill, its left at the
-/// pill's, moved left as far as it must to stay within the view, and the most it may be across (its rows cut short
-/// past that).
-fn placed(pill: f64, view: f64, wide: f64) -> (f64, f64) {
-    let most = (view - 8.0).clamp(MENU_WIDTH, MENU_MOST);
-    (pill.min(view - wide.min(most) - 4.0).max(4.0), most)
+/// Where a menu that wants to be `want` across stands in a view `view` across, from the view's left, and how wide it
+/// is: its left at the pill's, moved left as far as it must, within the composer's own margins.
+fn placed(pill: f64, view: f64, want: f64) -> (f64, f64) {
+    let wide = want.min(view - 2.0 * look::GAP_LG).max(MENU_LEAST);
+    (pill.min(view - wide - look::GAP_LG).max(look::GAP_LG), wide)
 }
 
 /// The row the arrows go to from `at`, over the rows that cannot be chosen (none when none can).
@@ -688,15 +713,15 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_moves_left_to_show_its_rows_whole() {
+    fn a_menu_stays_within_the_composers_margins_and_the_modes_words_have_room() {
         // Room on the right: its left at the pill's.
-        assert_eq!(placed(10.0, 380.0, 200.0), (10.0, 372.0));
-        // A pill near the view's right: the menu ends 4 px before the view does.
-        assert_eq!(placed(160.0, 380.0, 300.0), (76.0, 372.0));
-        // Wider than the view: as wide as it may be, from 4 px in.
-        assert_eq!(placed(160.0, 380.0, 900.0), (4.0, 372.0));
+        assert_eq!(placed(20.0, 380.0, MENU_LONG), (20.0, MENU_LONG));
+        // A pill near the view's right: the menu ends where the composer does.
+        assert_eq!(placed(160.0, 380.0, MENU_LONG), (68.0, MENU_LONG));
+        // A narrow view: as wide as the composer, so its words wrap.
+        assert_eq!(placed(160.0, 260.0, MENU_LONG), (12.0, 236.0));
         // A view narrower than the least menu: the least width.
-        assert_eq!(placed(20.0, 100.0, 300.0).1, MENU_WIDTH);
+        assert_eq!(placed(20.0, 100.0, MENU_LONG).1, MENU_LEAST);
     }
 
     #[test]

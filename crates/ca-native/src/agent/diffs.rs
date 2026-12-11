@@ -17,10 +17,12 @@ use floem::views::{Decorators, dyn_container, empty, h_stack, label, v_stack, v_
 use floem::{AnyView, IntoView};
 use serde_json::Value;
 
+use super::control;
 use super::slots::{self, ItemSlot};
 use crate::icons::icon;
 use crate::model::{DiffLine, EditDiff, Item, Kind, Tool};
 use crate::state::{Send, Ui};
+use crate::widgets::look;
 use crate::widgets::{MONO_FONT, bold};
 
 /// The most rows of a diff drawn (the session lists at most 200 changed lines and those around them).
@@ -163,27 +165,26 @@ fn change(ui: Ui, send: Send, d: std::rc::Rc<EditDiff>) -> impl IntoView {
     let head = h_stack((
         dyn_container(move || open.get(), |o| icon(if o { "chevron-down" } else { "chevron-right" }, 16.0)),
         label(|| "Changes to").style(move |s| s.color(t.get().desc).flex_shrink(0.0_f32)),
-        label(move || path.clone())
-            .on_click_stop({
-                let path = d.path.clone();
-                move |_| ui.open_at(&path, first, &link_send)
-            })
-            .style(move |s| {
-                let c = t.get();
-                s.font_family(MONO_FONT.clone())
-                    .font_size(12.0)
-                    .color(c.link)
-                    .text_ellipsis()
-                    .min_width(0.0)
-                    .flex_shrink(1.0_f32)
-                    .hover(|s| s.color(c.link_active))
-            }),
+        control(t, label(move || path.clone()), {
+            let path = d.path.clone();
+            move || ui.open_at(&path, first, &link_send)
+        })
+        .style(move |s| {
+            let c = t.get();
+            s.font_family(MONO_FONT.clone())
+                .font_size(12.0)
+                .color(c.link)
+                .text_ellipsis()
+                .min_width(0.0)
+                .flex_shrink(1.0_f32)
+                .hover(|s| s.color(c.link_active))
+        }),
         label(|| "new file").style(move |s| {
             let c = t.get();
             s.font_size(11.0)
                 .padding_horiz(4.0)
                 .border(1.0)
-                .border_radius(3.0)
+                .border_radius(look::R_SM)
                 .border_color(c.widget_border)
                 .color(c.desc)
                 .flex_shrink(0.0_f32)
@@ -191,9 +192,8 @@ fn change(ui: Ui, send: Send, d: std::rc::Rc<EditDiff>) -> impl IntoView {
         }),
         empty().style(|s| s.flex_grow(1.0_f32)),
         count_labels(ui, d.added, d.removed),
-    ))
-    .on_click_stop(move |_| chosen.set(Some(!open.get_untracked())))
-    .style(move |s| {
+    ));
+    let head = control(t, head, move || chosen.set(Some(!open.get_untracked()))).style(move |s| {
         let c = t.get();
         s.gap(6.0)
             .items_center()
@@ -212,7 +212,7 @@ fn change(ui: Ui, send: Send, d: std::rc::Rc<EditDiff>) -> impl IntoView {
     .style(|s| s.width_full().min_width(0.0));
     v_stack((head, body)).style(move |s| {
         let c = t.get();
-        s.width_full().min_width(0.0).border(1.0).border_color(c.widget_border).border_radius(4.0)
+        s.width_full().min_width(0.0).border(1.0).border_color(c.widget_border).border_radius(look::R_LG)
     })
 }
 
@@ -359,9 +359,8 @@ fn changed(ui: Ui, send: Send, item: &Item) -> AnyView {
             move || files.with(|f| (f.iter().map(|f| f.added).sum::<usize>(), f.iter().map(|f| f.removed).sum())),
             move |(a, r)| count_labels(ui, a, r).into_any(),
         ),
-    ))
-    .on_click_stop(move |_| open.update(|o| *o = !*o))
-    .style(move |s| {
+    ));
+    let head = control(t, head, move || open.update(|o| *o = !*o)).style(move |s| {
         let c = t.get();
         s.gap(6.0)
             .items_center()
@@ -391,7 +390,7 @@ fn changed(ui: Ui, send: Send, item: &Item) -> AnyView {
                 .margin_top(8.0)
                 .border(1.0)
                 .border_color(c.widget_border)
-                .border_radius(4.0)
+                .border_radius(look::R_LG)
                 .apply_if(files.with(|f| f.is_empty()), |s| s.hide())
         })
         .into_any()
@@ -404,15 +403,14 @@ fn file_row(ui: Ui, send: Send, f: Total) -> impl IntoView {
     let path = f.path.clone();
     let first = f.first;
     let created = f.created;
-    h_stack((
+    let file = h_stack((
         icon(if created { "new-file" } else { "file" }, 14.0),
         label(move || name.clone()).style(move |s| s.color(t.get().fg).flex_shrink(0.0_f32)),
         label(move || dir.clone()).style(move |s| s.color(t.get().desc).font_size(12.0).text_ellipsis().min_width(0.0)),
         empty().style(|s| s.flex_grow(1.0_f32)),
         count_labels(ui, f.added, f.removed),
-    ))
-    .on_click_stop(move |_| open_compare(ui, &send, &path, first))
-    .style(move |s| {
+    ));
+    control(t, file, move || open_compare(ui, &send, &path, first)).style(move |s| {
         let c = t.get();
         s.gap(6.0)
             .items_center()

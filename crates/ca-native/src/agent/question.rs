@@ -13,15 +13,17 @@ use std::time::Duration;
 
 use floem::action::exec_after;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect};
-use floem::style::{CursorStyle, FlexWrap, TextOverflow};
+use floem::style::{FlexWrap, TextOverflow};
 use floem::views::{Decorators, container, empty, h_stack, h_stack_from_iter, label, v_stack};
 use floem::{AnyView, IntoView, View};
 use serde_json::Value;
 
+use super::control;
 use super::slots::{ItemSlot, add_item};
 use crate::icons::icon;
 use crate::model::{Item, Kind, Question};
 use crate::state::{Send, Ui};
+use crate::widgets::look;
 
 /// A request's bubble, or a note of Code Arena's as its line.
 pub(super) fn bubble(ui: Ui, question: Question) -> AnyView {
@@ -53,7 +55,7 @@ pub(super) fn bubble(ui: Ui, question: Question) -> AnyView {
         let c = t.get();
         s.padding_horiz(12.0)
             .padding_vert(8.0)
-            .border_radius(8.0)
+            .border_radius(look::R_LG)
             .background(c.chat_request)
             .gap(6.0)
             .max_width_pct(85.0)
@@ -94,7 +96,7 @@ fn skill_card(ui: Ui, name: String) -> impl IntoView {
             .padding_vert(2.0)
             .border(1.0)
             .border_color(c.widget_border)
-            .border_radius(4.0)
+            .border_radius(look::R_SM)
             .color(c.desc)
             .max_width_full()
     })
@@ -140,14 +142,11 @@ fn quote(ui: Ui, at: u64, text: String) -> impl IntoView {
     let words = text.clone();
     // Its words, and its bar, on the side of their direction.
     let rtl = crate::bidi::rtl(&text);
-    let toggle = label(move || if all.get() { "Show less" } else { "Show all" })
-        .on_click_stop(move |_| all.update(|a| *a = !*a))
-        .style(move |s| {
-            s.font_size(11.0).color(t.get().link).cursor(CursorStyle::Pointer).apply_if(!long, |s| s.hide())
-        });
-    let go = label(|| "Go to the quoted answer")
-        .on_click_stop(move |_| go_to_quote(ui, at, &text))
-        .style(move |s| s.font_size(11.0).color(t.get().link).cursor(CursorStyle::Pointer));
+    let words_of_it = label(move || if all.get() { "Show less" } else { "Show all" });
+    let toggle = control(t, words_of_it, move || all.update(|a| *a = !*a))
+        .style(move |s| s.font_size(11.0).color(t.get().link).apply_if(!long, |s| s.hide()));
+    let go = control(t, label(|| "Go to the quoted answer"), move || go_to_quote(ui, at, &text))
+        .style(move |s| s.font_size(11.0).color(t.get().link));
     v_stack((
         // Its lines each on the side of its own words' direction.
         floem::views::dyn_container(
@@ -191,29 +190,31 @@ fn sent_with(ui: Ui, send: Send, q: &Question) -> impl IntoView {
             let (path, start) = (f.path.clone(), f.start);
             let words = piece_name(&f.path, f.start, f.end);
             let send = send.clone();
-            h_stack((icon("file", 14.0), label(move || words.clone()).style(|s| s.font_size(12.0).text_ellipsis())))
-                .on_click_stop(move |_| {
-                    if start > 0 {
-                        ui.open_at(&path, start, &send);
-                    } else {
-                        ui.open(&path, &send);
-                    }
-                })
-                .style(move |s| {
-                    let c = t.get();
-                    s.gap(4.0)
-                        .items_center()
-                        .padding_horiz(6.0)
-                        .padding_vert(1.0)
-                        .border(1.0)
-                        .border_color(c.widget_border)
-                        .border_radius(4.0)
-                        .color(c.link)
-                        .cursor(CursorStyle::Pointer)
-                        .max_width_full()
-                        .hover(|s| s.background(c.list_hover))
-                })
-                .into_any()
+            let chip = h_stack((
+                icon("file", 14.0),
+                label(move || words.clone()).style(|s| s.font_size(12.0).text_ellipsis()),
+            ));
+            control(t, chip, move || {
+                if start > 0 {
+                    ui.open_at(&path, start, &send);
+                } else {
+                    ui.open(&path, &send);
+                }
+            })
+            .style(move |s| {
+                let c = t.get();
+                s.gap(4.0)
+                    .items_center()
+                    .padding_horiz(6.0)
+                    .padding_vert(1.0)
+                    .border(1.0)
+                    .border_color(c.widget_border)
+                    .border_radius(look::R_SM)
+                    .color(c.link)
+                    .max_width_full()
+                    .hover(|s| s.background(c.list_hover))
+            })
+            .into_any()
         })
         .collect();
     v_stack((
@@ -305,7 +306,7 @@ pub(super) fn flashable(ui: Ui, id: u64, view: AnyView) -> AnyView {
     let f = flash(ui);
     let held = container(view).style(move |s| {
         let lit = f.get() == Some(id);
-        s.width_full().min_width(0.0).border_radius(6.0).apply_if(lit, |s| s.background(t.get().chat_flash))
+        s.width_full().min_width(0.0).border_radius(look::R_MD).apply_if(lit, |s| s.background(t.get().chat_flash))
     });
     let me = held.id();
     create_effect(move |_| {

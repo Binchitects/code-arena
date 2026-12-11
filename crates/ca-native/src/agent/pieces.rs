@@ -15,18 +15,20 @@ use std::cell::RefCell;
 
 use floem::IntoView;
 use floem::reactive::{RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith, create_memo};
-use floem::style::{CursorStyle, FlexWrap};
+use floem::style::FlexWrap;
 use floem::views::editor::core::buffer::rope_text::{RopeText, RopeTextRef};
 use floem::views::editor::core::cursor::CursorMode;
 use floem::views::{Decorators, dyn_stack, h_stack, label};
 use serde_json::{Value, json};
 
+use super::control;
 use super::slots::{self, Slot};
 use crate::chat_bridge::{self, Piece};
 use crate::commands::{self, command};
 use crate::icons::icon;
 use crate::menus::{self, Menu, item};
 use crate::state::{Send, Ui};
+use crate::widgets::look;
 use crate::widgets::tip::tooltip;
 
 pub const ADD: &str = "codeArena.addToChat";
@@ -232,23 +234,21 @@ fn chips(ui: Ui, send: Send) -> impl IntoView {
     let open = send.clone();
     let row = dyn_stack(move || me.list.get(), |c| c.id, move |c| chip_view(ui, &open, c).into_any())
         .style(|s| s.gap(4.0).flex_wrap(FlexWrap::Wrap).min_width(0.0));
-    let offered = label(move || {
+    let words = label(move || {
         offer.get().map_or(String::new(), |(path, start, end, unsaved)| {
             let chip = Chip { id: 0, piece: Piece { path, start, end, text: String::new() }, unsaved };
             format!("+ {}", name(&chip))
         })
-    })
-    .on_click_stop(move |_| add_current(ui))
-    .style(move |s| {
+    });
+    let offered = control(t, words, move || add_current(ui)).style(move |s| {
         let c = t.get();
         s.font_size(12.0)
             .padding_horiz(6.0)
             .padding_vert(1.0)
             .border(1.0)
             .border_color(c.widget_border)
-            .border_radius(4.0)
+            .border_radius(look::R_SM)
             .color(c.desc)
-            .cursor(CursorStyle::Pointer)
             .text_ellipsis()
             .max_width_full()
             .hover(|s| s.color(c.fg).background(c.list_hover))
@@ -275,12 +275,11 @@ fn chip_view(ui: Ui, send: &Send, chip: Chip) -> impl IntoView {
     let (path, start, id) = (chip.piece.path.clone(), chip.piece.start, chip.id);
     let send = send.clone();
     let out = format!("Leave out {path}");
-    let close = icon("close", 12.0)
-        .on_click_stop(move |_| ui.state::<Pieces>().list.update(|l| l.retain(|c| c.id != id)))
-        .style(move |s| {
-            let c = t.get();
-            s.border_radius(3.0).cursor(CursorStyle::Pointer).hover(|s| s.background(c.toolbar_hover))
-        });
+    let leave = move || ui.state::<Pieces>().list.update(|l| l.retain(|c| c.id != id));
+    let close = control(t, icon("close", 12.0), leave).style(move |s| {
+        let c = t.get();
+        s.hover(|s| s.background(c.toolbar_hover))
+    });
     let close = tooltip(close, move || {
         label({
             let out = out.clone();
@@ -289,9 +288,8 @@ fn chip_view(ui: Ui, send: &Send, chip: Chip) -> impl IntoView {
     });
     h_stack((
         icon("file", 14.0),
-        label(move || words.clone())
-            .on_click_stop(move |_| ui.open_at(&path, start, &send))
-            .style(|s| s.font_size(12.0).text_ellipsis().min_width(0.0).cursor(CursorStyle::Pointer)),
+        control(t, label(move || words.clone()), move || ui.open_at(&path, start, &send))
+            .style(|s| s.font_size(12.0).text_ellipsis().min_width(0.0)),
         close,
     ))
     .style(move |s| {
@@ -303,7 +301,7 @@ fn chip_view(ui: Ui, send: &Send, chip: Chip) -> impl IntoView {
             .padding_vert(1.0)
             .border(1.0)
             .border_color(c.widget_border)
-            .border_radius(4.0)
+            .border_radius(look::R_SM)
             .max_width_full()
     })
 }

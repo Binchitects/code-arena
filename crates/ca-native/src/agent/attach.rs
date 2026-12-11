@@ -22,16 +22,18 @@ use std::rc::Rc;
 use floem::IntoView;
 use floem::keyboard::{Key, Modifiers};
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
-use floem::style::{CursorStyle, FlexWrap, Position, TextOverflow};
+use floem::style::{FlexWrap, Position, TextOverflow};
 use floem::views::{Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, v_stack};
 use serde_json::{Value, json};
 
+use super::control;
 use super::slots::{self, ItemSlot, Slot};
 use crate::chat_bridge;
 use crate::icons::icon;
 use crate::media::{Picture, drawn, small_picture};
 use crate::model::{Attachment, Kind};
 use crate::state::{Send, Ui};
+use crate::widgets::look;
 use crate::widgets::tip::tooltip;
 
 /// The most files one message carries.
@@ -318,16 +320,16 @@ fn chip(ui: Ui, u: Upload) -> impl IntoView {
     );
     let name = u.name.clone();
     let x = tooltip(
-        container(icon("close", 12.0)).on_click_stop(move |_| remove(ui, &key)).style(move |s| {
+        control(t, container(icon("close", 12.0)), move || remove(ui, &key)).style(move |s| {
             let c = t.get();
-            s.width(18.0)
-                .height(18.0)
+            s.width(look::H_SM)
+                .height(look::H_SM)
                 .items_center()
                 .justify_center()
-                .border_radius(9.0)
+                // R_LG on a small square: all but round.
+                .border_radius(look::R_LG)
                 .color(c.desc)
                 .background(c.input_bg.multiply_alpha(0.9))
-                .cursor(CursorStyle::Pointer)
                 .hover(|s| s.color(c.fg).background(c.toolbar_hover))
         }),
         move || {
@@ -341,7 +343,7 @@ fn chip(ui: Ui, u: Upload) -> impl IntoView {
         let c = t.get();
         s.position(Position::Relative)
             .border(1.0)
-            .border_radius(6.0)
+            .border_radius(look::R_MD)
             .border_color(if error { c.error.multiply_alpha(0.5) } else { c.widget_border })
             .background(c.fg.multiply_alpha(0.04))
             .font_size(12.0)
@@ -392,25 +394,13 @@ fn chips(ui: Ui) -> impl IntoView {
 fn clip(ui: Ui, send: Send) -> impl IntoView {
     let t = ui.colors;
     let me = ui.state::<Attach>();
-    let button = container(icon("attach", 16.0))
-        .on_click_stop(move |_| {
-            let key = key_of(me, "pick");
-            me.picking.update(|p| {
-                p.insert(key.clone());
-            });
-            send(json!({"type": "attach_pick", "key": key}));
-        })
-        .style(move |s| {
-            let c = t.get();
-            s.width(22.0)
-                .height(22.0)
-                .items_center()
-                .justify_center()
-                .border_radius(4.0)
-                .color(c.icon)
-                .cursor(CursorStyle::Pointer)
-                .hover(|s| s.background(c.toolbar_hover))
+    let button = crate::widgets::action(t, "attach", move || {
+        let key = key_of(me, "pick");
+        me.picking.update(|p| {
+            p.insert(key.clone());
         });
+        send(json!({"type": "attach_pick", "key": key}));
+    });
     tooltip(button, || {
         label(|| "Attach files: Word, Excel, PowerPoint, PDF, text, code, images (Arena reads them; a model that sees gets the pictures)")
     })
@@ -435,7 +425,7 @@ fn sent_files(ui: Ui, files: Vec<Attachment>) -> impl IntoView {
             tooltip(
                 container(inner).style(move |s| {
                     let c = t.get();
-                    s.border(1.0).border_radius(6.0).border_color(c.widget_border).font_size(12.0).color(c.fg)
+                    s.border(1.0).border_radius(look::R_MD).border_color(c.widget_border).font_size(12.0).color(c.fg)
                 }),
                 move || {
                     let name = name.clone();

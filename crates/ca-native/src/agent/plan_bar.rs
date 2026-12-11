@@ -5,10 +5,11 @@
 
 use floem::IntoView;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
-use floem::style::{CursorStyle, TextOverflow};
+use floem::style::TextOverflow;
 use floem::views::{Decorators, dyn_container, dyn_stack, empty, h_stack, label, v_stack};
 use serde_json::{Value, json};
 
+use super::control;
 use crate::icons::icon;
 use crate::plan_view::{Left, Plan, Step, between_turns, mark, state as plan};
 use crate::state::{Send, Ui};
@@ -41,9 +42,8 @@ pub(super) fn view(ui: Ui) -> impl IntoView {
         label(words(|p| p.title.clone()))
             .style(|s| s.font_size(12.0).min_width(0.0).text_overflow(TextOverflow::Ellipsis)),
         label(words(said)).style(move |s| s.font_size(12.0).color(t.get().desc).flex_shrink(0.0_f32)),
-    ))
-    .style(|s| s.gap(5.0).items_center().width_full().cursor(CursorStyle::Pointer))
-    .on_click_stop(move |_| open.update(|o| *o = !*o));
+    ));
+    let line = control(t, line, move || open.update(|o| *o = !*o)).style(|s| s.gap(5.0).items_center().width_full());
     let fill = empty().style(move |s| {
         let pct = st.plan.with(|p| p.as_ref().map_or(0.0, |p| 100.0 * p.done() as f64 / p.steps.len().max(1) as f64));
         s.height_full().width_pct(pct).background(t.get().progress)

@@ -1,16 +1,18 @@
 //! The agent's question before a call that needs a yes: what it would do, how a command waits, Laya's reading of
 //! it, and Allow, Always for this session (unless it asks every time), Deny.
 
-use floem::IntoView;
-use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith};
-use floem::style::TextOverflow;
-use floem::views::{Decorators, h_stack, label, v_stack};
+use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal};
+use floem::style::{FlexWrap, Style, TextOverflow};
+use floem::views::{Decorators, dyn_container, empty, h_stack, label, v_stack, v_stack_from_iter};
+use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
 
+use super::control;
+use crate::colors::Colors;
 use crate::icons::icon;
 use crate::model::Kind;
 use crate::state::{Send, Ui};
-use crate::widgets::{MONO_FONT, bold, button};
+use crate::widgets::{MONO_FONT, bold, button, look};
 
 /// From this likelihood on, Laya's line is a warning (the driver asks even in yolo then).
 const RISKY: f64 = 0.6;
@@ -106,60 +108,151 @@ pub fn said(answer: &str) -> &'static str {
     }
 }
 
+/// The codicon of an answered question's line: allowed, denied, or no longer asked.
+fn mark(answer: &str) -> &'static str {
+    match answer {
+        "yes" | "always" => "check",
+        "no" => "circle-slash",
+        _ => "info",
+    }
+}
+
+/// The question's card: whole while it waits for the person; answered, one line (what was said and what it was
+/// about) that opens to the question again.
 pub(super) fn card(ui: Ui, send: Send, id: u64, asked: Asked, answer: RwSignal<Option<String>>) -> impl IntoView {
+    let answered = create_memo(move |_| answer.with(Option::is_some));
+    dyn_container(
+        move || answered.get(),
+        move |done| {
+            if done {
+                line(ui, asked.clone(), answer).into_any()
+            } else {
+                whole(ui, send.clone(), id, asked.clone()).into_any()
+            }
+        },
+    )
+    .style(|s| s.width_full().min_width(0.0))
+}
+
+/// What the question asks about: its title, the subject, how a command waits and Laya's reading of it.
+fn about(ui: Ui, asked: &Asked) -> Vec<AnyView> {
     let t = ui.colors;
-    let reply = move |a: &'static str| {
-        let send = send.clone();
-        move || send(json!({"type": "answer", "id": id, "answer": a}))
-    };
-    let open = move || answer.with(Option::is_none);
-    let Asked { title, subject, always, risk, .. } = asked.clone();
+    let Asked { title, subject, risk, .. } = asked.clone();
     let waits = asked.waits();
-    let offers_always = always.is_some();
-    let always_text = always.unwrap_or_default();
     let laya = risk.map(|r| (r.line(), r.asks()));
     let (laya_text, laya_warns) = laya.clone().unwrap_or_default();
-    v_stack((
-        label(move || title.clone()).style(move |s| bold(s).line_height(1.4).color(t.get().fg)),
-        label(move || subject.clone()).style(move |s| {
-            let c = t.get();
-            s.font_family(MONO_FONT.clone())
-                .font_size(12.0)
-                .padding(8.0)
-                .border_radius(4.0)
-                .background(c.code)
-                .text_overflow(TextOverflow::Wrap)
-        }),
+    vec![
+        label(move || title.clone())
+            .style(move |s| bold(s).line_height(1.4).color(t.get().fg).text_overflow(TextOverflow::Wrap))
+            .into_any(),
+        label(move || subject.clone())
+            .style(move |s| {
+                let c = t.get();
+                s.font_family(MONO_FONT.clone())
+                    .font_size(look::TEXT_SM)
+                    .padding(look::GAP)
+                    .border_radius(look::R_SM)
+                    .background(c.code)
+                    .text_overflow(TextOverflow::Wrap)
+            })
+            .into_any(),
         h_stack((icon("watch", 14.0).style(move |s| s.color(t.get().desc)), label(move || waits.unwrap_or_default())))
-            .style(move |s| s.gap(6.0).items_center().color(t.get().desc).apply_if(waits.is_none(), |s| s.hide())),
+            .style(move |s| s.gap(6.0).items_center().color(t.get().desc).apply_if(waits.is_none(), |s| s.hide()))
+            .into_any(),
         h_stack((
             icon(if laya_warns { "warning" } else { "shield" }, 14.0)
                 .style(move |s| s.apply_if(laya_warns, |s| s.color(t.get().warning))),
             label(move || laya_text.clone())
                 .style(|s| s.line_height(1.4).text_overflow(TextOverflow::Wrap).min_width(0.0)),
         ))
-        .style(move |s| s.gap(6.0).items_center().color(t.get().desc).apply_if(laya.is_none(), |s| s.hide())),
+        .style(move |s| s.gap(6.0).items_center().color(t.get().desc).apply_if(laya.is_none(), |s| s.hide()))
+        .into_any(),
+    ]
+}
+
+/// The question that waits.
+fn whole(ui: Ui, send: Send, id: u64, asked: Asked) -> impl IntoView {
+    let t = ui.colors;
+    let reply = move |a: &'static str| {
+        let send = send.clone();
+        move || send(json!({"type": "answer", "id": id, "answer": a}))
+    };
+    let mut parts = about(ui, &asked);
+    let offers_always = asked.always.is_some();
+    let always_text = asked.always.unwrap_or_default();
+    parts.push(
         h_stack((
             button(t, "Allow", true, reply("yes")),
             button(t, "Always for this session", false, reply("always"))
                 .style(move |s| s.apply_if(!offers_always, |s| s.hide())),
             button(t, "Deny", false, reply("no")),
         ))
-        .style(move |s| s.gap(8.0).apply_if(!open(), |s| s.hide())),
-        label(move || always_text.clone()).style(move |s| {
-            s.font_size(12.0)
-                .line_height(1.4)
-                .color(t.get().desc)
-                .text_overflow(TextOverflow::Wrap)
-                .apply_if(!offers_always || !open(), |s| s.hide())
-        }),
-        label(move || answer.with(|a| said(a.as_deref().unwrap_or(""))))
-            .style(move |s| s.color(t.get().desc).apply_if(open(), |s| s.hide())),
-    ))
-    .style(move |s| {
+        // Close enough for the three to share a row at the panel's default width; narrower, they wrap.
+        .style(|s| s.gap(look::GAP_SM).flex_wrap(FlexWrap::Wrap))
+        .into_any(),
+    );
+    parts.push(
+        label(move || always_text.clone())
+            .style(move |s| {
+                s.font_size(look::TEXT_SM)
+                    .line_height(1.4)
+                    .color(t.get().desc)
+                    .text_overflow(TextOverflow::Wrap)
+                    .apply_if(!offers_always, |s| s.hide())
+            })
+            .into_any(),
+    );
+    v_stack_from_iter(parts).style(move |s| framed(s, &t.get()))
+}
+
+fn framed(s: Style, c: &Colors) -> Style {
+    s.width_full()
+        .min_width(0.0)
+        .gap(10.0)
+        .padding(look::GAP_LG)
+        .border(1.0)
+        .border_color(c.widget_border)
+        .border_radius(look::R_LG)
+        .background(c.widget)
+}
+
+/// The question answered.
+fn line(ui: Ui, asked: Asked, answer: RwSignal<Option<String>>) -> impl IntoView {
+    let t = ui.colors;
+    let open = create_rw_signal(false);
+    let now = move || answer.get().unwrap_or_default();
+    let subject = asked.subject.lines().next().unwrap_or_default().to_string();
+    let head = h_stack((
+        dyn_container(move || open.get(), |o| icon(if o { "chevron-down" } else { "chevron-right" }, 16.0)),
+        dyn_container(move || mark(&now()), |name| icon(name, 14.0))
+            .style(move |s| s.apply_if(now() == "no", |s| s.color(t.get().error))),
+        label(move || said(&now())).style(|s| s.flex_shrink(0.0_f32)),
+        label(move || subject.clone())
+            .style(|s| s.font_family(MONO_FONT.clone()).font_size(look::TEXT_SM).text_ellipsis().min_width(0.0)),
+    ));
+    let head = control(t, head, move || open.update(|o| *o = !*o)).style(move |s| {
         let c = t.get();
-        s.gap(10.0).padding(12.0).border(1.0).border_color(c.widget_border).border_radius(6.0).background(c.widget)
-    })
+        s.gap(6.0)
+            .items_center()
+            .height(look::ROW)
+            .padding_horiz(look::GAP_SM)
+            .width_full()
+            .min_width(0.0)
+            .color(c.desc)
+            .selectable(false)
+            .hover(|s| s.background(c.list_hover))
+    });
+    let more = dyn_container(
+        move || open.get(),
+        move |o| {
+            if !o {
+                return empty().into_any();
+            }
+            v_stack_from_iter(about(ui, &asked)).style(move |s| framed(s, &t.get())).into_any()
+        },
+    )
+    .style(|s| s.width_full().min_width(0.0));
+    v_stack((head, more)).style(move |s| s.width_full().min_width(0.0).gap(look::GAP_SM))
 }
 
 /// What it adds to the window's registries, once at start.
@@ -229,5 +322,6 @@ mod tests {
         assert!(!Risk { destructive: 0.59, outside: 0.0, network: 0.1 }.asks());
         assert_eq!(said("always"), "Allowed for this session");
         assert_eq!(said("mode"), "No longer asked: the mode now refuses it");
+        assert_eq!(["yes", "no", "gone"].map(mark), ["check", "circle-slash", "info"]);
     }
 }

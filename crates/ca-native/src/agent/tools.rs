@@ -26,9 +26,11 @@ use floem::views::{
 use serde_json::Value;
 
 use super::calls::{self, Chip, Group, Mode, Shown, State};
+use super::control;
 use crate::icons::icon;
 use crate::model::{Answer, Item, Kind, Progress, Tool};
 use crate::state::{Send, Ui};
+use crate::widgets::look;
 use crate::widgets::{MONO_FONT, bold, caps};
 
 /// After how long a call that says nothing of its progress shows a bar that moves.
@@ -532,9 +534,9 @@ fn line(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
         let c = t.get();
         s.gap(6.0)
             .items_center()
-            .min_height(22.0)
+            .min_height(look::ROW)
             .padding_horiz(4.0)
-            .border_radius(4.0)
+            .border_radius(look::R_SM)
             .width_full()
             .min_width(0.0)
             .color(c.desc)
@@ -586,11 +588,11 @@ fn terminal_icon(ui: Ui, on: impl Fn() + 'static) -> impl IntoView {
         .on_click_stop(move |_| on())
         .style(move |s| {
             let c = t.get();
-            s.width(22.0)
-                .height(22.0)
+            s.width(look::H_MD)
+                .height(look::H_MD)
                 .items_center()
                 .justify_center()
-                .border_radius(5.0)
+                .border_radius(look::R_MD)
                 .color(c.icon)
                 .cursor(CursorStyle::Pointer)
                 .hover(|s| s.background(c.toolbar_hover))
@@ -627,7 +629,7 @@ fn edit_chip(ui: Ui, send: Send, f: super::diffs::Total) -> impl IntoView {
                 .padding_horiz(5.0)
                 .border(1.0)
                 .border_color(c.widget_border)
-                .border_radius(4.0)
+                .border_radius(look::R_SM)
                 .color(c.link)
                 .cursor(CursorStyle::Pointer)
                 .hover(|s| s.background(c.list_hover))
@@ -669,7 +671,7 @@ fn card(
         }
         me.with(|m| calls::status(m, s, elapsed().as_secs()))
     });
-    let title = create_memo(move |_| me.with(|m| (m.name.clone(), calls::main_argument(m))));
+    let title = create_memo(move |_| me.with(|m| (calls::title(&m.name), calls::main_argument(m))));
     let command = create_memo(move |_| me.with(|m| matches!(m.name.as_str(), "run_shell" | "run_steps")));
     let toggle = move || {
         opened.update(|o| {
@@ -743,7 +745,7 @@ fn card(
                 .min_width(0.0)
                 .border(1.0)
                 .border_color(c.widget_border)
-                .border_radius(4.0)
+                .border_radius(look::R_LG)
                 .apply_if(lone.get(), |s| s.hide())
         }),
         dyn_container(
@@ -836,29 +838,28 @@ fn bar(ui: Ui, me: Memo<Tool>, st: Memo<State>, tick: RwSignal<u64>) -> impl Int
 fn chip(ui: Ui, send: Send, c: Chip) -> impl IntoView {
     let t = ui.colors;
     let words = c.text();
-    h_stack((icon("file", 14.0), label(move || words.clone()).style(|s| s.font_size(12.0).text_ellipsis())))
-        .on_click_stop(move |_| {
-            if c.first > 0 {
-                ui.open_at(&c.path, c.first, &send);
-            } else {
-                ui.open(&c.path, &send);
-            }
-        })
-        .style(move |s| {
-            let c = t.get();
-            s.gap(4.0)
-                .items_center()
-                .padding_horiz(6.0)
-                .padding_vert(1.0)
-                .margin_left(8.0)
-                .border(1.0)
-                .border_color(c.widget_border)
-                .border_radius(4.0)
-                .color(c.link)
-                .cursor(CursorStyle::Pointer)
-                .max_width_full()
-                .hover(|s| s.background(c.list_hover))
-        })
+    let file = h_stack((icon("file", 14.0), label(move || words.clone()).style(|s| s.font_size(12.0).text_ellipsis())));
+    control(t, file, move || {
+        if c.first > 0 {
+            ui.open_at(&c.path, c.first, &send);
+        } else {
+            ui.open(&c.path, &send);
+        }
+    })
+    .style(move |s| {
+        let c = t.get();
+        s.gap(4.0)
+            .items_center()
+            .padding_horiz(6.0)
+            .padding_vert(1.0)
+            .margin_left(8.0)
+            .border(1.0)
+            .border_color(c.widget_border)
+            .border_radius(look::R_SM)
+            .color(c.link)
+            .max_width_full()
+            .hover(|s| s.background(c.list_hover))
+    })
 }
 
 /// A card opened: what it was asked with, and what it gave. A waiting call's question is the question card's, under
@@ -920,7 +921,7 @@ fn result(ui: Ui, send: Send, tool: &Tool) -> AnyView {
                 .font_size(12.0)
                 .line_height(1.4)
                 .padding(8.0)
-                .border_radius(4.0)
+                .border_radius(look::R_SM)
                 .width_full()
                 .min_width(0.0)
                 .background(c.code)
@@ -936,21 +937,19 @@ fn result(ui: Ui, send: Send, tool: &Tool) -> AnyView {
             let send = send.clone();
             let place = if l.line > 0 { format!("{}:{}", l.path, l.line) } else { l.path.clone() };
             let text = l.text.clone();
-            h_stack((
+            let at = h_stack((
                 label(move || place.clone()).style(move |s| s.color(t.get().link).flex_shrink(0.0_f32)),
                 label(move || text.clone())
                     .style(|s| s.font_family(MONO_FONT.clone()).font_size(12.0).text_ellipsis().min_width(0.0)),
-            ))
-            .on_click_stop(move |_| {
+            ));
+            control(t, at, move || {
                 if l.line > 0 {
                     ui.open_at(&l.path, l.line, &send);
                 } else {
                     ui.open(&l.path, &send);
                 }
             })
-            .style(move |s| {
-                s.gap(8.0).min_width(0.0).cursor(CursorStyle::Pointer).hover(|s| s.background(t.get().list_hover))
-            })
+            .style(move |s| s.gap(8.0).min_width(0.0).hover(|s| s.background(t.get().list_hover)))
         }))
         .style(|s| s.width_full().min_width(0.0))
         .into_any(),
@@ -982,18 +981,15 @@ fn rows(ui: Ui, table: calls::Table) -> impl IntoView {
             }
             _ => "",
         };
-        label(move || format!("{name}{}", mark()))
-            .on_click_stop(move |_| {
-                sort.update(|s| {
-                    *s = Some(match *s {
-                        Some((c, false)) if c == i => (i, true),
-                        _ => (i, false),
-                    })
+        control(t, label(move || format!("{name}{}", mark())), move || {
+            sort.update(|s| {
+                *s = Some(match *s {
+                    Some((c, false)) if c == i => (i, true),
+                    _ => (i, false),
                 })
             })
-            .style(move |s| {
-                bold(s).width(140.0).padding_horiz(6.0).padding_vert(2.0).text_ellipsis().cursor(CursorStyle::Pointer)
-            })
+        })
+        .style(move |s| bold(s).width(140.0).padding_horiz(6.0).padding_vert(2.0).text_ellipsis())
     }))
     .style(move |s| s.border_bottom(1.0).border_color(t.get().widget_border));
     let body = dyn_container(

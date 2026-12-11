@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use floem::event::{Event, EventListener};
+use floem::event::{Event, EventListener, EventPropagation};
 use floem::keyboard::{Key, NamedKey};
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_effect, create_memo};
 use floem::style::{CursorStyle, TextOverflow};
@@ -17,12 +17,15 @@ use floem::views::{Decorators, container, dyn_container, empty, h_stack, label, 
 use floem::{AnyView, IntoView, View, ViewId};
 use serde_json::{Value, json};
 
+use super::{control, escapes};
 use crate::agent::pickers::calls_tools;
 use crate::agent::slots::{self, Slot};
 use crate::commands;
 use crate::icons::icon;
 use crate::layers::{self, Place};
 use crate::state::{Send, Ui};
+use crate::widgets::look;
+use crate::widgets::pressable;
 use crate::widgets::tip::tooltip;
 use crate::widgets::{MONO_FONT, Theme, window_size};
 
@@ -175,31 +178,36 @@ fn button(ui: Ui, _send: Send) -> impl IntoView {
             let c = t.get();
             s.font_size(11.0)
                 .padding_horiz(5.0)
-                .border_radius(8.0)
+                .border_radius(look::R_LG)
                 .line_height(1.4)
                 .background(c.badge_bg)
                 .color(c.badge_fg)
                 .selectable(false)
         }),
     ));
-    let me = inner.id();
+    let inner = inner.style(|s| s.gap(5.0).items_center());
+    let button = pressable(container(inner), move || st.open.update(|o| *o = !*o)).into_view();
+    let me = button.id();
     st.anchor.set(Some(me));
     let tip = move || {
         let ((on, all), _) = shown.get();
         format!("Tools: {on} of {all} on")
     };
-    tooltip(inner, move || label(tip)).on_click_stop(move |_| st.open.update(|o| *o = !*o)).style(move |s| {
+    let button = button.style(move |s| {
         let c = t.get();
-        let ((_, all), tools) = shown.get();
-        s.height(24.0)
+        let s = s
+            .height(look::H_MD)
             .padding_horiz(6.0)
-            .gap(5.0)
             .items_center()
-            .border_radius(4.0)
+            .border_radius(look::R_MD)
             .color(c.desc)
             .cursor(CursorStyle::Pointer)
-            .hover(|s| s.background(c.toolbar_hover))
-            .apply_if(all == 0 || !tools, |s| s.hide())
+            .hover(|s| s.background(c.toolbar_hover));
+        look::focus_ring(s, &c)
+    });
+    tooltip(button, move || label(tip)).style(move |s| {
+        let ((_, all), tools) = shown.get();
+        s.apply_if(all == 0 || !tools, |s| s.hide())
     })
 }
 
@@ -207,36 +215,36 @@ fn button(ui: Ui, _send: Send) -> impl IntoView {
 fn switch(t: Theme, on: bool, flip: impl Fn() + 'static) -> impl IntoView {
     let knob = empty().style(move |s| {
         let c = t.get();
-        s.width(10.0).height(10.0).border_radius(5.0).background(if on { c.button_fg } else { c.icon })
+        // Half its size: a round knob.
+        s.width(10.0).height(10.0).border_radius(10.0 / 2.0).background(if on { c.button_fg } else { c.icon })
     });
-    container(knob).on_click_stop(move |_| flip()).style(move |s| {
+    control(t, container(knob), flip).style(move |s| {
         let c = t.get();
         s.width(28.0)
             .height(16.0)
             .padding_horiz(3.0)
             .items_center()
             .border(1.0)
-            .border_radius(8.0)
+            // Half its height: a pill.
+            .border_radius(16.0 / 2.0)
             .border_color(if on { c.button_bg } else { c.input_border })
             .background(if on { c.button_bg } else { c.input_bg })
             .apply_if(on, |s| s.justify_end())
             .flex_shrink(0.0_f32)
-            .cursor(CursorStyle::Pointer)
     })
 }
 
 /// A small square button with a codicon.
 fn small(t: Theme, name: &'static str, lit: bool, on: impl Fn() + 'static) -> impl IntoView {
-    container(icon(name, 14.0)).on_click_stop(move |_| on()).style(move |s| {
+    control(t, container(icon(name, 14.0)), on).style(move |s| {
         let c = t.get();
-        s.width(22.0)
-            .height(22.0)
+        s.width(look::H_MD)
+            .height(look::H_MD)
             .items_center()
             .justify_center()
-            .border_radius(4.0)
+            .border_radius(look::R_MD)
             .flex_shrink(0.0_f32)
             .color(c.icon)
-            .cursor(CursorStyle::Pointer)
             .apply_if(lit, |s| s.background(c.toolbar_hover))
             .hover(|s| s.background(c.toolbar_hover))
     })
@@ -271,11 +279,15 @@ fn row(ui: Ui, send: Send, g: Group, open: bool, waiting: bool) -> AnyView {
             .into_any()
     });
     let about_id = id.clone();
+    let close = move || st.open.set(false);
     let info = tooltip(
-        small(t, "info", open, move || {
-            let next = (st.about.get_untracked().as_deref() != Some(about_id.as_str())).then(|| about_id.clone());
-            st.about.set(next);
-        }),
+        escapes(
+            small(t, "info", open, move || {
+                let next = (st.about.get_untracked().as_deref() != Some(about_id.as_str())).then(|| about_id.clone());
+                st.about.set(next);
+            }),
+            close,
+        ),
         {
             let title = title.clone();
             move || {
@@ -288,7 +300,7 @@ fn row(ui: Ui, send: Send, g: Group, open: bool, waiting: bool) -> AnyView {
         label(|| "On").style(move |s| s.width(28.0).justify_end().font_size(11.0).color(t.get().desc)).into_any()
     } else {
         let flip = id.clone();
-        tooltip(switch(t, on, move || set(ui, &send, &flip, !on)), move || {
+        tooltip(escapes(switch(t, on, move || set(ui, &send, &flip, !on)), close), move || {
             label(move || if on { "Turn off" } else { "Turn on" })
         })
         .into_any()
@@ -306,7 +318,7 @@ fn row(ui: Ui, send: Send, g: Group, open: bool, waiting: bool) -> AnyView {
             .gap(8.0)
             .padding_horiz(6.0)
             .padding_vert(4.0)
-            .border_radius(4.0)
+            .border_radius(look::R_SM)
             .width_full()
             .hover(|s| s.background(c.list_hover))
     });
@@ -333,7 +345,7 @@ fn row(ui: Ui, send: Send, g: Group, open: bool, waiting: bool) -> AnyView {
             .margin_bottom(4.0)
             .padding_horiz(8.0)
             .padding_vert(6.0)
-            .border_radius(4.0)
+            .border_radius(look::R_SM)
             .font_size(12.0)
             .line_height(1.4)
             .color(c.desc)
@@ -358,22 +370,21 @@ fn body(ui: Ui, send: Send, groups: Vec<Group>, about: Option<String>, waiting: 
             row(ui, send.clone(), g, open, wait)
         })
         .collect();
-    let customize = h_stack((icon("settings", 14.0), label(|| "Customize tools…")))
-        .on_click_stop(move |_| {
-            st.open.set(false);
-            commands::run(ui, &send, CUSTOMIZE);
-        })
-        .style(move |s| {
-            let c = t.get();
-            s.items_center()
-                .gap(8.0)
-                .padding_horiz(8.0)
-                .height(28.0)
-                .border_radius(4.0)
-                .width_full()
-                .cursor(CursorStyle::Pointer)
-                .hover(|s| s.background(c.list_hover))
-        });
+    let words = h_stack((icon("settings", 14.0), label(|| "Customize tools…")));
+    let customize = control(t, words, move || {
+        st.open.set(false);
+        commands::run(ui, &send, CUSTOMIZE);
+    })
+    .style(move |s| {
+        let c = t.get();
+        s.items_center()
+            .gap(8.0)
+            .padding_horiz(8.0)
+            .height(look::H_LG)
+            .border_radius(look::R_SM)
+            .width_full()
+            .hover(|s| s.background(c.list_hover))
+    });
     v_stack((
         label(move || format!("Tools: {on} of {all} on")).style(move |s| {
             s.font_size(11.0)
@@ -385,7 +396,7 @@ fn body(ui: Ui, send: Send, groups: Vec<Group>, about: Option<String>, waiting: 
         }),
         scroll(v_stack_from_iter(rows).style(|s| s.width_full().gap(1.0).padding_horiz(6.0).padding_bottom(4.0)))
             .style(|s| s.max_height(320.0).width_full()),
-        container(customize)
+        container(escapes(customize, move || st.open.set(false)))
             .style(move |s| s.width_full().padding(4.0).border_top(1.0).border_color(t.get().widget_border)),
     ))
     .style(|s| s.width_full())
@@ -424,13 +435,12 @@ fn popover(ui: Ui, send: &Send) -> AnyView {
             .width(WIDE)
             .border(1.0)
             .border_color(c.widget_border)
-            .border_radius(6.0)
+            .border_radius(look::R_LG)
             .background(c.widget)
             .color(c.fg)
             .font_size(13.0)
-            .box_shadow_blur(8.0)
-            .box_shadow_color(c.shadow)
             .selectable(false)
+            .apply(look::lift(floem::style::Style::new(), &c, look::Lift::Menu))
     });
     let layer = container(panel).keyboard_navigable();
     let id = layer.id();
@@ -444,12 +454,14 @@ fn popover(ui: Ui, send: &Send) -> AnyView {
     });
     layer
         .on_event_stop(EventListener::PointerDown, move |_| st.open.set(false))
-        .on_event_stop(EventListener::KeyDown, move |e| {
-            if let Event::KeyDown(k) = e
-                && k.key.logical_key == Key::Named(NamedKey::Escape)
-            {
-                st.open.set(false);
+        .on_event(EventListener::KeyDown, move |e| {
+            let Event::KeyDown(k) = e else { return EventPropagation::Continue };
+            match k.key.logical_key {
+                Key::Named(NamedKey::Tab) => return EventPropagation::Continue,
+                Key::Named(NamedKey::Escape) => st.open.set(false),
+                _ => {}
             }
+            EventPropagation::Stop
         })
         .style(move |s| s.absolute().inset(0.0).apply_if(!st.open.get(), |s| s.hide()))
         .into_any()

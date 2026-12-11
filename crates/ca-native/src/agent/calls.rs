@@ -289,15 +289,45 @@ fn verbs(name: &str) -> Option<[&'static str; 3]> {
     })
 }
 
+/// A tool as a card's head and a line name it: never the name the model calls it by. An MCP server's tool says its
+/// server after it.
+pub fn title(name: &str) -> String {
+    let known = match name {
+        "run_shell" => "Run",
+        "run_steps" => "Run steps",
+        "run_code" => "Run Python",
+        "read_file" => "Read",
+        "edit_file" => "Edit",
+        "write_file" => "Write",
+        "grep" | "code_search" => "Search",
+        "glob" => "Find files",
+        "list_dir" => "List",
+        "code_symbol" => "Find symbol",
+        "code_outline" => "Outline",
+        "search_sessions" | "session_search" => "Search sessions",
+        "task" => "Sub-agent",
+        "vm_run" => "Run in VM",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.into();
+    }
+    let words = |n: &str| n.replace('_', " ");
+    if let Some((server, tool)) = name.strip_prefix("mcp__").and_then(|n| n.split_once("__")) {
+        return format!("{} ({server})", super::pickers::capital(&words(tool)));
+    }
+    super::pickers::capital(&words(name))
+}
+
 /// A call's verb and main argument: "Ran cargo test" (`form`: 0 done, 1 doing, 2 to do).
 fn said(t: &Tool, form: usize) -> String {
     let arg = main_argument(t);
-    let verb = match verbs(&t.name) {
-        Some(v) => v[form].to_string(),
-        None if form == 1 => format!("Running {}", t.name),
-        None => t.name.clone(),
+    let (verb, between) = match verbs(&t.name) {
+        Some(v) => (v[form].to_string(), " "),
+        None if form == 1 => (format!("Running {}", title(&t.name).to_lowercase()), ": "),
+        None => (title(&t.name), ": "),
     };
-    if arg.is_empty() { verb } else { format!("{verb} {arg}") }
+    if arg.is_empty() { verb } else { format!("{verb}{between}{arg}") }
 }
 
 /// A call that runs, as its line says it: "Running cargo test · 12s" (`secs`: how long it has run), "Running
@@ -885,7 +915,10 @@ mod tests {
             Summary { live: Some("Running cargo test · 12s".into()), ..Summary::default() }
         );
         assert_eq!(one(running, false).text, "Run cargo test · Interrupted");
-        assert_eq!(one(ended("plan", "A plan"), false).text, "plan A plan");
+        assert_eq!(one(ended("plan", "A plan"), false).text, "Plan: A plan");
+        // No name the model calls a tool by reaches the person.
+        assert_eq!(["run_shell", "web_search", "propose_commits"].map(title), ["Run", "Web search", "Propose commits"]);
+        assert_eq!(title("mcp__graph__change_impact"), "Change impact (graph)");
         assert_eq!((hidden_line(1), hidden_line(3)), ("1 tool call".to_string(), "3 tool calls".to_string()));
     }
 

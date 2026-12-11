@@ -18,7 +18,7 @@ use crate::layout::View;
 use crate::menus::{self, Menu};
 use crate::state::{Send, Ui};
 use crate::widgets::tip::tooltip;
-use crate::widgets::{action, popup};
+use crate::widgets::{action, look, popup, pressable};
 
 /// The goal's command: "Work Toward a Goal…", goal mode's.
 pub const GOAL: &str = "codeArena.chat.goal";
@@ -55,21 +55,23 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
     // The goal's icon in the accent while one is worked toward.
     let goal = {
         let send = send.clone();
-        let target = container(icon("target", 16.0)).on_click_stop(move |_| {
+        let target = pressable(container(icon("target", look::ICON)), move || {
             commands::run(ui, &send, GOAL);
-        });
-        tooltip(target, || label(|| "Work Toward a Goal…")).style(move |s| {
+        })
+        .style(move |s| look::focus_ring(s, &t.get()));
+        let target = target.style(move |s| {
             let c = t.get();
-            s.width(22.0)
-                .height(22.0)
+            s.width(look::H_MD)
+                .height(look::H_MD)
                 .items_center()
                 .justify_center()
-                .border_radius(5.0)
+                .border_radius(look::R_MD)
                 .color(if ui.goal.with(Option::is_some) { c.focus } else { c.icon })
                 .cursor(floem::style::CursorStyle::Pointer)
                 .hover(|s| s.background(c.toolbar_hover))
-                .apply_if(!commands::find(GOAL).is_some_and(|c| c.offered(ui)), |s| s.hide())
-        })
+        });
+        tooltip(target, || label(|| "Work Toward a Goal…"))
+            .style(move |s| s.apply_if(!commands::find(GOAL).is_some_and(|c| c.offered(ui)), |s| s.hide()))
     };
     let busy = move || ui.jobs.with(Vec::len);
     let tasks = stack((
@@ -82,7 +84,8 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
                 .min_width(13.0)
                 .height(13.0)
                 .padding_horiz(3.0)
-                .border_radius(7.0)
+                // Half its height: a round badge.
+                .border_radius(13.0 / 2.0)
                 .font_size(9.0)
                 .justify_center()
                 .items_center()
@@ -98,17 +101,19 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
     let history = button(ui, &send, HISTORY, "history", "This Folder's Sessions");
     let more = {
         let send = send.clone();
-        let button = action(t, "ellipsis", || {}).into_view();
-        let id = button.id();
-        tooltip(
-            button.on_click_stop(move |_| {
-                // The menu's rows, with Arena's Assistant and Project submenus after the session's group.
-                let mut items = popup::of_rows(ui, &send, menus::rows(ui, Menu::AgentMore));
-                crate::assistants::more(ui, &send, &mut items);
-                popup::open(ui, popup::At::under(id), items);
-            }),
-            || label(|| "More Actions…"),
-        )
+        // Its own place, for the menu to open under: told once the button is made.
+        let at = std::rc::Rc::new(std::cell::Cell::new(None::<floem::ViewId>));
+        let place = at.clone();
+        let button = action(t, "ellipsis", move || {
+            let Some(id) = place.get() else { return };
+            // The menu's rows, with Arena's Assistant and Project submenus after the session's group.
+            let mut items = popup::of_rows(ui, &send, menus::rows(ui, Menu::AgentMore));
+            crate::assistants::more(ui, &send, &mut items);
+            popup::open(ui, popup::At::under(id), items);
+        })
+        .into_view();
+        at.set(Some(button.id()));
+        tooltip(button, || label(|| "More Actions…"))
     };
     h_stack((crate::sessions_arena::mark(ui), goal, tasks, history, more)).style(|s| s.items_center().gap(2.0))
 }

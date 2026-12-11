@@ -15,10 +15,11 @@
 
 use floem::IntoView;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith};
-use floem::style::{CursorStyle, TextOverflow};
+use floem::style::TextOverflow;
 use floem::views::{Decorators, container, dyn_container, empty, h_stack, label, v_stack};
 use serde_json::{Value, json};
 
+use super::control;
 use super::slots::{self, Slot};
 use crate::icons::icon;
 use crate::model::{Item, Kind};
@@ -156,12 +157,11 @@ pub fn view(ui: Ui, _send: Send, item: &Item) -> floem::AnyView {
     };
     let t = ui.colors;
     let rule = move || empty().style(move |s| s.height(1.0).flex_grow(1.0_f32).background(t.get().panel_border));
-    let toggle = label(move || if open.get() { "Hide summary" } else { "Show summary" })
-        .on_click_stop(move |_| open.update(|o| *o = !*o))
-        .style(move |s| {
-            let t = t.get();
-            s.color(t.link).cursor(CursorStyle::Pointer).hover(|s| s.color(t.link_active))
-        });
+    let words = label(move || if open.get() { "Hide summary" } else { "Show summary" });
+    let toggle = control(t, words, move || open.update(|o| *o = !*o)).style(move |s| {
+        let t = t.get();
+        s.color(t.link).hover(|s| s.color(t.link_active))
+    });
     let line = h_stack((
         rule(),
         icon("agent-compact", 14.0).style(move |s| s.color(t.get().desc)),

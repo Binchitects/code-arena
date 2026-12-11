@@ -7,14 +7,16 @@
 //! thread's items and all they carry are in `model.rs`; the session's messages reach each part through its `take`
 //! (`ext.rs`).
 
+use floem::event::{Event, EventListener, EventPropagation};
+use floem::keyboard::{Key, NamedKey};
 use floem::kurbo::Rect;
 use floem::reactive::{SignalGet, create_rw_signal};
-use floem::style::Style;
+use floem::style::{CursorStyle, Style};
 use floem::views::{Decorators, stack, v_stack_from_iter};
 use floem::{IntoView, View};
 
 use crate::state::{Send, Ui};
-use crate::widgets::Theme;
+use crate::widgets::{Theme, look, pressable};
 
 pub mod actions;
 pub mod activity;
@@ -64,6 +66,24 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         .style(|s| s.size_full().min_height(0.0))
 }
 
+/// A control the chat draws itself (a link, a chip, a card's head): Tab reaches it, Enter and Space press it, and it
+/// has the window's focus ring. Its own style may give it another corner.
+pub fn control(t: Theme, view: impl IntoView, on: impl Fn() + 'static) -> impl IntoView {
+    pressable(view, on)
+        .style(move |s| look::focus_ring(s.border_radius(look::R_SM).cursor(CursorStyle::Pointer), &t.get()))
+}
+
+/// A control inside a popover, which closes on Escape: the key reaches the control that has the focus and no further.
+pub fn escapes(view: impl IntoView, close: impl Fn() + 'static) -> impl IntoView {
+    view.into_view().on_event(EventListener::KeyDown, move |e| match e {
+        Event::KeyDown(k) if k.key.logical_key == Key::Named(NamedKey::Escape) => {
+            close();
+            EventPropagation::Stop
+        }
+        _ => EventPropagation::Continue,
+    })
+}
+
 /// A bar over the input (the plan's, the goal's, a command's with no time limit): its look.
 pub fn bar(t: Theme, s: Style) -> Style {
     let c = t.get();
@@ -71,7 +91,7 @@ pub fn bar(t: Theme, s: Style) -> Style {
         .padding_vert(5.0)
         .border(1.0)
         .border_color(c.widget_border)
-        .border_radius(6.0)
+        .border_radius(look::R_LG)
         .background(c.widget)
         .font_size(12.0)
         .color(c.fg)

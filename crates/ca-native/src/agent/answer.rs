@@ -22,6 +22,7 @@ use floem::style::{CursorStyle, TextOverflow};
 use floem::views::{Decorators, container, dyn_container, dyn_stack, empty, h_stack, label, scroll, v_stack};
 use serde_json::{Value, json};
 
+use super::control;
 use super::slots::{self, ItemSlot};
 use crate::icons::icon;
 use crate::model::{Answer, Item, Kind, Thought, Usage};
@@ -60,10 +61,13 @@ pub fn register(_ui: Ui, _send: &Send) {
         }
         _ => empty().into_any(),
     });
-    slots::add_item(ItemSlot::AnswerFoot, "footer", 20, |ui, _send, item| match &item.kind {
+    slots::add_item(ItemSlot::AnswerFoot, "footer", 20, |ui, send, item| match &item.kind {
         Kind::Assistant(answer) => {
             let (id, answer) = (item.id, *answer);
-            slots::when(move || answer.usage.with(Option::is_some), move || footer(ui, id, answer).into_any())
+            slots::when(
+                move || answer.usage.with(Option::is_some) || super::rating::wanted(ui, id, answer),
+                move || footer(ui, send.clone(), id, answer).into_any(),
+            )
         }
         _ => empty().into_any(),
     });
@@ -464,31 +468,30 @@ fn thinking(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
         _ => thinking_title(secs.get()),
     });
     let shown = create_memo(move |_| now.get() || open.get());
-    let skip = label(|| "Skip thinking")
-        .on_click_stop(move |_| {
-            skipped.set(true);
-            send(json!({"type": "skip"}));
-        })
-        .style(move |s| {
-            let c = t.get();
-            s.font_size(11.0)
-                .padding_horiz(8.0)
-                .padding_vert(1.0)
-                .border(1.0)
-                .border_radius(look::R_XL)
-                .border_color(c.widget_border)
-                .color(c.fg)
-                .cursor(CursorStyle::Pointer)
-                .hover(|s| s.background(c.toolbar_hover))
-                .apply_if(!now.get() || skipped.get(), |s| s.hide())
-        });
+    let skip = control(t, label(|| "Skip thinking"), move || {
+        skipped.set(true);
+        send(json!({"type": "skip"}));
+    })
+    .style(move |s| {
+        let c = t.get();
+        s.font_size(11.0)
+            .padding_horiz(8.0)
+            .padding_vert(1.0)
+            .border(1.0)
+            .border_radius(look::R_XL)
+            .border_color(c.widget_border)
+            .color(c.fg)
+            .cursor(CursorStyle::Pointer)
+            .hover(|s| s.background(c.toolbar_hover))
+            .apply_if(!now.get() || skipped.get(), |s| s.hide())
+    });
     let head = h_stack((
         dyn_container(move || shown.get(), |o| icon(if o { "chevron-down" } else { "chevron-right" }, 16.0)),
         label(move || title.get()).style(|s| s.flex_shrink(1.0_f32).min_width(0.0).text_ellipsis()),
         empty().style(|s| s.flex_grow(1.0_f32)),
         skip,
-    ))
-    .on_click_stop(move |_| {
+    ));
+    let head = control(t, head, move || {
         if !now.get_untracked() {
             open.update(|o| *o = !*o);
         }
@@ -581,49 +584,46 @@ fn tick(
     });
 }
 
-/// Under a finished answer: copy it (all its steps' words), then the model, the time, the tokens (the time's parts
-/// and the exact tokens in the tooltip) and the cost. Hidden until its turn has ended, and on all but its last step
-/// (the one its turn's usage is set on), a step of calls only too.
-fn footer(ui: Ui, id: u64, answer: Answer) -> impl IntoView {
+/// Under a finished answer, in one row: copy it (all its steps' words), the thumbs, then the model, the time, the
+/// tokens (the time's parts and the exact tokens in the tooltip) and the cost. The copy and the words are hidden until
+/// its turn has ended, and on all but its last step (the one its turn's usage is set on), a step of calls only too.
+fn footer(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
     let t = ui.colors;
+    let thumbs = super::rating::thumbs(ui, send, id, answer);
     let Answer { text, usage, model, .. } = answer;
+    let unsaid = move || usage.with(Option::is_none);
     // The view's own: set once it is gone (its timer), it is set no more.
     let copied = create_rw_signal(false);
-    let copy = container(dyn_container(move || copied.get(), |c| icon(if c { "check" } else { "copy" }, 14.0)))
-        .on_click_stop(move |_| {
+    let copy = crate::widgets::action_lit(
+        t,
+        move || if copied.get() { "check" } else { "copy" },
+        move || {
             let words = ui.items.with_untracked(|l| super::thread::answer_words(l, id));
             let _ = floem::Clipboard::set_contents(words.unwrap_or_else(|| text.get_untracked()));
             if !copied.get_untracked() {
                 copied.set(true);
                 exec_after(Duration::from_millis(1500), move |_| copied.set(false));
             }
-        })
-        .style(move |s| {
-            let c = t.get();
-            s.width(22.0)
-                .height(22.0)
-                .items_center()
-                .justify_center()
-                .border_radius(5.0)
-                .color(c.icon)
-                .cursor(CursorStyle::Pointer)
-                .hover(|s| s.background(c.toolbar_hover))
-        });
-    let copy = tooltip(copy, || label(|| "Copy"));
+        },
+    );
+    let copy = tooltip(copy, || label(|| "Copy")).style(move |s| s.apply_if(unsaid(), |s| s.hide()));
     let line = create_memo(move |_| usage.get().map(|u| model.with(|m| footer_line(m, &u))).unwrap_or_default());
     let tip = create_memo(move |_| usage.get().map(|u| footer_tip(&u)).unwrap_or_default());
     let words = tooltip(
         label(move || line.get()).style(|s| s.text_ellipsis().min_width(0.0).flex_shrink(1.0_f32)),
         move || label(move || tip.get()),
-    );
-    h_stack((copy, words)).style(move |s| {
-        s.gap(4.0)
-            .items_center()
-            .margin_top(6.0)
-            .font_size(12.0)
-            .color(t.get().desc)
+    )
+    .style(move |s| s.min_width(0.0).margin_left(look::GAP_SM).apply_if(unsaid(), |s| s.hide()));
+    let shown = thumbs.shown;
+    let row = h_stack((copy, thumbs.row, words)).style(move |s| {
+        s.gap(2.0).items_center().width_full().min_width(0.0).font_size(look::TEXT_SM).color(t.get().desc)
+    });
+    v_stack((row, thumbs.more)).style(move |s| {
+        s.margin_top(look::GAP_SM)
+            .gap(look::GAP_SM)
+            .width_full()
             .min_width(0.0)
-            .apply_if(usage.with(Option::is_none), |s| s.hide())
+            .apply_if(unsaid() && !shown.get(), |s| s.hide())
     })
 }
 

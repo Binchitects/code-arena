@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::commands::{self, command};
 use crate::icons::icon;
 use crate::state::{Send, Ui};
+use crate::widgets::look;
 use crate::widgets::tip::tooltip;
 use crate::widgets::{bold, mix};
 
@@ -269,12 +270,20 @@ pub(super) fn view(ui: Ui, send: Send) -> impl IntoView {
     let fill = empty().style(move |s| {
         let most = st.goal.with(|g| g.as_ref().map_or(0.0, Goal::most));
         let c = t.get();
-        s.height_full().width_pct(most).border_radius(2.0).background(if most >= 90.0 { c.warning } else { c.progress })
+        s.height_full().width_pct(most).border_radius(look::R_SM / 2.0).background(if most >= 90.0 {
+            c.warning
+        } else {
+            c.progress
+        })
     });
     let track = h_stack((fill,)).style(move |s| {
         let c = t.get();
         let off = st.goal.with(|g| g.as_ref().is_none_or(|g| !g.active() || g.budget.3));
-        s.height(4.0).width_full().border_radius(2.0).background(mix(c.widget, c.fg, 0.15)).apply_if(off, |s| s.hide())
+        s.height(look::GAP_SM)
+            .width_full()
+            .border_radius(look::R_SM / 2.0)
+            .background(mix(c.widget, c.fg, 0.15))
+            .apply_if(off, |s| s.hide())
     });
     let check = label(move || goal().check_words())
         .style(move |s| s.font_size(11.0).line_height(1.4).color(t.get().desc).text_overflow(TextOverflow::Wrap));
