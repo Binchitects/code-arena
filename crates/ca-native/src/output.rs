@@ -360,11 +360,11 @@ pub fn actions(ui: Ui, send: Send) -> Option<AnyView> {
         let c = t.get();
         s.items_center()
             .gap(4.0)
-            .height(22.0)
+            .height(crate::widgets::look::H_MD)
             .padding_horiz(6.0)
             .margin_right(4.0)
             .border(1.0)
-            .border_radius(2.0)
+            .border_radius(crate::widgets::look::R_MD)
             .border_color(c.settings_dropdown_border)
             .background(c.settings_dropdown_bg)
             .color(c.menu_fg)

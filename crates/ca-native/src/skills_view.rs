@@ -535,7 +535,7 @@ fn count_badge(ui: Ui, n: usize) -> impl IntoView {
             .min_width(16.0)
             .items_center()
             .justify_center()
-            .border_radius(8.0)
+            .border_radius(crate::PILL)
             .background(c.badge_bg)
             .color(c.badge_fg)
             .flex_shrink(0.0_f32)

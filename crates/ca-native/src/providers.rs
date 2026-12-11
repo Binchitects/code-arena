@@ -333,7 +333,7 @@ fn host(ui: Ui, send: Send) -> AnyView {
         v_stack((scroll(rows).style(|s| s.max_height(200.0).width_full()), none))
             .style(move |s| {
                 let c = t.get();
-                s.width_full().border(1.0).border_radius(4.0).border_color(c.widget_border)
+                s.width_full().border(1.0).border_radius(crate::widgets::look::R_LG).border_color(c.widget_border)
             })
             .into_any()
     };

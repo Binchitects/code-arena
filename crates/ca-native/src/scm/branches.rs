@@ -589,11 +589,11 @@ pub fn sync_button(ui: Ui, send: Send) -> impl IntoView {
     .style(move |s| {
         let c = t.get();
         s.width_full()
-            .height(26.0)
+            .height(crate::widgets::look::H_LG)
             .gap(6.0)
             .items_center()
             .justify_center()
-            .border_radius(2.0)
+            .border_radius(crate::widgets::look::R_MD)
             .background(c.button_bg)
             .color(c.button_fg)
             .font_size(13.0)

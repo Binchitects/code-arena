@@ -20,9 +20,9 @@ fn small(t: Theme, text: &'static str, on: impl Fn() + 'static) -> impl IntoView
     label(move || text).on_click_stop(move |_| on()).style(move |s| {
         let c = t.get();
         s.padding_horiz(8.0)
-            .height(20.0)
+            .height(crate::widgets::look::H_MD)
             .items_center()
-            .border_radius(2.0)
+            .border_radius(crate::widgets::look::R_MD)
             .font_size(12.0)
             .background(c.button2_bg)
             .color(c.button2_fg)
@@ -68,7 +68,7 @@ pub(super) fn disk_bar(ui: Ui) -> impl IntoView {
         let c = t.get();
         line(s, c.notice_border, 'b')
             .width_full()
-            .height(28.0)
+            .height(crate::widgets::look::H_LG)
             .padding_horiz(12.0)
             .gap(8.0)
             .items_center()

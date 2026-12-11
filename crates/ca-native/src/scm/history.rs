@@ -540,7 +540,7 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
     .style(move |s| {
         let c = t.get();
         s.width_full()
-            .height(22.0)
+            .height(crate::widgets::look::ROW)
             .flex_shrink(0.0_f32)
             .items_center()
             .gap(2.0)

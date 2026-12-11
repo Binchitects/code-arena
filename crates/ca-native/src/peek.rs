@@ -44,7 +44,7 @@ pub const PREVIOUS: &str = "goToPreviousReference";
 const LINES: f64 = 18.0;
 /// Its title's height and its rows'.
 const HEAD: f64 = 22.0;
-const ROW: f64 = 22.0;
+const ROW: f64 = crate::widgets::look::ROW;
 
 /// The places shown, from where.
 pub struct Shown {
@@ -296,7 +296,7 @@ fn body(ui: Ui, send: Send, s: Rc<Shown>) -> impl IntoView {
         icon("close", 16.0).on_click_stop(move |_| close(ui)).style(move |s| {
             let c = t.get();
             s.padding(2.0)
-                .border_radius(4.0)
+                .border_radius(crate::widgets::look::R_SM)
                 .cursor(CursorStyle::Pointer)
                 .color(c.peek_title_fg)
                 .hover(|s| s.background(c.toolbar_hover))
@@ -384,8 +384,7 @@ fn body(ui: Ui, send: Send, s: Rc<Shown>) -> impl IntoView {
             .border_bottom(2.0)
             .border_color(c.peek_border)
             .background(c.peek_result_bg)
-            .box_shadow_blur(8.0)
-            .box_shadow_color(c.shadow)
+            .apply(crate::widgets::look::lift(Default::default(), &c, crate::widgets::look::Lift::Low))
     })
 }
 
@@ -422,7 +421,11 @@ fn row_view(ui: Ui, send: Send, r: Row) -> impl IntoView {
                 }),
                 label(move || count.to_string()).style(move |s| {
                     let c = t.get();
-                    s.font_size(11.0).padding_horiz(6.0).border_radius(9.0).background(c.badge_bg).color(c.badge_fg)
+                    s.font_size(11.0)
+                        .padding_horiz(6.0)
+                        .border_radius(crate::PILL)
+                        .background(c.badge_bg)
+                        .color(c.badge_fg)
                 }),
             ))
             .on_click_stop(move |_| {
@@ -582,7 +585,12 @@ pub fn rename_box(ui: Ui, send: Send, r: Rc<Renaming>, t: RwSignal<crate::colors
     let width = (crate::widgets::text_width(&r.old, 13.0) + 40.0).max(220.0);
     let field = input.style(move |s| {
         let c = t.get();
-        s.width(width).height(24.0).padding_horiz(4.0).background(c.input_bg).border(1.0).border_color(c.focus)
+        s.width(width)
+            .height(crate::widgets::look::H_LG)
+            .padding_horiz(4.0)
+            .background(c.input_bg)
+            .border(1.0)
+            .border_color(c.focus)
     });
     let hint = label(|| "Enter to Rename").style(move |s| s.font_size(11.0).color(t.get().desc).margin_top(3.0));
     let (e, from) = (r.editor.clone(), r.from);
@@ -598,9 +606,8 @@ pub fn rename_box(ui: Ui, send: Send, r: Rc<Renaming>, t: RwSignal<crate::colors
             .background(c.widget)
             .border(1.0)
             .border_color(c.widget_border)
-            .border_radius(3.0)
-            .box_shadow_blur(8.0)
-            .box_shadow_color(c.shadow)
+            .border_radius(crate::widgets::look::R_LG)
+            .apply(crate::widgets::look::lift(Default::default(), &c, crate::widgets::look::Lift::Menu))
     })
 }
 

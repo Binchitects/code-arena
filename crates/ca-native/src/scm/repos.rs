@@ -275,11 +275,11 @@ fn tool(ui: Ui, glyph: &'static str, tip: &'static str, run: impl Fn() + 'static
     tooltip(
         container(icon(glyph, 16.0)).on_click_stop(move |_| run()).style(move |s| {
             let c = t.get();
-            s.width(22.0)
-                .height(22.0)
+            s.width(crate::widgets::look::H_SM)
+                .height(crate::widgets::look::H_SM)
                 .items_center()
                 .justify_center()
-                .border_radius(5.0)
+                .border_radius(crate::widgets::look::R_MD)
                 .cursor(CursorStyle::Pointer)
                 .hover(|s| s.background(c.toolbar_hover))
         }),
@@ -329,7 +329,7 @@ fn row(ui: Ui, send: Send, repo: Repo) -> impl IntoView {
     .style(move |s| {
         let c = t.get();
         s.width_full()
-            .height(22.0)
+            .height(crate::widgets::look::ROW)
             .padding_left(20.0)
             .gap(6.0)
             .items_center()
@@ -347,7 +347,13 @@ pub fn section(ui: Ui, send: Send) -> impl IntoView {
     let n = create_memo(move |_| me.items.with(Vec::len));
     let head = label(move || format!("{} repositories", n.get())).style(move |s| {
         let c = t.get();
-        s.width_full().height(22.0).padding_left(12.0).items_center().font_size(11.0).font_bold().color(c.section_fg)
+        s.width_full()
+            .height(crate::widgets::look::ROW)
+            .padding_left(12.0)
+            .items_center()
+            .font_size(11.0)
+            .font_bold()
+            .color(c.section_fg)
     });
     // Keyed by the name too: the project's own row is there, unnamed, before the driver names it.
     let rows =

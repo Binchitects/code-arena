@@ -786,13 +786,13 @@ fn table(ui: Ui, now: Memo<Option<Rc<Block>>>, q: Option<Quoting>, doc: Option<R
         let c = t.get();
         let few = parts.with(|(_, rows)| rows.len() <= FILTER_FROM);
         s.width(224.0)
-            .height(26.0)
+            .height(crate::widgets::look::H_LG)
             .gap(6.0)
             .padding_horiz(6.0)
             .margin_bottom(6.0)
             .items_center()
             .border(1.0)
-            .border_radius(2.0)
+            .border_radius(crate::widgets::look::R_MD)
             .border_color(c.widget_border)
             .background(c.input_bg)
             .apply_if(few, |s| s.hide())
@@ -1158,11 +1158,11 @@ pub(crate) fn code_with(
     .on_click_stop(move |_| copy())
     .style(move |s| {
         let c = t.get();
-        s.height(22.0)
+        s.height(crate::widgets::look::H_MD)
             .padding_horiz(4.0)
             .gap(4.0)
             .items_center()
-            .border_radius(5.0)
+            .border_radius(crate::widgets::look::R_SM)
             .color(c.icon)
             .cursor(CursorStyle::Pointer)
             .selectable(false)
@@ -1190,7 +1190,7 @@ pub(crate) fn code_with(
     ))
     .style(move |s| {
         s.width_full()
-            .height(28.0)
+            .height(crate::widgets::look::H_LG)
             .padding_left(12.0)
             .padding_right(4.0)
             .gap(2.0)
@@ -1215,7 +1215,7 @@ pub(crate) fn code_with(
             .min_width(0.0)
             .border(1.0)
             .border_color(c.widget_border)
-            .border_radius(4.0)
+            .border_radius(crate::widgets::look::R_LG)
             .background(c.editor_bg)
     });
     // Its own menu, not its message's.
@@ -1270,11 +1270,11 @@ fn save_as(
             let c = t.get();
             let s = s
                 .width_full()
-                .height(24.0)
+                .height(crate::widgets::look::H_LG)
                 .padding_horiz(6.0)
                 .font_size(13.0)
                 .border(1.0)
-                .border_radius(2.0)
+                .border_radius(crate::widgets::look::R_MD)
                 .border_color(c.focus)
                 .background(c.input_bg)
                 .color(c.input_fg);

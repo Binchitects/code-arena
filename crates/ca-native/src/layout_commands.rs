@@ -427,7 +427,7 @@ fn confetti_layer(ui: Ui) -> floem::AnyView {
             s.absolute()
                 .width(8.0)
                 .height(4.0 + (n % 3) as f64 * 2.0)
-                .border_radius(1.0)
+                .border_radius(crate::R_MARK)
                 .background(colour)
                 .inset_left(across * w + drift * f)
                 .inset_top(-20.0 - (n % 9) as f64 * 30.0 + speed * f)

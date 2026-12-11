@@ -13,6 +13,7 @@
 use std::cell::RefCell;
 
 use floem::IntoView;
+use floem::keyboard::{Key, NamedKey};
 use floem::kurbo::{Point, Rect};
 use floem::peniko::Color;
 use floem::reactive::{RwSignal, SignalGet, SignalTrack, SignalUpdate, SignalWith};
@@ -85,6 +86,8 @@ impl Location {
 struct Bar {
     location: RwSignal<Location>,
     hidden: RwSignal<Vec<View>>,
+    /// The height there is for the icons at the left, kept as the bar is laid out: those past it go under "…".
+    room: RwSignal<f64>,
     /// Read back from the first state only, as the rest of the layout is (a later one is the same session's).
     restored: RwSignal<bool>,
 }
@@ -94,6 +97,7 @@ impl crate::ext::State for Bar {
         Bar {
             location: ui.scope.create_rw_signal(Location::Default),
             hidden: ui.scope.create_rw_signal(Vec::new()),
+            room: ui.scope.create_rw_signal(f64::MAX),
             restored: ui.scope.create_rw_signal(false),
         }
     }
@@ -235,12 +239,20 @@ pub fn aim(ui: Ui, p: Point) -> Option<(Option<View>, Rect)> {
         if !r.contains(p) || r.area() <= 0.0 {
             return None;
         }
-        let order = listed_untracked(ui);
+        // At the left only the icons drawn can be aimed between; past the last of them is before the first under
+        // "…", so a view dropped there lands where the line showed.
+        let (order, rest) = if top {
+            (listed_untracked(ui), Vec::new())
+        } else {
+            let room = ui.state::<Bar>().room.get_untracked();
+            floem::reactive::untrack(|| split(ui, room))
+        };
         let rects: Vec<(View, Rect)> = order
             .into_iter()
             .filter_map(|v| items.iter().find(|(x, _)| *x == v).map(|(_, id)| (v, id.layout_rect())))
             .collect();
-        Some(drop_place(&rects, p, top))
+        let (before, line) = drop_place(&rects, p, top);
+        Some((before.or_else(|| rest.first().copied()), line))
     })
 }
 
@@ -434,34 +446,34 @@ fn foot(ui: Ui, send: Send, name: &'static str, tip: &'static str, command: &'st
     // Accounts has a dot while no key is kept or it was refused (`accounts.rs`).
     let button = container(stack((icon(name, 24.0), crate::accounts::dot(ui, command == ACCOUNTS, 16.0, -2.0))));
     let id = button.id();
-    let button = button
-        .on_click_stop(move |_| {
-            FOOT.set(Some(id));
-            let menu = match command {
-                ACCOUNTS => Some(crate::menus::Menu::Accounts),
-                MANAGE => Some(crate::menus::Menu::Manage),
-                _ => None,
-            };
-            match menu {
-                Some(m) if crate::commands::find(command).is_none() => popup::open_menu(ui, &send, At::beside(id), m),
-                None if command == HELP_MENU => {
-                    popup::open_menu(ui, &send, At::beside(id), crate::menus::Menu::TitleBar(crate::menus::HELP))
-                }
-                _ => {
-                    crate::commands::run(ui, &send, command);
-                }
+    let button = crate::widgets::pressable(button, move || {
+        FOOT.set(Some(id));
+        let menu = match command {
+            ACCOUNTS => Some(crate::menus::Menu::Accounts),
+            MANAGE => Some(crate::menus::Menu::Manage),
+            _ => None,
+        };
+        match menu {
+            Some(m) if crate::commands::find(command).is_none() => popup::open_menu(ui, &send, At::beside(id), m),
+            None if command == HELP_MENU => {
+                popup::open_menu(ui, &send, At::beside(id), crate::menus::Menu::TitleBar(crate::menus::HELP))
             }
-        })
-        .style(move |s| {
-            let c = t.get();
-            s.width(48.0)
-                .height(48.0)
-                .items_center()
-                .justify_center()
-                .cursor(CursorStyle::Pointer)
-                .color(c.activity_inactive)
-                .hover(|s| s.color(c.activity_fg))
-        });
+            _ => {
+                crate::commands::run(ui, &send, command);
+            }
+        }
+    })
+    .style(move |s| {
+        let c = t.get();
+        ringed(s, &c)
+            .width(CELL)
+            .height(CELL)
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::Pointer)
+            .color(c.activity_inactive)
+            .hover(|s| s.color(c.activity_fg))
+    });
     tooltip(button, move || {
         let keys = crate::commands::keys_of(command);
         label(move || if keys.is_empty() { tip.to_string() } else { format!("{tip} ({keys})") })
@@ -485,7 +497,7 @@ fn badge(ui: Ui, v: View, top: f64, right: f64) -> impl IntoView {
             .padding_horiz(4.0)
             .items_center()
             .justify_center()
-            .border_radius(8.0)
+            .border_radius(crate::PILL)
             .font_size(9.0)
             .background(c.badge_bg)
             .color(c.badge_fg)
@@ -497,6 +509,74 @@ fn badge(ui: Ui, v: View, top: f64, right: f64) -> impl IntoView {
 fn hover(v: View) -> impl IntoView {
     let keys = v.keys();
     label(move || if keys.is_empty() { v.title().to_string() } else { format!("{} ({keys})", v.title()) })
+}
+
+/// A cell of the bar at the window's left, VS Code's.
+const CELL: f64 = 48.0;
+
+/// Which of the bar's `count` icons are drawn in `room` px, in their order: all of them when they fit, else as many
+/// as leave a cell for the "…" button, those of the views shown (`lit`) always among them, taking the last places.
+fn shown_in(count: usize, room: f64, lit: &[usize]) -> Vec<usize> {
+    // Not measured yet: every one.
+    let cells = (room / CELL).floor().max(0.0) as usize;
+    if count <= cells {
+        return (0..count).collect();
+    }
+    let places = cells.saturating_sub(1);
+    let lit: Vec<usize> = lit.iter().copied().filter(|i| *i < count).take(places.max(1)).collect();
+    let others = places.saturating_sub(lit.len());
+    let mut out: Vec<usize> = (0..count).filter(|i| !lit.contains(i)).take(others).chain(lit.iter().copied()).collect();
+    out.sort_unstable();
+    out
+}
+
+/// The listed views split into those the bar at the left draws and those under its "…".
+fn split(ui: Ui, room: f64) -> (Vec<View>, Vec<View>) {
+    let all = listed(ui);
+    let lit: Vec<usize> = all.iter().enumerate().filter(|(_, v)| ui.view_shown(**v)).map(|(i, _)| i).collect();
+    let shown = shown_in(all.len(), room, &lit);
+    let drawn = shown.iter().map(|&i| all[i]).collect();
+    let rest = all.iter().enumerate().filter(|(i, _)| !shown.contains(i)).map(|(_, v)| *v).collect();
+    (drawn, rest)
+}
+
+/// A control of the bar worked by the keys too: Tab reaches it, and its ring is inside its cell, which the bar
+/// would clip an outline of.
+fn ringed(s: floem::style::Style, c: &crate::colors::Colors) -> floem::style::Style {
+    let (width, color) = (c.ring, c.focus);
+    s.border_radius(crate::widgets::look::R_MD).focus_visible(move |s| s.border(width).border_color(color))
+}
+
+/// The "…" after the icons that fit: a menu of the others, each with its count.
+fn more(ui: Ui, rest: floem::reactive::Memo<Vec<View>>) -> impl IntoView {
+    let t = ui.colors;
+    let b = container(icon("ellipsis", 24.0));
+    let id = b.id();
+    let b = crate::widgets::pressable(b, move || {
+        let items: Vec<Item> = rest
+            .get_untracked()
+            .into_iter()
+            .map(|v| {
+                let n = floem::reactive::untrack(|| crate::badges::count(ui, v).get_untracked());
+                let name =
+                    if n == 0 { v.title().to_string() } else { format!("{} ({})", v.title(), crate::badges::text(n)) };
+                entry(&name, move || ui.reveal(v)).into()
+            })
+            .collect();
+        popup::open(ui, At::beside(id), items);
+    })
+    .style(move |s| {
+        let c = t.get();
+        ringed(s, &c)
+            .width(CELL)
+            .height(CELL)
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::Pointer)
+            .color(c.activity_inactive)
+            .hover(|s| s.color(c.activity_fg))
+    });
+    tooltip(b, || label(|| "Additional Views")).style(move |s| s.apply_if(rest.with(Vec::is_empty), |s| s.hide()))
 }
 
 /// The bar at the window's left.
@@ -513,25 +593,31 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
                 .style(|s| s.flex_grow(1.0_f32).height_full().items_center().justify_center()),
             empty().style(|s| s.width(2.0)),
         ));
-        let button = crate::docking::handle(ui, v, button, move || ui.toggle_view(v)).style(move |s| {
+        let button = crate::docking::handle(ui, v, button, move || ui.toggle_view(v)).into_view();
+        button.id().tab_focusable();
+        // The pointer is `docking::handle`'s (a press may become a drag); the keys press it here.
+        let button = button.on_event(floem::event::EventListener::KeyDown, move |e| match e {
+            floem::event::Event::KeyDown(k)
+                if matches!(k.key.logical_key, Key::Named(NamedKey::Enter | NamedKey::Space)) =>
+            {
+                if k.modifiers.is_empty() {
+                    ui.toggle_view(v);
+                }
+                floem::event::EventPropagation::Stop
+            }
+            _ => floem::event::EventPropagation::Continue,
+        });
+        let button = button.style(move |s| {
             let c = t.get();
-            s.width(48.0)
-                .height(48.0)
+            ringed(s, &c)
+                .width(CELL)
+                .height(CELL)
                 .cursor(CursorStyle::Pointer)
                 .color(if lit() { c.activity_fg } else { c.activity_inactive })
                 .hover(|s| s.color(c.activity_fg))
         });
         let button = tooltip(button, move || hover(v));
         let id = button.id();
-        // The view shown is scrolled into sight when the bar has more icons than room (a view opened from the
-        // palette was otherwise lit below the bar's fold, half drawn or not at all).
-        floem::reactive::create_effect(move |was: Option<bool>| {
-            let now = lit();
-            if now && was != Some(true) {
-                id.scroll_to(None);
-            }
-            now
-        });
         DRAWN.with(|d| {
             let mut d = d.borrow_mut();
             d.side_items.retain(|(x, _)| *x != v);
@@ -539,9 +625,19 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         });
         button
     };
-    let icons = scroll(dyn_stack(move || listed(ui), |v: &View| *v, item).style(|s| s.flex_col()))
+    let room = ui.state::<Bar>().room;
+    let parts = floem::reactive::create_memo(move |_| split(ui, room.get()));
+    let drawn = floem::reactive::create_memo(move |_| parts.with(|p| p.0.clone()));
+    let rest = floem::reactive::create_memo(move |_| parts.with(|p| p.1.clone()));
+    let column = v_stack((dyn_stack(move || drawn.get(), |v: &View| *v, item).style(|s| s.flex_col()), more(ui, rest)));
+    let icons = scroll(column)
         .scroll_style(|s| s.hide_bars(true))
-        .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0).width(48.0));
+        .on_resize(move |r| {
+            if room.get_untracked() != r.height() {
+                room.set(r.height());
+            }
+        })
+        .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_height(0.0).width(CELL));
     let bar = v_stack((
         icons,
         foot(ui, send.clone(), "terminal", "Toggle Terminal", crate::workbench::TOGGLE_TERMINAL),
@@ -819,6 +915,22 @@ mod tests {
         // The shown one past them takes the last place's stead.
         assert_eq!(fitting(&w, 250.0, 3), [0, 3]);
         assert_eq!(fitting(&w, 60.0, 2), [2]);
+    }
+
+    #[test]
+    fn icons_past_the_bars_height_go_under_the_ellipsis_but_a_shown_one_stays() {
+        use super::shown_in;
+        // Not measured yet, and room for every one: all, and no "…".
+        assert_eq!(shown_in(4, f64::MAX, &[0]), [0, 1, 2, 3]);
+        assert_eq!(shown_in(4, 192.0, &[0]), [0, 1, 2, 3]);
+        // One pixel short: three cells, one of them the "…"'s. No icon is drawn in part.
+        assert_eq!(shown_in(4, 191.0, &[0]), [0, 1]);
+        // A shown view past them takes the last place.
+        assert_eq!(shown_in(11, 455.0, &[9]), [0, 1, 2, 3, 4, 5, 6, 9]);
+        assert_eq!(shown_in(11, 455.0, &[]), [0, 1, 2, 3, 4, 5, 6, 7]);
+        // Barely a cell: the shown one still, the "…" after it.
+        assert_eq!(shown_in(4, 50.0, &[3]), [3]);
+        assert!(shown_in(4, 0.0, &[]).is_empty());
     }
 
     #[test]

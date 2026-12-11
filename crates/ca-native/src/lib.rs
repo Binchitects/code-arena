@@ -12,6 +12,12 @@ use serde_json::{Value, json};
 // Kept for the parts to come (see Cargo.toml): named here so the build does not say they are not used.
 use {base64 as _, globset as _, regex as _, similar as _};
 
+// Two shapes that are not on `widgets::look`'s scale of corners.
+/// A badge, a switch, a dot: round at both ends whatever its height.
+pub(crate) const PILL: floem::unit::PxPct = floem::unit::PxPct::Pct(50.0);
+/// A mark under 12 px (a legend's swatch, a progress bar), which the smallest control's corner would make a dot.
+pub(crate) const R_MARK: f64 = 2.0;
+
 mod accessibility;
 mod accounts;
 mod activity_bar;

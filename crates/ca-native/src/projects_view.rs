@@ -273,10 +273,10 @@ fn find_box(t: Theme, value: RwSignal<String>) -> impl IntoView {
                 let s = s
                     .width_full()
                     .min_width(0.0)
-                    .height(26.0)
+                    .height(crate::widgets::look::H_LG)
                     .padding_horiz(6.0)
                     .border(1.0)
-                    .border_radius(2.0)
+                    .border_radius(crate::widgets::look::R_MD)
                     .border_color(if focused.get() { c.focus } else { c.input_border })
                     .background(c.input_bg)
                     .color(c.input_fg)
@@ -305,7 +305,7 @@ fn row(ui: Ui, send: Send, r: Row) -> floem::AnyView {
             s.font_size(12.0).color(t.get().desc).flex_shrink(0.0_f32).margin_left(4.0).apply_if(no_tags, |s| s.hide())
         }),
     ))
-    .style(|s| s.items_center().gap(6.0).min_width(0.0).height(22.0));
+    .style(|s| s.items_center().gap(6.0).min_width(0.0).height(crate::widgets::look::ROW));
     let progress = label(move || line.clone()).style(move |s| {
         s.font_size(12.0)
             .line_height(1.4)

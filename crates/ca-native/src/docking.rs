@@ -1505,12 +1505,11 @@ pub fn overlay(ui: Ui) -> impl IntoView {
                 .items_center()
                 .justify_center()
                 .border(1.0)
-                .border_radius(4.0)
+                .border_radius(crate::widgets::look::R_SM)
                 .border_color(c.focus)
                 .background(if lit { c.focus } else { c.widget })
                 .color(if lit { c.button_fg } else { c.focus })
-                .box_shadow_blur(6.0)
-                .box_shadow_color(c.shadow)
+                .apply(crate::widgets::look::lift(Default::default(), &c, crate::widgets::look::Lift::Low))
         })
     };
     // Drawn again when the part pointed at or the shade changes, not at every move of the pointer.
@@ -1586,7 +1585,7 @@ pub fn ghost(ui: Ui) -> impl IntoView {
                 .inset_top(at.y + 12.0)
                 .padding_horiz(8.0)
                 .padding_vert(3.0)
-                .border_radius(4.0)
+                .border_radius(crate::widgets::look::R_MD)
                 .background(c.list_selected)
                 .color(c.list_selected_fg)
                 .font_size(12.0)

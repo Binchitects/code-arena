@@ -314,12 +314,12 @@ fn boxed(
         let c = t.get();
         s.flex_grow(1.0_f32)
             .min_width(0.0)
-            .height(26.0)
+            .height(crate::widgets::look::H_LG)
             .padding_right(3.0)
             .gap(2.0)
             .items_center()
             .border(1.0)
-            .border_radius(2.0)
+            .border_radius(crate::widgets::look::R_MD)
             .border_color(if focused.get() { c.focus } else { c.input_border })
             .background(c.input_bg)
     })
@@ -349,13 +349,14 @@ fn input(ui: Ui, text: RwSignal<String>, hint: &'static str, focused: RwSignal<b
 /// A small icon button (the replace chevron, Replace All, the row actions).
 fn icon_button(ui: Ui, name: &'static str, tip: &'static str, run: impl Fn() + 'static) -> impl IntoView {
     let t = ui.colors;
-    let b = container(icon(name, 16.0)).on_click_stop(move |_| run()).style(move |s| {
+    let b = crate::widgets::pressable(container(icon(name, 16.0)), run).style(move |s| {
         let c = t.get();
-        s.width(20.0)
-            .height(20.0)
+        crate::widgets::look::focus_ring(s, &c)
+            .width(crate::widgets::look::H_SM)
+            .height(crate::widgets::look::H_SM)
             .items_center()
             .justify_center()
-            .border_radius(3.0)
+            .border_radius(crate::widgets::look::R_SM)
             .cursor(CursorStyle::Pointer)
             .selectable(false)
             .color(c.side_fg)
@@ -420,18 +421,24 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
     ))
     .style(|s| s.width(20.0).margin_top(3.0).items_start());
     let all = send.clone();
+    // The details' toggle is at the query box's right, as Replace All is at the replace box's: not on a row of its
+    // own, which left a gap above the results.
     let boxes = v_stack((
-        boxed(
-            ui,
-            query,
-            h_stack((
-                toggle(t, "case-sensitive", ui.search_case, "Match Case"),
-                toggle(t, "whole-word", st.word, "Match Whole Word"),
-                toggle(t, "regex", ui.search_regex, "Use Regular Expression"),
-            ))
-            .style(|s| s.gap(2.0)),
-            qf,
-        ),
+        h_stack((
+            boxed(
+                ui,
+                query,
+                h_stack((
+                    toggle(t, "case-sensitive", ui.search_case, "Match Case"),
+                    toggle(t, "whole-word", st.word, "Match Whole Word"),
+                    toggle(t, "regex", ui.search_regex, "Use Regular Expression"),
+                ))
+                .style(|s| s.gap(2.0)),
+                qf,
+            ),
+            icon_button(ui, "ellipsis", "Toggle Search Details", move || st.details.update(|d| *d = !*d)),
+        ))
+        .style(|s| s.gap(4.0).items_center()),
         h_stack((
             boxed(ui, replace, empty(), rf),
             icon_button(ui, "replace-all", "Replace All (Ctrl+Enter)", move || replace_all(ui, &all)),
@@ -440,9 +447,6 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
     ))
     .style(|s| s.flex_grow(1.0_f32).min_width(0.0).gap(4.0));
     let top = h_stack((chevron, boxes)).style(|s| s.margin_left(4.0).margin_right(12.0).margin_top(4.0).gap(2.0));
-    let toggle_details =
-        container(icon_button(ui, "ellipsis", "Toggle Search Details", move || st.details.update(|d| *d = !*d)))
-            .style(|s| s.width_full().justify_end().padding_right(12.0).padding_top(2.0));
     let caption = |text: &'static str| {
         label(move || text)
             .style(move |s| s.font_size(11.0).padding_top(4.0).padding_bottom(2.0).color(t.get().side_fg))
@@ -517,14 +521,8 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         },
     )
     .style(|s| s.flex_col().width_full());
-    v_stack((
-        top,
-        toggle_details,
-        details,
-        summary_line,
-        scroll(results).style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).width_full()),
-    ))
-    .style(move |s| s.size_full().min_height(0.0).color(t.get().side_fg))
+    v_stack((top, details, summary_line, scroll(results).style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).width_full())))
+        .style(move |s| s.size_full().min_height(0.0).color(t.get().side_fg))
 }
 
 /// A match as Copy gives it, as VS Code's: its line and column, then its line.
@@ -621,7 +619,7 @@ fn file_row(ui: Ui, send: Send, path: String, count: usize, folded: bool) -> imp
                 .height(16.0)
                 .justify_center()
                 .items_center()
-                .border_radius(8.0)
+                .border_radius(crate::PILL)
                 .background(c.badge_bg)
                 .color(c.badge_fg)
         }),
@@ -637,7 +635,7 @@ fn file_row(ui: Ui, send: Send, path: String, count: usize, folded: bool) -> imp
     })
     .style(move |s| {
         let c = t.get();
-        s.height(22.0)
+        s.height(crate::widgets::look::ROW)
             .width_full()
             .items_center()
             .gap(6.0)
@@ -687,7 +685,7 @@ fn match_row(ui: Ui, send: Send, h: Hit, numbers: bool) -> impl IntoView {
     .on_click_stop(move |_| open_match(ui, &send, &opened))
     .style(move |s| {
         let c = t.get();
-        s.height(22.0)
+        s.height(crate::widgets::look::ROW)
             .width_full()
             .items_center()
             .padding_left(if numbers { 24.0 } else { 38.0 })

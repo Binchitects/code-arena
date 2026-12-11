@@ -163,7 +163,7 @@ pub fn bar(ui: Ui, send: Send, e: Rc<Entry>, inline: Memo<bool>) -> impl IntoVie
     .style(move |s| {
         let c = t.get();
         s.width_full()
-            .height(28.0)
+            .height(crate::widgets::look::H_LG)
             .items_center()
             .gap(2.0)
             .padding_horiz(10.0)

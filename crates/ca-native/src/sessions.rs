@@ -346,10 +346,10 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
             let s = s
                 .flex_grow(1.0_f32)
                 .min_width(0.0)
-                .height(26.0)
+                .height(crate::widgets::look::H_LG)
                 .padding_horiz(6.0)
                 .border(1.0)
-                .border_radius(2.0)
+                .border_radius(crate::widgets::look::R_MD)
                 .border_color(if focused.get() { c.focus } else { c.input_border })
                 .background(c.input_bg)
                 .color(c.input_fg)
@@ -374,7 +374,9 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
             Row::Session(s) => session_row(ui, send.clone(), s).into_any(),
             Row::Hit(h, title) => hit_row(ui, send.clone(), h, title).into_any(),
             Row::Note(n) => label(move || n)
-                .style(move |s| s.padding_horiz(20.0).height(22.0).items_center().color(t.get().desc))
+                .style(move |s| {
+                    s.padding_horiz(20.0).height(crate::widgets::look::ROW).items_center().color(t.get().desc)
+                })
                 .into_any(),
             Row::Bar(i) => bar_row(ui, i).into_any(),
         },
@@ -389,7 +391,13 @@ pub fn view(ui: Ui, send: Send) -> floem::AnyView {
 fn group_row(ui: Ui, g: &'static str) -> impl IntoView {
     let t = ui.colors;
     label(move || g).style(move |s| {
-        s.height(22.0).width_full().items_center().padding_left(12.0).font_size(11.0).font_bold().color(t.get().desc)
+        s.height(crate::widgets::look::ROW)
+            .width_full()
+            .items_center()
+            .padding_left(12.0)
+            .font_size(11.0)
+            .font_bold()
+            .color(t.get().desc)
     })
 }
 
@@ -398,13 +406,13 @@ fn bar_row(ui: Ui, i: usize) -> impl IntoView {
     let t = ui.colors;
     let width = [70.0, 55.0, 80.0, 45.0, 62.0][i % 5];
     container(empty().style(move |s| {
-        s.height(10.0).width_pct(width).border_radius(3.0).background(crate::widgets::mix(
+        s.height(10.0).width_pct(width).border_radius(crate::widgets::look::R_SM).background(crate::widgets::mix(
             t.get().side_bg,
             t.get().side_fg,
             0.12,
         ))
     }))
-    .style(|s| s.height(22.0).width_full().items_center().padding_horiz(20.0))
+    .style(|s| s.height(crate::widgets::look::ROW).width_full().items_center().padding_horiz(20.0))
 }
 
 /// How many answers were rated one way, at a row's right: its thumb and the count; nothing when none were.
@@ -423,7 +431,7 @@ fn pill(ui: Ui, text: &'static str) -> impl IntoView {
             .padding_horiz(5.0)
             .height(16.0)
             .items_center()
-            .border_radius(8.0)
+            .border_radius(crate::PILL)
             .background(c.badge_bg)
             .color(c.badge_fg)
     })
@@ -439,7 +447,7 @@ fn session_row(ui: Ui, send: Send, s: Session) -> impl IntoView {
         let lit = !ui.running.get() || st.beat.get();
         s.width(8.0)
             .height(8.0)
-            .border_radius(4.0)
+            .border_radius(crate::PILL)
             .background(if lit { c.progress } else { Color::TRANSPARENT })
             .border(1.0)
             .border_color(c.progress)
@@ -470,7 +478,7 @@ fn session_row(ui: Ui, send: Send, s: Session) -> impl IntoView {
     .style(move |s| {
         let c = t.get();
         let busy = ui.running.get();
-        s.height(22.0)
+        s.height(crate::widgets::look::ROW)
             .width_full()
             .items_center()
             .gap(6.0)
@@ -498,7 +506,7 @@ fn hit_row(ui: Ui, send: Send, h: Hit, title: String) -> impl IntoView {
     .on_click_stop(move |_| resume(ui, &send, &id))
     .style(move |s| {
         let c = t.get();
-        s.height(22.0)
+        s.height(crate::widgets::look::ROW)
             .width_full()
             .items_center()
             .gap(6.0)

@@ -969,7 +969,7 @@ fn head(ui: Ui, title: &'static str, open: RwSignal<bool>, acts: AnyView) -> imp
         let c = t.get();
         line(s, c.section_border, 't')
             .width_full()
-            .height(22.0)
+            .height(crate::widgets::look::ROW)
             .flex_shrink(0.0_f32)
             .items_center()
             .gap(2.0)
@@ -1015,7 +1015,7 @@ fn item(t: Theme, glyph: &'static str, top: AnyView, acts: Vec<AnyView>, lines: 
     let over = create_rw_signal(false);
     let acts = h_stack_from_iter(acts).style(move |s| s.flex_shrink(0.0_f32).apply_if(!over.get(), |s| s.hide()));
     let top = h_stack((top, empty().style(|s| s.flex_grow(1.0_f32)), acts))
-        .style(|s| s.width_full().min_width(0.0).items_center().min_height(22.0));
+        .style(|s| s.width_full().min_width(0.0).items_center().min_height(crate::widgets::look::ROW));
     let body = v_stack((top, floem::views::v_stack_from_iter(lines).style(|s| s.gap(1.0).width_full().min_width(0.0))))
         .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0));
     h_stack((icon(glyph, 16.0).style(move |s| s.color(t.get().icon).margin_top(3.0).flex_shrink(0.0_f32)), body))
@@ -1191,7 +1191,7 @@ fn run_view(ui: Ui) -> impl IntoView {
             .margin_vert(4.0)
             .padding(8.0)
             .border(1.0)
-            .border_radius(4.0)
+            .border_radius(crate::widgets::look::R_LG)
             .border_color(c.widget_border)
             .apply_if(head.get().is_none(), |s| s.hide())
     })
@@ -1419,7 +1419,7 @@ fn log_view(ui: Ui) -> impl IntoView {
             .padding(8.0)
             .min_width(0.0)
             .border(1.0)
-            .border_radius(4.0)
+            .border_radius(crate::widgets::look::R_LG)
             .border_color(c.widget_border)
     })
 }
@@ -1570,7 +1570,7 @@ fn schedule_form(ui: Ui, send: Send) -> AnyView {
                 s.padding_horiz(8.0)
                     .padding_vert(3.0)
                     .border(1.0)
-                    .border_radius(4.0)
+                    .border_radius(crate::widgets::look::R_MD)
                     .font_size(12.0)
                     .selectable(false)
                     .cursor(CursorStyle::Pointer)

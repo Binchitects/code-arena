@@ -198,7 +198,7 @@ pub fn line(ui: Ui) -> impl IntoView {
         s.max_height(160.0)
             .width_full()
             .background(c.preformat_bg)
-            .border_radius(2.0)
+            .border_radius(crate::widgets::look::R_SM)
             .apply_if(unparsed.with(String::is_empty), |s| s.hide())
     });
     v_stack((head, output)).style(move |s| {

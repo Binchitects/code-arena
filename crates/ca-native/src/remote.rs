@@ -505,7 +505,12 @@ fn link_banner(ui: Ui, send: Send) -> AnyView {
         ))
         .style(move |s| {
             let c = t.get();
-            s.width_full().height(26.0).padding_horiz(8.0).items_center().background(c.banner_bg).color(c.banner_fg)
+            s.width_full()
+                .height(crate::widgets::look::H_LG)
+                .padding_horiz(8.0)
+                .items_center()
+                .background(c.banner_bg)
+                .color(c.banner_fg)
         }),
     )
     .style(move |s| s.width_full().apply_if(text().is_none(), |s| s.hide()))

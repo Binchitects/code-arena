@@ -196,7 +196,7 @@ fn host(ui: Ui, send: Send) -> AnyView {
                 .items_center()
                 .justify_center()
                 .border(1.0)
-                .border_radius(3.0)
+                .border_radius(crate::widgets::look::R_SM)
                 .border_color(c.checkbox_border)
                 .background(c.checkbox_bg)
                 .color(c.checkbox_fg)

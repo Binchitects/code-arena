@@ -513,7 +513,7 @@ fn input_of(ui: Ui, send: Send, session: floem::reactive::Memo<Option<(String, S
             let s = s
                 .width_full()
                 .min_width(0.0)
-                .height(22.0)
+                .height(crate::widgets::look::ROW)
                 .border(0.0)
                 .background(col.panel_bg)
                 .color(col.input_fg)
@@ -532,7 +532,7 @@ fn input_of(ui: Ui, send: Send, session: floem::reactive::Memo<Option<(String, S
     .style(move |s| {
         s.absolute()
             .inset_left(30.0)
-            .height(22.0)
+            .height(crate::widgets::look::ROW)
             .items_center()
             .font_size(12.0)
             .color(t.get().placeholder)

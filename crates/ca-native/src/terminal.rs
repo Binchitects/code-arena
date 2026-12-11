@@ -1041,8 +1041,8 @@ fn tip(v: impl IntoView + 'static, words: &'static str) -> impl IntoView {
 /// VS Code's terminal tabs list: 120 px wide, its rows 22 px high.
 const TABS: f64 = 120.0;
 const TAB: f64 = 22.0;
-/// The scrollbar's width, as VS Code's terminal's.
-const SCROLLBAR: f64 = 10.0;
+/// The room kept at the right for the scrollbar, VS Code's terminal's: its slider and the space beside it.
+const SCROLLBAR: f64 = crate::workbench::SCROLLBAR + crate::workbench::SCROLLBAR_INSET;
 /// The size a terminal starts at when the panel has not been laid out yet (it is fitted once it is).
 const UNFITTED: (usize, usize) = (80, 24);
 /// How long the caret is shown, then hidden, while it blinks.
@@ -1798,12 +1798,12 @@ fn tabs(ui: Ui, send: Send) -> impl IntoView {
             let (send, middle, menu) = (send.clone(), send.clone(), send.clone());
             let trash = container(icon("trash", 16.0)).on_click_stop(move |_| close(ui, &send, id)).style(move |s| {
                 let c = t.get();
-                s.width(20.0)
-                    .height(20.0)
+                s.width(crate::widgets::look::H_SM)
+                    .height(crate::widgets::look::H_SM)
                     .flex_shrink(0.0_f32)
                     .items_center()
                     .justify_center()
-                    .border_radius(5.0)
+                    .border_radius(crate::widgets::look::R_MD)
                     .color(c.icon)
                     .hover(|s| s.background(c.toolbar_hover))
                     .apply_if(!over.get(), |s| s.hide())
@@ -1910,10 +1910,11 @@ fn scrollbar(ui: Ui) -> impl IntoView {
         let c = t.get();
         let (_, thumb, top, history) = geometry();
         s.absolute()
-            .inset_right(0.0)
+            .inset_right(crate::workbench::SCROLLBAR_INSET)
             .inset_top(top)
-            .width(SCROLLBAR)
+            .width(crate::workbench::SCROLLBAR)
             .height(thumb)
+            .border_radius(crate::widgets::look::R_SM)
             .background(if from.get().is_some() { c.scrollbar_hover } else { c.scrollbar })
             .hover(|s| s.background(c.scrollbar_hover))
             .apply_if(history == 0.0, |s| s.hide())

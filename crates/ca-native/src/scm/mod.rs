@@ -687,7 +687,7 @@ pub(crate) fn count_of(t: crate::widgets::Theme, n: impl Fn() -> usize + 'static
             .min_width(18.0)
             .height(18.0)
             .padding_horiz(5.0)
-            .border_radius(9.0)
+            .border_radius(crate::PILL)
             .justify_center()
             .items_center()
             .margin_right(10.0)
@@ -742,15 +742,30 @@ fn row_content(ui: Ui, node: &wt::Node) -> floem::AnyView {
                 }),
             ))
             .style(|s| s.flex_shrink(0.0_f32));
-            h_stack((
+            // The folder after the name is what gives way when the row is short: the hover says the whole path.
+            let whole = if dir.is_empty() { None } else { Some(shown.to_string()) };
+            let row = h_stack((
                 icon("file", 16.0).style(move |s| s.color(t.get().icon).flex_shrink(0.0_f32)),
                 name_view,
                 label(move || dir.clone()).style(move |s| {
-                    s.font_size(12.0).color(t.get().desc).text_ellipsis().min_width(0.0).flex_shrink(1.0_f32)
+                    s.font_size(12.0)
+                        .color(t.get().desc)
+                        .text_ellipsis()
+                        .min_width(0.0)
+                        .flex_shrink(1.0_f32)
+                        .padding_right(crate::widgets::look::GAP_SM)
                 }),
             ))
-            .style(|s| s.width_full().min_width(0.0).items_center().gap(6.0))
-            .into_any()
+            .style(|s| s.width_full().min_width(0.0).items_center().gap(6.0));
+            match whole {
+                Some(path) => crate::widgets::tip::tooltip(row, move || {
+                    let path = path.clone();
+                    label(move || path.clone())
+                })
+                .style(|s| s.width_full().min_width(0.0))
+                .into_any(),
+                None => row.into_any(),
+            }
         }
         None => empty().into_any(),
     }
@@ -857,14 +872,22 @@ fn row_actions(ui: Ui, send: &Send, node: &wt::Node) -> Vec<wt::Action> {
     }
 }
 
+/// The message box's placeholder, short enough to be read whole at the side bar's width (about 30 characters): it
+/// names the branch only when that fits (the status bar always shows it).
+fn placeholder_of(branch: Option<&str>) -> String {
+    const MOST: usize = 29;
+    match branch.map(|b| format!("Message for {b} (Ctrl+Enter)")) {
+        Some(named) if named.chars().count() <= MOST => named,
+        _ => "Message (Ctrl+Enter commits)".to_string(),
+    }
+}
+
 /// The message box. Its placeholder names the branch, so it is made again when the branch is another.
 fn message_box(ui: Ui, send: Send) -> impl IntoView {
     let t = ui.colors;
     let me = state(ui);
-    let placeholder = create_memo(move |_| match me.status.with(|s| s.as_ref().and_then(|s| s.branch.clone())) {
-        Some(b) => format!("Message (Ctrl+Enter commits on {b})"),
-        None => "Message (Ctrl+Enter commits)".to_string(),
-    });
+    let placeholder =
+        create_memo(move |_| me.status.with(|s| placeholder_of(s.as_ref().and_then(|s| s.branch.as_deref()))));
     dyn_container(
         move || placeholder.get(),
         move |words| {
@@ -910,11 +933,11 @@ fn message_box(ui: Ui, send: Send) -> impl IntoView {
                     let c = t.get();
                     s.width_full()
                         .min_width(0.0)
-                        .height(26.0)
+                        .height(crate::widgets::look::H_LG)
                         .items_center()
                         .padding_horiz(6.0)
                         .border(1.0)
-                        .border_radius(2.0)
+                        .border_radius(crate::widgets::look::R_MD)
                         .border_color(if focused.get() { c.focus } else { c.input_border })
                         .background(c.input_bg)
                 })
@@ -986,8 +1009,8 @@ fn commit_box(ui: Ui, send: Send) -> impl IntoView {
     let button = h_stack((main, more)).style(move |s| {
         let c = t.get();
         s.width_full()
-            .height(26.0)
-            .border_radius(2.0)
+            .height(crate::widgets::look::H_LG)
+            .border_radius(crate::widgets::look::R_MD)
             .background(c.button_bg)
             .color(c.button_fg)
             .font_size(13.0)
@@ -1398,6 +1421,17 @@ mod tests {
 
     fn status(files: Vec<File>) -> Status {
         Status { root: Some("/r".into()), branch: Some("main".into()), total: files.len(), files, ..Status::default() }
+    }
+
+    #[test]
+    fn the_commit_placeholder_is_short_enough_to_be_read_whole() {
+        assert_eq!(placeholder_of(Some("main")), "Message for main (Ctrl+Enter)");
+        assert_eq!(placeholder_of(Some("master")), "Message (Ctrl+Enter commits)");
+        assert_eq!(placeholder_of(Some("feature/a-long-branch-name")), "Message (Ctrl+Enter commits)");
+        assert_eq!(placeholder_of(None), "Message (Ctrl+Enter commits)");
+        for branch in [None, Some("main"), Some("master"), Some("develop"), Some("a"), Some("release/1.4")] {
+            assert!(placeholder_of(branch).chars().count() <= 29, "{branch:?}");
+        }
     }
 
     fn ids(rows: &im::Vector<wt::Node>) -> Vec<String> {

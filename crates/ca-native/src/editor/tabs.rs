@@ -546,8 +546,8 @@ pub(super) fn tabs(ui: Ui, group: Shown) -> impl IntoView {
             })
             .style(move |s| {
                 let c = t.get();
-                s.width(24.0)
-                    .height(24.0)
+                s.width(crate::widgets::look::H_MD)
+                    .height(crate::widgets::look::H_MD)
                     .items_center()
                     .justify_center()
                     .border_radius(look::R_MD)
@@ -672,7 +672,9 @@ fn one_tab(ui: Ui, group: Shown, tab: Tab) -> impl IntoView {
         )
         // A press on its button is not one on the tab (it is not shown first, nor dragged).
         .on_event_stop(EventListener::PointerDown, |_| {})
-        .style(|s| s.width(22.0).height(22.0).items_center().justify_center()),
+        .style(|s| {
+            s.width(crate::widgets::look::H_SM).height(crate::widgets::look::H_SM).items_center().justify_center()
+        }),
     ))
     .style(|s| s.flex_grow(1.0_f32).items_center().gap(4.0).padding_left(10.0).padding_right(4.0));
     let view = v_stack((

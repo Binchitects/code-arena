@@ -693,7 +693,7 @@ fn count_badge(ui: Ui, n: usize) -> impl IntoView {
             .min_width(16.0)
             .items_center()
             .justify_center()
-            .border_radius(8.0)
+            .border_radius(crate::PILL)
             .background(c.scm_count_bg)
             .color(c.scm_count_fg)
     })
@@ -1002,7 +1002,7 @@ fn filter_row(ui: Ui) -> impl IntoView {
     let menu = container(icon("filter", 16.0)).style(move |st| {
         let c = t.get();
         st.padding(2.0)
-            .border_radius(3.0)
+            .border_radius(crate::widgets::look::R_SM)
             .cursor(CursorStyle::Pointer)
             .apply_if(narrowed.get(), |st| st.color(c.focus))
             .hover(|st| st.background(c.toolbar_hover))
@@ -1028,11 +1028,11 @@ fn filter_row(ui: Ui) -> impl IntoView {
     let filter = h_stack((input, menu)).style(move |st| {
         let c = t.get();
         st.width_full()
-            .height(24.0)
+            .height(crate::widgets::look::H_MD)
             .padding_right(2.0)
             .items_center()
             .border(1.0)
-            .border_radius(2.0)
+            .border_radius(crate::widgets::look::R_MD)
             .border_color(if focused.get() { c.focus } else { c.input_border })
             .background(c.input_bg)
     });

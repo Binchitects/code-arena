@@ -543,11 +543,11 @@ fn search_box(ui: Ui) -> impl IntoView {
             let s = s
                 .width_full()
                 .min_width(0.0)
-                .height(26.0)
+                .height(crate::widgets::look::H_LG)
                 .padding_horiz(6.0)
                 .font_size(13.0)
                 .border(1.0)
-                .border_radius(2.0)
+                .border_radius(crate::widgets::look::R_MD)
                 .border_color(if focused.get() { c.focus } else { c.input_border })
                 .background(c.input_bg)
                 .color(c.input_fg)
@@ -632,7 +632,7 @@ fn head(ui: Ui, section: Section, n: usize, open: bool) -> AnyView {
     .style(move |s| {
         let c = t.get();
         s.width_full()
-            .height(22.0)
+            .height(crate::widgets::look::ROW)
             .items_center()
             .gap(2.0)
             .padding_left(2.0)
@@ -656,7 +656,7 @@ fn count_badge(t: Theme, n: usize) -> impl IntoView {
             .min_width(16.0)
             .items_center()
             .justify_center()
-            .border_radius(8.0)
+            .border_radius(crate::PILL)
             .background(c.badge_bg)
             .color(c.badge_fg)
             .flex_shrink(0.0_f32)
@@ -676,7 +676,7 @@ fn small_button(t: Theme, words: &'static str, primary: bool, on: impl Fn() + 's
             .padding_horiz(6.0)
             .height(18.0)
             .items_center()
-            .border_radius(2.0)
+            .border_radius(crate::widgets::look::R_SM)
             .background(bg)
             .color(fg)
             .flex_shrink(0.0_f32)
@@ -690,7 +690,7 @@ fn small_button(t: Theme, words: &'static str, primary: bool, on: impl Fn() + 's
 fn switch(t: Theme, on: bool, busy: bool, flip: impl Fn() + 'static) -> impl IntoView {
     let knob = empty().style(move |s| {
         let c = t.get();
-        s.width(10.0).height(10.0).border_radius(5.0).background(if on { c.button_fg } else { c.icon })
+        s.width(10.0).height(10.0).border_radius(crate::PILL).background(if on { c.button_fg } else { c.icon })
     });
     let track = container(knob)
         .on_click_stop(move |_| {
@@ -705,7 +705,7 @@ fn switch(t: Theme, on: bool, busy: bool, flip: impl Fn() + 'static) -> impl Int
                 .padding_horiz(3.0)
                 .items_center()
                 .border(1.0)
-                .border_radius(8.0)
+                .border_radius(crate::PILL)
                 .border_color(if on { c.button_bg } else { c.input_border })
                 .background(if on { c.button_bg } else { c.input_bg })
                 .apply_if(on, |s| s.justify_end())
@@ -762,7 +762,7 @@ fn card(ui: Ui, pic: AnyView, w: Words, actions: AnyView, dim: bool) -> AnyView 
             s.font_size(11.0)
                 .padding_horiz(4.0)
                 .border(1.0)
-                .border_radius(3.0)
+                .border_radius(crate::widgets::look::R_SM)
                 .border_color(c.desc)
                 .color(c.desc)
                 .flex_shrink(0.0_f32)

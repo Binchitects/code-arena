@@ -814,8 +814,7 @@ fn content<K: Fn(RwSignal<Editor>, &KeyPress, Modifiers) -> CommandExecuted + 's
         // the longest line, so a long line was cut at the group's edge with nothing to scroll.
         s.absolute().width(w).height(h).min_size_full()
     }))
-    // VS Code's editor has a 14 px slider over its overview ruler (Floem has one thickness for both bars).
-    .scroll_style(|s| s.handle_thickness(crate::decor::RULER))
+    .scroll_style(crate::workbench::editor_scrollbar)
     .on_move(move |p| window_origin.set(p))
     .scroll_to(move || scroll_to.get().map(Vec2::to_point))
     .scroll_delta(move || scroll_delta.get())

@@ -174,12 +174,12 @@ fn row(
         })
         .style(move |s| {
             let c = t.get();
-            s.width(22.0)
-                .height(22.0)
+            s.width(crate::widgets::look::H_MD)
+                .height(crate::widgets::look::H_MD)
                 .flex_shrink(0.0_f32)
                 .items_center()
                 .justify_center()
-                .border_radius(5.0)
+                .border_radius(crate::widgets::look::R_MD)
                 .cursor(CursorStyle::Pointer)
                 .color(c.banner_fg)
                 .hover(|s| s.background(c.toolbar_hover))
@@ -194,7 +194,12 @@ fn row(
     ))
     .style(move |s| {
         let c = t.get();
-        s.width_full().height(26.0).padding_horiz(8.0).items_center().background(c.banner_bg).color(c.banner_fg)
+        s.width_full()
+            .height(crate::widgets::look::H_LG)
+            .padding_horiz(8.0)
+            .items_center()
+            .background(c.banner_bg)
+            .color(c.banner_fg)
     })
 }
 
@@ -246,7 +251,11 @@ fn skeleton(ui: Ui) -> impl IntoView {
     let t = ui.colors;
     let bar = move |w: f64| {
         empty().style(move |s| {
-            s.height(10.0).width(w).margin_bottom(12.0).border_radius(3.0).background(t.get().list_hover)
+            s.height(10.0)
+                .width(w)
+                .margin_bottom(12.0)
+                .border_radius(crate::widgets::look::R_SM)
+                .background(t.get().list_hover)
         })
     };
     let side = v_stack((bar(150.0), bar(110.0), bar(170.0), bar(90.0), bar(130.0)))

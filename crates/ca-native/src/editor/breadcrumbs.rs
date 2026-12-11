@@ -351,10 +351,10 @@ fn crumb(
             let on = bar_lit() || opened();
             s.items_center()
                 .gap(4.0)
-                .height(20.0)
+                .height(crate::widgets::look::H_SM)
                 .padding_horiz(2.0)
                 .border(1.0)
-                .border_radius(2.0)
+                .border_radius(crate::widgets::look::R_SM)
                 .border_color(if bar_lit() { c.focus } else { floem::peniko::Color::TRANSPARENT })
                 .cursor(CursorStyle::Pointer)
                 .apply_if(on, |s| s.color(c.breadcrumb_focus))
@@ -476,7 +476,7 @@ fn close_list(ui: Ui, back: Option<ViewId>) {
 
 /// The most rows shown at once; more scroll.
 const MOST_ROWS: usize = 12;
-const ROW: f64 = 22.0;
+const ROW: f64 = crate::widgets::look::ROW;
 
 /// Opens a list of rows under a part, as VS Code's breadcrumbs picker: 300 px wide, 22 px rows, the part's own row
 /// lit; a click or Enter takes a row.
@@ -606,7 +606,7 @@ fn picker(ui: Ui, under: ViewId, picks: Vec<Pick>, none: &'static str, back: Opt
                     .inset_right(4.0)
                     .padding_horiz(6.0)
                     .border(1.0)
-                    .border_radius(2.0)
+                    .border_radius(crate::widgets::look::R_MD)
                     .border_color(c.focus)
                     .background(c.input_bg)
                     .color(c.input_fg)
@@ -635,8 +635,7 @@ fn picker(ui: Ui, under: ViewId, picks: Vec<Pick>, none: &'static str, back: Opt
                     .border(1.0)
                     .border_color(c.widget_border)
                     .background(c.breadcrumb_picker)
-                    .box_shadow_blur(8.0)
-                    .box_shadow_color(c.shadow)
+                    .apply(crate::widgets::look::lift(Default::default(), &c, crate::widgets::look::Lift::Menu))
                     .font_size(13.0)
                     .color(c.fg)
             });

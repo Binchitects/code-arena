@@ -147,7 +147,7 @@ fn row(ui: Ui, send: Send, l: Loop) -> impl IntoView {
             .padding_horiz(10.0)
             .padding_vert(8.0)
             .border(1.0)
-            .border_radius(4.0)
+            .border_radius(crate::widgets::look::R_LG)
             .border_color(t.get().widget_border)
     })
 }
@@ -187,7 +187,7 @@ fn host(ui: Ui, send: Send) -> AnyView {
                 s.padding_horiz(8.0)
                     .padding_vert(3.0)
                     .border(1.0)
-                    .border_radius(4.0)
+                    .border_radius(crate::widgets::look::R_MD)
                     .font_size(12.0)
                     .selectable(false)
                     .cursor(CursorStyle::Pointer)

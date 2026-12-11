@@ -38,7 +38,7 @@ use crate::widgets::{action, bold, caps, dialog, popup, toast};
 use crate::workspaces::Root;
 
 /// VS Code's row in a tree.
-const ROW: f64 = 22.0;
+const ROW: f64 = crate::widgets::look::ROW;
 
 /// What the tree's inline input is for.
 #[derive(Clone, Debug, PartialEq)]
@@ -931,7 +931,7 @@ fn input_row(ui: Ui, send: Send, r: Row) -> impl IntoView {
                 .flex_grow(1.0_f32)
                 .flex_basis(0.0)
                 .min_width(0.0)
-                .height(20.0)
+                .height(crate::widgets::look::H_SM)
                 .padding_horiz(3.0)
                 .border(0.0)
                 .font_size(13.0)
@@ -1221,7 +1221,7 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
             // VS Code draws a section's border on top of the sections after the first, never under its title.
             .style(move |s| {
                 let c = t.get();
-                s.height(22.0)
+                s.height(crate::widgets::look::ROW)
                     .items_center()
                     .gap(2.0)
                     .padding_left(2.0)

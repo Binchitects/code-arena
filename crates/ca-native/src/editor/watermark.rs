@@ -1,11 +1,13 @@
-//! VS Code's empty editor. The only group, empty, is the window's welcome: "No file is open", Open Folder… and
-//! its keys, faint, in the middle. Another empty group says "Drag a tab here, or open a file."
+//! The empty editor. The only group, empty, is the window's welcome: the app's mark and name, "No file is open",
+//! Open Folder… and its keys, in the middle. Another empty group says "Drag a tab here, or open a file."
 
 use floem::IntoView;
 use floem::reactive::{SignalGet, SignalWith, create_memo};
 use floem::views::{Decorators, dyn_container, dyn_stack, h_stack, label, v_stack};
 
 use crate::state::Ui;
+use crate::widgets::look;
+use crate::window_icon::{MARK_LARGE, mark};
 
 /// VS Code's empty editor: the welcome when its group is the only one, else what a tab can be put here by.
 pub(super) fn watermark(ui: Ui) -> impl IntoView {
@@ -18,7 +20,7 @@ pub(super) fn watermark(ui: Ui) -> impl IntoView {
                 welcome(ui).into_any()
             } else {
                 label(|| "Drag a tab here, or open a file.")
-                    .style(move |s| s.font_size(13.0).color(t.get().watermark))
+                    .style(move |s| s.font_size(look::TEXT).color(t.get().desc))
                     .into_any()
             }
         },
@@ -48,7 +50,7 @@ fn welcome(ui: Ui) -> impl IntoView {
                             .padding_horiz(5.0)
                             .padding_vert(2.0)
                             .border(1.0)
-                            .border_radius(3.0)
+                            .border_radius(look::R_SM)
                             .border_color(c.widget_border)
                             .background(c.code)
                     })
@@ -71,8 +73,11 @@ fn welcome(ui: Ui) -> impl IntoView {
         }
     });
     v_stack((
-        label(|| "No file is open").style(|s| s.font_size(15.0).margin_bottom(2.0)),
-        h_stack((open, ssh)).style(|s| s.gap(8.0).margin_bottom(14.0)),
+        mark(MARK_LARGE),
+        label(|| "Code Arena")
+            .style(move |s| s.font_size(20.0).font_weight(*crate::widgets::SEMIBOLD).color(t.get().fg)),
+        label(|| "No file is open").style(|s| s.font_size(look::TEXT).margin_top(-4.0).margin_bottom(2.0)),
+        h_stack((open, ssh)).style(|s| s.gap(look::GAP).margin_bottom(14.0)),
         row("Show All Commands", "Ctrl+Shift+P"),
         row("Go to File", "Ctrl+P"),
         row("Open Folder", "Ctrl+K Ctrl+O"),
@@ -81,7 +86,8 @@ fn welcome(ui: Ui) -> impl IntoView {
         row("Toggle Terminal", "Ctrl+`"),
         row("Open Chat", "Ctrl+Alt+I"),
     ))
-    .style(move |s| s.gap(10.0).items_center().color(t.get().watermark))
+    // Secondary text, not the theme's watermark grey, which is too faint to read at 13 px.
+    .style(move |s| s.gap(10.0).items_center().color(t.get().desc))
 }
 
 /// What it adds to the window's registries, once at start.

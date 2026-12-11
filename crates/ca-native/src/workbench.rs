@@ -93,8 +93,9 @@ pub(crate) fn hovers(c: &crate::colors::Colors) -> floem::style::Style {
         .apply(scrollbars(&c))
 }
 
-/// VS Code's scroll bars for every scroll view below a window's root, in place of Floem's 16 px light grey ones: a
-/// 10 px square slider in scrollbarSlider.background, lighter under the pointer and while dragged, over no track.
+/// The scroll bars for every scroll view below a window's root, in place of Floem's 16 px light grey ones: a slim
+/// slider with round ends, a little in from the edge (VS Code's is square and flush, `docs/plan.md`), in
+/// scrollbarSlider.background, lighter under the pointer and while dragged, over no track.
 /// Only the slider's own class is styled, never the scroll view's hover, so moving the pointer in or out of a long
 /// list does not restyle everything in it.
 ///
@@ -102,23 +103,33 @@ pub(crate) fn hovers(c: &crate::colors::Colors) -> floem::style::Style {
 /// item at least its content's size unless told otherwise, so a scroll view without its own minimum grew as tall
 /// as its rows, was cut off by the part around it, and never scrolled (the Explorer's).
 pub(crate) fn scrollbars(c: &crate::colors::Colors) -> floem::style::Style {
-    use floem::views::scroll::{Handle, ScrollClass, ScrollCustomStyle, Track};
+    use floem::views::scroll::{Handle, HorizontalInset, ScrollClass, ScrollCustomStyle, Track, VerticalInset};
     let c = *c;
     floem::style::Style::new()
-        .class(ScrollClass, |s| s.min_width(0.0).min_height(0.0))
+        .class(ScrollClass, |s| {
+            s.min_width(0.0).min_height(0.0).set(VerticalInset, SCROLLBAR_INSET).set(HorizontalInset, SCROLLBAR_INSET)
+        })
         .apply_custom(
-            ScrollCustomStyle::new()
-                .handle_thickness(SCROLLBAR)
-                .handle_rounded(false)
-                .handle_border_radius(0.0)
-                .handle_background(c.scrollbar),
+            ScrollCustomStyle::new().handle_thickness(SCROLLBAR).handle_rounded(true).handle_background(c.scrollbar),
         )
         .class(Handle, |s| s.hover(|s| s.background(c.scrollbar_hover)).active(|s| s.background(c.scrollbar_active)))
         .class(Track, |s| s.background(Color::TRANSPARENT).hover(|s| s.background(Color::TRANSPARENT)))
 }
 
-/// A scroll bar's thickness, VS Code's in lists and trees (the editor's is the overview ruler's).
-pub(crate) const SCROLLBAR: f64 = 10.0;
+/// The editor's own: VS Code's 14 px square slider, flush over the overview ruler it is a part of (Floem has one
+/// thickness for both bars).
+pub(crate) fn editor_scrollbar(s: floem::views::scroll::ScrollCustomStyle) -> floem::views::scroll::ScrollCustomStyle {
+    s.handle_thickness(crate::decor::RULER)
+        .handle_rounded(false)
+        .handle_border_radius(0.0)
+        .vertical_track_inset(0.0)
+        .horizontal_track_inset(0.0)
+}
+
+/// A scroll bar's thickness in lists and trees (the editor's is the overview ruler's), and how far it stands from
+/// the edge: together VS Code's 10 px, so what leaves room for a bar still does.
+pub(crate) const SCROLLBAR: f64 = 8.0;
+pub(crate) const SCROLLBAR_INSET: f64 = 2.0;
 
 /// The ids of the workbench's own commands that other parts name (VS Code's, and the old Code Arena's where only it
 /// has the command).
@@ -354,9 +365,9 @@ fn title_bar(ui: Ui, send: Send) -> impl IntoView {
                     let c = t.get();
                     let open = ui.menu.get() == Some(n);
                     s.padding_horiz(8.0)
-                        .height(22.0)
+                        .height(crate::widgets::look::H_MD)
                         .items_center()
-                        .border_radius(4.0)
+                        .border_radius(crate::widgets::look::R_MD)
                         .font_size(13.0)
                         .selectable(false)
                         .hover(|s| s.background(c.toolbar_hover))
@@ -383,13 +394,13 @@ fn title_bar(ui: Ui, send: Send) -> impl IntoView {
         s.gap(6.0)
             .items_center()
             .justify_center()
-            .height(22.0)
+            .height(crate::widgets::look::H_MD)
             .width_pct(38.0)
             .max_width(600.0)
             .min_width(160.0)
             .border(1.0)
             .border_color(c.command_border)
-            .border_radius(6.0)
+            .border_radius(crate::widgets::look::R_MD)
             .background(c.command_bg)
             .color(c.command_fg)
             .selectable(false)
@@ -419,8 +430,8 @@ fn title_bar(ui: Ui, send: Send) -> impl IntoView {
         })
     };
     h_stack((
-        container(icon("sparkle", 16.0))
-            .style(move |s| s.width(35.0).height_full().items_center().justify_center().color(t.get().link)),
+        container(crate::window_icon::mark(crate::window_icon::MARK_SMALL))
+            .style(|s| s.width(35.0).height_full().items_center().justify_center()),
         menus,
         drag_window_area(empty()).style(|s| s.flex_grow(1.0_f32).height_full()),
         command_center,
@@ -501,11 +512,11 @@ fn menu_overlay(ui: Ui, send: Send) -> impl IntoView {
                     .style(move |s| {
                         let c = t.get();
                         let s = s
-                            .height(26.0)
+                            .height(crate::widgets::look::ROW_MENU)
                             .items_center()
                             .padding_left(26.0)
                             .padding_right(20.0)
-                            .border_radius(4.0)
+                            .border_radius(crate::widgets::look::R_SM)
                             .margin_horiz(4.0);
                         if live {
                             s.color(c.menu_fg)
@@ -530,10 +541,9 @@ fn menu_overlay(ui: Ui, send: Send) -> impl IntoView {
                     .padding_vert(4.0)
                     .border(1.0)
                     .border_color(c.menu_border)
-                    .border_radius(6.0)
+                    .border_radius(crate::widgets::look::R_LG)
                     .background(c.menu_bg)
-                    .box_shadow_blur(8.0)
-                    .box_shadow_color(c.shadow)
+                    .apply(crate::widgets::look::lift(Default::default(), &c, crate::widgets::look::Lift::Menu))
                     .font_size(13.0)
                     .selectable(false)
             });
@@ -837,11 +847,13 @@ mod tests {
     }
 
     #[test]
-    fn a_scroll_bar_below_the_root_is_vs_codes_and_not_floems() {
+    fn a_scroll_bar_below_the_root_is_slim_and_round_and_not_floems() {
         use floem::peniko::Brush;
-        use floem::style::{Background, BorderRadius, Style, StyleSelector};
-        use floem::unit::{Px, PxPct};
-        use floem::views::scroll::{Handle, Rounded, ScrollClass, ScrollCustomStyle, Thickness, Track};
+        use floem::style::{Background, Style, StyleSelector};
+        use floem::unit::Px;
+        use floem::views::scroll::{
+            Handle, HorizontalInset, Rounded, ScrollClass, ScrollCustomStyle, Thickness, Track, VerticalInset,
+        };
         let c = crate::colors::Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "dark-modern", true));
         // Floem's theme as it styles the bars (floem theme.rs), which the window keeps under its root.
         let floem = Style::new()
@@ -864,9 +876,10 @@ mod tests {
         let fill = |s: &Style| s.get(Background);
         let still = bar(Style::new(), &[]);
         assert_eq!(still.get(Thickness), Px(SCROLLBAR));
-        assert_eq!(SCROLLBAR, 10.0, "VS Code's list and tree bars");
-        assert!(!still.get(Rounded));
-        assert_eq!(still.get(BorderRadius), PxPct::Px(0.0));
+        assert_eq!((SCROLLBAR, SCROLLBAR_INSET), (8.0, 2.0), "within the 10 px VS Code's list bars take");
+        assert!(still.get(Rounded), "round ends");
+        let view = below(Style::new()).apply_class(ScrollClass);
+        assert_eq!((view.get(VerticalInset), view.get(HorizontalInset)), (Px(2.0), Px(2.0)), "in from the edge");
         assert_eq!(fill(&still), Some(Brush::Solid(c.scrollbar)));
         assert_eq!(c.scrollbar, crate::colors::hex("#79797966").expect("a hex colour"), "scrollbarSlider.background");
         let hovered = bar(Style::new(), &[StyleSelector::Hover]);
@@ -883,8 +896,13 @@ mod tests {
             assert_eq!(fill(&track(at)), Some(Brush::Solid(Color::TRANSPARENT)));
         }
         // The editor's own, over its overview ruler, is thicker and keeps the colours.
-        let editor = bar(ScrollCustomStyle::new().handle_thickness(crate::decor::RULER).into(), &[]);
+        let ruler = Style::from(editor_scrollbar(ScrollCustomStyle::new()));
+        let editor = bar(ruler.clone(), &[]);
         assert_eq!(editor.get(Thickness), Px(14.0));
+        assert!(!editor.get(Rounded), "square over the ruler");
+        // The scroll view's own style over the class the root gives every scroll view (inset 2).
+        let flush = below(Style::new()).apply_class(ScrollClass).apply(ruler);
+        assert_eq!((flush.get(VerticalInset), flush.get(HorizontalInset)), (Px(0.0), Px(0.0)), "flush");
         assert_eq!(fill(&editor), Some(Brush::Solid(c.scrollbar)));
         // Not one selector on the scroll view itself: moving the pointer over it restyles nothing below it.
         assert!(!format!("{:?}", hovers(&c).apply_class(ScrollClass)).contains("Hover"));

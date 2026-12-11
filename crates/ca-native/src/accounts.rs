@@ -171,7 +171,7 @@ pub fn dot(ui: Ui, shown: bool, top: f64, right: f64) -> impl IntoView {
             .inset_top(top)
             .inset_right(right)
             .size(8.0, 8.0)
-            .border_radius(4.0)
+            .border_radius(crate::PILL)
             .background(c.warning_badge_bg)
             .apply_if(!on, |s| s.hide())
     })

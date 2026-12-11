@@ -630,14 +630,20 @@ fn file_row(ui: Ui, path: String, n: usize) -> impl IntoView {
             let c = t.get();
             s.font_size(11.0)
                 .padding_horiz(6.0)
-                .border_radius(9.0)
+                .border_radius(crate::PILL)
                 .background(c.widget_border)
                 .color(c.fg)
                 .margin_left(4.0)
         }),
     ))
     .style(|s| {
-        s.gap(6.0).items_center().height(22.0).padding_left(12.0).padding_right(12.0).width_full().min_width(0.0)
+        s.gap(6.0)
+            .items_center()
+            .height(crate::widgets::look::ROW)
+            .padding_left(12.0)
+            .padding_right(12.0)
+            .width_full()
+            .min_width(0.0)
     })
 }
 
@@ -683,7 +689,7 @@ fn finding_row(ui: Ui, send: Send, f: Finding) -> impl IntoView {
     .style(move |s| {
         s.gap(4.0)
             .items_center()
-            .height(22.0)
+            .height(crate::widgets::look::ROW)
             .padding_left(22.0)
             .padding_right(12.0)
             .width_full()
@@ -759,7 +765,7 @@ fn v_stack_from(t: Theme, lines: Vec<(bool, String)>) -> impl IntoView {
             .min_width(0.0)
             .border(1.0)
             .border_color(c.widget_border)
-            .border_radius(3.0)
+            .border_radius(crate::widgets::look::R_LG)
             .background(c.widget)
     })
 }

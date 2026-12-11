@@ -720,7 +720,7 @@ fn word(ui: Ui, text: &'static str, on: impl Fn() + 'static) -> impl IntoView {
         let c = t.get();
         s.padding_horiz(6.0)
             .padding_vert(1.0)
-            .border_radius(3.0)
+            .border_radius(crate::widgets::look::R_SM)
             .font_size(12.0)
             .color(c.link)
             .cursor(floem::style::CursorStyle::Pointer)
@@ -742,7 +742,7 @@ fn header(ui: Ui, title: &'static str, what: impl Fn() -> String + 'static, acti
     .style(move |s| {
         let c = t.get();
         s.width_full()
-            .height(28.0)
+            .height(crate::widgets::look::H_LG)
             .items_center()
             .gap(2.0)
             .padding_horiz(10.0)

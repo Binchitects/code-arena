@@ -168,7 +168,9 @@ fn part(ui: Ui, p: ring::Part, size: u64) -> AnyView {
             s.apply_if(open.get(), |s| s.hide()).apply_if(!has, |s| s.color(floem::peniko::Color::TRANSPARENT))
         }),
         icon("chevron-down", 16.0).style(move |s| s.apply_if(!open.get(), |s| s.hide())),
-        empty().style(move |s| s.width(10.0).height(10.0).border_radius(2.0).background(color).flex_shrink(0.0_f32)),
+        empty().style(move |s| {
+            s.width(10.0).height(10.0).border_radius(crate::R_MARK).background(color).flex_shrink(0.0_f32)
+        }),
         label(move || kind.clone()).style(|s| s.flex_grow(1.0_f32).min_width(0.0).text_ellipsis()),
         label(move || short(tokens)).style(move |s| s.color(t.get().desc)),
         label(move || format!("{share}%")).style(move |s| s.width(36.0).justify_end().color(t.get().desc)),
@@ -187,7 +189,7 @@ fn part(ui: Ui, p: ring::Part, size: u64) -> AnyView {
         let c = t.get();
         s.items_center()
             .gap(6.0)
-            .height(22.0)
+            .height(crate::widgets::look::ROW)
             .padding_right(8.0)
             .width_full()
             .apply_if(has, |s| s.cursor(CursorStyle::Pointer))
@@ -209,7 +211,14 @@ fn part(ui: Ui, p: ring::Part, size: u64) -> AnyView {
                     }),
                     label(move || short(tokens)).style(move |s| s.color(t.get().desc)),
                 ))
-                .style(|s| s.items_center().gap(8.0).height(22.0).padding_left(38.0).padding_right(8.0).width_full());
+                .style(|s| {
+                    s.items_center()
+                        .gap(8.0)
+                        .height(crate::widgets::look::ROW)
+                        .padding_left(38.0)
+                        .padding_right(8.0)
+                        .width_full()
+                });
                 // The whole name, for one cut short.
                 tooltip(row, move || {
                     let tip = tip.clone();
@@ -231,12 +240,14 @@ fn plain_row(t: Theme, color: floem::peniko::Color, name: &'static str, tokens: 
     let share = tokens * 100 / size.max(1);
     h_stack((
         empty().style(|s| s.width(16.0)),
-        empty().style(move |s| s.width(10.0).height(10.0).border_radius(2.0).background(color).flex_shrink(0.0_f32)),
+        empty().style(move |s| {
+            s.width(10.0).height(10.0).border_radius(crate::R_MARK).background(color).flex_shrink(0.0_f32)
+        }),
         label(move || name).style(|s| s.flex_grow(1.0_f32).min_width(0.0)),
         label(move || short(tokens)).style(move |s| s.color(t.get().desc)),
         label(move || format!("{share}%")).style(move |s| s.width(36.0).justify_end().color(t.get().desc)),
     ))
-    .style(|s| s.items_center().gap(6.0).height(22.0).padding_right(8.0).width_full())
+    .style(|s| s.items_center().gap(6.0).height(crate::widgets::look::ROW).padding_right(8.0).width_full())
 }
 
 /// The view's content for the window and detail as they are now.
@@ -407,10 +418,10 @@ fn field(ui: Ui, send: Send, name: &'static str, hint: &'static str, value: RwSi
             let c = t.get();
             let s = s
                 .width_full()
-                .height(26.0)
+                .height(crate::widgets::look::H_LG)
                 .padding_horiz(6.0)
                 .border(1.0)
-                .border_radius(2.0)
+                .border_radius(crate::widgets::look::R_MD)
                 .border_color(c.input_border)
                 .background(c.input_bg)
                 .color(c.input_fg);
@@ -495,12 +506,11 @@ fn settings_box(ui: Ui, send: Send) -> AnyView {
             .padding(20.0)
             .border(1.0)
             .border_color(c.widget_border)
-            .border_radius(6.0)
+            .border_radius(crate::widgets::look::R_XL)
             .background(c.widget)
             .color(c.fg)
             .font_size(13.0)
-            .box_shadow_blur(16.0)
-            .box_shadow_color(c.shadow)
+            .apply(crate::widgets::look::lift(Default::default(), &c, crate::widgets::look::Lift::Panel))
     })
     .into_any()
 }
@@ -533,7 +543,7 @@ fn settings_layer(ui: Ui, send: Send) -> AnyView {
                 .inset(0.0)
                 .items_center()
                 .justify_center()
-                .background(floem::peniko::Color::rgba8(0, 0, 0, 0x4D))
+                .background(crate::widgets::look::scrim())
                 .apply_if(!st.open.get(), |s| s.hide())
         })
         .into_any()

@@ -832,7 +832,11 @@ fn badge(ui: Ui, text: String, boxed: bool) -> impl IntoView {
         let c = t.get();
         let s = s.margin_left(8.0).flex_shrink(0.0_f32).font_size(11.0);
         if boxed {
-            caps(s).padding_horiz(6.0).border_radius(3.0).background(c.debug_state_bg).color(c.debug_state_fg)
+            caps(s)
+                .padding_horiz(6.0)
+                .border_radius(crate::widgets::look::R_SM)
+                .background(c.debug_state_bg)
+                .color(c.debug_state_fg)
         } else {
             s.color(c.desc)
         }
@@ -909,7 +913,7 @@ fn row_view(ui: Ui, row: Row) -> AnyView {
                     .justify_center()
                     .margin_right(6.0)
                     .border(1.0)
-                    .border_radius(3.0)
+                    .border_radius(crate::widgets::look::R_SM)
                     .border_color(c.checkbox_border)
                     .background(c.checkbox_bg)
                     .color(c.checkbox_fg)
@@ -996,11 +1000,11 @@ fn head(ui: Ui, send: Send) -> impl IntoView {
             })
             .style(move |s| {
                 let c = t.get();
-                s.width(22.0)
-                    .height(22.0)
+                s.width(crate::widgets::look::H_MD)
+                    .height(crate::widgets::look::H_MD)
                     .items_center()
                     .justify_center()
-                    .border_radius(5.0)
+                    .border_radius(crate::widgets::look::R_MD)
                     .color(c.debug_start)
                     .cursor(CursorStyle::Pointer)
                     .hover(|s| s.background(c.toolbar_hover))
@@ -1018,10 +1022,10 @@ fn head(ui: Ui, send: Send) -> impl IntoView {
         s.items_center()
             .flex_grow(1.0_f32)
             .min_width(0.0)
-            .height(22.0)
+            .height(crate::widgets::look::H_MD)
             .padding_horiz(6.0)
             .border(1.0)
-            .border_radius(2.0)
+            .border_radius(crate::widgets::look::R_MD)
             .border_color(c.checkbox_border)
             .background(c.checkbox_bg)
             .color(c.checkbox_fg)
@@ -1051,7 +1055,7 @@ fn head(ui: Ui, send: Send) -> impl IntoView {
                 let c = t.get();
                 let on = build.get().as_deref() == Some(name);
                 s.padding_horiz(8.0)
-                    .height(20.0)
+                    .height(crate::widgets::look::H_SM)
                     .items_center()
                     .font_size(12.0)
                     .cursor(CursorStyle::Pointer)
@@ -1061,8 +1065,9 @@ fn head(ui: Ui, send: Send) -> impl IntoView {
     };
     let builds = h_stack((
         label(|| "Build").style(move |s| s.color(t.get().desc).font_size(12.0).margin_right(6.0)),
-        h_stack((segment("Debug", e.clone()), segment("Release", e)))
-            .style(move |s| s.border(1.0).border_radius(2.0).border_color(t.get().checkbox_border)),
+        h_stack((segment("Debug", e.clone()), segment("Release", e))).style(move |s| {
+            s.border(1.0).border_radius(crate::widgets::look::R_MD).border_color(t.get().checkbox_border)
+        }),
     ))
     .style(move |s| s.items_center().apply_if(build.with(Option::is_none), |s| s.hide()));
     // The chosen configuration's program, why it cannot be debugged, its notes; launch.json's errors.

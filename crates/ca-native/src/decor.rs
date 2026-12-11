@@ -507,7 +507,7 @@ fn hover_view(ui: Ui) -> floem::AnyView {
                         .background(c.hover_bg)
                         .border(1.0)
                         .border_color(c.hover_border)
-                        .border_radius(3.0)
+                        .border_radius(crate::widgets::look::R_LG)
                 })
                 .into_any()
         },

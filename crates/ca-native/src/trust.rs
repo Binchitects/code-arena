@@ -181,12 +181,12 @@ fn banner(ui: Ui, send: Send) -> floem::AnyView {
     };
     let x = container(icon("close", 16.0)).on_click_stop(move |_| me.banner_closed.set(true)).style(move |s| {
         let c = t.get();
-        s.width(22.0)
-            .height(22.0)
+        s.width(crate::widgets::look::H_MD)
+            .height(crate::widgets::look::H_MD)
             .flex_shrink(0.0_f32)
             .items_center()
             .justify_center()
-            .border_radius(5.0)
+            .border_radius(crate::widgets::look::R_MD)
             .cursor(CursorStyle::Pointer)
             .hover(|s| s.background(c.toolbar_hover))
     });
@@ -202,7 +202,7 @@ fn banner(ui: Ui, send: Send) -> floem::AnyView {
         let c = t.get();
         let shown = restricted(ui) && !me.banner_closed.get();
         s.width_full()
-            .height(26.0)
+            .height(crate::widgets::look::H_LG)
             .padding_horiz(8.0)
             .items_center()
             .background(c.banner_bg)

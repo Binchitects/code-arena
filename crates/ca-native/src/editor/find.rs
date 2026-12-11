@@ -637,12 +637,12 @@ fn put(editor: &Editor, text: &str) {
 fn box_style(ui: Ui, s: floem::style::Style, focused: RwSignal<bool>, error: bool) -> floem::style::Style {
     let c = ui.colors.get();
     s.width(240.0)
-        .height(24.0)
+        .height(crate::widgets::look::H_MD)
         .padding_right(2.0)
         .gap(2.0)
         .items_center()
         .border(1.0)
-        .border_radius(2.0)
+        .border_radius(crate::widgets::look::R_MD)
         .border_color(if error {
             c.error
         } else if focused.get() {
@@ -834,7 +834,7 @@ pub(super) fn find_widget(ui: Ui) -> impl IntoView {
         toggle(t, "list-selection", ui.find_in_selection, "Find in Selection (Alt+L)"),
         button(ui, "close", "Close (Escape)", move || find_hide(ui)),
     ))
-    .style(|s| s.height(24.0).gap(2.0).items_center());
+    .style(|s| s.height(crate::widgets::look::H_MD).gap(2.0).items_center());
     // Replace and Replace All clicked: the keys back in the replace box (Escape still closes the widget).
     let (one, every) = (replacer.clone(), replacer.clone());
     let replace_row = h_stack((
@@ -848,7 +848,9 @@ pub(super) fn find_widget(ui: Ui) -> impl IntoView {
             focus(&every);
         }),
     ))
-    .style(move |s| s.height(24.0).gap(2.0).items_center().apply_if(!ui.find_replacing.get(), |s| s.hide()));
+    .style(move |s| {
+        s.height(crate::widgets::look::H_MD).gap(2.0).items_center().apply_if(!ui.find_replacing.get(), |s| s.hide())
+    });
     let opened = replacer.clone();
     let chevron = action_lit(
         t,
@@ -878,9 +880,7 @@ pub(super) fn find_widget(ui: Ui) -> impl IntoView {
             .z_index(20)
             .background(c.widget)
             .color(c.fg)
-            .box_shadow_blur(8.0)
-            .box_shadow_v_offset(2.0)
-            .box_shadow_color(c.shadow)
+            .apply(crate::widgets::look::lift(Default::default(), &c, crate::widgets::look::Lift::Low))
             .apply_if(!over, |s| s.hide())
     })
 }

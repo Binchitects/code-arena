@@ -351,7 +351,7 @@ pub fn section(ui: Ui, send: Send) -> AnyView {
         let c = t.get();
         line(s, c.section_border, 't')
             .width_full()
-            .height(22.0)
+            .height(crate::widgets::look::ROW)
             .flex_shrink(0.0_f32)
             .items_center()
             .gap(2.0)
@@ -372,10 +372,10 @@ pub fn section(ui: Ui, send: Send) -> AnyView {
             let s = s
                 .flex_grow(1.0_f32)
                 .min_width(0.0)
-                .height(26.0)
+                .height(crate::widgets::look::H_LG)
                 .padding_horiz(6.0)
                 .border(1.0)
-                .border_radius(2.0)
+                .border_radius(crate::widgets::look::R_MD)
                 .border_color(if focused.get() { c.focus } else { c.input_border })
                 .background(c.input_bg)
                 .color(c.input_fg)
@@ -422,8 +422,9 @@ pub fn section(ui: Ui, send: Send) -> AnyView {
 fn note(ui: Ui, text: String, cut: bool) -> impl IntoView {
     let t = ui.colors;
     let short = text.split_once(": ").filter(|_| cut).map(|(a, _)| format!("{a}.")).unwrap_or_else(|| text.clone());
-    let line = label(move || short.clone())
-        .style(move |s| s.padding_horiz(20.0).height(22.0).items_center().text_ellipsis().color(t.get().desc));
+    let line = label(move || short.clone()).style(move |s| {
+        s.padding_horiz(20.0).height(crate::widgets::look::ROW).items_center().text_ellipsis().color(t.get().desc)
+    });
     tooltip(line, move || {
         let text = text.clone();
         label(move || text.clone())
@@ -469,7 +470,7 @@ fn chat_row(ui: Ui, send: Send, c: Chat) -> impl IntoView {
     .style(move |s| {
         let c = t.get();
         let busy = ui.running.get();
-        s.height(22.0)
+        s.height(crate::widgets::look::ROW)
             .width_full()
             .items_center()
             .gap(6.0)
@@ -501,11 +502,11 @@ pub fn mark(ui: Ui) -> impl IntoView {
     .on_click_stop(move |_| ui.reveal(View::Sessions))
     .style(move |s| {
         let c = t.get();
-        s.height(22.0)
+        s.height(crate::widgets::look::H_MD)
             .items_center()
             .gap(4.0)
             .padding_horiz(5.0)
-            .border_radius(5.0)
+            .border_radius(crate::widgets::look::R_SM)
             .font_size(11.0)
             .color(if trouble.get() { c.warning } else { c.desc })
             .cursor(CursorStyle::Pointer)

@@ -28,7 +28,7 @@ pub const STEP_OUT: &str = "workbench.action.debug.stepOut";
 /// The title bar's height: the floating toolbar sits just under it.
 const UNDER_TITLE: f64 = 35.0;
 /// A button's square, and the gripper's width.
-const BUTTON: f64 = 26.0;
+const BUTTON: f64 = crate::widgets::look::H_MD;
 const GRIPPER: f64 = 16.0;
 
 /// What the toolbar shows of the session in focus.
@@ -208,7 +208,7 @@ pub fn bar(ui: Ui, send: Send, now: Memo<Option<Now>>) -> impl IntoView {
                         .height(BUTTON)
                         .items_center()
                         .justify_center()
-                        .border_radius(5.0)
+                        .border_radius(crate::widgets::look::R_MD)
                         .color(if enabled { colour } else { crate::widgets::mix(colour, c.debug_toolbar_bg, 0.6) })
                         .apply_if(enabled, |s| s.cursor(CursorStyle::Pointer).hover(|s| s.background(c.toolbar_hover)))
                 }),
@@ -256,10 +256,9 @@ fn floating(ui: Ui, send: Send) -> impl IntoView {
                 .padding_horiz(6.0)
                 .gap(2.0)
                 .items_center()
-                .border_radius(4.0)
+                .border_radius(crate::widgets::look::R_LG)
                 .background(c.debug_toolbar_bg)
-                .box_shadow_blur(8.0)
-                .box_shadow_color(c.shadow)
+                .apply(crate::widgets::look::lift(Default::default(), &c, crate::widgets::look::Lift::Menu))
                 .z_index(90)
                 .apply_if(!shown.get(), |s| s.hide())
         })

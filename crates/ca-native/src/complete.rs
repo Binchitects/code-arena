@@ -1276,8 +1276,7 @@ fn widget(ui: Ui) -> AnyView {
             .background(c.suggest_bg)
             .border(1.0)
             .border_color(c.suggest_border)
-            .box_shadow_blur(8.0)
-            .box_shadow_color(c.shadow)
+            .apply(crate::widgets::look::lift(Default::default(), &c, crate::widgets::look::Lift::Menu))
     });
     h_stack((box_, details_view(ui)))
         .style(move |st| match s.place.get() {

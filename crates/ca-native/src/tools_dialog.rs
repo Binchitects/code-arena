@@ -506,7 +506,11 @@ fn switch(t: Theme, on: bool, able: bool, flip: impl Fn() + 'static) -> impl Int
     let knob = empty().style(move |s| {
         let c = t.get();
         let knob = if on { c.button_fg } else { c.icon };
-        s.width(10.0).height(10.0).border_radius(5.0).background(if able { knob } else { mix(knob, c.widget, 0.5) })
+        s.width(10.0).height(10.0).border_radius(crate::PILL).background(if able {
+            knob
+        } else {
+            mix(knob, c.widget, 0.5)
+        })
     });
     container(knob)
         .on_click_stop(move |_| {
@@ -522,7 +526,7 @@ fn switch(t: Theme, on: bool, able: bool, flip: impl Fn() + 'static) -> impl Int
                 .padding_horiz(3.0)
                 .items_center()
                 .border(1.0)
-                .border_radius(8.0)
+                .border_radius(crate::PILL)
                 .border_color(dim(if on { c.button_bg } else { c.input_border }))
                 .background(dim(if on { c.button_bg } else { c.input_bg }))
                 .apply_if(on, |s| s.justify_end())
@@ -542,14 +546,14 @@ fn dropdown(t: Theme, words: String, width: f64, choices: impl Fn() -> Vec<popup
         .style(move |s| {
             let c = t.get();
             s.width(width)
-                .height(24.0)
+                .height(crate::widgets::look::H_LG)
                 .gap(4.0)
                 .padding_horiz(6.0)
                 .items_center()
                 .flex_shrink(0.0_f32)
                 .font_size(12.0)
                 .border(1.0)
-                .border_radius(2.0)
+                .border_radius(crate::widgets::look::R_MD)
                 .border_color(c.input_border)
                 .background(c.input_bg)
                 .color(c.input_fg)
@@ -573,10 +577,10 @@ fn input(ui: Ui, text: RwSignal<String>, hint: String, mono: bool) -> AnyView {
             let s = s
                 .width_full()
                 .min_width(0.0)
-                .height(24.0)
+                .height(crate::widgets::look::H_LG)
                 .padding_horiz(6.0)
                 .border(1.0)
-                .border_radius(2.0)
+                .border_radius(crate::widgets::look::R_MD)
                 .border_color(if focused.get() { c.focus } else { c.input_border })
                 .background(c.input_bg)
                 .color(c.input_fg)
@@ -592,11 +596,11 @@ fn input(ui: Ui, text: RwSignal<String>, hint: String, mono: bool) -> AnyView {
 fn small(t: Theme, name: &'static str, lit: bool, on: impl Fn() + 'static) -> impl IntoView {
     container(icon(name, 14.0)).on_click_stop(move |_| on()).style(move |s| {
         let c = t.get();
-        s.width(22.0)
-            .height(22.0)
+        s.width(crate::widgets::look::H_MD)
+            .height(crate::widgets::look::H_MD)
             .items_center()
             .justify_center()
-            .border_radius(4.0)
+            .border_radius(crate::widgets::look::R_MD)
             .flex_shrink(0.0_f32)
             .color(c.icon)
             .cursor(CursorStyle::Pointer)
@@ -921,12 +925,11 @@ fn dialog(ui: Ui, send: Send) -> AnyView {
             .padding(20.0)
             .border(1.0)
             .border_color(c.widget_border)
-            .border_radius(6.0)
+            .border_radius(crate::widgets::look::R_XL)
             .background(c.widget)
             .color(c.fg)
             .font_size(13.0)
-            .box_shadow_blur(16.0)
-            .box_shadow_color(c.shadow)
+            .apply(crate::widgets::look::lift(Default::default(), &c, crate::widgets::look::Lift::Panel))
     })
     .into_any()
 }
@@ -962,7 +965,7 @@ fn layer(ui: Ui, send: Send) -> AnyView {
                 .inset(0.0)
                 .items_center()
                 .justify_center()
-                .background(floem::peniko::Color::rgba8(0, 0, 0, 0x4D))
+                .background(crate::widgets::look::scrim())
                 .apply_if(!st.open.get(), |s| s.hide())
         })
         .into_any()

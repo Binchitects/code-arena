@@ -359,7 +359,12 @@ fn heading(t: Theme, text: &'static str) -> impl IntoView {
 fn card(t: Theme, body: impl IntoView + 'static) -> impl IntoView {
     container(body).style(move |s| {
         let c = t.get();
-        s.width_full().padding(14.0).border(1.0).border_radius(4.0).border_color(c.widget_border).min_width(0.0)
+        s.width_full()
+            .padding(14.0)
+            .border(1.0)
+            .border_radius(crate::widgets::look::R_LG)
+            .border_color(c.widget_border)
+            .min_width(0.0)
     })
 }
 
@@ -506,13 +511,13 @@ fn dropdown(
     let at = view.id();
     view.on_click_stop(move |_| popup::open(ui, At::under(at), choices())).style(move |s| {
         let c = t.get();
-        s.height(26.0)
+        s.height(crate::widgets::look::H_LG)
             .gap(6.0)
             .padding_horiz(8.0)
             .items_center()
             .font_size(13.0)
             .border(1.0)
-            .border_radius(2.0)
+            .border_radius(crate::widgets::look::R_MD)
             .border_color(c.input_border)
             .background(c.input_bg)
             .color(c.input_fg)
@@ -568,13 +573,14 @@ fn overview(ui: Ui, send: Send, id: &str, reply: &Value) -> floem::AnyView {
                 label(move || format!("Budget: {line}")).style(move |s| s.font_size(13.0).color(t.get().fg)),
                 container(empty().style(move |s| {
                     let c = t.get();
-                    s.height_full().width_pct(fill * 100.0).border_radius(2.0).background(if over {
-                        c.charts_orange
-                    } else {
-                        c.charts_blue
-                    })
+                    s.height_full()
+                        .width_pct(fill * 100.0)
+                        .border_radius(crate::widgets::look::R_SM)
+                        .background(if over { c.charts_orange } else { c.charts_blue })
                 }))
-                .style(move |s| s.width_full().height(4.0).border_radius(2.0).background(t.get().widget_border)),
+                .style(move |s| {
+                    s.width_full().height(4.0).border_radius(crate::R_MARK).background(t.get().widget_border)
+                }),
             ))
             .style(|s| s.gap(8.0).width_full()),
         )
@@ -630,7 +636,12 @@ fn stat_card(t: Theme, s: Stat) -> floem::AnyView {
     ))
     .style(move |s| {
         let c = t.get();
-        s.gap(2.0).width(200.0).padding(12.0).border(1.0).border_radius(4.0).border_color(c.widget_border)
+        s.gap(2.0)
+            .width(200.0)
+            .padding(12.0)
+            .border(1.0)
+            .border_radius(crate::widgets::look::R_LG)
+            .border_color(c.widget_border)
     });
     if tip.is_empty() { body.into_any() } else { tooltip(body, move || label(move || tip)).into_any() }
 }
@@ -902,7 +913,7 @@ fn chat_row(ui: Ui, send: Send, c: Value) -> impl IntoView {
             .width_full()
             .padding_horiz(6.0)
             .padding_vert(4.0)
-            .border_radius(4.0)
+            .border_radius(crate::widgets::look::R_SM)
             .apply_if(may, |s| s.cursor(CursorStyle::Pointer).hover(|s| s.background(t.get().list_hover)))
     });
     if tip.is_empty() {

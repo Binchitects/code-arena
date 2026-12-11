@@ -186,12 +186,11 @@ fn sheet(ui: Ui, st: Help) -> impl IntoView {
         let c = t.get();
         s.width(400.0)
             .height_full()
-            .background(c.side_bg)
+            .background(c.widget)
             .color(c.side_fg)
             .border_left(1.0)
             .border_color(c.widget_border)
-            .box_shadow_blur(8.0)
-            .box_shadow_color(c.shadow)
+            .apply(crate::widgets::look::lift(Default::default(), &c, crate::widgets::look::Lift::Menu))
     })
 }
 

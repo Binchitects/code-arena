@@ -155,7 +155,15 @@ which an MIT product cannot take; Slint's licences do not fit an MIT product.
    taller with 6 px corners, sashes with a 6 px grab (was 4), a firmer background while pressed, and
    menus, the quick pick, toasts, tips and dialogs lifted on soft shadows. Region sizes above are as
    before. The "checked against VS Code's own by screenshot" rule holds for the regions, not for these
-   controls.* Agent mode is the chat view in the secondary side bar,
+   controls.* *Changed (2026-12-11), the shell moved onto that scale: scroll bars are 8 px with round ends,
+   2 px in from the edge (VS Code's are 10 px, square and flush; the editor's 14 px slider over the
+   overview ruler stays as VS Code's); one-line inputs and worded buttons are 28 px (were 22-26; the find box and the filters in a panel's header are 24), icon
+   actions 24 px, those inside a row or a box 20 px; dialogs and the quick pick have 12 px corners, menus
+   and cards 8 px. The activity bar keeps its 48 px cells and puts the icons that do not fit under an
+   "..." menu, where VS Code does the same (it scrolled before, cutting an icon in half). The empty editor
+   shows the app's mark and name above "No file is open", in the secondary text colour rather than the
+   fainter watermark grey; the title bar has the same mark at 18 px. The commit message's placeholder is
+   shorter than VS Code's, and Search's details toggle sits beside the query box instead of under it.* Agent mode is the chat view in the secondary side bar,
    as VS Code's chat is. Each region is checked against VS Code's own by screenshot. Then the activity bar, the side bars, the panel, the views dragged between them,
    the layout kept per folder, VS Code's keys; the layout's rules shared with the page's.
    *Changed (2026-11-26), by the person's choice: "I want be able to move panes manually and place

@@ -202,7 +202,7 @@ fn dot(t: Theme, state: Stands) -> impl IntoView {
             Stands::Failed => c.error,
             Stands::Unavailable => c.desc,
         };
-        s.width(8.0).height(8.0).border_radius(4.0).background(color).flex_shrink(0.0_f32).margin_top(5.0)
+        s.width(8.0).height(8.0).border_radius(crate::PILL).background(color).flex_shrink(0.0_f32).margin_top(5.0)
     })
 }
 
@@ -337,12 +337,11 @@ fn dialog(ui: Ui, send: Send, all: Vec<Server>) -> AnyView {
             .padding(20.0)
             .border(1.0)
             .border_color(c.widget_border)
-            .border_radius(6.0)
+            .border_radius(crate::widgets::look::R_XL)
             .background(c.widget)
             .color(c.fg)
             .font_size(13.0)
-            .box_shadow_blur(16.0)
-            .box_shadow_color(c.shadow)
+            .apply(crate::widgets::look::lift(Default::default(), &c, crate::widgets::look::Lift::Panel))
     })
     .into_any()
 }
@@ -391,7 +390,7 @@ fn layer(ui: Ui, send: Send) -> AnyView {
                 .inset(0.0)
                 .items_center()
                 .justify_center()
-                .background(floem::peniko::Color::rgba8(0, 0, 0, 0x4D))
+                .background(crate::widgets::look::scrim())
                 .apply_if(!st.open.get(), |s| s.hide())
         })
         .into_any()

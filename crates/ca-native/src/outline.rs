@@ -557,7 +557,7 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
             .style(move |s| {
                 let c = t.get();
                 let here = at.get() == Some(line);
-                s.height(22.0)
+                s.height(crate::widgets::look::ROW)
                     .width_full()
                     .items_center()
                     .padding_left(8.0)
@@ -582,7 +582,7 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
                         .background(c.hover_bg)
                         .border(1.0)
                         .border_color(c.hover_border)
-                        .border_radius(3.0)
+                        .border_radius(crate::widgets::look::R_LG)
                 })
             })
             .style(|s| s.width_full())
@@ -640,13 +640,13 @@ fn filter_box(ui: Ui, filter: RwSignal<String>) -> impl IntoView {
         });
     container(input).style(move |s| {
         let c = t.get();
-        s.height(24.0)
+        s.height(crate::widgets::look::H_LG)
             .margin_horiz(12.0)
             .margin_vert(4.0)
             .items_center()
             .font_size(13.0)
             .border(1.0)
-            .border_radius(2.0)
+            .border_radius(crate::widgets::look::R_MD)
             .border_color(if focused.get() { c.focus } else { c.input_border })
             .background(c.input_bg)
     })

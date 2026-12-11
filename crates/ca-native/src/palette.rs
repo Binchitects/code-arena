@@ -747,7 +747,7 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
             let c = t.get();
             let s = s
                 .width_full()
-                .height(24.0)
+                .height(crate::widgets::look::H_MD)
                 .padding_horiz(5.0)
                 .border(0.0)
                 .font_size(13.0)
