@@ -35,12 +35,12 @@ $u click 53 17; s 06-menu-file; k Escape
 $u rclick 126 169; s 07-menu-context; k Escape
 $u click 1090 297; t 'hello there'; k Return; sleep 4; s 08-chat-answer
 t 'please run it'; k Return; sleep 4; s 09-permission
-$u click 961 590; sleep 5
-$u click 1090 719; t 'make a plan'; k Return; sleep 9; s 10-plan
-$u click 1090 719; t 'Please refactor the cart total so that it cannot overflow, add a test for the empty cart and for a very large cart, and then update the README to explain the behaviour.'; s 11-composer
+$u click 961 565; sleep 5
+$u click 1090 693; t 'make a plan'; k Return; sleep 9; s 10-plan
+$u click 1090 693; t 'Please refactor the cart total so that it cannot overflow, add a test for the empty cart and for a very large cart, and then update the README to explain the behaviour.'; s 11-composer
 k ctrl+a Delete
-$u click 997 747; s 12-model-picker; k Escape
-$u click 941 747; s 13-mode-picker; k Escape
+$u click 998 720; s 12-model-picker; k Escape
+$u click 937 720; s 13-mode-picker; k Escape
 $u click 600 300; k ctrl+shift+f; t hello; sleep 1; s 14-search
 k ctrl+shift+g; sleep 1; s 15-scm
 k ctrl+comma; sleep 1; s 16-settings
