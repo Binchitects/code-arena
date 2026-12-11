@@ -74,11 +74,55 @@ pub type Theme = RwSignal<Colors>;
 pub fn pressable(view: impl IntoView, on: impl Fn() + 'static) -> impl IntoView {
     let view = view.into_view();
     view.id().tab_focusable();
-    view.on_click_stop(move |_| on()).on_event(EventListener::KeyDown, |e| match e {
-        // Floem has pressed it already; the key goes no further, to a binding of the workbench's.
-        Event::KeyDown(k) if presses(&k.key.logical_key) => EventPropagation::Stop,
-        _ => EventPropagation::Continue,
-    })
+    // A press takes the keys off the view that had them (Floem's rule), and no part holds them here; the view that
+    // had them is noted as the press comes, and given them again once the click is done.
+    let had = Rc::new(Cell::new(None));
+    let noted = had.clone();
+    view.on_event_cont(EventListener::PointerDown, move |_| noted.set(floem::action::focused_view()))
+        .on_click_stop(move |_| {
+            on();
+            keep_keys(had.take());
+        })
+        .on_event(EventListener::KeyDown, |e| match e {
+            // Floem has pressed it already; the key goes no further, to a binding of the workbench's.
+            Event::KeyDown(k) if presses(&k.key.logical_key) => EventPropagation::Stop,
+            _ => EventPropagation::Continue,
+        })
+}
+
+thread_local! {
+    /// The inputs of the palette and of the quick picks: a press elsewhere closes them, so it does not give them the
+    /// keys back (`keep_keys`).
+    static MODAL_INPUTS: std::cell::RefCell<Vec<ViewId>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Notes an input that closes on a press elsewhere (its keys are not given back to it).
+pub fn modal_input(id: ViewId) {
+    MODAL_INPUTS.with(|m| {
+        let mut m = m.borrow_mut();
+        if !m.contains(&id) {
+            // The quick pick builds its input afresh each time: the old ones are gone.
+            if m.len() >= 8 {
+                m.remove(0);
+            }
+            m.push(id);
+        }
+    });
+}
+
+/// The view that had the keys when a button was pressed has them again, if nothing took them meanwhile (the click's
+/// action may have: a menu, a dialog) and it is still shown: a button of the title bar or of a toolbar leaves the
+/// terminal, the editor or the box typed in as it was.
+fn keep_keys(had: Option<ViewId>) {
+    let Some(view) = had else { return };
+    if MODAL_INPUTS.with(|m| m.borrow().contains(&view)) {
+        return;
+    }
+    floem::action::exec_after(std::time::Duration::ZERO, move |_| {
+        if floem::action::focused_view().is_none() && !view.is_hidden_recursive() {
+            view.request_focus();
+        }
+    });
 }
 
 /// Whether a key is one that presses the control it is on: Floem presses on these with any modifiers held, so a

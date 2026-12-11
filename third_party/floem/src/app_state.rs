@@ -343,7 +343,12 @@ impl AppState {
             if self.focus != found {
                 let old = self.focus;
                 match found {
-                    Some(new) => self.focus = Some(new),
+                    Some(new) => {
+                        // A key asked for it (Tab out of the box, F6): its ring shows, as with Tab's own move,
+                        // whatever the last press of the pointer left.
+                        self.focus = Some(new);
+                        self.keyboard_navigation = true;
+                    }
                     None => self.clear_focus(),
                 }
                 self.focus_changed(old, self.focus);
@@ -442,11 +447,13 @@ mod tests {
         let input_c = node(Some(part));
         hidden.state().borrow_mut().combined_style = Style::new().hide();
         let mut state = AppState::new(root);
+        state.keyboard_navigation = false;
         state.keyboard_navigable.extend([input_a, input_b, input_c]);
 
         state.focus_within.push(part);
         state.resolve_focus_within();
         assert_eq!(state.focus, Some(input_b), "the hidden one passed over, depth first");
+        assert!(state.keyboard_navigation, "its ring shows after a press of the pointer too");
         assert_eq!(FOCUSED.with(Cell::get), Some(input_b));
         assert!(state.focus_within.is_empty());
 

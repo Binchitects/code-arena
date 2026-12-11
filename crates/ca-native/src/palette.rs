@@ -497,6 +497,7 @@ pub fn open(ui: Ui, send: &Send, mode: Mode) {
     crate::quick_modes::forget_symbols(ui);
     if ui.quick.get_untracked().is_none() {
         crate::quick_modes::opened(ui);
+        BEFORE.with(|b| b.set(floem::action::focused_view()));
     }
     match mode {
         Mode::Files => {
@@ -527,10 +528,23 @@ fn back(ui: Ui) {
     }
 }
 
+thread_local! {
+    /// The view that had the keys when the quick input opened: it has them again once the input is closed, unless
+    /// what the input did (a file opened, a view shown) gave them to another.
+    static BEFORE: std::cell::Cell<Option<floem::ViewId>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn close(ui: Ui) {
     if ui.quick.get_untracked().is_some() {
         back(ui);
         ui.quick.set(None);
+        if let Some(view) = BEFORE.with(std::cell::Cell::take) {
+            floem::action::exec_after(Duration::from_millis(50), move |_| {
+                if floem::action::focused_view().is_none() {
+                    view.request_focus_within();
+                }
+            });
+        }
     }
 }
 
@@ -541,6 +555,8 @@ pub fn accept(ui: Ui, send: &Send, at: usize) {
 
 /// The row chosen, a file to the side (Ctrl+Enter) when `side`.
 pub fn accept_in(ui: Ui, send: &Send, at: usize, side: bool) {
+    // A row taken: what it does has the keys, not the view that had them before.
+    BEFORE.with(std::cell::Cell::take);
     let Some(pick) = ui.quick_rows.with_untracked(|r| r.get(at).map(|r| r.pick.clone())) else { return };
     match pick {
         Pick::File(path) | Pick::FileAt(path, ..) if side => {
@@ -757,6 +773,7 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
             crate::widgets::steady_input(s, Color::TRANSPARENT, None)
         });
     let input_id = input.id();
+    crate::widgets::modal_input(input_id);
     create_effect(move |_| match ui.quick.get() {
         Some(_) => input_id.request_focus(),
         None => input_id.clear_focus(),

@@ -910,6 +910,7 @@ fn field(ui: Ui, serial: u64) -> AnyView {
         .into_any()
     };
     host.field.set(Some(id));
+    crate::widgets::modal_input(id);
     // Once the input is in the window, it has the keys.
     exec_after(Duration::ZERO, move |_| {
         if mine() {

@@ -43,8 +43,8 @@ and two thirds of one once the Search view's box had been shown; now it uses non
 - `src/id.rs`, `src/update.rs`, `src/app_state.rs`, `src/window_handle.rs`: `ViewId::request_focus_within()`, the
   keys given to the first view in a subtree that may take them (as Tab would move them there; none may: the view
   that had them gives them up). It is resolved once the window is styled, so a part shown in the same turn may take
-  them. Floem could give the keys only to a view named, and a part of the dock (F6, Focus into Panel) holds views
-  of every kind.
+  them, and its focus ring shows (a key asked for it). Floem could give the keys only to a view named, and a part
+  of the dock (F6, Focus into Panel) holds views of every kind.
 - `src/app_state.rs`, `src/action.rs`, `src/window_handle.rs`: `action::focused_view()`, the view that has the keys
   in the window of the app that has them, so the app can tell which part of the dock F6 goes on from. Floem kept it
   per window, out of reach; it is that window's again when the window is gone back to (`AppState::window_focused`).
