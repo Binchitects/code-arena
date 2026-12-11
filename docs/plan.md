@@ -163,7 +163,7 @@ which an MIT product cannot take; Slint's licences do not fit an MIT product.
    "..." menu, where VS Code does the same (it scrolled before, cutting an icon in half). The empty editor
    shows the app's mark and name above "No file is open", in the secondary text colour rather than the
    fainter watermark grey; the title bar has the same mark at 18 px. The commit message's placeholder is
-   shorter than VS Code's, and Search's details toggle sits beside the query box instead of under it.* Agent mode is the chat view in the secondary side bar,
+   shorter than VS Code's, and Search's details toggle sits beside the query box instead of under it. The chat's composer toolbar wraps onto a second row, its mode menu shows each mode's description under its name, an answered permission is one line and tools are worded for a person ("Run ls -la"); the command palette sits 39 px down, under the title bar, on 26 px rows with the window dimmed behind it; every control is reached with Tab and ringed.* Agent mode is the chat view in the secondary side bar,
    as VS Code's chat is. Each region is checked against VS Code's own by screenshot. Then the activity bar, the side bars, the panel, the views dragged between them,
    the layout kept per folder, VS Code's keys; the layout's rules shared with the page's.
    *Changed (2026-11-26), by the person's choice: "I want be able to move panes manually and place
