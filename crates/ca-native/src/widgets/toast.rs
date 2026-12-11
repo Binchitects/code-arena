@@ -319,6 +319,11 @@ fn in_corner(all: &[Rc<Note>], toasts: &[u64], open: bool) -> Vec<Rc<Note>> {
 /// part is at the right of the editor, the widths of the parts from it to the window's edge; elsewhere none.
 /// `width` is a part's width as drawn (none: hidden).
 fn taken_right(n: &Node, chat: u32, width: &dyn Fn(&Node) -> f64) -> f64 {
+    taken(n, chat, Dir::Row, width)
+}
+
+/// The same along `along`: a Row's widths to the window's right, a Column's heights to the window's bottom.
+fn taken(n: &Node, chat: u32, along: Dir, width: &dyn Fn(&Node) -> f64) -> f64 {
     let Node::Split { dir, kids, .. } = n else { return 0.0 };
     let editor = kids.iter().position(Node::has_editor);
     let holds = |k: &Node| {
@@ -328,8 +333,8 @@ fn taken_right(n: &Node, chat: u32, width: &dyn Fn(&Node) -> f64) -> f64 {
     };
     let mine = kids.iter().position(|k| holds(k) && !k.has_editor());
     match (dir, editor, mine) {
-        (Dir::Row, Some(e), Some(m)) if m > e && width(&kids[m]) > 0.0 => kids[m..].iter().map(width).sum(),
-        _ => kids.iter().map(|k| taken_right(k, chat, width)).sum(),
+        (d, Some(e), Some(m)) if *d == along && m > e && width(&kids[m]) > 0.0 => kids[m..].iter().map(width).sum(),
+        _ => kids.iter().map(|k| taken(k, chat, along, width)).sum(),
     }
 }
 
@@ -343,9 +348,18 @@ fn across(window: f64, taken: f64) -> (f64, f64) {
 
 /// What the chat takes of the window's right now (followed: the layout's, the groups hidden, the parts' sizes).
 fn chat_right(ui: Ui) -> f64 {
+    chat_taken(ui, Dir::Row)
+}
+
+/// What the chat takes of the window's height from its bottom (the chat in the bottom panel).
+fn chat_bottom(ui: Ui) -> f64 {
+    chat_taken(ui, Dir::Column)
+}
+
+fn chat_taken(ui: Ui, along: Dir) -> f64 {
     ui.drawn().with(|d| {
         let Some(chat) = d.group_of(View::Agent) else { return 0.0 };
-        taken_right(&d.root, chat, &|part| {
+        taken(&d.root, chat, along, &|part| {
             let mut groups = Vec::new();
             part.groups(&mut groups);
             if groups.iter().any(|g| !ui.hidden(*g)) { ui.size(part.id()).get() } else { 0.0 }
@@ -494,9 +508,10 @@ fn corner(ui: Ui, send: Send) -> AnyView {
         .style(move |st| {
             let nothing = !s.open.get() && s.toasts.with(Vec::is_empty);
             let (right, most) = across(ui.window.get().0, if nothing { 0.0 } else { chat_right(ui) });
+            let below = if nothing { 0.0 } else { chat_bottom(ui) };
             st.absolute()
                 .inset_right(right)
-                .inset_bottom(30.0)
+                .inset_bottom(30.0 + below)
                 .width(WIDTH)
                 .max_width(most)
                 .font_family(crate::widgets::UI_FONT.clone())
@@ -597,6 +612,12 @@ mod tests {
         let ui = Ui::new();
         ui.dock.set(crate::dock::Dock::workflow(&crate::layout::ready()));
         assert_eq!(chat_right(ui), 0.0);
+        // The chat in the bottom panel: the toast is above it, not over its composer.
+        let ui = Ui::new();
+        ui.dock.set(crate::dock::Dock::default().docked(View::Agent, crate::dock::ROOT, crate::dock::Side::Bottom));
+        assert_eq!(chat_right(ui), 0.0);
+        assert!(chat_bottom(ui) > 0.0, "above the chat");
+        assert_eq!(chat_bottom(Ui::new()), 0.0, "the default layout: the corner");
         // A window with no room beside the chat: the corner too, as wide as the window lets it be.
         assert_eq!(across(600.0, 380.0), (8.0, 584.0));
         assert_eq!(across(1280.0, 0.0), (8.0, 1264.0));

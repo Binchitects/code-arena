@@ -516,9 +516,9 @@ pub fn step(at: usize, rows: usize, by: isize) -> usize {
     if rows == 0 { 0 } else { (at as isize + by).rem_euclid(rows as isize) as usize }
 }
 
-/// The row lit after Page Up or Page Down: a page on, stopping at the ends.
-pub fn page(at: usize, rows: usize, down: bool) -> usize {
-    let by = SHOWN - 1;
+/// The row lit after Page Up or Page Down: a page on (`shown` rows are in sight), stopping at the ends.
+pub fn page(at: usize, rows: usize, shown: usize, down: bool) -> usize {
+    let by = shown.saturating_sub(1).max(1);
     if down { (at + by).min(rows.saturating_sub(1)) } else { at.saturating_sub(by) }
 }
 
@@ -715,8 +715,8 @@ fn press(ui: Ui, key: Press) {
     match key {
         Press::Down => light(ui, step(at, n, 1)),
         Press::Up => light(ui, step(at, n, -1)),
-        Press::PageDown => light(ui, page(at, n, true)),
-        Press::PageUp => light(ui, page(at, n, false)),
+        Press::PageDown => light(ui, page(at, n, rows_shown(n, ui.window.get_untracked().1), true)),
+        Press::PageUp => light(ui, page(at, n, rows_shown(n, ui.window.get_untracked().1), false)),
         Press::Take => accept(ui, at),
         Press::Leave => cancel(ui),
     }
@@ -1146,10 +1146,12 @@ mod tests {
         assert_eq!(step(2, 3, 1), 0);
         assert_eq!(step(0, 3, -1), 2);
         assert_eq!(step(0, 0, 1), 0);
-        assert_eq!(page(0, 100, true), 19);
-        assert_eq!(page(95, 100, true), 99);
-        assert_eq!(page(5, 100, false), 0);
-        assert_eq!(page(0, 0, true), 0);
+        assert_eq!(page(0, 100, 20, true), 19);
+        assert_eq!(page(95, 100, 20, true), 99);
+        assert_eq!(page(5, 100, 20, false), 0);
+        assert_eq!(page(0, 0, 20, true), 0);
+        // A short window shows 13 rows: a page is the 12 on, the last in sight.
+        assert_eq!(page(0, 100, rows_shown(100, 500.0), true), rows_shown(100, 500.0) - 1);
         assert_eq!(press_of(&Key::Named(NamedKey::ArrowDown)), Some(Press::Down));
         assert_eq!(press_of(&Key::Named(NamedKey::ArrowUp)), Some(Press::Up));
         assert_eq!(press_of(&Key::Named(NamedKey::PageDown)), Some(Press::PageDown));
