@@ -177,7 +177,8 @@ enum Command {
     },
     /// The models your key may use, with their windows.
     Models,
-    /// What Code Arena sees: its folders, the Arena, and what that Arena has, feature by feature.
+    /// What Code Arena sees: its folders, the Arena and what that Arena has, feature by feature, and a check of the
+    /// folder's skills, sub-agents, commands and instruction files.
     Doctor,
     /// A conversation in this terminal.
     Chat {
@@ -420,7 +421,7 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
         Some(Command::Logout { provider: Some(p) }) => account::logout_provider(&app, &p).map(|()| 0),
         Some(Command::Logout { provider: None }) => account::logout(&app).await.map(|()| 0),
         Some(Command::Models) => account::models(&app).await.map(|()| 0),
-        Some(Command::Doctor) => account::doctor(&app).await.map(|()| 0),
+        Some(Command::Doctor) => account::doctor(&app, cli_common.cwd.as_deref()).await.map(|()| 0),
         Some(Command::Schedule { args }) => {
             let cwd = std::env::current_dir()?;
             // A timer of the system's goes in the system's own home, whatever CODE_ARENA_HOME says.

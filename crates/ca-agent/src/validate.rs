@@ -11,10 +11,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::library::{Library, Source, front_matter};
+use crate::instructions::Instruction;
+use crate::library::{Library, Source, front_matter, md_files};
 
-/// The most characters of always-on text before it is said to be too much: the skills' lines, the sub-agents' lines
-/// and the commands' lines each (what the loader puts in every request), and one instruction file.
+/// The most characters of always-on text before it is said to be too much: the skills' lines, the sub-agents' lines,
+/// one instruction file, and all of them together.
 pub const ALWAYS_ON_LIMIT: usize = 6_000;
 
 /// The most a skill's `description:` takes before it is said to be too long: it is the only part of the skill the
@@ -85,10 +86,11 @@ impl Report {
     }
 }
 
-/// Every file the loader reads under `sources`, checked, with the always-on size of what it makes.
+/// Every file the loader reads under `sources`, checked, with the always-on size of what it makes and of the
+/// instruction files as the session reads them (`instructions::read_all`).
 ///
-/// `tools` are the names of the tools a sub-agent may list; an empty slice leaves that check out.
-pub fn check(sources: &[Source], tools: &[String]) -> Report {
+/// `tools` are the names of the tools a sub-agent may be given; an empty slice leaves that check out.
+pub fn check(sources: &[Source], tools: &[String], instructions: &[Instruction]) -> Report {
     let mut r = Report::default();
     let lib: Library = crate::library::load(sources);
     r.skills = lib.skills.len();
@@ -99,17 +101,18 @@ pub fn check(sources: &[Source], tools: &[String]) -> Report {
     let skills_note = lib.skills_note().unwrap_or_default();
     r.always_on.insert("skills", skills_note.chars().count());
     let agents_note: usize =
-        lib.agents.iter().map(|a| a.name.len() + a.description.lines().next().unwrap_or("").len() + 6).sum();
+        lib.agents.iter().map(|a| a.name.len() + crate::library::one_line(&a.description).len() + 6).sum();
     r.always_on.insert("sub-agents", agents_note);
 
-    let mut names: BTreeMap<String, PathBuf> = BTreeMap::new();
     for src in sources {
-        skills_of(src, &mut r, &mut names);
+        skills_of(src, &mut r);
         agents_of(src, &mut r, tools);
         commands_of(src, &mut r);
     }
+    let mut said = false;
     for (part, n) in r.always_on.clone() {
         if n > ALWAYS_ON_LIMIT {
+            said = true;
             r.findings.push(Finding {
                 level: Level::Warning,
                 path: PathBuf::from(part),
@@ -118,6 +121,28 @@ pub fn check(sources: &[Source], tools: &[String]) -> Report {
                 ),
             });
         }
+    }
+    for i in instructions {
+        let n = i.text.chars().count();
+        *r.always_on.entry("instructions").or_insert(0) += n;
+        if n > ALWAYS_ON_LIMIT {
+            said = true;
+            r.findings.push(Finding {
+                level: Level::Warning,
+                path: i.path.clone(),
+                what: format!("{n} characters, all of them in every request (more than {ALWAYS_ON_LIMIT}): keep what holds for every task, and make the rest a skill"),
+            });
+        }
+    }
+    let total = r.always_on_total();
+    if !said && total > ALWAYS_ON_LIMIT {
+        r.findings.push(Finding {
+            level: Level::Warning,
+            path: PathBuf::from("all together"),
+            what: format!(
+                "{total} characters in every request (more than {ALWAYS_ON_LIMIT}): keep what holds for every task, and make the rest a skill"
+            ),
+        });
     }
     r
 }
@@ -135,7 +160,10 @@ fn read(path: &Path, r: &mut Report) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-fn skills_of(src: &Source, r: &mut Report, names: &mut BTreeMap<String, PathBuf>) {
+/// One folder's skills. A name the folder of another source has too is the documented order (the project's over
+/// yours, yours over Arena's and the built-in ones), and is not said.
+fn skills_of(src: &Source, r: &mut Report) {
+    let mut names: BTreeMap<String, PathBuf> = BTreeMap::new();
     let Ok(rd) = std::fs::read_dir(src.dir.join("skills")) else { return };
     let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
     dirs.sort();
@@ -182,9 +210,11 @@ fn skills_of(src: &Source, r: &mut Report, names: &mut BTreeMap<String, PathBuf>
         }
         if !crate::library::good_skill_name(&name) {
             r.findings.push(Finding {
-                level: Level::Error,
+                level: Level::Warning,
                 path: file.clone(),
-                what: format!("\"{name}\" is not a name the skill tool takes (lowercase letters, digits, dashes)"),
+                what: format!(
+                    "\"{name}\" loads here, but a skill that is shared is named in lowercase letters, digits, dashes and underscores"
+                ),
             });
         }
         if body.trim().is_empty() {
@@ -208,14 +238,26 @@ fn skills_of(src: &Source, r: &mut Report, names: &mut BTreeMap<String, PathBuf>
 }
 
 fn agents_of(src: &Source, r: &mut Report, tools: &[String]) {
-    let dir = src.dir.join("agents");
-    let Ok(rd) = std::fs::read_dir(&dir) else { return };
-    let mut files: Vec<PathBuf> =
-        rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "md")).collect();
-    files.sort();
-    for file in files {
+    let mut files = Vec::new();
+    md_files(&src.dir.join("agents"), "", &mut files);
+    let mut names: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for (file_name, file) in files {
         let Some(text) = read(&file, r) else { continue };
         let (fm, body) = front_matter(&text);
+        let name = fm.get("name").cloned().unwrap_or(file_name);
+        match names.get(&name) {
+            Some(first) => r.findings.push(Finding {
+                level: Level::Error,
+                path: file.clone(),
+                what: format!(
+                    "a sub-agent named \"{name}\" is already taken by {}: this one is skipped",
+                    first.display()
+                ),
+            }),
+            None => {
+                names.insert(name, file.clone());
+            }
+        }
         if fm.get("description").map(|s| s.trim().is_empty()).unwrap_or(true) {
             r.findings.push(Finding {
                 level: Level::Error,
@@ -230,26 +272,36 @@ fn agents_of(src: &Source, r: &mut Report, tools: &[String]) {
                 what: "no instructions after the front matter".into(),
             });
         }
-        let listed = fm.get("tools").filter(|_| !tools.is_empty());
-        for t in listed.iter().flat_map(|l| l.split(',')).map(str::trim).filter(|t| !t.is_empty()) {
-            if !tools.iter().any(|k| k.eq_ignore_ascii_case(t)) {
-                r.findings.push(Finding {
-                    level: Level::Warning,
-                    path: file.clone(),
-                    what: format!("lists the tool \"{t}\", which is not one of Code Arena's: it is ignored"),
-                });
-            }
+        let Some(listed) = fm.get("tools").filter(|_| !tools.is_empty()) else { continue };
+        let listed: Vec<&str> = listed.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
+        // An MCP server's tool is not known without asking the server.
+        let known = |t: &str| t.starts_with("mcp__") || tools.iter().any(|k| k == t);
+        let none = !listed.is_empty() && !listed.iter().any(|t| known(t));
+        if none {
+            r.findings.push(Finding {
+                level: Level::Error,
+                path: file.clone(),
+                what: format!(
+                    "none of its tools ({}) is one a sub-agent is given: unless an MCP server has tools of these very names, it runs with no tools",
+                    listed.join(", ")
+                ),
+            });
+            continue;
+        }
+        for t in listed.into_iter().filter(|t| !known(t)) {
+            r.findings.push(Finding {
+                level: Level::Warning,
+                path: file.clone(),
+                what: format!("lists the tool \"{t}\", which is not one a sub-agent is given (names are matched exactly): it is left out unless an MCP server has it"),
+            });
         }
     }
 }
 
 fn commands_of(src: &Source, r: &mut Report) {
-    let dir = src.dir.join("commands");
-    let Ok(rd) = std::fs::read_dir(&dir) else { return };
-    let mut files: Vec<PathBuf> =
-        rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "md")).collect();
-    files.sort();
-    for file in files {
+    let mut files = Vec::new();
+    md_files(&src.dir.join("commands"), "", &mut files);
+    for (_, file) in files {
         let Some(text) = read(&file, r) else { continue };
         let (_, body) = front_matter(&text);
         if body.trim().is_empty() {
@@ -259,22 +311,6 @@ fn commands_of(src: &Source, r: &mut Report) {
                 what: "a command with no prompt after the front matter".into(),
             });
         }
-    }
-}
-
-/// The always-on size of an instruction file (`ARENA.md`, `AGENTS.md`): said past the limit, since the whole file is
-/// in every request.
-pub fn instruction_file(path: &Path, r: &mut Report) {
-    let Ok(text) = std::fs::read_to_string(path) else { return };
-    let n = text.chars().count();
-    let name: &'static str = "instructions";
-    *r.always_on.entry(name).or_insert(0) += n;
-    if n > ALWAYS_ON_LIMIT {
-        r.findings.push(Finding {
-            level: Level::Warning,
-            path: path.into(),
-            what: format!("{n} characters, all of them in every request (more than {ALWAYS_ON_LIMIT}): keep what holds for every task, and make the rest a skill"),
-        });
     }
 }
 
@@ -306,7 +342,7 @@ mod tests {
             "---\nname: review\ndescription: Reviews a change\ntools: read_file, grep\n---\nLook.\n",
         );
         write(d.path(), "commands/fix.md", "---\ndescription: Fix it\n---\nFix $ARGUMENTS\n");
-        let r = check(&src(d.path()), &["read_file".into(), "grep".into()]);
+        let r = check(&src(d.path()), &["read_file".into(), "grep".into()], &[]);
         assert_eq!(what(&r), Vec::<String>::new());
         assert_eq!((r.skills, r.agents, r.commands), (1, 1, 1));
         assert!(r.text().contains("Nothing wrong found."));
@@ -320,18 +356,18 @@ mod tests {
         write(d.path(), "skills/empty/readme.txt", "no SKILL.md here");
         write(d.path(), "agents/nodesc.md", "---\nname: nodesc\n---\nDo.\n");
         write(d.path(), "commands/blank.md", "---\ndescription: d\n---\n");
-        let r = check(&src(d.path()), &[]);
+        let r = check(&src(d.path()), &[], &[]);
         let w = what(&r).join("\n");
         assert!(w.contains("no `description:` in its front matter"), "{w}");
-        assert!(w.contains("\"Bad_Name\" is not a name"), "{w}");
+        assert!(w.contains("Warning: \"Bad_Name\" loads here"), "{w}");
         assert!(w.contains("a skill folder with no SKILL.md"), "{w}");
         assert!(w.contains("so this one is never chosen"), "{w}");
         assert!(w.contains("a command with no prompt"), "{w}");
-        assert!(r.errors() >= 4 && r.warnings() >= 1, "{w}");
+        assert!(r.errors() >= 3 && r.warnings() >= 2, "{w}");
     }
 
     #[test]
-    fn a_second_skill_of_a_taken_name_is_said_skipped() {
+    fn a_taken_name_is_said_within_one_source_and_is_the_order_across_them() {
         let a = tempfile::tempdir().expect("dir");
         let b = tempfile::tempdir().expect("dir");
         for d in [&a, &b] {
@@ -339,12 +375,31 @@ mod tests {
         }
         let sources = vec![
             Source { label: "the project's".into(), dir: a.path().into() },
-            Source { label: "yours".into(), dir: b.path().into() },
+            Source { label: "built in".into(), dir: b.path().into() },
         ];
-        let r = check(&sources, &[]);
-        let w = what(&r).join("\n");
-        assert!(w.contains("already taken") && w.contains("this one is skipped"), "{w}");
+        let r = check(&sources, &[], &[]);
+        assert_eq!(what(&r), Vec::<String>::new());
         assert_eq!(r.skills, 1, "the loader keeps one");
+        write(a.path(), "skills/again/SKILL.md", "---\nname: deploy\ndescription: Deploy\n---\nGo.\n");
+        write(a.path(), "agents/one.md", "---\nname: review\ndescription: d\n---\nGo.\n");
+        write(a.path(), "agents/team/two.md", "---\nname: review\ndescription: d\n---\nGo.\n");
+        write(a.path(), "agents/team/bare.md", "---\nname: bare\n---\nGo.\n");
+        write(a.path(), "commands/git/pr.md", "---\ndescription: d\n---\n");
+        let w = what(&check(&sources, &[], &[])).join("\n");
+        assert!(w.contains("a skill named \"deploy\" is already taken"), "{w}");
+        assert!(w.contains("a sub-agent named \"review\" is already taken"), "{w}");
+        assert!(w.contains("so this one is never chosen"), "{w}");
+        assert!(w.contains("a command with no prompt"), "{w}");
+    }
+
+    #[test]
+    fn a_sub_agent_none_of_whose_tools_exist_is_an_error() {
+        let d = tempfile::tempdir().expect("dir");
+        write(d.path(), "agents/a.md", "---\ndescription: A\ntools: Read, Grep, Bash\n---\nGo.\n");
+        write(d.path(), "agents/b.md", "---\ndescription: B\ntools: mcp__x__y\n---\nGo.\n");
+        let r = check(&src(d.path()), &["read_file".into(), "grep".into()], &[]);
+        assert_eq!((r.errors(), r.warnings()), (1, 0), "{:?}", what(&r));
+        assert!(what(&r)[0].contains("it runs with no tools"), "{:?}", what(&r));
     }
 
     #[test]
@@ -352,9 +407,9 @@ mod tests {
         let d = tempfile::tempdir().expect("dir");
         write(d.path(), "agents/a.md", "---\nname: a\ndescription: A\ntools: read_file, teleport\n---\nGo.\n");
         write(d.path(), "skills/folder/SKILL.md", "---\nname: other\ndescription: D\n---\nGo.\n");
-        let r = check(&src(d.path()), &["read_file".into()]);
+        let r = check(&src(d.path()), &["read_file".into()], &[]);
         let w = what(&r).join("\n");
-        assert!(w.contains("\"teleport\", which is not one of Code Arena's"), "{w}");
+        assert!(w.contains("\"teleport\", which is not one a sub-agent is given"), "{w}");
         assert!(!w.contains("\"read_file\", which"), "{w}");
         assert!(w.contains("named \"other\" in its front matter but kept in the folder \"folder\""), "{w}");
         assert_eq!(r.errors(), 0, "{w}");
@@ -372,7 +427,7 @@ mod tests {
                 &format!("---\nname: s{i}\ndescription: {}\n---\nBody.\n", "x".repeat(300)),
             );
         }
-        let r = check(&src(d.path()), &[]);
+        let r = check(&src(d.path()), &[], &[]);
         let w = what(&r).join("\n");
         assert!(w.contains(&format!("past {DESCRIPTION_LIMIT}")), "{w}");
         assert!(w.contains("in every request (more than"), "{w}");
@@ -384,19 +439,17 @@ mod tests {
         let d = tempfile::tempdir().expect("dir");
         let big = format!("---\ndescription: d\n---\n{}", "x".repeat(210_000));
         write(d.path(), "skills/big/SKILL.md", &big);
-        let r = check(&src(d.path()), &[]);
+        let r = check(&src(d.path()), &[], &[]);
         assert!(what(&r).join("\n").contains("the loader reads no file past 200000"));
     }
 
     #[test]
-    fn an_instruction_file_is_measured_as_always_on() {
+    fn instructions_are_measured_one_by_one_and_all_together() {
         let d = tempfile::tempdir().expect("dir");
-        write(d.path(), "ARENA.md", &"rule\n".repeat(2_000));
-        let mut r = Report::default();
-        instruction_file(&d.path().join("ARENA.md"), &mut r);
-        assert_eq!(r.always_on["instructions"], 10_000);
-        assert_eq!(r.warnings(), 1);
-        instruction_file(&d.path().join("missing.md"), &mut r);
-        assert_eq!(r.warnings(), 1);
+        let of = |n: usize| Instruction { path: d.path().join("ARENA.md"), text: "x".repeat(n), more: 0 };
+        let r = check(&[], &[], &[of(10_000)]);
+        assert_eq!((r.always_on["instructions"], r.warnings()), (10_000, 1));
+        let r = check(&[], &[], &[of(5_000), of(5_000)]);
+        assert_eq!((r.warnings(), r.findings[0].path.as_path()), (1, Path::new("all together")));
     }
 }

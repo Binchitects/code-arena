@@ -112,10 +112,13 @@ impl Area for Here {
             }
             "doctor" => {
                 let (app, out, key) = (ctx.app.clone(), ctx.sh.out.clone(), m["key"].clone());
+                let folder = ctx.p.agent.ctx.workspace.cwd().to_path_buf();
+                let agent = &ctx.p.agent;
+                let live: Vec<String> = agent.tools.iter().chain(&agent.deferred).map(|t| t.def().name).collect();
                 tokio::spawn(async move {
                     let mut lines = Vec::new();
                     let ui = crate::ui::Ui::new(false, true);
-                    if let Err(e) = crate::account::doctor_to(&app, ui, &mut |l| lines.push(l)).await {
+                    if let Err(e) = crate::account::doctor_to(&app, ui, &folder, &live, &mut |l| lines.push(l)).await {
                         lines.push(format!("\n{e}"));
                     }
                     send(&out, keyed(json!({"type": "doctor", "text": lines.join("\n")}), &key));

@@ -126,6 +126,36 @@ pub fn keep_arena(data_dir: &Path, skills: &[(String, BTreeMap<String, String>)]
     Ok(problems)
 }
 
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// A value that only says a block follows (`|`, `>`, with `-`, `+` or a digit): whether it is a folded one.
+fn block_marker(v: &str) -> Option<bool> {
+    let mut c = v.chars();
+    let folded = match c.next()? {
+        '>' => true,
+        '|' => false,
+        _ => return None,
+    };
+    c.all(|c| c == '-' || c == '+' || c.is_ascii_digit()).then_some(folded)
+}
+
+/// The block under a key at `under`: its lines without their indent, folded ones joined by spaces (a blank line
+/// ends a paragraph).
+fn block(lines: &[&str], at: &mut usize, under: usize, folded: bool) -> String {
+    let mut out = String::new();
+    while let Some(line) = lines.get(*at).filter(|l| l.trim().is_empty() || indent(l) > under) {
+        *at += 1;
+        let line = line.trim();
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push(if folded && !line.is_empty() { ' ' } else { '\n' });
+        }
+        out.push_str(line);
+    }
+    out.trim_end().to_string()
+}
+
 /// A file's front matter (`---` lines) as keys, and the text after it.
 pub fn front_matter(text: &str) -> (BTreeMap<String, String>, String) {
     let mut map = BTreeMap::new();
@@ -136,7 +166,10 @@ pub fn front_matter(text: &str) -> (BTreeMap<String, String>, String) {
     let head = &rest[..end];
     let body = rest[end + 4..].trim_start_matches(|c: char| c != '\n').trim_start_matches('\n');
     let mut last_key: Option<String> = None;
-    for line in head.lines() {
+    let lines: Vec<&str> = head.lines().collect();
+    let mut at = 0;
+    while let Some(&line) = lines.get(at) {
+        at += 1;
         if let Some(item) = line.trim_start().strip_prefix("- ")
             && let Some(k) = &last_key
         {
@@ -149,9 +182,29 @@ pub fn front_matter(text: &str) -> (BTreeMap<String, String>, String) {
             continue;
         }
         if let Some((k, v)) = line.split_once(':') {
-            let v = v.trim().trim_matches(['"', '\'']);
-            let v = v.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(v);
-            map.insert(k.trim().to_string(), v.to_string());
+            let v = v.trim();
+            let v = match block_marker(v) {
+                Some(folded) => block(&lines, &mut at, indent(line), folded),
+                None => {
+                    let mut v = v.to_string();
+                    // A value that goes on, indented under its key (not a list, nor keys of its own).
+                    while let Some(next) = lines.get(at).filter(|n| indent(n) > indent(line)) {
+                        let next = next.trim();
+                        let of_its_own = v.is_empty() && (next.ends_with(':') || next.contains(": "));
+                        if next.is_empty() || next.starts_with('#') || next.starts_with("- ") || of_its_own {
+                            break;
+                        }
+                        if !v.is_empty() {
+                            v.push(' ');
+                        }
+                        v.push_str(next);
+                        at += 1;
+                    }
+                    let v = v.trim_matches(['"', '\'']);
+                    v.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(v).to_string()
+                }
+            };
+            map.insert(k.trim().to_string(), v);
             last_key = Some(k.trim().to_string());
         }
     }
@@ -223,7 +276,12 @@ pub struct Library {
     pub agents: Vec<SubAgent>,
 }
 
-fn md_files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
+/// A description as one line of the model's note: a block's lines joined.
+pub(crate) fn one_line(text: &str) -> String {
+    text.lines().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+pub(crate) fn md_files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<_> = rd.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
@@ -357,7 +415,7 @@ impl Library {
             "Skills: ways of doing tasks, written down. When a task matches one, load it with the skill tool first and follow it.\n",
         );
         for k in self.skills.iter().filter(|k| k.source != BUILT_IN) {
-            s.push_str(&format!("- {}: {}\n", k.name, k.description.lines().next().unwrap_or("")));
+            s.push_str(&format!("- {}: {}\n", k.name, one_line(&k.description)));
         }
         let built: Vec<&str> = self.skills.iter().filter(|k| k.source == BUILT_IN).map(|k| k.name.as_str()).collect();
         if !built.is_empty() {
@@ -607,6 +665,21 @@ mod tests {
     fn write(p: &Path, text: &str) {
         std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
         std::fs::write(p, text).expect("write");
+    }
+
+    #[test]
+    fn front_matter_reads_blocks_and_values_that_go_on() {
+        let (fm, body) = front_matter(
+            "---\nname: a\ndescription: >-\n  Use when\n  shipping.\nhint: |\n  one\n  two\nlong: starts here\n  and ends there\nunder:\n  only this line\nmetadata:\n  author: me\ntools:\n  - read_file\n  - grep\n---\nBody.\n",
+        );
+        let of = |k: &str| fm.get(k).map(String::as_str);
+        assert_eq!(of("description"), Some("Use when shipping."));
+        assert_eq!(of("hint"), Some("one\ntwo"));
+        assert_eq!(of("long"), Some("starts here and ends there"));
+        assert_eq!(of("under"), Some("only this line"));
+        assert_eq!((of("metadata"), of("author")), (Some(""), Some("me")));
+        assert_eq!(of("tools"), Some("read_file, grep"));
+        assert_eq!(body, "Body.\n");
     }
 
     #[test]

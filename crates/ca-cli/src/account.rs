@@ -287,33 +287,93 @@ fn keep_capabilities(app: &App, arena: &ca_arena::ArenaClient, stamp: Option<Str
         .write(&ca_arena::Kept::file(&app.paths.servers_dir(), arena.base()));
 }
 
-pub async fn doctor(app: &App) -> anyhow::Result<()> {
-    doctor_to(app, app.ui, &mut |line| println!("{line}")).await
+pub async fn doctor(app: &App, cwd: Option<&std::path::Path>) -> anyhow::Result<()> {
+    let folder = match cwd {
+        Some(c) => c.to_path_buf(),
+        None => std::env::current_dir()?,
+    };
+    doctor_to(app, app.ui, &folder, &[], &mut |line| println!("{line}")).await
 }
 
-/// What `doctor` finds, each line given to `say` as it is found.
-pub async fn doctor_to(app: &App, ui: Ui, say: &mut (dyn FnMut(String) + Send)) -> anyhow::Result<()> {
+/// The tools a sub-agent may be given, but those of the MCP servers, which only the servers (or a running session)
+/// know.
+fn sub_agent_tools(app: &App, root: &std::path::Path) -> Vec<String> {
+    // One of its own, never started: a session's browser is left as it is.
+    let browser = std::sync::Arc::new(ca_tools::browser::Browsers::new(crate::session::browser_config(app, root)));
+    ca_tools::builtin()
+        .iter()
+        .chain(&ca_tools::vm::all())
+        .chain(&ca_tools::browser::tools(&browser, None))
+        .map(|t| t.def().name)
+        .filter(|n| n != "plan")
+        .chain(SESSION_TOOLS.iter().map(|n| n.to_string()))
+        .collect()
+}
+
+/// The session's other tools a sub-agent is given: those made with the session, which cannot be listed without one.
+const SESSION_TOOLS: &[&str] = &[
+    "read_result",
+    "search_sessions",
+    "session_search",
+    "session_read",
+    "skill",
+    "remember",
+    "recall",
+    "remember_project",
+    "search_history",
+    "open_chat",
+    "skill_save",
+    "checklist_check",
+    "arena_agents",
+    "run_arena_agent",
+    "project_plan",
+    "project_goal",
+    "project_task",
+    "load_tools",
+];
+
+/// The folder's set-up, checked as a session started in `folder` would read it.
+fn set_up(app: &App, folder: &std::path::Path, live: &[String]) -> anyhow::Result<ca_agent::validate::Report> {
+    let ws = ca_workspace::Workspace::open(folder, &[])?;
+    let agents = app.agents();
+    let person = ca_agent::instructions::person_candidates(&app.paths.config, app.home.as_deref(), &agents);
+    // Measured whole: a window's cut depends on the model.
+    let read = ca_agent::instructions::read_all(&person, ws.root(), ws.cwd(), &agents, u64::MAX);
+    let sources = crate::session::library_sources(app, ws.root());
+    let mut tools = sub_agent_tools(app, ws.root());
+    tools.extend_from_slice(live);
+    Ok(ca_agent::validate::check(&sources, &tools, &read))
+}
+
+/// What `doctor` finds, each line given to `say` as it is found. `folder` is the one whose set-up is checked, and
+/// `live` the tools a running session has (none from the command line).
+pub async fn doctor_to(
+    app: &App,
+    ui: Ui,
+    folder: &std::path::Path,
+    live: &[String],
+    say: &mut (dyn FnMut(String) + Send),
+) -> anyhow::Result<()> {
     say(ui.bold(&format!("{} {}", ca_core::PRODUCT, ca_core::VERSION)));
     say(format!("  settings  {}", app.paths.config.display()));
     say(format!("  data      {}", app.paths.data.display()));
     say(format!("  edition   {}", app.edition().name()));
-    if let Ok(root) = std::env::current_dir() {
-        let sources = crate::session::library_sources(app, &root);
-        let mut r = ca_agent::validate::check(&sources, &[]);
-        for name in ["ARENA.md", "AGENTS.md", "CLAUDE.md"] {
-            ca_agent::validate::instruction_file(&root.join(name), &mut r);
+    say(format!("\n{}", ui.bold("This folder's set-up (skills, sub-agents, commands, instructions)")));
+    say(format!("  {}", folder.display()));
+    match set_up(app, folder, live) {
+        Ok(r) => {
+            for line in r.text().lines() {
+                let line = if line.starts_with("error") {
+                    ui.red(line)
+                } else if line.starts_with("warning") {
+                    ui.yellow(line)
+                } else {
+                    line.to_string()
+                };
+                say(format!("  {line}"));
+            }
         }
-        say(format!("\n{}", ui.bold("This folder's set-up (skills, sub-agents, commands, instructions)")));
-        for line in r.text().lines() {
-            let line = if line.starts_with("error") {
-                ui.red(line)
-            } else if line.starts_with("warning") {
-                ui.yellow(line)
-            } else {
-                line.to_string()
-            };
-            say(format!("  {line}"));
-        }
+        Err(e) => say(format!("  {}", ui.red(&format!("could not be checked: {e}")))),
     }
     let c = &app.connection;
     let providers = app.providers();
