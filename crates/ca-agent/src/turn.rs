@@ -3910,6 +3910,37 @@ mod tests {
         assert_eq!((out.answer.as_str(), a.window.size), ("It fits.", size));
     }
 
+    #[tokio::test]
+    async fn a_fallbacks_small_window_does_not_compact_the_session() {
+        let down = |r: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&r.body).expect("json");
+            if body["model"] == "small" {
+                ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": {"message":
+                    "request (60000 tokens) exceeds the available context size (16384 tokens)", "n_ctx": 16384}}))
+            } else {
+                ResponseTemplate::new(503).set_body_string("model server away")
+            }
+        };
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::path("/v1/chat/completions")).respond_with(down).mount(&server).await;
+        let (_s, mut a, _d, _) = agent(vec![], Mode::Ask).await;
+        a.gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
+        a.gateway.retries = 0;
+        a.gateway.router =
+            ca_llm::route::Router::parse(&serde_json::json!({"turn": {"fallback": ["small"]}})).expect("routes");
+        struct Notes(Vec<String>);
+        impl Events for Notes {
+            fn notice(&mut self, text: &str) {
+                self.0.push(text.into());
+            }
+        }
+        let mut notes = Notes(Vec::new());
+        let e = a.turn("why?", &mut notes).await.expect_err("neither model");
+        assert!(e.to_string().contains("model server away"), "{e}");
+        assert!(!notes.0.iter().any(|n| n.contains("compacting")), "{:?}", notes.0);
+        assert_eq!(a.history.len(), 1);
+    }
+
     /// A turn whose thinking is skipped, then goes on for one step: the requests it made. With `ignores`, the engine
     /// pays the thinking budget no heed, and only the template's switch stops it.
     async fn skipped(thinking: Thinking, ignores: bool) -> Vec<Value> {

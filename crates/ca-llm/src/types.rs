@@ -238,11 +238,20 @@ pub trait Sink: Send {
     fn reasoning(&mut self, _delta: &str) {}
     /// A notice for the person: a retry, a wait.
     fn notice(&mut self, _text: &str) {}
+    /// Whether the text and reasoning it is given are shown or kept. Where they are dropped, an answer that fails
+    /// part way left nothing behind, and another model may still be asked.
+    fn keeps(&self) -> bool {
+        true
+    }
 }
 
 /// A sink that shows nothing.
 pub struct Quiet;
-impl Sink for Quiet {}
+impl Sink for Quiet {
+    fn keeps(&self) -> bool {
+        false
+    }
+}
 
 #[cfg(test)]
 mod tests {

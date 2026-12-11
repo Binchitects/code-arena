@@ -303,9 +303,12 @@ impl Gateway {
     /// is tried past the tries until `outage_wait` is up.
     ///
     /// Where such a failure is one another model may not share (the model is not there, its server is away past the
-    /// tries, it stalled) and nothing of an answer was shown, the request's fallback models are asked in turn. A
-    /// refusal that is the person's or the request's (a bad key, a limit, a safeguard) would come again, and is not.
+    /// tries, it stalled) and nothing of an answer was shown or kept ([`Sink::keeps`]), the request's fallback models
+    /// are asked in turn. A refusal that is the person's or the request's (a bad key, a
+    /// limit, a safeguard) would come again, and is not.
     /// A window too small for it is passed on only from a model that is not the request's own, which is then asked.
+    /// Where the request's own model had failed already, its failure is the answer, not the other's window: the
+    /// caller is not to cut a conversation down for a model it was not built for.
     ///
     /// The router (`self.router`) is not applied here: whoever builds a request resolves it (`Router::resolve`).
     pub async fn complete(&self, request: &Request, sink: &mut dyn Sink) -> Result<Completion, LlmError> {
@@ -317,6 +320,7 @@ impl Gateway {
         chain.extend(request.fallback.iter().cloned());
         let mut asked = request.clone();
         let mut at = 0;
+        let mut own_failed = None;
         loop {
             let model = chain[at].clone();
             asked.model.clone_from(&model);
@@ -330,7 +334,7 @@ impl Gateway {
                 Ok(c) => return Ok(c),
                 Err(f) => f,
             };
-            let shown = watched.any;
+            let shown = watched.any && sink.keeps();
             let other = model != *own;
             let next = if let LlmError::ContextOverflow { overflow, .. } = &mut failed.error {
                 overflow.other_model = other;
@@ -349,10 +353,21 @@ impl Gateway {
                     }
             };
             if shown || !next {
+                if let LlmError::ContextOverflow { overflow, .. } = &failed.error
+                    && overflow.other_model
+                    && !overflow.shared_cache
+                    && let Some(first) = own_failed
+                {
+                    sink.notice(&format!("{model} cannot take the request either ({}).", failed.error));
+                    return Err(first);
+                }
                 return Err(failed.error);
             }
             at += 1;
             sink.notice(&format!("{model} failed ({}): asking {} instead.", failed.error, chain[at]));
+            if !other {
+                own_failed = Some(failed.error);
+            }
         }
     }
 
@@ -2454,7 +2469,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nothing_goes_to_another_model_once_some_of_an_answer_was_shown() {
+    async fn a_fallbacks_small_window_leaves_the_failure_of_the_requests_own_model() {
+        let server = MockServer::start().await;
+        let full = refused(400, "the prompt is too long: maximum context length is 16384 tokens");
+        answers(&server, "mine", ResponseTemplate::new(503).set_body_string("model server away"), 1).await;
+        answers(&server, "small", full, 1).await;
+        let mut sink = Collect::default();
+        let e = impatient(&server).complete(&falling("mine", "small"), &mut sink).await.expect_err("neither");
+        assert!(e.to_string().contains("model server away"), "{e:?}");
+        assert!(!matches!(e, LlmError::ContextOverflow { .. }), "{e:?}");
+        assert!(sink.notices.iter().any(|n| n.contains("small cannot take")), "{:?}", sink.notices);
+    }
+
+    /// A server whose first answer is half of one and then silence, and whose later ones are whole.
+    async fn stalls_once() -> (Gateway, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bound");
         let addr = listener.local_addr().expect("addr");
@@ -2463,23 +2491,43 @@ mod tests {
         tokio::spawn(async move {
             let mut held = Vec::new();
             while let Ok((mut c, _)) = listener.accept().await {
-                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let before = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let mut buf = [0u8; 4096];
                 let _ = c.read(&mut buf).await;
-                let first = sse(&[r#"{"choices":[{"delta":{"content":"half"},"finish_reason":null}]}"#]);
                 let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
-                let _ = c.write_all(format!("{head}{first}").as_bytes()).await;
-                // Kept open and silent: a stall.
-                held.push(c);
+                let body = if before == 0 {
+                    sse(&[r#"{"choices":[{"delta":{"content":"half"},"finish_reason":null}]}"#])
+                } else {
+                    one_word("whole")
+                };
+                let _ = c.write_all(format!("{head}{body}").as_bytes()).await;
+                // The first kept open and silent: a stall.
+                if before == 0 {
+                    held.push(c);
+                }
             }
         });
         let mut g = Gateway::new(&format!("http://{addr}"), Secret::new("sk-test"), None).expect("gw");
         g.stall = Duration::from_millis(300);
+        (g, asked)
+    }
+
+    #[tokio::test]
+    async fn nothing_goes_to_another_model_once_some_of_an_answer_was_shown() {
+        let (g, asked) = stalls_once().await;
         let mut sink = Collect::default();
         let e = g.complete(&falling("a", "b"), &mut sink).await.expect_err("stalled");
         assert!(matches!(e, LlmError::Stalled(_)), "{e:?}");
         assert_eq!(sink.text, "half");
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_answer_nobody_is_shown_is_asked_of_the_fallback_when_it_stalls() {
+        let (g, asked) = stalls_once().await;
+        let done = g.complete(&falling("a", "b"), &mut Quiet).await.expect("b answers");
+        assert_eq!(done.message.content, "whole");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
