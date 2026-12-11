@@ -94,4 +94,28 @@ mod tests {
         assert_eq!(from_ico(b"not an icon"), None);
         assert_eq!(from_ico(&ico[..100]), None, "cut short");
     }
+
+    #[test]
+    fn every_picture_is_a_png_or_a_bmp_with_its_mask_and_the_group_copies_what_the_file_says() {
+        let ico = include_bytes!("../../../assets/icon/code-arena.ico");
+        for i in 0..usize::from(word(ico, 4).expect("count")) {
+            let at = 6 + 16 * i;
+            let side = match ico[at] {
+                0 => 256,
+                n => usize::from(n),
+            };
+            let (size, offset) = (dword(ico, at + 8).expect("size"), dword(ico, at + 12).expect("offset"));
+            let picture = &ico[offset..offset + size];
+            if picture.starts_with(b"\x89PNG") {
+                assert_eq!(side, 256, "only the largest is a PNG");
+            } else {
+                assert_eq!(dword(picture, 0), Some(40));
+                assert_eq!(dword(picture, 4), Some(side));
+                assert_eq!(dword(picture, 8), Some(2 * side), "the height counts the mask");
+                assert_eq!(word(picture, 14), Some(32));
+                let mask = side.div_ceil(32) * 4 * side;
+                assert_eq!(size, 40 + side * side * 4 + mask, "pixels, then a 1-bit mask");
+            }
+        }
+    }
 }

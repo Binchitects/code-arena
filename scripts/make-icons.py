@@ -3,6 +3,8 @@
 
 The mark: two angle brackets (code) around a four-pointed spark (the agent), on a rounded tile.
 Needs Pillow. One geometry, on a 1024 grid, drawn both as SVG and as pixels."""
+import io
+import struct
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -74,6 +76,39 @@ def draw(size: int) -> Image.Image:
     return img.resize((size, size), Image.LANCZOS)
 
 
+def dib(img: Image.Image) -> bytes:
+    """A BMP entry of an .ico: the 40-byte header (height doubled: the picture and its mask), the 32-bit BGRA rows
+    bottom-up, then the 1-bit AND mask (all zero: the alpha channel does the cutting), rows padded to 4 bytes."""
+    w, h = img.size
+    px = img.convert("RGBA").tobytes()
+    rows = b"".join(
+        b"".join(bytes((px[i + 2], px[i + 1], px[i], px[i + 3])) for i in range((y * w + x) * 4, (y * w + x) * 4 + 4, 4))
+        for y in range(h - 1, -1, -1)
+        for x in range(w)
+    )
+    mask = bytes(((w + 31) // 32 * 4) * h)
+    head = struct.pack("<IiiHHIIiiII", 40, w, 2 * h, 1, 32, 0, len(rows) + len(mask), 0, 0, 0, 0)
+    return head + rows + mask
+
+
+def ico_file(images: dict) -> bytes:
+    """The .ico by hand: sizes under 256 as BMP entries, 256 as an embedded PNG (as Windows itself writes them)."""
+    blobs = []
+    for size, img in sorted(images.items()):
+        if size >= 256:
+            buf = io.BytesIO()
+            img.save(buf, "PNG", optimize=True)
+            blobs.append((size, buf.getvalue()))
+        else:
+            blobs.append((size, dib(img)))
+    out = struct.pack("<HHH", 0, 1, len(blobs))
+    offset = 6 + 16 * len(blobs)
+    for size, data in blobs:
+        out += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(data), offset)
+        offset += len(data)
+    return out + b"".join(data for _, data in blobs)
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "code-arena.svg").write_text(svg())
@@ -81,7 +116,7 @@ def main() -> None:
         draw(size).save(OUT / f"code-arena-{size}.png", optimize=True)
     ico = [16, 24, 32, 48, 64, 128, 256]
     images = {s: draw(s) for s in ico}
-    images[256].save(OUT / "code-arena.ico", bitmap_format="bmp", sizes=[(s, s) for s in ico], append_images=[images[s] for s in ico[:-1]])
+    (OUT / "code-arena.ico").write_bytes(ico_file(images))
     big = draw(1024)
     big.save(OUT / "code-arena.icns", append_images=[draw(s) for s in (32, 64, 128, 256, 512)])
 
