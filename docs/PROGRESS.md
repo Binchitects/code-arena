@@ -21,3 +21,10 @@ A new, modern and robust look and feel for Code Arena: the web IDE, the native w
 
 ## Next step
 Run the native window and the web IDE against a backend, look at both themes, then adjust. Update docs/plan.md's parity checklist for the departures.
+
+## 1.4.0 work (branch v14, not released)
+- Native window seen on a screen in dark and light (20 shots each, scripts/ui/shots.sh). Redone: shared sizes, focus ring and keyboard-operable buttons (widgets/look.rs), stepped surfaces in the Code Arena themes, chat panel, shell, overlays and the save question. Speed against 1.3.0: no slowdown found (latency.sh and perf.sh).
+- Router and doctor fixes from the 1.3.0 review; see the 1.4.0 section of CHANGELOG.md.
+- Icon: assets/icon, scripts/make-icons.py; Windows resource in crates/ca-cli/build.rs, Linux install, macOS .app, web favicon, window icon and application id.
+- Open: Windows resource, Windows taskbar code and everything macOS are only checked by CI. The router's thinking=off was not run against a live model. perf.sh's chat parts use 1.3 coordinates. The gpu shots, HiDPI and a full keyboard walk were not done. The Linux window icon under Wayland was not tried.
+- Next: CI on main, then the live router check, then a release if asked.
