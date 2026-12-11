@@ -29,6 +29,7 @@ use crate::colors::{Colors, hex};
 use crate::commands::{add, command};
 use crate::settings;
 use crate::state::{Send, Ui};
+use crate::widgets::look;
 
 pub const ZOOM_IN: &str = "workbench.action.zoomIn";
 pub const ZOOM_OUT: &str = "workbench.action.zoomOut";
@@ -151,6 +152,10 @@ pub fn numpad(key: &Key, location: KeyLocation) -> Option<Key> {
     Some(Key::Character(name.into()))
 }
 
+fn ring_width(strong: bool) -> f64 {
+    if strong { look::RING_STRONG } else { look::RING }
+}
+
 /// Floem's own controls' focus rings (the root's style gives them to every one below).
 pub fn rings(ui: Ui, s: Style) -> Style {
     rings_of(&ui.colors.get(), strong_rings(ui), s)
@@ -160,7 +165,7 @@ pub fn rings(ui: Ui, s: Style) -> Style {
 /// focusBorder outline for a control reached by the keys, 2 px with strong rings on. A text input has a focusBorder
 /// border while it has the keys and keeps its own background under the pointer (Floem's turns near white).
 pub fn rings_of(c: &crate::colors::Colors, strong: bool, s: Style) -> Style {
-    let (focus, width) = (c.focus, if strong { 2.0 } else { 1.0 });
+    let (focus, width) = (c.focus, ring_width(strong));
     let ring =
         move |s: Style| s.outline_color(focus).focus(|s| s.border_color(focus)).focus_visible(|s| s.outline(width));
     let input = c.input_bg;
@@ -270,6 +275,7 @@ pub fn adjusted(mut c: Colors, s: Seeing) -> Colors {
     if s.more || s.strong {
         c.focus = c.fg;
     }
+    c.ring = ring_width(s.strong);
     c
 }
 
@@ -537,6 +543,7 @@ mod tests {
         assert_eq!(adjusted(modern, Seeing::default()), modern);
         let strong = adjusted(modern, Seeing { strong: true, ..Seeing::default() });
         assert_eq!(strong.focus, modern.fg);
+        assert_eq!((modern.ring, strong.ring), (look::RING, look::RING_STRONG), "the shared controls' ring follows");
         assert_eq!(strong.desc, modern.desc);
     }
 }

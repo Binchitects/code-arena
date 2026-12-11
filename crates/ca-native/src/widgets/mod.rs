@@ -1,4 +1,4 @@
-//! The workbench's small parts drawn as VS Code draws them: its action buttons (22 px, rounded, a hover background),
+//! The workbench's small parts drawn as VS Code draws them: its action buttons (24 px, rounded, a hover background),
 //! its buttons, its section and view titles, and the sash a part is resized by. Its larger shared parts are this
 //! file's children: the quick pick (`quick`), the dialogs (`dialog`), the toasts and the notifications' list
 //! (`toast`), the tree of many rows (`tree`), the menu opened at a place (`popup`) and the
@@ -8,8 +8,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use floem::action::add_overlay;
-use floem::event::{Event, EventListener};
-use floem::keyboard::{Key, Modifiers};
+use floem::event::{Event, EventListener, EventPropagation};
+use floem::keyboard::{Key, Modifiers, NamedKey};
 use floem::kurbo::{Point, Size};
 use floem::peniko::Color;
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate};
@@ -68,19 +68,47 @@ pub static SEMIBOLD: std::sync::LazyLock<floem::text::Weight> = std::sync::LazyL
 
 pub type Theme = RwSignal<Colors>;
 
+/// A control worked by the pointer and by the keys: Tab and Shift+Tab reach it, Enter and Space press it as a click
+/// does. A click does not give it the keys, so they stay with the part it is in. Give it a ring with
+/// `look::focus_ring`. A part that takes every key itself (a `cover`, a dialog) must move its own focus.
+pub fn pressable(view: impl IntoView, on: impl Fn() + 'static) -> impl IntoView {
+    let view = view.into_view();
+    view.id().tab_focusable();
+    view.on_click_stop(move |_| on()).on_event(EventListener::KeyDown, |e| match e {
+        // Floem has pressed it already; the key goes no further, to a binding of the workbench's.
+        Event::KeyDown(k) if presses(&k.key.logical_key, k.modifiers) => EventPropagation::Stop,
+        _ => EventPropagation::Continue,
+    })
+}
+
+/// Whether a key is one that presses the control it is on.
+fn presses(key: &Key, modifiers: Modifiers) -> bool {
+    modifiers.is_empty() && matches!(key, Key::Named(NamedKey::Enter | NamedKey::Space))
+}
+
+/// An action's 24 px rounded square, with its ring.
+fn square(s: Style, c: &Colors) -> Style {
+    let s = s
+        .width(look::H_MD)
+        .height(look::H_MD)
+        .items_center()
+        .justify_center()
+        .border_radius(look::R_MD)
+        .cursor(CursorStyle::Pointer);
+    look::focus_ring(s, c)
+}
+
+/// The theme's hover and a firmer pressed background.
+fn hovered(s: Style, c: &Colors) -> Style {
+    let hover = c.toolbar_hover;
+    s.hover(move |s| s.background(hover)).active(move |s| s.background(look::pressed(hover)))
+}
+
 /// A toolbar action: a 16 px codicon in a 24 px rounded square, with the theme's hover and a firmer pressed background.
 pub fn action(t: Theme, name: &'static str, on: impl Fn() + 'static) -> impl IntoView {
-    container(icon(name, 16.0)).on_click_stop(move |_| on()).style(move |s| {
+    pressable(container(icon(name, look::ICON)), on).style(move |s| {
         let c = t.get();
-        s.width(24.0)
-            .height(24.0)
-            .items_center()
-            .justify_center()
-            .border_radius(look::R_MD)
-            .color(c.icon)
-            .cursor(CursorStyle::Pointer)
-            .hover(|s| s.background(c.toolbar_hover))
-            .active(|s| s.background(look::pressed(c.toolbar_hover)))
+        hovered(square(s, &c), &c).color(c.icon)
     })
 }
 
@@ -94,89 +122,78 @@ pub fn action_dim(
     let dim = std::rc::Rc::new(dim);
     let shade = dim.clone();
     // Mixed into the side bar's background, since a glyph's own transparency is not drawn by every renderer.
-    let glyph = icon(name, 16.0).style(move |s| {
+    let glyph = icon(name, look::ICON).style(move |s| {
         let c = t.get();
-        s.color(if shade() { mix(c.icon, c.side_bg, 0.6) } else { c.icon })
+        s.color(if shade() { mix(c.icon, c.side_bg, look::DISABLED) } else { c.icon })
     });
-    container(glyph).on_click_stop(move |_| on()).style(move |s| {
+    pressable(container(glyph), on).style(move |s| {
         let c = t.get();
-        s.width(24.0)
-            .height(24.0)
-            .items_center()
-            .justify_center()
-            .border_radius(look::R_MD)
-            .cursor(CursorStyle::Pointer)
-            .apply_if(!dim(), |s| {
-                s.hover(|s| s.background(c.toolbar_hover)).active(|s| s.background(look::pressed(c.toolbar_hover)))
-            })
+        square(s, &c).apply_if(!dim(), |s| hovered(s, &c))
     })
 }
 
 /// The same, drawn only while `on` is true (the action lit, as the layout buttons when their part is shown).
 pub fn action_lit(t: Theme, name: impl Fn() -> &'static str + 'static, on: impl Fn() + 'static) -> impl IntoView {
-    let shown = floem::views::dyn_container(name, move |n| icon(n, 16.0));
-    container(shown).on_click_stop(move |_| on()).style(move |s| {
+    let shown = floem::views::dyn_container(name, move |n| icon(n, look::ICON));
+    pressable(container(shown), on).style(move |s| {
         let c = t.get();
-        s.width(24.0)
-            .height(24.0)
-            .items_center()
-            .justify_center()
-            .border_radius(look::R_MD)
-            .color(c.icon)
-            .cursor(CursorStyle::Pointer)
-            .hover(|s| s.background(c.toolbar_hover))
-            .active(|s| s.background(look::pressed(c.toolbar_hover)))
+        hovered(square(s, &c), &c).color(c.icon)
     })
 }
 
 /// An option of a search box (Match Case, Use Regular Expression): a 20 px square, lit while it is on.
 pub fn toggle(t: Theme, name: &'static str, on: RwSignal<bool>, tip: &'static str) -> impl IntoView {
-    let button = container(icon(name, 16.0)).on_click_stop(move |_| on.update(|b| *b = !*b)).style(move |s| {
-        let c = t.get();
-        let lit = on.get();
-        s.width(20.0)
-            .height(20.0)
-            .items_center()
-            .justify_center()
-            .border(1.0)
-            .border_radius(look::R_SM)
-            .font_size(12.0)
-            .cursor(CursorStyle::Pointer)
-            .selectable(false)
-            // The theme's inputOption.active* while it is on.
-            .border_color(if lit { c.option_border } else { Color::TRANSPARENT })
-            .background(if lit { c.option_bg } else { Color::TRANSPARENT })
-            .color(if lit { c.option_fg } else { c.input_fg })
-            .hover(|s| s.background(c.toolbar_hover))
-            .active(|s| s.background(look::pressed(c.toolbar_hover)))
-    });
+    let button = pressable(container(icon(name, look::ICON)), move || on.update(|b| *b = !*b))
+        .style(move |s| toggle_look(s, &t.get(), on.get()));
     crate::widgets::tip::tooltip(button, move || label(move || tip))
+}
+
+fn toggle_look(s: Style, c: &Colors, lit: bool) -> Style {
+    let s = s
+        .width(look::H_SM)
+        .height(look::H_SM)
+        .items_center()
+        .justify_center()
+        .border(1.0)
+        .border_radius(look::R_SM)
+        .font_size(look::TEXT_SM)
+        .cursor(CursorStyle::Pointer)
+        .selectable(false)
+        // The theme's inputOption.active* while it is on.
+        .border_color(if lit { c.option_border } else { Color::TRANSPARENT })
+        .background(if lit { c.option_bg } else { Color::TRANSPARENT })
+        .color(if lit { c.option_fg } else { c.input_fg });
+    look::focus_ring(hovered(s, c), c)
 }
 
 /// A button: the primary one (`button.background`) or the secondary.
 pub fn button(t: Theme, text: &'static str, primary: bool, on: impl Fn() + 'static) -> impl IntoView {
-    label(move || text).on_click_stop(move |_| on()).style(move |s| {
-        let c = t.get();
-        let (bg, fg, hover) = if primary {
-            (c.button_bg, c.button_fg, c.button_hover)
-        } else {
-            (c.button2_bg, c.button2_fg, c.button2_hover)
-        };
-        // A 1 px button.border, rounded as the other controls, a little taller than VS Code's for a surer target.
-        s.padding_horiz(14.0)
-            .padding_vert(5.0)
-            .border(1.0)
-            .border_color(c.button_border)
-            .border_radius(look::R_MD)
-            .font_size(13.0)
-            .line_height(1.4)
-            .background(bg)
-            .color(fg)
-            .cursor(CursorStyle::Pointer)
-            .selectable(false)
-            .hover(|s| s.background(hover))
-            .active(|s| s.background(mix(hover, Color::rgb8(0, 0, 0), 0.18)))
-    })
+    pressable(label(move || text), on).style(move |s| button_look(s, &t.get(), primary))
+}
+
+fn button_look(s: Style, c: &Colors, primary: bool) -> Style {
+    let (bg, fg, hover) = if primary {
+        (c.button_bg, c.button_fg, c.button_hover)
+    } else {
+        (c.button2_bg, c.button2_fg, c.button2_hover)
+    };
+    // A 1 px button.border, rounded as the other controls, a little taller than VS Code's for a surer target.
+    let s = s
+        .height(look::H_LG)
+        .items_center()
+        .justify_center()
+        .padding_horiz(look::PAD_BUTTON)
+        .border(1.0)
+        .border_color(c.button_border)
+        .border_radius(look::R_MD)
+        .font_size(look::TEXT)
+        .background(bg)
+        .color(fg)
+        .cursor(CursorStyle::Pointer)
+        .selectable(false)
+        .hover(move |s| s.background(hover))
+        .active(move |s| s.background(mix(hover, Color::rgb8(0, 0, 0), 0.18)));
+    if primary { look::focus_ring_on_accent(s, c) } else { look::focus_ring(s, c) }
 }
 
 /// VS Code's small uppercase titles (the side bar's "EXPLORER", a panel's tabs): 11 px.
@@ -359,7 +376,7 @@ pub fn cover(
                     .font_family(UI_FONT.clone())
                     .font_size(13.0)
                     .color(c.fg)
-                    .apply_if(dim, |s| s.background(Color::rgba8(0, 0, 0, 0x4D)))
+                    .apply_if(dim, |s| s.background(look::scrim()))
             })
     })
 }
@@ -382,6 +399,44 @@ mod tests {
         assert_eq!(mix(fg, bg, 0.6), Color::rgb8(104, 104, 104));
         assert_eq!(mix(fg, bg, 7.0), bg, "no further than the other colour");
         assert_eq!(mix(Color::rgba8(0, 0, 0, 0), Color::rgba8(0, 0, 0, 255), 0.5).a, 128);
+    }
+
+    #[test]
+    fn the_shared_controls_are_reached_by_the_keys_and_show_where_they_are() {
+        use floem::reactive::create_rw_signal;
+        use floem::style::{Height, Outline, OutlineColor, StyleSelector};
+
+        let t = create_rw_signal(Colors::of(&ca_themes::chosen(&ca_themes::built_in(), "code-arena-dark", true)));
+        let on = || {};
+        let controls: [AnyView; 4] = [
+            action(t, "close", on).into_any(),
+            action_dim(t, "close", || true, on).into_any(),
+            action_lit(t, || "close", on).into_any(),
+            button(t, "Save", true, on).into_any(),
+        ];
+        for view in &controls {
+            assert!(view.id().asked_tab_focus(), "Tab does not reach it");
+        }
+        let c = t.get_untracked();
+        for s in [square(Style::new(), &c), toggle_look(Style::new(), &c, false), button_look(Style::new(), &c, false)]
+        {
+            assert_eq!(s.get(Outline).0.width, 0.0, "no ring without the keys");
+            let keys = s.apply_selectors(&[StyleSelector::FocusVisible]);
+            assert_eq!(keys.get(Outline).0.width, look::RING);
+            assert_eq!(keys.get(OutlineColor), floem::peniko::Brush::Solid(c.focus));
+        }
+        let primary = button_look(Style::new(), &c, true);
+        assert_eq!(primary.get(Height), floem::unit::PxPctAuto::Px(look::H_LG));
+        assert_ne!(primary.get(OutlineColor), floem::peniko::Brush::Solid(c.button_bg), "a ring that shows");
+    }
+
+    #[test]
+    fn enter_and_space_alone_press_a_control() {
+        for key in [NamedKey::Enter, NamedKey::Space] {
+            assert!(presses(&Key::Named(key), Modifiers::empty()));
+            assert!(!presses(&Key::Named(key), Modifiers::CONTROL));
+        }
+        assert!(!presses(&Key::Named(NamedKey::Escape), Modifiers::empty()));
     }
 
     #[test]

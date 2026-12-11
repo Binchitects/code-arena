@@ -983,7 +983,7 @@ fn question(ui: Ui) -> impl IntoView {
                 .inset(0.0)
                 .items_center()
                 .justify_center()
-                .background(floem::peniko::Color::rgba8(0, 0, 0, 0x4D))
+                .background(look::scrim())
                 .selectable(false)
                 .apply_if(ui.closing.with(|c| c.is_none()), |s| s.hide())
         })

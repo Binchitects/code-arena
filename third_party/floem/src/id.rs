@@ -528,6 +528,20 @@ impl ViewId {
         self.add_update_message(UpdateMessage::KeyboardNavigable { id: *self });
     }
 
+    /// Code Arena: reached by Tab as a `keyboard_navigable` view is, but not given the keys by a press: a button
+    /// leaves them with the part it is in.
+    pub fn tab_focusable(&self) {
+        self.add_update_message(UpdateMessage::TabFocusable { id: *self });
+    }
+
+    /// Code Arena: whether [`ViewId::tab_focusable`] was asked of this view and no window has taken it in yet, so
+    /// the app's tests can check its controls without a window.
+    pub fn asked_tab_focus(&self) -> bool {
+        CENTRAL_UPDATE_MESSAGES.with_borrow(|messages| {
+            messages.iter().any(|(id, m)| id == self && matches!(m, UpdateMessage::TabFocusable { .. }))
+        })
+    }
+
     /// Mark this view as a view that can **not** be navigated to using the keyboard
     pub fn remove_keyboard_navigatable(&self) {
         self.add_update_message(UpdateMessage::RemoveKeyboardNavigable { id: *self });

@@ -1,8 +1,11 @@
-//! The window's look, in one place: the radii, the lifts (shadows) and the pressed state that every shared part
-//! takes from here, so a change of look is a change of this file. The colours still come from the theme (`colors.rs`,
+//! The window's look, in one place: the radii, the control heights, the focus ring, the lifts (shadows) and the
+//! pressed state that every shared part takes from here, so a change of look is a change of this file. The colours still come from the theme (`colors.rs`,
 //! VS Code's colour ids): nothing here names a colour of its own, it only derives from the theme's.
 //!
 //! The web page's design layer (`web/src/style.css`) uses the same scale, so the two windows look alike.
+
+// The scale is whole here; a view takes a token as it is moved onto it.
+#![allow(dead_code)]
 
 use floem::peniko::Color;
 use floem::style::Style;
@@ -17,6 +20,58 @@ pub const R_MD: f64 = 6.0;
 pub const R_LG: f64 = 8.0;
 /// A floating panel's: the quick pick, a dialog, a toast.
 pub const R_XL: f64 = 12.0;
+
+/// A small control inside another (a search box's options, a chip's cross).
+pub const H_SM: f64 = 20.0;
+/// A toolbar's control: an action, a picker's pill, a footer's button.
+pub const H_MD: f64 = 24.0;
+/// A button with words, and a one-line text box.
+pub const H_LG: f64 = 28.0;
+/// A row of a tree or a list.
+pub const ROW: f64 = 22.0;
+/// A row of a menu or a picker.
+pub const ROW_MENU: f64 = 26.0;
+
+/// The space between parts that belong together, between controls, and between groups of them.
+pub const GAP_SM: f64 = 4.0;
+pub const GAP: f64 = 8.0;
+pub const GAP_LG: f64 = 12.0;
+/// The space at either side of a button's words.
+pub const PAD_BUTTON: f64 = 14.0;
+
+/// Text sizes: small capitals and badges, secondary text, the window's text, a dialog's or a panel's title.
+pub const TEXT_XS: f32 = 11.0;
+pub const TEXT_SM: f32 = 12.0;
+pub const TEXT: f32 = 13.0;
+pub const TEXT_LG: f32 = 15.0;
+
+/// An icon in a control.
+pub const ICON: f32 = 16.0;
+/// How far a disabled glyph is mixed into its background.
+pub const DISABLED: f64 = 0.6;
+
+/// The focus ring's width, and with `codeArena.accessibility.focusRings` "strong".
+pub const RING: f64 = 1.0;
+pub const RING_STRONG: f64 = 2.0;
+
+/// The focus ring of a control: an outline in the theme's `focusBorder`, drawn only when the keys brought the focus
+/// there. The control is made with `widgets::pressable`, or is `keyboard_navigable`, and has the radius it is
+/// drawn with: the outline follows it. A parent that clips needs 2 px of room round the control.
+pub fn focus_ring(s: Style, c: &Colors) -> Style {
+    let width = c.ring;
+    s.outline_color(c.focus).focus_visible(move |s| s.outline(width))
+}
+
+/// The ring of a control filled with the accent (the primary button), where `focusBorder` would not show: the
+/// window's text colour, 2 px.
+pub fn focus_ring_on_accent(s: Style, c: &Colors) -> Style {
+    s.outline_color(c.fg).focus_visible(|s| s.outline(RING_STRONG))
+}
+
+/// What a modal question dims the window with.
+pub fn scrim() -> Color {
+    Color::rgba8(0, 0, 0, 0x4D)
+}
 
 /// How high a part floats over the window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,6 +121,7 @@ mod tests {
         assert_eq!((p.r, p.g, p.b, p.a), (90, 93, 94, 0x80));
     }
 
-    // The radii grow with the part: checked as the code is compiled.
+    // The radii and the heights grow with the part: checked as the code is compiled.
     const _: () = assert!(R_SM < R_MD && R_MD < R_LG && R_LG < R_XL);
+    const _: () = assert!(H_SM < H_MD && H_MD < H_LG && RING < RING_STRONG);
 }

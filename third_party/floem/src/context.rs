@@ -129,7 +129,7 @@ impl<'a> EventCx<'a> {
                 .is_processed()
         {
             if let Event::PointerDown(event) = &event {
-                if self.app_state.keyboard_navigable.contains(&view_id) {
+                if self.app_state.takes_press_focus(view_id) {
                     let rect = view_id.get_size().unwrap_or_default().to_rect();
                     let now_focused = rect.contains(event.pos);
                     if now_focused {
@@ -177,7 +177,7 @@ impl<'a> EventCx<'a> {
                         let now_focused = rect.contains(event.pos);
 
                         if now_focused {
-                            if self.app_state.keyboard_navigable.contains(&view_id) {
+                            if self.app_state.takes_press_focus(view_id) {
                                 // if the view can be focused, we update the focus
                                 self.app_state.update_focus(view_id, false);
                             }
@@ -217,7 +217,7 @@ impl<'a> EventCx<'a> {
                         let now_focused = rect.contains(event.pos);
 
                         if now_focused {
-                            if self.app_state.keyboard_navigable.contains(&view_id) {
+                            if self.app_state.takes_press_focus(view_id) {
                                 // if the view can be focused, we update the focus
                                 self.app_state.update_focus(view_id, false);
                             }

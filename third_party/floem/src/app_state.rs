@@ -33,6 +33,8 @@ pub struct AppState {
     pub(crate) request_paint: bool,
     pub(crate) disabled: HashSet<ViewId>,
     pub(crate) keyboard_navigable: HashSet<ViewId>,
+    /// Code Arena: the keyboard navigable views a press does not give the keys (`ViewId::tab_focusable`).
+    pub(crate) tab_only: HashSet<ViewId>,
     /// Code Arena: the views asked to give the keys to the first view in them that may take them
     /// (`ViewId::request_focus_within`), resolved once the window is styled (a view just shown may take them).
     pub(crate) focus_within: Vec<ViewId>,
@@ -73,6 +75,7 @@ impl AppState {
             request_compute_layout: false,
             disabled: HashSet::new(),
             keyboard_navigable: HashSet::new(),
+            tab_only: HashSet::new(),
             focus_within: Vec::new(),
             draggable: HashSet::new(),
             dragging: None,
@@ -123,6 +126,7 @@ impl AppState {
         id.remove();
         self.disabled.remove(&id);
         self.keyboard_navigable.remove(&id);
+        self.tab_only.remove(&id);
         self.draggable.remove(&id);
         self.dragging_over.remove(&id);
         self.clicking.remove(&id);
@@ -142,6 +146,11 @@ impl AppState {
 
     pub(crate) fn can_focus(&self, id: ViewId) -> bool {
         self.keyboard_navigable.contains(&id) && !self.is_disabled(&id) && !id.is_hidden_recursive()
+    }
+
+    /// Code Arena: whether a press on a view gives it the keys.
+    pub(crate) fn takes_press_focus(&self, id: ViewId) -> bool {
+        self.keyboard_navigable.contains(&id) && !self.tab_only.contains(&id)
     }
 
     pub fn is_hovered(&self, id: &ViewId) -> bool {
@@ -394,6 +403,18 @@ thread_local! {
 mod tests {
     use super::*;
     use crate::style::Style;
+
+    // Code Arena: a button is on Tab's way but a press leaves the keys with the part it is in.
+    #[test]
+    fn a_press_gives_no_keys_to_a_view_only_tab_reaches() {
+        let root = ViewId::new();
+        let (part, button) = (node(Some(root)), node(Some(root)));
+        let mut state = AppState::new(root);
+        state.keyboard_navigable.extend([part, button]);
+        state.tab_only.insert(button);
+        assert!(state.takes_press_focus(part) && !state.takes_press_focus(button));
+        assert!(state.can_focus(button));
+    }
 
     /// A view under `parent` (none: a root), with no view drawn for it: enough for the focus to walk.
     fn node(parent: Option<ViewId>) -> ViewId {

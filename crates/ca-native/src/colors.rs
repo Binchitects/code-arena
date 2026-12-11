@@ -24,6 +24,8 @@ macro_rules! colors {
         #[derive(Clone, Copy, Debug, PartialEq)]
         pub struct Colors {
             pub dark: bool,
+            /// The focus ring's width (`widgets/look.rs`), wider with strong rings on (`accessibility::adjusted`).
+            pub ring: f64,
             $(pub $field: Color,)+
         }
 
@@ -37,7 +39,7 @@ macro_rules! colors {
                         .or_else(|| hex(if dark { d } else { l }))
                         .unwrap_or(Color::rgb8(0x80, 0x80, 0x80))
                 };
-                Colors { dark, $($field: pick(&[$($id),+], $dark, $light),)+ }
+                Colors { dark, ring: crate::widgets::look::RING, $($field: pick(&[$($id),+], $dark, $light),)+ }
             }
         }
     };

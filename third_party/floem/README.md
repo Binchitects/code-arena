@@ -85,5 +85,9 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   still sent to them was kept and gone through on every update: about ten messages more for each window closed.
 - `src/app_handle.rs`: a window closed before its GPU was ready is passed over when the GPU answers. Floem
   unwrapped it: the PET turned off and on again before its window was made ended the app.
+- `src/id.rs`, `src/update.rs`, `src/app_state.rs`, `src/context.rs`, `src/window_handle.rs`:
+  `ViewId::tab_focusable()`, a view Tab reaches (and Enter and Space press, as any `keyboard_navigable` one) that a
+  press of the pointer does not give the keys, and `asked_tab_focus()` for the app's tests. With
+  `keyboard_navigable` a clicked button took the keys from the terminal, the tree or the box it sat in.
 
 Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the same.

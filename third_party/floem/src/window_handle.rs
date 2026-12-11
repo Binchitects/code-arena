@@ -857,7 +857,13 @@ impl WindowHandle {
                     UpdateMessage::KeyboardNavigable { id } => {
                         cx.app_state.keyboard_navigable.insert(id);
                     }
+                    // Code Arena: see `ViewId::tab_focusable`.
+                    UpdateMessage::TabFocusable { id } => {
+                        cx.app_state.keyboard_navigable.insert(id);
+                        cx.app_state.tab_only.insert(id);
+                    }
                     UpdateMessage::RemoveKeyboardNavigable { id } => {
+                        cx.app_state.tab_only.remove(&id);
                         cx.app_state.keyboard_navigable.remove(&id);
                     }
                     UpdateMessage::Draggable { id } => {

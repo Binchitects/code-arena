@@ -47,6 +47,10 @@ pub(crate) enum UpdateMessage {
     KeyboardNavigable {
         id: ViewId,
     },
+    // Code Arena: see `ViewId::tab_focusable`.
+    TabFocusable {
+        id: ViewId,
+    },
     RemoveKeyboardNavigable {
         id: ViewId,
     },
