@@ -74,6 +74,9 @@ mod session;
 mod session_tools;
 mod statusline;
 mod ui;
+/// The Windows icon resource: build.rs writes it; here for its tests.
+#[cfg(test)]
+mod winres;
 
 use std::path::PathBuf;
 
@@ -249,8 +252,9 @@ enum Command {
     },
     /// The version, the licence and the source.
     Version,
-    /// Code Arena in the desktop: its shortcuts (the desktop, the Start menu or applications menu) and "Open in Code
-    /// Arena" on folders in the file manager (Explorer, GNOME Files, Dolphin, Nemo, Caja, Thunar), for you only.
+    /// Code Arena in the desktop, with its icon: its shortcuts (the desktop, the Start menu or applications menu) and
+    /// "Open in Code Arena" on folders in the file manager (Explorer, GNOME Files, Dolphin, Nemo, Caja, Thunar), for
+    /// you only. On macOS: Code Arena.app in your Applications folder.
     Install,
     /// Takes away what install added to the desktop.
     Uninstall,

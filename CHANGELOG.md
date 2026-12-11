@@ -17,8 +17,14 @@ Sections used:
 
 ## v1.4.0 (not released)
 
+### :sparkles: New features & Enhancements
+
+- **Code Arena has its icon where the system shows programs.** On Windows `code-arena.exe` and `code-arena-ide.exe` carry it. On Linux a program file cannot carry one, so `code-arena install` puts it in your icon theme and the menu entries use it. On macOS the package holds `Code Arena.app`, and `code-arena install` makes one in `~/Applications`. The IDE's browser page has it as its tab's icon.
+- **After a self-update from 1.3**, run `code-arena install` again: Linux and macOS get the icon from it, and on Windows the shortcuts and Explorer's menu item take it from `code-arena.exe` (the update replaces that program only, so `code-arena-ide.exe` stays without one).
+
 ### :bug: Bugs fixed
 
+- On macOS `code-arena install` wrote Linux desktop files under `~/Library/Application Support`. It now makes `Code Arena.app`, and both `install` and `uninstall` take the old files away.
 - Model routing: a route is now applied where the request is built, so Skip thinking and the fallback for an engine that ignores the thinking budget are no longer undone by a route that names a thinking level.
 - A route with `thinking=off` now turns thinking off on Arena's gateway in the way that keeps the server's prompt cache (`thinking_budget_tokens: 0`), not with the template's switch. A level other than the session's still changes the template's switches, so the server reads the whole prompt again; `/route` and the setting now say so. The 17 s to 11 s of 1.3.0 was measured with the old way and has not been measured again.
 - The next model of a fallback list is asked only when nothing of an answer has been shown; for a request whose answer is not streamed to the screen (a summary, a second reading, memory, commits), part of an answer does not count. What counts as the model's failure now goes by the HTTP status: an unknown model (404, or a refusal of a model the server does not list) is followed by the next one, a rate limit (429) is not.
