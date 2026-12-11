@@ -88,6 +88,8 @@ struct Bar {
     hidden: RwSignal<Vec<View>>,
     /// The height there is for the icons at the left, kept as the bar is laid out: those past it go under "…".
     room: RwSignal<f64>,
+    /// The same for the row at the top: its width.
+    room_top: RwSignal<f64>,
     /// Read back from the first state only, as the rest of the layout is (a later one is the same session's).
     restored: RwSignal<bool>,
 }
@@ -98,6 +100,7 @@ impl crate::ext::State for Bar {
             location: ui.scope.create_rw_signal(Location::Default),
             hidden: ui.scope.create_rw_signal(Vec::new()),
             room: ui.scope.create_rw_signal(f64::MAX),
+            room_top: ui.scope.create_rw_signal(f64::MAX),
             restored: ui.scope.create_rw_signal(false),
         }
     }
@@ -239,13 +242,13 @@ pub fn aim(ui: Ui, p: Point) -> Option<(Option<View>, Rect)> {
         if !r.contains(p) || r.area() <= 0.0 {
             return None;
         }
-        // At the left only the icons drawn can be aimed between; past the last of them is before the first under
-        // "…", so a view dropped there lands where the line showed.
-        let (order, rest) = if top {
-            (listed_untracked(ui), Vec::new())
-        } else {
-            let room = ui.state::<Bar>().room.get_untracked();
-            floem::reactive::untrack(|| split(ui, room))
+        // Only the icons drawn can be aimed between; past the last of them is before the first under "…", so a
+        // view dropped there lands where the line showed.
+        let (order, rest) = {
+            let bar = ui.state::<Bar>();
+            let (room, cell) =
+                if top { (bar.room_top.get_untracked(), TOP_CELL) } else { (bar.room.get_untracked(), CELL) };
+            floem::reactive::untrack(|| split(ui, room, cell))
         };
         let rects: Vec<(View, Rect)> = order
             .into_iter()
@@ -514,11 +517,15 @@ fn hover(v: View) -> impl IntoView {
 /// A cell of the bar at the window's left, VS Code's.
 const CELL: f64 = 48.0;
 
-/// Which of the bar's `count` icons are drawn in `room` px, in their order: all of them when they fit, else as many
-/// as leave a cell for the "…" button, those of the views shown (`lit`) always among them, taking the last places.
-fn shown_in(count: usize, room: f64, lit: &[usize]) -> Vec<usize> {
+/// A cell of the row at the top.
+const TOP_CELL: f64 = 32.0;
+
+/// Which of the bar's `count` icons are drawn in `room` px of cells `cell` px, in their order: all of them when they
+/// fit, else as many as leave a cell for the "…" button, those of the views shown (`lit`) always among them, taking
+/// the last places.
+fn shown_in(count: usize, room: f64, cell: f64, lit: &[usize]) -> Vec<usize> {
     // Not measured yet: every one.
-    let cells = (room / CELL).floor().max(0.0) as usize;
+    let cells = (room / cell).floor().max(0.0) as usize;
     if count <= cells {
         return (0..count).collect();
     }
@@ -530,11 +537,11 @@ fn shown_in(count: usize, room: f64, lit: &[usize]) -> Vec<usize> {
     out
 }
 
-/// The listed views split into those the bar at the left draws and those under its "…".
-fn split(ui: Ui, room: f64) -> (Vec<View>, Vec<View>) {
+/// The listed views split into those a bar draws and those under its "…".
+fn split(ui: Ui, room: f64, cell: f64) -> (Vec<View>, Vec<View>) {
     let all = listed(ui);
     let lit: Vec<usize> = all.iter().enumerate().filter(|(_, v)| ui.view_shown(**v)).map(|(i, _)| i).collect();
-    let shown = shown_in(all.len(), room, &lit);
+    let shown = shown_in(all.len(), room, cell, &lit);
     let drawn = shown.iter().map(|&i| all[i]).collect();
     let rest = all.iter().enumerate().filter(|(i, _)| !shown.contains(i)).map(|(_, v)| *v).collect();
     (drawn, rest)
@@ -548,9 +555,9 @@ fn ringed(s: floem::style::Style, c: &crate::colors::Colors) -> floem::style::St
 }
 
 /// The "…" after the icons that fit: a menu of the others, each with its count.
-fn more(ui: Ui, rest: floem::reactive::Memo<Vec<View>>) -> impl IntoView {
+fn more(ui: Ui, rest: floem::reactive::Memo<Vec<View>>, top: bool) -> impl IntoView {
     let t = ui.colors;
-    let b = container(icon("ellipsis", 24.0));
+    let b = container(icon("ellipsis", if top { 16.0 } else { 24.0 }));
     let id = b.id();
     let b = crate::widgets::pressable(b, move || {
         let items: Vec<Item> = rest
@@ -563,18 +570,18 @@ fn more(ui: Ui, rest: floem::reactive::Memo<Vec<View>>) -> impl IntoView {
                 entry(&name, move || ui.reveal(v)).into()
             })
             .collect();
-        popup::open(ui, At::beside(id), items);
+        popup::open(ui, if top { At::under(id) } else { At::beside(id) }, items);
     })
     .style(move |s| {
         let c = t.get();
         ringed(s, &c)
-            .width(CELL)
-            .height(CELL)
+            .width(if top { TOP_CELL } else { CELL })
+            .height(if top { 28.0 } else { CELL })
             .items_center()
             .justify_center()
             .cursor(CursorStyle::Pointer)
-            .color(c.activity_inactive)
-            .hover(|s| s.color(c.activity_fg))
+            .color(if top { c.activity_top_inactive } else { c.activity_inactive })
+            .hover(|s| s.color(if top { c.activity_top_fg } else { c.activity_fg }))
     });
     tooltip(b, || label(|| "Additional Views")).style(move |s| s.apply_if(rest.with(Vec::is_empty), |s| s.hide()))
 }
@@ -626,10 +633,11 @@ pub fn view(ui: Ui, send: Send) -> impl IntoView {
         button
     };
     let room = ui.state::<Bar>().room;
-    let parts = floem::reactive::create_memo(move |_| split(ui, room.get()));
+    let parts = floem::reactive::create_memo(move |_| split(ui, room.get(), CELL));
     let drawn = floem::reactive::create_memo(move |_| parts.with(|p| p.0.clone()));
     let rest = floem::reactive::create_memo(move |_| parts.with(|p| p.1.clone()));
-    let column = v_stack((dyn_stack(move || drawn.get(), |v: &View| *v, item).style(|s| s.flex_col()), more(ui, rest)));
+    let column =
+        v_stack((dyn_stack(move || drawn.get(), |v: &View| *v, item).style(|s| s.flex_col()), more(ui, rest, false)));
     let icons = scroll(column)
         .scroll_style(|s| s.hide_bars(true))
         .on_resize(move |r| {
@@ -730,10 +738,22 @@ pub fn top(ui: Ui, send: Send) -> impl IntoView {
                 .hover(|s| s.color(c.activity_top_fg))
         })
     };
+    let room = ui.state::<Bar>().room_top;
+    let parts = floem::reactive::create_memo(move |_| split(ui, room.get(), TOP_CELL));
+    let drawn = floem::reactive::create_memo(move |_| parts.with(|p| p.0.clone()));
+    let rest = floem::reactive::create_memo(move |_| parts.with(|p| p.1.clone()));
     let row = h_stack((
-        scroll(dyn_stack(move || listed(ui), |v: &View| *v, item).style(|s| s.height_full()))
-            .scroll_style(|s| s.hide_bars(true))
-            .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0).height_full()),
+        scroll(h_stack((
+            dyn_stack(move || drawn.get(), |v: &View| *v, item).style(|s| s.height_full()),
+            more(ui, rest, true),
+        )))
+        .scroll_style(|s| s.hide_bars(true))
+        .on_resize(move |r| {
+            if room.get_untracked() != r.width() {
+                room.set(r.width());
+            }
+        })
+        .style(|s| s.flex_grow(1.0_f32).flex_basis(0.0).min_width(0.0).height_full()),
         small("account", ACCOUNTS, crate::menus::Menu::Accounts),
         small("settings-gear", MANAGE, crate::menus::Menu::Manage),
     ))
@@ -919,18 +939,21 @@ mod tests {
 
     #[test]
     fn icons_past_the_bars_height_go_under_the_ellipsis_but_a_shown_one_stays() {
-        use super::shown_in;
+        use super::{CELL, TOP_CELL, shown_in};
         // Not measured yet, and room for every one: all, and no "…".
-        assert_eq!(shown_in(4, f64::MAX, &[0]), [0, 1, 2, 3]);
-        assert_eq!(shown_in(4, 192.0, &[0]), [0, 1, 2, 3]);
+        assert_eq!(shown_in(4, f64::MAX, CELL, &[0]), [0, 1, 2, 3]);
+        assert_eq!(shown_in(4, 192.0, CELL, &[0]), [0, 1, 2, 3]);
         // One pixel short: three cells, one of them the "…"'s. No icon is drawn in part.
-        assert_eq!(shown_in(4, 191.0, &[0]), [0, 1]);
+        assert_eq!(shown_in(4, 191.0, CELL, &[0]), [0, 1]);
         // A shown view past them takes the last place.
-        assert_eq!(shown_in(11, 455.0, &[9]), [0, 1, 2, 3, 4, 5, 6, 9]);
-        assert_eq!(shown_in(11, 455.0, &[]), [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(shown_in(11, 455.0, CELL, &[9]), [0, 1, 2, 3, 4, 5, 6, 9]);
+        assert_eq!(shown_in(11, 455.0, CELL, &[]), [0, 1, 2, 3, 4, 5, 6, 7]);
         // Barely a cell: the shown one still, the "…" after it.
-        assert_eq!(shown_in(4, 50.0, &[3]), [3]);
-        assert!(shown_in(4, 0.0, &[]).is_empty());
+        assert_eq!(shown_in(4, 50.0, CELL, &[3]), [3]);
+        assert!(shown_in(4, 0.0, CELL, &[]).is_empty());
+        // The row at the top has cells of 32: five fit in 160, but six in 159 leave three and the "…".
+        assert_eq!(shown_in(5, 160.0, TOP_CELL, &[]), [0, 1, 2, 3, 4]);
+        assert_eq!(shown_in(6, 159.0, TOP_CELL, &[5]), [0, 1, 5]);
     }
 
     #[test]
