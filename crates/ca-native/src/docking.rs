@@ -1326,6 +1326,7 @@ fn open_window(ui: Ui, v: View) {
     if let Some(at) = place.and_then(|p| on_screen(p, &screens())) {
         config = config.position(at);
     }
+    let config = crate::window_icon::branded(config);
     floem::new_window(
         move |wid| {
             WINDOWS.with(|w| w.borrow_mut().insert(v, wid));

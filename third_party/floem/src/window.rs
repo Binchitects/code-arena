@@ -21,6 +21,8 @@ pub struct WindowConfig {
     pub(crate) transparent: bool,
     pub(crate) fullscreen: Option<Fullscreen>,
     pub(crate) window_icon: Option<Icon>,
+    // Code Arena: the application id (Wayland's app_id, X11's WM_CLASS).
+    pub(crate) app_id: Option<String>,
     pub(crate) title: String,
     pub(crate) enabled_buttons: WindowButtons,
     pub(crate) resizable: bool,
@@ -44,6 +46,7 @@ impl Default for WindowConfig {
             transparent: false,
             fullscreen: None,
             window_icon: None,
+            app_id: None,
             title: "Floem window".to_owned(),
             enabled_buttons: WindowButtons::all(),
             resizable: true,
@@ -142,6 +145,20 @@ impl WindowConfig {
     pub fn window_icon(mut self, window_icon: Icon) -> Self {
         self.window_icon = Some(window_icon);
         self
+    }
+
+    /// Code Arena: the application's id on Linux and the BSDs (Wayland's app_id, X11's WM_CLASS), which the desktop
+    /// finds the app's launcher and icon by. Other systems have none.
+    #[inline]
+    pub fn app_id(mut self, id: impl Into<String>) -> Self {
+        self.app_id = Some(id.into());
+        self
+    }
+
+    /// Code Arena: the id set with [`WindowConfig::app_id`], and whether an icon was set (the app's tests check
+    /// its own windows).
+    pub fn identity(&self) -> (Option<&str>, bool) {
+        (self.app_id.as_deref(), self.window_icon.is_some())
     }
 
     /// Sets the initial title of the window in the title bar.

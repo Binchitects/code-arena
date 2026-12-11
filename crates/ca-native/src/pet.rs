@@ -250,6 +250,7 @@ fn make(ui: Ui, send: &Send) {
         .undecorated(true)
         .resizable(false)
         .window_level(WindowLevel::AlwaysOnTop);
+    let config = crate::window_icon::branded(config);
     let send = send.clone();
     floem::new_window(
         move |wid| {

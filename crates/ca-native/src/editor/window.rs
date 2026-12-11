@@ -105,6 +105,7 @@ fn open(ui: Ui, id: u64) {
     let Some(send) = SEND.with(|s| s.borrow().clone()) else { return };
     let g = groups::groups(ui);
     let config = floem::window::WindowConfig::default().title("Code Arena").size((900.0, 640.0));
+    let config = crate::window_icon::branded(config);
     floem::new_window(
         move |wid| {
             WINDOWS.with(|w| w.borrow_mut().insert(id, wid));

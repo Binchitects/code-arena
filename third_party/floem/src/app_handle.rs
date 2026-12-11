@@ -291,6 +291,7 @@ impl ApplicationHandle {
             transparent,
             fullscreen,
             window_icon,
+            app_id,
             title,
             enabled_buttons,
             resizable,
@@ -304,6 +305,10 @@ impl ApplicationHandle {
         }: WindowConfig,
     ) {
         let logical_size = size.map(|size| LogicalSize::new(size.width, size.height));
+
+        // Code Arena: the taskbar's icon (Windows keeps it apart from the title bar's).
+        #[cfg(target_os = "windows")]
+        let taskbar_icon = window_icon.clone();
 
         let mut window_builder = floem_winit::window::WindowBuilder::new()
             .with_title(title)
@@ -347,6 +352,19 @@ impl ApplicationHandle {
             window_builder = window_builder.with_inner_size(logical_size);
         }
 
+        // Code Arena: the application id. The X11 call sets the one name Wayland reads too.
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        ))]
+        if let Some(id) = app_id {
+            use floem_winit::platform::x11::WindowBuilderExtX11;
+            window_builder = window_builder.with_name(id.clone(), id);
+        }
+
         // Code Arena: the window's least size.
         if let Some(min) = min_size {
             window_builder = window_builder.with_min_inner_size(LogicalSize::new(min.width, min.height));
@@ -360,6 +378,8 @@ impl ApplicationHandle {
         #[cfg(target_os = "windows")]
         {
             use floem_winit::platform::windows::WindowBuilderExtWindows;
+            // Code Arena: see above.
+            window_builder = window_builder.with_taskbar_icon(taskbar_icon);
             window_builder = window_builder.with_undecorated_shadow(undecorated_shadow);
         }
 

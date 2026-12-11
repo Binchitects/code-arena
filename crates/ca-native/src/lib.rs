@@ -117,6 +117,7 @@ mod trust;
 mod update;
 mod vm_login;
 mod widgets;
+mod window_icon;
 mod workbench;
 mod workbench_mode;
 mod workspaces;
@@ -174,7 +175,8 @@ pub fn launch(hub: Hub) {
 /// title bar. It is made no smaller than VS Code's (`WindowMinimumSize`, 400 x 270): the editor and the bars still
 /// fit there once the parts beside them are hidden for want of room (`docking::fit_soon`).
 fn window_config() -> WindowConfig {
-    WindowConfig::default().title("Code Arena").size((1280.0, 800.0)).min_size(MIN_WINDOW).undecorated(true)
+    let config = WindowConfig::default().title("Code Arena").size((1280.0, 800.0));
+    window_icon::branded(config.min_size(MIN_WINDOW).undecorated(true))
 }
 
 /// The least the main window may be made: VS Code's.

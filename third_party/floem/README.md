@@ -89,5 +89,8 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   `ViewId::tab_focusable()`, a view Tab reaches (and Enter and Space press, as any `keyboard_navigable` one) that a
   press of the pointer does not give the keys, and `asked_tab_focus()` for the app's tests. With
   `keyboard_navigable` a clicked button took the keys from the terminal, the tree or the box it sat in.
+- `src/window.rs`, `src/app_handle.rs`: `WindowConfig::app_id` (Wayland's app_id and X11's WM_CLASS, by winit's
+  `with_name`), `WindowConfig::identity` to read it back, and on Windows the window icon given to the taskbar too
+  (`with_taskbar_icon`), which Floem left at the system's default.
 
 Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the same.
