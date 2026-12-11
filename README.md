@@ -11,9 +11,29 @@ Linux, macOS and Windows, working with every Farzan Arena server from 8.0 on.
 ```bash
 code-arena login --url https://DOMAIN     # asks for your API key (Your account → API key)
 code-arena models                         # the models your key may use
-code-arena doctor                         # what this Arena has, feature by feature
+code-arena doctor                         # what this Arena has, and a check of this folder's skills and agents
 code-arena -p "list the TODOs in src/"    # answer once, and exit
 ```
+
+### Model routing
+
+The `agent.routes` setting says, for a kind of request, which model answers it, how much it thinks and which models
+are asked when it fails. In `settings.json`:
+
+```json
+{
+  "agent.routes": {
+    "followup": { "thinking": "off" },
+    "summary": { "model": "small", "fallback": ["big"] }
+  }
+}
+```
+
+The kinds are `turn`, `followup`, `wrapup`, `summary`, `second-reading`, `memory` and `commits`; `/route` shows and
+changes them for one session (`/route followup thinking=off`, `/route off`). On Arena's gateway `thinking: off` keeps
+the server's prompt cache. Any other level that differs from the session's changes what the model's template is told,
+so the server reads the whole prompt again. A sub-agent whose definition names a model keeps it over a `turn` or
+`followup` route.
 
 ## Benchmarks
 

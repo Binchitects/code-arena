@@ -15,18 +15,31 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v1.4.0 (not released)
+
+### :bug: Bugs fixed
+
+- Model routing: a route is now applied where the request is built, so Skip thinking and the fallback for an engine that ignores the thinking budget are no longer undone by a route that names a thinking level.
+- A route with `thinking=off` now turns thinking off on Arena's gateway in the way that keeps the server's prompt cache (`thinking_budget_tokens: 0`), not with the template's switch. A level other than the session's still changes the template's switches, so the server reads the whole prompt again; `/route` and the setting now say so. The 17 s to 11 s of 1.3.0 was measured with the old way and has not been measured again.
+- The next model of a fallback list is asked only when nothing of an answer has been shown. What counts as the model's failure now goes by the HTTP status: an unknown model (404, or a refusal of a model the server does not list) is followed by the next one, a rate limit (429) is not.
+- A window too small for a route's model is asked of the model the request would have had, and no longer shrinks the session's window.
+- A model named in a sub-agent's definition wins over a `turn` or `followup` route.
+- A change of `agent.routes` takes effect in a running session, and routes that do not hold are listed among the settings' problems.
+- `doctor` checks the folder it is asked about (`-C`, or the folder open in the IDE) and its repository's root; measures the instruction files the session actually reads, one by one and all together; reads `agents/` and `commands/` with their subfolders; reports a sub-agent name taken twice and a sub-agent whose tools do not exist; and no longer calls an error a skill that overrides a built-in or Arena one, or a name with capitals.
+- `description: >` and `description: |` blocks, and values continued on indented lines, are read in the front matter of skills, sub-agents and commands, instead of the model being shown `>` or `|`.
+
 ## v1.3.0 (2026-12-10)
 
 A model router that can turn thinking off for the steps that do not need it, a check of a folder's skills and agents, a smoother streamed answer in the web chat, and a revised look in the web page, the native window and the terminal.
 
 ### :rocket: Epics and highlights
 
-- **Model routing.** The new `agent.routes` setting says, for a kind of request, which model answers it, how much it thinks and which models are asked when it fails. The kinds are `turn` (a step's first request), `followup` (a step after tool results), `wrapup`, `summary`, `second-reading`, `memory` and `commits`. A kind with no route is asked as before, so nothing changes until you write one. `/route` shows and changes them for one session (`/route followup thinking=off`, `/route summary model=small fallback=big`, `/route off`). A failure that is the model's (not there, the server away, a stall) is followed by the next model of the fallback list; a bad key, a window that is too small or a limit is not asked again of another model. On the measured server (Qwen3-4B, a six-file read turn, five runs each) a `followup` route with thinking off took the median from 17 s to 11 s: the first step of a turn still thinks. The IDE page lists `/route` but does not run it yet.
+- **Model routing.** The new `agent.routes` setting says, for a kind of request, which model answers it, how much it thinks and which models are asked when it fails. The kinds are `turn` (a step's first request), `followup` (a step after tool results), `wrapup`, `summary`, `second-reading`, `memory` and `commits`. A kind with no route is asked as before, so nothing changes until you write one. `/route` shows and changes them for one session (`/route followup thinking=off`, `/route summary model=small fallback=big`, `/route off`). A failure that is the model's (the server away, a stall) is followed by the next model of the fallback list; a bad key or a window that is too small is not asked again of another model. (In 1.3.0 a provider's unknown model, a 404, was not followed by the fallback, a rate limit still there after the tries was, and a stall after part of an answer appended the next model's answer to it: see 1.4.0.) On the measured server (Qwen3-4B, a six-file read turn, five runs each) a `followup` route with thinking off took the median from 17 s to 11 s: the first step of a turn still thinks. `/route` works in the IDE too.
 - **A new look.** The web page has a design layer (tokens, hover, press and focus states, motion that respects reduced-motion, lifted overlays, a segmented mode switch), the native window has its own look (`widgets/look.rs`), and the terminal chat has an accent colour. The native window has not been seen on a screen by the people who changed it.
 
 ### :sparkles: New features & Enhancements
 
-- `code-arena doctor` checks the folder's skills, sub-agents, commands and instruction files the way the loader reads them, and says what the loader would drop without a word: a skill with no description, a name already taken, a file past 200 kB, a sub-agent that is never chosen. It also measures the characters that are in every request and warns past 6,000 (after harness2's validator, Google Research).
+- `code-arena doctor` checks the current folder's skills, sub-agents, commands and instruction files, and says what the loader would drop without a word: a skill with no description, a skill name already taken, a file past 200 kB, a sub-agent that is never chosen. It also measures the characters of each part and warns past 6,000 (after harness2's validator, Google Research). In 1.3.0 it did not read them quite as the loader does: see 1.4.0.
 - The web chat joins the words of a streamed answer into one update per frame. On the local server the page made 0.19 DOM updates per answer character, against 0.43 before (two different answers: an indication, not a controlled test). The terminal and the native window already did not need it.
 - `crates/ca-agent/tests/speed.rs` times the agent loop with a model that answers at once: about 1 ms a request, flat as the history grows to 120 steps.
 
