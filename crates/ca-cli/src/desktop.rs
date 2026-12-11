@@ -322,6 +322,12 @@ pub fn linux_uninstall(ide: &Path, p: &Places) -> anyhow::Result<Vec<String>> {
 }
 
 /// The macOS app's folder.
+/// What the launcher does first: an app started from the Finder or the Dock has only `/usr/bin:/bin:/usr/sbin:/sbin`,
+/// so the agent's shell would not find cargo, node or a Homebrew tool. This is the system's own list of paths
+/// (`path_helper`) and the places tools usually are, after what is there.
+const MAC_PATH: &str = "eval \"$(/usr/libexec/path_helper -s 2>/dev/null)\"\n\
+PATH=\"$PATH:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:$HOME/.cargo/bin:$HOME/.local/bin\"\nexport PATH\n";
+
 fn mac_app(p: &Places) -> PathBuf {
     p.apps.join("Code Arena.app")
 }
@@ -335,8 +341,10 @@ pub fn mac_files(ide: &Path, p: &Places) -> [DesktopFile; 3] {
         &format!("\n<!-- {MADE_BY} -->\n"),
         1,
     );
-    let launcher =
-        format!("#!/bin/sh\n# {MADE_BY}\ncd \"$HOME\" 2>/dev/null\nexec {} \"$@\"\n", sh_quote(&ide.to_string_lossy()));
+    let launcher = format!(
+        "#!/bin/sh\n# {MADE_BY}\n{MAC_PATH}cd \"$HOME\" 2>/dev/null\nexec {} \"$@\"\n",
+        sh_quote(&ide.to_string_lossy())
+    );
     [
         DesktopFile { path: contents.join("Info.plist"), bytes: plist.into_bytes(), exec: false },
         DesktopFile { path: contents.join("Resources/code-arena.icns"), bytes: ICON_ICNS.to_vec(), exec: false },
@@ -598,6 +606,11 @@ mod tests {
         let launcher = app.join("Contents/MacOS/code-arena-launcher");
         let script = std::fs::read_to_string(&launcher).expect("launcher");
         assert!(script.ends_with(&format!("cd \"$HOME\" 2>/dev/null\nexec '{}' \"$@\"\n", ide.display())), "{script}");
+        assert!(
+            script.contains("path_helper") && script.contains("/opt/homebrew/bin") && script.contains(".cargo/bin"),
+            "{script}"
+        );
+        assert!(plist.contains("LSArchitecturePriority") && plist.find("arm64") < plist.find("x86_64"), "{plist}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

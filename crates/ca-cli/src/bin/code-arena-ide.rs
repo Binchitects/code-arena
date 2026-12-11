@@ -146,7 +146,8 @@ fn show(text: &str) {
     ca_pty::message_box(TITLE, text);
     #[cfg(not(windows))]
     {
-        let boxes: [(&str, Vec<&str>); 2] = [
+        let boxes: [(&str, Vec<&str>); 3] = [
+            ("osascript", osascript_args(text)),
             ("zenity", vec!["--error", "--no-markup", "--title", TITLE, "--text", text]),
             ("kdialog", vec!["--title", TITLE, "--error", text]),
         ];
@@ -164,9 +165,32 @@ fn show(text: &str) {
     }
 }
 
+/// The arguments that make macOS's `osascript` show an alert: the title and text are passed as arguments, not
+/// put in the script, so no quote in the text can end it.
+#[cfg_attr(windows, allow(dead_code))]
+fn osascript_args(text: &str) -> Vec<&str> {
+    vec![
+        "-e",
+        "on run argv",
+        "-e",
+        "display alert (item 1 of argv) message (item 2 of argv) as critical",
+        "-e",
+        "end run",
+        TITLE,
+        text,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_alert_on_macos_takes_the_text_as_an_argument() {
+        let a = osascript_args("it's \"bad\"");
+        assert_eq!(a[a.len() - 2..], [TITLE, "it's \"bad\""]);
+        assert!(a.iter().filter(|s| s.contains("display alert")).all(|s| !s.contains("bad")));
+    }
 
     #[test]
     fn the_message_has_the_last_lines_without_their_colours() {

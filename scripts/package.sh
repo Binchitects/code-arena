@@ -31,7 +31,11 @@ case $rid in
     cp "$root/assets/icon/code-arena.icns" "$app/Resources/"
     cat > "$app/MacOS/code-arena-launcher" <<'SH'
 #!/bin/sh
-# Starts the code-arena-ide beside this app, in the home folder.
+# Starts the code-arena-ide beside this app, in the home folder. An app from the Finder has only the system's
+# short PATH, so the agent would not find cargo, node or a Homebrew tool: the system's own list and the usual places.
+eval "$(/usr/libexec/path_helper -s 2>/dev/null)"
+PATH="$PATH:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:$HOME/.cargo/bin:$HOME/.local/bin"
+export PATH
 here=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$HOME" 2>/dev/null
 [ -x "$here/code-arena-ide" ] && exec "$here/code-arena-ide" "$@"
