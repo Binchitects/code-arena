@@ -476,7 +476,7 @@ pub static ROUTES: Setting = Setting {
     key: "agent.routes",
     kind: Kind::Object,
     default: "{}",
-    description: "Which model answers a kind of request, how much it thinks, and what is asked when it fails: {\"followup\": {\"thinking\": \"off\"}, \"summary\": {\"model\": \"small\", \"thinking\": \"off\", \"fallback\": [\"big\"]}}. The kinds: turn (a step's first request), followup (a step after tool results), wrapup, summary, second-reading, memory, commits. A kind with no route is asked as the session has it. A thinking level other than the session's changes what the model's template is told, so the server reads the whole prompt again; \"off\" does not, on Arena's gateway. /route shows and changes them for one session.",
+    description: "Which model answers a kind of request, how much it thinks, and what is asked when it fails: {\"followup\": {\"thinking\": \"off\"}, \"summary\": {\"model\": \"small\", \"thinking\": \"off\", \"fallback\": [\"big\"]}}. The kinds: turn (a step's first request), followup (a step after tool results), wrapup, summary, second-reading, memory, commits. A kind with no route is asked as the session has it. A thinking level other than the session's changes what the model's template is told, so the server reads the whole prompt again; \"off\" is expected not to, on Arena's gateway (the same request shape as the 1.2 skip-thinking path; not measured live in 1.4.0). /route shows and changes them for one session.",
     scope: Scope::User,
     env: None,
     section: "Agent",

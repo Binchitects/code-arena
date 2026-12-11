@@ -30,8 +30,9 @@ are asked when it fails. In `settings.json`:
 ```
 
 The kinds are `turn`, `followup`, `wrapup`, `summary`, `second-reading`, `memory` and `commits`; `/route` shows and
-changes them for one session (`/route followup thinking=off`, `/route off`). On Arena's gateway `thinking: off` keeps
-the server's prompt cache. Any other level that differs from the session's changes what the model's template is told,
+changes them for one session (`/route followup thinking=off`, `/route off`). On Arena's gateway `thinking: off` uses the
+same request shape as the 1.2 "skip thinking" path, so the server's prompt cache is expected to be kept (not measured
+live in 1.4.0). Any other level that differs from the session's changes what the model's template is told,
 so the server reads the whole prompt again. A sub-agent whose definition names a model keeps it over a `turn` or
 `followup` route.
 

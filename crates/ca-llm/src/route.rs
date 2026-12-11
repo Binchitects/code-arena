@@ -223,7 +223,7 @@ pub fn command(rest: &str) -> Result<Change, String> {
 }
 
 /// What a route's own thinking level costs, as `/route` and the settings say it.
-pub const REREAD_NOTE: &str = "A thinking level other than the session's changes what the model's template is told, so the server reads the whole prompt again (off does not, on Arena's gateway).";
+pub const REREAD_NOTE: &str = "A thinking level other than the session's changes what the model's template is told, so the server reads the whole prompt again (off is expected not to, on Arena's gateway: the same request shape as the 1.2 skip-thinking path, not measured live in 1.4.0).";
 
 /// The routes as lines, with the kinds that have none said once. `session` is the session's thinking: where a route
 /// names another level, what that costs is said under them.
