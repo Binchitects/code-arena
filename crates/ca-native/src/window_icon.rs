@@ -25,7 +25,7 @@ fn decoded() -> Option<(Vec<u8>, u32, u32)> {
 
 /// A window's config with the app's icon and id: every window is made through this.
 pub fn branded(config: WindowConfig) -> WindowConfig {
-    let config = config.app_id(APP_ID);
+    let config = config.app_id(APP_ID).dock_icon(PNG);
     match ICON.clone() {
         Some(icon) => config.window_icon(icon),
         None => config,
@@ -69,6 +69,7 @@ mod tests {
         assert_eq!((width, height, rgba.len()), (256, 256, 256 * 256 * 4));
         assert_eq!(branded(WindowConfig::default()).identity(), (Some("code-arena"), true));
         assert_eq!(crate::window_config().identity(), (Some("code-arena"), true));
+        assert!(crate::window_config().has_dock_icon());
     }
 
     #[test]

@@ -92,5 +92,9 @@ and two thirds of one once the Search view's box had been shown; now it uses non
 - `src/window.rs`, `src/app_handle.rs`: `WindowConfig::app_id` (Wayland's app_id and X11's WM_CLASS, by winit's
   `with_name`), `WindowConfig::identity` to read it back, and on Windows the window icon given to the taskbar too
   (`with_taskbar_icon`), which Floem left at the system's default.
+- `src/dock_icon.rs`, `src/window.rs`, `src/app_handle.rs`, `src/lib.rs`, `Cargo.toml`: `WindowConfig::dock_icon`
+  (and `has_dock_icon` to read it back), a PNG set as the program's picture in the macOS Dock
+  (`setApplicationIconImage:`, by `objc2` 0.4.1, which floem-winit already uses) once the first window is made.
+  winit's window icon does nothing on macOS.
 
 Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the same.

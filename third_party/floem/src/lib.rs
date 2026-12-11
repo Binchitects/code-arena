@@ -182,6 +182,9 @@ mod app;
 mod app_handle;
 pub(crate) mod app_state;
 mod clipboard;
+// Code Arena: the macOS Dock's picture.
+#[cfg(target_os = "macos")]
+mod dock_icon;
 pub mod context;
 pub mod dropped_file;
 pub mod easing;

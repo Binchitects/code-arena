@@ -23,6 +23,8 @@ pub struct WindowConfig {
     pub(crate) window_icon: Option<Icon>,
     // Code Arena: the application id (Wayland's app_id, X11's WM_CLASS).
     pub(crate) app_id: Option<String>,
+    // Code Arena: the macOS Dock's picture, a PNG file's bytes.
+    pub(crate) dock_icon: Option<&'static [u8]>,
     pub(crate) title: String,
     pub(crate) enabled_buttons: WindowButtons,
     pub(crate) resizable: bool,
@@ -47,6 +49,7 @@ impl Default for WindowConfig {
             fullscreen: None,
             window_icon: None,
             app_id: None,
+            dock_icon: None,
             title: "Floem window".to_owned(),
             enabled_buttons: WindowButtons::all(),
             resizable: true,
@@ -153,6 +156,18 @@ impl WindowConfig {
     pub fn app_id(mut self, id: impl Into<String>) -> Self {
         self.app_id = Some(id.into());
         self
+    }
+
+    /// Code Arena: the running program's picture in the macOS Dock, a PNG file's bytes. Other systems ignore it.
+    #[inline]
+    pub fn dock_icon(mut self, png: &'static [u8]) -> Self {
+        self.dock_icon = Some(png);
+        self
+    }
+
+    /// Code Arena: whether [`WindowConfig::dock_icon`] was given.
+    pub fn has_dock_icon(&self) -> bool {
+        self.dock_icon.is_some()
     }
 
     /// Code Arena: the id set with [`WindowConfig::app_id`], and whether an icon was set (the app's tests check

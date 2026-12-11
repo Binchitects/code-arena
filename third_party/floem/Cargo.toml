@@ -215,5 +215,9 @@ version = "0.4"
 [target.'cfg(target_arch = "wasm32")'.dependencies.web-time]
 version = "1"
 
+# Code Arena: for the Dock's picture (src/dock_icon.rs); the version floem-winit uses.
+[target.'cfg(target_os = "macos")'.dependencies.objc2]
+version = "0.4.1"
+
 [target.'cfg(target_os = "windows")'.dependencies.clipboard-win]
 version = "3.1.1"

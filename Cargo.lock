@@ -1598,6 +1598,7 @@ dependencies = [
  "image",
  "indexmap",
  "lapce-xi-rope",
+ "objc2 0.4.1",
  "parking_lot",
  "peniko",
  "raw-window-handle 0.6.2",

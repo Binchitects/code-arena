@@ -19,7 +19,7 @@ Sections used:
 
 ### :sparkles: New features & Enhancements
 
-- **Code Arena has its icon where the system shows programs.** On Windows `code-arena.exe` and `code-arena-ide.exe` carry it. On Linux a program file cannot carry one, so `code-arena install` puts it in your icon theme and the menu entries use it. On macOS the package holds `Code Arena.app`, and `code-arena install` makes one in `~/Applications`. The IDE's browser page has it as its tab's icon.
+- **Code Arena has its icon where the system shows programs.** On Windows `code-arena.exe` and `code-arena-ide.exe` carry it. On Linux a program file cannot carry one, so `code-arena install` puts it in your icon theme and the menu entries use it. On macOS the package holds `Code Arena.app`, and `code-arena install` makes one in `~/Applications`. The IDE's browser page has it as its tab's icon. On macOS the running window also sets it in the Dock (not yet seen on a Mac).
 - **After a self-update from 1.3**, run `code-arena install` again: Linux and macOS get the icon from it, and on Windows the shortcuts and Explorer's menu item take it from `code-arena.exe` (the update replaces that program only, so `code-arena-ide.exe` stays without one).
 
 ### :bug: Bugs fixed

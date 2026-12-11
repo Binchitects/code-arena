@@ -292,6 +292,7 @@ impl ApplicationHandle {
             fullscreen,
             window_icon,
             app_id,
+            dock_icon,
             title,
             enabled_buttons,
             resizable,
@@ -449,6 +450,12 @@ impl ApplicationHandle {
         let Ok(window) = window_builder.build(event_loop) else {
             return;
         };
+        // Code Arena: the Dock's picture, set by the first window that has one.
+        #[cfg(target_os = "macos")]
+        if let Some(png) = dock_icon {
+            static SET: std::sync::Once = std::sync::Once::new();
+            SET.call_once(|| crate::dock_icon::set(png));
+        }
         // Code Arena: a position is where the window's frame goes on every system, as `outer_position` reads it
         // back. winit puts the content there on macOS (and the frame there elsewhere), so a window opened again
         // where it was read rose by its title bar each time.
