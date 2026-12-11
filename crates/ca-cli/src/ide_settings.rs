@@ -80,6 +80,26 @@ pub fn language_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || "+-_#.".contains(c))
 }
 
+/// What was not taken: the files' own problems, and routes that do not hold (they are read as a whole, where the
+/// models are asked).
+fn problems(s: &Settings) -> Vec<Value> {
+    let mut all: Vec<Value> = s
+        .problems
+        .iter()
+        .chain(&s.ide_problems)
+        .map(|p| json!({"key": p.key, "file": person_path(&p.file), "error": p.message}))
+        .collect();
+    let (value, source) = s.resolve(&schema::ROUTES);
+    if let Err(error) = ca_llm::route::Router::parse(&value) {
+        let file = match source {
+            Source::User(f) | Source::Project(f) => person_path(&f),
+            _ => String::new(),
+        };
+        all.push(json!({"key": schema::ROUTES.key, "file": file, "error": error}));
+    }
+    all
+}
+
 /// The `settings` message: what the window's parts read their settings from.
 ///
 /// - `values`: every setting's value in force, by its key. The agent's own settings that are objects (the MCP
@@ -108,12 +128,7 @@ pub fn message(s: &Settings, files: &Files) -> Value {
     }
     let by_lang: Map<String, Value> =
         s.languages().into_iter().map(|id| (id.clone(), Value::Object(s.language_values(&id)))).collect();
-    let problems: Vec<Value> = s
-        .problems
-        .iter()
-        .chain(&s.ide_problems)
-        .map(|p| json!({"key": p.key, "file": person_path(&p.file), "error": p.message}))
-        .collect();
+    let problems = problems(s);
     json!({
         "type": "settings",
         "values": values,
@@ -209,12 +224,7 @@ pub fn schema_message(s: &Settings, files: &Files, edition: ca_settings::Edition
             "locked": crate::edition::setting_locked(edition, setting.key),
         }));
     }
-    let problems: Vec<Value> = s
-        .problems
-        .iter()
-        .chain(&s.ide_problems)
-        .map(|p| json!({"key": p.key, "file": person_path(&p.file), "error": p.message}))
-        .collect();
+    let problems = problems(s);
     let unknown: Map<String, Value> =
         LAYERS.iter().map(|(layer, name)| (name.to_string(), json!(s.unknown(*layer)))).collect();
     json!({

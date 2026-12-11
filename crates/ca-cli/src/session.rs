@@ -542,6 +542,19 @@ pub fn settings_changed(
     if let Some(s) = sandbox_changed(p, app, before) {
         said.push(s);
     }
+    if changed(&schema::ROUTES) {
+        // As at a session's start: routes that do not hold are none, and why is said.
+        let router = ca_llm::route::Router::parse(&now.value(&schema::ROUTES)).unwrap_or_else(|e| {
+            said.push(format!("{e}: no routes used."));
+            Default::default()
+        });
+        if let Ok(mut c) = p.crew.lock()
+            && let Some(c) = c.as_mut()
+        {
+            c.gateway.router = router.clone();
+        }
+        p.agent.gateway.router = router;
+    }
     let browser =
         [&schema::BROWSER_ENABLED, &schema::BROWSER_EXECUTABLE, &schema::BROWSER_HEADLESS, &schema::BROWSER_ARGS];
     if browser.into_iter().any(changed) {

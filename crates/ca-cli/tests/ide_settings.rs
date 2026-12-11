@@ -264,3 +264,37 @@ async fn a_settings_file_changed_while_a_turn_runs_is_said_at_once_and_is_the_se
     say(page, json!({"type": "state"})).await;
     assert_eq!(until(page, |v| v["type"] == "state").await["theme"], "Light Modern");
 }
+
+#[tokio::test]
+async fn routes_that_do_not_hold_are_a_problem_the_window_shows_and_the_session_takes_them_when_they_do() {
+    let gateway = wiremock::MockServer::start().await;
+    let home = tempfile::tempdir().expect("home");
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).expect("config");
+    let mine = |routes: &str| {
+        format!(
+            "{{\"mcp.arenaTools\": false, \"mcp.coreIntelTools\": false, \"arena.syncChats\": false, \"agent.routes\": {routes}}}"
+        )
+    };
+    std::fs::write(config.join("settings.json"), mine("{\"sumary\": {\"thinking\": \"off\"}}")).expect("settings");
+    std::fs::write(config.join("credentials.json"), "{}").expect("credentials");
+    let folder = tempfile::tempdir().expect("folder");
+    let (_child, mut page) = ide(home.path(), folder.path(), &gateway.uri()).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+    let settings = |v: &Value| v["type"] == "settings";
+    say(page, json!({"type": "settings"})).await;
+    let s = until(page, settings).await;
+    assert_eq!(s["problems"][0]["key"], "agent.routes", "{s}");
+    assert!(s["problems"][0]["error"].as_str().is_some_and(|e| e.contains("sumary")), "{s}");
+
+    let good = mine("{\"followup\": {\"thinking\": \"off\"}}");
+    say(page, json!({"type": "save_user", "name": "settings.json", "text": good})).await;
+    assert_eq!(until(page, settings).await["problems"], json!([]));
+    say(page, json!({"type": "send", "text": "/route"})).await;
+    until(page, |v| v["type"] == "notice" && v["text"] == "followup: thinking off").await;
+    // And `/route` changes them here too.
+    say(page, json!({"type": "send", "text": "/route summary model=small"})).await;
+    until(page, |v| v["type"] == "notice" && v["text"].as_str().is_some_and(|t| t.contains("summary: model small")))
+        .await;
+}

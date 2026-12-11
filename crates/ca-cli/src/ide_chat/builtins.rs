@@ -513,6 +513,7 @@ mod tests {
         assert_eq!(route("/rewind all"), Route::Text, "the terminal lists the questions");
         assert_eq!(route("/compact"), Route::Post(json!({"type": "compact"})));
         assert_eq!(route("/model qwen"), Route::Text);
+        assert_eq!(route("/route followup thinking=off"), Route::Text);
         assert_eq!(route("/review the parser"), Route::Review("the parser".into()));
         assert!(review_prompt("the parser").ends_with("Look especially at: the parser"));
         assert_eq!(ui_action("goal", "x"), json!({"type": "ui_action", "open": "goal", "text": "x"}));
