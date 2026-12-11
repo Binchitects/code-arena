@@ -1,19 +1,26 @@
 #!/bin/sh
-# usage (from the v14 worktree, release binary built): sh retake.sh dark|light|gpu-dark
-# Writes target/ui/v13/<theme>-NN-*.png and copies them next to this script.
+# Takes the same 20 pictures of the window in one theme, to compare a change of look with the build before it.
+#
+#   sh scripts/ui/shots.sh dark|light|gpu-dark|gpu-light [FOLDER]
+#
+# Run from the checkout's root with the release build made (target/release/code-arena; UI_BIN names another).
+# The pictures are FOLDER/<theme>-NN-name.png; FOLDER is inside this checkout (the container sees only that),
+# target/ui/shots unless given. gpu-* draws with the GPU renderer on a software GPU. See scripts/ui-test.sh.
 set -eu
-p=$1
-out=$(cd "$(dirname "$0")" && pwd)
+p=${1:-}
+out=${2:-target/ui/shots}
+case $p in dark | light | gpu-dark | gpu-light) ;; *) sed -n '2,8p' "$0"; exit 2 ;; esac
+case $out in /* | *..*) echo "the folder is a path inside this checkout: $out" >&2; exit 2 ;; esac
 u=scripts/ui-test.sh
-export UI_BIN=target/release/code-arena UI_MEMORY=6g
+export UI_BIN="${UI_BIN:-target/release/code-arena}" UI_MEMORY="${UI_MEMORY:-6g}"
 case $p in gpu-*) export UI_GPU=1 ;; esac
-mkdir -p target/ui/v13
+mkdir -p "$out"
 $u start
 case $p in *light)
   $u sh 'printf "%s\n" "{\"arena.syncChats\":false,\"mcp.arenaTools\":false,\"mcp.coreIntelTools\":false,\"workbench.colorTheme\":\"Code Arena Light\",\"window.autoDetectColorScheme\":false}" >/tmp/home/config/settings.json'
   $u restart ;;
 esac
-s() { sleep 0.8; $u shot "target/ui/v13/$p-$1.png" >/dev/null; cp "target/ui/v13/$p-$1.png" "$out/"; }
+s() { sleep 0.8; $u shot "$out/$p-$1.png" >/dev/null; }
 k() { $u key "$@"; sleep 0.4; }
 t() { $u type "$1"; sleep 0.5; }
 s 01-welcome
