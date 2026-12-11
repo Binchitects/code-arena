@@ -15,7 +15,7 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
-## v1.3.0 (unreleased)
+## v1.3.0 (2026-12-10)
 
 A model router that can turn thinking off for the steps that do not need it, a check of a folder's skills and agents, a smoother streamed answer in the web chat, and a revised look in the web page, the native window and the terminal.
 
