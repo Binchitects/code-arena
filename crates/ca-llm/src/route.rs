@@ -7,6 +7,9 @@
 //! the first fails (the gateway away, the model not there, a stall). A kind with no route is asked as the session
 //! has it, so nothing changes until someone writes a route.
 //!
+//! A route is resolved where the request is built ([`Router::resolve`]), so that what the caller decides after it (a
+//! skip of the thinking, the room an answer is given) goes by what is sent. The gateway only asks the fallback.
+//!
 //! Routes come from the `agent.routes` setting and are changed for one session with `/route`.
 
 use std::collections::BTreeMap;
@@ -108,6 +111,27 @@ impl Router {
         }
     }
 
+    /// The route of a request put on it where it is built: its model (the one it had is kept in `routed_from`) and
+    /// its fallback. The thinking the route names is returned for the caller to put on its own way.
+    pub fn resolve(&self, request: &mut Request) -> Option<Thinking> {
+        let route = self.for_request(request)?;
+        if let Some(m) = route.model.as_ref().filter(|m| **m != request.model) {
+            request.routed_from = Some(std::mem::replace(&mut request.model, m.clone()));
+        }
+        request.fallback.clone_from(&route.fallback);
+        route.thinking.clone()
+    }
+
+    /// The routes of these kinds without their model: for an agent whose model was chosen for it.
+    pub fn keep_model(&mut self, kinds: &[&str]) {
+        for k in kinds {
+            if let Some(r) = self.routes.get(*k) {
+                let r = Route { model: None, ..r.clone() };
+                self.set(k, Some(r));
+            }
+        }
+    }
+
     /// Every route, by kind.
     pub fn all(&self) -> impl Iterator<Item = (&str, &Route)> {
         self.routes.iter().map(|(k, r)| (k.as_str(), r))
@@ -198,8 +222,12 @@ pub fn command(rest: &str) -> Result<Change, String> {
     }
 }
 
-/// The routes as lines, with the kinds that have none said once.
-pub fn show(router: &Router) -> String {
+/// What a route's own thinking level costs, as `/route` and the settings say it.
+pub const REREAD_NOTE: &str = "A thinking level other than the session's changes what the model's template is told, so the server reads the whole prompt again (off does not, on Arena's gateway).";
+
+/// The routes as lines, with the kinds that have none said once. `session` is the session's thinking: where a route
+/// names another level, what that costs is said under them.
+pub fn show(router: &Router, session: &Thinking) -> String {
     if router.is_empty() {
         let kinds: Vec<&str> = KINDS.iter().map(|(k, _)| *k).collect();
         return format!(
@@ -207,7 +235,15 @@ pub fn show(router: &Router) -> String {
             kinds.join(", ")
         );
     }
-    router.all().map(|(k, r)| format!("{k}: {}", r.describe())).collect::<Vec<_>>().join("\n")
+    let mut lines: Vec<String> = router.all().map(|(k, r)| format!("{k}: {}", r.describe())).collect();
+    // The kinds that ask the session's own conversation: the others send a prompt of their own.
+    let rereads = ["turn", "followup", "wrapup", "summary"]
+        .iter()
+        .any(|k| router.get(k).and_then(|r| r.thinking.as_ref()).is_some_and(|t| *t != Thinking::Off && t != session));
+    if rereads {
+        lines.push(REREAD_NOTE.to_string());
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -284,9 +320,32 @@ mod tests {
         assert!(command("sumary off").expect_err("a wrong route").contains("no kind"));
         assert!(command("summary").expect_err("a wrong route").contains("needs"));
         assert!(command("summary model=").expect_err("a wrong route").contains("say model="));
-        assert!(show(&Router::default()).starts_with("No routes"));
+        assert!(show(&Router::default(), &Thinking::Default).starts_with("No routes"));
         let mut r = Router::default();
         r.set("memory", Some(Route { thinking: Some(Thinking::Off), ..Default::default() }));
-        assert_eq!(show(&r), "memory: thinking off");
+        assert_eq!(show(&r, &Thinking::Default), "memory: thinking off");
+    }
+
+    #[test]
+    fn a_level_other_than_the_sessions_says_that_the_prompt_is_read_again() {
+        let r = Router::parse(&json!({"followup": {"thinking": "high"}})).expect("parses");
+        assert!(show(&r, &Thinking::Default).contains("reads the whole prompt again"));
+        assert_eq!(show(&r, &Thinking::parse("high")), "followup: thinking high");
+        let off = Router::parse(&json!({"followup": {"thinking": "off"}})).expect("parses");
+        assert_eq!(show(&off, &Thinking::Default), "followup: thinking off");
+    }
+
+    #[test]
+    fn resolving_puts_the_model_and_the_fallback_on_and_hands_the_thinking_back() {
+        let mut router =
+            Router::parse(&json!({"summary": {"model": "small", "thinking": "off", "fallback": ["a"]}})).expect("ok");
+        let mut ask = Request { model: "mine".into(), ..req("summary", false) };
+        assert_eq!(router.resolve(&mut ask), Some(Thinking::Off));
+        assert_eq!((ask.model.as_str(), ask.routed_from.as_deref()), ("small", Some("mine")));
+        assert_eq!((ask.fallback, ask.thinking), (vec!["a".to_string()], Thinking::Default));
+        router.keep_model(&["summary", "turn"]);
+        let mut ask = Request { model: "mine".into(), ..req("summary", false) };
+        router.resolve(&mut ask);
+        assert_eq!((ask.model.as_str(), ask.routed_from), ("mine", None));
     }
 }

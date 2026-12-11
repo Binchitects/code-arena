@@ -302,42 +302,72 @@ impl Gateway {
     /// pass (400, 401, 403, 404, the window's) is not. A gateway that is away (a refused connection, 502, 503, 504)
     /// is tried past the tries until `outage_wait` is up.
     ///
-    /// The router (`self.router`) is applied first: the model and the thinking its route names for this kind of
-    /// request, and where the model fails before anything was shown (it is not there, the gateway is away past the
-    /// tries, a refusal that is the model's), the route's fallback models in turn. A refusal that is the person's (a
-    /// bad key, the window's, a limit) is not tried on another model: it would be refused again.
+    /// Where such a failure is one another model may not share (the model is not there, its server is away past the
+    /// tries, it stalled) and nothing of an answer was shown, the request's fallback models are asked in turn. A
+    /// refusal that is the person's or the request's (a bad key, a limit, a safeguard) would come again, and is not.
+    /// A window too small for it is passed on only from a model that is not the request's own, which is then asked.
+    ///
+    /// The router (`self.router`) is not applied here: whoever builds a request resolves it (`Router::resolve`).
     pub async fn complete(&self, request: &Request, sink: &mut dyn Sink) -> Result<Completion, LlmError> {
-        let Some(route) = self.router.for_request(request) else {
-            return self.complete_one(request, sink).await;
-        };
-        let mut routed = request.clone();
-        if let Some(m) = &route.model {
-            routed.model = m.clone();
+        if request.fallback.is_empty() && request.routed_from.is_none() {
+            return self.complete_one(request, sink).await.map_err(|f| f.error);
         }
-        if let Some(t) = &route.thinking {
-            routed.thinking = t.clone();
-            routed.zero_thinking_budget = false;
-        }
-        let mut chain = vec![routed.model.clone()];
-        chain.extend(route.fallback.iter().cloned());
+        let own = request.routed_from.as_ref().unwrap_or(&request.model);
+        let mut chain = vec![request.model.clone()];
         chain.extend(request.fallback.iter().cloned());
-        let mut last = None;
-        for (i, model) in chain.iter().enumerate() {
-            routed.model = model.clone();
-            match self.complete_one(&routed, sink).await {
-                Ok(c) => return Ok(c),
-                Err(e) if i + 1 < chain.len() && takes_another_model(&e) => {
-                    sink.notice(&format!("{model} failed ({e}): asking {} instead.", chain[i + 1]));
-                    last = Some(e);
-                }
-                Err(e) => return Err(e),
+        let mut asked = request.clone();
+        let mut at = 0;
+        loop {
+            let model = chain[at].clone();
+            asked.model.clone_from(&model);
+            // No budget field goes to a provider: its model's thinking is switched off instead.
+            if request.zero_thinking_budget {
+                asked.zero_thinking_budget = self.thinking_off_works(&model);
+                asked.thinking = if asked.zero_thinking_budget { request.thinking.clone() } else { Thinking::Off };
             }
+            let mut watched = Shown { sink: &mut *sink, any: false };
+            let mut failed = match self.complete_one(&asked, &mut watched).await {
+                Ok(c) => return Ok(c),
+                Err(f) => f,
+            };
+            let shown = watched.any;
+            let other = model != *own;
+            let next = if let LlmError::ContextOverflow { overflow, .. } = &mut failed.error {
+                overflow.other_model = other;
+                // The shared cache full is a wait, not a window: the caller asks again.
+                let on = other && !overflow.shared_cache;
+                if on && at + 1 == chain.len() && !chain.contains(own) {
+                    chain.push(own.clone());
+                }
+                on && at + 1 < chain.len()
+            } else {
+                at + 1 < chain.len()
+                    && match failed.another {
+                        Another::Yes => true,
+                        Another::No => false,
+                        Another::IfNotListed => self.lists(&model).await == Some(false),
+                    }
+            };
+            if shown || !next {
+                return Err(failed.error);
+            }
+            at += 1;
+            sink.notice(&format!("{model} failed ({}): asking {} instead.", failed.error, chain[at]));
         }
-        Err(last.unwrap_or_else(|| LlmError::Refused("no model to ask".into())))
+    }
+
+    /// Whether the model is among those its server lists; `None` when the list cannot be had.
+    async fn lists(&self, model: &str) -> Option<bool> {
+        let list = match self.route(model) {
+            Some((p, key, _)) => self.provider_models(p, key).await,
+            None if self.primary => self.arena_models().await,
+            None => return Some(false),
+        };
+        Some(list.ok()?.iter().any(|m| m.id == model))
     }
 
     /// One request to one model, with its tries (see [`Gateway::complete`]).
-    async fn complete_one(&self, request: &Request, sink: &mut dyn Sink) -> Result<Completion, LlmError> {
+    async fn complete_one(&self, request: &Request, sink: &mut dyn Sink) -> Result<Completion, Failed> {
         let (url, auth, body) = match self.route(&request.model) {
             Some((p, key, model)) => match p.kind {
                 Kind::OpenAi => (
@@ -353,7 +383,7 @@ impl Gateway {
             },
             None if !self.primary => {
                 let names: Vec<String> = self.providers.iter().map(|(p, _)| format!("{}:MODEL", p.name)).collect();
-                return Err(LlmError::Refused(format!(
+                let error = LlmError::Refused(format!(
                     "no provider has the model {}: a model is named after its provider ({})",
                     request.model,
                     if names.is_empty() {
@@ -361,7 +391,8 @@ impl Gateway {
                     } else {
                         names.join(", ")
                     }
-                )));
+                ));
+                return Err(Failed { error, another: Another::Yes });
             }
             None => {
                 (format!("{}/v1/chat/completions", self.base), Auth::Bearer(self.key.clone(), &[]), request.to_wire())
@@ -390,7 +421,8 @@ impl Gateway {
                     away = None;
                     let since = *waiting_since.get_or_insert_with(tokio::time::Instant::now);
                     if since.elapsed() >= LINE_WAIT {
-                        return Err(LlmError::Refused(message));
+                        // A limit: not asked of another model.
+                        return Err(Failed { error: LlmError::Refused(message), another: Another::No });
                     }
                     if last_said.is_none_or(|t| t.elapsed() >= Duration::from_secs(120)) {
                         sink.notice(&format!(
@@ -401,7 +433,9 @@ impl Gateway {
                     }
                     tokio::time::sleep(again).await;
                 }
-                Err(Attempt::Retry { why, after, outage }) => {
+                Err(Attempt::Retry { why, after, outage, status }) => {
+                    // Tries used up on a limit (429) are not another model's to answer.
+                    let another = if status == Some(429) { Another::No } else { Another::Yes };
                     let mut wait = backoff(self.retry_delay, tries, after, clock_nanos());
                     if outage && !self.outage_wait.is_zero() {
                         let (since, planned) = away.get_or_insert((tokio::time::Instant::now(), Duration::ZERO));
@@ -409,10 +443,9 @@ impl Gateway {
                         let waited = since.elapsed().max(*planned);
                         if tries >= self.retries {
                             if waited >= self.outage_wait {
-                                return Err(LlmError::Refused(format!(
-                                    "{why}, and still after waiting {} s",
-                                    waited.as_secs()
-                                )));
+                                let error =
+                                    LlmError::Refused(format!("{why}, and still after waiting {} s", waited.as_secs()));
+                                return Err(Failed { error, another });
                             }
                             // Not past the end of the wait, and never at once again and again (`Retry-After: 0`).
                             wait = wait.max(self.retry_delay).min(self.outage_wait - waited);
@@ -426,7 +459,8 @@ impl Gateway {
                         ));
                     } else {
                         if counted >= self.retries {
-                            return Err(LlmError::Refused(format!("{why}, and still after {} tries", self.retries)));
+                            let error = LlmError::Refused(format!("{why}, and still after {} tries", self.retries));
+                            return Err(Failed { error, another });
                         }
                         counted += 1;
                         sink.notice(&format!(
@@ -439,10 +473,20 @@ impl Gateway {
                     self.pause(wait).await;
                 }
                 Err(Attempt::Fail(e)) => {
-                    return Err(match provider {
+                    // Read before the provider's words take the place of what failed.
+                    let another = another_after(&e);
+                    let error = match provider {
                         Some(p) => provider_failure(p, e),
                         None => e,
-                    });
+                    };
+                    return Err(Failed { error, another });
+                }
+                Err(Attempt::Http { error, another }) => {
+                    let error = match provider {
+                        Some(p) => provider_failure(p, error),
+                        None => error,
+                    };
+                    return Err(Failed { error, another });
                 }
                 Ok((c, said, first)) => {
                     if let Some(log) = &self.usage_log {
@@ -562,7 +606,7 @@ impl Gateway {
                 let net = ca_net::explain(&e);
                 let outage = away_for_now(&net);
                 let why = format!("the gateway could not be reached ({net})");
-                return Err(Attempt::Retry { why, after: None, outage });
+                return Err(Attempt::Retry { why, after: None, outage, status: None });
             }
             Ok(Err(e)) => return Err(Attempt::Fail(LlmError::Net(ca_net::explain(&e)))),
             Ok(Ok(r)) => r,
@@ -587,9 +631,10 @@ impl Gateway {
                 let why = format!("the gateway answered {}", status.as_u16());
                 let why = if said.trim().is_empty() { why } else { format!("{why} ({})", said.trim()) };
                 let outage = matches!(status.as_u16(), 502..=504);
-                return Err(Attempt::Retry { why, after, outage });
+                return Err(Attempt::Retry { why, after, outage, status: Some(status.as_u16()) });
             }
-            return Err(Attempt::Fail(refusal));
+            let another = another_for_status(status.as_u16(), &text);
+            return Err(Attempt::Http { error: refusal, another });
         }
         let mut answer = Assembly { tool_names: names.to_vec(), ..Default::default() };
         let mut anth = anthropic.then(AnthropicStream::default);
@@ -697,18 +742,84 @@ enum Attempt {
         after: Option<Duration>,
         /// The gateway is away: a refused connection, 502, 503 or 504.
         outage: bool,
+        /// The HTTP status it answered with, where it answered.
+        status: Option<u16>,
     },
     /// The model's line is full: Arena holds the request back, and says when to ask again.
     Busy {
         message: String,
         again: Duration,
     },
+    /// An answer that was a refusal, with what its status says of other models.
+    Http {
+        error: LlmError,
+        another: Another,
+    },
     Fail(LlmError),
 }
 
 impl Attempt {
     fn retry(why: String) -> Self {
-        Attempt::Retry { why, after: None, outage: false }
+        Attempt::Retry { why, after: None, outage: false, status: None }
+    }
+}
+
+/// Whether another model may be asked after a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Another {
+    Yes,
+    No,
+    /// The status says the request was refused, which is the case too for a model the server does not have: only
+    /// where its list lacks the model.
+    IfNotListed,
+}
+
+struct Failed {
+    error: LlmError,
+    another: Another,
+}
+
+/// A sink that notes whether any of an answer went through it (a notice is not one).
+struct Shown<'a> {
+    sink: &'a mut dyn Sink,
+    any: bool,
+}
+
+impl Sink for Shown<'_> {
+    fn text(&mut self, delta: &str) {
+        self.any |= !delta.is_empty();
+        self.sink.text(delta);
+    }
+    fn reasoning(&mut self, delta: &str) {
+        self.any |= !delta.is_empty();
+        self.sink.reasoning(delta);
+    }
+    fn notice(&mut self, text: &str) {
+        self.sink.notice(text);
+    }
+}
+
+/// What an HTTP status says: the model is not there or its server failed, another may answer; a bad key, a limit or
+/// a request that does not hold would be refused again.
+fn another_for_status(status: u16, body: &str) -> Another {
+    match status {
+        404 | 408 | 410 | 500..=599 => Another::Yes,
+        400 | 403 => {
+            let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            match v.pointer("/error/code").and_then(Value::as_str) {
+                Some("model_not_found") => Another::Yes,
+                _ => Another::IfNotListed,
+            }
+        }
+        _ => Another::No,
+    }
+}
+
+/// The same for a failure with no status of its own: the line, or a silence.
+fn another_after(e: &LlmError) -> Another {
+    match e {
+        LlmError::Net(_) | LlmError::Stalled(_) => Another::Yes,
+        _ => Another::No,
     }
 }
 
@@ -1050,20 +1161,6 @@ fn append_line(log: &Path, line: &str) {
 
 /// A refusal in the words that help: Arena's safeguards and limits as Arena says them, the window's own refusal
 /// as an overflow the agent compacts for.
-/// Whether a failure is one another model may not share: the model is not there, the gateway or its engine is away
-/// (past the tries), the answer stalled. A bad key, a window that is too small, a limit and a safeguard's refusal
-/// are the person's or the request's, and would come again on any model.
-fn takes_another_model(e: &LlmError) -> bool {
-    match e {
-        LlmError::Net(_) | LlmError::Stalled(_) | LlmError::NoApi { .. } | LlmError::Status { .. } => true,
-        LlmError::Refused(m) => {
-            let m = m.to_lowercase();
-            m.contains("still after") || m.contains("no provider has") || (m.contains("model") && m.contains("not"))
-        }
-        LlmError::Key | LlmError::ContextOverflow { .. } | LlmError::Parse(_) | LlmError::TooMany { .. } => false,
-    }
-}
-
 fn failure(status: StatusCode, body: &str, url: &str) -> LlmError {
     let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let message = parsed
@@ -2239,81 +2336,61 @@ mod tests {
         ])
     }
 
-    fn routed(server: &MockServer, routes: Value) -> Gateway {
+    /// A turn's request for `model`, with `fallback` after it, as a route resolved leaves it.
+    fn falling(model: &str, fallback: &str) -> Request {
+        Request { model: model.into(), what: Some("turn"), fallback: vec![fallback.into()], ..Default::default() }
+    }
+
+    fn impatient(server: &MockServer) -> Gateway {
         let mut g = gateway(server);
         g.retries = 0;
-        g.router = crate::route::Router::parse(&routes).expect("routes");
         g
     }
 
-    #[tokio::test]
-    async fn a_route_changes_the_model_and_the_thinking_of_its_kind_only() {
-        let server = MockServer::start().await;
+    async fn answers(server: &MockServer, model: &str, answer: ResponseTemplate, times: u64) {
         Mock::given(method("POST"))
             .and(path("/v1/chat/completions"))
-            .and(body_partial_json(
-                serde_json::json!({"model": "small", "chat_template_kwargs": {"enable_thinking": false}}),
-            ))
-            .respond_with(ResponseTemplate::new(200).set_body_string(one_word("routed")))
-            .mount(&server)
+            .and(body_partial_json(serde_json::json!({"model": model})))
+            .respond_with(answer)
+            .expect(times)
+            .mount(server)
             .await;
-        Mock::given(method("POST"))
-            .and(path("/v1/chat/completions"))
-            .and(body_partial_json(serde_json::json!({"model": "big"})))
-            .respond_with(ResponseTemplate::new(200).set_body_string(one_word("as the session has it")))
-            .mount(&server)
+    }
+
+    fn said(word: &str) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_string(one_word(word))
+    }
+
+    fn refused(status: u16, message: &str) -> ResponseTemplate {
+        ResponseTemplate::new(status).set_body_json(serde_json::json!({"error": {"message": message}}))
+    }
+
+    async fn serves_list(server: &MockServer, ids: &[&str]) {
+        let data: Vec<Value> = ids.iter().map(|id| serde_json::json!({"id": id})).collect();
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": data})))
+            .mount(server)
             .await;
-        let g = routed(&server, serde_json::json!({"summary": {"model": "small", "thinking": "off"}}));
-        let ask = |what| Request {
-            model: "big".into(),
-            messages: vec![Message::user("x")],
-            what: Some(what),
-            ..Default::default()
-        };
-        assert_eq!(g.complete(&ask("summary"), &mut Quiet).await.expect("summary").message.content, "routed");
-        assert_eq!(g.complete(&ask("turn"), &mut Quiet).await.expect("turn").message.content, "as the session has it");
     }
 
     #[tokio::test]
-    async fn a_step_after_tool_results_is_routed_by_followup() {
+    async fn the_gateway_leaves_a_request_as_it_was_built_whatever_the_routes_say() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/chat/completions"))
-            .and(body_partial_json(serde_json::json!({"chat_template_kwargs": {"enable_thinking": false}})))
-            .respond_with(ResponseTemplate::new(200).set_body_string(one_word("quick")))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/v1/chat/completions"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(one_word("thought")))
-            .mount(&server)
-            .await;
-        let g = routed(&server, serde_json::json!({"followup": {"thinking": "off"}}));
-        let first = Request { model: "m".into(), what: Some("turn"), ..Default::default() };
-        let after = Request { after_tools: true, ..first.clone() };
-        assert_eq!(g.complete(&first, &mut Quiet).await.expect("first").message.content, "thought");
-        assert_eq!(g.complete(&after, &mut Quiet).await.expect("after").message.content, "quick");
+        answers(&server, "m", said("plain"), 1).await;
+        let mut g = gateway(&server);
+        g.router = crate::route::Router::parse(&serde_json::json!({"turn": {"model": "other"}})).expect("routes");
+        let req = Request { model: "m".into(), what: Some("turn"), ..Default::default() };
+        assert_eq!(g.complete(&req, &mut Quiet).await.expect("plain").message.content, "plain");
     }
 
     #[tokio::test]
     async fn a_model_that_fails_is_followed_by_the_next_of_the_fallback() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/chat/completions"))
-            .and(body_partial_json(serde_json::json!({"model": "down"})))
-            .respond_with(ResponseTemplate::new(503).set_body_string("model server away"))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/v1/chat/completions"))
-            .and(body_partial_json(serde_json::json!({"model": "up"})))
-            .respond_with(ResponseTemplate::new(200).set_body_string(one_word("from the second")))
-            .mount(&server)
-            .await;
-        let g = routed(&server, serde_json::json!({"turn": {"model": "down", "fallback": ["up"]}}));
-        let req = Request { model: "m".into(), what: Some("turn"), ..Default::default() };
+        answers(&server, "down", ResponseTemplate::new(503).set_body_string("model server away"), 1).await;
+        answers(&server, "up", said("from the second"), 1).await;
         let mut sink = Collect::default();
-        let done = g.complete(&req, &mut sink).await.expect("the second answers");
+        let done = impatient(&server).complete(&falling("down", "up"), &mut sink).await.expect("the second answers");
         assert_eq!(done.message.content, "from the second");
         assert!(
             sink.notices.iter().any(|n| n.contains("down failed") && n.contains("asking up")),
@@ -2323,17 +2400,86 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_key_is_not_asked_of_another_model() {
+    async fn a_refused_key_or_a_limit_is_not_asked_of_another_model() {
+        for status in [401, 429, 402] {
+            let server = MockServer::start().await;
+            answers(&server, "a", refused(status, "no"), 1).await;
+            answers(&server, "b", said("not asked"), 0).await;
+            impatient(&server).complete(&falling("a", "b"), &mut Quiet).await.expect_err("it stands");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_goes_on_only_for_a_model_the_server_does_not_list() {
+        // A safeguard's refusal of a model that is there stands, though its words name a model.
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/chat/completions"))
-            .respond_with(ResponseTemplate::new(401).set_body_string("{}"))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let g = routed(&server, serde_json::json!({"turn": {"model": "a", "fallback": ["b"]}}));
-        let req = Request { model: "m".into(), what: Some("turn"), ..Default::default() };
-        assert!(matches!(g.complete(&req, &mut Quiet).await, Err(LlmError::Key)));
+        serves_list(&server, &["a", "b"]).await;
+        answers(&server, "a", refused(400, "this model may not answer that"), 1).await;
+        answers(&server, "b", said("not asked"), 0).await;
+        impatient(&server).complete(&falling("a", "b"), &mut Quiet).await.expect_err("it stands");
+        let server = MockServer::start().await;
+        serves_list(&server, &["b"]).await;
+        answers(&server, "gone", refused(400, "Invalid model name"), 1).await;
+        answers(&server, "b", said("from b"), 1).await;
+        let done = impatient(&server).complete(&falling("gone", "b"), &mut Quiet).await.expect("b answers");
+        assert_eq!(done.message.content, "from b");
+    }
+
+    #[tokio::test]
+    async fn a_providers_unknown_model_is_followed_by_the_fallback() {
+        let server = MockServer::start().await;
+        answers(&server, "retired", refused(404, "no such model"), 1).await;
+        answers(&server, "good", said("from the good one"), 1).await;
+        let p = Provider::parse("openai", &serde_json::json!({"url": server.uri()})).expect("p");
+        let g = Gateway::standalone(vec![(p, Secret::new("sk-p"))], None).expect("g");
+        let done = g.complete(&falling("openai:retired", "openai:good"), &mut Quiet).await.expect("good answers");
+        assert_eq!(done.message.content, "from the good one");
+    }
+
+    #[tokio::test]
+    async fn a_window_too_small_for_a_routes_model_is_asked_of_the_requests_own() {
+        let server = MockServer::start().await;
+        let full = refused(400, "the prompt is too long: maximum context length is 16384 tokens");
+        answers(&server, "small", full.clone(), 2).await;
+        answers(&server, "mine", said("it fits here"), 1).await;
+        let g = impatient(&server);
+        let mut req = Request { model: "small".into(), routed_from: Some("mine".into()), ..Default::default() };
+        assert_eq!(g.complete(&req, &mut Quiet).await.expect("mine").message.content, "it fits here");
+        // The shared cache full is a wait: nobody else is asked, and the overflow says whose it is.
+        answers(&server, "other", refused(500, "the shared KV cache is full: exceeds the available context"), 0).await;
+        req.routed_from = Some("small".into());
+        req.model = "small".into();
+        let e = g.complete(&req, &mut Quiet).await.expect_err("its own refuses");
+        assert!(matches!(e, LlmError::ContextOverflow { ref overflow, .. } if !overflow.other_model), "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn nothing_goes_to_another_model_once_some_of_an_answer_was_shown() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bound");
+        let addr = listener.local_addr().expect("addr");
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((mut c, _)) = listener.accept().await {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = c.read(&mut buf).await;
+                let first = sse(&[r#"{"choices":[{"delta":{"content":"half"},"finish_reason":null}]}"#]);
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+                let _ = c.write_all(format!("{head}{first}").as_bytes()).await;
+                // Kept open and silent: a stall.
+                held.push(c);
+            }
+        });
+        let mut g = Gateway::new(&format!("http://{addr}"), Secret::new("sk-test"), None).expect("gw");
+        g.stall = Duration::from_millis(300);
+        let mut sink = Collect::default();
+        let e = g.complete(&falling("a", "b"), &mut sink).await.expect_err("stalled");
+        assert!(matches!(e, LlmError::Stalled(_)), "{e:?}");
+        assert_eq!(sink.text, "half");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

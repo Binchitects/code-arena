@@ -159,7 +159,10 @@ impl Memory {
         if self.capture_skip(turn).is_some() {
             return None;
         }
-        let ask = request(model, turn);
+        let mut ask = request(model, turn);
+        if let Some(thinking) = gateway.router.resolve(&mut ask) {
+            ask.thinking = thinking;
+        }
         let done = tokio::time::timeout(LIMIT, gateway.complete(&ask, &mut ca_llm::Quiet)).await.ok()?.ok()?;
         let saved = save(&self.root, &parse(&done.message.content));
         saying(&saved)
@@ -198,6 +201,7 @@ pub fn request(model: &str, turn: &Turn) -> Request {
         zero_thinking_budget: false,
         after_tools: false,
         fallback: Vec::new(),
+        routed_from: None,
     }
 }
 

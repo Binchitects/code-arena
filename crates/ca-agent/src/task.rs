@@ -469,13 +469,14 @@ impl Tool for TaskTool {
             (now.unwrap_or(0) as u32 ^ std::process::id()) & 0xff_ffff
         });
         gateway.agent = Some(format!("{kind}-{:06x}-{}", *RUN, NUMBER.fetch_add(1, Ordering::Relaxed)));
+        let named = def.as_ref().and_then(|d| d.model.clone()).filter(|m| !m.is_empty() && m != "inherit");
+        // A model its definition names wins over a route's for its steps.
+        if named.is_some() {
+            gateway.router.keep_model(&["turn", "followup"]);
+        }
         let mut sub = Agent {
             gateway,
-            model: def
-                .as_ref()
-                .and_then(|d| d.model.clone())
-                .filter(|m| !m.is_empty() && m != "inherit")
-                .unwrap_or(crew.model.clone()),
+            model: named.unwrap_or(crew.model.clone()),
             thinking: crew.thinking.clone(),
             max_tokens: None,
             tools,
@@ -518,13 +519,16 @@ impl Tool for TaskTool {
         let watch = crew.watch.clone().zip(answers);
         let stop = Arc::new(Stop::default());
         if let Some((w, call)) = &watch {
+            // The model its first step is asked of, a route's included.
+            let mut first = ca_llm::Request { model: sub.model.clone(), what: Some("turn"), ..Default::default() };
+            sub.gateway.router.resolve(&mut first);
             w(SubEvent::Started(Begun {
                 call: call.clone(),
                 name: name.clone(),
                 description: description.clone(),
                 prompt: prompt.clone(),
                 tools: sub.tools.iter().map(|t| t.def().name).collect(),
-                model: sub.model.clone(),
+                model: first.model,
                 edits,
                 policy: Box::new(sub.policy.clone()),
                 stop: stop.clone(),

@@ -1026,17 +1026,17 @@ pub(crate) async fn command(
             ui.say(&format!("Thinking: {}.", if rest.is_empty() { "default" } else { rest }));
         }
         "/route" => match ca_llm::route::command(rest) {
-            Ok(ca_llm::route::Change::Show) => ui.say(&ca_llm::route::show(&p.agent.gateway.router)),
+            Ok(ca_llm::route::Change::Show) => ui.say(&ca_llm::route::show(&p.agent.gateway.router, &p.agent.thinking)),
             Ok(ca_llm::route::Change::Set(kind, route)) => {
                 p.agent.gateway.router.set(kind, Some(route));
-                ui.say(&ca_llm::route::show(&p.agent.gateway.router));
+                ui.say(&ca_llm::route::show(&p.agent.gateway.router, &p.agent.thinking));
             }
             Ok(ca_llm::route::Change::Clear(kind)) => {
                 match kind {
                     Some(k) => p.agent.gateway.router.set(k, None),
                     None => p.agent.gateway.router = Default::default(),
                 }
-                ui.say(&ca_llm::route::show(&p.agent.gateway.router));
+                ui.say(&ca_llm::route::show(&p.agent.gateway.router, &p.agent.thinking));
             }
             Err(e) => ui.say(&ui.red(&e)),
         },

@@ -147,6 +147,9 @@ pub struct Request {
     pub after_tools: bool,
     /// Models asked in this order when `model` fails before anything was shown (the router's `fallback`). Never sent.
     pub fallback: Vec<String>,
+    /// The model the request had before a route gave it another: the one asked when the route's model has too small
+    /// a window. Never sent.
+    pub routed_from: Option<String>,
 }
 
 impl Request {

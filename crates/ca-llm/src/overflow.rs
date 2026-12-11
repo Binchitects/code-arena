@@ -14,6 +14,9 @@ pub struct Overflow {
     pub prompt: Option<u64>,
     /// The engine's window, when it said (llama.cpp's n_ctx).
     pub context: Option<u64>,
+    /// A route's or a fallback's model refused it, not the one the request was built for: its window says nothing
+    /// of that one's.
+    pub other_model: bool,
 }
 
 fn re(p: &str) -> Regex {
@@ -53,7 +56,7 @@ pub fn parse(text: &str) -> Option<Overflow> {
     let prompt = prompt.or_else(|| number(PROMPT_KEY.captures(text))).or_else(|| number(STATED_PROMPT.captures(text)));
     let context =
         context.or_else(|| number(CONTEXT_KEY.captures(text))).or_else(|| number(STATED_CONTEXT.captures(text)));
-    Some(Overflow { shared_cache: SHARED.is_match(text), prompt, context })
+    Some(Overflow { shared_cache: SHARED.is_match(text), prompt, context, other_model: false })
 }
 
 #[cfg(test)]
@@ -64,7 +67,10 @@ mod tests {
     fn the_engines_words_read() {
         let l = parse(r#"{"error":{"code":400,"message":"request (40000 tokens) exceeds the available context size (20480 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":40000,"n_ctx":20480}}"#)
             .expect("llama.cpp");
-        assert_eq!(l, Overflow { shared_cache: false, prompt: Some(40_000), context: Some(20_480) });
+        assert_eq!(
+            l,
+            Overflow { shared_cache: false, prompt: Some(40_000), context: Some(20_480), other_model: false }
+        );
         let s = parse("Context size has been exceeded.").expect("shared");
         assert!(s.shared_cache && s.context.is_none());
         let o = parse("This model's maximum context length is 32768 tokens. However, your messages resulted in 40000 tokens (39000 in the messages, 1000 in the functions).")

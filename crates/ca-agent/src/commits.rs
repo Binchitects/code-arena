@@ -100,7 +100,11 @@ pub async fn propose(gateway: &Gateway, model: &str, hunks: &[Hunk], subjects: &
     ];
     // With thinking off the answer is the call alone, so less room is enough; where the model may think, which counts
     // against the cap, it has all of it.
-    let off = gateway.thinking_off_works(model);
+    let mut first = Request { model: model.to_string(), what: Some("commits"), ..Default::default() };
+    let routed = gateway.router.resolve(&mut first);
+    let off = gateway.thinking_off_works(&first.model);
+    let thinking = routed.unwrap_or(if off { Thinking::Off } else { Thinking::Default });
+    let off = off && thinking == Thinking::Off;
     let mut cap = if off {
         u32::try_from(hunks.len())
             .unwrap_or(u32::MAX)
@@ -114,13 +118,11 @@ pub async fn propose(gateway: &Gateway, model: &str, hunks: &[Hunk], subjects: &
     let mut asked = 0;
     while asked < 2 {
         let ask = Request {
-            model: model.to_string(),
             messages: messages.clone(),
             tools: vec![tool()],
-            thinking: if off { Thinking::Off } else { Thinking::Default },
+            thinking: thinking.clone(),
             max_tokens: Some(cap),
-            what: Some("commits"),
-            ..Default::default()
+            ..first.clone()
         };
         let Ok(c) = gateway.complete(&ask, &mut ca_llm::Quiet).await else { break };
         // Cut at the short cap: asked again as it was with all the room, which is not one of the two askings. Nothing

@@ -633,6 +633,13 @@ impl Agent {
             let defs = self.defs();
             let mut request = self.request(defs.clone(), stopping.then_some("none"));
             request.what = Some(if stopping { "wrapup" } else { "turn" });
+            // The route first: a skip, and the switch for an engine that ignores the budget, have the last word.
+            match self.gateway.router.resolve(&mut request) {
+                Some(Thinking::Off) if budget_ignored => request.thinking = Thinking::Off,
+                Some(Thinking::Off) => self.without_thinking(&mut request),
+                Some(level) => request.thinking = level,
+                None => {}
+            }
             // Skipped: this turn thinks no more.
             if self.skip.asked() {
                 if budget_ignored {
@@ -706,6 +713,7 @@ impl Agent {
                 Err(LlmError::ContextOverflow { message, overflow }) if !overflowed => {
                     // The engine said how much it holds: that is the window from now on.
                     if let Some(n) = overflow.context
+                        && !overflow.other_model
                         && n < self.window.size
                     {
                         let was = self.window.size;
@@ -741,7 +749,10 @@ impl Agent {
             overflowed = false;
             shared_waited = false;
             plain_tried = false;
-            self.window.learn(chars, c.usage.prompt);
+            // A routed model counts its own tokens: nothing is learned of the session's from them.
+            if request.routed_from.is_none() {
+                self.window.learn(chars, c.usage.prompt);
+            }
             out.steps += 1;
             out.usage.add(c.usage);
             let used = match c.usage.prompt {
@@ -929,7 +940,6 @@ impl Agent {
             events.notice("Reading the plan again with fresh eyes before your review.");
             let asked =
                 (0..self.history.len()).rev().find(|&i| self.is_persons(i)).map(|i| self.history[i].content.clone());
-            let off = self.gateway.thinking_off_works(&self.model);
             let mut ask = Request {
                 model: self.model.clone(),
                 messages: vec![
@@ -947,12 +957,16 @@ impl Agent {
                         plan.text()
                     )),
                 ],
-                thinking: if off { Thinking::Off } else { Thinking::Default },
-                max_tokens: Some(if off { READING_TOKENS } else { THINKING_READING_TOKENS }),
                 tags: self.tags.clone(),
                 what: Some("second-reading"),
                 ..Default::default()
             };
+            let routed = self.gateway.router.resolve(&mut ask);
+            let off = self.gateway.thinking_off_works(&ask.model);
+            ask.thinking = routed.unwrap_or(if off { Thinking::Off } else { Thinking::Default });
+            // The short room is for an answer that is not thought about first.
+            let off = off && ask.thinking == Thinking::Off;
+            ask.max_tokens = Some(if off { READING_TOKENS } else { THINKING_READING_TOKENS });
             let mut read = self.gateway.complete(&ask, &mut ca_llm::Quiet).await.ok();
             // Cut at the short cap before a line ended (a model that thinks all the same spends it on that): asked
             // once more with the room a thinking model has.
@@ -1002,14 +1016,15 @@ impl Agent {
             zero_thinking_budget: false,
             after_tools: self.history.last().is_some_and(|m| m.role == ca_llm::types::Role::Tool),
             fallback: Vec::new(),
+            routed_from: None,
         }
     }
 
-    /// The session's request asked to answer without thinking. On Arena's gateway its template's switches stay as
+    /// The request asked to answer without thinking. On Arena's gateway its template's switches stay as
     /// they are, so the server's cache of the session holds; elsewhere, and where thinking is off already,
     /// `Thinking::Off`.
     fn without_thinking(&self, request: &mut Request) {
-        if request.thinking != Thinking::Off && self.gateway.thinking_off_works(&self.model) {
+        if request.thinking != Thinking::Off && self.gateway.thinking_off_works(&request.model) {
             request.zero_thinking_budget = true;
         } else {
             request.thinking = Thinking::Off;
@@ -1177,7 +1192,10 @@ impl Agent {
         request.messages.truncate(1);
         request.messages.extend(prefix.iter().cloned());
         request.messages.push(Message::user(ask));
-        self.without_thinking(&mut request);
+        match self.gateway.router.resolve(&mut request) {
+            Some(level) if level != Thinking::Off => request.thinking = level,
+            _ => self.without_thinking(&mut request),
+        }
         let holds = self.window.tokens(context::request_chars(&self.system, &request.messages[1..], &request.tools));
         // A margin of a twentieth: the count is an estimate.
         let free = self.window.size.saturating_sub(holds + self.window.size / 20);
@@ -3841,9 +3859,64 @@ mod tests {
         body.get("chat_template_kwargs").map(Value::to_string)
     }
 
+    #[tokio::test]
+    async fn a_skip_holds_under_a_route_that_names_a_thinking_level() {
+        let routes = serde_json::json!({"turn": {"thinking": "high"}});
+        let bodies = skipped_routed(Thinking::Default, false, routes).await;
+        // The route's request, then the same without thinking, and so for the turn's next step.
+        assert_eq!(bodies.len(), 3, "{bodies:?}");
+        assert!(kwargs(&bodies[0]).is_some_and(|k| k.contains("high")), "{}", bodies[0]);
+        for b in &bodies[1..] {
+            assert_eq!(b["thinking_budget_tokens"], 0, "{b}");
+            assert_eq!(kwargs(b), kwargs(&bodies[0]), "{b}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_followup_route_with_thinking_off_keeps_the_templates_switches() {
+        for thinking in [Thinking::Default, Thinking::parse("high")] {
+            let answers = vec![call("read_file", r#"{"path":"notes.txt"}"#), say("42.", "stop")];
+            let (_s, mut a, _d, seen) = agent(answers, Mode::Ask).await;
+            a.thinking = thinking.clone();
+            a.gateway.router =
+                ca_llm::route::Router::parse(&serde_json::json!({"followup": {"thinking": "off"}})).expect("routes");
+            a.turn("read it", &mut Quiet).await.expect("turn");
+            let seen = seen.lock().expect("lock");
+            assert!(seen[0].get("thinking_budget_tokens").is_none(), "{}", seen[0]);
+            assert_eq!(seen[1]["thinking_budget_tokens"], 0, "{thinking:?}");
+            assert_eq!(kwargs(&seen[1]), kwargs(&seen[0]), "{thinking:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_routed_models_small_window_leaves_the_sessions_as_it_is() {
+        let full = |r: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&r.body).expect("json");
+            if body["model"] == "small" {
+                ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": {"message":
+                    "request (60000 tokens) exceeds the available context size (16384 tokens)", "n_ctx": 16384}}))
+            } else {
+                ResponseTemplate::new(200).set_body_string(say("It fits.", "stop"))
+            }
+        };
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::path("/v1/chat/completions")).respond_with(full).mount(&server).await;
+        let (_s, mut a, _d, _) = agent(vec![], Mode::Ask).await;
+        a.gateway = Gateway::new(&server.uri(), Secret::new("sk-test"), None).expect("gw");
+        a.gateway.router =
+            ca_llm::route::Router::parse(&serde_json::json!({"turn": {"model": "small"}})).expect("routes");
+        let size = a.window.size;
+        let out = a.turn("why?", &mut Quiet).await.expect("the session's model answers");
+        assert_eq!((out.answer.as_str(), a.window.size), ("It fits.", size));
+    }
+
     /// A turn whose thinking is skipped, then goes on for one step: the requests it made. With `ignores`, the engine
     /// pays the thinking budget no heed, and only the template's switch stops it.
     async fn skipped(thinking: Thinking, ignores: bool) -> Vec<Value> {
+        skipped_routed(thinking, ignores, serde_json::json!({})).await
+    }
+
+    async fn skipped_routed(thinking: Thinking, ignores: bool, routes: Value) -> Vec<Value> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         // A model that thinks without end until asked not to; then it calls a tool, then answers.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -3915,6 +3988,7 @@ mod tests {
         });
         let (_server, mut a, _dir, _seen) = agent(vec![], Mode::Ask).await;
         a.gateway = Gateway::new(&format!("http://{addr}"), Secret::new("sk-test"), None).expect("gw");
+        a.gateway.router = ca_llm::route::Router::parse(&routes).expect("routes");
         a.thinking = thinking;
         let skip = a.skip.clone();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
