@@ -440,6 +440,67 @@ mod tests {
     }
 
     #[test]
+    fn code_arenas_surfaces_step_apart_and_its_secondary_text_reads_on_each() {
+        let all = built_in();
+        for name in ["code-arena-dark", "code-arena-light"] {
+            let t = chosen(&all, name, true);
+            let s = |id: &str| t.json["colors"][id].as_str().unwrap_or_else(|| panic!("{name} {id}")).to_string();
+            let [editor, side, chrome, floating] =
+                ["editor.background", "sideBar.background", "titleBar.activeBackground", "menu.background"].map(s);
+            assert_ne!(editor, side);
+            assert_ne!(side, chrome);
+            assert_ne!(chrome, floating);
+            // Dark: each step lighter than the one under it. Light: what floats is the editor's white, set apart
+            // by its border and shadow.
+            if t.is_dark() {
+                let from_black = |c: &str| contrast(c, "#000000").unwrap_or(0.0);
+                assert!(from_black(&editor) < from_black(&side) && from_black(&side) < from_black(&chrome));
+                assert!(from_black(&chrome) < from_black(&floating));
+            }
+            for id in ["panel.background", "terminal.background", "editorGroupHeader.tabsBackground"] {
+                assert_eq!(s(id), side, "{id}");
+            }
+            for id in ["activityBar.background", "statusBar.background"] {
+                assert_eq!(s(id), chrome, "{id}");
+            }
+            for id in ["editorWidget.background", "quickInput.background", "notifications.background"] {
+                assert_eq!(s(id), floating, "{id}");
+            }
+            let grounds = [
+                &editor,
+                &side,
+                &chrome,
+                &floating,
+                &s("input.background"),
+                &s("list.hoverBackground"),
+                &s("list.inactiveSelectionBackground"),
+                &s("textCodeBlock.background"),
+                &s("button.secondaryBackground"),
+            ];
+            for id in [
+                "descriptionForeground",
+                "input.placeholderForeground",
+                "tab.inactiveForeground",
+                "panelTitle.inactiveForeground",
+                "titleBar.inactiveForeground",
+                "activityBar.inactiveForeground",
+                "editorLineNumber.foreground",
+                "textLink.foreground",
+            ] {
+                for ground in grounds {
+                    let r = contrast(&s(id), ground).unwrap_or(0.0);
+                    assert!(r >= 4.5, "{name}: {id} on {ground} is {r:.2}");
+                }
+            }
+            // The focus ring is seen on every surface (3:1, WCAG's for a mark that is not text).
+            for ground in grounds {
+                let r = contrast(&s("focusBorder"), ground).unwrap_or(0.0);
+                assert!(r >= 3.0, "{name}: focusBorder on {ground} is {r:.2}");
+            }
+        }
+    }
+
+    #[test]
     fn a_colour_is_raised_only_as_much_as_it_needs() {
         assert_eq!(raised("#ffffff", &["#000000"], true), "#ffffff");
         let up = raised("#444444", &["#1f1f1f"], true);
