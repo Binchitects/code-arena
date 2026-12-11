@@ -76,14 +76,15 @@ pub fn pressable(view: impl IntoView, on: impl Fn() + 'static) -> impl IntoView 
     view.id().tab_focusable();
     view.on_click_stop(move |_| on()).on_event(EventListener::KeyDown, |e| match e {
         // Floem has pressed it already; the key goes no further, to a binding of the workbench's.
-        Event::KeyDown(k) if presses(&k.key.logical_key, k.modifiers) => EventPropagation::Stop,
+        Event::KeyDown(k) if presses(&k.key.logical_key) => EventPropagation::Stop,
         _ => EventPropagation::Continue,
     })
 }
 
-/// Whether a key is one that presses the control it is on.
-fn presses(key: &Key, modifiers: Modifiers) -> bool {
-    modifiers.is_empty() && matches!(key, Key::Named(NamedKey::Enter | NamedKey::Space))
+/// Whether a key is one that presses the control it is on: Floem presses on these with any modifiers held, so a
+/// chord of them goes no further either, or it would do two things.
+fn presses(key: &Key) -> bool {
+    matches!(key, Key::Named(NamedKey::Enter | NamedKey::Space))
 }
 
 /// An action's 24 px rounded square, with its ring.
@@ -431,12 +432,9 @@ mod tests {
     }
 
     #[test]
-    fn enter_and_space_alone_press_a_control() {
-        for key in [NamedKey::Enter, NamedKey::Space] {
-            assert!(presses(&Key::Named(key), Modifiers::empty()));
-            assert!(!presses(&Key::Named(key), Modifiers::CONTROL));
-        }
-        assert!(!presses(&Key::Named(NamedKey::Escape), Modifiers::empty()));
+    fn the_keys_that_press_a_control_stop_at_it() {
+        assert!(presses(&Key::Named(NamedKey::Enter)) && presses(&Key::Named(NamedKey::Space)));
+        assert!(!presses(&Key::Named(NamedKey::Escape)) && !presses(&Key::Named(NamedKey::Tab)));
     }
 
     #[test]
