@@ -113,16 +113,21 @@ impl AppState {
         }
 
         let node = view_state.borrow().node;
-        let taffy = id.taffy();
-        let mut taffy = taffy.borrow_mut();
+        drop(view_state);
+        {
+            let taffy = id.taffy();
+            let mut taffy = taffy.borrow_mut();
 
-        let children = taffy.children(node);
-        if let Ok(children) = children {
-            for child in children {
-                let _ = taffy.remove(child);
+            let children = taffy.children(node);
+            if let Ok(children) = children {
+                for child in children {
+                    let _ = taffy.remove(child);
+                }
             }
+            let _ = taffy.remove(node);
         }
-        let _ = taffy.remove(node);
+        // Code Arena: the layout tree is let go first, as `remove` drops the view and its state, and a view's
+        // `Drop` may reach the layout tree.
         id.remove();
         self.disabled.remove(&id);
         self.keyboard_navigable.remove(&id);
@@ -491,5 +496,82 @@ mod tests {
         other_state.window_focused(true);
         main_state.window_focused(false);
         assert_eq!(FOCUSED.with(Cell::get), Some(in_other));
+    }
+
+    /// A view that, as it is dropped, reaches the view storage and the layout tree, and says it was dropped.
+    struct Reaching {
+        id: ViewId,
+        dropped: std::rc::Rc<Cell<bool>>,
+    }
+
+    impl crate::View for Reaching {
+        fn id(&self) -> ViewId {
+            self.id
+        }
+    }
+
+    impl Drop for Reaching {
+        fn drop(&mut self) {
+            let other = ViewId::new();
+            let _ = self.id.children();
+            let _ = self.id.parent();
+            let _ = self.id.state();
+            other.remove();
+            let taffy = self.id.taffy();
+            let node = taffy.borrow_mut().new_leaf(Default::default()).unwrap();
+            let _ = taffy.borrow_mut().remove(node);
+            self.dropped.set(true);
+        }
+    }
+
+    // Code Arena: a removed view is let go, with its state, child list and parent, not kept for ever; a view whose
+    // `Drop` reaches the storage or the layout tree is dropped without a panic.
+    #[test]
+    fn a_removed_tree_leaves_nothing_in_the_view_storage() {
+        use crate::views::{container, Decorators};
+        use crate::{IntoView, View};
+
+        let root = ViewId::new();
+        let mut state = AppState::new(root);
+        root.set_children_ids(Vec::new());
+        let _ = root.state();
+        let before = ViewId::memdiag_stats();
+        let dropped = std::rc::Rc::new(Cell::new(false));
+        let leaf = Reaching {
+            id: ViewId::new(),
+            dropped: dropped.clone(),
+        };
+        let leaf_id = leaf.id;
+        let inner = container(leaf).style(|s| s.width(10.0));
+        let inner_id = inner.id();
+        let outer = container(inner);
+        let outer_id = outer.id();
+        root.set_children(vec![outer.into_view()]);
+        let _ = leaf_id.state();
+        let ids = [outer_id, inner_id, leaf_id];
+        assert!(ViewId::memdiag_stats()[1] > before[1], "the views are kept while they are there");
+
+        state.remove_view(outer_id);
+
+        assert!(dropped.get(), "the view was dropped as it was removed");
+        assert!(root.children().is_empty());
+        VIEW_STORAGE.with_borrow(|s| {
+            for id in ids {
+                assert!(!s.view_ids.contains_key(id));
+                assert!(!s.views.contains_key(id), "the view of {id:?}");
+                assert!(!s.states.contains_key(id), "the state of {id:?}");
+                assert!(!s.children.contains_key(id), "the child list of {id:?}");
+                assert!(!s.parent.contains_key(id), "the parent of {id:?}");
+                assert!(!s.root.contains_key(id), "the root of {id:?}");
+            }
+        });
+        for id in ids {
+            assert!(id.children().is_empty());
+            assert_eq!(id.parent(), None);
+        }
+        let after = ViewId::memdiag_stats();
+        assert_eq!(after[..5], before[..5], "ids, views, states, child lists and parents back to before");
+        assert_eq!(after[5], before[5], "the layout nodes too");
+        assert_eq!(ViewId::memdiag_purge_stale(), [0; 4], "nothing left for a purge");
     }
 }

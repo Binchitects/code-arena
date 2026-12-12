@@ -39,24 +39,35 @@ impl ViewId {
         VIEW_STORAGE.with_borrow_mut(|s| s.view_ids.insert(()))
     }
 
-    /// Remove this view id and all of it's children from the `VIEW_STORAGE`
+    /// Remove this view id from the `VIEW_STORAGE`, with its view, state, child list and parent: the view is
+    /// dropped here, unless something else still holds it. Its children are not removed
+    /// (`AppState::remove_view` removes them first).
     pub fn remove(&self) {
-        VIEW_STORAGE.with_borrow_mut(|s| {
+        // Code Arena: what the id held is taken out of the storage and dropped after the borrow, since a view's
+        // `Drop` may reach the storage again. Floem left the view, its state, child list and parent in the storage
+        // (only the id went), so every view removed stayed in memory with all it held: a cleared chat kept its
+        // hundreds of megabytes.
+        let _removed = VIEW_STORAGE.with_borrow_mut(|s| {
             // Remove the cached root, in the (unlikely) case that this view is
             // re-added to a different window
             s.root.remove(*self);
-            if let Some(Some(parent)) = s.parent.get(*self) {
-                if let Some(children) = s.children.get_mut(*parent) {
+            if let Some(Some(parent)) = s.parent.remove(*self) {
+                if let Some(children) = s.children.get_mut(parent) {
                     children.retain(|c| c != self);
                 }
             }
             s.view_ids.remove(*self);
+            (
+                s.views.remove(*self),
+                s.states.remove(*self),
+                s.children.remove(*self),
+            )
         });
     }
 
     /// Code Arena: what the views of this thread hold (CODE_ARENA_MEMDIAG): the view ids alive, the views, view
-    /// states, child lists and parent entries kept (`remove` leaves those of a removed id until its slot is made
-    /// again), and the layout nodes.
+    /// states, child lists and parent entries kept (`remove` takes those of a removed id with it, so each is at
+    /// most the ids alive), and the layout nodes.
     pub fn memdiag_stats() -> [usize; 6] {
         VIEW_STORAGE.with_borrow(|s| {
             [
@@ -70,8 +81,8 @@ impl ViewId {
         })
     }
 
-    /// Code Arena: lets go of what `remove` left of removed views (CODE_ARENA_MEMDIAG's `purge`, to see what it
-    /// held): their views, states, child lists and parents, whose slots were not made again. How many of each.
+    /// Code Arena: lets go of the views, states, child lists and parents kept for ids that are not alive
+    /// (CODE_ARENA_MEMDIAG's `purge`). How many of each: since `remove` takes them with it, none is expected.
     pub fn memdiag_purge_stale() -> [usize; 4] {
         VIEW_STORAGE.with_borrow_mut(|s| {
             let ids = std::mem::take(&mut s.view_ids);
@@ -137,10 +148,11 @@ impl ViewId {
 
     pub(crate) fn view(&self) -> Rc<RefCell<Box<dyn View>>> {
         VIEW_STORAGE.with_borrow(|s| {
-            // Code Arena: a view that is gone is the stale one, as its state is the stale state. `remove` leaves
+            // Code Arena: a view that is gone is the stale one, as its state is the stale state. `remove` left
             // the view in `views`, so an update sent to it before it went (a container's new value, from an
             // effect of the tree removed with it) was applied to it after: it built its child again in a scope
-            // already disposed, read a signal disposed with it and panicked.
+            // already disposed, read a signal disposed with it and panicked. `remove` takes the view now, and
+            // the check on the id stays (a view set again for a gone id, by `add_child` say, is not it).
             s.views
                 .get(*self)
                 .filter(|_| s.view_ids.contains_key(*self))
