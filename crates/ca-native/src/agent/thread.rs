@@ -734,7 +734,11 @@ impl Follow {
                 change(self.above, None);
             }
         }
-        let stick = stays(self.stick.get_untracked(), hand, old, r.y0, r.height(), laid);
+        let was = self.stick.get_untracked();
+        // While steps are kept under what is drawn (read back while they came, a step kept gone to), the end of what
+        // is drawn is not the thread's end: only the person's own scroll there reads it at its end again, never a
+        // viewport that comes to it otherwise (the list laid out short, clamped, the window made larger).
+        let stick = stays(was, hand, old, r.y0, r.height(), laid) && (was || hand || !self.held());
         change(self.stick, stick);
         // Followed, but the viewport changed size (a bar over the box, the window), was moved down short of the end, is
         // a new scroll view's first, or was moved up by other than the person while a turn runs (what streams is
@@ -743,6 +747,17 @@ impl Follow {
         // nothing comes meanwhile, and what grows next takes it to the end ([`Follow::resized`]).
         let panned = !hand && r.y0 < old - 0.5 && !first && self.phase.get_untracked() == Phase::Idle;
         (stick && !panned && !near_end(r.y0, r.height(), laid)).then_some(laid)
+    }
+
+    /// Read back so that only the person reads it at its end again: steps are kept under what is drawn.
+    fn held(self) -> bool {
+        self.until.get_untracked().is_some()
+    }
+
+    /// Whether 'Jump to the latest' is shown (tracked): scrolled up from the end, or steps kept under what is drawn
+    /// (a step kept gone to is drawn alone, and may be shorter than the viewport).
+    fn away(self) -> bool {
+        self.until.with(Option::is_some) || (!self.stick.get() && self.content.get() > self.seen.get() + NEAR_END)
     }
 
     /// To the end, and following again.
@@ -1052,7 +1067,7 @@ fn show_earlier(ui: Ui, send: &Send) {
 /// 'Jump to the latest', over the thread's bottom while it is scrolled up from its end.
 fn jump(ui: Ui) -> impl IntoView {
     let (f, t) = (ui.state::<Follow>(), ui.colors);
-    let away = floem::reactive::create_memo(move |_| !f.stick.get() && f.content.get() > f.seen.get() + NEAR_END);
+    let away = floem::reactive::create_memo(move |_| f.away());
     // Back at the end, the steps read back up to are let go again, as when the turn's next step ends.
     let back = move || {
         change(f.above, None);
@@ -3034,11 +3049,22 @@ mod tests {
         draw_item(ui, kept);
         assert_eq!(drawn(), [kept, ask_id]);
         assert!(!f.stick.get_untracked() && f.going.get_untracked());
+        // Laid out shorter than the viewport: the scroll view clamps it to the top, then tells it again where it is,
+        // at the end of what is drawn. Neither is the person's: the go-to is kept, 'Jump to the latest' shown, and
+        // a step ended meanwhile builds nothing.
+        f.content.set(400.0);
+        scrolled_to(ui, viewport(0.0, 600.0), laid_out(400.0), false);
+        scrolled_to(ui, viewport(0.0, 600.0), laid_out(400.0), false);
+        more_steps(ui, &send, 1);
+        assert!(!f.stick.get_untracked() && f.until.get_untracked().is_some());
+        assert!(f.away(), "'Jump to the latest' is shown though what is drawn is shorter than the viewport");
+        assert_eq!(drawn(), [kept, ask_id]);
         // 'Jump to the latest' builds the end.
         f.follow_on();
         trim(ui, 0);
         assert!(f.until.get_untracked().is_none());
-        assert_eq!(drawn().last(), Some(&ask_id));
+        assert!(drawn().contains(&ask_id));
+        assert_eq!(drawn().last().copied(), ui.items.with_untracked(|l| l.last().map(|i| i.id)), "to the end");
     }
 
     #[test]
