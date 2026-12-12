@@ -36,7 +36,15 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
     ),
     ("CODE_ARENA_SSH", "the ssh program SSH hosts are reached with, when it is not the system's ssh"),
     ("CODE_ARENA_REMOTE_BUILDS", "a folder of static builds to upload to SSH hosts, looked in first"),
+    (MEMDIAG, "1: the window prints a line of its memory counts to stderr each second (a diagnostic)"),
+    (MEMDIAG_CMD, "the file the memory diagnostic reads its commands from (default /tmp/code-arena-memdiag.cmd)"),
+    (MEMDIAG_TRIM, "1: the memory diagnostic gives freed memory back as the thread is cleared"),
 ];
+
+/// The variables of the window's memory diagnostic (`ca-native`'s `memdiag`).
+pub const MEMDIAG: &str = "CODE_ARENA_MEMDIAG";
+pub const MEMDIAG_CMD: &str = "CODE_ARENA_MEMDIAG_CMD";
+pub const MEMDIAG_TRIM: &str = "CODE_ARENA_MEMDIAG_TRIM";
 
 /// The variable that names the usage log.
 pub const USAGE_LOG: &str = "CODE_ARENA_USAGE_LOG";

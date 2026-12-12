@@ -14,6 +14,8 @@ use crate::state::Ui;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
 
+use ca_settings::env::{MEMDIAG as VAR, MEMDIAG_CMD as CMD_VAR, MEMDIAG_TRIM as TRIM_VAR};
+
 /// 0: not read yet, 1: off, 2: on.
 static MODE: AtomicU8 = AtomicU8::new(0);
 
@@ -24,7 +26,7 @@ pub static TRIM_UNPINNED: AtomicU64 = AtomicU64::new(0);
 
 pub fn enabled() -> bool {
     match MODE.load(Relaxed) {
-        0 => set(std::env::var("CODE_ARENA_MEMDIAG").is_ok_and(|v| v == "1")),
+        0 => set(ca_settings::env::Env::from_process().get(VAR) == Some("1")),
         m => m == 2,
     }
 }
@@ -213,8 +215,9 @@ pub fn start(ui: Ui) {
         return;
     }
     let since = std::time::Instant::now();
-    let cmd = std::env::var("CODE_ARENA_MEMDIAG_CMD").unwrap_or_else(|_| "/tmp/code-arena-memdiag.cmd".into());
-    let on_clear = std::env::var("CODE_ARENA_MEMDIAG_TRIM").is_ok_and(|v| v == "1");
+    let env = ca_settings::env::Env::from_process();
+    let cmd = env.get(CMD_VAR).unwrap_or("/tmp/code-arena-memdiag.cmd").to_string();
+    let on_clear = env.get(TRIM_VAR) == Some("1");
     schedule(ui, since, cmd, on_clear, std::rc::Rc::default());
 }
 
