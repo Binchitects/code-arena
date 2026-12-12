@@ -54,6 +54,37 @@ impl ViewId {
         });
     }
 
+    /// Code Arena: what the views of this thread hold (CODE_ARENA_MEMDIAG): the view ids alive, the views, view
+    /// states, child lists and parent entries kept (`remove` leaves those of a removed id until its slot is made
+    /// again), and the layout nodes.
+    pub fn memdiag_stats() -> [usize; 6] {
+        VIEW_STORAGE.with_borrow(|s| {
+            [
+                s.view_ids.len(),
+                s.views.len(),
+                s.states.len(),
+                s.children.len(),
+                s.parent.len(),
+                s.taffy.borrow().total_node_count(),
+            ]
+        })
+    }
+
+    /// Code Arena: lets go of what `remove` left of removed views (CODE_ARENA_MEMDIAG's `purge`, to see what it
+    /// held): their views, states, child lists and parents, whose slots were not made again. How many of each.
+    pub fn memdiag_purge_stale() -> [usize; 4] {
+        VIEW_STORAGE.with_borrow_mut(|s| {
+            let ids = std::mem::take(&mut s.view_ids);
+            let (v, st, c, p) = (s.views.len(), s.states.len(), s.children.len(), s.parent.len());
+            s.views.retain(|k, _| ids.contains_key(k));
+            s.states.retain(|k, _| ids.contains_key(k));
+            s.children.retain(|k, _| ids.contains_key(k));
+            s.parent.retain(|k, _| ids.contains_key(k));
+            s.view_ids = ids;
+            [v - s.views.len(), st - s.states.len(), c - s.children.len(), p - s.parent.len()]
+        })
+    }
+
     /// Code Arena: whether the view was removed: it has no window and never will again.
     pub(crate) fn is_gone(&self) -> bool {
         VIEW_STORAGE.with_borrow(|s| !s.view_ids.contains_key(*self))

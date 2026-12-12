@@ -2,6 +2,13 @@ use std::sync::atomic::AtomicU64;
 
 use crate::{effect::observer_clean_up, runtime::RUNTIME, signal::Signal};
 
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Code Arena: how many ids were made (CODE_ARENA_MEMDIAG).
+pub(crate) fn made() -> u64 {
+    COUNTER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// An internal id which can reference a Signal/Effect/Scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Hash)]
 pub struct Id(u64);
@@ -9,7 +16,6 @@ pub struct Id(u64);
 impl Id {
     /// Create a new Id that's next in order
     pub(crate) fn next() -> Id {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
         Id(COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
     }
 

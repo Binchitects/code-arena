@@ -192,6 +192,21 @@ pub fn scrolled(top: f64, stick: bool, moved: Option<f64>, new: f64) -> Option<f
 /// bytes, so this is some 200 MB of views at most, besides the last step, which is always drawn.
 pub const DRAWN_MOST: usize = 48 * 1024;
 
+/// CODE_ARENA_MEMDIAG: the thread's items and their weight, those drawn and their weight, and the views kept by id.
+pub(crate) fn memdiag(ui: Ui) -> (usize, usize, usize, usize, usize) {
+    let f = ui.state::<Follow>();
+    ui.items.with_untracked(|l| {
+        let now = first_drawn(f, l).min(l.len());
+        (
+            l.len(),
+            l.iter().map(weight).sum(),
+            l.len() - now,
+            l[now..].iter().map(weight).sum(),
+            f.views.with_untracked(HashMap::len),
+        )
+    })
+}
+
 /// What an item weighs besides its words (its box, its bar, its footer), and each call's card besides its output.
 const PER_ITEM: usize = 512;
 const PER_CALL: usize = 1024;
@@ -382,7 +397,9 @@ fn trim_to(items: &[Item], now: usize, seen: f64, height: impl Fn(&Item) -> f64)
 /// some at a time, not one at each step. Never those on screen or a screen above it ([`on_screen`]).
 fn trim(ui: Ui, slack: usize) {
     let f = ui.state::<Follow>();
+    crate::memdiag::bump(&crate::memdiag::TRIM_CALLS);
     if !f.stick.get_untracked() || f.above.get_untracked().is_some() || f.asked.get_untracked().is_some() {
+        crate::memdiag::bump(&crate::memdiag::TRIM_UNPINNED);
         return;
     }
     let seen = f.seen.get_untracked();

@@ -28,3 +28,20 @@ pub use scope::{as_child_of_current_scope, with_scope, Scope};
 pub use signal::{create_rw_signal, create_signal, ReadSignal, RwSignal, WriteSignal};
 pub use trigger::{create_trigger, Trigger};
 pub use write::{SignalUpdate, SignalWrite, WriteSignalValue};
+
+/// Code Arena: what the reactive runtime of this thread holds now (CODE_ARENA_MEMDIAG): the signals, memos and
+/// triggers alive, the scopes that have children, the children (signals, effects and scopes) they hold, the
+/// contexts, the effects waiting, and how many ids were ever made.
+pub fn memdiag_stats() -> (usize, usize, usize, usize, usize, u64) {
+    runtime::RUNTIME.with(|r| {
+        let children = r.children.borrow();
+        (
+            r.signals.borrow().len(),
+            children.len(),
+            children.values().map(|c| c.len()).sum(),
+            r.contexts.borrow().len(),
+            r.pending_effects.borrow().len(),
+            id::made(),
+        )
+    })
+}

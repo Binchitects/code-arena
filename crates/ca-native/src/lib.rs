@@ -75,6 +75,7 @@ mod markdown;
 mod mcp;
 mod md_preview;
 mod media;
+mod memdiag;
 mod memory_view;
 mod menus;
 mod merge_editor;
@@ -166,6 +167,8 @@ pub fn launch(hub: Hub) {
             }
         }
     });
+    // CODE_ARENA_MEMDIAG, read before any text is laid out.
+    memdiag::enabled();
     icons::load();
     // Which fonts this machine has, found before the first view is drawn (the font system is busy then).
     std::sync::LazyLock::force(&widgets::UI_FONT);
@@ -380,6 +383,7 @@ fn app(
     main: floem::window::WindowId,
 ) -> impl IntoView {
     let ui = Ui::new();
+    memdiag::start(ui);
     let send: Send = Rc::new(move |v: Value| {
         let _ = out.send((NATIVE, v));
     });

@@ -203,6 +203,8 @@ pub struct TextLayout {
     lines_range: Vec<Range<usize>>,
     width_opt: Option<f32>,
     height_opt: Option<f32>,
+    /// Code Arena: counted while it lives (CODE_ARENA_MEMDIAG).
+    _live: crate::memdiag::Live,
 }
 
 impl Default for TextLayout {
@@ -218,10 +220,12 @@ impl TextLayout {
             lines_range: Vec::new(),
             width_opt: None,
             height_opt: None,
+            _live: crate::memdiag::Live::new(),
         }
     }
 
     pub fn set_text(&mut self, text: &str, attrs_list: AttrsList) {
+        crate::memdiag::shaped(text.len());
         self.buffer.lines.clear();
         self.lines_range.clear();
         let mut attrs_list = attrs_list.0;
@@ -265,6 +269,7 @@ impl TextLayout {
     }
 
     pub fn set_size(&mut self, width: f32, height: f32) {
+        crate::memdiag::wrapped();
         let mut font_system = FONT_SYSTEM.lock();
         self.width_opt = Some(width);
         self.height_opt = Some(height);

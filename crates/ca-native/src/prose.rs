@@ -347,6 +347,20 @@ fn backgrounds(
     .style(|s| s.position(Position::Absolute).inset(0.0))
 }
 
+/// CODE_ARENA_MEMDIAG: a text laid out as a paragraph is, wrapped to `width`.
+pub(crate) fn memdiag_layout(ui: Ui, text: &str, width: f32) -> TextLayout {
+    let words = Text { text: text.to_string(), ..Default::default() };
+    let mut layout = lay_out(&words, &[], &ui.colors.get_untracked(), 13.0, false).0;
+    layout.set_size(width, f32::MAX);
+    layout
+}
+
+/// CODE_ARENA_MEMDIAG: the view of a paragraph with this text, as an answer makes one.
+pub(crate) fn memdiag_prose(ui: Ui, text: &str) -> floem::AnyView {
+    let words = Text { text: text.to_string(), ..Default::default() };
+    prose(ui, move || words.clone(), 13.0, false, None, None).into_any()
+}
+
 /// A text laid out on one line with its runs (bold, slanted, code, links in their colour), and where its inline
 /// code is.
 fn lay_out(

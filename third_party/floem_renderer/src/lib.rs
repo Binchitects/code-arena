@@ -1,3 +1,4 @@
+pub mod memdiag;
 pub mod swash;
 pub mod text;
 
