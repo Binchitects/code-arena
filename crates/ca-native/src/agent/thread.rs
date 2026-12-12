@@ -80,6 +80,10 @@ struct Follow {
     asked: RwSignal<Option<i64>>,
     /// The first item drawn, by its id (none: all of them). The items before it are kept, not drawn.
     from: RwSignal<Option<u64>>,
+    /// The last item drawn, by its id, while the thread is read back (none: to the end). The steps that came after it
+    /// once [`TAIL_MOST`] blocks were drawn under the viewport are kept, not built; they are built (the last of them)
+    /// once the thread is read at its end again ([`release`]). An agent's question after it is drawn all the same.
+    until: RwSignal<Option<u64>>,
     /// Turns above were let go while the thread was read at its end: until it is laid out without them, the
     /// viewport held at the old end is not the person scrolling, and it goes to the new end.
     trimming: RwSignal<bool>,
@@ -134,6 +138,7 @@ impl crate::ext::State for Follow {
             first_turn: s.create_rw_signal(1),
             asked: s.create_rw_signal(None),
             from: s.create_rw_signal(None),
+            until: s.create_rw_signal(None),
             trimming: s.create_rw_signal(false),
             made: s.create_rw_signal(false),
             again: s.create_rw_signal(None),
@@ -197,11 +202,12 @@ pub(crate) fn memdiag(ui: Ui) -> (usize, usize, usize, usize, usize) {
     let f = ui.state::<Follow>();
     ui.items.with_untracked(|l| {
         let now = first_drawn(f, l).min(l.len());
+        let end = drawn_end(l, now, f.until.get_untracked());
         (
             l.len(),
             l.iter().map(weight).sum(),
-            l.len() - now,
-            l[now..].iter().map(weight).sum(),
+            end - now,
+            l[now..end].iter().map(weight).sum(),
             f.views.with_untracked(HashMap::len),
         )
     })
@@ -271,6 +277,63 @@ fn last_steps(items: &[Item], end: usize, most: usize) -> usize {
 /// Where the items drawn begin: at the one `from` names (none, or gone: at the first).
 pub fn drawn_at(items: &[Item], from: Option<u64>) -> usize {
     from.and_then(|id| items.iter().position(|i| i.id == id)).unwrap_or(0)
+}
+
+/// Where the items drawn from `now` end: after the one `until` names (none: at the end). One gone (a request that
+/// waited, taken in) ends them before the first item made after it (items are made in order), never at the end.
+pub fn drawn_end(items: &[Item], now: usize, until: Option<u64>) -> usize {
+    let Some(u) = until else { return items.len() };
+    let now = now.min(items.len());
+    let end = match items.iter().position(|i| i.id == u) {
+        Some(n) => n + 1,
+        None => items[now..].iter().position(|i| i.id > u).map_or(items.len(), |k| now + k),
+    };
+    end.max(now)
+}
+
+/// The items the thread's list draws: from `now` to `end`, and after them the agent's questions, kept or not (one
+/// waits for the person, who must see it once they scroll down to it).
+fn drawn_items(items: &[Item], now: usize, end: usize) -> Vec<Item> {
+    let mut drawn = items[now..end].to_vec();
+    drawn.extend(items[end..].iter().filter(|i| matches!(i.kind, Kind::Ask { .. })).cloned());
+    drawn
+}
+
+/// How many blocks drawn under the viewport, while the thread is read back, stop the steps that come after them from
+/// being built: some 30 steps of a paragraph and a call.
+pub const TAIL_MOST: usize = 96;
+
+/// What an item's views are, roughly, in blocks: its box, each paragraph of its words (and a block for each eight
+/// lines more of one: a table, a code block), its thinking, each of its calls.
+pub fn blocks(i: &Item) -> usize {
+    let words =
+        |t: &str| t.split("\n\n").filter(|p| !p.trim().is_empty()).map(|p| 1 + p.lines().count() / 8).sum::<usize>();
+    1 + match &i.kind {
+        Kind::User(q) | Kind::Queued { question: q, .. } => words(&q.text),
+        Kind::Assistant(a) => {
+            a.text.with_untracked(|t| words(t))
+                + a.reasoning.with_untracked(|r| usize::from(!r.is_empty()))
+                + a.tools.with_untracked(Vec::len)
+        }
+        Kind::Notice(t) | Kind::Error(t) => words(t),
+        _ => 0,
+    }
+}
+
+/// Whether the items drawn from `now` to `end` are at least `most` blocks under the viewport (`under`: an item is
+/// under it, or not laid out yet), counted from the end up to the first that is not.
+pub fn full_under(items: &[Item], now: usize, end: usize, most: usize, under: impl Fn(&Item) -> bool) -> bool {
+    let mut sum = 0;
+    for i in items[now..end].iter().rev() {
+        if !under(i) {
+            return false;
+        }
+        sum += blocks(i);
+        if sum >= most {
+            return true;
+        }
+    }
+    false
 }
 
 /// Where the items drawn begin at the latest: at the step of the first item still waited on (the agent's question
@@ -395,10 +458,21 @@ fn trim_to(items: &[Item], now: usize, seen: f64, height: impl Fn(&Item) -> f64)
 /// While the thread is read at its end, only its last steps are drawn (a turn begun, a step of it ended, the turn
 /// ended, the thread made again). Steps go only once those drawn weigh `slack` more than the most: while a turn runs,
 /// some at a time, not one at each step. Never those on screen or a screen above it ([`on_screen`]).
+///
+/// Read back, nothing above the viewport goes (the place read would move): the steps that come are kept, not built,
+/// past some under it ([`hold`]). Read at its end again, those kept are built from their last steps ([`release`]).
 fn trim(ui: Ui, slack: usize) {
     let f = ui.state::<Follow>();
     crate::memdiag::bump(&crate::memdiag::TRIM_CALLS);
-    if !f.stick.get_untracked() || f.above.get_untracked().is_some() || f.asked.get_untracked().is_some() {
+    if !f.stick.get_untracked() {
+        crate::memdiag::bump(&crate::memdiag::TRIM_UNPINNED);
+        hold(ui);
+        return;
+    }
+    if release(ui) {
+        return;
+    }
+    if f.above.get_untracked().is_some() || f.asked.get_untracked().is_some() {
         crate::memdiag::bump(&crate::memdiag::TRIM_UNPINNED);
         return;
     }
@@ -417,16 +491,75 @@ fn trim(ui: Ui, slack: usize) {
     // out at no other height for being named so.
     if at > now {
         f.trimming.set(true);
-        // The views let go are no longer read.
-        ui.items.with_untracked(|l| {
-            f.views.update(|v| {
-                for i in &l[now..at] {
-                    v.remove(&i.id);
-                }
-            })
-        });
+        let_go(ui, now..at);
     }
     change(f.from, from);
+}
+
+/// The views of the items in `range` are let go: no longer read.
+fn let_go(ui: Ui, range: std::ops::Range<usize>) {
+    let f = ui.state::<Follow>();
+    ui.items.with_untracked(|l| {
+        f.views.update(|v| {
+            for i in l.get(range).unwrap_or(&[]) {
+                v.remove(&i.id);
+            }
+        })
+    });
+}
+
+/// Read back while steps come: once those drawn under the viewport are [`TAIL_MOST`] blocks, the steps after them are
+/// kept, not built, until the thread is read at its end again. Nothing above the viewport changes, so the place read
+/// does not move.
+fn hold(ui: Ui) {
+    let f = ui.state::<Follow>();
+    if f.stick.get_untracked() || f.until.get_untracked().is_some() {
+        return;
+    }
+    let bottom = f.top.get_untracked() + f.seen.get_untracked();
+    let last = ui.items.with_untracked(|l| {
+        let now = first_drawn(f, l);
+        let under = |i: &Item| laid(f, i.id) <= 0.0 || offset(f, i.id).is_none_or(|y| y >= bottom);
+        // The last drawn is never a request that waits: it goes once taken in.
+        full_under(l, now, l.len(), TAIL_MOST, under)
+            .then(|| l.iter().rev().find(|i| !matches!(i.kind, Kind::Queued { .. })).map(|i| i.id))
+            .flatten()
+    });
+    if last.is_some() {
+        f.until.set(last);
+    }
+}
+
+/// Read at its end again (the person scrolled down to what is drawn, pressed 'Jump to the latest', sent a question):
+/// what was kept is built from its last steps by their weight, never all of it, what was drawn before them is let go,
+/// and the thread goes to its end; [`fill`] draws more once laid out while they cover less than two screens. False:
+/// nothing was kept.
+fn release(ui: Ui) -> bool {
+    let f = ui.state::<Follow>();
+    if f.until.get_untracked().is_none() {
+        return false;
+    }
+    // By weight alone: the steps kept are laid out nowhere, so what covers the screen ([`on_screen`]) would be all of
+    // them.
+    let (now, at, from) = ui.items.with_untracked(|l| {
+        let now = first_drawn(f, l);
+        let at = trimmed(l, now, DRAWN_MOST);
+        (now, at, from_at(l, at))
+    });
+    if at > now {
+        f.trimming.set(true);
+        let_go(ui, now..at);
+    }
+    // At once: the list never draws from the old first item to the end. A page of earlier turns asked for is not
+    // put above when it comes (it would draw the thread from its first item to the end).
+    floem::reactive::batch(|| {
+        change(f.from, from);
+        f.until.set(None);
+        change(f.asked, None);
+    });
+    f.fill.set(true);
+    f.follow_on();
+    true
 }
 
 /// An item of the thread is gone to at the person's press (a step of an answer, for a quote), so what they asked to
@@ -435,20 +568,49 @@ fn trim(ui: Ui, slack: usize) {
 /// scroll view pans to it away from the end (it judges by the answer's own box, as it is laid out then): in view, it
 /// moves nothing, and the thread still follows ([`gone_to`] once it is flashed). The move to it is not the person's,
 /// and draws nothing more.
+/// Kept under what is drawn (read back while steps came), its step alone is drawn, what was drawn let go: the
+/// scroll view pans to it, and 'Jump to the latest' builds the thread's end.
 pub(super) fn draw_item(ui: Ui, id: u64) {
     let f = ui.state::<Follow>();
-    let from = ui.items.with_untracked(|l| {
+    let to = ui.items.with_untracked(|l| {
         let n = l.iter().position(|i| i.id == id)?;
-        (n < drawn_at(l, f.from.get_untracked())).then(|| from_at(l, step_at(l, n)))
+        let now = drawn_at(l, f.from.get_untracked());
+        if n < now {
+            return Some(Go::Above(from_at(l, step_at(l, n))));
+        }
+        let end = drawn_end(l, now, f.until.get_untracked());
+        if n < end || matches!(l[n].kind, Kind::Ask { .. }) {
+            return None;
+        }
+        let s = step_at(l, n);
+        let e = steps(l, l.len()).into_iter().find(|&k| k > n).unwrap_or(l.len());
+        Some(Go::Kept { now, s, from: from_at(l, s), until: l[e - 1].id })
     });
-    match from {
-        Some(from) => {
+    match to {
+        Some(Go::Above(from)) => {
             change(f.stick, false);
             put_above(ui);
             change(f.from, from);
         }
+        Some(Go::Kept { now, s, from, until }) => {
+            change(f.stick, false);
+            change(f.above, None);
+            change(f.pending, false);
+            let_go(ui, now..s.max(now));
+            floem::reactive::batch(|| {
+                change(f.from, from);
+                f.until.set(Some(until));
+            });
+            change(f.going, true);
+        }
         None => change(f.going, true),
     }
+}
+
+/// Where an item gone to is drawn from: above those drawn (from its step), or kept under them (its step alone).
+enum Go {
+    Above(Option<u64>),
+    Kept { now: usize, s: usize, from: Option<u64>, until: u64 },
 }
 
 /// The item gone to was flashed: the scroll view panned to it by now, or it was in view. A move of the viewport is no
@@ -595,7 +757,9 @@ impl Follow {
 /// What is sent from the box is read where it is answered: the thread goes to its end and follows again (a command's
 /// answer, which has no question in the thread, is seen too).
 pub(super) fn follow(ui: Ui) {
-    ui.state::<Follow>().follow_on();
+    if !release(ui) {
+        ui.state::<Follow>().follow_on();
+    }
 }
 
 pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
@@ -615,7 +779,11 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
             let items = dyn_stack(
                 move || {
                     f.from.track();
-                    ui.items.with(|l| l[first_drawn(f, l)..].to_vec())
+                    let until = f.until.get();
+                    ui.items.with(|l| {
+                        let now = first_drawn(f, l);
+                        drawn_items(l, now, drawn_end(l, now, until))
+                    })
                 },
                 |i: &Item| i.id,
                 move |i: Item| {
@@ -775,6 +943,10 @@ fn scrolled_to(ui: Ui, r: Rect, size: Option<floem::kurbo::Size>, hand: bool) {
     let first = f.seen.get_untracked() <= 0.0;
     if let Some(y) = f.moved(r, laid, hand) {
         f.scroll_to(y);
+    }
+    // Scrolled down to what is drawn while steps after it were kept: read at its end again, they are built.
+    if f.stick.get_untracked() && release(ui) {
+        return;
     }
     // Its first viewport: a thread made again draws more if it covers too little of it; scrolled up, it does not.
     if first || !f.stick.get_untracked() {
@@ -1155,6 +1327,7 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             let first = ui.items.with_untracked(|l| l.get(drawn_at(l, f.from.get_untracked())).map(|i| i.id));
             f.again.set(first);
             f.made.set(true);
+            change(f.until, None);
             f.fill.set(true);
             change(f.from, None);
             change(f.phase, if m["running"] == true { Phase::Working } else { Phase::Idle });
@@ -2673,5 +2846,196 @@ mod tests {
         let [lead, follower] = steps()[..] else { panic!("two steps: {}", steps().len()) };
         assert!(follower.follows.get_untracked() && !lead.follows.get_untracked());
         assert!(lead.joined.get_untracked() == [follower], "its leader is told of it");
+    }
+
+    /// A step of a long turn as the fake model writes them: a paragraph of some 270 bytes and one call.
+    fn long_step(ui: Ui) -> Item {
+        let item = Item { id: ui.id(), kind: Kind::assistant(ui.scope) };
+        if let Kind::Assistant(a) = &item.kind {
+            a.text.set("Next I check what the last call showed against what the task asks. ".repeat(4));
+            a.tools.set(vec![crate::model::Tool {
+                name: "run_shell".into(),
+                done: true,
+                ok: true,
+                text: "ok".into(),
+                ..Default::default()
+            }]);
+        }
+        item
+    }
+
+    /// A long turn begun and read back from its 20th step: its window, the steps' sender, and each count of items the
+    /// thread's list would draw as it is told (the list's own reading of `from` and `until`).
+    fn read_back_turn(ui: Ui) -> (Send, std::rc::Rc<std::cell::RefCell<Vec<usize>>>) {
+        use std::rc::Rc;
+        let send: Send = Rc::new(|_| {});
+        register(ui, &send);
+        let f = ui.state::<Follow>();
+        let mut l = vec![Item { id: ui.id(), kind: Kind::User(crate::model::Question::of("longturn 1200")) }];
+        l.extend((0..20).map(|_| long_step(ui)));
+        ui.items.set(l);
+        let counts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let runs = counts.clone();
+        floem::reactive::create_effect(move |_| {
+            f.from.track();
+            let until = f.until.get();
+            runs.borrow_mut().push(ui.items.with(|l| {
+                let now = first_drawn(f, l);
+                drawn_items(l, now, drawn_end(l, now, until)).len()
+            }));
+        });
+        // Scrolled up by the person, a screen from the top of a thread 5000 px high.
+        f.content.set(5000.0);
+        f.seen.set(600.0);
+        f.top.set(600.0);
+        change(f.stick, false);
+        (send, counts)
+    }
+
+    /// `n` more steps of the turn, each ended.
+    fn more_steps(ui: Ui, send: &Send, n: usize) {
+        for _ in 0..n {
+            let step = long_step(ui);
+            ui.items.update(|l| l.push(step));
+            crate::ext::taken(ui, &json!({"type": "step_end"}), send);
+        }
+    }
+
+    #[test]
+    fn a_step_is_some_blocks_and_the_items_drawn_end_where_the_thread_was_left_read_back() {
+        let ui = Ui::new();
+        // A paragraph and a call, in its box: three blocks; a table of 20 rows is a block for each 8 lines more.
+        assert_eq!(blocks(&long_step(ui)), 3);
+        let table = Item { id: ui.id(), kind: Kind::Notice(format!("intro\n\n{}", "| a | b |\n".repeat(20))) };
+        assert_eq!(blocks(&table), 1 + 1 + 3);
+        let l: Vec<Item> = (0..10).map(|_| long_step(ui)).collect();
+        let id = |n: usize| l[n].id;
+        assert_eq!(drawn_end(&l, 2, None), 10);
+        assert_eq!(drawn_end(&l, 2, Some(id(5))), 6);
+        // The item named gone: before the first made after it, never to the end.
+        let mut gone = l.clone();
+        gone.remove(5);
+        assert_eq!(drawn_end(&gone, 2, Some(id(5))), 5);
+        assert_eq!(drawn_end(&l, 7, Some(id(5))), 7, "never before the first drawn");
+        // Under the viewport from the 6th on: 12 blocks there, so 12 is full and 13 is not.
+        let under = |i: &Item| l.iter().position(|j| j.id == i.id).is_some_and(|n| n >= 6);
+        assert!(full_under(&l, 0, 10, 12, under));
+        assert!(!full_under(&l, 0, 10, 13, under));
+    }
+
+    #[test]
+    fn a_thread_read_back_through_a_long_turn_stops_building_its_new_steps_and_builds_its_last_when_read_at_its_end() {
+        let ui = Ui::new();
+        let f = ui.state::<Follow>();
+        let (send, counts) = read_back_turn(ui);
+        more_steps(ui, &send, 1200);
+        let held = TAIL_MOST.div_ceil(3) + 1;
+        // Built: what was drawn when the person scrolled up and some 30 steps more; the rest is kept.
+        assert_eq!(ui.items.with_untracked(Vec::len), 1221);
+        let most = *counts.borrow().iter().max().expect("drawn");
+        assert!(most <= 21 + held, "never more than {} items built: {:?}", 21 + held, most);
+        assert!(f.until.get_untracked().is_some() && !f.stick.get_untracked());
+        assert_eq!(f.from.get_untracked(), None, "nothing above the viewport went");
+        // The turn ends read back: still kept.
+        crate::ext::taken(ui, &json!({"type": "turn_end", "ok": true}), &send);
+        assert!(f.until.get_untracked().is_some());
+        // 'Jump to the latest': the turn's last steps by their weight are built, never the 1200 kept, and the thread
+        // goes to its end.
+        counts.borrow_mut().clear();
+        change(f.above, None);
+        f.follow_on();
+        trim(ui, 0);
+        let (len, at) = ui.items.with_untracked(|l| (l.len(), first_drawn(f, l)));
+        assert!(f.until.get_untracked().is_none() && f.stick.get_untracked() && f.fill.get_untracked());
+        assert!(len - at <= DRAWN_MOST / weight(&long_step(ui)) + 1, "the last steps drawn: {}", len - at);
+        assert!(counts.borrow().iter().all(|&n| n <= 40), "never all of them built at once: {:?}", counts.borrow());
+        assert_eq!(f.to.get_untracked().1, 1.0e7, "to the end");
+    }
+
+    #[test]
+    fn a_thread_read_back_is_built_at_its_end_when_scrolled_down_to_what_is_drawn_or_a_question_is_sent() {
+        let ui = Ui::new();
+        let f = ui.state::<Follow>();
+        // Scrolled down by the person to the end of what is drawn.
+        let (send, counts) = read_back_turn(ui);
+        more_steps(ui, &send, 300);
+        assert!(f.until.get_untracked().is_some());
+        counts.borrow_mut().clear();
+        scrolled_to(ui, viewport(4400.0, 600.0), laid_out(5000.0), true);
+        assert!(f.until.get_untracked().is_none() && f.stick.get_untracked());
+        assert!(counts.borrow().iter().all(|&n| n <= 40), "never all of them built at once: {:?}", counts.borrow());
+        assert!(ui.items.with_untracked(|l| drawn_at(l, f.from.get_untracked()) > 200), "its last steps");
+        // A question sent from the box.
+        let ui = Ui::new();
+        let f = ui.state::<Follow>();
+        let (send, counts) = read_back_turn(ui);
+        more_steps(ui, &send, 300);
+        counts.borrow_mut().clear();
+        follow(ui);
+        assert!(f.until.get_untracked().is_none() && f.stick.get_untracked());
+        assert!(counts.borrow().iter().all(|&n| n <= 40), "{:?}", counts.borrow());
+        // Read back, a wheel notch up builds nothing more and lets nothing go.
+        let ui = Ui::new();
+        let f = ui.state::<Follow>();
+        let (send, counts) = read_back_turn(ui);
+        more_steps(ui, &send, 300);
+        let before = *counts.borrow().last().expect("drawn");
+        scrolled_to(ui, viewport(560.0, 600.0), laid_out(5000.0), true);
+        assert!(f.until.get_untracked().is_some() && !f.stick.get_untracked());
+        assert_eq!(*counts.borrow().last().expect("drawn"), before);
+    }
+
+    #[test]
+    fn a_question_after_the_steps_drawn_is_drawn_and_a_step_kept_gone_to_is_drawn_alone() {
+        let ui = Ui::new();
+        let f = ui.state::<Follow>();
+        let (send, _counts) = read_back_turn(ui);
+        more_steps(ui, &send, 100);
+        let ask = Item {
+            id: ui.id(),
+            kind: Kind::Ask { id: 7, asked: Default::default(), answer: ui.scope.create_rw_signal(None) },
+        };
+        let ask_id = ask.id;
+        ui.items.update(|l| l.push(ask));
+        let drawn = || {
+            ui.items.with_untracked(|l| {
+                let now = first_drawn(f, l);
+                drawn_items(l, now, drawn_end(l, now, f.until.get_untracked())).iter().map(|i| i.id).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(drawn().last(), Some(&ask_id), "the agent's question is drawn");
+        assert!(drawn().len() < 60);
+        // A step kept (shown in chat from elsewhere) is gone to: its step alone is drawn, the thread not followed.
+        let kept = ui.items.with_untracked(|l| l[90].id);
+        draw_item(ui, kept);
+        assert_eq!(drawn(), [kept, ask_id]);
+        assert!(!f.stick.get_untracked() && f.going.get_untracked());
+        // 'Jump to the latest' builds the end.
+        f.follow_on();
+        trim(ui, 0);
+        assert!(f.until.get_untracked().is_none());
+        assert_eq!(drawn().last(), Some(&ask_id));
+    }
+
+    #[test]
+    fn earlier_turns_asked_for_before_the_thread_read_back_is_built_at_its_end_are_not_put_above_it() {
+        let ui = Ui::new();
+        let f = ui.state::<Follow>();
+        let (send, counts) = read_back_turn(ui);
+        more_steps(ui, &send, 300);
+        // 'Show earlier' at the top (every item kept is drawn, the session is asked), then 'Jump to the latest'
+        // before the page comes.
+        change(f.earlier, 1);
+        show_earlier(ui, &send);
+        assert_eq!(f.asked.get_untracked(), Some(1));
+        counts.borrow_mut().clear();
+        f.follow_on();
+        trim(ui, 0);
+        assert_eq!(f.asked.get_untracked(), None);
+        let page = json!({"type": "older", "before_turn": 1, "earlier": 0, "first_turn": 1,
+            "messages": [{"role": "user", "text": "go", "q": 1}, {"role": "assistant", "text": "Looking."}]});
+        take(ui, &page, &send);
+        assert_eq!(ui.items.with_untracked(Vec::len), 321, "the page is not put above");
+        assert!(counts.borrow().iter().all(|&n| n <= 40), "never all of them built at once: {:?}", counts.borrow());
     }
 }

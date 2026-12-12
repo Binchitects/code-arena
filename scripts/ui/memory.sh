@@ -8,7 +8,7 @@
 # perf.sh measures it). Each case prints one JSON line (kept in target/ui/memory.jsonl too) and then a PASS or FAIL
 # line against the budgets below; at the end a table; the exit status is 1 when a case failed.
 #
-#   scripts/ui/memory.sh [all|stream100|stream1m|longturn|turns|tabs]
+#   scripts/ui/memory.sh [all|stream100|stream1m|longturn|longheld|turns|tabs]
 #
 # Run it from the checkout's root with a release build: BIN=path (inside this checkout; target/release/code-arena by
 # default); EXPECT_SHA256 stops it when the program is not the one expected. The container's memory is limited
@@ -22,7 +22,12 @@
 #   stream1m   the same with 1 MB: must complete (turn ended, RSS settled, keys drawn) under STREAM1M_LIMIT_S, keys
 #              must stay drawn under KEY_BUDGET_MS, and it is aborted when the RSS passes STREAM_RSS_CAP_MB
 #   longturn   one turn of LONG_STEPS steps (a paragraph and a call each, yolo), the thread scrolled up by wheel notches
-#              from the 20th step on ("Jump to the latest" shown) and left so, keys tried
+#              from the 20th step on ("Jump to the latest" shown) and left so, keys tried; then /clear and the RSS after
+#              that settled
+#   longheld   one turn of HELD_STEPS steps, the fake model held before steps 51, 151 and the last
+#              (/tmp/longturn.hold, as scripts/ui/perf.sh longturn holds it): scrolled up at the first hold and left so,
+#              the RSS settled at each hold; the turn ended, still scrolled up; then 'Jump to the latest' pressed and the
+#              RSS settled again
 #   turns      TURNS turns (plain answers, a table, a command, an edit, right-to-left text), each sent when the one
 #              before ended
 #   tabs       TABS files opened from Quick Open (a tab each), keys tried, then all closed (ctrl+w)
@@ -45,6 +50,11 @@ CLEAR_RETURN_MB=${CLEAR_RETURN_MB:-100}              # after /clear the RSS is b
 LONG_STEPS=${LONG_STEPS:-300}
 LONG_GROWTH_MB=${LONG_GROWTH_MB:-150}                # 1.4.0 following the thread: +44 (scrolled up: not measured before)
 LONG_LIMIT_S=${LONG_LIMIT_S:-400}
+HELD_STEPS=${HELD_STEPS:-1200}
+HELD_GROWTH_MB=${HELD_GROWTH_MB:-150}                # scrolled up through the turn, at its end; 1.4.0: about +1 MB a step
+HELD_SLOPE_MB=${HELD_SLOPE_MB:-60}                   # from the hold at 150 to the last, while scrolled up
+HELD_JUMP_MB=${HELD_JUMP_MB:-100}                    # 'Jump to the latest' pressed once the turn ended
+HELD_LIMIT_S=${HELD_LIMIT_S:-1500}
 TURNS=${TURNS:-200}
 TURNS_GROWTH_MB=${TURNS_GROWTH_MB:-100}              # 1.4.0: +37 at 200 turns, +57 at 1000
 TURNS_LIMIT_S=${TURNS_LIMIT_S:-1500}
@@ -56,7 +66,7 @@ CLEAR_SETTLE_S=${CLEAR_SETTLE_S:-60}                 # how long the RSS after /c
 set -eu
 u=scripts/ui-test.sh
 part=${1:-all}
-case $part in all | stream100 | stream1m | longturn | turns | tabs) ;; *) sed -n '2,12p' "$0"; exit 2 ;; esac
+case $part in all | stream100 | stream1m | longturn | longheld | turns | tabs) ;; *) sed -n '2,12p' "$0"; exit 2 ;; esac
 mkdir -p target/ui/perf-memory
 out=target/ui/memory.jsonl
 [ "$part" = all ] && : >"$out"
@@ -376,15 +386,150 @@ def longturn_case():
     vals += [keylat() for _ in range(3)]
     png((905, 70, 370, 700), f"{case}-end")
     wheel = [wheel_once(4), wheel_once(5)]
+    # Then /clear (sent from the box: the thread is read at its end first), the RSS settled.
+    slash_clear()
+    clear_after = settle(env_f("CLEAR_SETTLE_S"))
+    png((905, 70, 370, 700), f"{case}-after-clear")
     kw = worst(vals)
     checks = [
         ("completed", word, "settled within the limit", "", word == "settled"),
         ("scrolled_up_throughout", f"scrolled {scrolled}, at the end {still}", "both true", "", scrolled and still),
         ("growth_mb", diff_mb(after, start), env_f("LONG_GROWTH_MB"), " MB", grew(after, start, env_f("LONG_GROWTH_MB"))),
         ("key_worst_ms", round(kw), KEY_BUDGET, " ms", kw <= KEY_BUDGET),
+        ("after_clear_over_start_mb", diff_mb(clear_after, start), CLEAR_RETURN, " MB", grew(clear_after, start, CLEAR_RETURN)),
     ]
     finish(case, start, after, checks, {"steps": steps(), "turn_s": took, "peak_mb": mb(peak), "key_ms": rnd(vals),
-                                        "wheel_ms": rnd(wheel), "samples_s_steps_mb": samples}, wl)
+                                        "wheel_ms": rnd(wheel), "samples_s_steps_mb": samples,
+                                        "rss_after_clear_mb": mb(clear_after)}, wl)
+
+
+# ---------------------------------------------------------------- longheld, 1000+ steps scrolled up, model held
+LT_LOG, LT_HOLD, LT_HELD = "/tmp/longturn.jsonl", "/tmp/longturn.hold", "/tmp/longturn.held"
+
+
+def lt_steps():
+    try:
+        return sum(1 for _ in open(LT_LOG))
+    except OSError:
+        return 0
+
+
+def lt_hold(step):
+    open(LT_HOLD, "w").write(str(step))
+
+
+def lt_held(step):
+    """Whether the fake model holds the request for this step (scripts/ui/fake-model.py)."""
+    try:
+        return open(LT_HELD).read().strip() == str(step) and open(LT_HOLD).read().strip() == str(step)
+    except OSError:
+        return False
+
+
+def longheld_case():
+    case, n = "longheld", int(os.environ["HELD_STEPS"])
+    limit_s = env_f("HELD_LIMIT_S")
+    wl = (f"one yolo turn of {n} steps (a paragraph and a call each), the fake model held before steps 51, 151 and {n}: "
+          "the thread scrolled up by wheel notches at the first hold and left so, the RSS settled and a key tried at "
+          "each hold; the turn ended, still scrolled up; then 'Jump to the latest' pressed")
+    start = start_chat(case, wl)
+    for p in (LT_LOG, LT_HOLD, LT_HELD):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    lt_hold(51)
+    send_text(f"longturn {n}")
+    t0 = time.perf_counter()
+
+    def wait_held(step):
+        while not lt_held(step):
+            if time.perf_counter() - t0 > limit_s:
+                return False
+            time.sleep(0.2)
+        return True
+
+    if not wait_held(51):
+        fail_setup(case, "the long turn never came to step 51", wl)
+    time.sleep(1.5)
+    scrolled = False
+    for _ in range(4):
+        move(*WHEEL_AT)
+        time.sleep(0.1)
+        for _ in range(12):
+            press(4)
+            time.sleep(0.04)
+        time.sleep(0.6)
+        if jump_y() is not None:
+            scrolled = True
+            break
+    move(*REST)
+    png((905, 70, 370, 700), f"{case}-scrolled")
+    holds, vals, word = {}, [], "settled"
+
+    def at_hold(label):
+        r = settle(30)
+        vals.append(keylat())
+        holds[label] = {"steps": lt_steps(), "rss_mb": mb(r), "scrolled_up": jump_y() is not None,
+                        "s": round(time.perf_counter() - t0)}
+        log(f"{case} hold {label}: {holds[label]}")
+        return r
+
+    at_hold("50")
+    lt_hold(151)
+    if not wait_held(151):
+        word = "timeout"
+    rss_150 = at_hold("150") if word == "settled" else None
+    lt_hold(n)
+    if word == "settled" and not wait_held(n):
+        word = "timeout"
+    rss_last = at_hold(str(n - 1)) if word == "settled" else None
+    png((905, 70, 370, 700), f"{case}-held-last")
+    try:
+        os.remove(LT_HOLD)
+    except OSError:
+        pass
+    idle_seen = 0
+    while word == "settled":
+        if time.perf_counter() - t0 > limit_s:
+            word = "timeout"
+            break
+        time.sleep(1)
+        idle_seen = idle_seen + 1 if lt_steps() >= n and turn_idle_now() else 0
+        if idle_seen >= 3:
+            break
+    took = round(time.perf_counter() - t0, 1)
+    still = jump_y() is not None
+    after = settle(60)
+    vals += [keylat() for _ in range(3)]
+    png((905, 70, 370, 700), f"{case}-end")
+    # 'Jump to the latest' pressed: the thread's last steps built, followed again.
+    y = jump_y()
+    if y is not None:
+        click(1090, y)
+        time.sleep(1.5)
+    move(*REST)
+    time.sleep(0.5)
+    jumped = y is not None and jump_y() is None
+    after_jump = settle(60)
+    vals += [keylat() for _ in range(3)]
+    png((905, 70, 370, 700), f"{case}-jumped")
+    kw = worst(vals)
+    up = scrolled and still and all(h["scrolled_up"] for h in holds.values())
+    checks = [
+        ("completed", word, "settled within the limit", "", word == "settled"),
+        ("scrolled_up_throughout", f"scrolled {scrolled}, at each hold "
+         f"{[h['scrolled_up'] for h in holds.values()]}, at the end {still}", "all true", "", up),
+        ("growth_mb", diff_mb(after, start), env_f("HELD_GROWTH_MB"), " MB", grew(after, start, env_f("HELD_GROWTH_MB"))),
+        ("growth_150_to_last_hold_mb", diff_mb(rss_last, rss_150), env_f("HELD_SLOPE_MB"), " MB",
+         grew(rss_last, rss_150, env_f("HELD_SLOPE_MB"))),
+        ("jumped_to_the_latest", jumped, True, "", jumped),
+        ("jump_growth_mb", diff_mb(after_jump, after), env_f("HELD_JUMP_MB"), " MB",
+         grew(after_jump, after, env_f("HELD_JUMP_MB"))),
+        ("key_worst_ms", round(kw), KEY_BUDGET, " ms", kw <= KEY_BUDGET),
+    ]
+    finish(case, start, after, checks, {"steps": lt_steps(), "turn_s": took, "holds": holds, "key_ms": rnd(vals),
+                                        "rss_after_jump_mb": mb(after_jump)}, wl)
 
 
 # ---------------------------------------------------------------- turns
@@ -483,6 +628,8 @@ elif mode == "stream1m":
     stream_case(mode, env_f("STREAM1M_KB"), env_f("STREAM1M_GROWTH_MB"), env_f("STREAM1M_LIMIT_S"))
 elif mode == "longturn":
     longturn_case()
+elif mode == "longheld":
+    longheld_case()
 elif mode == "turns":
     turns_case()
 elif mode == "tabs":
@@ -507,6 +654,8 @@ budget_env="KEY_BUDGET_MS=$KEY_BUDGET_MS KEY_TIMEOUT_S=$KEY_TIMEOUT_S CLEAR_RETU
 STREAM_RSS_CAP_MB=$STREAM_RSS_CAP_MB STREAM100_KB=$STREAM100_KB STREAM100_GROWTH_MB=$STREAM100_GROWTH_MB \
 STREAM100_LIMIT_S=$STREAM100_LIMIT_S STREAM1M_KB=$STREAM1M_KB STREAM1M_GROWTH_MB=$STREAM1M_GROWTH_MB \
 STREAM1M_LIMIT_S=$STREAM1M_LIMIT_S LONG_STEPS=$LONG_STEPS LONG_GROWTH_MB=$LONG_GROWTH_MB LONG_LIMIT_S=$LONG_LIMIT_S \
+HELD_STEPS=$HELD_STEPS HELD_GROWTH_MB=$HELD_GROWTH_MB HELD_SLOPE_MB=$HELD_SLOPE_MB HELD_JUMP_MB=$HELD_JUMP_MB \
+HELD_LIMIT_S=$HELD_LIMIT_S \
 TURNS=$TURNS TURNS_GROWTH_MB=$TURNS_GROWTH_MB TURNS_LIMIT_S=$TURNS_LIMIT_S TABS=$TABS TABS_GROWTH_MB=$TABS_GROWTH_MB \
 TABS_LIMIT_S=$TABS_LIMIT_S CLEAR_SETTLE_S=$CLEAR_SETTLE_S"
 
@@ -527,13 +676,16 @@ case_run() {
     echo "FAIL $name: the case gave no result"
     failed=1
   fi
-  $u log | grep -i panicked >&2 && echo "the window panicked in $name" >&2 || true
+  # The window's log kept (with UI_ENV=CODE_ARENA_MEMDIAG=1 it holds the diagnostic's lines).
+  $u log >"target/ui/perf-memory/$name-app.log" 2>&1 || true
+  grep -i panicked "target/ui/perf-memory/$name-app.log" >&2 && echo "the window panicked in $name" >&2 || true
   $u stop
 }
 
 case $part in all | stream100) case_run stream100 ;; esac
 case $part in all | stream1m) case_run stream1m ;; esac
 case $part in all | longturn) case_run longturn ;; esac
+case $part in all | longheld) case_run longheld ;; esac
 case $part in all | turns) case_run turns ;; esac
 case $part in all | tabs) case_run tabs "python3 /src/target/ui/tabfiles.py $TABS" ;; esac
 
