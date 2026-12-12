@@ -61,8 +61,8 @@ const TALLEST: f64 = 280.0;
 /// The rows the box has with nothing typed: in the middle of the view before there is a thread, and under one.
 const ROWS_AT_FIRST: usize = 3;
 const ROWS_UNDER_A_THREAD: usize = 1;
-/// The widest the box and what is around it are while there is no thread.
-const WIDEST_AT_FIRST: f64 = 672.0;
+/// The widest the box and what is around it are: the thread's column.
+const WIDEST: f64 = look::COLUMN;
 /// From this width on, the cards stand side by side.
 const CARDS_IN_A_ROW: f64 = 720.0;
 /// The view's widths from which the line of hints has room: its short form, and all of it.
@@ -609,7 +609,7 @@ pub(super) fn welcome(ui: Ui) -> impl IntoView {
                 .text_overflow(TextOverflow::Wrap)
         }),
     ))
-    .style(|s| s.items_center().width_full().min_width(0.0).max_width(WIDEST_AT_FIRST));
+    .style(|s| s.items_center().width_full().min_width(0.0).max_width(WIDEST));
     let place = container(words).style(|s| {
         s.size_full()
             .min_height(0.0)
@@ -675,20 +675,18 @@ fn cards(ui: Ui, send: Send, at_first: impl Fn() -> bool + Copy + 'static) -> im
                 .min_width(0.0)
                 .flex_grow(1.0_f32)
                 .flex_basis(0.0)
-                .border(1.0)
                 .border_radius(look::R_LG)
-                .border_color(c.input_border)
                 .background(c.widget)
                 // The window's text colour: in the secondary one they read as switched off.
                 .color(c.fg)
                 .selectable(false)
-                .hover(|s| s.background(c.list_hover).border_color(c.focus))
+                .hover(|s| s.background(c.list_hover))
         })
         .into_any()
     });
     let row = h_stack_from_iter(all).style(move |s| {
         let side_by_side = me.width.get() == Width::Wide;
-        s.gap(8.0).flex_grow(1.0_f32).min_width(0.0).max_width(WIDEST_AT_FIRST).flex_direction(if side_by_side {
+        s.gap(8.0).flex_grow(1.0_f32).min_width(0.0).max_width(WIDEST).flex_direction(if side_by_side {
             FlexDirection::Row
         } else {
             FlexDirection::Column
@@ -947,7 +945,7 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
             .border_color(if focused.get() { c.focus } else { c.input_border })
             .border_radius(look::R_LG)
             .background(c.input_bg)
-            .apply_if(at_first(), |s| s.max_width(WIDEST_AT_FIRST))
+            .max_width(WIDEST)
     });
     me.frame.set(Some(frame.id()));
     let hint = label(move || hints(me.width.get())).style(move |s| {

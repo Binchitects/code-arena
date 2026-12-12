@@ -200,6 +200,26 @@ pub(super) fn hovering(ui: Ui, id: u64, acts: bool, view: AnyView) -> AnyView {
         .into_any()
 }
 
+/// Whether the item `id`'s actions are drawn: the pointer is over it (`hovering`) or the keys are on one of them
+/// (`keyed`). Tracked. A request's row and an answer's footer read it.
+pub(super) fn seen(ui: Ui, id: u64) -> bool {
+    let a = ui.state::<Actions>();
+    a.hovered.get() == Some(id) || a.focused.get() == Some(id)
+}
+
+/// An action of the item `id` that, given the keys, draws that item's actions (`seen`) while it has them.
+pub(super) fn keyed(ui: Ui, id: u64, view: impl IntoView + 'static) -> impl IntoView {
+    let a = ui.state::<Actions>();
+    view.into_view().on_event_cont(EventListener::FocusGained, move |_| a.focused.set(Some(id))).on_event_cont(
+        EventListener::FocusLost,
+        move |_| {
+            if a.focused.get_untracked() == Some(id) {
+                a.focused.set(None);
+            }
+        },
+    )
+}
+
 /// What it adds to the window's registries, once at start: the actions under a request.
 pub fn register(_ui: Ui, _send: &Send) {
     add_item(ItemSlot::QuestionFoot, "question.actions", 30, |ui, send, item| match request(item) {
@@ -236,31 +256,24 @@ fn button(
     dim: impl Fn() -> bool + 'static,
     on: impl Fn() + 'static,
 ) -> impl IntoView {
-    let (a, t) = (ui.state::<Actions>(), ui.colors);
-    let seen = move || a.hovered.get() == Some(id) || a.focused.get() == Some(id);
+    let t = ui.colors;
+    let seen = move || seen(ui, id);
     // The glyph is left out, not painted clear: a clear icon is drawn black by one of the renderers.
     let shown = dyn_container(glyph, |name| icon(name, look::ICON)).style(move |s| s.apply_if(!seen(), |s| s.hide()));
-    pressable(container(shown), on)
-        .on_event_cont(EventListener::FocusGained, move |_| a.focused.set(Some(id)))
-        .on_event_cont(EventListener::FocusLost, move |_| {
-            if a.focused.get_untracked() == Some(id) {
-                a.focused.set(None);
-            }
-        })
-        .style(move |s| {
-            let c = t.get();
-            let color = if dim() { widgets::mix(c.icon, c.side_bg, look::DISABLED) } else { c.icon };
-            let s = s
-                .width(look::H_MD)
-                .height(look::H_MD)
-                .items_center()
-                .justify_center()
-                .border_radius(look::R_MD)
-                .color(color)
-                .cursor(CursorStyle::Pointer)
-                .apply_if(seen(), |s| s.hover(|s| s.background(c.toolbar_hover)));
-            look::focus_ring(s, &c)
-        })
+    keyed(ui, id, pressable(container(shown), on)).style(move |s| {
+        let c = t.get();
+        let color = if dim() { widgets::mix(c.icon, c.side_bg, look::DISABLED) } else { c.icon };
+        let s = s
+            .width(look::H_MD)
+            .height(look::H_MD)
+            .items_center()
+            .justify_center()
+            .border_radius(look::R_MD)
+            .color(color)
+            .cursor(CursorStyle::Pointer)
+            .apply_if(seen(), |s| s.hover(|s| s.background(c.toolbar_hover)));
+        look::focus_ring(s, &c)
+    })
 }
 
 /// The row of actions: at the right, drawn while the pointer is over the request or the keys are on one of them (its

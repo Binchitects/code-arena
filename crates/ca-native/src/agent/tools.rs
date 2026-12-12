@@ -502,7 +502,7 @@ fn line(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
     )
     .style(move |s| s.apply_if(command.with(Option::is_none), |s| s.hide()));
     let head = h_stack((
-        dyn_container(move || shown.get().1, |o| icon(if o { "chevron-down" } else { "chevron-right" }, 16.0)),
+        dyn_container(move || shown.get().1, |o| icon(if o { "chevron-down" } else { "chevron-right" }, 14.0)),
         dyn_container(move || one.get(), |name| icon(name, 14.0)),
         // Cut, its words keep their start ("Read 1 file, e…"): some 6 px a letter, up to 96.
         label(move || said.with(|w| w.0.clone())).style(move |s| {
@@ -530,20 +530,9 @@ fn line(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
     .keyboard_navigable()
     .class(crate::accessibility::FocusRow)
     .on_click_stop(move |_| toggle())
+    // One quiet row, whatever its step did.
     .style(move |s| {
-        let c = t.get();
-        s.gap(6.0)
-            .items_center()
-            .min_height(look::ROW)
-            .padding_horiz(4.0)
-            .border_radius(look::R_SM)
-            .width_full()
-            .min_width(0.0)
-            .color(c.desc)
-            .cursor(CursorStyle::Pointer)
-            .selectable(false)
-            .hover(|s| s.background(c.list_hover))
-            .apply_if(!shown.get().0, |s| s.hide())
+        look::quiet_row(s, &t.get()).gap(6.0).width_full().min_width(0.0).apply_if(!shown.get().0, |s| s.hide())
     });
     // While open, every call's card; else those pinned. Built only for what is shown.
     // A card is of the step at its place in the line when it is drawn: one made again there is another's card.
@@ -567,7 +556,15 @@ fn line(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
         },
     )
     .style(move |s| {
-        s.flex_col().gap(6.0).padding_left(if shown.get().0 { 20.0 } else { 0.0 }).width_full().min_width(0.0)
+        // Hidden while it holds no card, so the line is one row with no gap under it.
+        let (drawn, open) = shown.get();
+        let empty = !(drawn && open) && pins.with(Vec::is_empty);
+        s.flex_col()
+            .gap(6.0)
+            .padding_left(if drawn { 20.0 } else { 0.0 })
+            .width_full()
+            .min_width(0.0)
+            .apply_if(empty, |s| s.hide())
     });
     v_stack((head, body)).style(|s| s.gap(6.0).width_full().min_width(0.0))
 }
@@ -582,14 +579,15 @@ fn read<R>(parts: Memo<Vec<Answer>>, (p, n): (usize, usize), f: impl FnOnce(&Too
 /// (Enter and Space are its click), its ring the rows'.
 fn terminal_icon(ui: Ui, on: impl Fn() + 'static) -> impl IntoView {
     let t = ui.colors;
-    container(icon("terminal", 16.0))
+    container(icon("terminal", 14.0))
         .keyboard_navigable()
         .class(crate::accessibility::FocusRow)
         .on_click_stop(move |_| on())
         .style(move |s| {
             let c = t.get();
-            s.width(look::H_MD)
-                .height(look::H_MD)
+            // Inside a row `look::ROW` high.
+            s.width(look::H_SM)
+                .height(look::H_SM)
                 .items_center()
                 .justify_center()
                 .border_radius(look::R_MD)
@@ -625,14 +623,13 @@ fn edit_chip(ui: Ui, send: Send, f: super::diffs::Total) -> impl IntoView {
             s.gap(4.0)
                 .items_center()
                 .min_width(0.0)
-                .font_size(12.0)
+                .font_size(look::TEXT_SM)
                 .padding_horiz(5.0)
-                .border(1.0)
-                .border_color(c.widget_border)
                 .border_radius(look::R_SM)
+                .background(c.list_hover)
                 .color(c.link)
                 .cursor(CursorStyle::Pointer)
-                .hover(|s| s.background(c.list_hover))
+                .hover(|s| s.background(c.toolbar_hover))
         }),
         move || {
             let tip = tip.clone();
@@ -696,7 +693,7 @@ fn card(
     )
     .style(move |s| s.apply_if(!command.get(), |s| s.hide()));
     let head = h_stack((
-        dyn_container(move || shown.get(), |o| icon(if o { "chevron-down" } else { "chevron-right" }, 16.0)),
+        dyn_container(move || shown.get(), |o| icon(if o { "chevron-down" } else { "chevron-right" }, 14.0)),
         dyn_container(move || me.with(|m| calls::icon_of(&m.name)), |name| icon(name, 14.0)),
         label(move || title.get().0).style(move |s| s.color(t.get().fg).flex_shrink(0.0_f32)),
         label(move || title.get().1).style(|s| {
@@ -710,19 +707,7 @@ fn card(
     .keyboard_navigable()
     .class(crate::accessibility::FocusRow)
     .on_click_stop(move |_| toggle())
-    .style(move |s| {
-        let c = t.get();
-        s.gap(6.0)
-            .items_center()
-            .padding_horiz(8.0)
-            .padding_vert(4.0)
-            .width_full()
-            .min_width(0.0)
-            .color(c.desc)
-            .cursor(CursorStyle::Pointer)
-            .selectable(false)
-            .hover(|s| s.background(c.list_hover))
-    });
+    .style(move |s| look::quiet_row(s, &t.get()).gap(6.0).width_full().min_width(0.0));
     // The body is made again when it is opened or closed and when the call ends: not as the others' calls change.
     let body_key = create_memo(move |_| (shown.get(), me.with(|m| (m.done, m.status.clone(), m.text.len()))));
     let body_send = send.clone();
@@ -739,13 +724,15 @@ fn card(
     let diff_send = send.clone();
     let media_send = send.clone();
     v_stack((
+        // No box: a rule at its left, as the thinking's.
         v_stack((head, bar(ui, me, st, tick), body)).style(move |s| {
             let c = t.get();
             s.width_full()
                 .min_width(0.0)
-                .border(1.0)
+                .gap(look::GAP_SM)
+                .padding_left(look::GAP_SM)
+                .border_left(1.0)
                 .border_color(c.widget_border)
-                .border_radius(look::R_LG)
                 .apply_if(lone.get(), |s| s.hide())
         }),
         dyn_container(
@@ -853,12 +840,11 @@ fn chip(ui: Ui, send: Send, c: Chip) -> impl IntoView {
             .padding_horiz(6.0)
             .padding_vert(1.0)
             .margin_left(8.0)
-            .border(1.0)
-            .border_color(c.widget_border)
             .border_radius(look::R_SM)
+            .background(c.list_hover)
             .color(c.link)
             .max_width_full()
-            .hover(|s| s.background(c.list_hover))
+            .hover(|s| s.background(c.toolbar_hover))
     })
 }
 
@@ -869,32 +855,9 @@ fn body(ui: Ui, send: Send, tool: Tool) -> AnyView {
     let heading =
         move |words: &'static str| label(move || words).style(move |s| caps(s).font_size(11.0).color(t.get().desc));
     let mut parts: Vec<AnyView> = Vec::new();
-    let asked = calls::asked(&tool.arguments);
-    if asked != calls::Asked::default() {
+    if calls::asked(&tool.arguments) != calls::Asked::default() {
         parts.push(heading("Asked with").into_any());
-        for (k, v) in asked.short {
-            parts.push(
-                h_stack((
-                    label(move || k.clone()).style(move |s| s.color(t.get().desc).flex_shrink(0.0_f32)),
-                    label(move || v.clone()).style(|s| {
-                        s.font_family(MONO_FONT.clone())
-                            .font_size(12.0)
-                            .text_overflow(TextOverflow::Wrap)
-                            .min_width(0.0)
-                    }),
-                ))
-                .style(|s| s.gap(8.0).min_width(0.0))
-                .into_any(),
-            );
-        }
-        for (k, v) in asked.code {
-            let lang = calls::lang_of(&tool, &k);
-            parts.push(label(move || k.clone()).style(move |s| s.color(t.get().desc)).into_any());
-            parts.push(crate::prose::code(ui, &lang, "", move || v.clone()).into_any());
-        }
-        if let Some(json) = asked.rest {
-            parts.push(crate::prose::code(ui, "json", "", move || json.clone()).into_any());
-        }
+        parts.push(arguments(ui, &tool.name, &tool.arguments));
     }
     if tool.done && !tool.text.is_empty() {
         parts.push(heading("Result").into_any());
@@ -906,8 +869,41 @@ fn body(ui: Ui, send: Send, tool: Tool) -> AnyView {
     v_stack_from_iter(parts)
         .style(move |s| {
             let c = t.get();
-            s.gap(6.0).padding(8.0).width_full().min_width(0.0).border_top(1.0).border_color(c.widget_border)
+            s.gap(6.0).padding(8.0).width_full().min_width(0.0).border_radius(look::R_MD).background(c.code)
         })
+        .into_any()
+}
+
+/// What a call of `name` was asked with, as its card and its question show it: each short value on a row, each long
+/// one as code in its language, the rest as JSON. Hidden when there is nothing.
+pub(super) fn arguments(ui: Ui, name: &str, arguments: &Value) -> AnyView {
+    let t = ui.colors;
+    let asked = calls::asked(arguments);
+    let none = asked == calls::Asked::default();
+    let tool = Tool { name: name.to_string(), arguments: arguments.clone(), ..Tool::default() };
+    let mut parts: Vec<AnyView> = Vec::new();
+    for (k, v) in asked.short {
+        parts.push(
+            h_stack((
+                label(move || k.clone()).style(move |s| s.color(t.get().desc).flex_shrink(0.0_f32)),
+                label(move || v.clone()).style(|s| {
+                    s.font_family(MONO_FONT.clone()).font_size(12.0).text_overflow(TextOverflow::Wrap).min_width(0.0)
+                }),
+            ))
+            .style(|s| s.gap(8.0).min_width(0.0))
+            .into_any(),
+        );
+    }
+    for (k, v) in asked.code {
+        let lang = calls::lang_of(&tool, &k);
+        parts.push(label(move || k.clone()).style(move |s| s.color(t.get().desc)).into_any());
+        parts.push(crate::prose::code(ui, &lang, "", move || v.clone()).into_any());
+    }
+    if let Some(json) = asked.rest {
+        parts.push(crate::prose::code(ui, "json", "", move || json.clone()).into_any());
+    }
+    v_stack_from_iter(parts)
+        .style(move |s| s.gap(6.0).width_full().min_width(0.0).apply_if(none, |s| s.hide()))
         .into_any()
 }
 

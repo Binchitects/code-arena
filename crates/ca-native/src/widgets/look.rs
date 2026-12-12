@@ -32,6 +32,10 @@ pub const ROW: f64 = 22.0;
 /// A row of a menu or a picker.
 pub const ROW_MENU: f64 = 26.0;
 
+/// The chat's column: its thread's text, the bars over its box and the box are this wide at most, centred in a wider
+/// panel.
+pub const COLUMN: f64 = 720.0;
+
 /// The space between parts that belong together, between controls, and between groups of them.
 pub const GAP_SM: f64 = 4.0;
 pub const GAP: f64 = 8.0;
@@ -60,6 +64,23 @@ pub const RING_STRONG: f64 = 2.0;
 pub fn focus_ring(s: Style, c: &Colors) -> Style {
     let width = c.ring;
     s.outline_color(c.focus).focus_visible(move |s| s.outline(width))
+}
+
+/// A quiet row of the chat that opens or does something (a step's calls, its thinking, 'N earlier blocks · Show'): one
+/// `ROW` high, its words small in the secondary colour, a background only under the pointer, and the focus ring.
+pub fn quiet_row(s: Style, c: &Colors) -> Style {
+    let hover = c.list_hover;
+    let s = s
+        .items_center()
+        .height(ROW)
+        .padding_horiz(GAP_SM)
+        .border_radius(R_SM)
+        .font_size(TEXT_SM)
+        .color(c.desc)
+        .cursor(floem::style::CursorStyle::Pointer)
+        .selectable(false)
+        .hover(move |s| s.background(hover));
+    focus_ring(s, c)
 }
 
 /// The ring of a control filled with the accent (the primary button), where `focusBorder` would not show: the

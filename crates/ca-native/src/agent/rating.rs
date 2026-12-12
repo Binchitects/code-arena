@@ -81,11 +81,13 @@ pub(super) fn wanted(ui: Ui, id: u64, answer: Answer) -> bool {
                 && super::tools::ends(ui).with(|e| e.last.contains(&id))))
 }
 
-/// The thumbs of an answer's footer, the box one opens (under the footer), and whether they are shown.
+/// The thumbs of an answer's footer, the box one opens (under the footer), whether they are shown, and whether they
+/// hold the footer drawn (the answer was rated, or the box is open).
 pub(super) struct Thumbs {
     pub row: AnyView,
     pub more: AnyView,
     pub shown: Memo<bool>,
+    pub held: Memo<bool>,
 }
 
 /// The session's messages that are this part's, taken in: whether answers can be rated (`state`), and a rating
@@ -220,8 +222,9 @@ pub fn tip(up: bool, given: bool) -> &'static str {
 }
 
 /// The thumbs under a finished answer (one that ended in a step of calls only too), and the box one opens. Hidden
-/// while the session's answers cannot be rated and while the answer is written.
-pub(super) fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> Thumbs {
+/// while the session's answers cannot be rated and while the answer is written. Their glyphs are drawn while the
+/// footer is (`lit`), or the answer was rated, or the box is open; their room is kept and Tab reaches them always.
+pub(super) fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer, lit: impl Fn() -> bool + Copy + 'static) -> Thumbs {
     let t = ui.colors;
     let can = ui.state::<Rating>().can;
     let Answer { text, usage, rating, rated, .. } = answer;
@@ -242,6 +245,7 @@ pub(super) fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> Thumbs {
         share: floem::reactive::create_rw_signal(false),
     };
     let q_of = move || ui.items.with_untracked(|l| question_of(l, id));
+    let held = create_memo(move |_| rating.with(Option::is_some) || told.side.with(Option::is_some));
     let thumb = |up: bool| {
         let send = send.clone();
         let given = create_memo(move |_| rating.get() == Some(up));
@@ -249,8 +253,10 @@ pub(super) fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> Thumbs {
             true => ("thumbsup", "thumbsup-filled"),
             false => ("thumbsdown", "thumbsdown-filled"),
         };
-        let glyph = container(dyn_container(move || given.get(), move |g| icon(if g { name.1 } else { name.0 }, 14.0)));
-        let b = pressable(glyph, move || {
+        // Left out, not painted clear, while the footer is not drawn (a clear icon is drawn black by one renderer).
+        let glyph = container(dyn_container(move || given.get(), move |g| icon(if g { name.1 } else { name.0 }, 14.0)))
+            .style(move |s| s.apply_if(!lit() && !held.get(), |s| s.hide()));
+        let b = pressable(container(glyph), move || {
             let Some(q) = q_of() else { return };
             if told.side.get_untracked() == Some(up) {
                 told.side.set(None);
@@ -283,7 +289,7 @@ pub(super) fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> Thumbs {
                 .apply_if(told.side.get() == Some(up), |s| s.background(c.toolbar_hover));
             look::focus_ring(s, &c)
         });
-        tooltip(b, move || label(move || tip(up, given.get())))
+        tooltip(super::actions::keyed(ui, id, b), move || label(move || tip(up, given.get())))
     };
     let row = h_stack((thumb(true), thumb(false)))
         .style(move |s| s.gap(2.0).items_center().apply_if(!shown.get(), |s| s.hide()));
@@ -296,7 +302,7 @@ pub(super) fn thumbs(ui: Ui, send: Send, id: u64, answer: Answer) -> Thumbs {
         },
     );
     let more = more.style(move |s| s.width_full().apply_if(!shown.get(), |s| s.hide()));
-    Thumbs { row: row.into_any(), more: more.into_any(), shown }
+    Thumbs { row: row.into_any(), more: more.into_any(), shown, held }
 }
 
 /// The box a thumb opens: what was wrong (a reason) or good, some words, whether the admins may read the chat, and

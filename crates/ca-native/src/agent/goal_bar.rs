@@ -295,12 +295,13 @@ pub(super) fn view(ui: Ui, send: Send) -> impl IntoView {
     });
     v_stack((top, usage, track, check, outcome, waiting(ui, send.clone()))).style(move |s| {
         let c = t.get();
+        // Its border says where the goal stands: the one bar that keeps one.
         let border = match status.get().as_str() {
             "working" => mix(c.focus, c.widget, 0.5),
             "met" => mix(c.charts_green, c.widget, 0.6),
             _ => c.widget_border,
         };
-        super::bar(t, s).gap(5.0).border_color(border).apply_if(!shown(), |s| s.hide())
+        super::bar(t, s).gap(5.0).border(1.0).border_color(border).apply_if(!shown(), |s| s.hide())
     })
 }
 

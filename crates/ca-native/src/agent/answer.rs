@@ -1,11 +1,12 @@
 //! A step of an answer in the thread: its words, then its calls (`tools.rs`: their line, or their cards). Over them
-//! its thinking, as VS Code's chat draws it: "Thinking… 12 s" open while the model thinks (its newest words in view,
-//! with a "Skip thinking" pill), folded to "Thought for 12 s" when the answer begins, "Thought process" in a thread
-//! read again.
-//! Under a finished answer's last step its footer: copy the answer, the model, how long the turn took (in its tooltip
-//! the model's part, the calls' and the time it waited for the person), the tokens it read and wrote (exact in its
-//! tooltip), and its cost when known. A turn stopped or failed shows its time as well; one that ended in a step of
-//! calls only has the footer under that step.
+//! its thinking, one quiet row: "Thinking… 12 s" while the model thinks (with a "Skip thinking" pill), "Thought for
+//! 12 s" once the answer begins, "Thought process" in a thread read again; a click opens it to its words, while it
+//! thinks too (its newest words in view then).
+//! Under a finished answer's last step its footer, drawn while the pointer is over the step or the keys are on it:
+//! copy the answer, the thumbs, and an info icon whose tooltip says the model, how long the turn took (the model's
+//! part, the calls' and the time it waited for the person), the tokens it read and wrote and its cost when known. A
+//! turn stopped or failed shows its time as well; one that ended in a step of calls only has the footer under that
+//! step.
 //!
 //! A turn's steps come as the session says them: words (and thinking) until `step_end`, then that step's calls; words
 //! after them begin the next step (`Ui::step`), and a `step_end` with no words before it is a step of calls only. A
@@ -429,8 +430,8 @@ impl Paragraphs {
     }
 }
 
-/// The answer's thinking: hidden while it has none. Its title ticks while the model thinks, and the block is open
-/// then with its newest words in view; when the answer begins it folds, and opens again on a click.
+/// The answer's thinking: hidden while it has none. One row whose title ticks while the model thinks; a click opens
+/// it to its words (the newest in view while it thinks) and folds it again.
 fn thinking(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
     let t = ui.colors;
     let Answer { reasoning, thought, .. } = answer;
@@ -467,7 +468,8 @@ fn thinking(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
         _ if skipped.get() => "Answering now\u{2026}".into(),
         _ => thinking_title(secs.get()),
     });
-    let shown = create_memo(move |_| now.get() || open.get());
+    // Folded, while it thinks too: one row that ticks, opened on a click.
+    let shown = create_memo(move |_| open.get());
     let skip = control(t, label(|| "Skip thinking"), move || {
         skipped.set(true);
         send(json!({"type": "skip"}));
@@ -486,29 +488,13 @@ fn thinking(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
             .apply_if(!now.get() || skipped.get(), |s| s.hide())
     });
     let head = h_stack((
-        dyn_container(move || shown.get(), |o| icon(if o { "chevron-down" } else { "chevron-right" }, 16.0)),
+        dyn_container(move || shown.get(), |o| icon(if o { "chevron-down" } else { "chevron-right" }, 14.0)),
         label(move || title.get()).style(|s| s.flex_shrink(1.0_f32).min_width(0.0).text_ellipsis()),
         empty().style(|s| s.flex_grow(1.0_f32)),
         skip,
     ));
-    let head = control(t, head, move || {
-        if !now.get_untracked() {
-            open.update(|o| *o = !*o);
-        }
-    })
-    .style(move |s| {
-        let c = t.get();
-        s.gap(4.0)
-            .items_center()
-            .width_full()
-            .min_width(0.0)
-            .padding_vert(2.0)
-            .font_size(13.0)
-            .color(c.desc)
-            .cursor(CursorStyle::Pointer)
-            .selectable(false)
-            .hover(|s| s.color(c.fg))
-    });
+    let head = control(t, head, move || open.update(|o| *o = !*o))
+        .style(move |s| look::quiet_row(s, &t.get()).gap(4.0).width_full().min_width(0.0));
     // Its words a paragraph a view, so a word streamed lays out its own paragraph again and not those before.
     let split = Rc::new(std::cell::RefCell::new(Paragraphs::default()));
     let marks = {
@@ -584,40 +570,85 @@ fn tick(
     });
 }
 
-/// Under a finished answer, in one row: copy it (all its steps' words), the thumbs, then the model, the time, the
-/// tokens (the time's parts and the exact tokens in the tooltip) and the cost. The copy and the words are hidden until
-/// its turn has ended, and on all but its last step (the one its turn's usage is set on), a step of calls only too.
+/// Under a finished answer, in one row drawn while the pointer is over the answer or the keys are on the row (its
+/// room always kept, so the thread does not move), or while it was rated: copy it (all its steps' words), the
+/// thumbs, and an info icon whose tooltip says the model, the time, the tokens and the cost (the time's parts and the
+/// exact tokens under them). Hidden until its turn has ended, and on all but its last step (the one its turn's usage is
+/// set on), a step of calls only too.
 fn footer(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
     let t = ui.colors;
-    let thumbs = super::rating::thumbs(ui, send, id, answer);
     let Answer { text, usage, model, .. } = answer;
     let unsaid = move || usage.with(Option::is_none);
     // The view's own: set once it is gone (its timer), it is set no more.
     let copied = create_rw_signal(false);
-    let copy = crate::widgets::action_lit(
-        t,
-        move || if copied.get() { "check" } else { "copy" },
-        move || {
+    // One memo a footer: the pointer moving over the thread flips it, not each glyph's style.
+    let lit = create_memo(move |_| super::actions::seen(ui, id) || copied.get());
+    let lit = move || lit.get();
+    let thumbs = super::rating::thumbs(ui, send, id, answer, lit);
+    let held = thumbs.held;
+    // The info icon pressed (the keys' way to read it): the short line stands beside it until pressed again.
+    let said = create_rw_signal(false);
+    let drawn = create_memo(move |_| lit() || held.get() || said.get());
+    let glyph = move |name: &'static str| {
+        // Left out, not painted clear, while the row is not drawn (a clear icon is drawn black by one renderer).
+        container(icon(name, look::ICON)).style(move |s| s.apply_if(!drawn.get(), |s| s.hide()))
+    };
+    let action = move |view: floem::AnyView, on: Box<dyn Fn()>| {
+        let button = crate::widgets::pressable(view, on).style(move |s| {
+            let c = t.get();
+            let s = s
+                .width(look::H_MD)
+                .height(look::H_MD)
+                .items_center()
+                .justify_center()
+                .border_radius(look::R_MD)
+                .color(c.icon)
+                .cursor(CursorStyle::Pointer)
+                .apply_if(drawn.get(), |s| s.hover(|s| s.background(c.toolbar_hover)));
+            look::focus_ring(s, &c)
+        });
+        super::actions::keyed(ui, id, button)
+    };
+    let copy_glyph = dyn_container(move || if copied.get() { "check" } else { "copy" }, glyph).into_any();
+    let copy = action(
+        copy_glyph,
+        Box::new(move || {
             let words = ui.items.with_untracked(|l| super::thread::answer_words(l, id));
             let _ = floem::Clipboard::set_contents(words.unwrap_or_else(|| text.get_untracked()));
             if !copied.get_untracked() {
                 copied.set(true);
                 exec_after(Duration::from_millis(1500), move |_| copied.set(false));
             }
-        },
+        }),
     );
-    let copy = tooltip(copy, || label(|| "Copy")).style(move |s| s.apply_if(unsaid(), |s| s.hide()));
-    let line = create_memo(move |_| usage.get().map(|u| model.with(|m| footer_line(m, &u))).unwrap_or_default());
-    let tip = create_memo(move |_| usage.get().map(|u| footer_tip(&u)).unwrap_or_default());
-    let words = tooltip(
-        label(move || line.get()).style(|s| s.text_ellipsis().min_width(0.0).flex_shrink(1.0_f32)),
-        move || label(move || tip.get()),
-    )
-    .style(move |s| s.min_width(0.0).margin_left(look::GAP_SM).apply_if(unsaid(), |s| s.hide()));
-    let shown = thumbs.shown;
-    let row = h_stack((copy, thumbs.row, words)).style(move |s| {
-        s.gap(2.0).items_center().width_full().min_width(0.0).font_size(look::TEXT_SM).color(t.get().desc)
+    let copy = tooltip(copy, move || label(move || if copied.get() { "Copied" } else { "Copy" }))
+        .style(move |s| s.apply_if(unsaid(), |s| s.hide()));
+    // What the turn took: the model's name and the short line, then where the time went and the exact tokens.
+    let tip = create_memo(move |_| {
+        usage
+            .get()
+            .map(|u| {
+                let line = model.with(|m| footer_line(m, &u));
+                let more = footer_tip(&u);
+                if more.is_empty() { line } else { format!("{line}\n{more}") }
+            })
+            .unwrap_or_default()
     });
+    let info = action(glyph("info").into_any(), Box::new(move || said.update(|s| *s = !*s)));
+    let info = tooltip(info, move || label(move || tip.get()))
+        .style(move |s| s.apply_if(unsaid() || tip.with(String::is_empty), |s| s.hide()));
+    let line = create_memo(move |_| usage.get().map(|u| model.with(|m| footer_line(m, &u))).unwrap_or_default());
+    let line = label(move || line.get()).style(move |s| {
+        s.text_ellipsis()
+            .min_width(0.0)
+            .flex_shrink(1.0_f32)
+            .margin_left(look::GAP_SM)
+            .font_size(look::TEXT_SM)
+            .apply_if(!said.get() || unsaid(), |s| s.hide())
+    });
+    let shown = thumbs.shown;
+    let row = h_stack((copy, thumbs.row, info, line))
+        .style(move |s| s.gap(2.0).items_center().height(look::H_MD).width_full().min_width(0.0).color(t.get().desc));
     v_stack((row, thumbs.more)).style(move |s| {
         s.margin_top(look::GAP_SM)
             .gap(look::GAP_SM)

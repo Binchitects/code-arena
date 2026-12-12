@@ -87,18 +87,15 @@ pub fn escapes(view: impl IntoView, close: impl Fn() + 'static) -> impl IntoView
 /// A bar over the input (the plan's, the goal's, a command's with no time limit): its look.
 pub fn bar(t: Theme, s: Style) -> Style {
     let c = t.get();
-    s.padding_horiz(10.0)
-        .padding_vert(5.0)
-        .border(1.0)
-        .border_color(c.widget_border)
-        .border_radius(look::R_LG)
-        .background(c.widget)
-        .font_size(12.0)
-        .color(c.fg)
+    s.padding_horiz(10.0).padding_vert(5.0).border_radius(look::R_LG).background(c.widget).font_size(12.0).color(c.fg)
 }
 
 /// The bars over the input, as their place holds them: the plan, the goal, the commands running with no time
 /// limit, and what other parts add.
 fn bars(ui: Ui, send: &Send) -> Option<floem::AnyView> {
-    slots::column(ui, send, slots::Slot::Bars).map(|bars| bars.style(|s| s.gap(6.0).padding_horiz(12.0)).into_any())
+    slots::column(ui, send, slots::Slot::Bars).map(|bars| {
+        // In the box's column: as wide as it, centred with it.
+        let bars = bars.style(|s| s.gap(6.0).padding_horiz(12.0).width_full().max_width(look::COLUMN + 24.0));
+        floem::views::container(bars).style(|s| s.width_full().justify_center()).into_any()
+    })
 }

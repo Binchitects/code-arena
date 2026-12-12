@@ -239,20 +239,7 @@ fn earlier_blocks(ui: Ui, kept: impl Fn() -> usize + Copy + 'static, more: impl 
         n => format!("{n} earlier blocks · Show"),
     };
     crate::widgets::pressable(label(words), more).style(move |s| {
-        let c = t.get();
-        let s = s
-            .items_center()
-            .height(crate::widgets::look::ROW)
-            .padding_horiz(crate::widgets::look::GAP_SM)
-            .margin_bottom(8.0)
-            .border_radius(crate::widgets::look::R_SM)
-            .font_size(crate::widgets::look::TEXT_SM)
-            .color(c.desc)
-            .cursor(CursorStyle::Pointer)
-            .selectable(false)
-            .hover(|s| s.background(c.list_hover))
-            .apply_if(kept() == 0, |s| s.hide());
-        crate::widgets::look::focus_ring(s, &c)
+        crate::widgets::look::quiet_row(s, &t.get()).margin_bottom(8.0).apply_if(kept() == 0, |s| s.hide())
     })
 }
 

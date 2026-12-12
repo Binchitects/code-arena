@@ -43,6 +43,9 @@ pub const NEAR_END: f64 = 80.0;
 /// The space between the thread's rows.
 pub(super) const GAP: f64 = 16.0;
 
+/// The room at either side of the thread's column.
+const EDGE: f64 = 16.0;
+
 /// Where the running turn stands, for the line under the thread.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -848,8 +851,18 @@ pub(super) fn thread(ui: Ui, send: Send) -> impl IntoView {
             f.stack.set(Some(items.id()));
             let list = v_stack((earlier_row(ui, ask), items, tail(ui)))
                 .on_resize(move |r: Rect| list_laid(ui, r.height()))
-                .style(|s| s.flex_col().width_full().padding_horiz(16.0).padding_vert(12.0).gap(GAP));
+                .style(|s| {
+                    s.flex_col()
+                        .width_full()
+                        .min_width(0.0)
+                        .max_width(look::COLUMN + 2.0 * EDGE)
+                        .padding_horiz(EDGE)
+                        .padding_vert(12.0)
+                        .gap(GAP)
+                });
             let list_id = list.id();
+            // The column, centred in a wider panel; the scroll bar stays at the panel's edge.
+            let list = floem::views::container(list).style(|s| s.width_full().min_width(0.0).justify_center());
             // Built again (shown again in its dock group, moved): resumed as the person left it, once laid out.
             f.rebuilt();
             let view = scroll(list)
@@ -1259,7 +1272,10 @@ fn item(ui: Ui, i: Item, send: Send) -> impl IntoView {
                     }
                     let flashed = super::answer::view(ui, answer, send.clone()).into_any();
                     let own = super::question::flashable(ui, i.id, flashed);
-                    around_item(ui, &send, ItemSlot::AnswerTop, with_menu(ui, i.id, own), ItemSlot::AnswerFoot, &i)
+                    let all =
+                        around_item(ui, &send, ItemSlot::AnswerTop, with_menu(ui, i.id, own), ItemSlot::AnswerFoot, &i);
+                    // The pointer over it draws its footer's actions (`answer.rs`), as a request's.
+                    super::actions::hovering(ui, i.id, false, all)
                 },
             )
             .style(|s| s.width_full().min_width(0.0));
