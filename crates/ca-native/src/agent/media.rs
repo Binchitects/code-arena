@@ -126,6 +126,14 @@ impl crate::ext::State for State {
     }
 }
 
+/// CODE_ARENA_MEMDIAG: the pictures kept ready to draw and their pixels' bytes.
+pub(crate) fn memdiag(ui: Ui) -> (usize, usize) {
+    ui.state::<State>().got.with_untracked(|g| {
+        let pics = g.values().filter_map(|v| if let Got::Picture(p) = v { Some(p) } else { None });
+        pics.fold((0, 0), |(n, b), p| (n + 1, b + p.width as usize * p.height as usize * 4))
+    })
+}
+
 impl State {
     fn got(self, path: &str) -> Option<Got> {
         self.got.with(|g| g.get(path).cloned())

@@ -87,3 +87,6 @@ objc2 = { path = "third_party/objc2" }
 floem = { path = "third_party/floem" }
 floem_vger_renderer = { path = "third_party/floem_vger_renderer" }
 floem_tiny_skia_renderer = { path = "third_party/floem_tiny_skia_renderer" }
+# The same two crates as published, with read-only counters for CODE_ARENA_MEMDIAG (crates/ca-native/src/memdiag.rs).
+floem_reactive = { path = "third_party/floem_reactive" }
+floem_renderer = { path = "third_party/floem_renderer" }

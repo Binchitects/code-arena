@@ -98,3 +98,9 @@ and two thirds of one once the Search view's box had been shown; now it uses non
   winit's window icon does nothing on macOS.
 
 Drop this folder and the `[patch.crates-io]` entry once Floem itself behaves the same.
+
+## CODE_ARENA_MEMDIAG
+
+`ViewId::memdiag_stats` counts what the view storage holds (view ids, views, states, child lists, parents and the
+layout nodes), and `ViewId::memdiag_purge_stale` lets go of what `remove` leaves of removed views, so the diagnostic
+can say how much that was. Neither is called unless CODE_ARENA_MEMDIAG=1.

@@ -71,6 +71,16 @@ impl crate::ext::State for State {
     }
 }
 
+/// CODE_ARENA_MEMDIAG: the diagrams kept (each by its source and theme) and the pixels' bytes of those drawn.
+pub(crate) fn memdiag(ui: Ui) -> (usize, usize) {
+    ui.state::<State>().drawings.with_untracked(|d| {
+        d.values().fold((0, 0), |(n, b), s| match s.get_untracked() {
+            Shown::Picture(p) => (n + 1, b + p.0.width as usize * p.0.height as usize * 4),
+            _ => (n + 1, b),
+        })
+    })
+}
+
 thread_local! {
     /// What asks the driver, kept at start.
     static SEND: RefCell<Option<Send>> = const { RefCell::new(None) };

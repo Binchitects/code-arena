@@ -21,3 +21,5 @@ GPU (and the UI tests' default, `FLOEM_FORCE_TINY_SKIA=1`), kept here with three
 
 Drop this folder and the `[patch.crates-io]` entry once Floem itself clips rectangles, keeps its clip's mask and draws a
 blur.
+- For CODE_ARENA_MEMDIAG, `finish` tells `floem_renderer::memdiag` how many glyphs and pictures it keeps and
+  their bytes, when the counters are on.

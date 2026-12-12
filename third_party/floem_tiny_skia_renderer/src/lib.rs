@@ -779,6 +779,15 @@ impl<W: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle
         // Remove cache entries which were not accessed.
         self.image_cache.retain(|_, (c, _)| *c == self.cache_color);
         self.glyph_cache.retain(|_, (c, _)| *c == self.cache_color);
+        if floem_renderer::memdiag::on() {
+            use floem_renderer::memdiag as m;
+            use std::sync::atomic::Ordering::Relaxed;
+            let bytes = |p: &Pixmap| (p.width() * p.height() * 4) as i64;
+            m::GLYPH_ENTRIES.store(self.glyph_cache.len() as i64, Relaxed);
+            m::GLYPH_BYTES.store(self.glyph_cache.values().filter_map(|(_, g)| g.as_ref()).map(|g| bytes(&g.pixmap)).sum(), Relaxed);
+            m::IMAGE_ENTRIES.store(self.image_cache.len() as i64, Relaxed);
+            m::IMAGE_BYTES.store(self.image_cache.values().map(|(_, p)| bytes(p)).sum(), Relaxed);
+        }
 
         // Swap the cache color.
         self.cache_color = CacheColor(!self.cache_color.0);
