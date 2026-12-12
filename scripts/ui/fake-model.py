@@ -284,6 +284,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # A compaction's summary (a long turn's earlier steps).
             ev({"content": "The folder was listed, src/main.rs read and steps.md written, step after step; nothing failed."})
             ev({}, "stop")
+        elif last["role"] == "user" and text.startswith("wstream"):
+            # "wstream 100": the answer repeated until it is that many KB, a word to a chunk and no wait (scripts/ui/memory.sh).
+            kb = float((text.split() + ["1", "1"])[1])
+            words = (ANSWER + "\n\n").split(" ")
+            sent = 0
+            while sent < kb * 1024:
+                for w in words:
+                    ev({"content": w + " "})
+                    sent += len(w) + 1
+                    if sent >= kb * 1024:
+                        break
+            ev({}, "stop")
         elif last["role"] == "user" and text.startswith("(Code Arena: before you end"):
             # The plan's send-back after an answer: a line, and the turn ends (no new plan is made).
             ev({"content": "The plan's steps left open are said above."})

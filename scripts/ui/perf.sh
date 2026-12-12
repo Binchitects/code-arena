@@ -193,20 +193,24 @@ root = X.XDefaultRootWindow(d)
 
 # Where things are, the window at the screen's top left (1280 x 800), the dark theme.
 REST = (200, 400)                      # the Explorer's empty space: nothing there answers a pointer
-BOX_MID = (1000, 288)                  # the chat box in an empty thread (on its text line: a new chat's box takes
+# The chat's layout of 1.4 (the composer is a taller box: the text line over a row of pickers over a row of tools, the
+# context ring, attach and Send / Stop at the right of the last row). The harness drives a picture and the pointer, and
+# cannot ask the window where a control is, so these are pixels of the 1280 x 800 window; chat_layout() below stops the
+# run when a control is not where they say, so a moved composer is said, not measured as keys that never came.
+BOX_MID = (1090, 275)                  # the chat box in an empty thread (on its text line: a new chat's box takes
                                        # presses there only, at first)
-BOX_MID_R = (915, 278, 350, 25)
-BOX = (1080, 719)                      # the chat box once the thread has a message
-BOX_R = (915, 707, 350, 25)
-BUTTONS_R = (1228, 734, 38, 26)        # the box's Send / Stop buttons
-STOP_AT = (1250, 746)
+BOX_MID_R = (915, 263, 350, 25)
+BOX = (1090, 693)                      # the chat box once the thread has a message (its text line)
+BOX_R = (915, 681, 350, 25)
+BUTTONS_R = (1228, 734, 38, 26)        # the box's Send / Stop buttons (the last row, right)
+STOP_AT = (1248, 746)
 THREAD_R = (905, 70, 365, 400)
 STATUS_R = (790, 780, 140, 18)         # the status bar's context count (the turn's usage, at its end)
 TERM_AT = (600, 660)
 TERM_R = (310, 575, 585, 195)
 FILE_AT = (123, 147)                   # notes.txt in the Explorer
 BIG_AT = (123, 191)                    # zbig.rs, the part's 4 MiB file, last in the Explorer
-JUMP_AT = (1090, 671)                  # "Jump to the latest", over the thread's end when it is scrolled up
+JUMP_AT = (1090, 645)                  # "Jump to the latest", over the thread's end when it is scrolled up
 LINE_END = (800, 102)                  # past the end of the editor's first line
 LINE_R = (330, 92, 480, 20)
 STOP_JOB_COL = (1254, 420, 280)        # the column the jobs bar's "Stop job N" is looked for in (x, top, height)
@@ -445,6 +449,23 @@ def send(text, at=BOX):
     key("Return")
 
 
+def chat_layout():
+    """None when the chat box is where BOX says (a key typed there is drawn there, once the thread has a message);
+    else the words for why the part cannot be measured. The box is looked at by what it does, not by a pixel's colour."""
+    time.sleep(0.5)
+    click(*BOX)
+    time.sleep(0.4)
+    base = light(grab(BOX_R))
+    key("x")
+    took = wait_until(BOX_R, lambda raw: light(raw) >= base + 6, 3)
+    time.sleep(0.1)
+    key("BackSpace")
+    time.sleep(0.3)
+    if took is None:
+        return "the chat box is not where this script's layout (1.4's composer: BOX, BOX_R) has it: a key typed there was not drawn there"
+    return None
+
+
 GREETING_R = (915, 160, 350, 30)       # "What should we work on?" over an empty thread
 
 
@@ -457,10 +478,15 @@ def first_message(metrics, workload):
     end = time.perf_counter() + 1.5
     while grab(GREETING_R) == before and time.perf_counter() < end:
         time.sleep(0.05)
+    reason = None
     if grab(GREETING_R) != before:
-        return
-    png((0, 0, 1280, 800), f"{mode}-not-drawn")
-    reason = "the window stopped drawing once a message was sent (the greeting still shown, its picture unchanged)"
+        reason = chat_layout()
+        if reason is None:
+            return
+        png((0, 0, 1280, 800), f"{mode}-layout")
+    else:
+        png((0, 0, 1280, 800), f"{mode}-not-drawn")
+        reason = "the window stopped drawing once a message was sent (the greeting still shown, its picture unchanged)"
     log(f"{mode}: {reason}")
     for m in metrics:
         emit_value(m, None, workload, None, {"measured": False, "reason": reason})
@@ -1510,7 +1536,7 @@ def to_top():
     return notches, round((last - t0) * 1000)
 
 
-PILL = bytes((36, 31, 28))              # 'Jump to the latest's background (BGR)
+PILL = bytes((62, 51, 44))              # 'Jump to the latest's background (BGR)
 SB_R = (1266, 68, 14, 610)             # the thread's scroll bar: its thumb moves and shrinks as the thread grows
 
 
