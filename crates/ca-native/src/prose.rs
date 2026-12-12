@@ -155,7 +155,9 @@ impl Window {
 fn capped(ui: Ui, blocks: Memo<Vec<Rc<Block>>>, q: Option<Quoting>, cap: Cap) -> AnyView {
     let most = cap.most;
     let weigh = move |n: usize| blocks.with_untracked(|b| b.get(n).map_or(0, |b| crate::markdown::weight(b)));
-    let window = windowed(blocks, &cap, q.as_ref().map(|q| q.picked.clone()));
+    // The block words are picked in, as last told: the pick is closed once that block's view goes.
+    let at = Rc::new(std::cell::Cell::new(None::<usize>));
+    let window = windowed(blocks, &cap, q.as_ref().map(|q| (q.picked.clone(), at.clone())));
     let built = create_memo(move |_| window.with(|w| (w.from, w.until)));
     let list = dyn_stack(
         move || {
@@ -163,7 +165,7 @@ fn capped(ui: Ui, blocks: Memo<Vec<Rc<Block>>>, q: Option<Quoting>, cap: Cap) ->
             blocks.with(|b| in_window(b, from, until))
         },
         |(n, b): &(usize, Rc<Block>)| (*n, shape(b)),
-        move |(n, b): (usize, Rc<Block>)| block(ui, n, &b, blocks, q.clone(), None),
+        move |(n, b): (usize, Rc<Block>)| block(ui, n, &b, blocks, q.clone().map(|q| in_block(q, n, at.clone())), None),
     )
     .style(|s| s.flex_col().width_full().min_width(0.0));
     let read_back = cap.read_back.clone();
@@ -182,9 +184,28 @@ fn in_window(b: &[Rc<Block>], from: usize, until: Option<usize>) -> Vec<(usize, 
     b[r.clone()].iter().cloned().zip(r).map(|(b, n)| (n, b)).collect()
 }
 
+/// A block's quoting: a pick made in it is told as before, and the block it is in kept (`at`); none told by it clears
+/// that only if the pick was its own.
+fn in_block(q: Quoting, n: usize, at: Rc<std::cell::Cell<Option<usize>>>) -> Quoting {
+    let tell = q.picked.clone();
+    let picked = Rc::new(move |p: Option<Picked>| {
+        if p.is_some() {
+            at.set(Some(n));
+        } else if at.get() == Some(n) {
+            at.set(None);
+        }
+        tell(p);
+    });
+    Quoting { picked, ..q }
+}
+
+/// Where words picked in an answer are told, and the block they are in (none: nothing is picked).
+type Pick = (Rc<dyn Fn(Option<Picked>)>, Rc<std::cell::Cell<Option<usize>>>);
+
 /// The window of an answer's blocks, moved as they stream in and as the list is read at its end or back. Words picked
-/// in it (`picked`) are picked no more once blocks before them go.
-fn windowed(blocks: Memo<Vec<Rc<Block>>>, cap: &Cap, picked: Option<Rc<dyn Fn(Option<Picked>)>>) -> RwSignal<Window> {
+/// in it (`picked`) are picked no more once their block is no longer built (blocks before it let go, the text said
+/// again shorter), never while it still is.
+fn windowed(blocks: Memo<Vec<Rc<Block>>>, cap: &Cap, picked: Option<Pick>) -> RwSignal<Window> {
     let most = cap.most;
     let weigh = move |n: usize| blocks.with_untracked(|b| b.get(n).map_or(0, |b| crate::markdown::weight(b)));
     let first = blocks.with_untracked(Vec::len);
@@ -199,10 +220,12 @@ fn windowed(blocks: Memo<Vec<Rc<Block>>>, cap: &Cap, picked: Option<Rc<dyn Fn(Op
             window.set(new);
         }
         // Words picked in a block let go are picked no more.
-        if new.from > old.from
-            && let Some(p) = &picked
+        if let Some((tell, at)) = &picked
+            && let Some(n) = at.get()
+            && !new.range(len).contains(&n)
         {
-            p(None);
+            at.set(None);
+            tell(None);
         }
     });
     window
@@ -1806,8 +1829,9 @@ mod tests {
             Cap { most, follows: Rc::new(move || follows.get()), read_back: Rc::new(move || back.set(back.get() + 1)) };
         let dropped = Rc::new(std::cell::Cell::new(0));
         let d = dropped.clone();
-        let window =
-            windowed(blocks, &cap, Some(Rc::new(move |p: Option<Picked>| d.set(d.get() + usize::from(p.is_none())))));
+        let at = Rc::new(std::cell::Cell::new(None::<usize>));
+        let tell: Rc<dyn Fn(Option<Picked>)> = Rc::new(move |p| d.set(d.get() + usize::from(p.is_none())));
+        let window = windowed(blocks, &cap, Some((tell, at.clone())));
         let stream = |times: usize| {
             for _ in 0..times {
                 for w in MIX.split_inclusive(' ') {
@@ -1827,7 +1851,26 @@ mod tests {
         assert!(len > 1000, "{len} blocks");
         let all = weighs(blocks, 0..len);
         assert!(heaviest <= most + most / 4 + 1200, "{heaviest} built of {all}");
-        assert!(dropped.get() > 0, "blocks let go tell the words picked");
+        assert_eq!(dropped.get(), 0, "nothing picked, nothing told");
+        // Words picked in the last block built stay picked while the window moves down past others.
+        let moved = |from: usize| {
+            for _ in 0..200 {
+                if window.get_untracked().from > from {
+                    return true;
+                }
+                stream(1);
+            }
+            false
+        };
+        at.set(Some(len - 1));
+        assert!(moved(window.get_untracked().from));
+        assert_eq!((at.get(), dropped.get()), (Some(len - 1), 0), "its block is still built");
+        // Picked in the first block built: told none once that block is let go.
+        let first = window.get_untracked().from;
+        at.set(Some(first));
+        assert!(moved(first));
+        assert_eq!((at.get(), dropped.get()), (None, 1));
+        let len = blocks.with_untracked(Vec::len);
         // Scrolled up: what was built stays, those that come are built up to half the most more, then kept.
         follows.set(false);
         let read = window.get_untracked().range(len);
@@ -1843,6 +1886,10 @@ mod tests {
         assert_eq!(r.end, len);
         assert!(weighs(blocks, r) <= most);
         assert_eq!(backs.get(), 0, "only 'Show' reads back");
+        // The text said again shorter: words picked in a block it no longer has are told none.
+        at.set(Some(len - 1));
+        text.set(MIX.to_string());
+        assert_eq!((at.get(), dropped.get()), (None, 2));
     }
 
     #[test]
