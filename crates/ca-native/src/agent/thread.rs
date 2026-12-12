@@ -1365,9 +1365,12 @@ pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
             let first = ui.items.with_untracked(|l| l.get(drawn_at(l, f.from.get_untracked())).map(|i| i.id));
             f.again.set(first);
             f.made.set(true);
-            change(f.until, None);
             f.fill.set(true);
-            change(f.from, None);
+            // At once: the list is not built from the old items to the end before it is told `from` is gone.
+            floem::reactive::batch(|| {
+                change(f.until, None);
+                change(f.from, None);
+            });
             change(f.phase, if m["running"] == true { Phase::Working } else { Phase::Idle });
             f.follow_on();
         }
@@ -3065,6 +3068,21 @@ mod tests {
         assert!(f.until.get_untracked().is_none());
         assert!(drawn().contains(&ask_id));
         assert_eq!(drawn().last().copied(), ui.items.with_untracked(|l| l.last().map(|i| i.id)), "to the end");
+    }
+
+    #[test]
+    fn a_thread_made_again_while_a_step_kept_is_gone_to_is_drawn_again_once() {
+        let ui = Ui::new();
+        let f = ui.state::<Follow>();
+        let (send, counts) = read_back_turn(ui);
+        more_steps(ui, &send, 100);
+        let kept = ui.items.with_untracked(|l| l[90].id);
+        draw_item(ui, kept);
+        assert!(f.from.get_untracked().is_some() && f.until.get_untracked().is_some());
+        counts.borrow_mut().clear();
+        take(ui, &json!({"type": "state", "earlier": 0, "first_turn": 1}), &send);
+        assert!(f.from.get_untracked().is_none() && f.until.get_untracked().is_none());
+        assert_eq!(counts.borrow().len(), 1, "drawn once, never from the old first item to the end");
     }
 
     #[test]
