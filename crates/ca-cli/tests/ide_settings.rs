@@ -291,8 +291,21 @@ async fn routes_that_do_not_hold_are_a_problem_the_window_shows_and_the_session_
     let good = mine("{\"followup\": {\"thinking\": \"off\"}}");
     say(page, json!({"type": "save_user", "name": "settings.json", "text": good})).await;
     assert_eq!(until(page, settings).await["problems"], json!([]));
-    say(page, json!({"type": "send", "text": "/route"})).await;
-    until(page, |v| v["type"] == "notice" && v["text"] == "followup: thinking off").await;
+    // The session takes what was saved a moment after the window is told of it, so a `/route` sent at once may still
+    // see the old routes: it is asked again until it shows the new ones.
+    let mut said = false;
+    for _ in 0..40 {
+        say(page, json!({"type": "send", "text": "/route"})).await;
+        let wait = tokio::time::timeout(
+            Duration::from_millis(500),
+            until(page, |v| v["type"] == "notice" && v["text"] == "followup: thinking off"),
+        );
+        if wait.await.is_ok() {
+            said = true;
+            break;
+        }
+    }
+    assert!(said, "the session never took the saved routes");
     // And `/route` changes them here too.
     say(page, json!({"type": "send", "text": "/route summary model=small"})).await;
     until(page, |v| v["type"] == "notice" && v["text"].as_str().is_some_and(|t| t.contains("summary: model small")))
