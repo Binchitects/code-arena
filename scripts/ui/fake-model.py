@@ -296,6 +296,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if sent >= kb * 1024:
                         break
             ev({}, "stop")
+        elif last["role"] == "user" and text.startswith("wtable"):
+            # "wtable 40": one table of four columns until it is that many KB, a word to a chunk and no wait.
+            kb = float((text.split() + ["1", "1"])[1])
+            sent, k = 0, 0
+            rows = "| name | kind | size | note |\n|---|---|---|---|\n"
+            while sent < kb * 1024:
+                for w in rows.split(" "):
+                    ev({"content": w + " "})
+                    sent += len(w) + 1
+                rows = f"| item_{k} | {'file' if k % 2 else 'dir'} | {k * 17 % 9999} | a note of some words |\n"
+                k += 1
+            ev({}, "stop")
+        elif last["role"] == "user" and text.startswith("wdense"):
+            # "wdense 40": small code blocks (the heaviest views for their bytes) until it is that many KB, a word to
+            # a chunk and no wait (scripts/ui/memory.sh).
+            kb = float((text.split() + ["1", "1"])[1])
+            sent, k = 0, 0
+            while sent < kb * 1024:
+                for w in f"```rust\nfn f{k}() {{\n    g({k});\n}}\n```\n\n".split(" "):
+                    ev({"content": w + " "})
+                    sent += len(w) + 1
+                k += 1
+            ev({}, "stop")
         elif last["role"] == "user" and text.startswith("(Code Arena: before you end"):
             # The plan's send-back after an answer: a line, and the turn ends (no new plan is made).
             ev({"content": "The plan's steps left open are said above."})

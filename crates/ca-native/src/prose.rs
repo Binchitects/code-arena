@@ -2,7 +2,8 @@
 //! inline code in the editor's font on `textPreformat.background`, fenced code in a bordered box with the theme's
 //! token colours, lists with their bullets and numbers, links in `textLink.foreground`. An answer is written a piece
 //! at a time: each block is a view of its own that stays while the answer grows, and only the block that changed
-//! (the last) is laid out again.
+//! (the last) is laid out again. In the chat's thread an answer builds views for its last blocks only, by what their
+//! views weigh ([`Cap`]): the blocks before them are one row that builds more of them.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -38,7 +39,7 @@ static MONO: LazyLock<Vec<FamilyOwned>> = LazyLock::new(|| FamilyOwned::parse_li
 
 /// An answer's text, drawn from its Markdown as it is written.
 pub fn answer(ui: Ui, text: RwSignal<String>) -> impl IntoView {
-    answer_quoting(ui, text, None)
+    answer_quoting(ui, text, None, None)
 }
 
 /// A selection made in an answer's words, as it is offered to be quoted: the text selected, the view of the block
@@ -59,9 +60,177 @@ pub struct Quoting {
     pub held: Rc<dyn Fn() -> bool>,
 }
 
-/// An answer's text whose selections are told to `quoting` (an answer of the chat, to reply quoting a part of it).
-pub fn answer_quoting(ui: Ui, text: RwSignal<String>, quoting: Option<Quoting>) -> impl IntoView {
-    blocks_view(ui, blocks_of(text), quoting, None)
+/// An answer's text whose selections are told to `quoting` (an answer of the chat, to reply quoting a part of it),
+/// its views built for the blocks `cap` lets be (none: all of them).
+pub fn answer_quoting(ui: Ui, text: RwSignal<String>, quoting: Option<Quoting>, cap: Option<Cap>) -> impl IntoView {
+    let blocks = blocks_of(text);
+    match cap {
+        Some(cap) => capped(ui, blocks, quoting, cap),
+        None => blocks_view(ui, blocks, quoting, None).into_any(),
+    }
+}
+
+/// How many of an answer's blocks have views, in a list that reads only some of them (the chat's thread): while the
+/// list is read at its end, the last blocks that weigh `most` together ([`crate::markdown::weight`]); read back,
+/// nothing above goes and those that come are built until they weigh half as much again, then kept, not built,
+/// until it is read at its end again. The blocks before those built are one row, 'N earlier blocks · Show'.
+#[derive(Clone)]
+pub struct Cap {
+    pub most: usize,
+    /// Whether the list is read at its end (tracked).
+    pub follows: Rc<dyn Fn() -> bool>,
+    /// The person asked to read earlier blocks: the list is read back from now.
+    pub read_back: Rc<dyn Fn()>,
+}
+
+/// The blocks an answer builds: from `from` up to `until` (none: to the end); and, to tell what changed next time,
+/// how many blocks it had and whether the list was read at its end then.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Window {
+    pub from: usize,
+    pub until: Option<usize>,
+    len: usize,
+    followed: bool,
+}
+
+/// The first of the last blocks before `end` that weigh at most `most` together (one at least), each weighing
+/// `weight(n)`.
+pub fn last_within(end: usize, most: usize, weight: impl Fn(usize) -> usize) -> usize {
+    let (mut first, mut sum) = (end, 0);
+    while first > 0 {
+        let w = weight(first - 1);
+        if first < end && sum + w > most {
+            break;
+        }
+        (first, sum) = (first - 1, sum + w);
+    }
+    first
+}
+
+impl Window {
+    /// The window of an answer of `len` blocks just built: its last blocks within the most.
+    pub fn new(len: usize, follows: bool, most: usize, weight: impl Fn(usize) -> usize) -> Window {
+        Window { from: last_within(len, most, weight), until: None, len, followed: follows }
+    }
+
+    /// Where it goes once the answer has `len` blocks and the list is read at its end or not (`follows`). Read at its
+    /// end, blocks go from the top only once those built weigh a quarter more than the most (some at a time, not
+    /// one at each block), and only as blocks come; come back to the end (it was read back), it is the last blocks
+    /// within the most at once. Read back, nothing built goes (what is read stays); those that come are built until
+    /// they weigh half as much again as the most, and the rest kept. Fewer blocks than before (the text said again):
+    /// its last blocks.
+    pub fn next(self, len: usize, follows: bool, most: usize, weight: impl Fn(usize) -> usize) -> Window {
+        let weighs = |from: usize| (from..len).map(&weight).sum::<usize>();
+        if len < self.len {
+            return Window::new(len, follows, most, weight);
+        }
+        let grew = len > self.len;
+        let (mut from, mut until) = (self.from.min(len), self.until);
+        if follows {
+            until = None;
+            if !self.followed {
+                from = last_within(len, most, &weight);
+            } else if grew && weighs(from) > most + most / 4 {
+                from = from.max(last_within(len, most, &weight));
+            }
+        } else if until.is_none() && grew && weighs(from) > most + most / 2 {
+            until = Some(len);
+        }
+        Window { from, until, len, followed: follows }
+    }
+
+    /// 'Show' pressed: the blocks before those built that weigh the most are built too.
+    pub fn earlier(self, most: usize, weight: impl Fn(usize) -> usize) -> Window {
+        Window { from: last_within(self.from, most, weight), ..self }
+    }
+
+    /// The blocks built, of `len`.
+    pub fn range(self, len: usize) -> Range<usize> {
+        let end = self.until.map_or(len, |u| u.min(len));
+        self.from.min(end)..end
+    }
+}
+
+/// An answer's blocks, those the window has views for: the blocks before them one row that builds more of them.
+fn capped(ui: Ui, blocks: Memo<Vec<Rc<Block>>>, q: Option<Quoting>, cap: Cap) -> AnyView {
+    let most = cap.most;
+    let weigh = move |n: usize| blocks.with_untracked(|b| b.get(n).map_or(0, |b| crate::markdown::weight(b)));
+    let window = windowed(blocks, &cap, q.as_ref().map(|q| q.picked.clone()));
+    let built = create_memo(move |_| window.with(|w| (w.from, w.until)));
+    let list = dyn_stack(
+        move || {
+            let (from, until) = built.get();
+            blocks.with(|b| in_window(b, from, until))
+        },
+        |(n, b): &(usize, Rc<Block>)| (*n, shape(b)),
+        move |(n, b): (usize, Rc<Block>)| block(ui, n, &b, blocks, q.clone(), None),
+    )
+    .style(|s| s.flex_col().width_full().min_width(0.0));
+    let read_back = cap.read_back.clone();
+    let more = move || {
+        read_back();
+        window.update(|w| *w = w.earlier(most, weigh));
+    };
+    v_stack((earlier_blocks(ui, move || built.get().0, more), list))
+        .style(move |s| s.width_full().min_width(0.0).apply_if(blocks.with(|b| b.is_empty()), |s| s.hide()))
+        .into_any()
+}
+
+/// The blocks built from `from` up to `until` (none: the end), each by its place in the answer.
+fn in_window(b: &[Rc<Block>], from: usize, until: Option<usize>) -> Vec<(usize, Rc<Block>)> {
+    let r = Window { from, until, ..Window::default() }.range(b.len());
+    b[r.clone()].iter().cloned().zip(r).map(|(b, n)| (n, b)).collect()
+}
+
+/// The window of an answer's blocks, moved as they stream in and as the list is read at its end or back. Words picked
+/// in it (`picked`) are picked no more once blocks before them go.
+fn windowed(blocks: Memo<Vec<Rc<Block>>>, cap: &Cap, picked: Option<Rc<dyn Fn(Option<Picked>)>>) -> RwSignal<Window> {
+    let most = cap.most;
+    let weigh = move |n: usize| blocks.with_untracked(|b| b.get(n).map_or(0, |b| crate::markdown::weight(b)));
+    let first = blocks.with_untracked(Vec::len);
+    let window = create_rw_signal(Window::new(first, floem::reactive::untrack(|| (cap.follows)()), most, weigh));
+    let follows = cap.follows.clone();
+    create_effect(move |_| {
+        let follows = follows();
+        let len = blocks.with(Vec::len);
+        let old = window.get_untracked();
+        let new = old.next(len, follows, most, weigh);
+        if new != old {
+            window.set(new);
+        }
+        // Words picked in a block let go are picked no more.
+        if new.from > old.from
+            && let Some(p) = &picked
+        {
+            p(None);
+        }
+    });
+    window
+}
+
+/// 'N earlier blocks · Show': a quiet row over the blocks built, while some before them are not.
+fn earlier_blocks(ui: Ui, kept: impl Fn() -> usize + Copy + 'static, more: impl Fn() + 'static) -> impl IntoView {
+    let t = ui.colors;
+    let words = move || match kept() {
+        1 => "1 earlier block · Show".to_string(),
+        n => format!("{n} earlier blocks · Show"),
+    };
+    crate::widgets::pressable(label(words), more).style(move |s| {
+        let c = t.get();
+        let s = s
+            .items_center()
+            .height(crate::widgets::look::ROW)
+            .padding_horiz(crate::widgets::look::GAP_SM)
+            .margin_bottom(8.0)
+            .border_radius(crate::widgets::look::R_SM)
+            .font_size(crate::widgets::look::TEXT_SM)
+            .color(c.desc)
+            .cursor(CursorStyle::Pointer)
+            .selectable(false)
+            .hover(|s| s.background(c.list_hover))
+            .apply_if(kept() == 0, |s| s.hide());
+        crate::widgets::look::focus_ring(s, &c)
+    })
 }
 
 /// An answer's blocks as its words stream in: each time they grow only the blocks after the settled ones are read
@@ -1565,5 +1734,145 @@ mod tests {
         popup::choose(&menu(), "Insert at Cursor");
         assert_eq!(editor.text().to_string(), "fn a() {\n    let x = 1;\n}\n");
         assert_eq!(editor.cursor.with_untracked(|c| c.offset()), 23, "the caret after what was put in");
+    }
+
+    /// The fake model's answer, as "wstream" repeats it.
+    const MIX: &str = "## What I found\n\nThe folder holds **two files** and a `src/` folder. Here is the entry point:\n\n\
+                       ```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n- `notes.txt` says the answer is 42\n\
+                       - `src/main.rs` prints a greeting\n\nTell me what to change next.\n\n";
+
+    /// What the blocks `r` of `blocks` weigh.
+    fn weighs(blocks: Memo<Vec<Rc<Block>>>, r: Range<usize>) -> usize {
+        blocks.with_untracked(|b| b[r].iter().map(|b| crate::markdown::weight(b)).sum())
+    }
+
+    #[test]
+    fn a_window_keeps_the_last_blocks_within_the_most_while_followed_and_lets_nothing_read_go_while_read_back() {
+        let most = 10_000;
+        // Paragraphs (300) and every sixth a small code block (900).
+        let w = |n: usize| if n % 6 == 5 { 900 } else { 300 };
+        let mut win = Window::new(1, true, most, w);
+        let (mut from, mut moves) = (0, 0);
+        for len in 2..=3000 {
+            win = win.next(len, true, most, w);
+            let r = win.range(len);
+            assert_eq!(r.end, len, "followed: built to the end");
+            assert!(r.clone().map(w).sum::<usize>() <= most + most / 4 + 900, "{r:?} at {len}");
+            assert!(r.start >= from, "the window goes only down");
+            moves += usize::from(r.start > from);
+            from = r.start;
+        }
+        // Some at a time: far fewer moves than blocks.
+        assert!(from > 2900, "drawn from {from}");
+        assert!(moves * 4 < from, "{moves} moves for {from} blocks let go");
+        // Read back: nothing built goes; what comes is built up to half the most more, then kept.
+        let read = win.range(3000);
+        let mut held = None;
+        for len in 3001..=4000 {
+            win = win.next(len, false, most, w);
+            let r = win.range(len);
+            assert_eq!(r.start, read.start, "nothing above goes");
+            assert!(r.end >= read.end, "nothing read goes");
+            if r.end < len {
+                held.get_or_insert(r.end);
+                assert_eq!(Some(r.end), held, "kept from where it was held");
+            }
+        }
+        let held = held.expect("held once past the most");
+        assert!(held < 3100, "held at {held}");
+        assert!((read.start..held).map(w).sum::<usize>() <= most + most / 2 + 2 * 900);
+        // 'Show' builds the blocks before, the most again.
+        let shown = win.earlier(most, w);
+        assert!(shown.from < read.start && (shown.from..read.start).map(w).sum::<usize>() <= most);
+        // Read at its end again: its last blocks within the most, built at once.
+        win = shown.next(4000, true, most, w);
+        assert_eq!(win.range(4000), last_within(4000, most, w)..4000);
+        // The text said again, shorter: its last blocks.
+        assert_eq!(win.next(10, true, most, w).range(10), 0..10);
+        // A block heavier than the most is built all the same.
+        assert_eq!(Window::new(3, true, 100, |_| 500).range(3), 2..3);
+        assert_eq!(Window::new(0, true, 100, |_| 500).range(0), 0..0);
+    }
+
+    #[test]
+    fn an_answer_streamed_by_the_word_builds_views_for_its_last_blocks_only_and_keeps_what_is_read_back() {
+        let text = create_rw_signal(String::new());
+        let blocks = blocks_of(text);
+        let follows = create_rw_signal(true);
+        let backs = Rc::new(std::cell::Cell::new(0));
+        let back = backs.clone();
+        let most = 16 * 1024;
+        let cap =
+            Cap { most, follows: Rc::new(move || follows.get()), read_back: Rc::new(move || back.set(back.get() + 1)) };
+        let dropped = Rc::new(std::cell::Cell::new(0));
+        let d = dropped.clone();
+        let window =
+            windowed(blocks, &cap, Some(Rc::new(move |p: Option<Picked>| d.set(d.get() + usize::from(p.is_none())))));
+        let stream = |times: usize| {
+            for _ in 0..times {
+                for w in MIX.split_inclusive(' ') {
+                    text.update(|t| t.push_str(w));
+                }
+            }
+        };
+        let mut heaviest = 0;
+        for _ in 0..40 {
+            stream(5);
+            let len = blocks.with_untracked(Vec::len);
+            let r = window.get_untracked().range(len);
+            assert_eq!(r.end, len);
+            heaviest = heaviest.max(weighs(blocks, r));
+        }
+        let len = blocks.with_untracked(Vec::len);
+        assert!(len > 1000, "{len} blocks");
+        let all = weighs(blocks, 0..len);
+        assert!(heaviest <= most + most / 4 + 1200, "{heaviest} built of {all}");
+        assert!(dropped.get() > 0, "blocks let go tell the words picked");
+        // Scrolled up: what was built stays, those that come are built up to half the most more, then kept.
+        follows.set(false);
+        let read = window.get_untracked().range(len);
+        stream(100);
+        let len = blocks.with_untracked(Vec::len);
+        let r = window.get_untracked().range(len);
+        assert_eq!(r.start, read.start);
+        assert!(r.end >= read.end && r.end < len, "{r:?} of {len}");
+        assert!(weighs(blocks, r.clone()) <= most + most / 2 + 1200);
+        // Back at the end: the last blocks within the most.
+        follows.set(true);
+        let r = window.get_untracked().range(len);
+        assert_eq!(r.end, len);
+        assert!(weighs(blocks, r) <= most);
+        assert_eq!(backs.get(), 0, "only 'Show' reads back");
+    }
+
+    #[test]
+    fn a_long_answer_is_drawn_from_its_last_blocks_under_a_row_for_the_earlier_ones_and_its_words_stay_whole() {
+        let ui = Ui::new();
+        let whole = MIX.repeat(400);
+        let text = create_rw_signal(whole.clone());
+        let follows = create_rw_signal(true);
+        let cap = Cap {
+            most: 16 * 1024,
+            follows: Rc::new(move || follows.get()),
+            read_back: Rc::new(move || follows.set(false)),
+        };
+        let blocks = blocks_of(text);
+        let window = windowed(blocks, &cap, None);
+        let view = answer_quoting(ui, text, None, Some(cap)).into_view();
+        assert_eq!(view.id().children().len(), 2, "the row, then the blocks");
+        let (from, until) = window.with_untracked(|w| (w.from, w.until));
+        let built = blocks.with_untracked(|b| in_window(b, from, until));
+        let all = crate::markdown::parse(&whole).len();
+        assert!(built.len() > 10 && built.len() * 20 < all, "{} of {all} blocks built", built.len());
+        // The last blocks, each by its place in the answer (so a block keeps its view as the window moves).
+        assert_eq!(built.last().map(|(n, _)| *n), Some(all - 1));
+        assert_eq!(built[0].0, from);
+        assert_eq!(from, all - built.len());
+        // 'Show' builds as many again before them, and the thread is read back.
+        let shown =
+            window.get_untracked().earlier(16 * 1024, |n| blocks.with_untracked(|b| crate::markdown::weight(&b[n])));
+        assert!(shown.from < from && from - shown.from > built.len() / 2);
+        // What is not built is still the answer's: copied, quoted, sent again whole.
+        assert_eq!(text.get_untracked(), whole);
     }
 }

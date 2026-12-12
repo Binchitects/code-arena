@@ -193,9 +193,28 @@ pub fn scrolled(top: f64, stick: bool, moved: Option<f64>, new: f64) -> Option<f
     }
 }
 
-/// How much the steps drawn weigh at most (in [`weight`]'s bytes): a step's views take a few thousand times its words'
-/// bytes, so this is some 200 MB of views at most, besides the last step, which is always drawn.
+/// How much the steps drawn weigh at most ([`weight`]: as the bytes of plain prose whose views weigh as much, some
+/// 0.8 KB of views a byte), some 40 MB of views: a few screens of paragraphs, fewer of tables or small code blocks.
+/// The last step is always drawn, but an answer builds views for its last blocks within [`ANSWER_MOST`] only.
 pub const DRAWN_MOST: usize = 48 * 1024;
+
+/// How much the blocks an answer builds views for weigh at most (`prose::Cap`): one answer of 1 MB is drawn from its
+/// last blocks, as the thread is from its last steps.
+pub const ANSWER_MOST: usize = DRAWN_MOST;
+
+/// What an answer of the thread builds of its blocks: those the thread's own weight would draw, read at its end or
+/// back as the thread is ([`Follow::stick`]); 'Show' over them reads the thread back.
+pub(super) fn cap(ui: Ui) -> crate::prose::Cap {
+    let f = ui.state::<Follow>();
+    crate::prose::Cap {
+        most: ANSWER_MOST,
+        follows: std::rc::Rc::new(move || f.stick.get()),
+        read_back: std::rc::Rc::new(move || {
+            change(f.stick, false);
+            change(f.above, None);
+        }),
+    }
+}
 
 /// CODE_ARENA_MEMDIAG: the thread's items and their weight, those drawn and their weight, and the views kept by id.
 pub(crate) fn memdiag(ui: Ui) -> (usize, usize, usize, usize, usize) {
@@ -217,7 +236,9 @@ pub(crate) fn memdiag(ui: Ui) -> (usize, usize, usize, usize, usize) {
 const PER_ITEM: usize = 512;
 const PER_CALL: usize = 1024;
 
-/// What an item's views weigh, as the bytes of the words drawn in it.
+/// What an item's views weigh, as the bytes of plain prose whose views weigh as much: an answer's words by the views
+/// of their blocks ([`crate::markdown::weigh`]: a table or small code blocks weigh many times their bytes), the rest
+/// by their bytes.
 pub fn weight(i: &Item) -> usize {
     PER_ITEM
         + match &i.kind {
@@ -225,7 +246,7 @@ pub fn weight(i: &Item) -> usize {
             Kind::Assistant(a) => {
                 let calls =
                     a.tools.with_untracked(|t| t.iter().map(|t| PER_CALL + t.text.len().min(4096)).sum::<usize>());
-                a.text.with_untracked(String::len) + a.reasoning.with_untracked(String::len) + calls
+                a.text.with_untracked(|t| crate::markdown::weigh(t)) + a.reasoning.with_untracked(String::len) + calls
             }
             Kind::Notice(t) | Kind::Error(t) => t.len(),
             _ => 0,
@@ -303,11 +324,13 @@ fn drawn_items(items: &[Item], now: usize, end: usize) -> Vec<Item> {
 /// being built: some 30 steps of a paragraph and a call.
 pub const TAIL_MOST: usize = 96;
 
-/// What an item's views are, roughly, in blocks: its box, each paragraph of its words (and a block for each eight
-/// lines more of one: a table, a code block), its thinking, each of its calls.
+/// What a block of [`blocks`] weighs ([`crate::markdown::weigh`]): a paragraph of a few hundred bytes.
+const PER_BLOCK: usize = 640;
+
+/// What an item's views are, roughly, in blocks: its box, its words by what their views weigh (a paragraph is a
+/// block, a small code block two, a table's cells some four to a block), its thinking, each of its calls.
 pub fn blocks(i: &Item) -> usize {
-    let words =
-        |t: &str| t.split("\n\n").filter(|p| !p.trim().is_empty()).map(|p| 1 + p.lines().count() / 8).sum::<usize>();
+    let words = |t: &str| crate::markdown::weigh(t).div_ceil(PER_BLOCK);
     1 + match &i.kind {
         Kind::User(q) | Kind::Queued { question: q, .. } => words(&q.text),
         Kind::Assistant(a) => {
@@ -2904,10 +2927,11 @@ mod tests {
     #[test]
     fn a_step_is_some_blocks_and_the_items_drawn_end_where_the_thread_was_left_read_back() {
         let ui = Ui::new();
-        // A paragraph and a call, in its box: three blocks; a table of 20 rows is a block for each 8 lines more.
+        // A paragraph and a call, in its box: three blocks; a table of 20 rows of two cells is its 40 cells' views,
+        // some ten blocks, and a line more of it, the more.
         assert_eq!(blocks(&long_step(ui)), 3);
         let table = Item { id: ui.id(), kind: Kind::Notice(format!("intro\n\n{}", "| a | b |\n".repeat(20))) };
-        assert_eq!(blocks(&table), 1 + 1 + 3);
+        assert_eq!(blocks(&table), 1 + 11);
         let l: Vec<Item> = (0..10).map(|_| long_step(ui)).collect();
         let id = |n: usize| l[n].id;
         assert_eq!(drawn_end(&l, 2, None), 10);
@@ -3037,5 +3061,39 @@ mod tests {
         take(ui, &page, &send);
         assert_eq!(ui.items.with_untracked(Vec::len), 321, "the page is not put above");
         assert!(counts.borrow().iter().all(|&n| n <= 40), "never all of them built at once: {:?}", counts.borrow());
+    }
+
+    #[test]
+    fn an_answers_blocks_follow_as_the_thread_does_and_show_reads_it_back() {
+        let ui = Ui::new();
+        let f = ui.state::<Follow>();
+        let cap = cap(ui);
+        assert_eq!(cap.most, ANSWER_MOST);
+        assert!((cap.follows)(), "a thread is read at its end at first");
+        change(f.stick, false);
+        assert!(!(cap.follows)());
+        change(f.stick, true);
+        f.above.set(Some(Place { at: None, y: 0.0, content: 100.0 }));
+        // 'Show' over an answer's earlier blocks: the thread is read back, and no place is kept from before.
+        (cap.read_back)();
+        assert!(!f.stick.get_untracked());
+        assert_eq!(f.above.get_untracked(), None);
+        // A turn's answer of small code blocks weighs by its views: far more than its bytes, so fewer steps are drawn.
+        let answer = |text: String| {
+            let kind = Kind::assistant(ui.scope);
+            if let Kind::Assistant(a) = &kind {
+                a.text.set(text);
+            }
+            Item { id: ui.id(), kind }
+        };
+        let codes: String = (0..20).map(|k| format!("```rust\nfn f{k}() {{\n    g({k});\n}}\n```\n\n")).collect();
+        let prose = "word ".repeat(codes.len() / 5);
+        assert!(weight(&answer(codes.clone())) > 8 * codes.len(), "{}", weight(&answer(codes.clone())));
+        assert!(weight(&answer(prose.clone())) < 2 * prose.len());
+        // An answer drawn from its last blocks only is copied whole all the same: its words, not its views.
+        let long = codes.repeat(50);
+        let l = vec![Item { id: 1, kind: Kind::User(crate::model::Question::of("go")) }, answer(long.clone())];
+        assert!(weight(&l[1]) > 4 * ANSWER_MOST, "far more than an answer builds views for");
+        assert_eq!(answer_words(&l, l[1].id).as_deref(), Some(long.trim_end()));
     }
 }

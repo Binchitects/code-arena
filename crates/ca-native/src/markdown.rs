@@ -395,6 +395,88 @@ impl Stream {
     }
 }
 
+/// What a block's views weigh besides its words, in bytes of plain prose that weigh as much: a paragraph, a heading,
+/// a quote, a rule (about 130 KB of views and layout each, its words some 0.8 KB a byte).
+pub const BLOCK: usize = 160;
+/// A list item's marker, besides its block.
+pub const ITEM: usize = 32;
+/// A fenced block's box (its bar, its buttons, its lines' list: some 600 KB), and each of its lines.
+pub const CODE: usize = 800;
+pub const LINE: usize = 8;
+/// A table's cell (some 110 KB: its own text view and box).
+pub const CELL: usize = 150;
+
+/// What a block's views weigh, roughly, as the bytes of plain prose whose views weigh as much: its box, and its
+/// words. By what the views are, not by the words' bytes alone: 1 KB of a table or of small code blocks weighs some
+/// eight times what 1 KB of paragraphs does.
+pub fn weight(b: &Block) -> usize {
+    match b {
+        Block::Paragraph(t) | Block::Heading(_, t) | Block::Quote(t) => BLOCK + t.text.len(),
+        Block::Item { text, .. } => BLOCK + ITEM + text.text.len(),
+        Block::Code { text, .. } => CODE + text.len() + LINE * text.lines().count(),
+        Block::Table { head, rows, .. } => {
+            let cells = head.iter().chain(rows.iter().flatten());
+            BLOCK + cells.map(|c| CELL + c.text.len()).sum::<usize>()
+        }
+        Block::Rule => BLOCK,
+    }
+}
+
+/// What a text's blocks weigh ([`weight`]), told from its lines without reading it into blocks: a fence and its
+/// lines, a table's rows by their cells, a heading, a list item, a paragraph's lines (a block for each run of them).
+/// Near what the blocks read from it weigh, at a scan of its bytes.
+pub fn weigh(src: &str) -> usize {
+    let (mut sum, mut fence, mut open) = (0, None::<&str>, false);
+    for line in src.lines() {
+        let t = line.trim_start();
+        if let Some(f) = fence {
+            if t.starts_with(f) && t.trim_start_matches(f.as_bytes()[0] as char).trim().is_empty() {
+                fence = None;
+            } else {
+                sum += LINE + line.len();
+            }
+            continue;
+        }
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fence = Some(&t[..3]);
+            sum += CODE;
+            open = false;
+        } else if t.trim_end().is_empty() {
+            open = false;
+        } else if t.starts_with('|') {
+            sum += t.matches('|').count().saturating_sub(1) * CELL + t.len();
+            if !open {
+                sum += BLOCK;
+            }
+            open = true;
+        } else if t.starts_with('#') {
+            sum += BLOCK + t.len();
+            open = false;
+        } else if list_line(t) {
+            sum += BLOCK + ITEM + t.len();
+            open = true;
+        } else {
+            if !open {
+                sum += BLOCK;
+            }
+            sum += t.len();
+            open = true;
+        }
+    }
+    sum
+}
+
+/// Whether a line begins a list's item: a bullet (`-`, `*`, `+`) or a number (`1.`, `1)`) and a space.
+fn list_line(t: &str) -> bool {
+    let b = t.as_bytes();
+    let digits = b.iter().take_while(|c| c.is_ascii_digit()).count();
+    match (b.first(), digits) {
+        (Some(b'-' | b'*' | b'+'), _) => b.get(1) == Some(&b' '),
+        (_, 1..=9) => matches!(b.get(digits), Some(b'.' | b')')) && b.get(digits + 1) == Some(&b' '),
+        _ => false,
+    }
+}
+
 /// A block's text read: its marks taken out, the runs they made kept.
 pub fn inline(src: &str) -> Text {
     let mut out = Text::default();
@@ -927,5 +1009,35 @@ mod tests {
         // Each piece reads the block being written, not the whole answer again: some 2 to 3 times the text, where
         // reading it whole each time is some {deltas}/2 times.
         assert!(read < all.len() * 4, "{read} bytes read for a text of {}", all.len());
+    }
+
+    #[test]
+    fn a_texts_weight_is_by_its_blocks_views_and_its_lines_tell_it_near_what_its_blocks_weigh() {
+        let answer = "## What I found\n\nThe folder holds **two files** and a `src/` folder.\n\n```rust\nfn main() {\n    \
+                      println!(\"hello\");\n}\n```\n\n- `notes.txt` says 42\n- `src/main.rs` prints\n\nTell me.";
+        let codes: String = (0..40).map(|k| format!("```rust\nfn f{k}() {{\n    g({k});\n}}\n```\n\n")).collect();
+        let table: String = std::iter::once("| a | b | c | d |\n|---|---|---|---|\n".to_string())
+            .chain((0..60).map(|k| format!("| item_{k} | file | {k} | some words of a note |\n")))
+            .collect();
+        let prose: String = (0..20).map(|k| format!("{}.\n\n", "word ".repeat(100 + k))).collect();
+        let bullets: String = (0..50).map(|k| format!("- Item {k}: {}\n", "w ".repeat(40))).collect();
+        for (name, text) in [
+            ("mix", answer.repeat(8)),
+            ("codes", codes.clone()),
+            ("table", table.clone()),
+            ("prose", prose.clone()),
+            ("bullets", bullets),
+        ] {
+            let read: usize = parse(&text).iter().map(weight).sum();
+            let told = weigh(&text);
+            assert!(told * 4 >= read * 3 && told * 3 <= read * 4, "{name}: {told} told, {read} read");
+        }
+        // By the views, not the bytes: small code blocks and tables weigh many times their bytes, prose about them.
+        assert!(weigh(&codes) > 8 * codes.len(), "{} for {} bytes", weigh(&codes), codes.len());
+        assert!(weigh(&table) > 4 * table.len(), "{} for {} bytes", weigh(&table), table.len());
+        assert!(weigh(&prose) < prose.len() * 3 / 2, "{} for {} bytes", weigh(&prose), prose.len());
+        assert_eq!(weigh(""), 0);
+        // A fence not closed yet is code to the end; a closing fence is only one of its own kind.
+        assert_eq!(weigh("```\nab\n~~~\n"), super::CODE + 2 * super::LINE + 5);
     }
 }

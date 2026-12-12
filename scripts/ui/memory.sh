@@ -8,7 +8,7 @@
 # perf.sh measures it). Each case prints one JSON line (kept in target/ui/memory.jsonl too) and then a PASS or FAIL
 # line against the budgets below; at the end a table; the exit status is 1 when a case failed.
 #
-#   scripts/ui/memory.sh [all|stream100|stream1m|longturn|longheld|turns|tabs]
+#   scripts/ui/memory.sh [all|stream100|stream1m|dense|longturn|longheld|turns|tabs]
 #
 # Run it from the checkout's root with a release build: BIN=path (inside this checkout; target/release/code-arena by
 # default); EXPECT_SHA256 stops it when the program is not the one expected. The container's memory is limited
@@ -21,6 +21,8 @@
 #              /clear and the RSS after that settled
 #   stream1m   the same with 1 MB: must complete (turn ended, RSS settled, keys drawn) under STREAM1M_LIMIT_S, keys
 #              must stay drawn under KEY_BUDGET_MS, and it is aborted when the RSS passes STREAM_RSS_CAP_MB
+#   dense      the answer "wdense 40": 40 KB of small fenced code blocks (the views heaviest for their bytes), as
+#              stream100 is streamed and measured; DENSE_WORD=wtable: one table of that many KB instead
 #   longturn   one turn of LONG_STEPS steps (a paragraph and a call each, yolo), the thread scrolled up by wheel notches
 #              from the 20th step on ("Jump to the latest" shown) and left so, keys tried; then /clear and the RSS after
 #              that settled
@@ -28,8 +30,8 @@
 #              (/tmp/longturn.hold, as scripts/ui/perf.sh longturn holds it): scrolled up at the first hold and left so,
 #              the RSS settled at each hold; the turn ended, still scrolled up; then 'Jump to the latest' pressed and the
 #              RSS settled again
-#   turns      TURNS turns (plain answers, a table, a command, an edit, right-to-left text), each sent when the one
-#              before ended
+#   turns      TURNS turns (plain answers, a table, a command, an edit, right-to-left text; or TURNS_PROMPTS, as
+#              'wstream 8' for 8 KB answers), each sent when the one before ended
 #   tabs       TABS files opened from Quick Open (a tab each), keys tried, then all closed (ctrl+w)
 #
 # Budgets (override any by environment). Chosen from the 1.4.0 numbers of the memory study
@@ -43,6 +45,9 @@ STREAM100_LIMIT_S=${STREAM100_LIMIT_S:-60}           # 1.4.0: about 2
 STREAM1M_KB=${STREAM1M_KB:-1024}
 STREAM1M_GROWTH_MB=${STREAM1M_GROWTH_MB:-600}        # 1.4.0: +4000 and minutes of a window that draws no key
 STREAM1M_LIMIT_S=${STREAM1M_LIMIT_S:-120}
+DENSE_KB=${DENSE_KB:-40}
+DENSE_GROWTH_MB=${DENSE_GROWTH_MB:-200}              # 1.4.0: 20 KB of them +267 MB (peak +685)
+DENSE_LIMIT_S=${DENSE_LIMIT_S:-60}
 STREAM_RSS_CAP_MB=${STREAM_RSS_CAP_MB:-3000}         # past it a streamed-answer case is aborted
 KEY_BUDGET_MS=${KEY_BUDGET_MS:-250}                  # a key in the chat box to its character drawn (at rest 5-20 ms)
 KEY_TIMEOUT_S=${KEY_TIMEOUT_S:-3}                    # a probe key not drawn in this long counts as the timeout
@@ -66,7 +71,7 @@ CLEAR_SETTLE_S=${CLEAR_SETTLE_S:-60}                 # how long the RSS after /c
 set -eu
 u=scripts/ui-test.sh
 part=${1:-all}
-case $part in all | stream100 | stream1m | longturn | longheld | turns | tabs) ;; *) sed -n '2,12p' "$0"; exit 2 ;; esac
+case $part in all | stream100 | stream1m | dense | longturn | longheld | turns | tabs) ;; *) sed -n '2,12p' "$0"; exit 2 ;; esac
 mkdir -p target/ui/perf-memory
 out=target/ui/memory.jsonl
 [ "$part" = all ] && : >"$out"
@@ -279,13 +284,13 @@ def slash_clear():
 
 
 # ---------------------------------------------------------------- stream100, stream1m
-def stream_case(case, kb, growth_budget, limit_s):
-    wl = (f"the fake model's \"wstream {kb:g}\" answer ({kb:g} KB of markdown, a word to a chunk, all sent in under a "
+def stream_case(case, kb, growth_budget, limit_s, word="wstream", what="markdown"):
+    wl = (f"the fake model's \"{word} {kb:g}\" answer ({kb:g} KB of {what}, a word to a chunk, all sent in under a "
           "second), a key tried over and over until the turn ended, the RSS settled and the keys drawn; then /clear")
     start = start_chat(case, wl)
     idle_keys = [keylat() for _ in range(3)]
     t0 = time.perf_counter()
-    send_text(f"wstream {kb:g}")
+    send_text(f"{word} {kb:g}")
     probes, peak, word, last, done_at = [], start or 0, "settled", [], None
     while True:
         if time.perf_counter() - t0 > limit_s:
@@ -536,10 +541,10 @@ def longheld_case():
 def turns_case():
     case, n = "turns", int(os.environ["TURNS"])
     limit_s = env_f("TURNS_LIMIT_S")
-    wl = (f"{n} turns replayed live, each sent after the one before ended (hello, table, run, edit, persian answers in "
-          "turn), yolo")
+    wl = (f"{n} turns replayed live, each sent after the one before ended ({os.environ.get('TURNS_PROMPTS', 'hello|table|run|edit|persian').replace('|', ', ')} "
+          "answers in turn), yolo")
     start = start_chat(case, wl)
-    prompts = ["hello", "table", "run", "edit", "persian"]
+    prompts = os.environ.get("TURNS_PROMPTS", "hello|table|run|edit|persian").split("|")
     t0 = time.perf_counter()
     marks, turn_ms, missed, done = {}, [], 0, 1
     for i in range(2, n + 1):
@@ -556,7 +561,7 @@ def turns_case():
         else:
             turn_ms.append(took)
         time.sleep(0.2)
-        if i in (10, 50, 100, 150, 200) or i == n:
+        if i in (4, 10, 20, 50, 100, 150, 200) or i == n:
             marks[i] = round((rss() or 0) / 1024)
             log(f"turn {i}: {marks[i]} MB, {round(time.perf_counter() - t0)} s")
     took_s = round(time.perf_counter() - t0, 1)
@@ -626,6 +631,10 @@ if mode == "stream100":
     stream_case(mode, env_f("STREAM100_KB"), env_f("STREAM100_GROWTH_MB"), env_f("STREAM100_LIMIT_S"))
 elif mode == "stream1m":
     stream_case(mode, env_f("STREAM1M_KB"), env_f("STREAM1M_GROWTH_MB"), env_f("STREAM1M_LIMIT_S"))
+elif mode == "dense":
+    word = os.environ.get("DENSE_WORD", "wdense")
+    stream_case(mode, env_f("DENSE_KB"), env_f("DENSE_GROWTH_MB"), env_f("DENSE_LIMIT_S"), word,
+                "one table" if word == "wtable" else "small code blocks")
 elif mode == "longturn":
     longturn_case()
 elif mode == "longheld":
@@ -653,10 +662,11 @@ PY
 budget_env="KEY_BUDGET_MS=$KEY_BUDGET_MS KEY_TIMEOUT_S=$KEY_TIMEOUT_S CLEAR_RETURN_MB=$CLEAR_RETURN_MB \
 STREAM_RSS_CAP_MB=$STREAM_RSS_CAP_MB STREAM100_KB=$STREAM100_KB STREAM100_GROWTH_MB=$STREAM100_GROWTH_MB \
 STREAM100_LIMIT_S=$STREAM100_LIMIT_S STREAM1M_KB=$STREAM1M_KB STREAM1M_GROWTH_MB=$STREAM1M_GROWTH_MB \
-STREAM1M_LIMIT_S=$STREAM1M_LIMIT_S LONG_STEPS=$LONG_STEPS LONG_GROWTH_MB=$LONG_GROWTH_MB LONG_LIMIT_S=$LONG_LIMIT_S \
+STREAM1M_LIMIT_S=$STREAM1M_LIMIT_S DENSE_KB=$DENSE_KB DENSE_GROWTH_MB=$DENSE_GROWTH_MB DENSE_LIMIT_S=$DENSE_LIMIT_S \
+LONG_STEPS=$LONG_STEPS LONG_GROWTH_MB=$LONG_GROWTH_MB LONG_LIMIT_S=$LONG_LIMIT_S \
 HELD_STEPS=$HELD_STEPS HELD_GROWTH_MB=$HELD_GROWTH_MB HELD_SLOPE_MB=$HELD_SLOPE_MB HELD_JUMP_MB=$HELD_JUMP_MB \
 HELD_LIMIT_S=$HELD_LIMIT_S \
-TURNS=$TURNS TURNS_GROWTH_MB=$TURNS_GROWTH_MB TURNS_LIMIT_S=$TURNS_LIMIT_S TABS=$TABS TABS_GROWTH_MB=$TABS_GROWTH_MB \
+TURNS=$TURNS TURNS_PROMPTS='${TURNS_PROMPTS:-hello|table|run|edit|persian}' DENSE_WORD=${DENSE_WORD:-wdense} TURNS_GROWTH_MB=$TURNS_GROWTH_MB TURNS_LIMIT_S=$TURNS_LIMIT_S TABS=$TABS TABS_GROWTH_MB=$TABS_GROWTH_MB \
 TABS_LIMIT_S=$TABS_LIMIT_S CLEAR_SETTLE_S=$CLEAR_SETTLE_S"
 
 failed=0
@@ -684,6 +694,7 @@ case_run() {
 
 case $part in all | stream100) case_run stream100 ;; esac
 case $part in all | stream1m) case_run stream1m ;; esac
+case $part in all | dense) case_run dense ;; esac
 case $part in all | longturn) case_run longturn ;; esac
 case $part in all | longheld) case_run longheld ;; esac
 case $part in all | turns) case_run turns ;; esac

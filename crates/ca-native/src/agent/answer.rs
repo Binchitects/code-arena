@@ -39,7 +39,7 @@ pub(super) fn view(ui: Ui, answer: Answer, send: Send) -> impl IntoView {
     // Words selected in it may be quoted in a reply (`quotes.rs`).
     super::quotes::around(ui, send.clone(), answer, move |quoting| {
         v_stack((
-            container(crate::prose::answer_quoting(ui, text, Some(quoting)))
+            container(crate::prose::answer_quoting(ui, text, Some(quoting), Some(super::thread::cap(ui))))
                 .style(move |s| s.width_full().min_width(0.0).apply_if(silent.get(), |s| s.hide())),
             super::tools::list(ui, send, answer).style(move |s| s.apply_if(!calls.get(), |s| s.hide())),
         ))
