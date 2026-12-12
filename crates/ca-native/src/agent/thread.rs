@@ -103,6 +103,9 @@ struct Follow {
     /// An item drawn already is gone to (a quote's answer): the viewport's next move away from the end that is not the
     /// person's is the scroll view panning to it, and the thread follows no more. Until the item is flashed.
     going: RwSignal<bool>,
+    /// Read back at the person's press on 'Show' over an answer's earlier blocks: until they read it at its end again
+    /// themselves, a viewport that comes to the end otherwise does not (the blocks shown would go).
+    shown: RwSignal<bool>,
     phase: RwSignal<Phase>,
     /// The block's blink and the dots' count, and whether their timer runs.
     tick: RwSignal<u32>,
@@ -145,6 +148,7 @@ impl crate::ext::State for Follow {
             fill: s.create_rw_signal(false),
             restore: s.create_rw_signal(None),
             going: s.create_rw_signal(false),
+            shown: s.create_rw_signal(false),
             phase: s.create_rw_signal(Phase::Idle),
             tick: s.create_rw_signal(0),
             ticking: s.create_rw_signal(false),
@@ -210,6 +214,7 @@ pub(super) fn cap(ui: Ui) -> crate::prose::Cap {
         most: ANSWER_MOST,
         follows: std::rc::Rc::new(move || f.stick.get()),
         read_back: std::rc::Rc::new(move || {
+            change(f.shown, true);
             change(f.stick, false);
             change(f.above, None);
         }),
@@ -740,6 +745,9 @@ impl Follow {
         // viewport that comes to it otherwise (the list laid out short, clamped, the window made larger).
         let stick = stays(was, hand, old, r.y0, r.height(), laid) && (was || hand || !self.held());
         change(self.stick, stick);
+        if stick {
+            change(self.shown, false);
+        }
         // Followed, but the viewport changed size (a bar over the box, the window), was moved down short of the end, is
         // a new scroll view's first, or was moved up by other than the person while a turn runs (what streams is
         // followed): to the end again. Moved up by other than the person while no turn runs (a view in it given the
@@ -749,9 +757,10 @@ impl Follow {
         (stick && !panned && !near_end(r.y0, r.height(), laid)).then_some(laid)
     }
 
-    /// Read back so that only the person reads it at its end again: steps are kept under what is drawn.
+    /// Read back so that only the person reads it at its end again: steps are kept under what is drawn, or an
+    /// answer's earlier blocks were shown.
     fn held(self) -> bool {
-        self.until.get_untracked().is_some()
+        self.until.get_untracked().is_some() || self.shown.get_untracked()
     }
 
     /// Whether 'Jump to the latest' is shown (tracked): scrolled up from the end, or steps kept under what is drawn
@@ -763,6 +772,7 @@ impl Follow {
     /// To the end, and following again.
     fn follow_on(self) {
         change(self.stick, true);
+        change(self.shown, false);
         change(self.restore, None);
         change(self.going, false);
         self.scroll_to(self.content.get_untracked().max(1.0e7));
@@ -3122,6 +3132,18 @@ mod tests {
         (cap.read_back)();
         assert!(!f.stick.get_untracked());
         assert_eq!(f.above.get_untracked(), None);
+        // Read at the end of a thread 5000 px high when 'Show' was pressed: the scroll view telling that viewport
+        // again (laid out, made larger) is not the person reading it at its end, and the blocks shown stay.
+        f.content.set(5000.0);
+        f.seen.set(600.0);
+        f.top.set(4400.0);
+        scrolled_to(ui, viewport(4400.0, 600.0), laid_out(5000.0), false);
+        scrolled_to(ui, viewport(4380.0, 620.0), laid_out(5000.0), false);
+        assert!(!(cap.follows)(), "still read back");
+        // The person scrolling to the end reads it there again, and the next viewport that comes there follows too.
+        scrolled_to(ui, viewport(4400.0, 600.0), laid_out(5000.0), true);
+        assert!((cap.follows)() && !f.shown.get_untracked());
+        change(f.stick, true);
         // A turn's answer of small code blocks weighs by its views: far more than its bytes, so fewer steps are drawn.
         let answer = |text: String| {
             let kind = Kind::assistant(ui.scope);
