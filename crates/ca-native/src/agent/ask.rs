@@ -2,7 +2,8 @@
 //! the call that waits has no card of its own while its question is in the thread), how a command waits, Laya's
 //! reading of it, and Allow, Always for this session (unless it asks every time), Deny. Answered, a plain Allow
 //! leaves nothing (the call's own line says it ran) unless Laya read the call as risky, which leaves the row 'Allowed
-//! ...' as a record; Always leaves a row, a standing grant; Deny leaves a row too.
+//! ...' as a record; Always leaves a row, a standing grant; Deny leaves a row too ('Denied ...'), but where the call
+//! it asked about says itself that it was not allowed ("Run ls -la · Not allowed"): the record is that line, once.
 
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal};
 use floem::style::{FlexWrap, Style, TextOverflow};
@@ -10,6 +11,7 @@ use floem::views::{Decorators, dyn_container, empty, h_stack, label, v_stack, v_
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
 
+use super::calls::State;
 use super::control;
 use crate::colors::Colors;
 use crate::icons::icon;
@@ -139,6 +141,22 @@ pub fn leaves_row(answer: Option<&str>, risk: Option<Risk>) -> bool {
     answer != Some("yes") || risk.is_some_and(|r| r.asks())
 }
 
+/// Whether a Deny's row is said by its call's own line already: the call it asked about (the last before it in the
+/// thread of its tool and subject; `before`, nearest first, each call's tool, subject and where it stands) stands as
+/// not allowed, which its line says in every mode ("Run ls -la · Not allowed", pinned when its line is closed or
+/// hidden). A question with no such call (one a sub-agent's call asked, a call that failed) keeps its row.
+pub fn said_by_call<'a>(
+    answer: Option<&str>,
+    asked: &Asked,
+    before: impl IntoIterator<Item = (&'a str, &'a str, State)>,
+) -> bool {
+    answer == Some("no")
+        && before
+            .into_iter()
+            .find(|(tool, subject, _)| *tool == asked.tool && plain(subject) == asked.subject)
+            .is_some_and(|(_, _, state)| state == State::Denied)
+}
+
 /// The codicon of an answered question's line: allowed, denied, or no longer asked.
 fn mark(answer: &str) -> &'static str {
     match answer {
@@ -153,7 +171,12 @@ fn mark(answer: &str) -> &'static str {
 pub(super) fn card(ui: Ui, send: Send, id: u64, asked: Asked, answer: RwSignal<Option<String>>) -> impl IntoView {
     let answered = create_memo(move |_| answer.with(Option::is_some));
     let risk = asked.risk;
-    let row = create_memo(move |_| answer.with(|a| leaves_row(a.as_deref(), risk)));
+    let of = asked.clone();
+    // A Deny whose call says it was not allowed leaves no row of its own: the thread is read only once it is a Deny.
+    let row = create_memo(move |_| {
+        let now = answer.get();
+        leaves_row(now.as_deref(), risk) && !(now.as_deref() == Some("no") && denied_by_call(ui, answer, &of))
+    });
     dyn_container(
         move || answered.get(),
         move |done| {
@@ -165,6 +188,28 @@ pub(super) fn card(ui: Ui, send: Send, id: u64, asked: Asked, answer: RwSignal<O
         },
     )
     .style(move |s| s.width_full().min_width(0.0).apply_if(!row.get(), |s| s.hide()))
+}
+
+/// Whether the call a Deny (its answer `me`) asked about says so itself (`said_by_call`): the calls before the question
+/// in the thread, back to its turn's request. Tracked.
+fn denied_by_call(ui: Ui, me: RwSignal<Option<String>>, asked: &Asked) -> bool {
+    let running = ui.running.get();
+    ui.items.with(|l| {
+        let Some(at) = l.iter().position(|i| matches!(&i.kind, Kind::Ask { answer, .. } if *answer == me)) else {
+            return false;
+        };
+        let mut before: Vec<(String, String, State)> = Vec::new();
+        for i in l[..at].iter().rev().take_while(|i| !i.begins_turn()) {
+            if let Kind::Assistant(a) = &i.kind {
+                a.tools.with(|ts| {
+                    before.extend(
+                        ts.iter().rev().map(|t| (t.name.clone(), t.subject.clone(), super::calls::state(t, running))),
+                    )
+                });
+            }
+        }
+        said_by_call(Some("no"), asked, before.iter().map(|(n, s, st)| (n.as_str(), s.as_str(), *st)))
+    })
 }
 
 /// What the question asks about: its title, the subject, how a command waits and Laya's reading of it.
@@ -367,6 +412,58 @@ mod tests {
         }
         // Always says its scope: for this session only.
         assert_eq!((said("always"), said("no")), ("Always allowed for this session:", "Denied"));
+    }
+
+    #[test]
+    fn a_deny_leaves_no_row_of_its_own_where_its_call_says_it_was_not_allowed() {
+        let asked = Asked { tool: "run_shell".into(), subject: "ls -la".into(), ..Asked::default() };
+        let said = |answer: &str, before: &[(&'static str, &'static str, State)]| {
+            said_by_call(Some(answer), &asked, before.iter().copied())
+        };
+        assert!(said("no", &[("run_shell", "ls -la", State::Denied)]), "the call's line says it");
+        assert!(said(
+            "no",
+            &[("read_file", "a.rs", State::Done), ("run_shell", "[no time limit] ls -la", State::Denied)]
+        ));
+        // The nearest call of its tool and subject is the one it asked about.
+        assert!(!said("no", &[("run_shell", "ls -la", State::Failed), ("run_shell", "ls -la", State::Denied)]));
+        assert!(!said("no", &[("run_shell", "ls -la", State::Done)]));
+        assert!(!said("no", &[("run_shell", "ls", State::Denied)]), "another subject");
+        assert!(!said("no", &[]), "no call of its own in the thread (a sub-agent's): the row stays");
+        for a in ["always", "yes", "gone", "mode"] {
+            assert!(!said(a, &[("run_shell", "ls -la", State::Denied)]), "{a}");
+        }
+        assert!(!said_by_call(None, &asked, [("run_shell", "ls -la", State::Denied)]), "waiting: the whole card");
+    }
+
+    #[test]
+    fn a_deny_in_the_thread_is_said_by_its_call_once_that_ends_not_allowed() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        let question = |id: u64| {
+            ui.items.with_untracked(|l| {
+                l.iter().find_map(|i| match &i.kind {
+                    Kind::Ask { id: a, asked, answer } if *a == id => Some((asked.clone(), *answer)),
+                    _ => None,
+                })
+            })
+        };
+        take(json!({"type": "user", "text": "please run it", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "tool_waiting", "id": "c1", "name": "run_shell", "subject": "ls -la"}));
+        take(json!({"type": "ask", "id": 3, "tool": "run_shell", "subject": "ls -la", "title": "Run this command?"}));
+        let (asked, answer) = question(3).expect("the question");
+        take(json!({"type": "answered", "id": 3, "answer": "no"}));
+        assert!(!denied_by_call(ui, answer, &asked), "the call has not ended: the question's row says it");
+        take(json!({"type": "tool_end", "id": "c1", "name": "run_shell", "subject": "ls -la", "ok": false,
+                    "status": "denied", "text": "The person said no to this call"}));
+        assert!(denied_by_call(ui, answer, &asked), "its call's line says it was not allowed");
+        // A question whose call is not in the thread (a sub-agent's) keeps its row.
+        take(json!({"type": "ask", "id": 4, "tool": "run_shell", "subject": "make", "title": "Run this command?"}));
+        let (asked, answer) = question(4).expect("the question");
+        take(json!({"type": "answered", "id": 4, "answer": "no"}));
+        assert!(!denied_by_call(ui, answer, &asked));
     }
 
     #[test]
