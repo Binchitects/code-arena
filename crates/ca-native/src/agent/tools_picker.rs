@@ -454,8 +454,8 @@ fn body(ui: Ui, send: Send, groups: Vec<Group>, about: Option<String>, waiting: 
     .into_any()
 }
 
-/// The popover's layer: over the window while open, its left at the wrench's and its bottom over it; a press
-/// outside or Escape closes it. It stays within the window when the wrench is near its right edge.
+/// The popover's layer: over the window while open, its left at what opened it (the wrench, "+") and its bottom over
+/// it; a press outside or Escape closes it. It stays within the window when that is near its right edge.
 fn popover(ui: Ui, send: &Send) -> AnyView {
     let t = ui.colors;
     let st = ui.state::<Tools>();
