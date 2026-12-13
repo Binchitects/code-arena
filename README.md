@@ -8,6 +8,45 @@ Linux, macOS and Windows, working with every Farzan Arena server from 8.0 on.
 
 ## Using it
 
+### Install
+
+On Linux or macOS:
+
+```bash
+curl -fsSL https://github.com/Binchitects/code-arena/releases/latest/download/install.sh | sh
+```
+
+On Windows (PowerShell):
+
+```powershell
+irm https://github.com/Binchitects/code-arena/releases/latest/download/install.ps1 | iex
+```
+
+Each takes the latest release for this system, checks the archive against the release's `SHA256SUMS`, and puts its
+files together in a folder of your own, without administrator rights: `~/.code-arena/bin`, or
+`%LOCALAPPDATA%\Programs\code-arena` on Windows, which is added to your PATH. Run again, it replaces the
+installed version, also while it is running. Then it prints the next command. On Linux with musl or a glibc older than
+2.35 it takes the `-static` build, whose IDE runs in a browser.
+
+- `CODE_ARENA_VERSION=1.6.0` installs that version instead of the latest.
+- `CODE_ARENA_MIRROR=https://YOUR-MIRROR/code-arena` takes the files from a folder that an admin serves on the
+  intranet, holding a release's files as they are on the releases page (`SHA256SUMS` and the archives):
+  `curl -fsSL https://YOUR-MIRROR/code-arena/install.sh | CODE_ARENA_MIRROR=https://YOUR-MIRROR/code-arena sh`,
+  or on Windows `$env:CODE_ARENA_MIRROR = "https://YOUR-MIRROR/code-arena"` before the line above.
+- `CODE_ARENA_INSTALL_DIR` picks another folder; `CODE_ARENA_STATIC=1` takes the Linux `-static` build anyway.
+
+Or download the archive for your system from the [releases page](https://github.com/Binchitects/code-arena/releases)
+yourself, check it against `SHA256SUMS` there (`sha256sum -c SHA256SUMS --ignore-missing`), unpack it and put the
+folder on your PATH. Its `README.txt` says the rest.
+
+**What the check is worth:** `SHA256SUMS` comes from the same place as the archives, so it catches a broken or
+cut-short download, not a release that someone replaced together with its `SHA256SUMS`. The programs are not signed.
+
+An Arena from 8.2 on serves no Code Arena builds, so Code Arena is updated from here, not from Arena: the IDE's
+Check for Updates and `code-arena doctor` say so when that is the case.
+
+### Sign in and use it
+
 ```bash
 code-arena login --url https://DOMAIN     # asks for your API key (Your account → API key)
 code-arena models                         # the models your key may use
