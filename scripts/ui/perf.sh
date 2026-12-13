@@ -25,9 +25,9 @@
 # calls only but every tenth ("longturn N calls"), so its calls are drawn as few long lines.
 #
 # Where the composer's controls are differs between builds, so their places can be given by environment, the defaults
-# being 1.4's and 1.5's: UI_AT_BOX_MID, UI_AT_BOX, UI_AT_STOP, UI_AT_JUMP ("X Y"), UI_AT_BOX_MID_R, UI_AT_BOX_R,
-# UI_AT_BUTTONS_R, UI_AT_GREETING_R and UI_AT_JUMP_AREA (where the jump pill is looked for), each "X Y W H".
-# memory.sh takes the same names.
+# being those of the one-row toolbar (after 1.5; 1.4's and 1.5's are in the comment by the places below): UI_AT_BOX_MID,
+# UI_AT_BOX, UI_AT_STOP, UI_AT_JUMP ("X Y"), UI_AT_BOX_MID_R, UI_AT_BOX_R, UI_AT_BUTTONS_R, UI_AT_GREETING_R and
+# UI_AT_JUMP_AREA (where the jump pill is looked for), each "X Y W H". memory.sh takes the same names.
 #
 # What each metric is:
 #   startup.first_frame_ms     process start (the pid file's time, written just before the exec) to the first
@@ -206,25 +206,28 @@ def place(name, *default):
 
 # Where things are, the window at the screen's top left (1280 x 800), the dark theme.
 REST = (200, 400)                      # the Explorer's empty space: nothing there answers a pointer
-# The chat's layout of 1.4 (the composer is a taller box: the text line over a row of pickers over a row of tools, the
-# context ring, attach and Send / Stop at the right of the last row). The harness drives a picture and the pointer, and
-# cannot ask the window where a control is, so these are pixels of the 1280 x 800 window; chat_layout() below stops the
-# run when a control is not where they say, so a moved composer is said, not measured as keys that never came.
-BOX_MID = place("BOX_MID", 1090, 275)  # the chat box in an empty thread (on its text line: a new chat's box takes
+# The chat's layout (the composer is the text line over one row: "+", the mode and model pickers, the context ring and
+# Send / Stop at the right). The harness drives a picture and the pointer, and cannot ask the window where a control
+# is, so these are pixels of the 1280 x 800 window; chat_layout() below stops the run when a control is not where they
+# say, so a moved composer is said, not measured as keys that never came. 1.4's and 1.5's (the text line over a row of
+# pickers over a row of tools): UI_AT_BOX_MID='1090 275' UI_AT_BOX_MID_R='915 263 350 25' UI_AT_BOX='1090 693'
+# UI_AT_BOX_R='915 681 350 25' UI_AT_BUTTONS_R='1228 734 38 26' UI_AT_STOP='1248 746' UI_AT_JUMP='1090 645'
+# UI_AT_JUMP_AREA='1020 560 160 150' UI_AT_GREETING_R='915 160 350 30'.
+BOX_MID = place("BOX_MID", 1090, 290)  # the chat box in an empty thread (on its text line: a new chat's box takes
                                        # presses there only, at first)
-BOX_MID_R = place("BOX_MID_R", 915, 263, 350, 25)
-BOX = place("BOX", 1090, 693)          # the chat box once the thread has a message (its text line)
-BOX_R = place("BOX_R", 915, 681, 350, 25)
-BUTTONS_R = place("BUTTONS_R", 1228, 734, 38, 26)  # the box's Send / Stop buttons (the last row, right)
-STOP_AT = place("STOP", 1248, 746)
+BOX_MID_R = place("BOX_MID_R", 915, 278, 350, 25)
+BOX = place("BOX", 1090, 717)          # the chat box once the thread has a message (its text line)
+BOX_R = place("BOX_R", 915, 705, 350, 25)
+BUTTONS_R = place("BUTTONS_R", 1228, 731, 38, 26)  # the box's Send / Stop buttons (the toolbar's right end)
+STOP_AT = place("STOP", 1247, 744)
 THREAD_R = (905, 70, 365, 400)
 STATUS_R = (790, 780, 140, 18)         # the status bar's context count (the turn's usage, at its end)
 TERM_AT = (600, 660)
 TERM_R = (310, 575, 585, 195)
 FILE_AT = (123, 147)                   # notes.txt in the Explorer
 BIG_AT = (123, 191)                    # zbig.rs, the part's 4 MiB file, last in the Explorer
-JUMP_AT = place("JUMP", 1090, 645)     # "Jump to the latest", over the thread's end when it is scrolled up
-JUMP_AREA = place("JUMP_AREA", 1020, 560, 160, 150)  # where jump_y() looks for it
+JUMP_AT = place("JUMP", 1090, 666)     # "Jump to the latest", over the thread's end when it is scrolled up
+JUMP_AREA = place("JUMP_AREA", 1020, 581, 160, 150)  # where jump_y() looks for it
 LINE_END = (800, 102)                  # past the end of the editor's first line
 LINE_R = (330, 92, 480, 20)
 STOP_JOB_COL = (1254, 420, 280)        # the column the jobs bar's "Stop job N" is looked for in (x, top, height)
@@ -476,11 +479,11 @@ def chat_layout():
     key("BackSpace")
     time.sleep(0.3)
     if took is None:
-        return "the chat box is not where this script's layout (1.4's composer: BOX, BOX_R; UI_AT_BOX, UI_AT_BOX_R give another's) has it: a key typed there was not drawn there"
+        return "the chat box is not where this script's layout (the one-row composer: BOX, BOX_R; UI_AT_BOX, UI_AT_BOX_R give another's) has it: a key typed there was not drawn there"
     return None
 
 
-GREETING_R = place("GREETING_R", 915, 160, 350, 30)  # "What should we work on?" over an empty thread
+GREETING_R = place("GREETING_R", 915, 171, 350, 30)  # "What should we work on?" over an empty thread
 
 
 def first_message(metrics, workload):

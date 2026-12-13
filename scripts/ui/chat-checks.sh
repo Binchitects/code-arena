@@ -10,14 +10,16 @@
 #          'N newer steps · Show' pressed twice (at NEWER='X Y', its place in the 1280 x 800 window), the wheel down after
 #   show   a long answer still streaming ("wslow 200 120"): scrolled to its top, 'N earlier blocks · Show' pressed
 #          twice, a picture a second after, and when it ended
-#   keys   one answer, the pointer away from it: from the chat box Tab and shift+Tab, a picture after each press; then a
-#          click on the answer's text and Tab: whether the answer's footer (copy, rate, info) is reached and drawn
+#   keys   one answer, the pointer away from it: from the chat box Tab (TABS times, 11) and shift+Tab, a picture after
+#          each press; then a click on the answer's text and Tab: whether the answer's footer (copy, rate, info) is
+#          reached and drawn
 #   quiet  a first step of no words and one command to approve ("quiet ask"): asked, running, ended
 #
 # Run from the checkout's root; UI_BIN names the build (inside this checkout; target/release/code-arena by default);
 # FOLDER is inside this checkout, target/ui/chat-checks unless given. The coordinates are those of the 1280 x 800 window
-# of 1.4 and 1.5 (the chat at the right). Another layout gives its places as "X Y": UI_AT_BOX_MID (the box of an
-# empty chat), UI_AT_BOX (once it has a message), UI_AT_ANSWER_END (the answer's last line), NEWER and ALLOW.
+# with the one-row toolbar (after 1.5; the chat at the right). Another layout gives its places as "X Y": UI_AT_BOX_MID
+# (the box of an empty chat), UI_AT_BOX (once it has a message), UI_AT_ANSWER_END (the answer's last line), NEWER and
+# ALLOW; 1.4's and 1.5's are UI_AT_BOX='1090 693' NEWER='960 611' (and 14 Tabs over the toolbar, TABS=14).
 # shellcheck disable=SC2086
 set -eu
 part=${1:-}
@@ -27,10 +29,10 @@ case $out in /* | *..*) echo "the folder is a path inside this checkout: $out" >
 u=scripts/ui-test.sh
 export UI_BIN="${UI_BIN:-target/release/code-arena}" UI_MEMORY="${UI_MEMORY:-6g}"
 mkdir -p "$out"
-box=${UI_AT_BOX:-1090 693}
+box=${UI_AT_BOX:-1090 717}
 s() { sleep 0.6; $u shot "$out/$1.png" >/dev/null; }
 away() { $u move 200 400; }
-send() { $u click ${UI_AT_BOX_MID:-1090 280}; sleep 0.3; $u type "$1"; $u key Return; }
+send() { $u click ${UI_AT_BOX_MID:-1090 290}; sleep 0.3; $u type "$1"; $u key Return; }
 held_at() { i=0; until [ "$($u sh 'cat /tmp/longturn.held 2>/dev/null')" = "$1" ]; do i=$((i + 1)); [ $i -lt 600 ] || return 1; sleep 1; done; }
 $u start
 case $part in
@@ -53,7 +55,7 @@ case $part in
     s held-05-at-held-end
     k=1
     while [ $k -le 2 ]; do
-      $u click ${NEWER:-960 611}; sleep 1; away; s "held-06-show-$k"
+      $u click ${NEWER:-960 632}; sleep 1; away; s "held-06-show-$k"
       j=1; while [ $j -le 20 ]; do $u wheel 1080 300 down 3; s "$(printf 'held-07-show-%d-down-%02d' $k $j)"; j=$((j + 1)); done
       k=$((k + 1))
     done
@@ -69,7 +71,9 @@ case $part in
   keys)
     send 'hello there'; sleep 4; away; s keys-00-answer
     $u click $box; sleep 0.3; away; s keys-01-box
-    i=1; while [ $i -le 14 ]; do $u key Tab; s "$(printf 'keys-tab-%02d' $i)"; i=$((i + 1)); done
+    # The toolbar's five stops ("+", mode, model, ring, Send), then out of the chat as far as 1.5's 14 went past its
+    # eight.
+    i=1; while [ $i -le "${TABS:-11}" ]; do $u key Tab; s "$(printf 'keys-tab-%02d' $i)"; i=$((i + 1)); done
     $u key Escape; $u click $box; sleep 0.3; away
     $u key shift+Tab; $u type Z; s keys-stab-then-Z
     $u key ctrl+a; s keys-stab-Z-selected; $u key Delete
