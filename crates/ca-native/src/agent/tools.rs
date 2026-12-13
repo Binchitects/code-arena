@@ -186,7 +186,16 @@ pub(super) fn list(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
                     .style(move |s| s.width_full().min_width(0.0).apply_if(hidden.get(), |s| s.hide()))
                     .into_any()
             }
-            Group::One(n) => card(ui, send.clone(), tools, n, still, answer.cards).into_any(),
+            // A call that waits is said once, by its question's card, when that is in the thread.
+            Group::One(n) => {
+                let hidden = create_memo(move |_| {
+                    let asks = asked(ui, answer);
+                    tools.with(|ts| ts.get(n).is_some_and(|t| calls::asked_for(t, running.get(), &asks)))
+                });
+                container(card(ui, send.clone(), tools, n, still, answer.cards))
+                    .style(move |s| s.width_full().min_width(0.0).apply_if(hidden.get(), |s| s.hide()))
+                    .into_any()
+            }
             Group::Crew { start, .. } => {
                 let len = create_memo(move |_| {
                     groups.with(|gs| {
@@ -211,11 +220,33 @@ pub(super) fn list(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
     .style(|s| s.flex_col().gap(6.0).width_full().min_width(0.0))
 }
 
+/// The questions in the thread after the step `answer` (answered or not), by their tool and subject, while one of its
+/// calls waits for the person: a question there stands for the call it asks about (`calls::asked_for`). Tracked; the
+/// thread is read only while one of its calls waits, so a step is not followed through every item pushed.
+fn asked(ui: Ui, answer: Answer) -> Vec<(String, String)> {
+    let running = ui.running.get();
+    if !answer.tools.with(|ts| ts.iter().any(|t| calls::state(t, running) == State::Waiting)) {
+        return Vec::new();
+    }
+    ui.items.with(|l| {
+        let mut asks = Vec::new();
+        for i in l.iter().rev() {
+            match &i.kind {
+                Kind::Ask { asked, .. } => asks.push((asked.tool.clone(), asked.subject.clone())),
+                Kind::Assistant(a) if a.tools == answer.tools => break,
+                _ => {}
+            }
+        }
+        asks
+    })
+}
+
 /// Whether a step's calls draw anything: none when it made none, or all of them are in the line of the step it
 /// joins; or (hidden) its line shows nothing and pins nothing, its sub-agents' lines are not drawn and nothing waits.
 pub(super) fn draws(ui: Ui, answer: Answer) -> bool {
     let (running, mode, open) = (ui.running.get(), mode(ui).get(), answer.open.get());
     let joins = answer.follows.get();
+    let asks = asked(ui, answer);
     answer.tools.with(|ts| {
         calls::groups(ts, running, joins).into_iter().any(|g| {
             // A line's calls' states, of its own calls and those that join it, read only when it is not drawn
@@ -228,7 +259,7 @@ pub(super) fn draws(ui: Ui, answer: Answer) -> bool {
                 of(ts);
                 answer.joined.with(|j| j.iter().for_each(|a| a.tools.with(|ts| of(ts))));
             }
-            calls::group_draws(ts, g, &line, running, mode, open)
+            calls::group_draws(ts, g, &line, running, mode, open, &asks)
         })
     })
 }
@@ -1450,7 +1481,7 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_and_a_call_waiting_for_it_are_drawn_in_every_mode() {
+    fn a_call_waiting_is_said_once_by_its_question_in_every_mode_and_by_its_card_until_that_comes() {
         let ui = Ui::new();
         let send: Send = std::rc::Rc::new(|_| {});
         let take = |m: Value| ui.take(&m, &send);
@@ -1461,26 +1492,41 @@ mod tests {
         take(json!({"type": "tool_start", "id": "c1", "name": "run_shell", "subject": "ls"}));
         take(json!({"type": "tool_end", "id": "c1", "name": "run_shell", "ok": true, "text": "Exit code 0\n"}));
         take(json!({"type": "step_end"}));
-        // A step of calls only, its call waiting for the person, who is asked.
+        // A step of calls only, its call waiting for the person: drawn as a card of its own until the question comes.
         take(json!({"type": "tool_waiting", "id": "c2", "name": "run_shell", "subject": "rm -rf build"}));
+        let waits = || {
+            let all = ui.items.get_untracked();
+            let item = all.iter().rev().find(|i| matches!(i.kind, Kind::Assistant(_))).cloned().expect("a step");
+            let Kind::Assistant(a) = item.kind else { unreachable!() };
+            (item, a)
+        };
+        let (item, step) = waits();
+        assert!(step.follows.get_untracked(), "a step of calls only joins the line before it");
+        assert!(drawn(ui, &item) && draws(ui, step), "no question yet: the call's card says it waits");
         take(json!({"type": "ask", "id": 7, "tool": "run_shell", "subject": "rm -rf build", "question": "Run this?"}));
         for m in [Mode::Collapsed, Mode::Expanded, Mode::Hidden] {
             choose(ui, m);
             let all = ui.items.get_untracked();
             let ask = all.iter().find(|i| matches!(i.kind, Kind::Ask { .. })).expect("the question");
             assert!(drawn(ui, ask), "the question is drawn ({m:?})");
-            let Some(Item { kind: Kind::Assistant(waits), .. }) =
-                all.iter().rev().find(|i| matches!(i.kind, Kind::Assistant(_))).cloned()
-            else {
-                panic!("a step")
-            };
-            let item = all.iter().find(|i| matches!(&i.kind, Kind::Assistant(a) if *a == waits)).expect("its item");
-            assert!(drawn(ui, item) && draws(ui, waits), "the call that waits is drawn ({m:?})");
-            assert_eq!(
-                calls::groups(&waits.tools.get_untracked(), true, waits.follows.get_untracked()),
-                [Group::One(0)]
-            );
+            let (item, step) = waits();
+            // The question says the call: the step draws no card of it, and (joining the line before it, with
+            // nothing of its own) takes no room, so no empty row stands over the question.
+            assert!(!draws(ui, step), "the call that waits is not drawn twice ({m:?})");
+            assert!(!drawn(ui, &item), "no empty step over the question ({m:?})");
+            assert_eq!(calls::groups(&step.tools.get_untracked(), true, step.follows.get_untracked()), [Group::One(0)]);
         }
+        // Answered, the call runs: in the line of the step before, which says it once.
+        take(json!({"type": "answered", "id": 7, "answer": "yes"}));
+        take(json!({"type": "tool_start", "id": "c2", "name": "run_shell", "subject": "rm -rf build"}));
+        let (_, step) = waits();
+        assert!(!draws(ui, step) && step.tools.with_untracked(|ts| calls::in_line(&ts[0], true)));
+        // Another call of the step waits, its question not come yet: the question before is not its own, so its card
+        // says it waits.
+        take(json!({"type": "tool_waiting", "id": "c3", "name": "run_shell", "subject": "rm -rf dist"}));
+        let (item, step) = waits();
+        assert!(step.tools.with_untracked(Vec::len) == 2 && draws(ui, step) && drawn(ui, &item));
+        choose(ui, Mode::Hidden);
         // Hidden, the first step's line draws nothing (nothing failed), and its step draws no calls.
         let first = ui.items.with_untracked(|l| {
             l.iter().find_map(|i| match i.kind {

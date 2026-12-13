@@ -1,5 +1,7 @@
-//! The agent's question before a call that needs a yes: what it would do, how a command waits, Laya's reading of
-//! it, and Allow, Always for this session (unless it asks every time), Deny.
+//! The agent's question before a call that needs a yes: what it would do (and what else the call was asked with:
+//! the call that waits has no card of its own while its question is in the thread), how a command waits, Laya's
+//! reading of it, and Allow, Always for this session (unless it asks every time), Deny. Answered, a plain Allow
+//! leaves nothing (the call's own line says it ran); Always leaves a row, a standing grant; Deny leaves a row too.
 
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal};
 use floem::style::{FlexWrap, Style, TextOverflow};
@@ -60,6 +62,8 @@ pub struct Asked {
     pub risk: Option<Risk>,
     pub timeless: bool,
     pub background: bool,
+    /// What the call was asked with (null: not said).
+    pub arguments: Value,
 }
 
 impl Asked {
@@ -75,7 +79,27 @@ impl Asked {
             risk: Risk::of(&m["risk"]),
             timeless: m["timeless"] == true,
             background: m["background"] == true,
+            arguments: m["arguments"].clone(),
             tool,
+        }
+    }
+
+    /// What the call was asked with that the question does not say already (its subject, how a command waits): an
+    /// edit's text, a command's other options. Null when there is none.
+    pub fn more(&self) -> Value {
+        match self.arguments.as_object() {
+            Some(o) => {
+                let rest: serde_json::Map<String, Value> = o
+                    .iter()
+                    .filter(|(k, v)| {
+                        v.as_str() != Some(self.subject.as_str())
+                            && !matches!(k.as_str(), "no_time_limit" | "background")
+                    })
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                if rest.is_empty() { Value::Null } else { Value::Object(rest) }
+            }
+            None => self.arguments.clone(),
         }
     }
 
@@ -96,16 +120,21 @@ pub fn plain(subject: &str) -> &str {
     ["[no time limit] ", "[in the background] "].iter().find_map(|p| subject.strip_prefix(p)).unwrap_or(subject)
 }
 
-/// What the card says once answered.
+/// What the card says once answered (a plain Allow leaves no row: `leaves_row`).
 pub fn said(answer: &str) -> &'static str {
     match answer {
         "no" => "Denied",
-        "always" => "Allowed for this session",
+        "always" => "Always allowed:",
         "yes" => "Allowed",
         "gone" => "No longer asked: the turn ended",
         "mode" => "No longer asked: the mode now refuses it",
         _ => "",
     }
+}
+
+/// Whether an answered question leaves a row in the thread: all but a plain Allow, whose call's line says it ran.
+pub fn leaves_row(answer: Option<&str>) -> bool {
+    answer != Some("yes")
 }
 
 /// The codicon of an answered question's line: allowed, denied, or no longer asked.
@@ -118,9 +147,10 @@ fn mark(answer: &str) -> &'static str {
 }
 
 /// The question's card: whole while it waits for the person; answered, one line (what was said and what it was
-/// about) that opens to the question again.
+/// about) that opens to the question again, or nothing after a plain Allow.
 pub(super) fn card(ui: Ui, send: Send, id: u64, asked: Asked, answer: RwSignal<Option<String>>) -> impl IntoView {
     let answered = create_memo(move |_| answer.with(Option::is_some));
+    let row = create_memo(move |_| answer.with(|a| leaves_row(a.as_deref())));
     dyn_container(
         move || answered.get(),
         move |done| {
@@ -131,13 +161,14 @@ pub(super) fn card(ui: Ui, send: Send, id: u64, asked: Asked, answer: RwSignal<O
             }
         },
     )
-    .style(|s| s.width_full().min_width(0.0))
+    .style(move |s| s.width_full().min_width(0.0).apply_if(!row.get(), |s| s.hide()))
 }
 
 /// What the question asks about: its title, the subject, how a command waits and Laya's reading of it.
 fn about(ui: Ui, asked: &Asked) -> Vec<AnyView> {
     let t = ui.colors;
     let Asked { title, subject, risk, .. } = asked.clone();
+    let more = asked.more();
     let waits = asked.waits();
     let laya = risk.map(|r| (r.line(), r.asks()));
     let (laya_text, laya_warns) = laya.clone().unwrap_or_default();
@@ -167,6 +198,7 @@ fn about(ui: Ui, asked: &Asked) -> Vec<AnyView> {
         ))
         .style(move |s| s.gap(6.0).items_center().color(t.get().desc).apply_if(laya.is_none(), |s| s.hide()))
         .into_any(),
+        super::tools::arguments(ui, &asked.tool, &more),
     ]
 }
 
@@ -193,27 +225,22 @@ fn whole(ui: Ui, send: Send, id: u64, asked: Asked) -> impl IntoView {
     );
     parts.push(
         label(move || always_text.clone())
-            .style(move |s| {
-                s.font_size(look::TEXT_SM)
-                    .line_height(1.4)
-                    .color(t.get().desc)
-                    .text_overflow(TextOverflow::Wrap)
-                    .apply_if(!offers_always, |s| s.hide())
-            })
+            .style(move |s| spares(s, &t.get()).apply_if(!offers_always, |s| s.hide()))
             .into_any(),
     );
     v_stack_from_iter(parts).style(move |s| framed(s, &t.get()))
 }
 
+/// What "always" spares, under the buttons.
+fn spares(s: Style, c: &Colors) -> Style {
+    s.font_size(look::TEXT_SM).line_height(1.4).color(c.desc).text_overflow(TextOverflow::Wrap)
+}
+
+/// A calm card: filled and lifted a little, no border.
 fn framed(s: Style, c: &Colors) -> Style {
-    s.width_full()
-        .min_width(0.0)
-        .gap(10.0)
-        .padding(look::GAP_LG)
-        .border(1.0)
-        .border_color(c.widget_border)
-        .border_radius(look::R_LG)
-        .background(c.widget)
+    let s =
+        s.width_full().min_width(0.0).gap(10.0).padding(look::GAP_LG).border_radius(look::R_LG).background(c.widget);
+    look::lift(s, c, look::Lift::Low)
 }
 
 /// The question answered.
@@ -230,25 +257,20 @@ fn line(ui: Ui, asked: Asked, answer: RwSignal<Option<String>>) -> impl IntoView
         label(move || subject.clone())
             .style(|s| s.font_family(MONO_FONT.clone()).font_size(look::TEXT_SM).text_ellipsis().min_width(0.0)),
     ));
-    let head = control(t, head, move || open.update(|o| *o = !*o)).style(move |s| {
-        let c = t.get();
-        s.gap(6.0)
-            .items_center()
-            .height(look::ROW)
-            .padding_horiz(look::GAP_SM)
-            .width_full()
-            .min_width(0.0)
-            .color(c.desc)
-            .selectable(false)
-            .hover(|s| s.background(c.list_hover))
-    });
+    let head = control(t, head, move || open.update(|o| *o = !*o))
+        .style(move |s| look::quiet_row(s, &t.get()).gap(6.0).width_full().min_width(0.0));
     let more = dyn_container(
         move || open.get(),
         move |o| {
             if !o {
                 return empty().into_any();
             }
-            v_stack_from_iter(about(ui, &asked)).style(move |s| framed(s, &t.get())).into_any()
+            // A standing grant says what it spares, as it was offered.
+            let mut parts = about(ui, &asked);
+            if let Some(always) = asked.always.clone().filter(|_| now() == "always") {
+                parts.push(label(move || always.clone()).style(move |s| spares(s, &t.get())).into_any());
+            }
+            v_stack_from_iter(parts).style(move |s| framed(s, &t.get())).into_any()
         },
     )
     .style(|s| s.width_full().min_width(0.0));
@@ -320,8 +342,34 @@ mod tests {
             ("npm run dev", Some("In the background"), true)
         );
         assert!(!Risk { destructive: 0.59, outside: 0.0, network: 0.1 }.asks());
-        assert_eq!(said("always"), "Allowed for this session");
+        assert_eq!(said("always"), "Always allowed:");
         assert_eq!(said("mode"), "No longer asked: the mode now refuses it");
         assert_eq!(["yes", "no", "gone"].map(mark), ["check", "circle-slash", "info"]);
+    }
+
+    #[test]
+    fn a_plain_allow_leaves_no_row_and_always_or_deny_does() {
+        assert!(!leaves_row(Some("yes")), "the call's own line says it ran");
+        for a in ["always", "no", "gone", "mode"] {
+            assert!(leaves_row(Some(a)), "{a}");
+        }
+        assert!(leaves_row(None), "waiting: the whole card");
+        assert_eq!((said("always"), said("no")), ("Always allowed:", "Denied"));
+    }
+
+    #[test]
+    fn the_question_shows_what_the_call_was_asked_with_that_it_does_not_say_itself() {
+        let ask = |subject: &str, arguments: Value| {
+            Asked::of(&json!({"type": "ask", "tool": "run_shell", "subject": subject, "arguments": arguments}))
+        };
+        // A command: the question says it and how it waits, so nothing more.
+        assert_eq!(ask("[no time limit] make", json!({"command": "make", "no_time_limit": true})).more(), Value::Null);
+        assert_eq!(ask("ls", json!({"command": "ls"})).more(), Value::Null);
+        assert_eq!(ask("ls", Value::Null).more(), Value::Null);
+        // Another option of a command, an edit's text: said in the card, once.
+        assert_eq!(ask("ls", json!({"command": "ls", "timeout": 5})).more(), json!({"timeout": 5}));
+        let edit = Asked::of(&json!({"tool": "edit_file", "subject": "a.rs",
+                                     "arguments": {"path": "a.rs", "old_string": "a", "new_string": "b"}}));
+        assert_eq!(edit.more(), json!({"old_string": "a", "new_string": "b"}));
     }
 }

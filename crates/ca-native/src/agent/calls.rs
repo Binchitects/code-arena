@@ -235,15 +235,35 @@ pub fn group_shown(tools: &[Tool], g: Group, running: bool, mode: Mode, open: Op
     calls.iter().any(|t| matches!(state(t, running), State::Failed | State::Denied | State::Waiting))
 }
 
+/// Whether a call is one the agent's question card stands for: one that waits for the person, not a sub-agent's,
+/// whose question (its tool and subject, in `asks`: those in the thread after the call's step) is there. Its card is
+/// not drawn; the question says it, with what it was asked with, once. A call that waits with no question of its own
+/// keeps its card.
+pub fn asked_for(t: &Tool, running: bool, asks: &[(String, String)]) -> bool {
+    t.name != "task"
+        && state(t, running) == State::Waiting
+        && asks.iter().any(|(tool, subject)| *tool == t.name && subject == super::ask::plain(&t.subject))
+}
+
 /// Whether a group of a step's calls draws anything in a mode, as its view draws it: a line its head (`shows`) or
 /// the calls pinned under it (`pinned_of`, of `line`: the states of its calls and of those of the steps that join
-/// it); a group drawn by itself as `group_shown` says. The one decision a step's views and `tools::draws` take.
-pub fn group_draws(tools: &[Tool], g: Group, line: &[State], running: bool, mode: Mode, open: Option<bool>) -> bool {
+/// it); a group drawn by itself as `group_shown` says, but a call the question card stands for (`asked_for`). The
+/// one decision a step's views and `tools::draws` take.
+pub fn group_draws(
+    tools: &[Tool],
+    g: Group,
+    line: &[State],
+    running: bool,
+    mode: Mode,
+    open: Option<bool>,
+    asks: &[(String, String)],
+) -> bool {
     match g {
         Group::Line => {
             let drawn = shows(mode, open).0;
             drawn || !pinned_of(line, drawn).is_empty()
         }
+        Group::One(n) if tools.get(n).is_some_and(|t| asked_for(t, running, asks)) => false,
         g => group_shown(tools, g, running, mode, open),
     }
 }
@@ -803,6 +823,24 @@ mod tests {
     }
 
     #[test]
+    fn a_call_waiting_is_drawn_by_itself_only_until_its_question_is_in_the_thread() {
+        let waits = Tool { status: "waiting".into(), done: false, ..ended("run_shell", "[no time limit] rm x") };
+        let step = [ended("read_file", "a.rs"), waits.clone()];
+        let line = [State::Done];
+        let its = [("run_shell".to_string(), "rm x".to_string())];
+        let another = [("run_shell".to_string(), "ls".to_string()), ("edit_file".to_string(), "rm x".to_string())];
+        for m in [Mode::Collapsed, Mode::Expanded, Mode::Hidden] {
+            assert!(group_draws(&step, Group::One(1), &line, true, m, None, &[]), "no question yet ({m:?})");
+            assert!(!group_draws(&step, Group::One(1), &line, true, m, None, &its), "the question says it ({m:?})");
+            // Another call's question (an earlier one of the step, answered) does not stand for it.
+            assert!(group_draws(&step, Group::One(1), &line, true, m, None, &another), "not its question ({m:?})");
+        }
+        // Not a sub-agent's (its line opens it in the Tasks view), and not once it runs.
+        let task = Tool { name: "task".into(), ..waits.clone() };
+        assert!(!asked_for(&task, true, &its) && !asked_for(&Tool { status: "running".into(), ..waits }, true, &its));
+    }
+
+    #[test]
     fn a_call_says_where_it_stands_and_one_not_ended_in_a_turn_that_ended_was_interrupted() {
         let waiting = Tool { status: "waiting".into(), ok: true, ..Tool::default() };
         assert_eq!(state(&waiting, true), State::Waiting);
@@ -990,7 +1028,7 @@ mod tests {
     fn step_draws(t: &Tool, mode: Mode, open: Option<bool>) -> bool {
         let tools = std::slice::from_ref(t);
         let line: Vec<State> = tools.iter().filter(|t| in_line(t, true)).map(|t| state(t, true)).collect();
-        groups(tools, true, false).into_iter().any(|g| group_draws(tools, g, &line, true, mode, open))
+        groups(tools, true, false).into_iter().any(|g| group_draws(tools, g, &line, true, mode, open, &[]))
     }
 
     #[test]
@@ -1025,7 +1063,7 @@ mod tests {
         // A line closed hidden draws its failed call pinned; drawn, a line of one call says it itself.
         let failed = [with("run_shell", "failed", true, false)];
         assert_eq!(pinned_of(&[State::Failed], false), [0]);
-        assert!(group_draws(&failed, Group::Line, &[State::Failed], true, Mode::Hidden, None));
+        assert!(group_draws(&failed, Group::Line, &[State::Failed], true, Mode::Hidden, None, &[]));
         assert!(pinned_of(&[State::Failed], true).is_empty());
     }
 
