@@ -138,13 +138,14 @@ PILL = bytes((62, 51, 44))              # 'Jump to the latest's background (BGR)
 
 def jump_y():
     """Where 'Jump to the latest' is drawn (its middle row), none when it is not: the thread is not followed."""
-    raw = grab((1020, 560, 160, 150))
+    _, top, w, h = JUMP_AREA
+    raw = grab(JUMP_AREA)
     rows = []
-    for j in range(150):
-        r = raw[j * 640:(j + 1) * 640]
+    for j in range(h):
+        r = raw[j * w * 4:(j + 1) * w * 4]
         pill = sum(r[i * 4:i * 4 + 3] == PILL for i in range(12, 130))
-        if pill > 70 and r[156 * 4:156 * 4 + 3] != PILL:
-            rows.append(560 + j)
+        if pill > 70 and r[(w - 4) * 4:(w - 4) * 4 + 3] != PILL:
+            rows.append(top + j)
     return (rows[0] + rows[-1]) // 2 if len(rows) >= 8 else None
 
 
@@ -511,7 +512,7 @@ def longheld_case():
     # 'Jump to the latest' pressed: the thread's last steps built, followed again.
     y = jump_y()
     if y is not None:
-        click(1090, y)
+        click(JUMP_AT[0], y)
         time.sleep(1.5)
     move(*REST)
     time.sleep(0.5)
@@ -669,6 +670,13 @@ HELD_LIMIT_S=$HELD_LIMIT_S \
 TURNS=$TURNS TURNS_PROMPTS='${TURNS_PROMPTS:-hello|table|run|edit|persian}' DENSE_WORD=${DENSE_WORD:-wdense} TURNS_GROWTH_MB=$TURNS_GROWTH_MB TURNS_LIMIT_S=$TURNS_LIMIT_S TABS=$TABS TABS_GROWTH_MB=$TABS_GROWTH_MB \
 TABS_LIMIT_S=$TABS_LIMIT_S CLEAR_SETTLE_S=$CLEAR_SETTLE_S"
 
+# The places given (UI_AT_..., as perf.sh names them), passed on to the python in the container.
+if env | grep '^UI_AT_' | grep -qv '^UI_AT_[A-Z_]*=[0-9][0-9 ]*$'; then
+  echo "a UI_AT_ place is numbers with spaces between" >&2
+  exit 2
+fi
+places=$(env | sed -n "s/^\(UI_AT_[A-Z_]*\)=\([0-9 ]*\)$/\1='\2'/p" | tr '\n' ' ')
+
 failed=0
 # A new container, the window started in yolo mode (commands and edits run without asking); $2, when given, is run in
 # the container first. Then the case, whose PASS or FAIL line is the case's; a case that gave no result is a failure.
@@ -680,7 +688,7 @@ case_run() {
   [ -z "${2:-}" ] || $u sh "$2"
   $u restart
   seen=$(wc -l <"$out")
-  $u sh "PERF_REPS=1 PERF_RENDERER=memory PERF_MEMORY=$UI_MEMORY $budget_env python3 /src/$py $name" ||
+  $u sh "$places PERF_REPS=1 PERF_RENDERER=memory PERF_MEMORY=$UI_MEMORY $budget_env python3 /src/$py $name" ||
     echo "the driver of $name ended with an error" >&2
   if [ "$(wc -l <"$out")" -le "$seen" ]; then
     echo "FAIL $name: the case gave no result"

@@ -16,18 +16,21 @@
 #
 # Run from the checkout's root; UI_BIN names the build (inside this checkout; target/release/code-arena by default);
 # FOLDER is inside this checkout, target/ui/chat-checks unless given. The coordinates are those of the 1280 x 800 window
-# of 1.4 and after (the chat at the right).
+# of 1.4 and 1.5 (the chat at the right). Another layout gives its places as "X Y": UI_AT_BOX_MID (the box of an
+# empty chat), UI_AT_BOX (once it has a message), UI_AT_ANSWER_END (the answer's last line), NEWER and ALLOW.
+# shellcheck disable=SC2086
 set -eu
 part=${1:-}
 out=${2:-target/ui/chat-checks}
-case $part in held | show | keys | quiet) ;; *) sed -n '2,21p' "$0"; exit 2 ;; esac
+case $part in held | show | keys | quiet) ;; *) sed -n '2,22p' "$0"; exit 2 ;; esac
 case $out in /* | *..*) echo "the folder is a path inside this checkout: $out" >&2; exit 2 ;; esac
 u=scripts/ui-test.sh
 export UI_BIN="${UI_BIN:-target/release/code-arena}" UI_MEMORY="${UI_MEMORY:-6g}"
 mkdir -p "$out"
+box=${UI_AT_BOX:-1090 693}
 s() { sleep 0.6; $u shot "$out/$1.png" >/dev/null; }
 away() { $u move 200 400; }
-send() { $u click 1090 280; sleep 0.3; $u type "$1"; $u key Return; }
+send() { $u click ${UI_AT_BOX_MID:-1090 280}; sleep 0.3; $u type "$1"; $u key Return; }
 held_at() { i=0; until [ "$($u sh 'cat /tmp/longturn.held 2>/dev/null')" = "$1" ]; do i=$((i + 1)); [ $i -lt 600 ] || return 1; sleep 1; done; }
 $u start
 case $part in
@@ -50,7 +53,6 @@ case $part in
     s held-05-at-held-end
     k=1
     while [ $k -le 2 ]; do
-      # shellcheck disable=SC2086
       $u click ${NEWER:-960 611}; sleep 1; away; s "held-06-show-$k"
       j=1; while [ $j -le 20 ]; do $u wheel 1080 300 down 3; s "$(printf 'held-07-show-%d-down-%02d' $k $j)"; j=$((j + 1)); done
       k=$((k + 1))
@@ -66,16 +68,16 @@ case $part in
     ;;
   keys)
     send 'hello there'; sleep 4; away; s keys-00-answer
-    $u click 1090 693; sleep 0.3; away; s keys-01-box
+    $u click $box; sleep 0.3; away; s keys-01-box
     i=1; while [ $i -le 14 ]; do $u key Tab; s "$(printf 'keys-tab-%02d' $i)"; i=$((i + 1)); done
-    $u key Escape; $u click 1090 693; sleep 0.3; away
+    $u key Escape; $u click $box; sleep 0.3; away
     $u key shift+Tab; $u type Z; s keys-stab-then-Z
     $u key ctrl+a; s keys-stab-Z-selected; $u key Delete
     # The answer's last line, plain words (not the notes.txt link above it).
-    $u click 1000 382; sleep 0.3; away; s keys-thread-click
+    $u click ${UI_AT_ANSWER_END:-1000 382}; sleep 0.3; away; s keys-thread-click
     i=1; while [ $i -le 8 ]; do $u key Tab; s "$(printf 'keys-thread-tab-%02d' $i)"; i=$((i + 1)); done
     # The whole cycle from the chat box: does Tab ever come round into the thread (to the footer under the answer)?
-    $u key Escape; $u click 1090 693; sleep 0.3; away
+    $u key Escape; $u click $box; sleep 0.3; away
     i=1; while [ $i -le "${CYCLE:-100}" ]; do $u key Tab; sleep 0.3; $u shot "$out/$(printf 'keys-cycle-%03d' $i).png" >/dev/null; i=$((i + 1)); done
     ;;
   quiet)
@@ -83,7 +85,6 @@ case $part in
     echo "press Allow (its place differs between builds; see quiet-01-asked.png):" >&2
     echo "  scripts/ui-test.sh click X Y; then shots by hand; or rerun with ALLOW='X Y'" >&2
     if [ -n "${ALLOW:-}" ]; then
-      # shellcheck disable=SC2086
       $u click $ALLOW; sleep 1.5; away; s quiet-02-running; sleep 8; s quiet-03-ended
     fi
     ;;

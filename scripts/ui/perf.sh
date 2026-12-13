@@ -24,6 +24,11 @@
 # keys are timed in each place each time the long turn is looked at. PERF_SHAPE=calls makes the long turn's steps
 # calls only but every tenth ("longturn N calls"), so its calls are drawn as few long lines.
 #
+# Where the composer's controls are differs between builds, so their places can be given by environment, the defaults
+# being 1.4's and 1.5's: UI_AT_BOX_MID, UI_AT_BOX, UI_AT_STOP, UI_AT_JUMP ("X Y"), UI_AT_BOX_MID_R, UI_AT_BOX_R,
+# UI_AT_BUTTONS_R, UI_AT_GREETING_R and UI_AT_JUMP_AREA (where the jump pill is looked for), each "X Y W H".
+# memory.sh takes the same names.
+#
 # What each metric is:
 #   startup.first_frame_ms     process start (the pid file's time, written just before the exec) to the first
 #                              picture of the window that is not black
@@ -191,26 +196,35 @@ if not d.value:
     sys.exit("no X display")
 root = X.XDefaultRootWindow(d)
 
+def place(name, *default):
+    """What UI_AT_<name> gives ("X Y", or "X Y W H" for a region), else this layout's."""
+    given = tuple(int(n) for n in os.environ.get("UI_AT_" + name, "").split())
+    if given and len(given) != len(default):
+        sys.exit(f"UI_AT_{name} takes {len(default)} numbers")
+    return given or default
+
+
 # Where things are, the window at the screen's top left (1280 x 800), the dark theme.
 REST = (200, 400)                      # the Explorer's empty space: nothing there answers a pointer
 # The chat's layout of 1.4 (the composer is a taller box: the text line over a row of pickers over a row of tools, the
 # context ring, attach and Send / Stop at the right of the last row). The harness drives a picture and the pointer, and
 # cannot ask the window where a control is, so these are pixels of the 1280 x 800 window; chat_layout() below stops the
 # run when a control is not where they say, so a moved composer is said, not measured as keys that never came.
-BOX_MID = (1090, 275)                  # the chat box in an empty thread (on its text line: a new chat's box takes
+BOX_MID = place("BOX_MID", 1090, 275)  # the chat box in an empty thread (on its text line: a new chat's box takes
                                        # presses there only, at first)
-BOX_MID_R = (915, 263, 350, 25)
-BOX = (1090, 693)                      # the chat box once the thread has a message (its text line)
-BOX_R = (915, 681, 350, 25)
-BUTTONS_R = (1228, 734, 38, 26)        # the box's Send / Stop buttons (the last row, right)
-STOP_AT = (1248, 746)
+BOX_MID_R = place("BOX_MID_R", 915, 263, 350, 25)
+BOX = place("BOX", 1090, 693)          # the chat box once the thread has a message (its text line)
+BOX_R = place("BOX_R", 915, 681, 350, 25)
+BUTTONS_R = place("BUTTONS_R", 1228, 734, 38, 26)  # the box's Send / Stop buttons (the last row, right)
+STOP_AT = place("STOP", 1248, 746)
 THREAD_R = (905, 70, 365, 400)
 STATUS_R = (790, 780, 140, 18)         # the status bar's context count (the turn's usage, at its end)
 TERM_AT = (600, 660)
 TERM_R = (310, 575, 585, 195)
 FILE_AT = (123, 147)                   # notes.txt in the Explorer
 BIG_AT = (123, 191)                    # zbig.rs, the part's 4 MiB file, last in the Explorer
-JUMP_AT = (1090, 645)                  # "Jump to the latest", over the thread's end when it is scrolled up
+JUMP_AT = place("JUMP", 1090, 645)     # "Jump to the latest", over the thread's end when it is scrolled up
+JUMP_AREA = place("JUMP_AREA", 1020, 560, 160, 150)  # where jump_y() looks for it
 LINE_END = (800, 102)                  # past the end of the editor's first line
 LINE_R = (330, 92, 480, 20)
 STOP_JOB_COL = (1254, 420, 280)        # the column the jobs bar's "Stop job N" is looked for in (x, top, height)
@@ -462,11 +476,11 @@ def chat_layout():
     key("BackSpace")
     time.sleep(0.3)
     if took is None:
-        return "the chat box is not where this script's layout (1.4's composer: BOX, BOX_R) has it: a key typed there was not drawn there"
+        return "the chat box is not where this script's layout (1.4's composer: BOX, BOX_R; UI_AT_BOX, UI_AT_BOX_R give another's) has it: a key typed there was not drawn there"
     return None
 
 
-GREETING_R = (915, 160, 350, 30)       # "What should we work on?" over an empty thread
+GREETING_R = place("GREETING_R", 915, 160, 350, 30)  # "What should we work on?" over an empty thread
 
 
 def first_message(metrics, workload):
@@ -1543,13 +1557,14 @@ SB_R = (1266, 68, 14, 610)             # the thread's scroll bar: its thumb move
 def jump_y():
     """Where 'Jump to the latest' is drawn (its middle row), none when it is not: the thread is not followed. Found by
     its rows, whose middle is its background but beside it is not (a card under it spans the thread's width)."""
-    raw = grab((1020, 560, 160, 150))
+    _, top, w, h = JUMP_AREA
+    raw = grab(JUMP_AREA)
     rows = []
-    for j in range(150):
-        r = raw[j * 640:(j + 1) * 640]
+    for j in range(h):
+        r = raw[j * w * 4:(j + 1) * w * 4]
         pill = sum(r[i * 4:i * 4 + 3] == PILL for i in range(12, 130))
-        if pill > 70 and r[156 * 4:156 * 4 + 3] != PILL:
-            rows.append(560 + j)
+        if pill > 70 and r[(w - 4) * 4:(w - 4) * 4 + 3] != PILL:
+            rows.append(top + j)
     return (rows[0] + rows[-1]) // 2 if len(rows) >= 8 else None
 
 
@@ -1558,7 +1573,7 @@ def back_to_end():
     time.sleep(0.3)
     y = jump_y()
     if y is not None:
-        click(1090, y)
+        click(JUMP_AT[0], y)
         time.sleep(0.8)
     move(*REST)
     time.sleep(0.2)
@@ -1824,7 +1839,13 @@ if mode == "longturn-resumed":
 sys.exit(f"no mode {mode}")
 PY
 
-run() { $u sh "PERF_REPS=$reps PERF_HELD_KEYS=${PERF_HELD_KEYS:-3} PERF_SHAPE=${PERF_SHAPE:-} PERF_RENDERER=$renderer PERF_MEMORY=$UI_MEMORY python3 /src/$py $*"; }
+# The places given (UI_AT_...), passed on to the python in the container.
+if env | grep '^UI_AT_' | grep -qv '^UI_AT_[A-Z_]*=[0-9][0-9 ]*$'; then
+  echo "a UI_AT_ place is numbers with spaces between" >&2
+  exit 2
+fi
+places=$(env | sed -n "s/^\(UI_AT_[A-Z_]*\)=\([0-9 ]*\)$/\1='\2'/p" | tr '\n' ' ')
+run() { $u sh "$places PERF_REPS=$reps PERF_HELD_KEYS=${PERF_HELD_KEYS:-3} PERF_SHAPE=${PERF_SHAPE:-} PERF_RENDERER=$renderer PERF_MEMORY=$UI_MEMORY python3 /src/$py $*"; }
 
 # Helpers run inside the container: the gateway's port taken from the fake model and never answered, and a 4 MiB
 # Rust file for the typing check.
