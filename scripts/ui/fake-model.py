@@ -241,6 +241,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             text = last.get("content") or ""
             if isinstance(text, list):
                 text = " ".join(p.get("text", "") for p in text if isinstance(p, dict))
+        if last["role"] == "user" and "bad request" in text:
+            # A failed turn: the gateway refuses the request with a 400, which is not tried again (nor another model
+            # asked while this one is listed), so the turn ends failed and the chat draws its error row.
+            out = json.dumps({"error": {"message": "The gateway could not read this request: the screen scripts' "
+                                        "model refuses it on purpose, so that the chat shows how a failed turn "
+                                        "reads, whole, however narrow it is."}}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -493,6 +505,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             done = {"choices": [{"delta": {}, "finish_reason": "stop"}],
                     "usage": {"prompt_tokens": 8600, "completion_tokens": 1200, "prompt_tokens_details": {"cached_tokens": 6278}}}
             self.wfile.write(f"data: {json.dumps(done)}\n\n".encode())
+        elif "plan finished" in text:
+            # Every step done: the bar over the box goes, the thread's row stays.
+            steps = [{"title": t, "status": "done"} for t in ("Read the code", "Change the greeting", "Run the tests")]
+            call("plan", {"title": "A friendlier greeting", "steps": steps})
         elif "plan" in text:
             steps = [
                 {"title": "Read the code", "status": "done"},

@@ -1,12 +1,14 @@
 #!/bin/sh
-# Takes the same 30 pictures of the window in one theme, to compare a change of look with the build before it.
+# Takes the same 34 pictures of the window in one theme, to compare a change of look with the build before it.
 #
 #   sh scripts/ui/shots.sh dark|light|gpu-dark|gpu-light [FOLDER]
 #
 # Run from the checkout's root with the release build made (target/release/code-arena; UI_BIN names another).
 # The pictures are FOLDER/<theme>-NN-name.png; FOLDER is inside this checkout (the container sees only that),
 # target/ui/shots unless given. gpu-* draws with the GPU renderer on a software GPU. See scripts/ui-test.sh.
-# 21-30 are the chat's, in a second window (29-30: the box's "+" menu by the keys, its Thinking submenu).
+# 21-30 are the chat's, in a second window (29-30: the box's "+" menu by the keys, its Thinking submenu); 31-34 in a
+# third: a code block's bar at rest and under the pointer (UI_AT_CODE, on the first answer's block), a plan with every
+# step done (no bar over the box), a failed turn (fake-model.py refuses "bad request" with a 400).
 #
 # The chat's places are those of the one-row toolbar (after 1.5); another layout gives its own as "X Y": UI_AT_BOX_MID
 # (the box of an empty chat), UI_AT_BOX (once it has a message), UI_AT_ALLOW, UI_AT_DENY, UI_AT_ALWAYS (the permission
@@ -80,5 +82,14 @@ $u drag 899 300 250 300; sleep 1; s 28-wide
 # Tab from the text to "+", Enter opens its menu, the arrows to Thinking and into its submenu.
 $u click $((${box% *} - 100)) ${box#* }; k Tab; k Return; s 29-plus-menu
 k Down Down Down Down Right; s 30-thinking-menu; k Escape Escape
+$u log | grep -i panicked || true
+$u stop
+# A code block's bar at rest and under the pointer, a finished plan, a failed turn.
+window
+$u click $box_mid; t 'hello there'; k Return; sleep 4
+$u move 600 300; s 31-code-rest
+$u move ${UI_AT_CODE:-1090 280}; sleep 0.5; s 32-code-hover
+$u click $box; t 'plan finished'; k Return; sleep 6; s 33-plan-done
+$u click $box; t 'bad request'; k Return; sleep 3; s 34-error
 $u log | grep -i panicked || true
 $u stop
