@@ -2,9 +2,11 @@
 // the questions the agent asks are cards in the thread. Coding mode (`coder.tsx`) has the same chat in its workbench.
 import { For, Match, Show, Suspense, Switch, createEffect, createMemo, createRoot, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import { produce } from "solid-js/store";
-import { type Command, commandWords, commands, groups, lineOf, liveLine, pinned, stateOf, summary, turnCalls, turnHidden, turnSteps } from "./calls";
+import { type Command, askedFor, commandWords, commands, groups, lineOf, liveLine, pinned, stateOf, summary, turnCalls, turnHidden, turnSteps } from "./calls";
 import { REASONS, footerLine, footerTip, rateRequest, runningWords } from "./answer";
-import { asks, more, riskLine, said, shownArguments, waits } from "./ask";
+import { asks, leavesRow, mark, more, riskLine, said, shownArguments, waits } from "./ask";
+import { percentShown, planShown } from "./shown";
+import { openAsks } from "./thread";
 import { editorStatus } from "./editor-status";
 import { allThemes, choice, custom, pickerOpen, setChoice, setPickerOpen, setPreview } from "./theme-store";
 import { BUILT_IN } from "./themes";
@@ -59,8 +61,9 @@ function Thumb(props: { up: boolean; given: boolean }) {
  * down vote, some words, and whether the admins may read the chat (only when it is kept in Arena). Every session's
  * answers can be rated; the answer before the first question (a job's end) is question 0's, and a goal's run is
  * a question's own. */
-function Rate(props: { item: Extract<Item, { kind: "assistant" }> }) {
+function Rate(props: { item: Extract<Item, { kind: "assistant" }>; onOpen?: (open: boolean) => void }) {
   const [side, setSide] = createSignal<boolean | undefined>(undefined);
+  createEffect(() => props.onOpen?.(side() !== undefined));
   const [reason, setReason] = createSignal("");
   const [comment, setComment] = createSignal("");
   const [share, setShare] = createSignal(false);
@@ -157,6 +160,11 @@ export function short(n: number): string {
   const k = n / 1000;
   return k >= 100 || Math.abs(k - Math.round(k)) < 0.05 ? `${Math.round(k)}k` : `${k.toFixed(1)}k`;
 }
+
+/** The questions in the thread not answered yet, worked out once a change of the list, for the calls that wait. */
+const questions = createRoot(() => createMemo(() => openAsks(items), [], {
+  equals: (a, b) => a.length === b.length && a.every(([t, s], i) => t === b[i][0] && s === b[i][1]),
+}));
 
 /** The clock of the calls that run: their seconds, said live. It moves while a turn runs. */
 const [callsNow, setCallsNow] = createSignal(performance.now());
@@ -269,17 +277,35 @@ function AskAbout(props: { item: Extract<Item, { kind: "ask" }> }) {
   );
 }
 
+/** The question answered: one quiet row (what was said, and what about) that opens to the question again; nothing
+ * after a plain Allow of a call not read as risky (the call's own line says it ran). */
+function Answered(props: { item: Extract<Item, { kind: "ask" }>; answer: string }) {
+  const [open, setOpen] = createSignal(false);
+  return (
+    <Show when={leavesRow(props.answer, props.item.risk)}>
+      <div class="answered">
+        <button class="ask-row" classList={{ denied: props.answer === "no" }} aria-expanded={open()} onClick={() => setOpen(!open())}>
+          <span class="chevron">{open() ? "▾" : "▸"}</span>
+          <span class="mark" aria-hidden="true">{{ check: "✓", denied: "⊘", info: "ℹ" }[mark(props.answer)]}</span>
+          <span class="said">{said(props.answer)}</span>
+          <code class="subject">{props.item.subject.split("\n")[0]}</code>
+        </button>
+        <Show when={open()}>
+          <div class="card ask asked" role="group" aria-label="The agent asked">
+            <AskAbout item={props.item} />
+            {/* A standing grant says what it spares, as it was offered. */}
+            <Show when={props.answer === "always" && props.item.always}>{(a) => <p class="spares">{a()}</p>}</Show>
+          </div>
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
 function Ask(props: { item: Extract<Item, { kind: "ask" }> }) {
   const answer = (a: string) => send({ type: "answer", id: props.item.id, answer: a });
   return (
-    <Show
-      when={!props.item.answer}
-      fallback={
-        <div class="answered">
-          {said(props.item.answer ?? "")} <code>{props.item.subject.split("\n")[0]}</code>
-        </div>
-      }
-    >
+    <Show when={!props.item.answer} fallback={<Answered item={props.item} answer={props.item.answer ?? ""} />}>
       <div class="card ask" role="group" aria-label="The agent asks">
         <AskAbout item={props.item} />
         <div class="buttons">
@@ -298,6 +324,15 @@ function Ask(props: { item: Extract<Item, { kind: "ask" }> }) {
 function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: number }) {
   const turn = () => session.running;
   const parts = () => groups(props.item.tools, turn());
+  // A call that waits, drawn by itself: none while a question not answered stands for it (its card says the call).
+  const alone = () => {
+    const waiting = parts().alone.map((i) => props.item.tools[i]);
+    if (!waiting.length) return waiting;
+    const asked = questions();
+    return waiting.filter((t) => !askedFor(t, turn(), asked));
+  };
+  // The foot (the turn's time, the thumbs) shows on hover or focus; it stays while rated or while its Rate card is open.
+  const [rating, setRating] = createSignal(false);
   const line = () => parts().line.map((i) => props.item.tools[i]);
   // Opened by the person, else as the setting says: hidden draws no line until opened by the turn's Show.
   const open = () => props.item.open ?? toolCalls() === "expanded";
@@ -369,9 +404,9 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
           <For each={pins()}>{(t) => <li><CallHead tool={t} running={turn()} /></li>}</For>
         </ul>
       </Show>
-      <Show when={parts().alone.length}>
+      <Show when={alone().length}>
         <ul class="tools">
-          <For each={parts().alone.map((i) => props.item.tools[i])}>{(t) => <li><CallHead tool={t} running={turn()} /></li>}</For>
+          <For each={alone()}>{(t) => <li><CallHead tool={t} running={turn()} /></li>}</For>
         </ul>
       </Show>
       <Show when={toolCalls() === "hidden" && lastOfTurn(items, props.index) && turnCalls(items, props.index) && turnHidden(items, props.index)}>
@@ -405,12 +440,12 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
         <Prose text={props.item.text} />
       </Show>
       <Show when={took() || rates()}>
-        <div class="answer-foot">
+        <div class="answer-foot" classList={{ held: !!props.item.rating || rating() }}>
           <Show when={took()}>
             {(u) => <span class="took" title={footerTip(u())}>{footerLine(u())}</span>}
           </Show>
           <Show when={rates()}>
-            <Rate item={props.item} />
+            <Rate item={props.item} onOpen={setRating} />
           </Show>
         </div>
       </Show>
@@ -474,13 +509,14 @@ function Ring() {
     const c = session.context;
     return c && c.size ? Math.min(1, c.used / c.size) : 0;
   };
+  const high = () => share() * 100 >= (session.context?.compact_at ?? 90);
   const r = 7;
   const around = 2 * Math.PI * r;
   return (
     <button
       class="ring"
-      title={session.context ? `Context: ${short(session.context.used)} of ${short(session.context.size)} tokens${session.context.compact_at ? `, compacts at ${session.context.compact_at}%` : ""}` : "Context"}
-      aria-label="Context"
+      title={session.context ? `Context: ${Math.round(share() * 100)}%, ${short(session.context.used)} of ${short(session.context.size)} tokens${session.context.compact_at ? `, compacts at ${session.context.compact_at}%` : ""}` : "Context"}
+      aria-label={session.context ? `Context, ${Math.round(share() * 100)}% used` : "Context"}
       aria-expanded={detail.open}
       onClick={() => {
         const open = !detail.open;
@@ -495,12 +531,14 @@ function Ring() {
           cy="9"
           r={r}
           class="ring-used"
-          classList={{ high: share() * 100 >= (session.context?.compact_at ?? 90) }}
+          classList={{ high: high() }}
           stroke-dasharray={`${share() * around} ${around}`}
           transform="rotate(-90 9 9)"
         />
       </svg>
-      <span>{Math.round(share() * 100)}%</span>
+      <Show when={percentShown(share(), high())}>
+        <span>{Math.round(share() * 100)}%</span>
+      </Show>
     </button>
   );
 }
@@ -755,7 +793,7 @@ function Bars() {
   const running = () => tasks.jobs.filter((j) => j.running);
   return (
     <div class="bars">
-      <Show when={tasks.plan}>
+      <Show when={planShown(tasks.plan) && tasks.plan}>
         {(plan) => (
           <div class="bar">
             <button class="bar-line" aria-expanded={planOpen()} onClick={() => setPlanOpen(!planOpen())}>

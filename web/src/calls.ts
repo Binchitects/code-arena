@@ -2,6 +2,7 @@
 // (crates/ca-native/src/agent/calls.rs and activity.rs): the line they fold into ("Ran 3 commands, read 4 files,
 // edited cart.rs · 1 failed", or one call's own "Ran cargo test · exit 1 · 12.4s"), the call that runs said live, the
 // failures pinned under the line, and the Commands list (the commands run, with the session's jobs).
+import { plain } from "./ask.ts";
 
 /** A call of a tool, as the session says it (`tool_waiting`, `tool_start`, `tool_end`, a kept step's `tool_calls`). */
 export type Tool = {
@@ -40,6 +41,14 @@ export function stateOf(t: Tool, running: boolean): State {
 /** Whether a call is in its turn's line: all but one that waits for the person (drawn by itself, in every mode). */
 export function inLine(t: Tool, running: boolean): boolean {
   return stateOf(t, running) !== "waiting";
+}
+
+/** Whether a call that waits is the one a question not answered yet stands for (`asks`: their tools and subjects), so
+ * it has no row of its own while the question's card is in the thread. A sub-agent's call keeps its line. */
+export function askedFor(t: Tool, running: boolean, asks: readonly (readonly [string, string])[]): boolean {
+  if (t.name === "task" || stateOf(t, running) !== "waiting") return false;
+  const subject = plain(t.subject);
+  return asks.some(([tool, s]) => tool === t.name && s === subject);
 }
 
 /** A turn's calls drawn: the line's (by their place) and those that wait, each by itself. */

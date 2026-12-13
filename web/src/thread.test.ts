@@ -9,6 +9,7 @@ import {
   lastOfQuestion,
   lastOfTurn,
   rated,
+  openAsks,
   request,
 } from "./thread.ts";
 
@@ -89,4 +90,15 @@ test("a thread read again keeps each turn's own footer and rating, a note's turn
     { role: "assistant", text: "Seen.", tools: [], turn: 1 },
   ]);
   assert.equal(answers(job0)[0].q, 0);
+});
+
+test("the questions not answered yet are those a waiting call may stand behind, wherever they came", () => {
+  const ask = (id: number, subject: string, answer?: string): Item => ({
+    kind: "ask", id, tool: "run_shell", subject, title: "Run this command?", timeless: false, background: false, answer,
+  });
+  const l: Item[] = [{ kind: "user", text: "go", q: 1 }, ask(1, "ls", "yes"), ask(2, "rm x")];
+  current(l).tools.push({ name: "run_shell", subject: "rm x", done: false, status: "waiting" });
+  assert.deepEqual(openAsks(l), [["run_shell", "rm x"]]);
+  (l[2] as Extract<Item, { kind: "ask" }>).answer = "no";
+  assert.deepEqual(openAsks(l), []);
 });

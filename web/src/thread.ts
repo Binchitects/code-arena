@@ -161,3 +161,11 @@ export function fromStored(messages: Stored[], running = false): Item[] {
   }
   return out;
 }
+
+/** The questions in the thread not answered yet, by their tool and subject: a call that waits for one of them has no
+ * row of its own (`askedFor`). Wherever they came: a question may come before the call it is about. */
+export function openAsks(list: readonly Item[]): [string, string][] {
+  const out: [string, string][] = [];
+  for (const x of list) if (x.kind === "ask" && !x.answer) out.push([x.tool, x.subject]);
+  return out;
+}

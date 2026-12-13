@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   type Tool,
+  askedFor,
   callOf,
   commandWords,
   commands,
@@ -162,4 +163,16 @@ test("a call's messages find the call they are about, and an id used again is a 
   const runs: Tool = { name: "run_shell", subject: "make", done: false, status: "running" };
   assert.equal(callOf([[runs]], { name: "run_shell", subject: "make" }, false), undefined);
   assert.equal(callOf([[runs]], { name: "run_shell", subject: "make" }, true), runs, "its end ends it");
+});
+
+test("a call that waits has no row of its own while a question not answered stands for it", () => {
+  const waits: Tool = { name: "run_shell", subject: "[no time limit] rm -rf build", done: false, status: "waiting" };
+  const asked: [string, string][] = [["run_shell", "rm -rf build"]];
+  assert.ok(askedFor(waits, true, asked), "the question's subject is past how the command waits");
+  assert.ok(!askedFor(waits, true, []), "no question: the call says it waits itself");
+  assert.ok(!askedFor(waits, true, [["run_shell", "rm -rf dist"]]), "another subject");
+  assert.ok(!askedFor(waits, true, [["edit_file", "rm -rf build"]]), "another tool");
+  assert.ok(!askedFor({ ...waits, status: "running" }, true, asked), "it runs: not waiting");
+  assert.ok(!askedFor(waits, false, asked), "its turn ended: interrupted");
+  assert.ok(!askedFor({ ...waits, name: "task", subject: "x" }, true, [["task", "x"]]), "a sub-agent's call keeps its line");
 });

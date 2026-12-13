@@ -92,8 +92,9 @@ textarea:focus-visible {
   height: 100%;
 }
 
+/* The chat's column: 720px of text, as the native window's (its padding inside the width: border-box). */
 .column {
-  max-width: 820px;
+  max-width: 760px;
   margin: 0 auto;
   padding: 0 20px;
 }
@@ -295,10 +296,6 @@ button.link {
   margin: 10px 0;
 }
 
-.ask {
-  border-color: var(--accent);
-}
-
 /* The question's card: what it asks, how a command waits, Laya's reading, the call's other arguments, the answers. */
 .card.ask {
   display: flex;
@@ -379,6 +376,40 @@ button.link {
 .answered {
   color: var(--muted);
   font-size: 13px;
+  margin: 4px 0;
+}
+
+/* An answered question: one quiet row, opening to the question again. */
+.ask-row {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 22px;
+  padding: 0 6px 0 2px;
+  margin-left: -2px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.ask-row .said {
+  flex: none;
+}
+
+.ask-row .subject {
+  font-size: 12px;
+  min-width: 0;
+}
+
+.ask-row.denied .mark {
+  color: var(--danger);
+}
+
+.answered .card.ask {
+  margin: 4px 0 0;
 }
 
 .notice {
@@ -474,14 +505,25 @@ button.link {
   white-space: nowrap;
 }
 
+/* The answer's foot (its turn's time, the thumbs): drawn on hover or keyboard focus, kept while rated or while its
+   Rate card is open; its height is kept at rest, so showing it moves nothing. */
 .answer-foot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 6px;
+  min-height: 22px;
   color: var(--muted);
   font-size: 12px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.assistant:hover .answer-foot,
+.answer-foot:focus-within,
+.answer-foot.held {
+  opacity: 1;
 }
 
 .thumbs {
@@ -950,6 +992,7 @@ button.small {
 }
 
 .agent-side .column {
+  max-width: 744px;
   padding: 0 12px;
 }
 
@@ -1526,6 +1569,7 @@ body {
 }
 
 .agent-view .column {
+  max-width: 744px;
   padding: 0 12px;
 }
 
@@ -1685,12 +1729,14 @@ body {
   --hairline: color-mix(in srgb, var(--line) 70%, transparent);
   --shadow-pop: 0 16px 48px rgb(0 0 0 / 0.38), 0 2px 8px rgb(0 0 0 / 0.2);
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.18);
+  --shadow-lift: 0 1px 2px rgb(0 0 0 / 0.22), 0 4px 14px rgb(0 0 0 / 0.18);
 }
 
 :root[data-theme-kind="light"],
 :root[data-theme-kind="hcLight"] {
   --shadow-pop: 0 16px 48px rgb(0 0 0 / 0.16), 0 2px 8px rgb(0 0 0 / 0.08);
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.08);
+  --shadow-lift: 0 1px 2px rgb(0 0 0 / 0.08), 0 4px 14px rgb(0 0 0 / 0.08);
 }
 
 html {
@@ -1845,7 +1891,6 @@ select {
 /* The thread: calmer bubbles, a rhythm of 8px, answers that arrive rather than appear. */
 .user {
   border-radius: var(--r-xl) var(--r-xl) var(--r-sm) var(--r-xl);
-  border: 1px solid var(--hairline);
 }
 
 .assistant {
@@ -1884,10 +1929,13 @@ code.inline {
   text-wrap: balance;
 }
 
+/* A step's line: one quiet row of 22px, its words 12px. */
 .tools-line {
   border-radius: var(--r-sm);
-  padding: 2px 6px 2px 2px;
+  padding: 0 6px 0 2px;
   margin-left: -2px;
+  min-height: 22px;
+  font-size: 12px;
 }
 
 .tools-line:hover:not(:disabled) {
@@ -1900,10 +1948,11 @@ code.inline {
   box-shadow: var(--shadow-sm);
 }
 
-/* A permission question has to be seen: an accent edge and a little weight. */
+/* A permission question has to be seen: no border, but a tinted fill and a lift. */
 .card.ask {
-  border-left: 3px solid var(--accent);
-  background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+  border: 0;
+  box-shadow: var(--shadow-lift);
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
 }
 
 .notice,
@@ -2184,7 +2233,8 @@ code.inline {
     opacity: 1;
   }
 
-  .user-actions {
+  .user-actions,
+  .answer-foot {
     opacity: 1;
   }
 }
@@ -2232,5 +2282,9 @@ code.inline {
 
   .dot {
     forced-color-adjust: none;
+  }
+
+  .card.ask {
+    border: 1px solid CanvasText;
   }
 }
