@@ -28,8 +28,8 @@ use crate::layers::{self, Place};
 use crate::state::{Send, Ui};
 use crate::widgets::look;
 use crate::widgets::tip::tooltip;
+use crate::widgets::{By, popup, pressable_by};
 use crate::widgets::{MONO_FONT, Theme, window_size};
-use crate::widgets::{popup, pressable};
 
 /// The command Customize tools… runs: the Configure Tools dialog registers it again under this id.
 pub const CUSTOMIZE: &str = "codeArena.agent.configureTools";
@@ -227,19 +227,18 @@ fn button(ui: Ui, _send: Send) -> impl IntoView {
     let inner = inner.style(|s| s.gap(5.0).items_center());
     let me = std::rc::Rc::new(std::cell::Cell::new(None::<ViewId>));
     let mine = me.clone();
-    // Pressed by the pointer: the view that had the keys as it came down (the box); else by the keys.
-    let pointed = std::rc::Rc::new(std::cell::Cell::new(None::<Option<ViewId>>));
-    let noted = pointed.clone();
-    let button = pressable(container(inner), move || {
+    // The view that had the keys as the pointer last came down on it (the box).
+    let had = std::rc::Rc::new(std::cell::Cell::new(None::<ViewId>));
+    let noted = had.clone();
+    let button = pressable_by(container(inner), move |by| {
         let Some(id) = mine.get() else { return };
         // The keys come back to what had them: the box under the pointer, the wrench under the keys.
-        let back = pointed.take().unwrap_or(Some(id));
+        let back = if by == By::Pointer { had.get() } else { Some(id) };
         open_from(ui, id, back);
     })
     .into_view();
     me.set(Some(button.id()));
-    let button =
-        button.on_event_cont(EventListener::PointerDown, move |_| noted.set(Some(floem::action::focused_view())));
+    let button = button.on_event_cont(EventListener::PointerDown, move |_| noted.set(floem::action::focused_view()));
     let tip = move || {
         let ((on, all), _) = shown.get();
         format!("Tools: {on} of {all} on")

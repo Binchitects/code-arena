@@ -72,6 +72,18 @@ pub type Theme = RwSignal<Colors>;
 /// does. A click does not give it the keys, so they stay with the part it is in. Give it a ring with
 /// `look::focus_ring`. A part that takes every key itself (a `cover`, a dialog) must move its own focus.
 pub fn pressable(view: impl IntoView, on: impl Fn() + 'static) -> impl IntoView {
+    pressable_by(view, move |_| on())
+}
+
+/// What pressed a control: a click of the pointer's, or Enter or Space on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    Pointer,
+    Keys,
+}
+
+/// `pressable`, told what pressed it each time.
+pub fn pressable_by(view: impl IntoView, on: impl Fn(By) + 'static) -> impl IntoView {
     let view = view.into_view();
     view.id().tab_focusable();
     // A press takes the keys off the view that had them (Floem's rule), and no part holds them here; the view that
@@ -79,8 +91,9 @@ pub fn pressable(view: impl IntoView, on: impl Fn() + 'static) -> impl IntoView 
     let had = Rc::new(Cell::new(None));
     let noted = had.clone();
     view.on_event_cont(EventListener::PointerDown, move |_| noted.set(floem::action::focused_view()))
-        .on_click_stop(move |_| {
-            on();
+        .on_click_stop(move |e| {
+            // Floem clicks with the pointer's release, or with the key that presses.
+            on(if matches!(e, Event::KeyDown(_)) { By::Keys } else { By::Pointer });
             keep_keys(had.take());
         })
         .on_event(EventListener::KeyDown, |e| match e {
@@ -151,7 +164,12 @@ fn hovered(s: Style, c: &Colors) -> Style {
 
 /// A toolbar action: a 16 px codicon in a 24 px rounded square, with the theme's hover and a firmer pressed background.
 pub fn action(t: Theme, name: &'static str, on: impl Fn() + 'static) -> impl IntoView {
-    pressable(container(icon(name, look::ICON)), on).style(move |s| {
+    action_by(t, name, move |_| on())
+}
+
+/// `action`, told what pressed it each time.
+pub fn action_by(t: Theme, name: &'static str, on: impl Fn(By) + 'static) -> impl IntoView {
+    pressable_by(container(icon(name, look::ICON)), on).style(move |s| {
         let c = t.get();
         hovered(square(s, &c), &c).color(c.icon)
     })

@@ -52,8 +52,8 @@ use crate::commands::{self, command};
 use crate::icons::icon;
 use crate::model::Kind;
 use crate::state::{Picker, Send, Ui};
-use crate::widgets::pressable;
 use crate::widgets::tip::tooltip;
+use crate::widgets::{By, pressable};
 use crate::widgets::{Theme, UI_FONT, bold, look};
 
 /// The box's text: its size and the height of a row of it.
@@ -682,18 +682,14 @@ fn plus(ui: Ui, send: &Send, back: ViewId) -> AnyView {
     }
     let me = ui.state::<Composer>();
     let send = send.clone();
-    // Whether the press that opens it is the pointer's (the keys press it with no pointer down before).
-    let pointed = Rc::new(std::cell::Cell::new(false));
-    let noted = pointed.clone();
-    let button = crate::widgets::action(ui.colors, "add", move || {
+    let button = crate::widgets::action_by(ui.colors, "add", move |by| {
         let Some(id) = me.plus.get_untracked() else { return };
-        let back = if pointed.replace(false) { back } else { id };
+        let back = if by == By::Pointer { back } else { id };
         let at = slots::Opened { button: id, back };
         crate::widgets::popup::open(ui, crate::widgets::popup::At::under(id).back(back), slots::menu(ui, &send, at));
     })
     .into_view();
     me.plus.set(Some(button.id()));
-    let button = button.on_event_cont(floem::event::EventListener::PointerDown, move |_| noted.set(true));
     tooltip(button, || label(|| "Attach, Tools and More…")).style(|s| s.flex_shrink(0.0_f32)).into_any()
 }
 
