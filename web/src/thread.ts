@@ -2,6 +2,7 @@
 // turn and a question's answer end, and the thread read again from what the session kept.
 import { type Rating, type Usage, ratingOf, storedEndLine } from "./answer.ts";
 import { type Tool, storedCalls } from "./calls.ts";
+import type { Asked } from "./ask.ts";
 
 export type Item =
   | {
@@ -30,7 +31,7 @@ export type Item =
   | { kind: "notice"; text: string }
   | { kind: "error"; text: string }
   | { kind: "queued"; text: string }
-  | { kind: "ask"; id: number; tool: string; subject: string; answer?: string };
+  | ({ kind: "ask"; id: number; answer?: string } & Asked);
 
 export type Answer = Extract<Item, { kind: "assistant" }>;
 

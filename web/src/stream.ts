@@ -6,6 +6,7 @@ import { type Mode as CallsMode, type Tool, callOf, modeOf as callsModeOf } from
 import { canRate, endLine, ratingOf, startedHere } from "./answer";
 import { type Item, current, fromStored, lastAnswer, rated, request } from "./thread";
 import { Deltas } from "./deltas";
+import { askOf } from "./ask";
 import { Asked, type Mode, modeOf } from "./mode";
 import { listedModels } from "./models";
 import { PLAN_REPLIES, planReply } from "./replies";
@@ -238,7 +239,7 @@ function onMessage(m: any): void {
       setItems(produce((l) => void l.push({ kind: "notice", text: m.text })));
       break;
     case "ask":
-      setItems(produce((l) => void l.push({ kind: "ask", id: m.id, tool: m.tool, subject: m.subject })));
+      setItems(produce((l) => void l.push({ kind: "ask", id: m.id, ...askOf(m) })));
       break;
     case "answered":
       setItems(

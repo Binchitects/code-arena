@@ -4,6 +4,7 @@ import { For, Match, Show, Suspense, Switch, createEffect, createMemo, createRoo
 import { produce } from "solid-js/store";
 import { type Command, commandWords, commands, groups, lineOf, liveLine, pinned, stateOf, summary, turnCalls, turnHidden, turnSteps } from "./calls";
 import { REASONS, footerLine, footerTip, rateRequest, runningWords } from "./answer";
+import { asks, more, riskLine, said, shownArguments, waits } from "./ask";
 import { editorStatus } from "./editor-status";
 import { allThemes, choice, custom, pickerOpen, setChoice, setPickerOpen, setPreview } from "./theme-store";
 import { BUILT_IN } from "./themes";
@@ -206,29 +207,91 @@ function Prose(props: { text: string }) {
   );
 }
 
+/** A small line icon of the question's card: a watch (how a command waits), a shield or a warning (Laya's reading). */
+function AskIcon(props: { name: "watch" | "shield" | "warning" }) {
+  const d = {
+    watch: "M12 7v5l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z",
+    shield: "M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z",
+    warning: "M12 4l9 16H3zM12 10v4M12 17v.5",
+  }[props.name];
+  return (
+    <svg class="ask-icon" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+      <path d={d} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
+/** What the question asks about: its title, the subject, how a command waits, Laya's reading of it and what else the
+ * call was asked with. */
+function AskAbout(props: { item: Extract<Item, { kind: "ask" }> }) {
+  const shown = () => shownArguments(more(props.item));
+  return (
+    <>
+      <Show when={props.item.title} fallback={<span class="tool-name">{props.item.tool}</span>}>
+        <strong class="ask-title">{props.item.title}</strong>
+      </Show>
+      <code class="ask-subject">{props.item.subject}</code>
+      <Show when={waits(props.item)}>
+        {(w) => (
+          <div class="ask-line">
+            <AskIcon name="watch" /> {w()}
+          </div>
+        )}
+      </Show>
+      <Show when={props.item.risk}>
+        {(r) => (
+          <div class="ask-line" classList={{ risky: asks(r()) }}>
+            <AskIcon name={asks(r()) ? "warning" : "shield"} /> <span>{riskLine(r())}</span>
+          </div>
+        )}
+      </Show>
+      <Show when={shown().short.length || shown().code.length || shown().rest}>
+        <div class="ask-args">
+          <For each={shown().short}>
+            {([k, v]) => (
+              <div class="ask-arg">
+                <span class="muted">{k}</span> <code>{v}</code>
+              </div>
+            )}
+          </For>
+          <For each={shown().code}>
+            {([k, v]) => (
+              <>
+                <span class="muted">{k}</span>
+                <pre class="code">{v}</pre>
+              </>
+            )}
+          </For>
+          <Show when={shown().rest}>{(j) => <pre class="code">{j()}</pre>}</Show>
+        </div>
+      </Show>
+    </>
+  );
+}
+
 function Ask(props: { item: Extract<Item, { kind: "ask" }> }) {
   const answer = (a: string) => send({ type: "answer", id: props.item.id, answer: a });
   return (
-    <div class="card ask" role="group" aria-label="The agent asks">
-      <div class="ask-what">
-        <span class="tool-name">{props.item.tool}</span>
-        <code class="subject">{props.item.subject}</code>
-      </div>
-      <Show
-        when={!props.item.answer}
-        fallback={
-          <div class="answered">
-            {{ no: "Denied", always: "Allowed for this session", yes: "Allowed", gone: "No longer asked: the turn ended", mode: "No longer asked: the mode now refuses it" }[props.item.answer ?? ""] ?? ""}
-          </div>
-        }
-      >
+    <Show
+      when={!props.item.answer}
+      fallback={
+        <div class="answered">
+          {said(props.item.answer ?? "")} <code>{props.item.subject.split("\n")[0]}</code>
+        </div>
+      }
+    >
+      <div class="card ask" role="group" aria-label="The agent asks">
+        <AskAbout item={props.item} />
         <div class="buttons">
           <button class="primary" onClick={() => answer("yes")}>Allow</button>
-          <button onClick={() => answer("always")}>Always, this session</button>
+          <Show when={props.item.always}>
+            <button onClick={() => answer("always")}>Always for this session</button>
+          </Show>
           <button class="quiet" onClick={() => answer("no")}>Deny</button>
         </div>
-      </Show>
-    </div>
+        <Show when={props.item.always}>{(a) => <p class="spares">{a()}</p>}</Show>
+      </div>
+    </Show>
   );
 }
 

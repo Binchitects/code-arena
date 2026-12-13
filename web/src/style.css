@@ -14,6 +14,7 @@
   --input: #313131;
   --danger: #f85149;
   --ok: #73c991;
+  --warning: #cca700;
   --activity: #181818;
   --activity-fg: #d7d7d7;
   --activity-border: #0078d4;
@@ -298,17 +299,75 @@ button.link {
   border-color: var(--accent);
 }
 
-.ask-what {
+/* The question's card: what it asks, how a command waits, Laya's reading, the call's other arguments, the answers. */
+.card.ask {
   display: flex;
-  gap: 8px;
-  align-items: baseline;
-  margin-bottom: 10px;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ask-title {
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.ask-subject {
+  display: block;
+  font: 12px/1.5 var(--mono);
+  background: var(--code);
+  border-radius: var(--r-sm, 4px);
+  padding: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ask-line {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--muted);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.ask-icon {
+  flex: none;
+}
+
+.ask-line.risky .ask-icon {
+  color: var(--warning, var(--danger));
+}
+
+.ask-args {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   min-width: 0;
 }
 
-.ask .subject {
-  white-space: pre-wrap;
+.ask-args pre {
+  margin: 0;
+  max-height: 240px;
+}
+
+.ask-arg {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.ask-arg code {
+  font: 12px var(--mono);
   overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.spares {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
 }
 
 .buttons {

@@ -72,6 +72,7 @@ export function cssVars(th: Theme): Record<string, string> {
     "--input": pick(th, ["input.background"], "#313131", "#FFFFFF"),
     "--danger": pick(th, ["errorForeground"], "#F85149", "#C72E0F"),
     "--ok": pick(th, ["testing.iconPassed", "terminal.ansiGreen"], "#73C991", "#388A34"),
+    "--warning": pick(th, ["editorWarning.foreground", "list.warningForeground"], "#CCA700", "#BF8803"),
     "--activity": pick(th, ["activityBar.background"], "#181818", "#F8F8F8"),
     "--activity-fg": pick(th, ["activityBar.foreground"], "#D7D7D7", "#1F1F1F"),
     "--activity-border": pick(th, ["activityBar.activeBorder", "focusBorder"], "#0078D4", "#005FB8"),
