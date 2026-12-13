@@ -30,7 +30,7 @@ These numbers come from one run of each case on a software-rendered Linux build 
 ### :sparkles: New features & Enhancements
 
 - **A calmer chat.** The thread, the bars over the box and the box share one column at most 720 px wide, centred in a wider panel. A step's calls, its thinking and an opened call's head are one quiet row each, and file chips, the welcome cards and the bars over the box lose their borders. Thinking stays folded while the model thinks and opens on a click. The footer under an answer shows while the pointer is over the answer or the keys are on it (or once it was rated); the model, the time, the tokens and the cost are in the tooltip of an info icon.
-- **One card asks for a permission.** A call that waits for you is said once, by its question's card, with what the call was asked with that the question does not already say (an edit's text, a command's other options). Allowing a call read as risky now leaves the quiet row "Allowed ...", which opens to what was asked; a plain Allow of any other call still leaves only the call's own line. Always leaves "Always allowed for this session: ...", and Deny leaves "Denied ...".
+- **One card asks for a permission.** A call that waits for you is said once, by its question's card, with what the call was asked with that the question does not already say (an edit's text, a command's other options). Allowing a call read as risky now leaves the quiet row "Allowed ...", which opens to what was asked, until the thread is made again (see Known limits); a plain Allow of any other call still leaves only the call's own line. Always leaves "Always allowed for this session: ...", and Deny leaves "Denied ...".
 - `CODE_ARENA_MEMDIAG=1` makes the native window print one line of its memory counts to stderr each second (resident size, the allocator's bytes in use and free, views, layout nodes, signals, text layouts and caches, the chat's drawn steps). It is a diagnostic for maintainers and off by default.
 - `scripts/ui/memory.sh` checks the window's memory and how soon a key is drawn with a 100 KB and a 1 MB streamed answer, dense code blocks, a long turn read scrolled up, 200 turns and 100 tabs, against budgets that 1.4.0 fails. `scripts/ui/perf.sh` finds the chat box, Send, Stop and "Jump to the latest" where 1.4 puts them, and `scripts/ui/chat-checks.sh` checks the chat by hand-like steps.
 
@@ -45,6 +45,7 @@ These numbers come from one run of each case on a software-rendered Linux build 
 - The memory and chat changes are in the native window only. The IDE's web page chat and the composer's toolbar are not changed yet.
 - Shift+Tab in the chat box inserts an indent instead of moving the keys back, as it did before.
 - Memory was measured on Linux with the software renderer and a fake model only: not on Windows or macOS, not with the GPU renderer, not with a live provider.
+- The rows a permission card leaves ("Allowed ...", "Always allowed for this session: ...", "Denied ...") are not kept with the session: when the thread is made again (the window reconnects, you switch to another session and back) they are gone. They are not a record of what was allowed.
 
 ## v1.4.0 (2026-12-12)
 
