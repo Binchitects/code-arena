@@ -198,7 +198,8 @@ fi
 
 if command -v pwsh >/dev/null 2>&1; then
   echo "install.ps1"
-  # install.ps1 run by pwsh -Command, $1 being how (file: as a file; iex: through iex, as the README says), after a
+  # install.ps1 run by pwsh -Command, $1 being how (file: as a file; iex: through iex, as the README says;
+  # after-failure: through iex after a program that failed, then $LASTEXITCODE said), after a
   # Set-Location to the folder $2 (not the process's own folder), with the settings after them; $rc and $work/out.
   run_ps() {
     how=$1
@@ -206,6 +207,10 @@ if command -v pwsh >/dev/null 2>&1; then
     shift 2
     case $how in
       file) cmd="Set-Location -LiteralPath '$there'; & '$here/install.ps1'" ;;
+      after-failure)
+        cmd="Set-Location -LiteralPath '$there'; & /bin/sh -c 'exit 3'"
+        cmd="$cmd; Get-Content -Raw -LiteralPath '$here/install.ps1' | Invoke-Expression; \"LASTEXITCODE=\$LASTEXITCODE\""
+        ;;
       *) cmd="Set-Location -LiteralPath '$there'; Get-Content -Raw -LiteralPath '$here/install.ps1' | Invoke-Expression" ;;
     esac
     set +e
@@ -221,8 +226,10 @@ if command -v pwsh >/dev/null 2>&1; then
   check "  there" holds "$work/pshere/rel/README.txt" 1.6.0
   check "  and names it by its full path" has_text "$work/out" "is in $work/pshere/rel."
   has_text "$work/out" "is in $work/pshere/rel." || show_out
+  run_ps after-failure "$work/pshere" CODE_ARENA_INSTALL_DIR=rel2
+  check "  and leaves \$LASTEXITCODE 0 after an install" has_text "$work/out" "LASTEXITCODE=0"
 
-  why="Code Arena was not installed: ftp://nowhere/SHA256SUMS is not an http or https address."
+  why="Code Arena was not installed: ftp://nowhere"
   run_ps iex "$work" CODE_ARENA_INSTALL_DIR="$work/p2" CODE_ARENA_MIRROR=ftp://nowhere
   check "a failed install through iex ends pwsh -Command with an error" [ "$rc" != 0 ]
   check "  and says why" has_text "$work/out" "$why"

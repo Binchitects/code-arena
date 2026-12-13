@@ -210,9 +210,10 @@ function Install-CodeArena {
 }
 
 # Run as a file, a failure is said and ends it with 1. Through iex it is an error, which ends powershell -c "irm ... |
-# iex" with 1 while an open PowerShell stays open (exit would close it); $LASTEXITCODE is 1 too.
+# iex" with 1 while an open PowerShell stays open (exit would close it); $LASTEXITCODE is 1 then, 0 after an install.
 try {
     Install-CodeArena
+    $global:LASTEXITCODE = 0
 } catch {
     if ($PSCommandPath) {
         Write-Host $_.Exception.Message -ForegroundColor Red

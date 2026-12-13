@@ -237,7 +237,7 @@ main() {
       if [ -e "$dest/$base" ]; then
         mv "$dest/$base" "$stage/.old-$base" || fail "$dest/$base could not be replaced."
       fi
-      mv "$f" "$dest/$base" || fail "$dest/$base could not be put in place; the one that was there is kept."
+      mv "$f" "$dest/$base" || fail "$dest/$base could not be put in place."
       rm -rf "$stage/.old-$base"
     else
       mv -f "$f" "$dest/$base" || fail "$dest/$base could not be replaced."
