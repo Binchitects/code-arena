@@ -634,7 +634,9 @@ fn footer(ui: Ui, send: Send, id: u64, answer: Answer) -> impl IntoView {
             })
             .unwrap_or_default()
     });
-    let info = action(glyph("info").into_any(), Box::new(move || said.update(|s| *s = !*s)));
+    // The glyph in a box of its own, as copy's and the thumbs': the button itself is never hidden, so Tab reaches it
+    // while the row is not drawn (a hidden view takes no keys).
+    let info = action(container(glyph("info")).into_any(), Box::new(move || said.update(|s| *s = !*s)));
     let info = tooltip(info, move || label(move || tip.get()))
         .style(move |s| s.apply_if(unsaid() || tip.with(String::is_empty), |s| s.hide()));
     let line = create_memo(move |_| usage.get().map(|u| model.with(|m| footer_line(m, &u))).unwrap_or_default());

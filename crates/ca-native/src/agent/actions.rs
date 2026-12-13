@@ -54,9 +54,12 @@ struct Asked {
 /// The actions' state in a window.
 #[derive(Clone, Copy)]
 struct Actions {
-    /// The request the pointer is over, and the one whose actions have the keys.
+    /// The item the pointer is over; over a step of an answer, its turn's last step too (the one with the footer); the
+    /// item one of whose actions has the keys, and which of its actions (read untracked only).
     hovered: RwSignal<Option<u64>>,
+    foot: RwSignal<Option<u64>>,
     focused: RwSignal<Option<u64>>,
+    keys: RwSignal<Option<ViewId>>,
     /// The request being edited, its words and the quote it keeps (empty: taken away).
     editing: RwSignal<Option<u64>>,
     words: RwSignal<String>,
@@ -72,7 +75,9 @@ impl State for Actions {
     fn new(ui: Ui) -> Self {
         Actions {
             hovered: ui.scope.create_rw_signal(None),
+            foot: ui.scope.create_rw_signal(None),
             focused: ui.scope.create_rw_signal(None),
+            keys: ui.scope.create_rw_signal(None),
             editing: ui.scope.create_rw_signal(None),
             words: ui.scope.create_rw_signal(String::new()),
             quote: ui.scope.create_rw_signal(String::new()),
@@ -177,9 +182,10 @@ fn typed(q: &Question) -> String {
     if q.typed.is_empty() { q.text.clone() } else { q.typed.clone() }
 }
 
-/// A request of the thread as one its actions show over: the pointer coming in and going out of it. With actions
-/// (`acts`), their row is the space to what follows, in place of the thread's gap, so the request stays with its
-/// answer; not under the last item, which would then end past the list.
+/// A request or a step of an answer of the thread as one its actions show over: the pointer coming in and going out
+/// of it. Over any step of an answer, the footer under its turn's last step is drawn (`foot_of`, worked out once as
+/// the pointer comes in). With actions (`acts`), their row is the space to what follows, in place of the thread's gap,
+/// so the request stays with its answer; not under the last item, which would then end past the list.
 pub(super) fn hovering(ui: Ui, id: u64, acts: bool, view: AnyView) -> AnyView {
     let a = ui.state::<Actions>();
     let tight = create_memo(move |_| {
@@ -188,36 +194,71 @@ pub(super) fn hovering(ui: Ui, id: u64, acts: bool, view: AnyView) -> AnyView {
     container(view)
         .on_event_cont(EventListener::PointerEnter, move |_| {
             if a.hovered.get_untracked() != Some(id) {
-                a.hovered.set(Some(id));
+                let foot = ui.items.with_untracked(|l| foot_of(l, id));
+                floem::reactive::batch(|| {
+                    a.hovered.set(Some(id));
+                    if a.foot.get_untracked() != foot {
+                        a.foot.set(foot);
+                    }
+                });
             }
         })
         .on_event_cont(EventListener::PointerLeave, move |_| {
+            // Gone into the next item before it left this one: that one's.
             if a.hovered.get_untracked() == Some(id) {
-                a.hovered.set(None);
+                floem::reactive::batch(|| {
+                    a.hovered.set(None);
+                    if a.foot.get_untracked().is_some() {
+                        a.foot.set(None);
+                    }
+                });
             }
         })
         .style(move |s| s.width_full().min_width(0.0).apply_if(tight.get(), |s| s.margin_bottom(-super::thread::GAP)))
         .into_any()
 }
 
-/// Whether the item `id`'s actions are drawn: the pointer is over it (`hovering`) or the keys are on one of them
-/// (`keyed`). Tracked. A request's row and an answer's footer read it.
+/// The step whose footer a step of an answer at `id` lights under the pointer: its turn's last step (none: not a step
+/// of an answer).
+pub(super) fn foot_of(items: &[Item], id: u64) -> Option<u64> {
+    let at = items.iter().rposition(|i| i.id == id)?;
+    if !matches!(items[at].kind, Kind::Assistant(_)) {
+        return None;
+    }
+    items[crate::model::turn_of(items, at)].iter().rev().find(|i| matches!(i.kind, Kind::Assistant(_))).map(|i| i.id)
+}
+
+/// Whether the item `id`'s actions are drawn: the pointer is over it, or (an answer's last step) over any step of its
+/// turn (`hovering`), or the keys are on one of them (`keyed`). Tracked. A request's row and an answer's footer read it.
 pub(super) fn seen(ui: Ui, id: u64) -> bool {
     let a = ui.state::<Actions>();
-    a.hovered.get() == Some(id) || a.focused.get() == Some(id)
+    a.hovered.get() == Some(id) || a.foot.get() == Some(id) || a.focused.get() == Some(id)
 }
 
 /// An action of the item `id` that, given the keys, draws that item's actions (`seen`) while it has them.
 pub(super) fn keyed(ui: Ui, id: u64, view: impl IntoView + 'static) -> impl IntoView {
     let a = ui.state::<Actions>();
-    view.into_view().on_event_cont(EventListener::FocusGained, move |_| a.focused.set(Some(id))).on_event_cont(
-        EventListener::FocusLost,
-        move |_| {
-            if a.focused.get_untracked() == Some(id) {
-                a.focused.set(None);
-            }
-        },
-    )
+    let view = view.into_view();
+    let me = view.id();
+    view.on_event_cont(EventListener::FocusGained, move |_| keys_gained(a, id, me))
+        .on_event_cont(EventListener::FocusLost, move |_| keys_lost(a, me))
+}
+
+/// The keys came to the action `view` of the item `id`.
+fn keys_gained(a: Actions, id: u64, view: ViewId) {
+    a.keys.set(Some(view));
+    if a.focused.get_untracked() != Some(id) {
+        a.focused.set(Some(id));
+    }
+}
+
+/// The keys left the action `view`. Floem tells the view that takes them first, then the one that lost them: from one
+/// action of an item to another (copy to a thumb) the item keeps them, so only the action that has them lets go.
+fn keys_lost(a: Actions, view: ViewId) {
+    if a.keys.get_untracked() == Some(view) {
+        a.keys.set(None);
+        a.focused.set(None);
+    }
 }
 
 /// What it adds to the window's registries, once at start: the actions under a request.
@@ -560,6 +601,50 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keys_going_from_one_action_of_an_answer_to_the_next_keep_its_footer_drawn() {
+        let ui = Ui::new();
+        let a = ui.state::<Actions>();
+        let (copy, thumb, info, other) = (ViewId::new(), ViewId::new(), ViewId::new(), ViewId::new());
+        keys_gained(a, 5, copy);
+        assert!(seen(ui, 5));
+        // Floem's order: the view that takes the keys is told first, then the one that lost them.
+        keys_gained(a, 5, thumb);
+        keys_lost(a, copy);
+        assert!(seen(ui, 5), "copy to the thumb: still drawn");
+        keys_gained(a, 5, info);
+        keys_lost(a, thumb);
+        assert!(seen(ui, 5), "the thumb to info: still drawn");
+        // To another item's action: this one's goes, that one's is drawn.
+        keys_gained(a, 9, other);
+        keys_lost(a, info);
+        assert!(!seen(ui, 5) && seen(ui, 9));
+        // Out of the thread (the chat box): none.
+        keys_lost(a, other);
+        assert!(!seen(ui, 9));
+    }
+
+    #[test]
+    fn any_step_of_an_answer_lights_the_footer_under_its_turns_last_step() {
+        let ui = Ui::new();
+        let step = || Item { id: ui.id(), kind: Kind::assistant(ui.scope) };
+        let ask = |text: &str| Item { id: ui.id(), kind: Kind::User(Question::of(text)) };
+        let l = vec![ask("go"), step(), step(), step(), ask("more"), step(), step()];
+        let id = |n: usize| l[n].id;
+        for n in 1..=3 {
+            assert_eq!(foot_of(&l, id(n)), Some(id(3)), "step {n} of the first turn");
+        }
+        assert_eq!(foot_of(&l, id(5)), Some(id(6)));
+        assert_eq!(foot_of(&l, id(6)), Some(id(6)));
+        assert_eq!(foot_of(&l, id(0)), None, "a request lights no footer");
+        assert_eq!(foot_of(&l, 12345), None);
+        // The pointer over the first step: the turn's last step's footer is drawn, the request's row is not.
+        let a = ui.state::<Actions>();
+        a.hovered.set(Some(id(1)));
+        a.foot.set(foot_of(&l, id(1)));
+        assert!(seen(ui, id(3)) && seen(ui, id(1)) && !seen(ui, id(6)) && !seen(ui, id(0)));
+    }
 
     #[test]
     fn each_way_of_answering_again_says_so_to_the_session() {
