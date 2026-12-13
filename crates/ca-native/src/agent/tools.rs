@@ -1510,12 +1510,34 @@ mod tests {
         let (item, step) = waits();
         assert!(step.follows.get_untracked(), "a step of calls only joins the line before it");
         assert!(drawn(ui, &item) && draws(ui, step), "no question yet: the call's card says it waits");
-        take(json!({"type": "ask", "id": 7, "tool": "run_shell", "subject": "rm -rf build", "question": "Run this?"}));
+        // A question of another call (another subject) does not stand for it.
+        take(json!({"type": "ask", "id": 6, "tool": "run_shell", "subject": "rm -rf dist"}));
         for m in [Mode::Collapsed, Mode::Expanded, Mode::Hidden] {
             choose(ui, m);
-            let all = ui.items.get_untracked();
-            let ask = all.iter().find(|i| matches!(i.kind, Kind::Ask { .. })).expect("the question");
-            assert!(drawn(ui, ask), "the question is drawn ({m:?})");
+            let (item, step) = waits();
+            assert!(draws(ui, step) && drawn(ui, &item), "not its question: its card ({m:?})");
+        }
+        take(json!({"type": "answered", "id": 6, "answer": "no"}));
+        take(json!({"type": "ask", "id": 7, "tool": "run_shell", "subject": "rm -rf build", "title": "Run this?",
+                    "arguments": {"command": "rm -rf build", "timeout": 30}}));
+        let ask_of = |id: u64| {
+            ui.items.with_untracked(|l| {
+                l.iter().find_map(|i| match &i.kind {
+                    Kind::Ask { id: a, asked, answer } if *a == id => Some((i.clone(), asked.clone(), *answer)),
+                    _ => None,
+                })
+            })
+        };
+        let (ask, asked, answer) = ask_of(7).expect("the question");
+        // The card says what else the call was asked with: the arguments its subject does not say.
+        assert_eq!(asked.arguments, json!({"command": "rm -rf build", "timeout": 30}));
+        assert_eq!(asked.more(), json!({"timeout": 30}));
+        assert_ne!(calls::asked(&asked.more()), calls::Asked::default(), "the arguments' part of the card has rows");
+        for m in [Mode::Collapsed, Mode::Expanded, Mode::Hidden] {
+            choose(ui, m);
+            // Waiting, the whole card is drawn (an item of its own, never hidden).
+            assert!(drawn(ui, &ask), "the question is drawn ({m:?})");
+            assert!(answer.with_untracked(Option::is_none) && super::super::ask::leaves_row(None, asked.risk));
             let (item, step) = waits();
             // The question says the call: the step draws no card of it, and (joining the line before it, with
             // nothing of its own) takes no room, so no empty row stands over the question.
@@ -1523,8 +1545,17 @@ mod tests {
             assert!(!drawn(ui, &item), "no empty step over the question ({m:?})");
             assert_eq!(calls::groups(&step.tools.get_untracked(), true, step.follows.get_untracked()), [Group::One(0)]);
         }
-        // Answered, the call runs: in the line of the step before, which says it once.
+        // Answered, the question stands for the call no more: while it still waits (its start not come), its card
+        // is drawn again, in every mode; a plain Allow of a call not read as risky leaves no row of the question.
         take(json!({"type": "answered", "id": 7, "answer": "yes"}));
+        assert!(!super::super::ask::leaves_row(answer.get_untracked().as_deref(), asked.risk));
+        for m in [Mode::Collapsed, Mode::Expanded, Mode::Hidden] {
+            choose(ui, m);
+            let (item, step) = waits();
+            assert!(draws(ui, step) && drawn(ui, &item), "hidden only while its own question waits ({m:?})");
+        }
+        choose(ui, Mode::Collapsed);
+        // It runs: in the line of the step before, which says it once.
         take(json!({"type": "tool_start", "id": "c2", "name": "run_shell", "subject": "rm -rf build"}));
         let (_, step) = waits();
         assert!(!draws(ui, step) && step.tools.with_untracked(|ts| calls::in_line(&ts[0], true)));
