@@ -85,8 +85,12 @@ jobs:
           pattern: package-*
           path: dist
           merge-multiple: true
+      # The one-line installers, from the tagged commit: their own lines in SHA256SUMS do not change how a
+      # package's line is found (by its file name).
+      - name: Install scripts
+        run: cp scripts/install.sh scripts/install.ps1 dist/
       - name: Checksums
-        run: cd dist && sha256sum code-arena-* > SHA256SUMS && cat SHA256SUMS
+        run: cd dist && sha256sum code-arena-* install.sh install.ps1 > SHA256SUMS && cat SHA256SUMS
       - name: The tag matches the version
         run: |
           version="${GITHUB_REF_NAME#v}"
