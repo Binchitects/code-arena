@@ -1,5 +1,6 @@
 //! The plan's bar over the input: its title, how many of its steps are done (with a bar of the same), and "waiting
-//! for your review" while a plan proposed waits for one. A click opens it to the steps, each with its mark. With no
+//! for your review" while a plan proposed waits for one. Once every step is done it goes (the thread's row and the
+//! Tasks view keep the plan), unless it still waits for that review. A click opens it to the steps, each with its mark. With no
 //! plan of the session's own, the plan an earlier session of the folder left unfinished, Carry on with the plan (it
 //! is never carried on by itself) and Not now, which sets it aside for this session.
 
@@ -29,6 +30,12 @@ impl crate::ext::State for Open {
 pub fn said(p: &Plan) -> String {
     let wait = if p.proposed() { " · waiting for your review" } else { "" };
     format!(" · {} of {} done{wait}", p.done(), p.steps.len())
+}
+
+/// Whether the bar is hidden: with no plan, or once every step of it is done (the thread's row and the Tasks view keep
+/// it), unless it still waits for the person's review.
+pub fn hidden(p: Option<&Plan>) -> bool {
+    p.is_none_or(|p| p.done() == p.steps.len() && !p.proposed())
 }
 
 pub(super) fn view(ui: Ui) -> impl IntoView {
@@ -68,7 +75,8 @@ pub(super) fn view(ui: Ui) -> impl IntoView {
             .into_any()
         },
     );
-    v_stack((line, track, steps)).style(move |s| super::bar(t, s).apply_if(st.plan.with(Option::is_none), |s| s.hide()))
+    v_stack((line, track, steps))
+        .style(move |s| super::bar(t, s).apply_if(st.plan.with(|p| hidden(p.as_ref())), |s| s.hide()))
 }
 
 /// What the offer of a plan left says: "An earlier session left “Tidy”, 1 of 3 steps done."
@@ -153,6 +161,20 @@ mod tests {
         assert_eq!(said(&p), " · 1 of 3 done");
         p.review = Some("proposed".into());
         assert_eq!(said(&p), " · 1 of 3 done · waiting for your review");
+    }
+
+    #[test]
+    fn the_bar_goes_once_every_step_is_done_but_not_while_the_plan_waits_for_review() {
+        let step = |status: &str| Step { status: status.into(), ..Step::default() };
+        assert!(hidden(None));
+        let mut p = Plan { steps: vec![step("done"), step("doing")], ..Plan::default() };
+        assert!(!hidden(Some(&p)));
+        p.steps[1].status = "done".into();
+        assert!(hidden(Some(&p)));
+        p.review = Some("proposed".into());
+        assert!(!hidden(Some(&p)), "a plan proposed stays for its review");
+        p.review = Some("approved".into());
+        assert!(hidden(Some(&p)));
     }
 
     #[test]

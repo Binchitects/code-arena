@@ -1053,6 +1053,12 @@ fn code_label(lang: &str, name: &str) -> String {
     [name, lang].into_iter().find(|s| !s.is_empty()).unwrap_or("text").to_string()
 }
 
+/// Whether a code block's bar draws its actions' glyphs: while the pointer is over the block or the keys are on one of
+/// them, and while Copy says it copied or the path to save to is asked (what was pressed stays in sight).
+fn bar_shown(hovered: bool, keys: bool, copied: bool, saving: bool) -> bool {
+    hovered || keys || copied || saving
+}
+
 /// One of a code block's bar's actions: a 16 px codicon in a 22 px square, with its tooltip.
 pub(crate) fn bar_action(
     ui: Ui,
@@ -1065,6 +1071,58 @@ pub(crate) fn bar_action(
         let tip = tip.clone();
         label(move || tip())
     })
+}
+
+/// One of a code block's own actions on its bar (`bar_action`), its glyph drawn only while the bar's are (`shown`,
+/// `bar_shown`): the button stays, as wide and in the tab order (a hidden button would leave it, and a glyph painted
+/// clear is drawn black by one renderer), and the keys on it draw the bar's (`keys`).
+fn revealed_action(
+    ui: Ui,
+    icon: &'static str,
+    tip: impl Fn() -> String + 'static,
+    on: impl Fn() + 'static,
+    shown: impl Fn() -> bool + Copy + 'static,
+    keys: RwSignal<Option<ViewId>>,
+) -> impl IntoView {
+    use crate::widgets::look;
+    let t = ui.colors;
+    let glyph = crate::icons::icon(icon, look::ICON).style(move |s| s.apply_if(!shown(), |s| s.hide()));
+    let button = noting_keys(crate::widgets::pressable(container(glyph), on), keys).style(move |s| {
+        let c = t.get();
+        let hover = c.toolbar_hover;
+        let s = s
+            .width(look::H_MD)
+            .height(look::H_MD)
+            .items_center()
+            .justify_center()
+            .border_radius(look::R_MD)
+            .color(c.icon)
+            .cursor(CursorStyle::Pointer)
+            .apply_if(shown(), |s| {
+                s.hover(move |s| s.background(hover)).active(move |s| s.background(look::pressed(hover)))
+            });
+        look::focus_ring(s, &c)
+    });
+    let tip = Rc::new(tip);
+    tooltip(button, move || {
+        let tip = tip.clone();
+        label(move || tip())
+    })
+}
+
+/// A control of a code block's bar that, given the keys, notes it in `keys` while it has them (so the bar draws its
+/// actions). Floem tells the view that takes the keys before the one that lost them: only the one noted lets go.
+fn noting_keys(view: impl IntoView, keys: RwSignal<Option<ViewId>>) -> impl IntoView {
+    let view = view.into_view();
+    let me = view.id();
+    view.on_event_cont(EventListener::FocusGained, move |_| keys.set(Some(me))).on_event_cont(
+        EventListener::FocusLost,
+        move |_| {
+            if keys.get_untracked() == Some(me) {
+                keys.set(None);
+            }
+        },
+    )
 }
 
 /// What a painted row is drawn from: its key (another for a row that changed) and its text laid out.
@@ -1264,7 +1322,8 @@ fn numbers_of(wrapped: bool, count: usize, colour: floem::peniko::Color) -> Vec<
 /// box, coloured by its language's grammar and the theme's token colours. Its bar names it (the file its fence
 /// names, or its language) and holds its actions: Open in the editor (for a file of the project), Wrap Lines (on;
 /// off, it scrolls across with its line numbers), Save as a file (a path asked for under the bar), Copy (which says
-/// Copied a moment). Its lines and their numbers are painted, each laid out once, so a block being written lays out
+/// Copied a moment). The actions' glyphs are drawn only under the pointer or the keys (they keep their places and their
+/// tab stops), and while Copied or the path is asked. Its lines and their numbers are painted, each laid out once, so a block being written lays out
 /// its last line only.
 pub(crate) fn code(ui: Ui, lang: &str, name: &str, text: impl Fn() -> String + 'static) -> impl IntoView {
     code_with(ui, lang, name, text, None)
@@ -1297,6 +1356,10 @@ pub(crate) fn code_with(
     let wrap = create_rw_signal(true);
     let copied = create_rw_signal(false);
     let saving = create_rw_signal(false);
+    // The bar's actions are drawn under the pointer or the keys, and while what was pressed says so (`bar_shown`).
+    let hovered = create_rw_signal(false);
+    let keys = create_rw_signal(None::<ViewId>);
+    let shown = move || bar_shown(hovered.get(), keys.with(Option::is_some), copied.get(), saving.get());
     // The path asked about (a file of the project already): Enter again replaces it.
     let asked = create_rw_signal(None::<String>);
     let path = create_rw_signal(if name.is_empty() { snippet_name(lang) } else { name.to_string() });
@@ -1332,7 +1395,7 @@ pub(crate) fn code_with(
             }
         });
     };
-    let open = container(bar_action(
+    let open = container(revealed_action(
         ui,
         "go-to-file",
         move || format!("Open {} in the editor", file.get().unwrap_or_default()),
@@ -1341,17 +1404,24 @@ pub(crate) fn code_with(
                 citations::open(ui, &Target::File(citations::Ref { path, ..Default::default() }));
             }
         },
+        shown,
+        keys,
     ))
     .style(move |s| s.apply_if(file.with(Option::is_none), |s| s.hide()));
-    let copy_button = h_stack((
-        crate::icons::icon("copy", 16.0).style(move |s| s.apply_if(copied.get(), |s| s.hide())),
-        crate::icons::icon("check", 16.0).style(move |s| s.apply_if(!copied.get(), |s| s.hide())),
-        label(move || if copied.get() { "Copied" } else { "Copy" }),
-    ))
-    .on_click_stop(move |_| copy())
-    .style(move |s| {
+    // Pressable, so the keys reach it too. At rest its glyph is left out in a slot that keeps its place, and its word
+    // is drawn in the block's own background: the button keeps its width, so nothing on the bar moves.
+    let glyphs = container(h_stack((
+        crate::icons::icon("copy", 16.0).style(move |s| s.apply_if(copied.get() || !shown(), |s| s.hide())),
+        crate::icons::icon("check", 16.0).style(move |s| s.apply_if(!copied.get() || !shown(), |s| s.hide())),
+    )))
+    .style(|s| s.width(16.0).height(16.0).flex_shrink(0.0_f32));
+    let word = label(move || if copied.get() { "Copied" } else { "Copy" })
+        .style(move |s| s.apply_if(!shown(), |s| s.color(t.get().editor_bg)));
+    let copy_button = noting_keys(crate::widgets::pressable(h_stack((glyphs, word)), copy), keys).style(move |s| {
         let c = t.get();
-        s.height(crate::widgets::look::H_MD)
+        let hover = c.toolbar_hover;
+        let s = s
+            .height(crate::widgets::look::H_MD)
             .padding_horiz(4.0)
             .gap(4.0)
             .items_center()
@@ -1359,7 +1429,8 @@ pub(crate) fn code_with(
             .color(c.icon)
             .cursor(CursorStyle::Pointer)
             .selectable(false)
-            .hover(|s| s.background(c.toolbar_hover))
+            .apply_if(shown(), |s| s.hover(move |s| s.background(hover)));
+        crate::widgets::look::focus_ring(s, &c)
     });
     let bar = h_stack((
         label(move || label_text.clone()).style(move |s| {
@@ -1371,14 +1442,16 @@ pub(crate) fn code_with(
         }),
         open,
         actions,
-        container(bar_action(
+        container(revealed_action(
             ui,
             "word-wrap",
             move || if wrap.get() { "Do Not Wrap Lines".into() } else { "Wrap Lines".into() },
             move || wrap.update(|w| *w = !*w),
+            shown,
+            keys,
         ))
         .style(move |s| s.apply_if(is_drawn(), |s| s.hide())),
-        bar_action(ui, "save", || "Save as a File...".into(), move || saving.update(|s| *s = !*s)),
+        revealed_action(ui, "save", || "Save as a File...".into(), move || saving.update(|s| *s = !*s), shown, keys),
         copy_button,
     ))
     .style(move |s| {
@@ -1402,15 +1475,18 @@ pub(crate) fn code_with(
     let ask =
         dyn_container(move || saving.get(), move |on| if on { save_row().into_any() } else { empty().into_any() })
             .style(|s| s.width_full());
-    let boxed = v_stack((bar, ask, over, body)).style(move |s| {
-        let c = t.get();
-        s.width_full()
-            .min_width(0.0)
-            .border(1.0)
-            .border_color(c.widget_border)
-            .border_radius(crate::widgets::look::R_LG)
-            .background(c.editor_bg)
-    });
+    let boxed = v_stack((bar, ask, over, body))
+        .on_event_cont(EventListener::PointerEnter, move |_| hovered.set(true))
+        .on_event_cont(EventListener::PointerLeave, move |_| hovered.set(false))
+        .style(move |s| {
+            let c = t.get();
+            s.width_full()
+                .min_width(0.0)
+                .border(1.0)
+                .border_color(c.widget_border)
+                .border_radius(crate::widgets::look::R_LG)
+                .background(c.editor_bg)
+        });
     // Its own menu, not its message's.
     let at = boxed.id();
     boxed.on_secondary_click_stop(move |e| {
@@ -1532,6 +1608,15 @@ mod tests {
 
     fn code(id: u64, text: &str, colour: floem::peniko::Color) -> (Rc<Line>, floem::peniko::Color) {
         (Rc::new(Line { id, text: text.into(), runs: Vec::new() }), colour)
+    }
+
+    #[test]
+    fn a_code_blocks_actions_are_drawn_under_the_pointer_or_the_keys_and_while_copied_or_saving() {
+        assert!(!bar_shown(false, false, false, false), "at rest the bar shows its label only");
+        assert!(bar_shown(true, false, false, false));
+        assert!(bar_shown(false, true, false, false));
+        assert!(bar_shown(false, false, true, false));
+        assert!(bar_shown(false, false, false, true));
     }
 
     #[test]

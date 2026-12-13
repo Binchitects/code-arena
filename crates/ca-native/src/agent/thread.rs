@@ -48,6 +48,9 @@ pub(super) const GAP: f64 = 16.0;
 /// The room at either side of the thread's column.
 const EDGE: f64 = 16.0;
 
+/// How much of the error's colour tints a failed turn's row (as the web page's `.error`).
+const ERROR_TINT: f32 = 0.08;
+
 /// Where the running turn stands, for the line under the thread.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -1386,12 +1389,24 @@ fn item(ui: Ui, i: Item, send: Send) -> impl IntoView {
         Kind::Notice(text) => label(move || text.clone())
             .style(move |s| s.color(t.get().desc).font_size(12.0).line_height(1.4).text_overflow(TextOverflow::Wrap))
             .into_any(),
+        // A calm row tinted with the error's colour (over either dock's background, so not mixed into one), its
+        // words whole.
         Kind::Error(text) => h_stack((
-            icon("error", 16.0).style(move |s| s.color(t.get().error)),
-            label(move || text.clone())
-                .style(move |s| s.color(t.get().error).min_width(0.0).text_overflow(TextOverflow::Wrap)),
+            icon("error", 16.0).style(move |s| s.color(t.get().error).flex_shrink(0.0_f32)),
+            label(move || text.clone()).style(move |s| {
+                s.color(t.get().error).min_width(0.0).line_height(1.4).text_overflow(TextOverflow::Wrap)
+            }),
         ))
-        .style(|s| s.gap(6.0).width_full())
+        .style(move |s| {
+            s.gap(6.0)
+                .items_start()
+                .width_full()
+                .min_width(0.0)
+                .padding_vert(8.0)
+                .padding_horiz(10.0)
+                .border_radius(look::R_LG)
+                .background(t.get().error.multiply_alpha(ERROR_TINT))
+        })
         .into_any(),
         Kind::Ask { id, asked, answer } => super::ask::card(ui, send, id, asked, answer).into_any(),
     }

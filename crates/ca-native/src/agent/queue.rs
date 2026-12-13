@@ -326,7 +326,7 @@ pub fn bubble(ui: Ui, send: Send, item: &Item) -> AnyView {
             let c = t.get();
             s.padding_horiz(12.0)
                 .padding_vert(6.0)
-                .border_radius(look::R_LG)
+                .border_radius(look::R_XL)
                 .border(Stroke::new(1.0).with_dashes(0.0, [4.0, 3.0]))
                 .border_color(if editing.get() { c.focus } else { c.widget_border })
                 .gap(2.0)

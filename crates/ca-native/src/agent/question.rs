@@ -55,7 +55,7 @@ pub(super) fn bubble(ui: Ui, question: Question) -> AnyView {
         let c = t.get();
         s.padding_horiz(12.0)
             .padding_vert(8.0)
-            .border_radius(look::R_LG)
+            .border_radius(look::R_XL)
             .background(c.chat_request)
             .gap(6.0)
             .max_width_pct(85.0)

@@ -9,7 +9,8 @@
 //!
 //! Under a finished answer that edited files: "N files changed" with the totals, each file once with its own, and
 //! a file opens the agent's compare of it (the Changes view's), else the file at its first change. What the session
-//! says of a diff is in `model::EditDiff`; the driver works it out as the edit ends.
+//! says of a diff is in `model::EditDiff`; the driver works it out as the edit ends. Neither is boxed: each is a
+//! quiet row, as a step's line, with what it opens to under it.
 
 use floem::reactive::{Memo, RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo};
 use floem::style::CursorStyle;
@@ -22,8 +23,8 @@ use super::slots::{self, ItemSlot};
 use crate::icons::icon;
 use crate::model::{DiffLine, EditDiff, Item, Kind, Tool};
 use crate::state::{Send, Ui};
+use crate::widgets::MONO_FONT;
 use crate::widgets::look;
-use crate::widgets::{MONO_FONT, bold};
 
 /// The most rows of a diff drawn (the session lists at most 200 changed lines and those around them).
 const MOST_ROWS: usize = 600;
@@ -193,27 +194,15 @@ fn change(ui: Ui, send: Send, d: std::rc::Rc<EditDiff>) -> impl IntoView {
         empty().style(|s| s.flex_grow(1.0_f32)),
         count_labels(ui, d.added, d.removed),
     ));
-    let head = control(t, head, move || chosen.set(Some(!open.get_untracked()))).style(move |s| {
-        let c = t.get();
-        s.gap(6.0)
-            .items_center()
-            .padding_horiz(8.0)
-            .padding_vert(4.0)
-            .width_full()
-            .min_width(0.0)
-            .cursor(CursorStyle::Pointer)
-            .selectable(false)
-            .hover(|s| s.background(c.list_hover))
-    });
+    let head = control(t, head, move || chosen.set(Some(!open.get_untracked())))
+        .style(move |s| look::quiet_row(s, &t.get()).gap(6.0).width_full().min_width(0.0));
     let body = dyn_container(
         move || open.get(),
         move |o| if o { lines(ui, send.clone(), &d).into_any() } else { empty().into_any() },
     )
     .style(|s| s.width_full().min_width(0.0));
-    v_stack((head, body)).style(move |s| {
-        let c = t.get();
-        s.width_full().min_width(0.0).border(1.0).border_color(c.widget_border).border_radius(look::R_LG)
-    })
+    // No box: a quiet row, as a step's line, and its lines on the editor's background.
+    v_stack((head, body)).style(|s| s.width_full().min_width(0.0).gap(look::GAP_SM))
 }
 
 /// A diff's lines: numbers in the old and the new text, its mark, and its text; red removed, green added.
@@ -237,9 +226,8 @@ fn lines(ui: Ui, send: Send, d: &EditDiff) -> impl IntoView {
         let c = t.get();
         s.width_full()
             .min_width(0.0)
-            .padding_vert(2.0)
-            .border_top(1.0)
-            .border_color(c.widget_border)
+            .padding_vert(4.0)
+            .border_radius(look::R_MD)
             .background(c.editor_bg)
             .font_family(MONO_FONT.clone())
             .font_size(12.0)
@@ -354,23 +342,14 @@ fn changed(ui: Ui, send: Send, item: &Item) -> AnyView {
     let open: RwSignal<bool> = floem::reactive::create_rw_signal(true);
     let head = h_stack((
         dyn_container(move || open.get(), |o| icon(if o { "chevron-down" } else { "chevron-right" }, 16.0)),
-        label(move || files.with(|f| files_line(f.len()))).style(move |s| bold(s).color(t.get().fg)),
+        label(move || files.with(|f| files_line(f.len()))),
         dyn_container(
             move || files.with(|f| (f.iter().map(|f| f.added).sum::<usize>(), f.iter().map(|f| f.removed).sum())),
             move |(a, r)| count_labels(ui, a, r).into_any(),
         ),
     ));
-    let head = control(t, head, move || open.update(|o| *o = !*o)).style(move |s| {
-        let c = t.get();
-        s.gap(6.0)
-            .items_center()
-            .padding_horiz(8.0)
-            .padding_vert(4.0)
-            .width_full()
-            .cursor(CursorStyle::Pointer)
-            .selectable(false)
-            .hover(|s| s.background(c.list_hover))
-    });
+    let head = control(t, head, move || open.update(|o| *o = !*o))
+        .style(move |s| look::quiet_row(s, &t.get()).gap(6.0).width_full().min_width(0.0));
     let list = dyn_container(
         move || (open.get(), files.get()),
         move |(o, fs)| {
@@ -382,16 +361,10 @@ fn changed(ui: Ui, send: Send, item: &Item) -> AnyView {
         },
     )
     .style(|s| s.width_full());
+    // No box: a quiet row, as a step's line, with its files under it.
     v_stack((head, list))
         .style(move |s| {
-            let c = t.get();
-            s.width_full()
-                .min_width(0.0)
-                .margin_top(8.0)
-                .border(1.0)
-                .border_color(c.widget_border)
-                .border_radius(look::R_LG)
-                .apply_if(files.with(|f| f.is_empty()), |s| s.hide())
+            s.width_full().min_width(0.0).margin_top(8.0).apply_if(files.with(|f| f.is_empty()), |s| s.hide())
         })
         .into_any()
 }
@@ -414,9 +387,10 @@ fn file_row(ui: Ui, send: Send, f: Total) -> impl IntoView {
         let c = t.get();
         s.gap(6.0)
             .items_center()
-            .padding_left(28.0)
-            .padding_right(8.0)
+            .padding_left(26.0)
+            .padding_right(look::GAP_SM)
             .padding_vert(2.0)
+            .border_radius(look::R_SM)
             .width_full()
             .min_width(0.0)
             .cursor(CursorStyle::Pointer)
