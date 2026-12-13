@@ -6,7 +6,8 @@
 #
 #   held   a yolo turn of 300 steps, held before step 51 ("longturn", /tmp/longturn.hold): scrolled up by the wheel,
 #          100 steps let pass while it is (held again before 151), then the wheel down 3 notches at a time, a picture
-#          each, to the end: whether the view stays put, and how it comes back to the latest
+#          each, to the end: whether the view stays put, and how it comes back to the latest; at the held end
+#          'N newer steps · Show' pressed twice (at NEWER='X Y', its place in the 1280 x 800 window), the wheel down after
 #   show   a long answer still streaming ("wslow 200 120"): scrolled to its top, 'N earlier blocks · Show' pressed
 #          twice, a picture a second after, and when it ended
 #   keys   one answer, the pointer away from it: from the chat box Tab and shift+Tab, a picture after each press; then a
@@ -19,7 +20,7 @@
 set -eu
 part=${1:-}
 out=${2:-target/ui/chat-checks}
-case $part in held | show | keys | quiet) ;; *) sed -n '2,20p' "$0"; exit 2 ;; esac
+case $part in held | show | keys | quiet) ;; *) sed -n '2,21p' "$0"; exit 2 ;; esac
 case $out in /* | *..*) echo "the folder is a path inside this checkout: $out" >&2; exit 2 ;; esac
 u=scripts/ui-test.sh
 export UI_BIN="${UI_BIN:-target/release/code-arena}" UI_MEMORY="${UI_MEMORY:-6g}"
@@ -42,6 +43,17 @@ case $part in
       $u wheel 1080 300 down 3; s "$(printf 'held-04-down-%02d' $i)"
       [ $i -gt 1 ] && cmp -s "$out/$(printf 'held-04-down-%02d' $i).png" "$out/$(printf 'held-04-down-%02d' $((i - 1))).png" && break
       i=$((i + 1))
+    done
+    # At the held end: 'N newer steps · Show' (and 'Jump to the latest' under it), pressed twice, the wheel down after
+    # each to the new held end (some 32 steps, 20 times 3 notches): whether the next steps come under those read, the
+    # view put, the pill still there.
+    s held-05-at-held-end
+    k=1
+    while [ $k -le 2 ]; do
+      # shellcheck disable=SC2086
+      $u click ${NEWER:-960 611}; sleep 1; away; s "held-06-show-$k"
+      j=1; while [ $j -le 20 ]; do $u wheel 1080 300 down 3; s "$(printf 'held-07-show-%d-down-%02d' $k $j)"; j=$((j + 1)); done
+      k=$((k + 1))
     done
     $u sh 'rm -f /tmp/longturn.hold'
     ;;
