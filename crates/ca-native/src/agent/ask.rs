@@ -3,7 +3,8 @@
 //! reading of it, and Allow, Always for this session (unless it asks every time), Deny. Answered, a plain Allow
 //! leaves nothing (the call's own line says it ran) unless Laya read the call as risky, which leaves the row 'Allowed
 //! ...' as a record; Always leaves a row, a standing grant; Deny leaves a row too ('Denied ...'), but where the call
-//! it asked about says itself that it was not allowed ("Run ls -la · Not allowed"): the record is that line, once.
+//! it asked about says itself that it was not allowed ("Run ls -la · Not allowed"): the record is that line, once
+//! (a call Laya read as risky keeps the row too, with its reading).
 
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal};
 use floem::style::{FlexWrap, Style, TextOverflow};
@@ -144,13 +145,16 @@ pub fn leaves_row(answer: Option<&str>, risk: Option<Risk>) -> bool {
 /// Whether a Deny's row is said by its call's own line already: the call it asked about (the last before it in the
 /// thread of its tool and subject; `before`, nearest first, each call's tool, subject and where it stands) stands as
 /// not allowed, which its line says in every mode ("Run ls -la · Not allowed", pinned when its line is closed or
-/// hidden). A question with no such call (one a sub-agent's call asked, a call that failed) keeps its row.
+/// hidden). A question with no such call (one a sub-agent's call asked, a call that failed) keeps its row, and so
+/// does one Laya read as risky (`Risk::asks`): what was refused stays on record with its reading, as a risky Allow.
 pub fn said_by_call<'a>(
     answer: Option<&str>,
     asked: &Asked,
     before: impl IntoIterator<Item = (&'a str, &'a str, State)>,
 ) -> bool {
     answer == Some("no")
+        && asked.tool != "task"
+        && !asked.risk.is_some_and(|r| r.asks())
         && before
             .into_iter()
             .find(|(tool, subject, _)| *tool == asked.tool && plain(subject) == asked.subject)
@@ -434,6 +438,12 @@ mod tests {
             assert!(!said(a, &[("run_shell", "ls -la", State::Denied)]), "{a}");
         }
         assert!(!said_by_call(None, &asked, [("run_shell", "ls -la", State::Denied)]), "waiting: the whole card");
+        // Read as risky, the question's row stays: Laya's reading of what was refused is on record (as a risky Allow).
+        let risky = Asked { risk: Some(Risk { destructive: 0.96, outside: 0.0, network: 0.0 }), ..asked.clone() };
+        assert!(!said_by_call(Some("no"), &risky, [("run_shell", "ls -la", State::Denied)]), "risky");
+        // A sub-agent's call draws its own line (the Tasks view's), not 'Not allowed'.
+        let task = Asked { tool: "task".into(), ..asked.clone() };
+        assert!(!said_by_call(Some("no"), &task, [("task", "ls -la", State::Denied)]), "a sub-agent's call");
     }
 
     #[test]
