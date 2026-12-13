@@ -584,10 +584,9 @@ fn hold(ui: Ui) {
     let last = ui.items.with_untracked(|l| {
         let now = first_drawn(f, l);
         let under = |i: &Item| laid(f, i.id) <= 0.0 || offset(f, i.id).is_none_or(|y| y >= bottom);
-        // The last drawn is never a request that waits: it goes once taken in.
-        full_under(l, now, l.len(), TAIL_MOST, under)
-            .then(|| l.iter().rev().find(|i| !matches!(i.kind, Kind::Queued { .. })).map(|i| i.id))
-            .flatten()
+        // The last drawn is never a request that waits (it goes once taken in), nor the agent's question (drawn after
+        // what is drawn all the same): what is kept after it is counted from the item [`last_kept`] names.
+        full_under(l, now, l.len(), TAIL_MOST, under).then(|| last_kept(l)).flatten()
     });
     if last.is_some() {
         f.until.set(last);
@@ -1034,10 +1033,11 @@ fn scrolled_to(ui: Ui, r: Rect, size: Option<floem::kurbo::Size>, hand: bool) {
     }
     if hand {
         change(f.going, false);
-        // Held at the thread's last item (the tail filled as it came, nothing after it yet): nothing is kept, so no
-        // 'N newer steps · Show' stands there, and the person's scroll to the end reads it there again.
+        // Held with nothing kept after what is drawn (the tail filled as it came, nothing after it yet, an agent's
+        // question last or not): no 'N newer steps · Show' stands there, and the person's scroll to the end reads it
+        // there again.
         if let Some(until) = f.until.get_untracked()
-            && ui.items.with_untracked(|l| last_kept(l) == Some(until))
+            && ui.items.with_untracked(|l| kept_from(f, l, until) == 0)
         {
             f.until.set(None);
         }
@@ -1138,11 +1138,13 @@ fn kept_under(ui: Ui) -> floem::reactive::Memo<usize> {
     floem::reactive::create_memo(move |_| {
         let Some(until) = f.until.get() else { return 0 };
         f.from.track();
-        ui.items.with(|l| {
-            let now = first_drawn(f, l);
-            kept_after(l, drawn_end(l, now, Some(until)))
-        })
+        ui.items.with(|l| kept_from(f, l, until))
     })
+}
+
+/// The steps kept under those drawn while they end at the item `until` names.
+fn kept_from(f: Follow, items: &[Item], until: u64) -> usize {
+    kept_after(items, drawn_end(items, first_drawn(f, items), Some(until)))
 }
 
 /// 'N newer steps · Show', under the steps drawn while steps that came after them are kept (read back while they
@@ -1211,8 +1213,7 @@ fn jump(ui: Ui) -> impl IntoView {
 /// model… 12 s' (how long the turn has run, moved on by the same tick).
 fn tail(ui: Ui) -> impl IntoView {
     let (f, t) = (ui.state::<Follow>(), ui.colors);
-    // Not under the steps drawn while newer ones are kept: it says where the thread's end stands.
-    let kept = f.until;
+    let kept = kept_under(ui);
     let took = move || super::timer::running(ui).map(|w| format!("  {w}")).unwrap_or_default();
     let words = move || match f.phase.get() {
         Phase::Idle | Phase::Calling => String::new(),
@@ -1225,11 +1226,15 @@ fn tail(ui: Ui) -> impl IntoView {
     };
     label(words).style(move |s| {
         let t = t.get();
-        s.apply_if(matches!(f.phase.get(), Phase::Idle | Phase::Calling) || kept.with(Option::is_some), |s| s.hide())
-            .font_size(12.0)
-            .color(t.desc)
-            .min_height(16.0)
+        s.apply_if(tail_hidden(ui, kept), |s| s.hide()).font_size(12.0).color(t.desc).min_height(16.0)
     })
+}
+
+/// Whether the tail is hidden (tracked): no turn runs, or it waits on a call; or steps are kept under those drawn
+/// (`kept`: it says where the thread's end stands, and that is not under them). Held with none kept yet, it is shown.
+fn tail_hidden(ui: Ui, kept: floem::reactive::Memo<usize>) -> bool {
+    let f = ui.state::<Follow>();
+    matches!(f.phase.get(), Phase::Idle | Phase::Calling) || kept.get() > 0
 }
 
 /// The block's blink and the dots' count, every half second while a turn runs.
@@ -3224,6 +3229,65 @@ mod tests {
         more_steps(ui, &send, 1);
         scrolled_to(ui, viewport(4400.0, 600.0), laid_out(5000.0), true);
         assert!(f.until.get_untracked().is_some() && !f.stick.get_untracked());
+    }
+
+    /// How many steps come to a thread read back before it is held (the tail under the viewport full).
+    fn steps_to_hold() -> usize {
+        let ui = Ui::new();
+        let f = ui.state::<Follow>();
+        let (send, _) = read_back_turn(ui);
+        let mut n = 0;
+        while f.until.get_untracked().is_none() {
+            more_steps(ui, &send, 1);
+            n += 1;
+            assert!(n < 100, "held at last");
+        }
+        n
+    }
+
+    #[test]
+    fn a_thread_held_with_the_agents_question_last_follows_again_when_scrolled_to_its_end() {
+        let n = steps_to_hold();
+        let ui = Ui::new();
+        let f = ui.state::<Follow>();
+        let (send, _) = read_back_turn(ui);
+        more_steps(ui, &send, n - 1);
+        // The next step's call waits, is asked about, allowed, runs and ends, and then the step ends: it is held
+        // there, the question the thread's last item.
+        let step = long_step(ui);
+        ui.items.update(|l| l.push(step));
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "tool_waiting", "id": "c9", "name": "run_shell", "subject": "rm -rf build"}));
+        take(json!({"type": "ask", "id": 7, "tool": "run_shell", "subject": "rm -rf build", "question": "Run this?"}));
+        take(json!({"type": "answered", "id": 7, "answer": "yes"}));
+        take(json!({"type": "tool_start", "id": "c9", "name": "run_shell", "subject": "rm -rf build"}));
+        take(json!({"type": "tool_end", "id": "c9", "name": "run_shell", "ok": true, "text": "ok"}));
+        assert!(f.until.get_untracked().is_none(), "not held before the step ends");
+        take(json!({"type": "step_end"}));
+        assert!(ui.items.with_untracked(|l| matches!(l.last().map(|i| &i.kind), Some(Kind::Ask { .. }))));
+        assert!(f.until.get_untracked().is_some() && !f.stick.get_untracked());
+        assert_eq!(kept_under(ui).get_untracked(), 0, "nothing kept: no 'N newer steps · Show'");
+        // The person scrolls to the end: it follows again.
+        scrolled_to(ui, viewport(4400.0, 600.0), laid_out(5000.0), true);
+        assert!(f.until.get_untracked().is_none() && f.stick.get_untracked());
+    }
+
+    #[test]
+    fn the_tail_says_the_turn_works_while_held_with_nothing_kept_and_not_over_steps_kept() {
+        let ui = Ui::new();
+        let f = ui.state::<Follow>();
+        let (send, _) = read_back_turn(ui);
+        while f.until.get_untracked().is_none() {
+            more_steps(ui, &send, 1);
+        }
+        change(f.phase, Phase::Working);
+        let kept = kept_under(ui);
+        assert_eq!(kept.get_untracked(), 0);
+        assert!(!tail_hidden(ui, kept), "'Working…' under the thread's last step");
+        // One step kept after it: 'N newer steps · Show' stands there, not the tail.
+        more_steps(ui, &send, 1);
+        assert_eq!(kept.get_untracked(), 1);
+        assert!(tail_hidden(ui, kept));
     }
 
     #[test]
