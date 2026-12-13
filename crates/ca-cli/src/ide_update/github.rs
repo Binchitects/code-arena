@@ -462,9 +462,9 @@ fn ide_name(rid: &str) -> &'static str {
 }
 
 /// The unpacked package's programs (and, on macOS, its app) put in place of those in `dir`, together: the app, the
-/// IDE's launcher and the program, as `install.sh` swaps them. Each one there is moved aside (`code-arena.old`)
-/// and the new one moved in, the program last; when any step fails, every one already moved is put back as it
-/// was. The ones moved aside are then removed (a running program on Windows stays as `code-arena.exe.old`).
+/// IDE's launcher and the program, as `install.sh` swaps them. Each one there is kept aside (`code-arena.old`) and
+/// the new one moved in, the program last ([`swap_one`]); when any step fails, every one already moved is put back
+/// as it was. The ones kept aside are then removed (a running program on Windows stays as `code-arena.exe.old`).
 pub fn replace(from: &Path, dir: &Path, rid: &str) -> Result<(), String> {
     let mut names: Vec<&str> = Vec::new();
     if rid.starts_with("osx-") && from.join(APP).is_dir() {
@@ -490,22 +490,13 @@ pub fn replace(from: &Path, dir: &Path, rid: &str) -> Result<(), String> {
         let target = dir.join(name);
         let aside = super::with_suffix(&target, ".old");
         let had = std::fs::symlink_metadata(&target).is_ok();
-        let step = (|| -> std::io::Result<()> {
-            if had {
-                clear(&aside, &target);
-                std::fs::rename(&target, &aside)?;
-            }
-            if let Err(e) = std::fs::rename(from.join(name), &target) {
-                if had {
-                    let _ = std::fs::rename(&aside, &target);
-                }
-                return Err(e);
-            }
-            Ok(())
-        })();
-        if let Err(e) = step {
-            put_back(&done);
-            return Err(format!("{} could not be replaced ({e}): nothing changed.", target.display()));
+        if let Err((e, this_one)) = swap_one(&from.join(name), &target, &aside, had) {
+            let back = match (this_one, put_back(&done)) {
+                (Ok(()), others) => others,
+                (Err(a), Ok(())) => Err(a),
+                (Err(a), Err(b)) => Err(format!("{a}; {b}")),
+            };
+            return Err(failed_said(&target, &e, back));
         }
         done.push((target, had.then_some(aside)));
     }
@@ -515,6 +506,56 @@ pub fn replace(from: &Path, dir: &Path, rid: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `new` moved in at `target`, the one there (when it `had` one) kept as `aside`. On Unix a file is never missing
+/// from its path: it is linked (or copied) aside, and the new one renamed over it in one step. A folder (the macOS
+/// app), and any on Windows (where the running program cannot be renamed over), is moved aside first. Why not, with
+/// whether the one there is as it was (Err: why it is not, and where the old one is).
+fn swap_one(new: &Path, target: &Path, aside: &Path, had: bool) -> Result<(), (std::io::Error, Result<(), String>)> {
+    let mut still_there = false;
+    if had {
+        clear(aside, target);
+        still_there = set_aside(target, aside).map_err(|e| (e, Ok(())))?;
+    }
+    let Err(e) = std::fs::rename(new, target) else { return Ok(()) };
+    if !had {
+        return Err((e, Ok(())));
+    }
+    if still_there {
+        let _ = std::fs::remove_file(aside);
+        return Err((e, Ok(())));
+    }
+    Err((e, restore(aside, target).map_err(|b| not_back(target, aside, &b))))
+}
+
+/// The one at `target` kept as `aside`: whether it is still at its path too (a file on Unix, linked or copied), or
+/// was moved.
+fn set_aside(target: &Path, aside: &Path) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    if std::fs::symlink_metadata(target).is_ok_and(|m| m.is_file()) {
+        if std::fs::hard_link(target, aside).is_err() {
+            std::fs::copy(target, aside)?;
+        }
+        return Ok(true);
+    }
+    std::fs::rename(target, aside)?;
+    Ok(false)
+}
+
+/// The one kept `aside` put back at `target`: a file renamed over what is there in one step, a folder once what
+/// is there is taken away.
+fn restore(aside: &Path, target: &Path) -> std::io::Result<()> {
+    let kept = std::fs::symlink_metadata(aside)?;
+    let there = std::fs::symlink_metadata(target);
+    if kept.is_dir() || there.as_ref().is_ok_and(|m| m.is_dir()) {
+        remove(target);
+    }
+    std::fs::rename(aside, target)
+}
+
+fn not_back(target: &Path, aside: &Path, e: &std::io::Error) -> String {
+    format!("{} could not be put back ({e}): the old one is {}", target.display(), aside.display())
 }
 
 /// What an earlier update left aside, taken away when it is of the same kind as `target` (a file for a file, a
@@ -538,14 +579,30 @@ fn remove(path: &Path) {
     }
 }
 
-/// The ones already replaced, put back as they were (in the reverse order).
-fn put_back(done: &[(PathBuf, Option<PathBuf>)]) {
+/// What is said when `target` could not be replaced (`e`): "nothing changed" only when every one is back as it was.
+fn failed_said(target: &Path, e: &std::io::Error, back: Result<(), String>) -> String {
+    match back {
+        Ok(()) => format!("{} could not be replaced ({e}): nothing changed.", target.display()),
+        Err(b) => format!("{} could not be replaced ({e}), and {b}.", target.display()),
+    }
+}
+
+/// The ones already replaced, put back as they were (in the reverse order): those that could not be, and where
+/// their old ones are.
+fn put_back(done: &[(PathBuf, Option<PathBuf>)]) -> Result<(), String> {
+    let mut failed = Vec::new();
     for (target, aside) in done.iter().rev() {
-        remove(target);
-        if let Some(a) = aside {
-            let _ = std::fs::rename(a, target);
+        match aside {
+            Some(a) => {
+                if let Err(e) = restore(a, target) {
+                    failed.push(not_back(target, a, &e));
+                }
+            }
+            // There was none before.
+            None => remove(target),
         }
     }
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
 }
 
 /// A folder beside the program for one update, taken away with all in it when it ends.

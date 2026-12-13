@@ -430,6 +430,62 @@ fn a_failed_replace_puts_every_one_back() {
 }
 
 #[test]
+fn the_programs_are_at_their_paths_throughout_a_replace() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let scratch = tempfile::tempdir().expect("scratch");
+    let s = scratch.path();
+    let exe = installed(s);
+    let dir = exe.parent().expect("dir").to_path_buf();
+    let (stop, missing) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let watcher = {
+        let (dir, stop, missing) = (dir.clone(), stop.clone(), missing.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                for name in ["code-arena", "code-arena-ide"] {
+                    if std::fs::symlink_metadata(dir.join(name)).is_err() {
+                        missing.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        })
+    };
+    for i in 0..300 {
+        let new = package(&s.join(format!("new{i}")), RID, "new");
+        replace(&new, &dir, RID).expect("replaced");
+    }
+    stop.store(true, Ordering::Relaxed);
+    watcher.join().expect("watcher");
+    if cfg!(unix) {
+        assert_eq!(missing.load(Ordering::Relaxed), 0, "a moment came with no program at its path");
+    }
+    assert_eq!(read(&dir.join("code-arena")), "new code-arena");
+    only_programs(&dir);
+}
+
+#[test]
+fn what_could_not_be_put_back_is_said_and_nothing_changed_is_not() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let s = scratch.path();
+    let target = s.join("code-arena-ide");
+    std::fs::write(&target, "new").expect("write");
+    let aside = s.join("code-arena-ide.old");
+    std::fs::write(&aside, "old").expect("write");
+    // Put back over the new one, which is never removed first.
+    assert_eq!(put_back(&[(target.clone(), Some(aside.clone()))]), Ok(()));
+    assert_eq!(read(&target), "old");
+    assert!(!aside.exists());
+    // The one aside is gone: what could not be put back is named, with where the old one was.
+    let e = put_back(&[(target.clone(), Some(aside.clone()))]).expect_err("not put back");
+    assert!(e.contains("code-arena-ide.old"), "{e}");
+    let target = s.join("code-arena");
+    let said = failed_said(&target, &std::io::Error::other("busy"), Ok(()));
+    assert!(said.contains("could not be replaced (busy)") && said.ends_with("nothing changed."), "{said}");
+    let said = failed_said(&target, &std::io::Error::other("busy"), Err(e.clone()));
+    assert!(!said.contains("nothing changed") && said.contains(&e), "{said}");
+}
+
+#[test]
 fn on_macos_the_app_is_swapped_with_the_programs() {
     let scratch = tempfile::tempdir().expect("scratch");
     let s = scratch.path();
