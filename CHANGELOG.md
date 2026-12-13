@@ -15,6 +15,17 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## Unreleased
+
+### :sparkles: New features & Enhancements
+
+- **Updates from GitHub when the Arena serves none.** An Arena from 8.2 on serves no Code Arena builds, and before, Check for Updates could only say so. Now, when the Arena answers that it serves none, or no Arena is signed in, Code Arena may contact github.com once a day: it reads the latest release's version from where `releases/latest` points (not GitHub's API), with a client of its own that sends no key, no Arena address and no version, over https, following redirects only to GitHub's own hosts. A newer release is offered as coming from GitHub and not signed by your Arena (`update_checked` says `source: "github"`); nothing installs until Update Now, which checks the archive against the release's `SHA256SUMS` (refused when its line is missing or does not match), takes only the files the package holds (no absolute path, no `..`, no link) and replaces `code-arena`, `code-arena-ide` and, on macOS, `Code Arena.app` together, putting the old ones back when any step fails. An Arena that answers with its builds stays the only source, and any other answer (a refused key, 403, 5xx, no answer in time, no network) is never a reason to ask GitHub. GitHub is never asked when the Arena's signing CA (`code-arena-signing-ca.pem`) is beside the program; whoever asks is told why, and where the releases are. Two settings turn it off: the new `update.github` (on by default) keeps Code Arena from contacting github.com, and `update.check` off asks no one at all. `code-arena doctor` says which source applies. A failed look is kept for the day and said only to whoever asked.
+
+### :bug: Bugs fixed
+
+- **An Arena before 8.2 no longer offers its own, older Code Arena.** Arena 4.1 to 8.1 list their own version with the builds they serve, which are of the Code Arena it shipped then, and 8.1.0 compares as newer than 1.x. Those versions are no longer offered or installed; whoever asks is told why and where the releases are.
+- **The `-static` build is the one a static (musl) program updates to,** as well as one built without the native window.
+
 ## v1.5.0 (2026-12-13)
 
 The native window's chat keeps its memory in bounds with long answers and long turns, and reads as one calmer column.

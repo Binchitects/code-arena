@@ -42,8 +42,15 @@ folder on your PATH. Its `README.txt` says the rest.
 **What the check is worth:** `SHA256SUMS` comes from the same place as the archives, so it catches a broken or
 cut-short download, not a release that someone replaced together with its `SHA256SUMS`. The programs are not signed.
 
-An Arena from 8.2 on serves no Code Arena builds, so Code Arena is updated from here, not from Arena: the IDE's
-Check for Updates and `code-arena doctor` say so when that is the case.
+**Updates.** Once a day Code Arena asks your Arena whether it serves a newer Code Arena. An Arena from 8.2 on
+serves no Code Arena builds: then, and when no Arena is signed in, Code Arena asks github.com instead, once a day,
+which version is the latest release here (it sends no key, no Arena address and no version of its own). A newer
+one is offered, saying that it comes from GitHub and is not signed by your Arena, and nothing is installed until you
+click Update Now; it is then checked against the release's `SHA256SUMS`, as the install scripts check it. GitHub is
+never asked when your Arena serves builds, nor when your Arena's signing CA (`code-arena-signing-ca.pem`) is beside
+the program, which then takes only builds your Arena signed. Two settings turn this off: `update.github: false`
+keeps Code Arena from asking github.com, and `update.check: false` asks no one at all. `code-arena doctor` says which
+source applies.
 
 ### Sign in and use it
 
