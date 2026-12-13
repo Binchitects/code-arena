@@ -15,6 +15,37 @@ Sections used:
 - `:boom:` **Breaking changes & Deprecations**
 - `:arrow_up:` **Deps updates**
 
+## v1.5.0 (2026-12-13)
+
+The native window's chat keeps its memory in bounds with long answers and long turns, and reads as one calmer column.
+
+### :rocket: Epics and highlights
+
+- **A long answer no longer grows the native window without bound.** In 1.4.0 every block of a streamed answer was built and kept: a 100 KB answer grew the window by some 460 MB, and a 1 MB answer passed 3 GB with no key drawn. The chat now builds only an answer's last blocks, within a limit weighed by what each block is (a paragraph, a heading, a list item, a fenced block and its lines, a table's cells), and the blocks before them are one quiet row, "N earlier blocks · Show", which builds as many again. The answer's text stays whole, so copying and quoting it are as before. In one run of each with `scripts/ui/memory.sh`, the 100 KB answer grew the window by 38 MB (1.4.0: 459 MB) and the 1 MB answer by 68 MB, finished in under 10 s with keys still drawn (1.4.0: stopped at the run's 3 GB cap).
+- **What the window takes away, it gives back.** The vendored UI library kept every removed view and all it held, so a cleared chat kept hundreds of megabytes. Removed views are now freed. After `/clear` the 100 KB run was 45 MB over its start (1.4.0: 463 MB).
+- **A thread you have scrolled away from stops building new steps.** Read back while a long turn went on, every new step was built under the viewport, about 1 MB a step. Now, once some 96 blocks are drawn under the viewport, the steps after them are kept but not built, and the place you are reading does not move. A quiet row, "N newer steps · Show", builds the next of them, and "Jump to the latest" builds the end. A 300-step turn read scrolled up grew the window by 56 MB (1.4.0: 304 MB).
+
+These numbers come from one run of each case on a software-rendered Linux build (Docker, Xvfb) with the scripted fake model, made just before the version was changed to 1.5.0.
+
+### :sparkles: New features & Enhancements
+
+- **A calmer chat.** The thread, the bars over the box and the box share one column at most 720 px wide, centred in a wider panel. A step's calls, its thinking and an opened call's head are one quiet row each, and file chips, the welcome cards and the bars over the box lose their borders. Thinking stays folded while the model thinks and opens on a click. The footer under an answer shows while the pointer is over the answer or the keys are on it (or once it was rated); the model, the time, the tokens and the cost are in the tooltip of an info icon.
+- **One card asks for a permission.** A call that waits for you is said once, by its question's card, with what the call was asked with that the question does not already say (an edit's text, a command's other options). Allowing a call read as risky now leaves the quiet row "Allowed ...", which opens to what was asked; a plain Allow of any other call still leaves only the call's own line. Always leaves "Always allowed for this session: ...", and Deny leaves "Denied ...".
+- `CODE_ARENA_MEMDIAG=1` makes the native window print one line of its memory counts to stderr each second (resident size, the allocator's bytes in use and free, views, layout nodes, signals, text layouts and caches, the chat's drawn steps). It is a diagnostic for maintainers and off by default.
+- `scripts/ui/memory.sh` checks the window's memory and how soon a key is drawn with a 100 KB and a 1 MB streamed answer, dense code blocks, a long turn read scrolled up, 200 turns and 100 tabs, against budgets that 1.4.0 fails. `scripts/ui/perf.sh` finds the chat box, Send, Stop and "Jump to the latest" where 1.4 puts them, and `scripts/ui/chat-checks.sh` checks the chat by hand-like steps.
+
+### :bug: Bugs fixed
+
+- Tab from an answer's copy button to its thumbs no longer hides the footer, and the footer's info button can be reached with Tab.
+- A second call like one already asked about, which waited before its own question came, has its card again; a turn's first step whose only call waits no longer leaves an empty row over its question.
+
+### Known limits at release
+
+- A single huge table, code fence or paragraph is still built whole: one table of 40 KB grows the window by about 300 MB.
+- The memory and chat changes are in the native window only. The IDE's web page chat and the composer's toolbar are not changed yet.
+- Shift+Tab in the chat box inserts an indent instead of moving the keys back, as it did before.
+- Memory was measured on Linux with the software renderer and a fake model only: not on Windows or macOS, not with the GPU renderer, not with a live provider.
+
 ## v1.4.0 (2026-12-12)
 
 ### :sparkles: New features & Enhancements
