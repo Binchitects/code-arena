@@ -49,8 +49,9 @@ one is offered, saying that it comes from GitHub and is not signed by your Arena
 click Update Now; it is then checked against the release's `SHA256SUMS`, as the install scripts check it. GitHub is
 never asked when your Arena serves builds, nor when your Arena's signing CA (`code-arena-signing-ca.pem`) is beside
 the program, which then takes only builds your Arena signed. Two settings turn this off: `update.github: false`
-keeps Code Arena from asking github.com, and `update.check: false` asks no one at all. `code-arena doctor` says which
-source applies.
+keeps Code Arena from asking github.com, and `update.check: false` asks no one unless you click Check for Updates or
+Update Now (then only your Arena, never github.com). In a window on another computer over SSH, the host asks no one:
+the computer the window runs on is the one updated. `code-arena doctor` says which source applies.
 
 ### Sign in and use it
 

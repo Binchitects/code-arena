@@ -276,7 +276,7 @@ pub static UPDATE_CHECK: Setting = Setting {
     key: "update.check",
     kind: Kind::Bool,
     default: "true",
-    description: "Ask once a day whether there is a newer Code Arena: the Arena, or, when it serves no Code Arena builds (Arena 8.2 and later) or none is signed in, Code Arena's releases on github.com (see update.github). Nothing installs until you click Update Now. Off: no one is asked, and github.com never.",
+    description: "Ask once a day whether there is a newer Code Arena: the Arena, or, when it serves no Code Arena builds (Arena 8.2 and later) or none is signed in, Code Arena's releases on github.com (see update.github). Nothing installs until you click Update Now. Off: no one is asked unless you click Check for Updates or Update Now (then only the Arena), and github.com never.",
     scope: Scope::User,
     env: None,
     section: "Code Arena on this computer",
