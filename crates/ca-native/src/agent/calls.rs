@@ -236,9 +236,9 @@ pub fn group_shown(tools: &[Tool], g: Group, running: bool, mode: Mode, open: Op
 }
 
 /// Whether a call is one the agent's question card stands for: one that waits for the person, not a sub-agent's,
-/// whose question (its tool and subject, in `asks`: those in the thread after the call's step) is there. Its card is
-/// not drawn; the question says it, with what it was asked with, once. A call that waits with no question of its own
-/// keeps its card.
+/// whose question (its tool and subject, in `asks`: those not answered yet in the thread after the call's step) is
+/// there. Its card is not drawn; the question says it, with what it was asked with, once. A call that waits with no
+/// question of its own keeps its card: one whose like (same tool and subject) was asked and answered before it too.
 pub fn asked_for(t: &Tool, running: bool, asks: &[(String, String)]) -> bool {
     t.name != "task"
         && state(t, running) == State::Waiting

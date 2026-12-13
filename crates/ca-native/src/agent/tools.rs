@@ -220,9 +220,10 @@ pub(super) fn list(ui: Ui, send: Send, answer: Answer) -> impl IntoView {
     .style(|s| s.flex_col().gap(6.0).width_full().min_width(0.0))
 }
 
-/// The questions in the thread after the step `answer` (answered or not), by their tool and subject, while one of its
-/// calls waits for the person: a question there stands for the call it asks about (`calls::asked_for`). Tracked; the
-/// thread is read only while one of its calls waits, so a step is not followed through every item pushed.
+/// The questions in the thread after the step `answer` not answered yet, by their tool and subject, while one of its
+/// calls waits for the person: such a question stands for the call it asks about (`calls::asked_for`); one answered
+/// stands for none, so a later call of the same tool and subject that waits with no question of its own has its card.
+/// Tracked; the thread is read only while one of its calls waits, so a step is not followed through every item pushed.
 fn asked(ui: Ui, answer: Answer) -> Vec<(String, String)> {
     let running = ui.running.get();
     if !answer.tools.with(|ts| ts.iter().any(|t| calls::state(t, running) == State::Waiting)) {
@@ -232,7 +233,9 @@ fn asked(ui: Ui, answer: Answer) -> Vec<(String, String)> {
         let mut asks = Vec::new();
         for i in l.iter().rev() {
             match &i.kind {
-                Kind::Ask { asked, .. } => asks.push((asked.tool.clone(), asked.subject.clone())),
+                Kind::Ask { asked, answer, .. } if answer.with(Option::is_none) => {
+                    asks.push((asked.tool.clone(), asked.subject.clone()))
+                }
                 Kind::Assistant(a) if a.tools == answer.tools => break,
                 _ => {}
             }
@@ -1535,6 +1538,40 @@ mod tests {
             })
         });
         assert!(!draws(ui, first.expect("a step")));
+    }
+
+    #[test]
+    fn a_second_call_like_one_asked_and_answered_has_its_card_while_it_waits_with_no_question_of_its_own() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "go", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "text", "delta": "Cleaning twice."}));
+        take(json!({"type": "tool_waiting", "id": "c1", "name": "run_shell", "subject": "rm -rf build"}));
+        take(json!({"type": "ask", "id": 7, "tool": "run_shell", "subject": "rm -rf build"}));
+        let step = || match nth_step(ui, 0).kind {
+            Kind::Assistant(a) => a,
+            _ => unreachable!(),
+        };
+        assert!(!draws(ui, step()), "its own question, not answered, says it");
+        take(json!({"type": "answered", "id": 7, "answer": "yes"}));
+        take(json!({"type": "tool_start", "id": "c1", "name": "run_shell", "subject": "rm -rf build"}));
+        take(json!({"type": "tool_end", "id": "c1", "name": "run_shell", "ok": true, "text": "Exit code 0\n"}));
+        // The same command again, in the same step, its question not come: the one answered is not its own.
+        take(json!({"type": "tool_waiting", "id": "c2", "name": "run_shell", "subject": "rm -rf build"}));
+        for m in [Mode::Collapsed, Mode::Expanded, Mode::Hidden] {
+            choose(ui, m);
+            let (asks, ts) = (asked(ui, step()), step().tools.get_untracked());
+            assert!(asks.is_empty(), "an answered question stands for no call ({m:?})");
+            assert!(!calls::asked_for(&ts[1], true, &asks), "{m:?}");
+            assert!(draws(ui, step()) && drawn(ui, &nth_step(ui, 0)), "its card says it waits ({m:?})");
+        }
+        // Its own question comes: said once again, by the question.
+        take(json!({"type": "ask", "id": 8, "tool": "run_shell", "subject": "rm -rf build"}));
+        assert_eq!(asked(ui, step()), [("run_shell".to_string(), "rm -rf build".to_string())]);
+        let ts = step().tools.get_untracked();
+        assert!(calls::asked_for(&ts[1], true, &asked(ui, step())));
     }
 
     /// The thread's step at its `n`-th answer.
