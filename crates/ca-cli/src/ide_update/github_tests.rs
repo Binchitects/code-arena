@@ -429,6 +429,7 @@ fn a_failed_replace_puts_every_one_back() {
     only_programs(dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_programs_are_at_their_paths_throughout_a_replace() {
     use std::sync::Arc;
@@ -456,9 +457,7 @@ fn the_programs_are_at_their_paths_throughout_a_replace() {
     }
     stop.store(true, Ordering::Relaxed);
     watcher.join().expect("watcher");
-    if cfg!(unix) {
-        assert_eq!(missing.load(Ordering::Relaxed), 0, "a moment came with no program at its path");
-    }
+    assert_eq!(missing.load(Ordering::Relaxed), 0, "a moment came with no program at its path");
     assert_eq!(read(&dir.join("code-arena")), "new code-arena");
     only_programs(&dir);
 }

@@ -1230,6 +1230,9 @@ mod tests {
         std::fs::write(&file, json!({"checked": now.to_rfc3339(), "version": "8.1.0", "arena": a}).to_string())
             .expect("write");
         assert_eq!(kept(&file, now, Some(a), &on()), Some((None, Source::Arena)));
+        // As 1.5.0 wrote it, with no Arena named, read signed out.
+        std::fs::write(&file, json!({"checked": now.to_rfc3339(), "version": "8.1.0"}).to_string()).expect("write");
+        assert_eq!(kept(&file, now, None, &on()), Some((None, Source::Arena)));
         keep(&file, now, Some("2.0.0"), None, Source::Arena, Some(a));
         assert_eq!(kept(&file, now, Some(a), &on()), Some((Some("2.0.0".into()), Source::Arena)));
     }
