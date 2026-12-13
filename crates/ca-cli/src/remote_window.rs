@@ -53,7 +53,8 @@
 //! The host is not trusted with this computer's files: a file is read for `attach{from}` only when this process's
 //! own dialog gave its path (once) or the window says it was dropped or pasted there (`dropped`), never larger
 //! than the attach limit (the host's word for it, and this computer's ceiling); and a line of the host's that only
-//! this process says (`remote_*`, `attach_picked`, `media_open`, `diagram_open`, `update_done`) is passed over.
+//! this process says (`remote_*`, `attach_picked`, `media_open`, `diagram_open`, `update_*`) is passed over: the
+//! host is updated from this computer, so what it says of updates is not this window's.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1194,7 +1195,15 @@ impl Down {
 /// or a line whose kind cannot be told (its `type` said twice, or no message at all). Its kind is read as the
 /// window reads it, from the whole line: a host may put `type` anywhere in it, spaced or escaped.
 fn window_s_own(line: &str) -> bool {
-    const OWN: [&str; 5] = ["attach_picked", "media_open", "diagram_open", "update_done", "remote_refused"];
+    const OWN: [&str; 7] = [
+        "attach_picked",
+        "media_open",
+        "diagram_open",
+        "update_done",
+        "update_checked",
+        "update_progress",
+        "remote_refused",
+    ];
     #[derive(serde::Deserialize)]
     struct Head {
         #[serde(rename = "type")]
@@ -2789,6 +2798,15 @@ mod tests {
         tokio::net::TcpStream::connect(("127.0.0.1", a)).await.expect("the forward is open");
         gone(&link, &send, task).await;
         drop(server);
+    }
+
+    #[test]
+    fn a_host_s_update_offer_is_not_this_window_s() {
+        // The host is updated from this computer: what it says of updates would offer what this window refuses.
+        for kind in ["update_checked", "update_progress", "update_done"] {
+            assert!(window_s_own(&json!({"type": kind, "available": true}).to_string()), "{kind}");
+        }
+        assert!(!window_s_own(&json!({"type": "state", "update": {"available": false}}).to_string()));
     }
 
     #[test]

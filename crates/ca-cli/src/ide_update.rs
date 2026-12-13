@@ -4,7 +4,9 @@
 //! the driver starts, and once a day after, it asks (within a few seconds, at most once a day: when it last asked
 //! is kept in the data folder's `update-check.json`) unless `update.check` is off, and says what it found:
 //! `update_checked{available, version, current, said, asked, source?}`; `state.update` says it too. `update_check` asks
-//! again at once (`asked: true` in the reply).
+//! again at once (`asked: true` in the reply). What was found is kept for the Arena signed in to then (or none), and
+//! asked again once that changes. The driver of a window on another computer (`ide --stdio`) asks no one and offers
+//! nothing: the window's computer is the one updated, and the host is given its version.
 //!
 //! `update_install` downloads the build for this system beside the program (`code-arena.new`), saying
 //! `update_progress{version, pct}` as it comes; checks its size and SHA-256 as Arena lists them; and, when Arena
@@ -164,7 +166,7 @@ impl Updates {
 
     /// What decides, for the session as it stands, whether GitHub may be asked.
     fn policy(&self, sh: &Shared, asked: bool) -> Policy {
-        Policy::of(&sh.settings, self.exe().as_deref(), asked)
+        Policy { serving: crate::remote_face::serving(), ..Policy::of(&sh.settings, self.exe().as_deref(), asked) }
     }
 }
 
@@ -200,6 +202,8 @@ pub struct Policy {
     pub built_here: bool,
     /// Someone asked (Check for Updates, Update Now), rather than the daily look.
     pub asked: bool,
+    /// This process drives a window on another computer (`ide --stdio`): updates are that computer's business.
+    pub serving: bool,
 }
 
 impl Policy {
@@ -211,6 +215,7 @@ impl Policy {
             pinned: exe.and_then(Path::parent).is_some_and(|d| d.join(SIGNING_CA_FILE).is_file()),
             built_here: exe.is_none_or(crate::log::built_here),
             asked,
+            serving: false,
         }
     }
 
@@ -237,7 +242,8 @@ impl Policy {
 /// What a look for a newer Code Arena found.
 #[derive(Debug)]
 pub enum Look {
-    /// `update.check` is off and no one asked: no one was asked.
+    /// `update.check` is off and no one asked, or this process drives a window on another computer: no one was
+    /// asked.
     Off,
     /// The Arena answered with its builds: it is the only source.
     Arena(ca_arena::downloads::Builds),
@@ -251,7 +257,7 @@ pub enum Look {
 
 /// Asks the Arena, and GitHub only when the Arena answers 404 or none is signed in and `policy` lets it.
 pub async fn look(arena: Option<&ca_arena::ArenaClient>, releases: &Releases, policy: Policy, wait: Duration) -> Look {
-    if !policy.check && !policy.asked {
+    if policy.serving || (!policy.check && !policy.asked) {
         return Look::Off;
     }
     let none_served = match arena {
@@ -404,8 +410,7 @@ async fn check(me: &Updates, sh: &Shared, asked: bool) {
     let mut error = None;
     let mut source = Source::Arena;
     // What GitHub said is kept only while GitHub may still be asked.
-    let kept = recent(&file, now).filter(|(_, s)| !asked && (*s == Source::Arena || policy.github_barred().is_none()));
-    let version = match kept {
+    let version = match kept(&file, now, base.as_deref(), &policy) {
         Some((v, s)) => {
             source = s;
             v
@@ -415,7 +420,7 @@ async fn check(me: &Updates, sh: &Shared, asked: bool) {
             match look(arena, &Releases::from_env(sh.settings.env()), policy, wait).await {
                 Look::Off => return,
                 Look::Arena(b) if other_client(&b.version) => {
-                    keep(&file, now, None, None, Source::Arena);
+                    keep(&file, now, None, None, Source::Arena, base.as_deref());
                     if asked {
                         error = Some(other_client_said(base.as_deref().unwrap_or_default(), &b.version, current));
                     }
@@ -423,18 +428,18 @@ async fn check(me: &Updates, sh: &Shared, asked: bool) {
                 }
                 Look::Arena(b) => {
                     let v = (newer(&b.version, current) && b.of(&rid()).is_some()).then_some(b.version);
-                    keep(&file, now, v.as_deref(), None, Source::Arena);
+                    keep(&file, now, v.as_deref(), None, Source::Arena, base.as_deref());
                     v
                 }
                 Look::GitHub(Ok(v)) => {
                     source = Source::GitHub;
                     let v = newer(&v, current).then_some(v);
-                    keep(&file, now, v.as_deref(), None, Source::GitHub);
+                    keep(&file, now, v.as_deref(), None, Source::GitHub, base.as_deref());
                     v
                 }
                 Look::GitHub(Err(e)) => {
                     // A failure is kept for the day, and said only to whoever asked.
-                    keep(&file, now, None, None, Source::GitHub);
+                    keep(&file, now, None, None, Source::GitHub, base.as_deref());
                     error = Some(e);
                     None
                 }
@@ -491,13 +496,15 @@ async fn check(me: &Updates, sh: &Shared, asked: bool) {
 }
 
 /// What a look found, kept for the day: the newer version (none: nothing newer, or the look failed), where from
-/// (`source`, when GitHub) and, when the Arena serves no builds, its address (`no_builds`: its person was told).
+/// (`source`, when GitHub), the Arena signed in to when it looked (`arena`, its address; none: none was) and, when
+/// the Arena serves no builds, its address (`no_builds`: its person was told).
 fn keep(
     file: &Path,
     now: chrono::DateTime<chrono::Utc>,
     version: Option<&str>,
     no_builds: Option<&str>,
     source: Source,
+    arena: Option<&str>,
 ) {
     let mut kept = json!({"checked": now.to_rfc3339(), "version": version});
     if let Some(base) = no_builds {
@@ -505,6 +512,9 @@ fn keep(
     }
     if source != Source::Arena {
         kept["source"] = json!(source.name());
+    }
+    if let Some(base) = arena {
+        kept["arena"] = json!(base);
     }
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -517,7 +527,7 @@ fn keep(
 fn kept_none(file: &Path, base: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
     let before: Option<Value> = std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok());
     let told = before.as_ref().and_then(|v| v["no_builds"].as_str()) == Some(base);
-    keep(file, now, None, Some(base), Source::Arena);
+    keep(file, now, None, Some(base), Source::Arena, Some(base));
     !told
 }
 
@@ -545,9 +555,33 @@ fn none_served(
     None
 }
 
-/// What was found within the day (`None` inside: nothing newer), and where, from the file it is kept in.
-fn recent(file: &Path, now: chrono::DateTime<chrono::Utc>) -> Option<(Option<String>, Source)> {
+/// What a look within the day found, as it may stand for this one, signed in to the Arena at `arena` (None: none):
+/// nothing for whoever asks, or while this process drives a window on another computer; GitHub's only while GitHub
+/// may still be asked; and never a version of the other client ([`other_client`]) an Arena listed.
+fn kept(
+    file: &Path,
+    now: chrono::DateTime<chrono::Utc>,
+    arena: Option<&str>,
+    policy: &Policy,
+) -> Option<(Option<String>, Source)> {
+    if policy.asked || policy.serving {
+        return None;
+    }
+    let (version, source) = recent(file, now, arena)?;
+    if source == Source::GitHub && policy.github_barred().is_some() {
+        return None;
+    }
+    Some((version.filter(|v| source != Source::Arena || !other_client(v)), source))
+}
+
+/// What was found within the day (`None` inside: nothing newer), and where, from the file it is kept in: only when
+/// it was found signed in to the same Arena as now (`arena`; None: none), so that a look made signed out, or of
+/// another Arena, is made again.
+fn recent(file: &Path, now: chrono::DateTime<chrono::Utc>, arena: Option<&str>) -> Option<(Option<String>, Source)> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    if v["arena"].as_str() != arena {
+        return None;
+    }
     let at = chrono::DateTime::parse_from_rfc3339(v["checked"].as_str()?).ok()?;
     let age = now.signed_duration_since(at);
     let source = if v["source"].as_str() == Some(Source::GitHub.name()) { Source::GitHub } else { Source::Arena };
@@ -606,6 +640,9 @@ async fn install_now(me: &Updates, sh: &Shared) {
         }
         Look::GitHub(Err(e)) | Look::Failed(e) => Err(e),
         Look::Barred { none_served, why } => Err(barred_said(arena.map(|a| a.base()), none_served, current, &why)),
+        Look::Off if crate::remote_face::serving() => {
+            Err("This Code Arena drives a window on another computer: update Code Arena on that computer.".into())
+        }
         Look::Off => Err("Nobody was asked for a newer Code Arena.".into()),
     };
     match done {
@@ -891,10 +928,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let file = dir.path().join("update-check.json");
         let now = chrono::Utc::now();
-        assert_eq!(recent(&file, now), None);
+        assert_eq!(recent(&file, now, None), None);
         std::fs::write(&file, json!({"checked": now.to_rfc3339(), "version": "9.9.9"}).to_string()).expect("write");
-        assert_eq!(recent(&file, now), Some((Some("9.9.9".into()), Source::Arena)));
-        assert_eq!(recent(&file, now + chrono::TimeDelta::days(2)), None);
+        assert_eq!(recent(&file, now, None), Some((Some("9.9.9".into()), Source::Arena)));
+        assert_eq!(recent(&file, now + chrono::TimeDelta::days(2), None), None);
     }
 
     #[test]
@@ -903,12 +940,16 @@ mod tests {
         let file = dir.path().join("data").join("update-check.json");
         let now = chrono::Utc::now();
         assert!(kept_none(&file, "https://a.example", now), "told the first time");
-        assert_eq!(recent(&file, now), Some((None, Source::Arena)), "not asked again within the day");
+        assert_eq!(
+            recent(&file, now, Some("https://a.example")),
+            Some((None, Source::Arena)),
+            "not asked again within the day"
+        );
         let tomorrow = now + chrono::TimeDelta::days(2);
-        assert_eq!(recent(&file, tomorrow), None, "asked again the next day");
+        assert_eq!(recent(&file, tomorrow, Some("https://a.example")), None, "asked again the next day");
         assert!(!kept_none(&file, "https://a.example", tomorrow), "but not told again");
         assert!(kept_none(&file, "https://b.example", tomorrow), "another Arena is told");
-        keep(&file, tomorrow, None, None, Source::Arena);
+        keep(&file, tomorrow, None, None, Source::Arena, Some("https://b.example"));
         assert!(kept_none(&file, "https://b.example", tomorrow), "and again after it served builds");
         let said = serves_none("https://a.example", "1.0.0");
         assert!(said.starts_with("This Arena (https://a.example) serves no Code Arena builds"), "{said}");
@@ -1004,15 +1045,15 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let file = dir.path().join("update-check.json");
         let now = chrono::Utc::now();
-        keep(&file, now, Some("1.6.0"), None, Source::GitHub);
-        assert_eq!(recent(&file, now), Some((Some("1.6.0".into()), Source::GitHub)));
-        keep(&file, now, None, None, Source::GitHub);
-        assert_eq!(recent(&file, now), Some((None, Source::GitHub)), "a failure is kept for the day");
+        keep(&file, now, Some("1.6.0"), None, Source::GitHub, None);
+        assert_eq!(recent(&file, now, None), Some((Some("1.6.0".into()), Source::GitHub)));
+        keep(&file, now, None, None, Source::GitHub, None);
+        assert_eq!(recent(&file, now, None), Some((None, Source::GitHub)), "a failure is kept for the day");
     }
 
     /// Every switch on, nobody asked, a program that is not in a build folder.
     fn on() -> Policy {
-        Policy { check: true, github: true, pinned: false, built_here: false, asked: false }
+        Policy { check: true, github: true, pinned: false, built_here: false, asked: false, serving: false }
     }
 
     /// A fake Arena answering its builds with `answer`.
@@ -1151,6 +1192,74 @@ mod tests {
         std::fs::write(&project, r#"{"update.github": true, "update.check": true}"#).expect("write");
         let s = ca_settings::Settings::load(&user, Some(&project), ca_settings::Env::from_pairs([]));
         assert!(!Policy::of(&s, Some(&dir.path().join("code-arena")), false).github);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_asked_or_offered_while_this_drives_a_window_on_another_computer() {
+        for asked_now in [false, true] {
+            let serving = Policy { serving: true, asked: asked_now, ..on() };
+            let builds = json!({"version": "2.0.0", "builds": [{"rid": "linux-x64"}]});
+            for answer in [ResponseTemplate::new(200).set_body_json(builds), ResponseTemplate::new(404)] {
+                let (l, a, g) = look_with(Some(answer), serving).await;
+                assert!(matches!(l, Look::Off), "{l:?}");
+                assert_eq!((a, g), (0, 0), "the host asks no one: its window's computer does");
+            }
+            let (l, _, g) = look_with(None, serving).await;
+            assert!(matches!(l, Look::Off), "{l:?}");
+            assert_eq!(g, 0);
+        }
+        // What this computer found before, as a program of its own, is not offered in another's window.
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("update-check.json");
+        let now = chrono::Utc::now();
+        for source in [Source::Arena, Source::GitHub] {
+            keep(&file, now, Some("99.0.0"), None, source, None);
+            assert!(kept(&file, now, None, &on()).is_some());
+            assert_eq!(kept(&file, now, None, &Policy { serving: true, ..on() }), None);
+        }
+        assert!(!Policy::of(&ca_settings::Settings::defaults(ca_settings::Env::from_pairs([])), None, false).serving);
+    }
+
+    #[test]
+    fn a_kept_version_of_the_other_client_is_never_offered() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("update-check.json");
+        let now = chrono::Utc::now();
+        let a = "https://a.example";
+        // As 1.5.0 kept what a pre-8.2 Arena listed.
+        std::fs::write(&file, json!({"checked": now.to_rfc3339(), "version": "8.1.0", "arena": a}).to_string())
+            .expect("write");
+        assert_eq!(kept(&file, now, Some(a), &on()), Some((None, Source::Arena)));
+        keep(&file, now, Some("2.0.0"), None, Source::Arena, Some(a));
+        assert_eq!(kept(&file, now, Some(a), &on()), Some((Some("2.0.0".into()), Source::Arena)));
+    }
+
+    #[test]
+    fn what_was_kept_holds_only_for_the_arena_it_was_asked_of() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("update-check.json");
+        let now = chrono::Utc::now();
+        let (a, b) = (Some("https://a.example"), Some("https://b.example"));
+        // GitHub's offer, and GitHub's failure, kept while signed out: asked again once an Arena is signed in to.
+        for version in [Some("99.0.0"), None] {
+            keep(&file, now, version, None, Source::GitHub, None);
+            assert_eq!(kept(&file, now, None, &on()), Some((version.map(str::to_string), Source::GitHub)));
+            assert_eq!(kept(&file, now, a, &on()), None, "signed in since");
+        }
+        // Kept for one Arena (its builds, or GitHub's after it said it serves none): not for another, or signed out.
+        for source in [Source::Arena, Source::GitHub] {
+            keep(&file, now, Some("99.0.0"), None, source, a);
+            assert_eq!(kept(&file, now, a, &on()), Some((Some("99.0.0".into()), source)));
+            assert_eq!(kept(&file, now, b, &on()), None);
+            assert_eq!(kept(&file, now, None, &on()), None);
+        }
+        // As 1.5.0 kept it, with no Arena named: asked again while signed in.
+        std::fs::write(&file, json!({"checked": now.to_rfc3339(), "version": "9.0.0"}).to_string()).expect("write");
+        assert_eq!(kept(&file, now, a, &on()), None);
+        // Whoever asks is answered afresh; what GitHub said is not kept once it may not be asked.
+        keep(&file, now, Some("99.0.0"), None, Source::GitHub, a);
+        assert_eq!(kept(&file, now, a, &Policy { asked: true, ..on() }), None);
+        assert_eq!(kept(&file, now, a, &Policy { github: false, ..on() }), None);
     }
 
     #[test]
