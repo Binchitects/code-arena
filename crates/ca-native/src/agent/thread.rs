@@ -760,7 +760,8 @@ impl Follow {
     /// `laid` high as it is laid out now: whether it still follows, and where it goes (none: it stays).
     fn moved(self, r: Rect, laid: f64, hand: bool) -> Option<f64> {
         let old = self.top.get_untracked();
-        let first = self.seen.get_untracked() <= 0.0;
+        let seen = self.seen.get_untracked();
+        let first = seen <= 0.0;
         change(self.top, r.y0);
         change(self.seen, r.height());
         // The viewport held at an end that is no longer there (turns let go) is not the person scrolling.
@@ -796,7 +797,10 @@ impl Follow {
         // keys and panned to, the Edit box of the last question under a long answer), it stays where the view is seen:
         // nothing comes meanwhile, and what grows next takes it to the end ([`Follow::resized`]).
         let panned = !hand && r.y0 < old - 0.5 && !first && self.phase.get_untracked() == Phase::Idle;
-        (stick && !panned && !near_end(r.y0, r.height(), laid)).then_some(laid)
+        // A viewport made shorter goes to the end however little it lost: the box grows a line at a time, each less
+        // than NEAR_END, and the last lines would end under it.
+        let shrunk = !first && r.height() < seen - 0.5 && laid - r.y1 > 0.5;
+        (stick && !panned && (shrunk || !near_end(r.y0, r.height(), laid))).then_some(laid)
     }
 
     /// Read back so that only the person reads it at its end again: steps are kept under what is drawn, or an
@@ -2975,6 +2979,14 @@ mod tests {
         let (n, _) = f.to.get_untracked();
         scrolled_to(ui, viewport(content - 600.0, 480.0), laid_out(content), false);
         assert_eq!((f.stick.get_untracked(), sent_since(f, n)), (true, Some(content)));
+        scrolled_to(ui, viewport(content - 480.0, 480.0), laid_out(content), false);
+        // The box grows a line at a time, each less than NEAR_END: to the end at each, or the last lines end under it.
+        for seen in [462.0, 444.0, 426.0] {
+            let (n, _) = f.to.get_untracked();
+            scrolled_to(ui, viewport(content - seen - 18.0, seen), laid_out(content), false);
+            assert_eq!((f.stick.get_untracked(), sent_since(f, n)), (true, Some(content)), "{seen}");
+            scrolled_to(ui, viewport(content - seen, seen), laid_out(content), false);
+        }
         scrolled_to(ui, viewport(content - 480.0, 480.0), laid_out(content), false);
         // The next turn, said by the session (a goal's, a loop's): followed on, as it was.
         take(json!({"type": "turn_end", "ok": true}));
