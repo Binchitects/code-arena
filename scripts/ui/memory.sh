@@ -35,7 +35,7 @@
 #   tabs       TABS files opened from Quick Open (a tab each), keys tried, then all closed (ctrl+w)
 #
 # Budgets (override any by environment). Chosen from the 1.4.0 numbers of the memory study
-# (/home/ghadyani/code-arena-parity-notes/ui-1.4/memory: start 173-177 MB; a 100 KB answer +470 MB and kept after
+# (the 1.4.0 memory study: start 173-177 MB; a 100 KB answer +470 MB and kept after
 # /clear; 500 KB 2.5 GB with a key at 1.5 s; 1 MB 4.1 GB with no key drawn for a minute; 1000 turns +33 MB; 200 distinct
 # files opened and closed +273 MB; a 300-step turn following the thread +44 MB), so that 1.4.0 fails the streamed-answer
 # cases and passes the others. Growth is of the RSS over the case's start.
