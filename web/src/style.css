@@ -410,6 +410,7 @@ button.link {
 
 .answered .card.ask {
   margin: 4px 0 0;
+  color: var(--text);
 }
 
 .notice {

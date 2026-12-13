@@ -64,6 +64,7 @@ function Thumb(props: { up: boolean; given: boolean }) {
 function Rate(props: { item: Extract<Item, { kind: "assistant" }>; onOpen?: (open: boolean) => void }) {
   const [side, setSide] = createSignal<boolean | undefined>(undefined);
   createEffect(() => props.onOpen?.(side() !== undefined));
+  onCleanup(() => props.onOpen?.(false));
   const [reason, setReason] = createSignal("");
   const [comment, setComment] = createSignal("");
   const [share, setShare] = createSignal(false);
