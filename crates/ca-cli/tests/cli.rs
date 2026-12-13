@@ -149,6 +149,8 @@ async fn doctor_tells_an_8_0_arena_by_its_answers() {
         .mount(&arena)
         .await;
     Mock::given(path("/mcp")).respond_with(ResponseTemplate::new(404)).mount(&arena).await;
+    // Arena 8.2 and later serve no Code Arena builds.
+    Mock::given(path("/api/downloads/code-arena")).respond_with(not_there()).mount(&arena).await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(400).set_body_json(json!({"status": "invalid", "error": "no"})))
         .mount(&arena)
@@ -170,6 +172,9 @@ async fn doctor_tells_an_8_0_arena_by_its_answers() {
     assert!(stdout.contains("checklists.edit       this Arena does not have it"), "{stdout}");
     assert!(stdout.contains("memory                yes"), "{stdout}");
     assert!(stdout.contains("says it is 8.0.0; features are read from its answers"), "{stdout}");
+    assert!(stdout.contains("updates   This Arena ("), "{stdout}");
+    assert!(stdout.contains("serves no Code Arena builds"), "{stdout}");
+    assert!(stdout.contains("https://github.com/Binchitects/code-arena/releases"), "{stdout}");
     // What it learned is kept for the next start.
     let servers = home.path().join("data/servers");
     assert_eq!(std::fs::read_dir(servers).expect("kept").count(), 1);

@@ -447,6 +447,16 @@ pub async fn doctor_to(
         Ok(n) => say(format!("  MCP       {n} of Arena's tools")),
         Err(e) => say(format!("  MCP       {}", ui.yellow(&e))),
     }
+    // The IDE's Check for Updates asks the same, and says the same.
+    let current = ca_core::VERSION;
+    match tokio::time::timeout(std::time::Duration::from_secs(10), arena.builds()).await {
+        Ok(Ok(b)) => say(format!("  updates   {}", crate::ide_update::offered(&b, current, &crate::ide_update::rid()))),
+        Ok(Err(e)) if ca_arena::downloads::serves_none(&e) => {
+            say(format!("  updates   {}", ui.yellow(&crate::ide_update::serves_none(arena.base(), current))))
+        }
+        Ok(Err(e)) => say(format!("  updates   {}", ui.red(&e.to_string()))),
+        Err(_) => say(format!("  updates   {}", ui.red("Arena did not answer in time"))),
+    }
     say(format!("\n{}", ui.bold("What this Arena has")));
     let stamp = arena.settings_stamp().await;
     match arena.capabilities().await {

@@ -13,6 +13,10 @@
 //! running one moves aside first, as `code-arena.exe.old`), and `update_done{version, program, said}` says it is
 //! there to restart into; `update_done{error}` says why nothing changed.
 //!
+//! An Arena that answers 404 for the builds serves none (Arena 8.2 and later): whoever asks is told so and where
+//! the releases are ([`serves_none`]), and so is someone who did not, once for each Arena (`no_builds` in
+//! `update-check.json`), never daily. The program itself asks no other host.
+//!
 //! The signing CA is the one the installer kept beside the program, `code-arena-signing-ca.pem` (PEM); without
 //! it, the CA this machine trusts for Arena (`ARENA_CA_CERT`, the connection's); without that, the system's.
 
@@ -184,6 +188,26 @@ pub fn newer(a: &str, b: &str) -> bool {
     }
 }
 
+/// Where Code Arena's releases are: named when Arena serves none, never asked by this program.
+pub const RELEASES: &str = "https://github.com/Binchitects/code-arena/releases";
+
+/// What is said when the Arena at `arena` serves no Code Arena builds.
+pub fn serves_none(arena: &str, current: &str) -> String {
+    format!(
+        "This Arena ({arena}) serves no Code Arena builds, so Code Arena {current} cannot be updated from it: newer \
+         versions are on {RELEASES}, or on your admin's mirror of them."
+    )
+}
+
+/// What Arena offers this system, in one line (`code-arena doctor`).
+pub fn offered(b: &ca_arena::downloads::Builds, current: &str, rid: &str) -> String {
+    if newer(&b.version, current) && b.of(rid).is_some() {
+        said(&b.version, current)
+    } else {
+        format!("Code Arena {current} is the newest this Arena has for {rid}.")
+    }
+}
+
 /// What a newer build means for the person, in one line.
 pub fn said(version: &str, current: &str) -> String {
     format!("Code Arena {version} is available from Arena (this is {current}).")
@@ -206,10 +230,25 @@ async fn check(me: &Updates, sh: &Shared, asked: bool) {
                 match tokio::time::timeout(wait, arena.builds()).await {
                     Ok(Ok(b)) => {
                         let v = (newer(&b.version, current) && b.of(&rid()).is_some()).then_some(b.version);
-                        let kept = json!({"checked": chrono::Utc::now().to_rfc3339(), "version": v});
-                        let _ = std::fs::create_dir_all(&sh.paths.data);
-                        let _ = std::fs::write(&file, kept.to_string());
+                        keep(&file, chrono::Utc::now(), v.as_deref(), None);
                         v
+                    }
+                    Ok(Err(e)) if ca_arena::downloads::serves_none(&e) => {
+                        let first = kept_none(&file, arena.base(), chrono::Utc::now());
+                        let text = serves_none(arena.base(), current);
+                        if !asked {
+                            // Said once for this Arena to someone who did not ask, as the background work's
+                            // notices are (a toast); not again on the next day's look.
+                            if first {
+                                crate::log::line(&text);
+                                if let Ok(mut n) = sh.notices.lock() {
+                                    n.push((false, text));
+                                }
+                            }
+                            return;
+                        }
+                        error = Some(text);
+                        None
                     }
                     Ok(Err(e)) => {
                         error = Some(format!("Arena could not be asked for a newer Code Arena: {e}"));
@@ -249,6 +288,28 @@ async fn check(me: &Updates, sh: &Shared, asked: bool) {
         reply["error"] = json!(e);
     }
     send(&sh.out, reply);
+}
+
+/// What a look found, kept for the day: the newer version (none: nothing newer) and, when the Arena serves no
+/// builds, its address (`no_builds`: its person was told).
+fn keep(file: &Path, now: chrono::DateTime<chrono::Utc>, version: Option<&str>, no_builds: Option<&str>) {
+    let mut kept = json!({"checked": now.to_rfc3339(), "version": version});
+    if let Some(base) = no_builds {
+        kept["no_builds"] = json!(base);
+    }
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(file, kept.to_string());
+}
+
+/// The Arena at `base` serves no builds: kept, and whether that is new (its person is still to be told). Told once
+/// for each Arena: again only after it served builds in between, or for another Arena.
+fn kept_none(file: &Path, base: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let before: Option<Value> = std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok());
+    let told = before.as_ref().and_then(|v| v["no_builds"].as_str()) == Some(base);
+    keep(file, now, None, Some(base));
+    !told
 }
 
 /// What Arena said within the day (`Some(None)`: nothing newer), from the file it is kept in.
@@ -344,6 +405,7 @@ pub async fn install(
     }
     let builds = match tokio::time::timeout(Duration::from_secs(30), arena.builds()).await {
         Ok(Ok(b)) => b,
+        Ok(Err(e)) if ca_arena::downloads::serves_none(&e) => return Err(serves_none(arena.base(), current)),
         Ok(Err(e)) => return Err(format!("Arena could not be asked for a newer Code Arena: {e}")),
         Err(_) => return Err("Arena did not answer in time: try again in a moment.".into()),
     };
@@ -554,6 +616,53 @@ mod tests {
         std::fs::write(&file, json!({"checked": now.to_rfc3339(), "version": "9.9.9"}).to_string()).expect("write");
         assert_eq!(recent(&file, now), Some(Some("9.9.9".into())));
         assert_eq!(recent(&file, now + chrono::TimeDelta::days(2)), None);
+    }
+
+    #[test]
+    fn an_arena_that_serves_no_builds_is_told_once_and_not_asked_again_that_day() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("data").join("update-check.json");
+        let now = chrono::Utc::now();
+        assert!(kept_none(&file, "https://a.example", now), "told the first time");
+        assert_eq!(recent(&file, now), Some(None), "not asked again within the day");
+        let tomorrow = now + chrono::TimeDelta::days(2);
+        assert_eq!(recent(&file, tomorrow), None, "asked again the next day");
+        assert!(!kept_none(&file, "https://a.example", tomorrow), "but not told again");
+        assert!(kept_none(&file, "https://b.example", tomorrow), "another Arena is told");
+        keep(&file, tomorrow, None, None);
+        assert!(kept_none(&file, "https://b.example", tomorrow), "and again after it served builds");
+        let said = serves_none("https://a.example", "1.0.0");
+        assert!(said.starts_with("This Arena (https://a.example) serves no Code Arena builds"), "{said}");
+        assert!(said.contains(RELEASES), "{said}");
+    }
+
+    #[test]
+    fn what_arena_offers_is_said_in_one_line() {
+        let b: ca_arena::downloads::Builds =
+            serde_json::from_value(json!({"version": "2.0.0", "builds": [{"rid": "linux-x64"}]})).expect("builds");
+        assert_eq!(offered(&b, "1.0.0", "linux-x64"), said("2.0.0", "1.0.0"));
+        assert_eq!(offered(&b, "1.0.0", "win-x64"), "Code Arena 1.0.0 is the newest this Arena has for win-x64.");
+        assert_eq!(offered(&b, "2.0.0", "linux-x64"), "Code Arena 2.0.0 is the newest this Arena has for linux-x64.");
+    }
+
+    #[tokio::test]
+    async fn an_arena_that_serves_no_builds_says_so_and_changes_nothing() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(ca_arena::downloads::ROOT))
+            .respond_with(ResponseTemplate::new(404).set_body_string("Not Found"))
+            .mount(&server)
+            .await;
+        let client = ca_arena::ArenaClient::new(&server.uri(), None, None).expect("client");
+        let dir = tempfile::tempdir().expect("dir");
+        let exe = dir.path().join("code-arena");
+        std::fs::write(&exe, "old program").expect("write");
+        let e = install(&client, &exe, "1.0.0", "linux-x64", &Trust::Pem(CA.to_vec()), now(), |_, _| {})
+            .await
+            .expect_err("none served");
+        assert_eq!(e, serves_none(client.base(), "1.0.0"));
+        assert_eq!(std::fs::read_to_string(&exe).expect("read"), "old program");
+        assert!(!dir.path().join("code-arena.new").exists());
     }
 
     #[test]
