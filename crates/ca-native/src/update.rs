@@ -1,8 +1,9 @@
 //! A newer Code Arena, from Arena or from GitHub, as the old Code Arena's status bar offers it and in VS Code's
 //! words: when the session says one is there (`state.update`, `update_checked`), a toast says what the session
 //! said of it ("Code Arena X is available from Arena (this is Y).", or from GitHub and not signed) with Update
-//! Now, and the status bar's Update item stays on the right. A click downloads and puts it in place (`update_install`): the item counts the download (`update_progress`), then says
-//! "Updated: restart" (`update_done`), and a click on it starts the new program and closes this one.
+//! Now, and the status bar's Update item stays on the right. A click downloads and puts it in place
+//! (`update_install`): the item counts the download (`update_progress`), then says "Updated: restart"
+//! (`update_done`), and a click on it starts the new program and closes this one.
 //!
 //! Its commands are VS Code's: Check for Updates... (also in the Manage menu), Install Update and Restart to
 //! Update. Nothing is taken away from the parts after this one.

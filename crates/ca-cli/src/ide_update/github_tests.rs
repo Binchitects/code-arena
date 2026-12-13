@@ -157,7 +157,6 @@ fn only_github_or_a_server_on_this_computer_is_asked() {
     for ok in [
         "https://github.com/Binchitects/code-arena/releases/download/v1/SHA256SUMS",
         "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?x=y",
-        "https://objects.githubusercontent.com/x",
     ] {
         assert!(gh.allowed(&Url::parse(ok).expect("url")), "{ok}");
     }
@@ -168,6 +167,7 @@ fn only_github_or_a_server_on_this_computer_is_asked() {
         "https://github.com.evil.example/x",
         "https://user:pw@github.com/x",
         "https://127.0.0.1/x",
+        "https://objects.githubusercontent.com/x",
     ] {
         assert!(!gh.allowed(&Url::parse(bad).expect("url")), "{bad}");
     }
@@ -305,6 +305,7 @@ fn unpacked(scratch: &Path, archive: &Path, rid: &str) -> Result<PathBuf, String
     unpack(archive, &into, V, rid)
 }
 
+#[cfg(unix)]
 #[test]
 fn a_hostile_tar_is_refused_whole() {
     let scratch = tempfile::tempdir().expect("scratch");
@@ -321,7 +322,6 @@ fn a_hostile_tar_is_refused_whole() {
     let linked = s.join("linked");
     let f = package(&linked, RID, "new");
     std::fs::remove_file(f.join("code-arena-ide")).expect("rm");
-    #[cfg(unix)]
     std::os::unix::fs::symlink("/etc/passwd", f.join("code-arena-ide")).expect("link");
     tar(&s.join("link.tar.gz"), &linked, &[&top], false);
     assert!(unpacked(s, &s.join("link.tar.gz"), RID).expect_err("link").contains("refused"));

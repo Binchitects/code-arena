@@ -22,8 +22,9 @@ use sha2::{Digest, Sha256};
 /// Code Arena's repository on GitHub, whose releases are asked.
 pub const GITHUB: &str = "https://github.com/Binchitects/code-arena";
 
-/// The hosts a request to GitHub's releases may be sent on to: github.com itself and where it keeps the assets.
-const HOSTS: &[&str] = &["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
+/// The hosts a request to GitHub's releases may be sent on to: github.com itself and where it was seen to keep the
+/// assets (December 2026). Another is refused, and the update with it.
+const HOSTS: &[&str] = &["github.com", "release-assets.githubusercontent.com"];
 
 /// What the requests call themselves: no version, no system.
 const AGENT: &str = "code-arena";

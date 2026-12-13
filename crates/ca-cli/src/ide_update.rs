@@ -3,7 +3,7 @@
 //! Arena serves the builds of its own version (`ca_arena::downloads`), so a newer one there is the one to run. When
 //! the driver starts, and once a day after, it asks (within a few seconds, at most once a day: when it last asked
 //! is kept in the data folder's `update-check.json`) unless `update.check` is off, and says what it found:
-//! `update_checked{available, version, current, said, asked}`; `state.update` says it too. `update_check` asks
+//! `update_checked{available, version, current, said, asked, source?}`; `state.update` says it too. `update_check` asks
 //! again at once (`asked: true` in the reply).
 //!
 //! `update_install` downloads the build for this system beside the program (`code-arena.new`), saying
@@ -584,8 +584,25 @@ async fn install_now(me: &Updates, sh: &Shared) {
             None => Err("Not signed in to an Arena yet: nothing changed.".into()),
         },
         Look::GitHub(Ok(version)) => {
-            crate::log::line(&format!("Updating Code Arena {current} from {RELEASES}"));
-            github::install(&releases, &version, &exe, current, &rid(), progress).await
+            let shown = me.inner.lock().ok().and_then(|i| i.found.clone());
+            if informed(shown.as_ref(), &version) {
+                crate::log::line(&format!("Updating Code Arena {current} from {RELEASES}"));
+                github::install(&releases, &version, &exe, current, &rid(), progress).await
+            } else if newer(&version, current) {
+                // What was offered is not this: it is offered now, said as what it is, and the next click takes it.
+                let offer = said(&version, current, Source::GitHub);
+                me.found(Some((version.clone(), Source::GitHub)));
+                let error = format!("Nothing changed: the newer Code Arena is not the one offered before. {offer}");
+                send(&out, json!({"type": "update_done", "error": error}));
+                send(
+                    &out,
+                    json!({"type": "update_checked", "available": true, "version": version, "current": current,
+                           "said": offer, "source": Source::GitHub.name(), "asked": true}),
+                );
+                return;
+            } else {
+                Err(format!("Code Arena {current} is the newest on GitHub."))
+            }
         }
         Look::GitHub(Err(e)) | Look::Failed(e) => Err(e),
         Look::Barred { none_served, why } => Err(barred_said(arena.map(|a| a.base()), none_served, current, &why)),
@@ -608,6 +625,12 @@ async fn install_now(me: &Updates, sh: &Shared) {
             send(&out, json!({"type": "update_done", "error": error}));
         }
     }
+}
+
+/// Whether the person was offered exactly this version from GitHub (and so told that it is not signed by their
+/// Arena) before asking to install it.
+fn informed(shown: Option<&(String, Source)>, version: &str) -> bool {
+    shown.is_some_and(|(v, s)| *s == Source::GitHub && v == version)
 }
 
 /// Whom an Arena's build is checked against: the signing CA kept beside the program, else the CA trusted for the
@@ -1128,6 +1151,15 @@ mod tests {
         std::fs::write(&project, r#"{"update.github": true, "update.check": true}"#).expect("write");
         let s = ca_settings::Settings::load(&user, Some(&project), ca_settings::Env::from_pairs([]));
         assert!(!Policy::of(&s, Some(&dir.path().join("code-arena")), false).github);
+    }
+
+    #[test]
+    fn a_build_from_github_installs_only_after_it_was_offered_as_one() {
+        let gh = ("1.6.0".to_string(), Source::GitHub);
+        assert!(informed(Some(&gh), "1.6.0"));
+        assert!(!informed(Some(&gh), "1.7.0"), "another version than the one offered");
+        assert!(!informed(Some(&("1.6.0".to_string(), Source::Arena)), "1.6.0"), "offered as the Arena's");
+        assert!(!informed(None, "1.6.0"), "nothing offered");
     }
 
     #[test]
