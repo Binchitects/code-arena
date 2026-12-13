@@ -234,21 +234,13 @@ async fn check(me: &Updates, sh: &Shared, asked: bool) {
                         v
                     }
                     Ok(Err(e)) if ca_arena::downloads::serves_none(&e) => {
-                        let first = kept_none(&file, arena.base(), chrono::Utc::now());
-                        let text = serves_none(arena.base(), current);
-                        if !asked {
-                            // Said once for this Arena to someone who did not ask, as the background work's
-                            // notices are (a toast); not again on the next day's look.
-                            if first {
-                                crate::log::line(&text);
-                                if let Ok(mut n) = sh.notices.lock() {
-                                    n.push((false, text));
-                                }
+                        match none_served(&file, arena.base(), current, chrono::Utc::now(), asked, &sh.notices) {
+                            Some(text) => {
+                                error = Some(text);
+                                None
                             }
-                            return;
+                            None => return,
                         }
-                        error = Some(text);
-                        None
                     }
                     Ok(Err(e)) => {
                         error = Some(format!("Arena could not be asked for a newer Code Arena: {e}"));
@@ -310,6 +302,30 @@ fn kept_none(file: &Path, base: &str, now: chrono::DateTime<chrono::Utc>) -> boo
     let told = before.as_ref().and_then(|v| v["no_builds"].as_str()) == Some(base);
     keep(file, now, None, Some(base));
     !told
+}
+
+/// The Arena at `base` serves no builds: kept in `file`, and said. To whoever asked, the sentence (the reply's
+/// error); to someone who did not, once for each Arena, among the background work's notices (a toast), and None.
+fn none_served(
+    file: &Path,
+    base: &str,
+    current: &str,
+    now: chrono::DateTime<chrono::Utc>,
+    asked: bool,
+    notices: &crate::session::Notices,
+) -> Option<String> {
+    let first = kept_none(file, base, now);
+    let text = serves_none(base, current);
+    if asked {
+        return Some(text);
+    }
+    if first {
+        crate::log::line(&text);
+        if let Ok(mut n) = notices.lock() {
+            n.push((false, text));
+        }
+    }
+    None
 }
 
 /// What Arena said within the day (`Some(None)`: nothing newer), from the file it is kept in.
@@ -634,6 +650,27 @@ mod tests {
         let said = serves_none("https://a.example", "1.0.0");
         assert!(said.starts_with("This Arena (https://a.example) serves no Code Arena builds"), "{said}");
         assert!(said.contains(RELEASES), "{said}");
+    }
+
+    #[test]
+    fn whoever_asks_is_told_each_time_and_someone_who_did_not_once() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("update-check.json");
+        let notices: crate::session::Notices = Default::default();
+        let now = chrono::Utc::now();
+        let said = serves_none("https://a.example", "1.0.0");
+        assert_eq!(none_served(&file, "https://a.example", "1.0.0", now, false, &notices), None);
+        let tomorrow = now + chrono::TimeDelta::days(2);
+        assert_eq!(none_served(&file, "https://a.example", "1.0.0", tomorrow, false, &notices), None);
+        assert_eq!(*notices.lock().expect("notices"), vec![(false, said.clone())], "told once");
+        assert_eq!(none_served(&file, "https://a.example", "1.0.0", tomorrow, true, &notices), Some(said.clone()));
+        assert_eq!(none_served(&file, "https://a.example", "1.0.0", tomorrow, true, &notices), Some(said));
+        assert_eq!(notices.lock().expect("notices").len(), 1, "asking adds no toast of the background's");
+        let fresh: crate::session::Notices = Default::default();
+        let other = dir.path().join("other.json");
+        assert!(none_served(&other, "https://b.example", "1.0.0", now, true, &fresh).is_some());
+        assert_eq!(none_served(&other, "https://b.example", "1.0.0", now, false, &fresh), None);
+        assert!(fresh.lock().expect("notices").is_empty(), "who asked first was told: not again unasked");
     }
 
     #[test]
