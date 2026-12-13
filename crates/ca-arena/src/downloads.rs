@@ -46,6 +46,12 @@ pub struct Beside {
     pub sha256: Option<String>,
 }
 
+/// Whether Arena's answer to [`ROOT`] says it serves no Code Arena builds at all (from Arena 8.2 on it answers 404
+/// there), rather than that asking failed.
+pub fn serves_none(e: &ArenaError) -> bool {
+    matches!(e, ArenaError::Status { status: 404, .. })
+}
+
 impl Builds {
     /// The build for one system.
     pub fn of(&self, rid: &str) -> Option<&Build> {
@@ -120,5 +126,14 @@ mod tests {
         assert!(b.of("osx-arm64").is_none());
         assert!(b.signed());
         assert!(!Builds::default().signed());
+    }
+
+    #[test]
+    fn only_a_404_says_arena_serves_no_builds() {
+        let status = |status| ArenaError::Status { status, code: None, message: "x".into() };
+        assert!(serves_none(&status(404)));
+        assert!(!serves_none(&status(500)));
+        assert!(!serves_none(&ArenaError::Key("x".into())));
+        assert!(!serves_none(&ArenaError::Parse { path: ROOT.into(), message: "x".into() }));
     }
 }

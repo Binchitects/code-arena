@@ -78,6 +78,9 @@ $note
   5. Optionally:   code-arena install   ($desktop)
                    code-arena uninstall takes it away again.
 $extra
+This is the package the install scripts on the releases page (install.sh, install.ps1) put in place. Its programs
+are not signed; SHA256SUMS beside it there holds its SHA-256, from the same place as the package itself.
+
 Your settings are in ~/.config/code-arena (Windows: %APPDATA%\\code-arena).
 Source and licence (MIT): https://github.com/Binchitects/code-arena
 TXT

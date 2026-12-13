@@ -39,7 +39,15 @@ pub const CONNECTION_VARS: &[(&str, &str)] = &[
     (MEMDIAG, "1: the window prints a line of its memory counts to stderr each second (a diagnostic)"),
     (MEMDIAG_CMD, "the file the memory diagnostic reads its commands from (default /tmp/code-arena-memdiag.cmd)"),
     (MEMDIAG_TRIM, "1: the memory diagnostic gives freed memory back as the thread is cleared"),
+    (
+        UPDATE_RELEASES,
+        "for tests: a server on this computer (http://127.0.0.1:PORT) asked in place of Code Arena's releases on \
+         github.com; any other address is not taken",
+    ),
 ];
+
+/// The variable that puts a test's server on this computer in place of Code Arena's releases on GitHub.
+pub const UPDATE_RELEASES: &str = "CODE_ARENA_UPDATE_RELEASES";
 
 /// The variables of the window's memory diagnostic (`ca-native`'s `memdiag`).
 pub const MEMDIAG: &str = "CODE_ARENA_MEMDIAG";

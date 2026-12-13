@@ -287,6 +287,11 @@ fn keep_capabilities(app: &App, arena: &ca_arena::ArenaClient, stamp: Option<Str
         .write(&ca_arena::Kept::file(&app.paths.servers_dir(), arena.base()));
 }
 
+/// What decides, for this program, whether updates may come from GitHub.
+fn update_policy(app: &App) -> crate::ide_update::Policy {
+    crate::ide_update::Policy::of(&app.settings, std::env::current_exe().ok().as_deref(), true)
+}
+
 pub async fn doctor(app: &App, cwd: Option<&std::path::Path>) -> anyhow::Result<()> {
     let folder = match cwd {
         Some(c) => c.to_path_buf(),
@@ -389,6 +394,10 @@ pub async fn doctor_to(
         }
     }
     let Some(url) = &c.url else {
+        say(format!(
+            "\n  updates   Not signed in to an Arena. {}",
+            crate::ide_update::fallback_said(&update_policy(app))
+        ));
         if providers.is_empty() {
             say(
                 "\nNothing to ask a model of yet: code-arena login --url https://YOUR-ARENA (the managed edition), or code-arena login --provider NAME (standalone: your own key)."
@@ -446,6 +455,20 @@ pub async fn doctor_to(
     match arena_tools(c, c.api_key.as_ref().unwrap_or(&Secret::default())).await {
         Ok(n) => say(format!("  MCP       {n} of Arena's tools")),
         Err(e) => say(format!("  MCP       {}", ui.yellow(&e))),
+    }
+    // The IDE's Check for Updates asks the same, and says the same; GitHub is not asked here, only named.
+    let current = ca_core::VERSION;
+    match tokio::time::timeout(std::time::Duration::from_secs(10), arena.builds()).await {
+        Ok(Ok(b)) => say(format!(
+            "  updates   {}",
+            crate::ide_update::offered(&b, arena.base(), current, &crate::ide_update::rid())
+        )),
+        Ok(Err(e)) if ca_arena::downloads::serves_none(&e) => {
+            let none = crate::ide_update::serves_none(arena.base(), current);
+            say(format!("  updates   {} {}", ui.yellow(&none), crate::ide_update::fallback_said(&update_policy(app))))
+        }
+        Ok(Err(e)) => say(format!("  updates   {}", ui.red(&e.to_string()))),
+        Err(_) => say(format!("  updates   {}", ui.red("Arena did not answer in time"))),
     }
     say(format!("\n{}", ui.bold("What this Arena has")));
     let stamp = arena.settings_stamp().await;

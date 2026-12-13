@@ -35,6 +35,14 @@ jobs:
         working-directory: web
         run: npm ci && npm test && npm run build
 
+  install-scripts:
+    name: The install scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      # install.sh under dash, and install.ps1 under the runner's pwsh, against a release served on 127.0.0.1.
+      - run: sh scripts/install-test.sh
+
   lint:
     name: Lint
     runs-on: ubuntu-24.04
