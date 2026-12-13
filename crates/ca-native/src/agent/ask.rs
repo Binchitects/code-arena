@@ -1,7 +1,8 @@
 //! The agent's question before a call that needs a yes: what it would do (and what else the call was asked with:
 //! the call that waits has no card of its own while its question is in the thread), how a command waits, Laya's
 //! reading of it, and Allow, Always for this session (unless it asks every time), Deny. Answered, a plain Allow
-//! leaves nothing (the call's own line says it ran); Always leaves a row, a standing grant; Deny leaves a row too.
+//! leaves nothing (the call's own line says it ran) unless Laya read the call as risky, which leaves the row 'Allowed
+//! ...' as a record; Always leaves a row, a standing grant; Deny leaves a row too.
 
 use floem::reactive::{RwSignal, SignalGet, SignalUpdate, SignalWith, create_memo, create_rw_signal};
 use floem::style::{FlexWrap, Style, TextOverflow};
@@ -120,11 +121,11 @@ pub fn plain(subject: &str) -> &str {
     ["[no time limit] ", "[in the background] "].iter().find_map(|p| subject.strip_prefix(p)).unwrap_or(subject)
 }
 
-/// What the card says once answered (a plain Allow leaves no row: `leaves_row`).
+/// What the card says once answered (a plain Allow of a call not read as risky leaves no row: `leaves_row`).
 pub fn said(answer: &str) -> &'static str {
     match answer {
         "no" => "Denied",
-        "always" => "Always allowed:",
+        "always" => "Always allowed for this session:",
         "yes" => "Allowed",
         "gone" => "No longer asked: the turn ended",
         "mode" => "No longer asked: the mode now refuses it",
@@ -132,9 +133,10 @@ pub fn said(answer: &str) -> &'static str {
     }
 }
 
-/// Whether an answered question leaves a row in the thread: all but a plain Allow, whose call's line says it ran.
-pub fn leaves_row(answer: Option<&str>) -> bool {
-    answer != Some("yes")
+/// Whether an answered question leaves a row in the thread: all but a plain Allow, whose call's line says it ran; a
+/// plain Allow of a call Laya read as risky (`Risk::asks`) leaves one too, so what was let through stays on record.
+pub fn leaves_row(answer: Option<&str>, risk: Option<Risk>) -> bool {
+    answer != Some("yes") || risk.is_some_and(|r| r.asks())
 }
 
 /// The codicon of an answered question's line: allowed, denied, or no longer asked.
@@ -147,10 +149,11 @@ fn mark(answer: &str) -> &'static str {
 }
 
 /// The question's card: whole while it waits for the person; answered, one line (what was said and what it was
-/// about) that opens to the question again, or nothing after a plain Allow.
+/// about) that opens to the question again, or nothing after a plain Allow of a call not read as risky.
 pub(super) fn card(ui: Ui, send: Send, id: u64, asked: Asked, answer: RwSignal<Option<String>>) -> impl IntoView {
     let answered = create_memo(move |_| answer.with(Option::is_some));
-    let row = create_memo(move |_| answer.with(|a| leaves_row(a.as_deref())));
+    let risk = asked.risk;
+    let row = create_memo(move |_| answer.with(|a| leaves_row(a.as_deref(), risk)));
     dyn_container(
         move || answered.get(),
         move |done| {
@@ -342,19 +345,28 @@ mod tests {
             ("npm run dev", Some("In the background"), true)
         );
         assert!(!Risk { destructive: 0.59, outside: 0.0, network: 0.1 }.asks());
-        assert_eq!(said("always"), "Always allowed:");
+        assert_eq!(said("always"), "Always allowed for this session:");
         assert_eq!(said("mode"), "No longer asked: the mode now refuses it");
         assert_eq!(["yes", "no", "gone"].map(mark), ["check", "circle-slash", "info"]);
     }
 
     #[test]
-    fn a_plain_allow_leaves_no_row_and_always_or_deny_does() {
-        assert!(!leaves_row(Some("yes")), "the call's own line says it ran");
-        for a in ["always", "no", "gone", "mode"] {
-            assert!(leaves_row(Some(a)), "{a}");
+    fn a_plain_allow_leaves_no_row_unless_the_call_was_read_as_risky_and_always_or_deny_does() {
+        let calm = Some(Risk { destructive: 0.59, outside: 0.1, network: 0.0 });
+        let risky = Some(Risk { destructive: 0.96, outside: 0.93, network: 0.03 });
+        assert!(!leaves_row(Some("yes"), None), "the call's own line says it ran");
+        assert!(!leaves_row(Some("yes"), calm), "read, not risky: the call's own line says it ran");
+        // Read as risky (the driver asks even in yolo then): what was let through stays on record.
+        assert!(leaves_row(Some("yes"), risky), "a risky call allowed leaves its row");
+        assert_eq!(said("yes"), "Allowed");
+        for risk in [None, calm, risky] {
+            for a in ["always", "no", "gone", "mode"] {
+                assert!(leaves_row(Some(a), risk), "{a}");
+            }
+            assert!(leaves_row(None, risk), "waiting: the whole card");
         }
-        assert!(leaves_row(None), "waiting: the whole card");
-        assert_eq!((said("always"), said("no")), ("Always allowed:", "Denied"));
+        // Always says its scope: for this session only.
+        assert_eq!((said("always"), said("no")), ("Always allowed for this session:", "Denied"));
     }
 
     #[test]
