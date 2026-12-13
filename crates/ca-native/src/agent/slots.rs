@@ -12,9 +12,15 @@
 //!   use: the plan 10, the goal 20, the commands with no time limit 30; loops 40, the queue's note 50.
 //! - `BoxTop`: inside the box, over its text: what is sent with the next message. A quote 10, pieces of files 20,
 //!   attachments 30.
-//! - `BoxLeft`: in the box's toolbar, after the pickers. The tools picker 10.
-//! - `BoxRight`: in the toolbar, before the send button. The context ring 10, the paperclip 20.
+//! - `BoxLeft`: in the box's toolbar, after the pickers: what says a state that is not the usual one. The tools
+//!   picker 10 (only while a group is off).
+//! - `BoxRight`: in the toolbar, before the send button. The context ring 10.
 //! - `BoxFoot`: under the box, outside it: a line of hints.
+//!
+//! The toolbar's "+" opens a menu of rows the parts add with [`add_menu`], each asked for its rows as the menu
+//! opens (so they say what is so then, and a part with nothing to offer then gives none): attaching files 10, the
+//! tools 20, the other providers 30, the thinking 40. A row's run is given the "+" button, where what it opens
+//! stands, and the view the keys go back to.
 //!
 //! With an item of the thread (`ItemSlot`); what is drawn is given the item (its `kind` has the request's details
 //! or the answer's signals, see `model.rs`):
@@ -44,10 +50,11 @@ use std::rc::Rc;
 
 use floem::reactive::{SignalGet, create_memo};
 use floem::views::{Decorators, dyn_container, empty, h_stack_from_iter, v_stack_from_iter};
-use floem::{AnyView, IntoView};
+use floem::{AnyView, IntoView, ViewId};
 
 use crate::model::Item;
 use crate::state::{Send, Ui};
+use crate::widgets::popup;
 
 /// A place around the input's box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -70,6 +77,15 @@ pub enum ItemSlot {
 
 type Draw = Rc<dyn Fn(Ui, Send) -> AnyView>;
 type DrawItem = Rc<dyn Fn(Ui, Send, &Item) -> AnyView>;
+type Rows = Rc<dyn Fn(Ui, &Send, Opened) -> Vec<popup::Item>>;
+
+/// Where the "+" menu was opened from: the button, where what a row opens stands, and the view the keys go back to
+/// once what it opened has closed (the button when the keys opened it, else the box).
+#[derive(Clone, Copy, Debug)]
+pub struct Opened {
+    pub button: ViewId,
+    pub back: ViewId,
+}
 
 struct Added<P, D> {
     place: P,
@@ -81,6 +97,7 @@ struct Added<P, D> {
 thread_local! {
     static AROUND: RefCell<Vec<Added<Slot, Draw>>> = const { RefCell::new(Vec::new()) };
     static WITH_ITEM: RefCell<Vec<Added<ItemSlot, DrawItem>>> = const { RefCell::new(Vec::new()) };
+    static MENU: RefCell<Vec<Added<(), Rows>>> = const { RefCell::new(Vec::new()) };
 }
 
 fn put<P: PartialEq, D>(list: &mut Vec<Added<P, D>>, new: Added<P, D>) {
@@ -106,6 +123,28 @@ pub fn add(slot: Slot, id: &'static str, order: i32, draw: impl Fn(Ui, Send) -> 
 /// Adds what is drawn in a place with an item of the thread; one of the same id there takes the first's place.
 pub fn add_item(slot: ItemSlot, id: &'static str, order: i32, draw: impl Fn(Ui, Send, &Item) -> AnyView + 'static) {
     WITH_ITEM.with(|a| put(&mut a.borrow_mut(), Added { place: slot, id, order, draw: Rc::new(draw) }));
+}
+
+/// Adds rows to the toolbar's "+" menu, asked for as it opens; one of the same id takes the first's place.
+pub fn add_menu(id: &'static str, order: i32, rows: impl Fn(Ui, &Send, Opened) -> Vec<popup::Item> + 'static) {
+    MENU.with(|a| put(&mut a.borrow_mut(), Added { place: (), id, order, draw: Rc::new(rows) }));
+}
+
+/// The ids of what adds rows to the "+" menu, in their order.
+pub fn menu_ids() -> Vec<&'static str> {
+    MENU.with(|a| held(&a.borrow(), ())).into_iter().map(|(id, _)| id).collect()
+}
+
+/// The "+" menu's rows as they are now, each part's in its order (none: there is no menu to open).
+pub fn menu(ui: Ui, send: &Send, at: Opened) -> Vec<popup::Item> {
+    // Taken out of the registry first: what gives rows may look into it.
+    let all = MENU.with(|a| held(&a.borrow(), ()));
+    all.into_iter().flat_map(|(_, rows)| rows(ui, send, at)).collect()
+}
+
+/// Whether anything adds rows to the "+" menu: without, there is no button.
+pub fn has_menu() -> bool {
+    MENU.with(|a| !a.borrow().is_empty())
 }
 
 /// The ids of what a place around the box holds, in the order drawn.
@@ -200,6 +239,34 @@ mod tests {
         assert_eq!(mine(Slot::BoxTop), ["test.pieces", "test.files", "test.quote"]);
         assert!(column(ui, &send, Slot::BoxTop).is_some());
         assert_eq!(views(ui, &send, Slot::BoxTop).len(), ids(Slot::BoxTop).len());
+    }
+
+    #[test]
+    fn the_plus_menu_asks_each_part_for_its_rows_as_it_opens_by_order() {
+        let ui = Ui::new();
+        let send: Send = Rc::new(|_| {});
+        let at = Opened { button: ViewId::new(), back: ViewId::new() };
+        let on = Rc::new(std::cell::Cell::new(false));
+        let now = on.clone();
+        add_menu("test.later", 40, |_, _, _| vec![popup::entry("Later", || {}).into()]);
+        // A part with nothing to offer now gives no row; asked again at the next opening, it may.
+        add_menu("test.sometimes", 10, move |_, _, _| {
+            if now.get() { vec![popup::entry("Sometimes", || {}).into()] } else { Vec::new() }
+        });
+        add_menu("test.first", 20, |_, _, _| vec![popup::entry("First", || {}).into()]);
+        let mine = || popup::said(&menu(ui, &send, at)).into_iter().filter(|r| r != "-").collect::<Vec<_>>();
+        assert!(has_menu());
+        let ids: Vec<_> = menu_ids().into_iter().filter(|i| i.starts_with("test.")).collect();
+        assert_eq!(ids, ["test.sometimes", "test.first", "test.later"]);
+        assert!(mine().ends_with(&["First".to_string(), "Later".to_string()]));
+        assert!(!mine().contains(&"Sometimes".to_string()));
+        on.set(true);
+        let rows = mine();
+        let (s, f) = (rows.iter().position(|r| r == "Sometimes"), rows.iter().position(|r| r == "First"));
+        assert!(s.is_some() && s < f, "{rows:?}");
+        // One added again under the same id takes the first's place.
+        add_menu("test.later", 40, |_, _, _| vec![popup::entry("Later again", || {}).into()]);
+        assert!(mine().contains(&"Later again".to_string()) && !mine().contains(&"Later".to_string()));
     }
 
     #[test]

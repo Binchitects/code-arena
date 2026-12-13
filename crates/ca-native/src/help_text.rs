@@ -275,9 +275,12 @@ shell can: the mode guards the agent, not you.",
         "Chat with the agent",
         "modes",
         "Ask for an answer or a change. **Assistant**, at the top left, works as one of your assistants in Arena (its \
-instructions, model, tools and skills); the model and its thinking are beside it, with **Tools** and **Configure \
-Tools** (the gear: each tool on or off, how it asks you, what the model is told of it, its arguments fixed or given a \
-default, for every project or this one; the project's own tools and MCP servers to enable here). **Skip thinking** \
+instructions, model, tools and skills); the mode and the model are under the text in the box. **+** beside them (Tab \
+from the text reaches it) opens **Attach Files…**, **Tools…** (each group on or off; a wrench stays beside the pickers \
+while one is off), **Other Providers…** and **Thinking** (how much the model thinks; a pill says the level while it is \
+not the model's own); **Customize tools…** at the foot of Tools opens **Configure Tools** (each tool on or off, how it \
+asks you, what the model is told of it, its arguments fixed or given a default, for every project or this one; the \
+project's own tools and MCP servers to enable here). **Skip thinking** \
 beside a thinking still going makes the model answer at once (the rest of the turn does not think). A sub-agent the \
 agent starts is one line in the thread (what it is for, where it stands, its time and tokens): it opens in \
 **Tasks**, the network icon at the top, with each sub-agent's own steps. **Goal**, the target, sets a goal the agent \
@@ -306,12 +309,13 @@ name typed whole (**/compact**) sends it. A turn that fails says why under the t
 names the rule, what it found and in which message). **Rewind to here** beside a question goes back to before it, as \
 /rewind: the conversation and the code, only the conversation, or only the code, with the files that would change \
 shown first. Select words in an answer to **Reply** quoting them (Ctrl+Shift+'), **Ask about this** or **Copy**; \
-**Quote part of this answer…** under an answer does it by keyboard. The ring under the box shows how full the model's \
-window is and what fills it (your instructions, files, messages, answers and tool results among it, what is kept for \
-the answer and what is free), as **Context** in the status bar does; its **What fills it** (or /context) opens the \
-**Context** panel: each tool's definition, skill, file and message in the model's own tokens, and what could be freed \
-(**Turn off** a server's tools never called, **Compact now**); when the conversation is compacted, every message stays \
-and a mark shows where (**Show summary**: what the model reads instead).",
+**Quote part of this answer…** under an answer does it by keyboard. The ring in the box shows how full the model's \
+window is (its share in words once over 70%) and what fills it (your instructions, files, messages, answers and \
+tool results among it, what is kept for the answer and what is free), as **Context** in the status bar does; its \
+**What fills it** (or /context) opens the **Context** panel: each tool's definition, skill, file and message in the \
+model's own tokens, and what could be freed (**Turn off** a server's tools never called, **Compact now**); when the \
+conversation is compacted, every message stays and a mark shows where (**Show summary**: what the model reads \
+instead).",
     ),
     part(
         "status",

@@ -1,8 +1,11 @@
-//! The chat's input, as the old Code Arena's: a box of several lines that grows with what is typed (to 280 px),
-//! with its toolbar under the text (the pickers; Stop, and a round button that sends), and a line of hints under
-//! the box where there is room for it. Enter sends, Shift+Enter begins a new line; while an answer is written the
-//! message waits for it ("Queue"). ↑ and ↓ bring back what was sent before: this session's messages, then what
-//! this folder sent (the terminal's too). Escape goes back to what was being typed, then stops the turn.
+//! The chat's input, as the old Code Arena's: a box of several lines that grows with what is typed (to 280 px), with
+//! its toolbar under the text, and a line of hints under the box before the first message where there is room for it.
+//! The toolbar has few controls: "+" (a menu of what the chat's parts add, asked as it opens: attaching files, the
+//! tools, other providers, the thinking), the mode and model pickers, what says a state that is not the usual one (the
+//! thinking pill, the wrench while a tool group is off), the context ring, Stop, and a round button that sends. Tab
+//! from the text goes to "+", then on along the toolbar. Enter sends, Shift+Enter begins a new line; while an answer is
+//! written the message waits for it ("Queue"). ↑ and ↓ bring back what was sent before: this session's messages, then
+//! what this folder sent (the terminal's too). Escape goes back to what was being typed, then stops the turn.
 //!
 //! While there is no thread yet the box stands in the middle of the view, three rows tall, under "What should we
 //! work on?" and over three cards that each send a first message at once. It is the same box when the thread
@@ -164,6 +167,8 @@ pub struct Composer {
     window: RwSignal<u64>,
     /// What is typed as it was last kept for the folder.
     kept: RwSignal<String>,
+    /// The toolbar's "+" button: where Tab from the text goes.
+    plus: RwSignal<Option<ViewId>>,
 }
 
 impl crate::ext::State for Composer {
@@ -190,6 +195,7 @@ impl crate::ext::State for Composer {
             next: s.create_rw_signal(1),
             window: s.create_rw_signal(window & 0xff_ffff),
             kept: s.create_rw_signal(String::new()),
+            plus: s.create_rw_signal(None),
         }
     }
 }
@@ -205,6 +211,12 @@ enum Width {
     AllHints,
     /// Room for the cards side by side.
     Wide,
+}
+
+/// Whether the line of hints is drawn: only where there is room for it, and only before the first message (once
+/// there is a thread the keys are known, and the line would only take room from it).
+fn hint_shown(width: Width, at_first: bool) -> bool {
+    at_first && width != Width::Narrow
 }
 
 fn width_of(px: f64) -> Width {
@@ -530,9 +542,15 @@ fn key_in_box(ui: Ui, send: &Send, map: &KeypressMap, editor: &Editor, press: &K
                     return true;
                 }
                 // A tab is no part of a message: the menus over the box had it first, and else it takes the keys on
-                // to the toolbar's controls (the box otherwise keeps them for ever).
+                // to the toolbar's controls, "+" first (the box otherwise keeps them for ever).
                 Key::Named(NamedKey::Tab) => {
-                    super::pickers::focus_first(ui);
+                    match me.plus.get_untracked() {
+                        // As Tab moves them: its ring shows.
+                        Some(plus) => plus.request_focus_within(),
+                        None => {
+                            super::pickers::focus_first(ui);
+                        }
+                    }
                     return true;
                 }
                 Key::Named(NamedKey::ArrowUp) if stepped(Recall::Up) => return true,
@@ -648,6 +666,30 @@ fn round(
             s.color(fg.multiply_alpha(0.5)).background(bg.multiply_alpha(0.4))
         }
     })
+}
+
+/// The toolbar's "+": a menu of the rows the chat's parts add (`slots::add_menu`), asked for as it opens; none when
+/// no part adds any. Opened by the pointer, the keys go back to the box (`back`) once it closes; by the keys, to
+/// it.
+fn plus(ui: Ui, send: &Send, back: ViewId) -> AnyView {
+    if !slots::has_menu() {
+        return empty().style(|s| s.hide()).into_any();
+    }
+    let me = ui.state::<Composer>();
+    let send = send.clone();
+    // Whether the press that opens it is the pointer's (the keys press it with no pointer down before).
+    let pointed = Rc::new(std::cell::Cell::new(false));
+    let noted = pointed.clone();
+    let button = crate::widgets::action(ui.colors, "add", move || {
+        let Some(id) = me.plus.get_untracked() else { return };
+        let back = if pointed.replace(false) { back } else { id };
+        let at = slots::Opened { button: id, back };
+        crate::widgets::popup::open(ui, crate::widgets::popup::At::under(id).back(back), slots::menu(ui, &send, at));
+    })
+    .into_view();
+    me.plus.set(Some(button.id()));
+    let button = button.on_event_cont(floem::event::EventListener::PointerDown, move |_| noted.set(true));
+    tooltip(button, || label(|| "Attach, Tools and More…")).style(|s| s.flex_shrink(0.0_f32)).into_any()
 }
 
 /// The cards under the box while there is no thread: each sends its words at once.
@@ -910,8 +952,9 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
         tooltip(button, move || label(move || if running.get() { "Queue" } else { "Send" }))
             .style(move |s| if running.get() && !can_send.get() { s.hide() } else { s })
     };
-    // The toolbar: the pickers, then what other parts add after them, the room between, what they add before the
-    // buttons, and they. Where one row has no room for all of it, the pickers keep a row and the rest goes under.
+    // The toolbar: "+", the pickers, then what other parts add after them, the room between, what they add before
+    // the buttons, and they. Where one row has no room for all of it, the pickers keep a row and the rest goes under.
+    let plus = plus(ui, &send, back);
     let pickers =
         h_stack((pill(ui, Picker::Mode, anchor), pill(ui, Picker::Model, anchor), pill(ui, Picker::Thinking, anchor)))
             .style(|s| s.flex_wrap(FlexWrap::Wrap).gap(2.0).items_center().min_width(0.0).max_width_pct(100.0));
@@ -924,7 +967,7 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
     tools.push(whole(go.into_any()));
     let tools = h_stack_from_iter(tools).style(|s| s.flex_grow(1.0_f32).gap(2.0).items_center().min_width(0.0));
     // The toolbar's own font: the pills' words were otherwise at times drawn in the editor's.
-    let toolbar = h_stack((pickers, tools)).style(|s| {
+    let toolbar = h_stack((plus, pickers, tools)).style(|s| {
         s.font_family(UI_FONT.clone()).flex_wrap(FlexWrap::Wrap).gap(2.0).items_center().width_full().min_width(0.0)
     });
     let dropping = send.clone();
@@ -937,20 +980,22 @@ pub(super) fn input(ui: Ui, send: Send, anchor: RwSignal<Rect>) -> (AnyView, Vie
     });
     let frame = frame.style(move |s| {
         let c = t.get();
-        s.flex_grow(1.0_f32)
+        let s = s
+            .flex_grow(1.0_f32)
             .min_width(0.0)
-            .padding(6.0)
+            .padding(8.0)
             .gap(4.0)
             .border(1.0)
-            .border_color(if focused.get() { c.focus } else { c.input_border })
-            .border_radius(look::R_LG)
+            .border_color(if focused.get() { c.focus } else { c.widget_border })
+            .border_radius(look::R_XL)
             .background(c.input_bg)
-            .max_width(WIDEST)
+            .max_width(WIDEST);
+        look::lift(s, &c, look::Lift::Low)
     });
     me.frame.set(Some(frame.id()));
     let hint = label(move || hints(me.width.get())).style(move |s| {
         let s = s.font_family(UI_FONT.clone()).font_size(11.0).color(t.get().desc).padding_horiz(8.0).selectable(false);
-        if me.width.get() == Width::Narrow { s.hide() } else { s }
+        if hint_shown(me.width.get(), at_first()) { s } else { s.hide() }
     });
     let boxed = v_stack((container(frame).style(|s| s.width_full().min_width(0.0).justify_center()), hint))
         .style(|s| s.width_full().min_width(0.0).items_center().gap(6.0).padding(12.0).padding_top(6.0));
@@ -1187,6 +1232,14 @@ mod tests {
         assert!(hints(width_of(640.0)).contains("↑ for what you sent before"));
         assert_eq!(hints(width_of(640.0)), hints(width_of(900.0)));
         assert_eq!((width_of(719.0), width_of(720.0)), (Width::AllHints, Width::Wide));
+    }
+
+    #[test]
+    fn the_hints_are_there_only_before_the_first_message_and_where_there_is_room() {
+        assert!(hint_shown(width_of(640.0), true));
+        assert!(!hint_shown(width_of(640.0), false), "a thread begun: the keys are known");
+        assert!(!hint_shown(width_of(380.0), true), "no room");
+        assert!(!hint_shown(width_of(900.0), false));
     }
 
     #[test]

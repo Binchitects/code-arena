@@ -1,5 +1,6 @@
-//! The context ring in the input's toolbar: how full the model's window is, as a ring and a share, red at the
-//! threshold where the chat compacts (amber some way before). A click opens its popover over the box: the tokens
+//! The context ring in the input's toolbar: how full the model's window is, as a ring, red at the threshold where
+//! the chat compacts (amber some way before); its share in words beside it only once that matters (over 70%, or the
+//! ring no longer in its usual colour), and in its tooltip always. A click opens its popover over the box: the tokens
 //! used of the window, a bar of what fills it by kind with the threshold's tick, each kind with the room kept for
 //! the answer and what is free, the biggest messages, when it compacts and who set that, and What fills it (the
 //! Context view) and Compact now.
@@ -89,6 +90,11 @@ impl Window {
     /// What it holds with the room for the answer is more than the window: the next message compacts first.
     pub fn over(&self) -> bool {
         self.size > 0 && self.used + self.reserve > self.size
+    }
+
+    /// Whether the share is said beside the ring: over 70%, or nearer the threshold than its usual colour says.
+    pub fn says_share(&self) -> bool {
+        self.percent() > 70 || self.level() != Level::Fine
     }
 
     pub fn level(&self) -> Level {
@@ -389,7 +395,7 @@ fn ring(ui: Ui) -> impl IntoView {
     let drawn = Ring { id: ViewId::new(), ui };
     let id = drawn.id;
     // Painted again when what it shows changes, or the theme.
-    let shown = create_memo(move |_| st.window.with(|w| (w.percent(), w.level(), w.size)));
+    let shown = create_memo(move |_| st.window.with(|w| (w.percent(), w.level(), w.size, w.says_share())));
     create_effect(move |_| {
         shown.get();
         t.with(|_| ());
@@ -397,7 +403,8 @@ fn ring(ui: Ui) -> impl IntoView {
     });
     let face = h_stack((
         drawn.style(|s| s.width(16.0).height(16.0)),
-        label(move || format!("{}%", shown.get().0)).style(|s| s.font_size(12.0).selectable(false)),
+        label(move || format!("{}%", shown.get().0))
+            .style(move |s| s.font_size(12.0).selectable(false).apply_if(!shown.get().3, |s| s.hide())),
     ))
     .style(|s| s.gap(4.0).items_center());
     let button = pressable(container(face), move || {
@@ -714,6 +721,18 @@ mod tests {
 
     fn window(used: u64, size: u64, at: u64) -> Window {
         Window { used, size, at, reserve: 4_096, source: "default".into(), ..Window::default() }
+    }
+
+    #[test]
+    fn the_share_is_said_beside_the_ring_only_over_70_or_once_its_colour_changes() {
+        assert!(!window(16_384, 32_768, 0).says_share(), "50%, far from the threshold");
+        assert!(!window(23_000, 32_768, 0).says_share(), "70% exactly is not over");
+        assert!(window(23_300, 32_768, 0).says_share(), "71%");
+        // A threshold of 80: amber from 65%, so the share is said there though it is not over 70.
+        let near = window(21_500, 32_768, 80);
+        assert_eq!((near.percent(), near.level()), (65, Level::Near));
+        assert!(near.says_share());
+        assert!(window(30_000, 32_768, 0).says_share(), "more than the window with the answer's room");
     }
 
     #[test]

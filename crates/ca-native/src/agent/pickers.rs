@@ -4,7 +4,9 @@
 //! What they offer is the session's (`state`: `models` and `model_info`, `thinking_levels`, `modes`), with the
 //! window's own lists when a session says none. A model's row says what the gateway knows of it (its window, its
 //! longest answer, whether it calls tools, thinks, sees images); one that is not loaded and does not load when
-//! asked cannot be chosen. The thinking pill is there only while the model thinks.
+//! asked cannot be chosen. How much it thinks is chosen in the toolbar's "+" menu (its Thinking submenu, there
+//! while the model thinks); its pill is there only while the model thinks and the level is not the model's own
+//! ("Default"), or one chosen waits for the turn's end.
 //!
 //! The pickers work while a turn runs. The mode is the session's at once, from the turn's next call (its `status`
 //! says so while the turn runs); the model and the thinking are taken when the turn ends (`deferred`), so until the
@@ -22,10 +24,11 @@ use floem::views::{Decorators, container, dyn_stack, empty, h_stack, label, scro
 use floem::{IntoView, View, ViewId};
 use serde_json::{Value, json};
 
+use super::slots;
 use crate::icons::icon;
 use crate::state::{Picker, Send, Ui};
 use crate::widgets::look::{self, Lift};
-use crate::widgets::{pressable, toast};
+use crate::widgets::{popup, pressable, toast};
 
 /// A menu's width: the least, the thinking's, and the mode's and the model's, whose rows say more of each choice.
 const MENU_LEAST: f64 = 160.0;
@@ -153,7 +156,7 @@ pub struct Pickers {
     modes: RwSignal<Vec<(String, String)>>,
     /// Chosen while a turn ran, not yet in force: the session takes it when the turn ends.
     pending: RwSignal<Vec<(Picker, String)>>,
-    /// The first of the pills on screen: where Tab goes from the box.
+    /// The first of the pills on screen: where Tab goes from the box when the toolbar has no "+".
     first: RwSignal<Option<ViewId>>,
 }
 
@@ -169,7 +172,7 @@ impl crate::ext::State for Pickers {
     }
 }
 
-/// Gives the keys to the pills: Tab from the box goes to the first of them, and on from there as Tab does.
+/// Gives the keys to the pills: Tab from a box with no "+" goes to the first of them, and on from there as Tab does.
 pub fn focus_first(ui: Ui) -> bool {
     match ui.state::<Pickers>().first.get_untracked() {
         Some(id) => {
@@ -253,6 +256,45 @@ fn current(ui: Ui, which: Picker) -> String {
 /// Whether the model in force thinks: as the session describes it, and yes when it does not say.
 fn thinks(infos: &[ModelRow], model: &str) -> bool {
     infos.iter().find(|m| m.id == model).is_none_or(|m| m.thinking)
+}
+
+/// Whether the thinking pill is drawn: the model thinks, and its level is not the model's own (`current`, what was
+/// chosen while a turn ran included) or a choice waits for the turn's end (a return to the model's own too).
+fn thinking_shown(thinks: bool, current: &str, waiting: bool) -> bool {
+    thinks && (waiting || !(current.is_empty() || current == "default"))
+}
+
+/// The "+" menu's Thinking submenu: the levels, a dot by the one in force (or chosen and waiting); none while the
+/// model does not think. Choosing one is choosing it in the pill.
+fn thinking_rows(ui: Ui, send: &Send) -> Vec<popup::Item> {
+    let me = ui.state::<Pickers>();
+    let model = current(ui, Picker::Model);
+    if !me.infos.with_untracked(|i| thinks(i, &model)) {
+        return Vec::new();
+    }
+    let now = current(ui, Picker::Thinking);
+    let levels = options(ui, Picker::Thinking)
+        .into_iter()
+        .map(|o| {
+            let send = send.clone();
+            let value = o.value.clone();
+            // Nothing in force said yet is the model's own.
+            let on = o.value == now || (now.is_empty() && o.value == "default");
+            popup::entry(&o.name, move || {
+                if value != current(ui, Picker::Thinking) {
+                    choose(ui, &send, Picker::Thinking, &value);
+                }
+            })
+            .radio(on)
+            .into()
+        })
+        .collect();
+    vec![popup::submenu("Thinking", levels).into()]
+}
+
+/// What it adds to the window's registries, once at start: the Thinking submenu of the toolbar's "+" menu.
+pub fn register(_ui: Ui, _send: &Send) {
+    slots::add_menu("thinking", 40, |ui, send, _| thinking_rows(ui, send));
 }
 
 /// What a picker offers. The model in force is listed even when the session did not name it among its models.
@@ -391,7 +433,7 @@ fn picker_of(name: &str) -> Option<Picker> {
 
 /// One of the input's pickers, as VS Code's chat input has them: what is in force and a chevron, opening its menu
 /// over itself. They open while a turn runs too: the choice applies to the next turn. The thinking pill is there
-/// only while the model thinks; the mode that lets everything run is red, the read-only one in the accent.
+/// only as `thinking_shown` says; the mode that lets everything run is red, the read-only one in the accent.
 pub(super) fn pill(ui: Ui, which: Picker, anchor: RwSignal<Rect>) -> impl IntoView {
     let t = ui.colors;
     let me = ui.state::<Pickers>();
@@ -429,7 +471,10 @@ pub(super) fn pill(ui: Ui, which: Picker, anchor: RwSignal<Rect>) -> impl IntoVi
     .style(move |s| {
         let c = t.get();
         let now = current(ui, which);
-        let hidden = which == Picker::Thinking && !me.infos.with(|i| thinks(i, &current(ui, Picker::Model)));
+        let hidden = which == Picker::Thinking && {
+            let thinking = me.infos.with(|i| thinks(i, &current(ui, Picker::Model)));
+            !thinking_shown(thinking, &now, me.pending.with(|p| pending_of(p, which).is_some()))
+        };
         let lit = ui.picker.get() == Some(which);
         let s = s
             .gap(2.0)
@@ -642,9 +687,6 @@ fn stepped(all: &[Opt], at: usize, by: isize) -> Option<usize> {
     (1..=n).map(|k| (at as isize + by * k).rem_euclid(n) as usize).find(|&i| all[i].enabled)
 }
 
-/// What it adds to the window's registries, once at start.
-pub fn register(_ui: Ui, _send: &Send) {}
-
 /// The session's messages that are this part's, taken in: what the pickers offer (`state`), and what is in force
 /// (`status`, `refused`), which ends the wait for a choice made while a turn ran. Never taken away (false).
 pub fn take(ui: Ui, m: &Value, _send: &Send) -> bool {
@@ -818,6 +860,45 @@ mod tests {
         assert!(thinks(&infos, "deep"));
         assert!(!thinks(&infos, "quick"));
         assert!(thinks(&infos, "unknown"), "a model not described may think");
+    }
+
+    #[test]
+    fn the_thinking_pill_is_there_only_while_the_level_is_not_the_models_own_or_one_waits() {
+        assert!(!thinking_shown(true, "default", false), "the model's own is said only in the menu");
+        assert!(!thinking_shown(true, "", false), "nothing said yet is the model's own");
+        assert!(thinking_shown(true, "high", false));
+        assert!(!thinking_shown(false, "high", false), "a model that does not think has no pill");
+        assert!(thinking_shown(true, "default", true), "a return to the model's own waits with its watch");
+        assert!(!thinking_shown(false, "default", true));
+    }
+
+    #[test]
+    fn the_plus_menu_chooses_the_thinking_from_the_levels_offered() {
+        let ui = Ui::new();
+        let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let to = sent.clone();
+        let send: Send = Rc::new(move |m| to.borrow_mut().push(m));
+        let me = ui.state::<Pickers>();
+        me.infos.set(vec![
+            ModelRow { id: "deep".into(), thinking: true, ..Default::default() },
+            ModelRow { id: "quick".into(), thinking: false, ..Default::default() },
+        ]);
+        me.levels.set(vec!["default".into(), "low".into(), "high".into()]);
+        ui.model.set("deep".into());
+        let rows = thinking_rows(ui, &send);
+        assert_eq!(popup::said(&rows), ["Thinking > ✓ Default, Low, High"]);
+        let popup::Item::Entry(e) = &rows[0] else { panic!("a submenu") };
+        popup::choose(&e.sub, "High");
+        assert_eq!(*sent.borrow(), [json!({"type": "thinking", "level": "high"})]);
+        ui.thinking.set("high".into());
+        assert_eq!(popup::said(&thinking_rows(ui, &send)), ["Thinking > Default, Low, ✓ High"]);
+        // The one in force chosen again says nothing to the session.
+        let rows = thinking_rows(ui, &send);
+        let popup::Item::Entry(e) = &rows[0] else { panic!("a submenu") };
+        popup::choose(&e.sub, "High");
+        assert_eq!(sent.borrow().len(), 1);
+        ui.model.set("quick".into());
+        assert!(thinking_rows(ui, &send).is_empty(), "no submenu while the model does not think");
     }
 
     #[test]

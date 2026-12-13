@@ -1,11 +1,11 @@
-//! Files attached to a message, as Arena's web chat attaches them: the paperclip in the box's toolbar (the system's
-//! own dialog), a file dropped on the box from the system, or files copied in a file manager and pasted (Ctrl+V).
-//! A drag from the Explorer stays a path in the box. Each file is sent to Arena as soon as it is added; over the
-//! box's text it is a chip: a picture as itself, another file by its name with "Uploading N%" and a bar while it
-//! goes, then its size (", cut to fit" when Arena kept only part of its text), or what went wrong ("Larger than
-//! 20 MB."). Its X takes it away. "MODEL cannot see images: it gets their names only." when the model chosen does
-//! not see pictures. The message waits for every upload; files alone are sent as "Look at these files.". At most
-//! ten go with one message, and there is no paperclip without Arena.
+//! Files attached to a message, as Arena's web chat attaches them: "Attach Files…" in the box's "+" menu (the system's
+//! own dialog), a file dropped on the box from the system, or files copied in a file manager and pasted (Ctrl+V). A
+//! drag from the Explorer stays a path in the box. Each file is sent to Arena as soon as it is added; over the box's
+//! text it is a chip: a picture as itself, another file by its name with "Uploading N%" and a bar while it goes, then
+//! its size (", cut to fit" when Arena kept only part of its text), or what went wrong ("Larger than 20 MB."). Its X
+//! takes it away. "MODEL cannot see images: it gets their names only." when the model chosen does not see pictures. The
+//! message waits for every upload; files alone are sent as "Look at these files.". At most ten go with one message, and
+//! there is no "Attach Files…" without Arena.
 //!
 //! Under a question, the files that went with it: pictures as small pictures, the rest as chips.
 //!
@@ -390,21 +390,24 @@ fn chips(ui: Ui) -> impl IntoView {
         .style(move |s| s.gap(6.0).margin_bottom(6.0).width_full().apply_if(empty_all.get(), |s| s.hide()))
 }
 
-/// The paperclip in the box's toolbar: the system's dialog for choosing files.
-fn clip(ui: Ui, send: Send) -> impl IntoView {
-    let t = ui.colors;
+/// The system's dialog for choosing files, asked of the session.
+fn pick(ui: Ui, send: &Send) {
     let me = ui.state::<Attach>();
-    let button = crate::widgets::action(t, "attach", move || {
-        let key = key_of(me, "pick");
-        me.picking.update(|p| {
-            p.insert(key.clone());
-        });
-        send(json!({"type": "attach_pick", "key": key}));
+    let key = key_of(me, "pick");
+    me.picking.update(|p| {
+        p.insert(key.clone());
     });
-    tooltip(button, || {
-        label(|| "Attach files: Word, Excel, PowerPoint, PDF, text, code, images (Arena reads them; a model that sees gets the pictures)")
-    })
-    .style(move |s| s.apply_if(!me.arena.get(), |s| s.hide()))
+    send(json!({"type": "attach_pick", "key": key}));
+}
+
+/// Its row of the box's "+" menu, only with Arena (which reads Word, Excel, PowerPoint, PDF, text, code and
+/// pictures; a model that sees gets the pictures).
+fn menu_rows(ui: Ui, send: &Send) -> Vec<crate::widgets::popup::Item> {
+    if !ui.state::<Attach>().arena.get_untracked() {
+        return Vec::new();
+    }
+    let send = send.clone();
+    vec![crate::widgets::popup::entry("Attach Files…", move || pick(ui, &send)).into()]
 }
 
 /// The files that went with a question, under its bubble.
@@ -496,11 +499,11 @@ fn paste_key(ui: Ui, send: &Send, key: &Key, mods: Modifiers) -> bool {
     true
 }
 
-/// What it adds to the window's registries, once at start: the chips over the box, the paperclip, what goes with a
+/// What it adds to the window's registries, once at start: the chips over the box, its "+" row, what goes with a
 /// message, a drop on the box, the paste of files, and the files under a question.
 pub fn register(_ui: Ui, _send: &Send) {
     slots::add(Slot::BoxTop, "attachments", 30, |ui, _| chips(ui).into_any());
-    slots::add(Slot::BoxRight, "attach", 20, |ui, send| clip(ui, send).into_any());
+    slots::add_menu("attach", 10, |ui, send, _| menu_rows(ui, send));
     slots::add_item(ItemSlot::QuestionFoot, "attachments", 20, |ui, _, item| match &item.kind {
         Kind::User(q) if !q.attachments.is_empty() => sent_files(ui, q.attachments.clone()).into_any(),
         _ => empty().style(|s| s.hide()).into_any(),
@@ -597,6 +600,22 @@ mod tests {
 
     fn upload(key: &str) -> Upload {
         Upload { key: key.into(), name: "notes.md".into(), size: 2048, ..Default::default() }
+    }
+
+    #[test]
+    fn the_plus_menu_attaches_files_only_with_arena() {
+        let ui = Ui::new();
+        let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let to = sent.clone();
+        let send: Send = Rc::new(move |m| to.borrow_mut().push(m));
+        ui.state::<Attach>().arena.set(false);
+        assert!(menu_rows(ui, &send).is_empty());
+        ui.state::<Attach>().arena.set(true);
+        let rows = menu_rows(ui, &send);
+        assert_eq!(crate::widgets::popup::said(&rows), ["Attach Files…"]);
+        crate::widgets::popup::choose(&rows, "Attach Files…");
+        assert_eq!(sent.borrow()[0]["type"], "attach_pick");
+        assert!(ui.state::<Attach>().picking.with_untracked(|p| p.len() == 1));
     }
 
     #[test]

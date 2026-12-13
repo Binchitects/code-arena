@@ -1,8 +1,10 @@
-//! The input's tools picker: the wrench in the box's toolbar (without the word "Tools": the panel is narrow), with how
-//! many of the session's tool groups are on (hidden while the model calls no tools). A click opens its popover over the
-//! box, "Tools: N of M on": each group (Code Arena's own, the Arena project's, each MCP server's) with its icon, its
-//! title, a shield when it asks before each call, an About button that opens what it is for and its functions, and a
-//! switch (Code Arena's own is always on). Customize tools… at the foot opens the Configure Tools dialog (`CUSTOMIZE`).
+//! The input's tools picker: "Tools… (N of M on)" in the toolbar's "+" menu, and the wrench in the toolbar with how
+//! many of the session's tool groups are on while one is off (or a switch waits for the turn's end), so that a state
+//! other than the usual one is seen at rest (neither is there while the model calls no tools). Either opens its popover
+//! over the box, standing on what opened it, "Tools: N of M on": each group (Code Arena's own, the Arena project's,
+//! each MCP server's) with its icon, its title, a shield when it asks before each call, an About button that opens what
+//! it is for and its functions, and a switch (Code Arena's own is always on). Customize tools… at the foot opens the
+//! Configure Tools dialog (`CUSTOMIZE`). Closed, it gives the keys back to what opened it.
 //!
 //! The groups come in the driver's `tools` (asked when the session is said, after a turn and when the popover
 //! opens); a switch sends `tools_set{group, on, key}`. While a turn runs it waits for the turn's end, and says so.
@@ -25,9 +27,9 @@ use crate::icons::icon;
 use crate::layers::{self, Place};
 use crate::state::{Send, Ui};
 use crate::widgets::look;
-use crate::widgets::pressable;
 use crate::widgets::tip::tooltip;
 use crate::widgets::{MONO_FONT, Theme, window_size};
+use crate::widgets::{popup, pressable};
 
 /// The command Customize tools… runs: the Configure Tools dialog registers it again under this id.
 pub const CUSTOMIZE: &str = "codeArena.agent.configureTools";
@@ -79,6 +81,35 @@ impl Group {
     }
 }
 
+/// Whether the tools are as they are by default: every group on, and no switch waiting for the turn's end. Only then
+/// is the wrench left out of the toolbar (the "+" menu has them).
+pub fn at_rest(groups: &[Group], waiting: &BTreeSet<String>) -> bool {
+    let (on, all) = counted(groups);
+    on == all && waiting.is_empty()
+}
+
+/// Opens the popover over `anchor`, or closes it when open; the keys go to `back` once it closes.
+fn open_from(ui: Ui, anchor: ViewId, back: Option<ViewId>) {
+    let st = ui.state::<Tools>();
+    if st.open.get_untracked() {
+        st.open.set(false);
+        return;
+    }
+    st.anchor.set(Some(anchor));
+    st.back.set(back);
+    st.open.set(true);
+}
+
+/// The "+" menu's row: "Tools… (N of M on)", while the model calls tools and there are groups.
+fn menu_rows(ui: Ui, at: slots::Opened) -> Vec<popup::Item> {
+    let st = ui.state::<Tools>();
+    let (on, all) = st.groups.with_untracked(|g| counted(g));
+    if all == 0 || !calls_tools(ui) {
+        return Vec::new();
+    }
+    vec![popup::entry(&format!("Tools… ({on} of {all} on)"), move || open_from(ui, at.button, Some(at.back))).into()]
+}
+
 /// How many groups are on (those always on count), of how many.
 pub fn counted(groups: &[Group]) -> (usize, usize) {
     (groups.iter().filter(|g| g.on || g.locked).count(), groups.len())
@@ -89,8 +120,10 @@ pub fn counted(groups: &[Group]) -> (usize, usize) {
 pub struct Tools {
     pub groups: RwSignal<Vec<Group>>,
     pub open: RwSignal<bool>,
-    /// The wrench's button, the popover's anchor.
+    /// What opened the popover (the wrench, the "+" button): where it stands.
     anchor: RwSignal<Option<ViewId>>,
+    /// The view the keys go back to when it closes.
+    back: RwSignal<Option<ViewId>>,
     /// The group whose About is open.
     about: RwSignal<Option<String>>,
     /// Groups switched while a turn runs: the switch waits for its end.
@@ -103,6 +136,7 @@ impl crate::ext::State for Tools {
             groups: ui.scope.create_rw_signal(Vec::new()),
             open: ui.scope.create_rw_signal(false),
             anchor: ui.scope.create_rw_signal(None),
+            back: ui.scope.create_rw_signal(None),
             about: ui.scope.create_rw_signal(None),
             waiting: ui.scope.create_rw_signal(BTreeSet::new()),
         }
@@ -129,9 +163,10 @@ fn set(ui: Ui, send: &Send, id: &str, on: bool) {
     send(json!({"type": "tools_set", "group": id, "on": on, "key": id}));
 }
 
-/// What it adds to the window's registries, once at start: the wrench and its popover. Customize's command is the
-/// Configure Tools dialog's (`tools_dialog`).
+/// What it adds to the window's registries, once at start: its row of the "+" menu, the wrench and the popover.
+/// Customize's command is the Configure Tools dialog's (`tools_dialog`).
 pub fn register(_ui: Ui, _send: &Send) {
+    slots::add_menu("tools", 20, |ui, _, at| menu_rows(ui, at));
     slots::add(Slot::BoxLeft, "tools.picker", 10, |ui, send| button(ui, send).into_any());
     layers::add(Place::Over, "tools.popover", 40, |ui, send| popover(ui, &send));
 }
@@ -167,11 +202,15 @@ pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     false
 }
 
-/// The wrench: "Tools" and how many groups are on; hidden while the model calls none or there are none.
+/// The wrench: "Tools" and how many groups are on; there only while a group is off or a switch waits (`at_rest`),
+/// and the model calls tools.
 fn button(ui: Ui, _send: Send) -> impl IntoView {
     let t = ui.colors;
     let st = ui.state::<Tools>();
-    let shown = create_memo(move |_| (counted(&st.groups.get()), calls_tools(ui)));
+    let shown = create_memo(move |_| {
+        let rest = st.groups.with(|g| st.waiting.with(|w| at_rest(g, w)));
+        (counted(&st.groups.get()), calls_tools(ui) && !rest)
+    });
     let inner = h_stack((
         icon("tools", 14.0),
         label(move || shown.get().0.0.to_string()).style(move |s| {
@@ -186,9 +225,15 @@ fn button(ui: Ui, _send: Send) -> impl IntoView {
         }),
     ));
     let inner = inner.style(|s| s.gap(5.0).items_center());
-    let button = pressable(container(inner), move || st.open.update(|o| *o = !*o)).into_view();
-    let me = button.id();
-    st.anchor.set(Some(me));
+    let me = std::rc::Rc::new(std::cell::Cell::new(None::<ViewId>));
+    let mine = me.clone();
+    let button = pressable(container(inner), move || {
+        let Some(id) = mine.get() else { return };
+        // Pressed by the keys: they come back to it.
+        open_from(ui, id, floem::action::focused_view().filter(|f| *f == id));
+    })
+    .into_view();
+    me.set(Some(button.id()));
     let tip = move || {
         let ((on, all), _) = shown.get();
         format!("Tools: {on} of {all} on")
@@ -450,6 +495,13 @@ fn popover(ui: Ui, send: &Send) -> AnyView {
             ask(&asked);
             id.request_focus();
         }
+        // However it closed (Escape, a press outside, Customize), the keys go back to what opened it.
+        if !open
+            && was == Some(true)
+            && let Some(back) = st.back.get_untracked()
+        {
+            back.request_focus();
+        }
         open
     });
     layer
@@ -494,6 +546,32 @@ mod tests {
         ];
         assert_eq!(counted(&groups), (2, 3));
         assert_eq!(counted(&[]), (0, 0));
+    }
+
+    #[test]
+    fn the_wrench_stays_in_the_toolbar_only_while_the_tools_are_not_as_by_default() {
+        let all_on = vec![group(json!({"id": "own", "locked": true})), group(json!({"id": "a"}))];
+        let none = BTreeSet::new();
+        assert!(at_rest(&all_on, &none));
+        assert!(at_rest(&[], &none));
+        let one_off = vec![group(json!({"id": "own", "locked": true})), group(json!({"id": "a", "on": false}))];
+        assert!(!at_rest(&one_off, &none), "a group off is seen at rest");
+        let waits = BTreeSet::from(["a".to_string()]);
+        assert!(!at_rest(&all_on, &waits), "a switch waiting for the turn's end is seen");
+    }
+
+    #[test]
+    fn the_plus_menu_says_how_many_groups_are_on_and_opens_the_popover_there() {
+        let ui = Ui::new();
+        let at = slots::Opened { button: ViewId::new(), back: ViewId::new() };
+        assert!(menu_rows(ui, at).is_empty(), "no groups: no row");
+        let st = ui.state::<Tools>();
+        st.groups.set(vec![group(json!({"id": "own", "locked": true})), group(json!({"id": "a", "on": false}))]);
+        let rows = menu_rows(ui, at);
+        assert_eq!(popup::said(&rows), ["Tools… (1 of 2 on)"]);
+        popup::choose(&rows, "Tools… (1 of 2 on)");
+        assert!(st.open.get_untracked());
+        assert_eq!((st.anchor.get_untracked(), st.back.get_untracked()), (Some(at.button), Some(at.back)));
     }
 
     #[test]

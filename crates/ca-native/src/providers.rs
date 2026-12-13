@@ -1,6 +1,6 @@
 //! The Other providers dialog, as the old Code Arena's: the providers of the person's own keys, whose models the
-//! model picker offers as `provider:model` beside Arena's. Opened by the plug beside the pickers and by the chat's
-//! More menu ("Other Providers…").
+//! model picker offers as `provider:model` beside Arena's. Opened from the chat box's "+" menu and the chat's More
+//! menu ("Other Providers…").
 //!
 //! Its list: each provider's name, how its API is spoken ("Messages API" or "Chat completions"), its address, where
 //! its key comes from (kept here, from its variable, or no key, in red), up to four of its models, and a button to
@@ -20,7 +20,7 @@ use floem::views::{Decorators, dyn_stack, h_stack, label, scroll, v_stack};
 use floem::{AnyView, IntoView};
 use serde_json::{Value, json};
 
-use crate::agent::slots::{self, Slot};
+use crate::agent::slots;
 use crate::commands::{self, command};
 use crate::layers::{self, Place};
 use crate::menus::{self, Menu};
@@ -425,16 +425,17 @@ fn host(ui: Ui, send: Send) -> AnyView {
     )
 }
 
-/// The plug beside the pickers.
-fn plug(ui: Ui, send: Send) -> AnyView {
-    tooltip(action(ui.colors, "plug", move || open(ui, &send)), || label(|| "Other Providers…")).into_any()
+/// Its row of the chat box's "+" menu: the dialog has no state to show at rest, so it has no button of its own.
+fn menu_rows(ui: Ui, send: &Send) -> Vec<crate::widgets::popup::Item> {
+    let send = send.clone();
+    vec![crate::widgets::popup::entry("Other Providers…", move || open(ui, &send)).into()]
 }
 
-/// Its command, its row in the chat's More menu, the plug and the dialog's layer, once at start.
+/// Its command, its rows in the chat's More menu and the box's "+" menu, and the dialog's layer, once at start.
 pub fn register(_ui: Ui, _send: &Send) {
     commands::add(command(OPEN, "Chat", "Other Providers…", open));
     menus::add(Menu::AgentMore, menus::item(OPEN).group("3_models").order(10));
-    slots::add(Slot::BoxLeft, "providers", 20, plug);
+    slots::add_menu("providers", 30, |ui, send, _| menu_rows(ui, send));
     layers::add(Place::Over, "providers", 30, |ui, send| host(ui, send).into_any());
 }
 
