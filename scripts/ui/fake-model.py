@@ -6,7 +6,7 @@
 #
 # The last user message decides: "delegate" starts two sub-agents (each thinks, reads src/main.rs and reports),
 # "edit" edits src/main.rs, "run" runs `ls -la`, "plan" makes a plan, "ask" runs a command that needs an approval
-# in ask mode, "guest" runs `uname -a` in the VM test-vm (vm_run: a fake VBoxManage on PATH has it ask the sign-in),
+# in ask mode ("quiet ask" the same with no words before the call, and a command that runs 6 s), "guest" runs `uname -a` in the VM test-vm (vm_run: a fake VBoxManage on PATH has it ask the sign-in),
 # "picture" runs a command that makes a picture in .code-arena/media/,
 # "python" runs a full run_code program that lists the folder through `import arena` and sums, "safe python" a safe
 # one that sums, writes its scratch folder and is refused the network,
@@ -24,6 +24,7 @@
 # "longturn N" (scripts/ui/perf.sh longturn) is one turn of N steps: each a paragraph and one call (run_shell of
 # echo or ls, read_file, a small write_file in turn), the last step its answer; "longturn N calls" the same with a
 # paragraph only every tenth step (the others calls only, so they join the line of the step before them),
+# "wslow KB S" streams a Markdown answer KB long over some S seconds (a long answer read back while it streams),
 # anything else streams a Markdown answer with a code block. A tool's
 # result is answered with a short line, so each turn ends. The plan's reminder after a step's results is answered as
 # those results are (a scripted turn goes on), and its send-back after an answer with a line.
@@ -296,6 +297,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if sent >= kb * 1024:
                         break
             ev({}, "stop")
+        elif last["role"] == "user" and text.startswith("wslow"):
+            # "wslow 150 90": the same answer, 150 KB of it over some 90 s, so the answer is long and still streaming
+            # while it is read back (its 'N earlier blocks · Show' pressed).
+            kb, secs = (float(x) for x in (text.split() + ["100", "60"])[1:3])
+            words = (ANSWER + "\n\n").split(" ")
+            sent, pause = 0, secs / (kb * 1024 / 6) * 20
+            while sent < kb * 1024:
+                for i, w in enumerate(words):
+                    ev({"content": w + " "})
+                    sent += len(w) + 1
+                    if i % 20 == 0:
+                        time.sleep(pause)
+                    if sent >= kb * 1024:
+                        break
+            ev({}, "stop")
         elif last["role"] == "user" and text.startswith("wtable"):
             # "wtable 40": one table of four columns until it is that many KB, a word to a chunk and no wait.
             kb = float((text.split() + ["1", "1"])[1])
@@ -493,6 +509,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif "edit" in text:
             ev({"content": "Changing the greeting."})
             call("edit_file", {"path": "src/main.rs", "old_string": "\"hello\"", "new_string": "\"hello, world\""})
+        elif "quiet ask" in text:
+            # A first step of no words, only a call that waits: for the approval (ask mode), then 6 s of running.
+            call("run_shell", {"command": "sleep 6; echo asked"})
         elif "ask" in text:
             ev({"content": "I'll run it."})
             call("run_shell", {"command": "echo asked"})
