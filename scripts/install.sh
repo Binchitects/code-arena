@@ -117,19 +117,38 @@ platform() {
   esac
 }
 
-# The names in SHA256SUMS (a leading * is sha256sum's binary mark) that are archives of this system's build.
+# The names in SHA256SUMS (a leading * is sha256sum's binary mark) that are archives of this system's build. A line
+# may end in \r: the file copied with Windows line ends.
 archives_for() {
-  awk -v rid="$2" '{ f = $2; sub(/^\*/, "", f); if (f ~ ("^code-arena-[0-9A-Za-z.+-]+-" rid "\\.tar\\.gz$")) print f }' "$1"
+  awk -v rid="$2" '{ sub(/\r$/, ""); f = $2; sub(/^\*/, "", f); if (f ~ ("^code-arena-[0-9A-Za-z.+-]+-" rid "\\.tar\\.gz$")) print f }' "$1"
 }
 
 # The sum SHA256SUMS lists for one file name, or nothing.
 listed() {
-  awk -v n="$2" '{ f = $2; sub(/^\*/, "", f); if (f == n) print tolower($1) }' "$1" | sort -u
+  awk -v n="$2" '{ sub(/\r$/, ""); f = $2; sub(/^\*/, "", f); if (f == n) print tolower($1) }' "$1" | sort -u
+}
+
+# A folder moved aside into the staging folder and not yet replaced (a failed or interrupted swap) goes back.
+put_back() {
+  for old in "$stage"/.old-*; do
+    [ -e "$old" ] || continue
+    base=${old#"$stage"/.old-}
+    if [ ! -e "$dest/$base" ]; then
+      mv "$old" "$dest/$base" || return 1
+    fi
+  done
+  return 0
 }
 
 cleanup() {
   [ -n "${tmp:-}" ] && rm -rf "$tmp"
-  [ -n "${stage:-}" ] && rm -rf "$stage"
+  if [ -n "${stage:-}" ]; then
+    if put_back; then
+      rm -rf "$stage"
+    else
+      printf 'The earlier files in %s could not all be put back: they are in %s.\n' "$dest" "$stage" >&2
+    fi
+  fi
   return 0
 }
 
@@ -195,11 +214,16 @@ main() {
   src=$tmp/x/code-arena-$version-$rid
   [ -f "$src/code-arena" ] || fail "$name does not hold code-arena-$version-$rid/code-arena."
 
+  case $dest in
+    /*) ;;
+    *) dest=$(pwd)/$dest ;;
+  esac
   mkdir -p "$dest" || fail "$dest could not be made."
   was=""
   [ -e "$dest/code-arena" ] && was=yes
   # Copied beside the install first (the same file system), then each renamed into place: a program that is
-  # running keeps running, and a failure before the renames leaves the install as it was.
+  # running keeps running, and a failure before the renames leaves the install as it was. A folder moved aside is
+  # put back by cleanup when the swap fails or is interrupted.
   stage=$(mktemp -d "$dest/.code-arena-install.XXXXXX") || fail "$dest is not writable."
   cp -R "$src/." "$stage/" || fail "the files could not be copied to $dest."
   chmod 755 "$stage/code-arena"
@@ -213,7 +237,7 @@ main() {
       if [ -e "$dest/$base" ]; then
         mv "$dest/$base" "$stage/.old-$base" || fail "$dest/$base could not be replaced."
       fi
-      mv "$f" "$dest/$base" || fail "$dest/$base could not be put in place."
+      mv "$f" "$dest/$base" || fail "$dest/$base could not be put in place; the one that was there is kept."
       rm -rf "$stage/.old-$base"
     else
       mv -f "$f" "$dest/$base" || fail "$dest/$base could not be replaced."

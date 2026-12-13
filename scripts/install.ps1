@@ -2,6 +2,8 @@
 #
 #   irm https://github.com/Binchitects/code-arena/releases/latest/download/install.ps1 | iex
 #
+# A failed install ends powershell -c "irm ... | iex" with 1, as it does powershell -File install.ps1.
+#
 # It takes the latest release (or $env:CODE_ARENA_VERSION, e.g. 1.6.0) from the project's GitHub releases, or from
 # $env:CODE_ARENA_MIRROR: a folder an admin serves (http or https) holding a release's files as they are on the
 # releases page, SHA256SUMS and the archives. The archive is checked against SHA256SUMS and refused when its line is
@@ -73,6 +75,9 @@ function Install-CodeArena {
         if (-not $env:LOCALAPPDATA) { Fail 'LOCALAPPDATA is not set: set CODE_ARENA_INSTALL_DIR to the folder to install into.' }
         $dest = Join-Path $env:LOCALAPPDATA 'Programs\code-arena'
     }
+    # A relative folder is taken from the current location and kept as a full path: a relative one on PATH would be
+    # looked for in whatever folder a terminal is in.
+    $dest = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($dest)
     $version = "$env:CODE_ARENA_VERSION".Trim().TrimStart('v')
     if ($version -and $version -notmatch '^[0-9A-Za-z.+-]+$') { Fail "CODE_ARENA_VERSION ($version) is not a version." }
     if ($env:CODE_ARENA_MIRROR) {
@@ -204,10 +209,15 @@ function Install-CodeArena {
     }
 }
 
-# Run as a file, a failure ends it with 1; through iex, it is said and the person's PowerShell stays open.
+# Run as a file, a failure is said and ends it with 1. Through iex it is an error, which ends powershell -c "irm ... |
+# iex" with 1 while an open PowerShell stays open (exit would close it); $LASTEXITCODE is 1 too.
 try {
     Install-CodeArena
 } catch {
-    Write-Host $_.Exception.Message -ForegroundColor Red
-    if ($PSCommandPath) { exit 1 }
+    if ($PSCommandPath) {
+        Write-Host $_.Exception.Message -ForegroundColor Red
+        exit 1
+    }
+    $global:LASTEXITCODE = 1
+    throw
 }
