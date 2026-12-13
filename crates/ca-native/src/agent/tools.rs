@@ -288,7 +288,11 @@ pub(super) fn drawn(ui: Ui, item: &Item) -> bool {
     if says || draws(ui, *a) {
         return true;
     }
-    ends(ui).with(|e| e.under.contains(&item.id) || (!follows && e.feet.contains(&item.id)))
+    // A foot has only the hidden line under it (`register`'s "hidden-calls"), drawn while the calls are hidden: in the
+    // other modes a foot that draws nothing else would be an empty row and a gap (a turn's first step of no words whose
+    // only call waits, its question saying it).
+    let hidden = mode(ui).get() == Mode::Hidden;
+    ends(ui).with(|e| e.under.contains(&item.id) || (!follows && hidden && e.feet.contains(&item.id)))
 }
 
 /// Whether a step says anything of its own (words, thinking): one that says nothing may join the line of the step
@@ -1572,6 +1576,40 @@ mod tests {
         assert_eq!(asked(ui, step()), [("run_shell".to_string(), "rm -rf build".to_string())]);
         let ts = step().tools.get_untracked();
         assert!(calls::asked_for(&ts[1], true, &asked(ui, step())));
+    }
+
+    #[test]
+    fn a_turns_first_step_of_no_words_whose_only_call_waits_takes_no_room_over_its_question_but_hidden() {
+        let ui = Ui::new();
+        let send: Send = std::rc::Rc::new(|_| {});
+        let take = |m: Value| ui.take(&m, &send);
+        take(json!({"type": "user", "text": "quiet ask", "q": 1}));
+        take(json!({"type": "turn_start"}));
+        take(json!({"type": "tool_waiting", "id": "c1", "name": "run_shell", "subject": "sleep 6; echo asked"}));
+        let step = || nth_step(ui, 0);
+        let Kind::Assistant(a) = step().kind else { unreachable!() };
+        assert!(!a.follows.get_untracked(), "the turn's first step leads its own line");
+        assert!(ends(ui).with_untracked(|e| e.feet.contains(&step().id)), "the turn's foot while it runs");
+        for m in [Mode::Collapsed, Mode::Expanded, Mode::Hidden] {
+            choose(ui, m);
+            assert!(drawn(ui, &step()), "no question yet: the call's card ({m:?})");
+        }
+        take(json!({"type": "ask", "id": 7, "tool": "run_shell", "subject": "sleep 6; echo asked"}));
+        for m in [Mode::Collapsed, Mode::Expanded] {
+            choose(ui, m);
+            assert!(!draws(ui, a), "the question says the call ({m:?})");
+            assert!(!drawn(ui, &step()), "no empty step and gap over the question ({m:?})");
+        }
+        // Hidden, the foot has the line of the turn's calls under it: not empty.
+        choose(ui, Mode::Hidden);
+        assert!(!draws(ui, a) && drawn(ui, &step()));
+        // Allowed, the call runs in the step's line: drawn in every mode.
+        take(json!({"type": "answered", "id": 7, "answer": "yes"}));
+        take(json!({"type": "tool_start", "id": "c1", "name": "run_shell", "subject": "sleep 6; echo asked"}));
+        for m in [Mode::Collapsed, Mode::Expanded, Mode::Hidden] {
+            choose(ui, m);
+            assert!(drawn(ui, &step()), "running ({m:?})");
+        }
     }
 
     /// The thread's step at its `n`-th answer.
