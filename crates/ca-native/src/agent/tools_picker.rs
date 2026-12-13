@@ -227,13 +227,19 @@ fn button(ui: Ui, _send: Send) -> impl IntoView {
     let inner = inner.style(|s| s.gap(5.0).items_center());
     let me = std::rc::Rc::new(std::cell::Cell::new(None::<ViewId>));
     let mine = me.clone();
+    // Pressed by the pointer: the view that had the keys as it came down (the box); else by the keys.
+    let pointed = std::rc::Rc::new(std::cell::Cell::new(None::<Option<ViewId>>));
+    let noted = pointed.clone();
     let button = pressable(container(inner), move || {
         let Some(id) = mine.get() else { return };
-        // Pressed by the keys: they come back to it.
-        open_from(ui, id, floem::action::focused_view().filter(|f| *f == id));
+        // The keys come back to what had them: the box under the pointer, the wrench under the keys.
+        let back = pointed.take().unwrap_or(Some(id));
+        open_from(ui, id, back);
     })
     .into_view();
     me.set(Some(button.id()));
+    let button =
+        button.on_event_cont(EventListener::PointerDown, move |_| noted.set(Some(floem::action::focused_view())));
     let tip = move || {
         let ((on, all), _) = shown.get();
         format!("Tools: {on} of {all} on")
@@ -495,12 +501,14 @@ fn popover(ui: Ui, send: &Send) -> AnyView {
             ask(&asked);
             id.request_focus();
         }
-        // However it closed (Escape, a press outside, Customize), the keys go back to what opened it.
+        // However it closed (Escape, a press outside, Customize), the keys go back to what opened it; to "+" when
+        // that was the wrench and it went with the last group switched back on.
         if !open
             && was == Some(true)
             && let Some(back) = st.back.get_untracked()
         {
-            back.request_focus();
+            let to = if back.is_hidden_recursive() { super::composer::plus_button(ui).unwrap_or(back) } else { back };
+            to.request_focus();
         }
         open
     });

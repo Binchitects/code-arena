@@ -668,6 +668,11 @@ fn round(
     })
 }
 
+/// The toolbar's "+" button, once built: where the keys go when what they would go back to is gone.
+pub(super) fn plus_button(ui: Ui) -> Option<ViewId> {
+    ui.state::<Composer>().plus.get_untracked()
+}
+
 /// The toolbar's "+": a menu of the rows the chat's parts add (`slots::add_menu`), asked for as it opens; none when
 /// no part adds any. Opened by the pointer, the keys go back to the box (`back`) once it closes; by the keys, to
 /// it.
