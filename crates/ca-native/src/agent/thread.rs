@@ -1046,6 +1046,7 @@ fn scrolled_to(ui: Ui, r: Rect, size: Option<floem::kurbo::Size>, hand: bool) {
     // quote's answer gone to draw nothing more.
     let up = hand && r.y0 < f.top.get_untracked() - 0.5;
     let first = f.seen.get_untracked() <= 0.0;
+    let was = f.stick.get_untracked();
     if let Some(y) = f.moved(r, laid, hand) {
         f.scroll_to(y);
     }
@@ -1053,6 +1054,12 @@ fn scrolled_to(ui: Ui, r: Rect, size: Option<floem::kurbo::Size>, hand: bool) {
     // drawn does not read it there while they are kept: 'N newer steps · Show' is there.)
     if f.stick.get_untracked() && release(ui) {
         return;
+    }
+    // Read at its end again by the person's own scroll, nothing kept, no turn running: no message comes to let go of
+    // what was built while it was read back ('N newer steps · Show' pressed to the end, steps shown above), so it
+    // goes now, as 'Jump to the latest' lets it go.
+    if hand && !was && f.stick.get_untracked() && f.phase.get_untracked() == Phase::Idle {
+        trim(ui, 0);
     }
     // Its first viewport: a thread made again draws more if it covers too little of it; scrolled up, it does not.
     if first || !f.stick.get_untracked() {
@@ -3288,6 +3295,32 @@ mod tests {
         more_steps(ui, &send, 1);
         assert_eq!(kept.get_untracked(), 1);
         assert!(tail_hidden(ui, kept));
+    }
+
+    #[test]
+    fn a_thread_shown_to_its_end_after_its_turn_ended_lets_its_steps_go_when_scrolled_to_its_end() {
+        let ui = Ui::new();
+        let f = ui.state::<Follow>();
+        let (send, _) = read_back_turn(ui);
+        more_steps(ui, &send, 300);
+        crate::ext::taken(ui, &json!({"type": "turn_end", "ok": true}), &send);
+        assert_eq!(f.phase.get_untracked(), Phase::Idle);
+        // 'N newer steps · Show' pressed until every step is built: none is kept, and no message comes to trim them.
+        let mut presses = 0;
+        while f.until.get_untracked().is_some() {
+            show_newer(ui);
+            presses += 1;
+            assert!(presses < 20, "it ends");
+        }
+        assert_eq!(f.from.get_untracked(), None, "built from the first");
+        // The person's own scroll to the end follows again and lets the steps above the last ones go.
+        HEIGHT.set(Some(60.0));
+        scrolled_to(ui, viewport(4400.0, 600.0), laid_out(5000.0), true);
+        HEIGHT.set(None);
+        assert!(f.stick.get_untracked());
+        let (len, at) = ui.items.with_untracked(|l| (l.len(), first_drawn(f, l)));
+        assert!(at > 0, "steps let go");
+        assert!(len - at <= DRAWN_MOST / weight(&long_step(ui)) + 1, "the last steps drawn: {}", len - at);
     }
 
     #[test]
