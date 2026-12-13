@@ -1620,6 +1620,16 @@ mod tests {
     }
 
     #[test]
+    fn the_keys_reach_each_action_of_a_code_blocks_bar_at_rest() {
+        fn reached(id: ViewId) -> usize {
+            usize::from(id.asked_tab_focus()) + id.children().into_iter().map(reached).sum::<usize>()
+        }
+        let block = code_with(Ui::new(), "rust", "", || "fn main() {}".into(), None).into_view();
+        // Open in the editor, Wrap Lines, Save and Copy: each stays in the tab order with its glyph not drawn.
+        assert_eq!(reached(block.id()), 4);
+    }
+
+    #[test]
     fn a_code_blocks_rows_are_laid_out_once_each_and_a_new_line_alone_is_laid_out() {
         let fg = floem::peniko::Color::WHITE;
         let laid = std::cell::Cell::new(0);
