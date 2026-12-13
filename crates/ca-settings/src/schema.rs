@@ -276,7 +276,17 @@ pub static UPDATE_CHECK: Setting = Setting {
     key: "update.check",
     kind: Kind::Bool,
     default: "true",
-    description: "Ask the Arena once a day whether it serves a newer Code Arena.",
+    description: "Ask once a day whether there is a newer Code Arena: the Arena, or, when it serves no Code Arena builds (Arena 8.2 and later) or none is signed in, Code Arena's releases on github.com (see update.github). Nothing installs until you click Update Now. Off: no one is asked, and github.com never.",
+    scope: Scope::User,
+    env: None,
+    section: "Code Arena on this computer",
+};
+
+pub static UPDATE_GITHUB: Setting = Setting {
+    key: "update.github",
+    kind: Kind::Bool,
+    default: "true",
+    description: "When the Arena serves no Code Arena builds (Arena 8.2 and later) or none is signed in, ask github.com once a day for Code Arena's latest release, and offer it. Its builds are not signed by your Arena: they are checked only against the release's SHA256SUMS. Never asked when the Arena serves builds, when Arena's signing CA is kept beside the program, or when update.check is off. Off: github.com is never asked.",
     scope: Scope::User,
     env: None,
     section: "Code Arena on this computer",
@@ -677,6 +687,7 @@ pub static ALL: &[&Setting] = &[
     &AUTO_COMMIT_REVIEW,
     &PROJECT_FOLDER,
     &UPDATE_CHECK,
+    &UPDATE_GITHUB,
     &COLOR,
     &MCP_SERVERS,
     &TOOL_SETTINGS,

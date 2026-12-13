@@ -53,6 +53,9 @@ similar.workspace = true
 globset.workspace = true
 regex.workspace = true
 zip.workspace = true
+# Code Arena's releases on GitHub, asked with a client of their own (ide_update::github).
+reqwest.workspace = true
+url.workspace = true
 base64 = "0.22"
 sha2 = "0.10"
 ring = "0.17"
