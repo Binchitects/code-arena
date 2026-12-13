@@ -356,6 +356,7 @@ button.link {
 
 .ask-arg code {
   font: 12px var(--mono);
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
   min-width: 0;
 }
@@ -1956,6 +1957,19 @@ code.inline {
   background: color-mix(in srgb, var(--accent) 8%, var(--panel));
 }
 
+/* The high-contrast themes' panel and hover colours are the editor's own, and a shadow says nothing on them: the
+   person's bubble and the question's card keep a border. */
+:root[data-theme-kind="hc"] .user,
+:root[data-theme-kind="hcLight"] .user {
+  border: 1px solid var(--line);
+}
+
+:root[data-theme-kind="hc"] .card.ask,
+:root[data-theme-kind="hcLight"] .card.ask {
+  border: 1px solid var(--accent);
+  border-left-width: 3px;
+}
+
 .notice,
 .error {
   padding-left: 10px;
@@ -2226,7 +2240,9 @@ code.inline {
   button,
   select,
   .tree-row,
-  .activity-item {
+  .activity-item,
+  .tools-line,
+  .ask-row {
     min-height: 44px;
   }
 

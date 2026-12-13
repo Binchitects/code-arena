@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { askOf, asks, leavesRow, mark, more, plain, riskLine, said, shownArguments, waits } from "./ask.ts";
+import { askOf, asks, choices, leavesRow, mark, more, plain, riskLine, said, shownArguments, waits } from "./ask.ts";
 
 test("a risky command says Laya's reading and offers no Always", () => {
   const a = askOf({
@@ -85,4 +85,10 @@ test("arguments are listed short, shown as code long, and the rest as JSON", () 
   assert.deepEqual(shownArguments(undefined), { short: [], code: [], rest: undefined });
   assert.equal(plain("[in the background] npm run dev"), "npm run dev");
   assert.equal(plain("ls [no time limit] "), "ls [no time limit] ");
+});
+
+test("Always for this session is offered only where the session says what it would spare", () => {
+  const offered = (always: unknown) => choices(askOf({ tool: "run_shell", subject: "ls", always })).map((c) => c[1]);
+  assert.deepEqual(offered("Always for this session: no more questions about ls."), ["yes", "always", "no"]);
+  assert.deepEqual(offered(null), ["yes", "no"]);
 });

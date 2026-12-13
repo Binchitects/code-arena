@@ -59,6 +59,15 @@ export function groups(tools: Tool[], running: boolean): { line: number[]; alone
   return { line, alone };
 }
 
+/** The calls that wait, drawn each by itself: none while a question not answered stands for it (`askedFor`; its card
+ * says the call). `asks` is read only when a call waits. */
+export function aloneCalls(tools: Tool[], running: boolean, asks: () => readonly (readonly [string, string])[]): Tool[] {
+  const waiting = groups(tools, running).alone.map((i) => tools[i]);
+  if (!waiting.length) return waiting;
+  const asked = asks();
+  return waiting.filter((t) => !askedFor(t, running, asked));
+}
+
 /** The calls pinned under a closed line: those that failed or were not allowed (interrupted ones are counted). */
 export function pinned(tools: Tool[], running: boolean): number[] {
   const out: number[] = [];

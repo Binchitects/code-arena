@@ -3,6 +3,8 @@ import { test } from "node:test";
 import {
   type Answer,
   type Item,
+  answerCame,
+  askCame,
   current,
   fromStored,
   lastAnswer,
@@ -11,7 +13,9 @@ import {
   rated,
   openAsks,
   request,
+  showsRow,
 } from "./thread.ts";
+import { askedFor } from "./calls.ts";
 
 const answers = (l: Item[]) => l.filter((x): x is Answer => x.kind === "assistant");
 
@@ -99,6 +103,48 @@ test("the questions not answered yet are those a waiting call may stand behind, 
   const l: Item[] = [{ kind: "user", text: "go", q: 1 }, ask(1, "ls", "yes"), ask(2, "rm x")];
   current(l).tools.push({ name: "run_shell", subject: "rm x", done: false, status: "waiting" });
   assert.deepEqual(openAsks(l), [["run_shell", "rm x"]]);
+  assert.ok(askedFor(answers(l)[0].tools[0], true, openAsks(l)), "the question stands for the call");
   (l[2] as Extract<Item, { kind: "ask" }>).answer = "no";
   assert.deepEqual(openAsks(l), []);
+});
+
+// As the native window's (crates/ca-native/src/agent/ask.rs): a question is tied to the call that waits on it as it
+// comes, and its Deny leaves no row only where that call's line says it was not allowed.
+test("a Deny leaves no row of its own where its call says it was not allowed; a sub-agent's question keeps it", () => {
+  const l: Item[] = [{ kind: "user", text: "please run it", q: 1 }];
+  const waits = (id: string, name: string, subject: string) =>
+    current(l).tools.push({ id, name, subject, done: false, status: "waiting" });
+  const asks = (id: number, tool: string, subject: string, risk?: object) =>
+    askCame(l, { type: "ask", id, tool, subject, risk });
+  const denied = (call: string) =>
+    Object.assign(answers(l).flatMap((a) => a.tools).find((t) => t.id === call)!, { done: true, ok: false, status: "denied" });
+  const row = (id: number, answer: string) => {
+    answerCame(l, { id, answer });
+    const q = l.find((x) => x.kind === "ask" && x.id === id);
+    assert.ok(q?.kind === "ask");
+    return showsRow(l, q);
+  };
+  waits("c1", "run_shell", "[no time limit] ls -la");
+  asks(1, "run_shell", "[no time limit] ls -la");
+  assert.ok(row(1, "no"), "the call has not ended: the question's row says it");
+  denied("c1");
+  assert.ok(!row(1, "no"), "its call's line says it was not allowed");
+  for (const a of ["always", "gone", "mode"]) assert.ok(row(1, a), a);
+  // The agent's own `make` is refused; a sub-agent asks to run the same, before that call ends and after it: no call
+  // waits for its questions, so both refusals stay said.
+  waits("c2", "run_shell", "make");
+  asks(2, "run_shell", "make");
+  asks(3, "run_shell", "make");
+  denied("c2");
+  asks(4, "run_shell", "make");
+  assert.ok(!row(2, "no"), "the agent's own call says it");
+  assert.ok(row(3, "no") && row(4, "no"), "a sub-agent's: the row stays");
+  waits("c3", "run_shell", "rm -rf ..");
+  asks(5, "run_shell", "rm -rf ..", { destructive: 0.96, outside: 0, network: 0 });
+  denied("c3");
+  assert.ok(row(5, "no"), "read as risky: Laya's reading of what was refused stays on record");
+  waits("c4", "task", "look around");
+  asks(6, "task", "look around");
+  denied("c4");
+  assert.ok(row(6, "no"), "a task call draws its own line, not 'Not allowed'");
 });

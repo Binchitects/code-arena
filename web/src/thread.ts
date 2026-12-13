@@ -1,8 +1,8 @@
 // The thread as the page shows it, apart from the stream that fills it: which question each answer is of, where a
 // turn and a question's answer end, and the thread read again from what the session kept.
 import { type Rating, type Usage, ratingOf, storedEndLine } from "./answer.ts";
-import { type Tool, storedCalls } from "./calls.ts";
-import type { Asked } from "./ask.ts";
+import { type Tool, stateOf, storedCalls } from "./calls.ts";
+import { type Asked, askOf, asks, leavesRow, plain } from "./ask.ts";
 
 export type Item =
   | {
@@ -31,7 +31,14 @@ export type Item =
   | { kind: "notice"; text: string }
   | { kind: "error"; text: string }
   | { kind: "queued"; text: string }
-  | ({ kind: "ask"; id: number; answer?: string } & Asked);
+  | ({
+      kind: "ask";
+      id: number;
+      answer?: string;
+      /** The call that waits on it (`waitingCall`): its answer's place in the thread and its own among that answer's
+       * calls (none: a sub-agent's, which the thread does not show as waiting). Items and calls are only added. */
+      call?: [number, number];
+    } & Asked);
 
 export type Answer = Extract<Item, { kind: "assistant" }>;
 
@@ -168,4 +175,58 @@ export function openAsks(list: readonly Item[]): [string, string][] {
   const out: [string, string][] = [];
   for (const x of list) if (x.kind === "ask" && !x.answer) out.push([x.tool, x.subject]);
   return out;
+}
+
+type Ask = Extract<Item, { kind: "ask" }>;
+
+/** The call that waits on a question as it comes: the nearest in its turn of its tool and subject that waits, has not
+ * ended and has no earlier question's claim on it. The agent's own call is said to wait just before its question
+ * (`tool_waiting`); a sub-agent's never is. */
+function waitingCall(list: readonly Item[], q: Asked): [number, number] | undefined {
+  const claimed: [number, number][] = [];
+  let start = list.length;
+  for (; start > 0 && list[start - 1].kind !== "user"; start--) {
+    const x = list[start - 1];
+    if (x.kind === "ask" && x.call) claimed.push(x.call);
+  }
+  for (let i = list.length - 1; i >= start; i--) {
+    const x = list[i];
+    if (x.kind !== "assistant") continue;
+    for (let n = x.tools.length - 1; n >= 0; n--) {
+      const t = x.tools[n];
+      if (t.done || t.status !== "waiting" || t.name !== q.tool || plain(t.subject) !== q.subject) continue;
+      if (!claimed.some(([a, b]) => a === i && b === n)) return [i, n];
+    }
+  }
+  return undefined;
+}
+
+/** An `ask` message taken into the thread, tied to the call that waits on it. */
+export function askCame(list: Item[], m: Record<string, unknown>): void {
+  const q = askOf(m);
+  list.push({ kind: "ask", id: m.id as number, ...q, call: waitingCall(list, q) });
+}
+
+/** An `answered` message: its question's answer. */
+export function answerCame(list: Item[], m: { id?: unknown; answer?: unknown }): void {
+  const q = list.find((x): x is Ask => x.kind === "ask" && x.id === m.id);
+  if (q) q.answer = String(m.answer ?? "");
+}
+
+/** Whether the call a Deny asked about says so itself: it stands as not allowed, which its line says in every mode
+ * ("Run ls -la · Not allowed", pinned when its line is closed or hidden). A question with no call waiting on it (a
+ * sub-agent's) keeps its row, and so does one Laya read as risky: what was refused stays on record with its reading,
+ * as a risky Allow. A `task` call draws its own line, not 'Not allowed'. */
+function deniedByCall(list: readonly Item[], q: Ask): boolean {
+  if (q.tool === "task" || (q.risk && asks(q.risk)) || !q.call) return false;
+  const [i, n] = q.call;
+  const x = list[i];
+  const t = x?.kind === "assistant" ? x.tools[n] : undefined;
+  return !!t && stateOf(t, true) === "denied";
+}
+
+/** Whether an answered question is drawn: all but an answer that leaves no row (`leavesRow`), and a Deny its call
+ * says already. */
+export function showsRow(list: readonly Item[], q: Ask): boolean {
+  return leavesRow(q.answer, q.risk) && !(q.answer === "no" && deniedByCall(list, q));
 }

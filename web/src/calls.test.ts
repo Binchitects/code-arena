@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   type Tool,
+  aloneCalls,
   askedFor,
   callOf,
   commandWords,
@@ -175,4 +176,11 @@ test("a call that waits has no row of its own while a question not answered stan
   assert.ok(!askedFor({ ...waits, status: "running" }, true, asked), "it runs: not waiting");
   assert.ok(!askedFor(waits, false, asked), "its turn ended: interrupted");
   assert.ok(!askedFor({ ...waits, name: "task", subject: "x" }, true, [["task", "x"]]), "a sub-agent's call keeps its line");
+});
+
+test("a call that waits has no row of its own while its question is in the thread", () => {
+  const tool = (name: string, subject: string, status: string, done = false) => ({ name, subject, status, done });
+  const tools = [tool("run_shell", "ls", "denied", true), tool("run_shell", "[no time limit] make", "waiting"), tool("edit_file", "a.rs", "waiting")];
+  assert.deepEqual(aloneCalls(tools, true, () => [["run_shell", "make"]]), [tools[2]]);
+  assert.deepEqual(aloneCalls(tools, true, () => []), [tools[1], tools[2]]);
 });

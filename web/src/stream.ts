@@ -4,9 +4,8 @@ import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { type Mode as CallsMode, type Tool, callOf, modeOf as callsModeOf } from "./calls";
 import { canRate, endLine, ratingOf, startedHere } from "./answer";
-import { type Item, current, fromStored, lastAnswer, rated, request } from "./thread";
+import { type Item, answerCame, askCame, current, fromStored, lastAnswer, rated, request } from "./thread";
 import { Deltas } from "./deltas";
-import { askOf } from "./ask";
 import { Asked, type Mode, modeOf } from "./mode";
 import { listedModels } from "./models";
 import { PLAN_REPLIES, planReply } from "./replies";
@@ -239,15 +238,10 @@ function onMessage(m: any): void {
       setItems(produce((l) => void l.push({ kind: "notice", text: m.text })));
       break;
     case "ask":
-      setItems(produce((l) => void l.push({ kind: "ask", id: m.id, ...askOf(m) })));
+      setItems(produce((l) => askCame(l, m)));
       break;
     case "answered":
-      setItems(
-        produce((l) => {
-          const a = l.find((x) => x.kind === "ask" && x.id === m.id);
-          if (a && a.kind === "ask") a.answer = m.answer;
-        }),
-      );
+      setItems(produce((l) => answerCame(l, m)));
       break;
     case "queued":
       setItems(produce((l) => void l.push({ kind: "queued", text: m.text })));

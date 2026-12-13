@@ -1,7 +1,8 @@
 // The agent's question before a call that needs a yes, in the same words as the native window's
 // (crates/ca-native/src/agent/ask.rs): what it would do, what else the call was asked with, how a command waits, Laya's
 // reading of it, and Allow, Always for this session (only when the session offers it, with its sentence on what it
-// spares), Deny. Answered, a plain Allow leaves nothing unless Laya read the call as risky; the rest leave a row.
+// spares), Deny. Answered, a plain Allow leaves nothing unless Laya read the call as risky, and so does a Deny its call's
+// line says already (`showsRow` in thread.ts); the rest leave a row.
 
 /** From this likelihood on, Laya's line is a warning (the driver asks even in yolo then). */
 const RISKY = 0.6;
@@ -117,6 +118,13 @@ export function said(answer: string): string {
  * plain Allow of a call Laya read as risky leaves one too, so what was let through stays on record. */
 export function leavesRow(answer: string | undefined, risk: Risk | undefined): boolean {
   return answer !== "yes" || (risk !== undefined && asks(risk));
+}
+
+/** The waiting question's buttons: each one's words, the answer it sends and its class. Always is offered only where
+ * the session says what it would spare. */
+export function choices(a: Asked): [string, "yes" | "always" | "no", string?][] {
+  const always: [string, "always"][] = a.always ? [["Always for this session", "always"]] : [];
+  return [["Allow", "yes", "primary"], ...always, ["Deny", "no", "quiet"]];
 }
 
 /** The mark of an answered question's row: allowed, denied, or no longer asked. */

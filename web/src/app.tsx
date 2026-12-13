@@ -2,11 +2,11 @@
 // the questions the agent asks are cards in the thread. Coding mode (`coder.tsx`) has the same chat in its workbench.
 import { For, Match, Show, Suspense, Switch, createEffect, createMemo, createRoot, createSignal, lazy, onCleanup, onMount } from "solid-js";
 import { produce } from "solid-js/store";
-import { type Command, askedFor, commandWords, commands, groups, lineOf, liveLine, pinned, stateOf, summary, turnCalls, turnHidden, turnSteps } from "./calls";
+import { type Command, aloneCalls, commandWords, commands, groups, lineOf, liveLine, pinned, stateOf, summary, turnCalls, turnHidden, turnSteps } from "./calls";
 import { REASONS, footerLine, footerTip, rateRequest, runningWords } from "./answer";
-import { asks, leavesRow, mark, more, riskLine, said, shownArguments, waits } from "./ask";
+import { asks, choices, mark, more, riskLine, said, shownArguments, waits } from "./ask";
 import { percentShown, planShown } from "./shown";
-import { openAsks } from "./thread";
+import { openAsks, showsRow } from "./thread";
 import { editorStatus } from "./editor-status";
 import { allThemes, choice, custom, pickerOpen, setChoice, setPickerOpen, setPreview } from "./theme-store";
 import { BUILT_IN } from "./themes";
@@ -279,11 +279,11 @@ function AskAbout(props: { item: Extract<Item, { kind: "ask" }> }) {
 }
 
 /** The question answered: one quiet row (what was said, and what about) that opens to the question again; nothing
- * after a plain Allow of a call not read as risky (the call's own line says it ran). */
+ * where the call's own line says it (`showsRow`): a plain Allow, or a Deny, of a call not read as risky. */
 function Answered(props: { item: Extract<Item, { kind: "ask" }>; answer: string }) {
   const [open, setOpen] = createSignal(false);
   return (
-    <Show when={leavesRow(props.answer, props.item.risk)}>
+    <Show when={showsRow(items, props.item)}>
       <div class="answered">
         <button class="ask-row" classList={{ denied: props.answer === "no" }} aria-expanded={open()} onClick={() => setOpen(!open())}>
           <span class="chevron">{open() ? "▾" : "▸"}</span>
@@ -310,11 +310,11 @@ function Ask(props: { item: Extract<Item, { kind: "ask" }> }) {
       <div class="card ask" role="group" aria-label="The agent asks">
         <AskAbout item={props.item} />
         <div class="buttons">
-          <button class="primary" onClick={() => answer("yes")}>Allow</button>
-          <Show when={props.item.always}>
-            <button onClick={() => answer("always")}>Always for this session</button>
-          </Show>
-          <button class="quiet" onClick={() => answer("no")}>Deny</button>
+          <For each={choices(props.item)}>
+            {([words, reply, style]) => (
+              <button class={style} onClick={() => answer(reply)}>{words}</button>
+            )}
+          </For>
         </div>
         <Show when={props.item.always}>{(a) => <p class="spares">{a()}</p>}</Show>
       </div>
@@ -325,13 +325,7 @@ function Ask(props: { item: Extract<Item, { kind: "ask" }> }) {
 function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: number }) {
   const turn = () => session.running;
   const parts = () => groups(props.item.tools, turn());
-  // A call that waits, drawn by itself: none while a question not answered stands for it (its card says the call).
-  const alone = () => {
-    const waiting = parts().alone.map((i) => props.item.tools[i]);
-    if (!waiting.length) return waiting;
-    const asked = questions();
-    return waiting.filter((t) => !askedFor(t, turn(), asked));
-  };
+  const alone = () => aloneCalls(props.item.tools, turn(), questions);
   // The foot (the turn's time, the thumbs) shows on hover or focus; it stays while rated or while its Rate card is open.
   const [rating, setRating] = createSignal(false);
   const line = () => parts().line.map((i) => props.item.tools[i]);
@@ -443,7 +437,8 @@ function Assistant(props: { item: Extract<Item, { kind: "assistant" }>; index: n
       <Show when={took() || rates()}>
         <div class="answer-foot" classList={{ held: !!props.item.rating || rating() }}>
           <Show when={took()}>
-            {(u) => <span class="took" title={footerTip(u())}>{footerLine(u())}</span>}
+            {/* With no thumbs, the time itself takes the keys, so that they can show the foot. */}
+            {(u) => <span class="took" tabindex={rates() ? undefined : 0} title={footerTip(u())}>{footerLine(u())}</span>}
           </Show>
           <Show when={rates()}>
             <Rate item={props.item} onOpen={setRating} />
