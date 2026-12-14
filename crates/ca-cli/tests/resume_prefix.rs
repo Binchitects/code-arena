@@ -95,3 +95,11 @@ async fn a_session_taken_up_again_keeps_the_start_notes_where_they_stood() {
     assert!(has_browser_note(&before), "a note of the start is there to keep: {}", before["messages"][1]);
     keeps(&before, &after);
 }
+
+#[tokio::test]
+async fn a_session_taken_up_again_sends_the_tools_it_had_loaded() {
+    let load = ("load_tools", json!({"names": ["browser_snapshot"]}));
+    let (before, after) = before_and_after(vec![load]).await;
+    assert!(before["tools"].to_string().contains("\"name\":\"browser_snapshot\""), "loaded in the first run");
+    keeps(&before, &after);
+}

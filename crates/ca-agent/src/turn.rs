@@ -445,6 +445,15 @@ fn load_tools_def(listed: &[&Arc<dyn Tool>]) -> ToolDef {
     }
 }
 
+/// The names a `load_tools` call asks for.
+fn listed_names(arguments: &str) -> Vec<String> {
+    mend::parse_args(arguments, &mut vec![])
+        .ok()
+        .and_then(|v| v.get("names").cloned())
+        .and_then(|n| serde_json::from_value(n).ok())
+        .unwrap_or_default()
+}
+
 /// Keeps each message as it is added, before the turn goes on.
 pub trait Recorder: Send {
     /// `begins_turn`: the person's own message, which starts a turn. Gives its place in the session.
@@ -485,6 +494,22 @@ impl Agent {
                 true
             }
             None => false,
+        }
+    }
+
+    /// A resumed session loads again what its calls had loaded, in the same order, so that the tools block is the
+    /// one it sent. Calls a compaction summed up are gone, and with them what they had loaded.
+    pub fn load_again(&mut self) {
+        let schemas = self.schemas();
+        let calls: Vec<ToolCall> = self.history.iter().flat_map(|m| m.tool_calls.clone()).collect();
+        for call in calls {
+            if call.name == LOAD_TOOLS {
+                for n in listed_names(&call.arguments) {
+                    self.load(&n);
+                }
+            } else if let Ok(m) = mend::mend(&call.name, &call.arguments, &schemas) {
+                self.load(&m.name);
+            }
         }
     }
 
@@ -1936,13 +1961,8 @@ impl Agent {
             // The mode may have changed since the step began: each call is decided by the mode as it is now.
             self.sync_planning();
             if calls[i].name == LOAD_TOOLS {
-                let names: Vec<String> = mend::parse_args(&calls[i].arguments, &mut vec![])
-                    .ok()
-                    .and_then(|v| v.get("names").cloned())
-                    .and_then(|n| serde_json::from_value(n).ok())
-                    .unwrap_or_default();
                 let (loaded, unknown): (Vec<String>, Vec<String>) =
-                    names.into_iter().partition(|n| self.load(n) || self.tool(n).is_some());
+                    listed_names(&calls[i].arguments).into_iter().partition(|n| self.load(n) || self.tool(n).is_some());
                 let mut text = if loaded.is_empty() {
                     "Nothing loaded.".to_string()
                 } else {

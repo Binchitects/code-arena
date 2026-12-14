@@ -2006,6 +2006,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     // Each tool's own settings (Configure Tools): off, how it asks, what the model is told of it.
     crate::ide_tools::settings::first(&mut prepared, &app.paths, &ws_root);
     fit_tool_set(&mut prepared.agent, &mut prepared.held);
+    if prepared.resumed.is_some() {
+        prepared.agent.load_again();
+    }
     refresh_crew(&mut prepared, ui);
     // SessionStart: what the person's hooks say goes to the model first.
     if prepared.agent.hooks.has("SessionStart") {
