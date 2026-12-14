@@ -962,21 +962,36 @@ button.small {
 
 .term-tabs {
   display: flex;
-  gap: 4px;
-  padding: 2px 8px;
+  height: 35px;
+  padding: 0 8px 0 2px;
   align-items: center;
   font-size: 12px;
 }
 
+/* A terminal's tab, as a pane's (.container-tab): muted words, the shown one lit over a 1px line, its close button
+   on the one shown and the one pointed at. */
 .term-tab {
+  position: relative;
+  height: 100%;
   border: 0;
   background: none;
   font-size: 12px;
-  padding: 2px 8px;
+  color: var(--pane-tab-muted);
 }
 
+.term-tab:hover,
 .term-tab.active {
-  background: var(--user);
+  color: var(--pane-tab);
+}
+
+.term-tab.active::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 26px;
+  top: calc(50% + 11px);
+  height: 1px;
+  background: var(--pane-tab-line);
 }
 
 .term {
@@ -1287,20 +1302,39 @@ button.small {
 .term-tab {
   display: inline-flex;
   align-items: center;
-  border-radius: 6px;
 }
 
 .term-name,
 .term-close {
   border: 0;
   background: none;
+  color: inherit;
   font-size: 12px;
-  padding: 2px 6px;
+  border-radius: var(--r-sm);
+}
+
+.term-name {
+  height: 100%;
+  padding: 0 4px 0 10px;
 }
 
 .term-close {
-  color: var(--muted);
-  padding: 2px 4px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  margin-right: 2px;
+  opacity: 0;
+}
+
+.term-tab:hover .term-close,
+.term-tab.active .term-close,
+.term-close:focus-visible {
+  opacity: 1;
+}
+
+.term-name:focus-visible {
+  outline-offset: -2px;
+  box-shadow: none;
 }
 
 .editor-status {
@@ -1491,7 +1525,7 @@ body {
 .container-title {
   font-size: 11px;
   font-weight: 400;
-  letter-spacing: 0.02em;
+  color: var(--pane-title);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1500,31 +1534,47 @@ body {
 
 .container-tabs {
   display: flex;
-  gap: 2px;
   min-width: 0;
   overflow-x: auto;
   height: 100%;
+  margin-left: -10px;
 }
 
+/* A pane's tab, as VS Code's panel draws them: no box, muted words that brighten under the pointer, the shown one
+   lit over a 1px line as wide as its words; the words on the header's middle, the whole height the target. */
 .container-tab {
+  position: relative;
+  height: 100%;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--r-sm);
   background: none;
   font-size: 11px;
-  letter-spacing: 0.02em;
   padding: 0 10px;
-  color: var(--muted);
-  border-bottom: 1px solid transparent;
+  color: var(--pane-tab-muted);
   cursor: pointer;
 }
 
-.container-tab:hover {
-  color: var(--text);
+.container-tab::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: calc(50% + 11px);
+  height: 1px;
 }
 
+.container-tab:hover,
 .container-tab.on {
-  color: var(--text);
-  border-bottom-color: var(--activity-border);
+  color: var(--pane-tab);
+}
+
+.container-tab.on::after {
+  background: var(--pane-tab-line);
+}
+
+.container-tab:focus-visible {
+  outline-offset: -2px;
+  box-shadow: none;
 }
 
 .icon-button {
@@ -1807,7 +1857,6 @@ button.quiet:hover:not(:disabled),
 .hit:hover,
 .tab-name:hover,
 .tab-close:hover,
-.term-name:hover,
 .term-close:hover,
 .views button:hover,
 .faces button:hover:not(.on),
@@ -2175,17 +2224,10 @@ code.inline {
 
 .container-title {
   text-transform: uppercase;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  color: var(--muted);
 }
 
 .container-tab {
-  transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
-}
-
-.container-tab.on {
-  border-bottom-width: 2px;
+  transition: color var(--dur-fast) var(--ease);
 }
 
 .icon-button {

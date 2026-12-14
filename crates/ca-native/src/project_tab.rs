@@ -384,7 +384,11 @@ fn tab_view(ui: Ui, send: Send, tab: &Tab) -> floem::AnyView {
             .into_iter()
             .map(|me| section_tab(t, st, id.clone(), section, owner, me)),
     )
-    .style(move |s| s.gap(20.0).width_full().border_bottom(1.0).border_color(t.get().panel_border).margin_bottom(16.0));
+    // The first tab's words at the edge, as the title's above them (a tab has 10 px at either side).
+    .style(|s| s.height_full().margin_left(-10.0));
+    let tabs = container(tabs).style(move |s| {
+        s.height(35.0).width_full().border_bottom(1.0).border_color(t.get().panel_border).margin_bottom(16.0)
+    });
     let body_key = create_memo(move |_| (section.get(), reply.get()));
     let (ui2, send2, id2) = (ui, send.clone(), id.clone());
     let body =
@@ -456,21 +460,10 @@ fn section_tab(
     owner: floem::reactive::Memo<bool>,
     me: Section,
 ) -> impl IntoView {
-    label(move || me.title()).on_click_stop(move |_| put(st.sections, &id, me)).style(move |s| {
-        let c = t.get();
-        let s = s
-            .font_size(13.0)
-            .padding_vert(6.0)
-            .border_bottom(1.0)
-            .cursor(CursorStyle::Pointer)
-            .selectable(false)
-            .apply_if(me == Section::Settings && !owner.get(), |s| s.hide());
-        if shown.get() == me {
-            s.color(c.panel_title).border_color(c.panel_title_border)
-        } else {
-            s.color(c.panel_title_inactive).border_color(floem::peniko::Color::TRANSPARENT).hover(|s| s.color(c.fg))
-        }
-    })
+    let words = label(move || me.title()).style(|s| s.font_size(13.0));
+    let tab = crate::widgets::pane_tab(t, words, move || shown.get() == me, |c| c.editor_bg, true);
+    crate::widgets::pressable(tab, move || put(st.sections, &id, me))
+        .style(move |s| s.apply_if(me == Section::Settings && !owner.get(), |s| s.hide()))
 }
 
 /// The section shown: Arena's words while it is asked or when it did not answer.

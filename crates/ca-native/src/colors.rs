@@ -39,10 +39,34 @@ macro_rules! colors {
                         .or_else(|| hex(if dark { d } else { l }))
                         .unwrap_or(Color::rgb8(0x80, 0x80, 0x80))
                 };
-                Colors { dark, ring: crate::widgets::look::RING, $($field: pick(&[$($id),+], $dark, $light),)+ }
+                let mut c =
+                    Colors { dark, ring: crate::widgets::look::RING, $($field: pick(&[$($id),+], $dark, $light),)+ };
+                high_contrast(theme, &mut c);
+                c
             }
         }
     };
+}
+
+/// VS Code's own defaults for a high contrast theme where they are not a dark or a light theme's: a pane's tabs
+/// in the text's colour, the shown one's line in `contrastBorder` (the panel's `panelTitle.*` ids).
+fn high_contrast(theme: &ca_themes::Theme, c: &mut Colors) {
+    let colors = &theme.json["colors"];
+    if !theme.json["type"].as_str().is_some_and(|t| t.starts_with("hc")) {
+        return;
+    }
+    let named = |id: &str| colors[id].as_str().and_then(hex);
+    if named("panelTitle.activeForeground").is_none() {
+        c.panel_title = c.fg;
+    }
+    if named("panelTitle.inactiveForeground").is_none() {
+        c.panel_title_inactive = c.panel_title;
+    }
+    if named("panelTitle.activeBorder").is_none()
+        && let Some(border) = named("contrastBorder")
+    {
+        c.panel_title_border = border;
+    }
 }
 
 colors! {
@@ -440,5 +464,22 @@ mod tests {
         let json = serde_json::json!({"type": "dark", "colors": {"editor.background": "#1a1030"}});
         let c = Colors::of(&ca_themes::Theme { id: "x".into(), json });
         assert_eq!((c.panel_bg, c.terminal_bg), (Color::rgb8(0x1a, 0x10, 0x30), Color::rgb8(0x1a, 0x10, 0x30)));
+    }
+
+    #[test]
+    fn a_high_contrast_themes_pane_tabs_are_in_its_text_colour_the_shown_one_lined_in_its_border() {
+        let h = |s: &str| hex(s).expect("a hex colour");
+        let json =
+            serde_json::json!({"type": "hcLight", "colors": {"foreground": "#292929", "contrastBorder": "#0F4A85"}});
+        let c = Colors::of(&ca_themes::Theme { id: "x".into(), json });
+        assert_eq!(
+            (c.panel_title, c.panel_title_inactive, c.panel_title_border),
+            (h("#292929"), h("#292929"), h("#0F4A85"))
+        );
+        // A dark theme keeps VS Code's dimmer inactive tab, and a high contrast theme its own named colours.
+        let json = serde_json::json!({"type": "dark", "colors": {"contrastBorder": "#0F4A85"}});
+        assert_eq!(Colors::of(&ca_themes::Theme { id: "x".into(), json }).panel_title_inactive, h("#E7E7E799"));
+        let json = serde_json::json!({"type": "hc", "colors": {"panelTitle.inactiveForeground": "#AAAAAA"}});
+        assert_eq!(Colors::of(&ca_themes::Theme { id: "x".into(), json }).panel_title_inactive, h("#AAAAAA"));
     }
 }

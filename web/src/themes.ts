@@ -57,6 +57,7 @@ function pick(th: Theme, ids: string[], dark: string, light: string): string {
 /** The page's own colours (CSS variables) from a theme's workbench colours. */
 export function cssVars(th: Theme): Record<string, string> {
   const fg = pick(th, ["foreground", "editor.foreground"], "#CCCCCC", "#3B3B3B");
+  const hc = th.type === "hc" || th.type === "hcLight";
   return {
     "--bg": pick(th, ["editor.background"], "#1F1F1F", "#FFFFFF"),
     "--panel": pick(th, ["sideBar.background", "panel.background"], "#181818", "#F8F8F8"),
@@ -84,6 +85,16 @@ export function cssVars(th: Theme): Record<string, string> {
     "--tab-active": pick(th, ["tab.activeBackground", "editor.background"], "#1F1F1F", "#FFFFFF"),
     "--tab-border-top": pick(th, ["tab.activeBorderTop", "focusBorder"], "#0078D4", "#005FB8"),
     "--terminal": pick(th, ["terminal.background", "panel.background"], "#181818", "#F8F8F8"),
+    // A pane's tabs (the panel's TERMINAL, OUTPUT), as VS Code's: muted words, the shown one's lit and underlined;
+    // a high contrast theme's all in its text colour, the shown one's line in its border colour.
+    "--pane-tab": hc ? pick(th, ["panelTitle.activeForeground"], fg, fg) : pick(th, ["panelTitle.activeForeground"], "#E7E7E7", "#424242"),
+    "--pane-tab-muted": hc
+      ? pick(th, ["panelTitle.inactiveForeground", "panelTitle.activeForeground"], fg, fg)
+      : pick(th, ["panelTitle.inactiveForeground"], "#E7E7E799", "#42424275"),
+    "--pane-tab-line": hc
+      ? pick(th, ["panelTitle.activeBorder", "contrastBorder"], fg, fg)
+      : pick(th, ["panelTitle.activeBorder", "panelTitle.activeForeground"], "#E7E7E7", "#424242"),
+    "--pane-title": pick(th, ["sideBarTitle.foreground", "sideBar.foreground", "foreground"], "#BBBBBB", "#6F6F6F"),
   };
 }
 
