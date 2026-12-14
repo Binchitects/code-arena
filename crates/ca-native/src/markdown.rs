@@ -1,8 +1,14 @@
 //! Markdown as an answer is written in it, read into the blocks the Agent view draws: paragraphs, headings, list
-//! items, quotes, fenced code, GitHub's tables and rules, their text with its bold, italic, code and link runs (and
-//! where each link leads). An answer comes a
-//! piece at a time, so every beginning of a text reads well: a fence not closed yet is code to the end, and a mark
-//! not closed yet is the mark itself.
+//! items (task boxes too), quotes and GitHub's callouts (`> [!NOTE]`) with whatever blocks they hold, fenced code,
+//! GitHub's tables and rules (code and tables under a list's item too), notes (`[^1]: …`) and link definitions
+//! (`[a]: https://…`), their text with its bold, italic, struck, code and link runs (and where each link leads). An
+//! answer comes a piece at a time, so every beginning of a text reads well: a fence not closed yet is code to the
+//! end, and a mark not closed yet is the mark itself.
+//!
+//! The blocks stay one flat list, each by its place (what streams, windows, anchors and picks go by): a block inside
+//! a quote or under an item is [`Block::Within`] it. A reference (`[words][label]`, `[label]`, `[^note]`) is kept as
+//! written, with where its marks are ([`Cited`]); it becomes a link only where it is drawn, once the text defines its
+//! label ([`definitions`], [`resolve`]), so a definition written after it changes no block read before.
 
 use std::ops::Range;
 
@@ -13,6 +19,8 @@ pub struct Style {
     pub italic: bool,
     pub code: bool,
     pub link: bool,
+    /// Struck through (`~~…~~`).
+    pub strike: bool,
 }
 
 /// A block's text without its marks, and the runs of it that are not plain (a line break in it is a hard one).
@@ -25,6 +33,53 @@ pub struct Text {
     /// Its pictures (`![alt](src)`): where each one's words are in the text, and its address as
     /// written.
     pub pictures: Vec<(Range<usize>, String)>,
+    /// Its references, as written: links once their labels are defined.
+    pub cited: Vec<Cited>,
+}
+
+/// A reference in a text, its marks as written: `[words][label]`, `[words][]` and `[label]` (`open` is `[` or `![`,
+/// `close` the rest after the words), or a note's `[^label]` (`open` is all of it, `close` empty after it).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Cited {
+    pub open: Range<usize>,
+    pub close: Range<usize>,
+    /// Its label as matched ([`label`]); a note's begins with `^`.
+    pub label: String,
+    pub picture: bool,
+}
+
+/// A callout's kind (`> [!NOTE]` and GitHub's four others).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Callout {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
+impl Callout {
+    fn of(word: &str) -> Option<Callout> {
+        Some(match word.to_ascii_lowercase().as_str() {
+            "note" => Callout::Note,
+            "tip" => Callout::Tip,
+            "important" => Callout::Important,
+            "warning" => Callout::Warning,
+            "caution" => Callout::Caution,
+            _ => return None,
+        })
+    }
+
+    /// Its name, as its title says it when none is written.
+    pub fn name(self) -> &'static str {
+        match self {
+            Callout::Note => "Note",
+            Callout::Tip => "Tip",
+            Callout::Important => "Important",
+            Callout::Warning => "Warning",
+            Callout::Caution => "Caution",
+        }
+    }
 }
 
 /// How a table's column is aligned, as its delimiter row says (`:--`, `:-:`, `--:`).
@@ -43,13 +98,33 @@ pub enum Block {
     /// Its level, from 1.
     Heading(u8, Text),
     /// A list's item: how deep it is nested (from 0), its bullet or number (none: a further paragraph of the item
-    /// before it), its text.
+    /// before it), its task box (`- [ ]`, `- [x]`: whether it is ticked), its text.
     Item {
         depth: u8,
         marker: String,
+        task: Option<bool>,
         text: Text,
     },
-    Quote(Text),
+    /// A block inside quotes (`quote` deep, 0: none) and under a list's item (`list`: the item's depth and one, 0:
+    /// none), in a callout of this kind.
+    Within {
+        quote: u8,
+        callout: Option<Callout>,
+        list: u8,
+        block: Box<Block>,
+    },
+    /// A callout's first line: its kind and its title (empty: its kind's name).
+    Callout(Callout, Text),
+    /// `[label]: address`: where references to the label lead; not drawn.
+    Definition {
+        label: String,
+        to: String,
+    },
+    /// A note (`[^label]: text`), drawn where it is written, numbered as notes are written.
+    Note {
+        label: String,
+        text: Text,
+    },
     /// A fenced block: the language its fence names (lower case, may be none), the file it names after a colon
     /// (```` ```ts:src/app.ts ````, may be none), its lines, and whether its closing fence was written yet.
     Code {
@@ -70,19 +145,104 @@ pub enum Block {
 /// What is being gathered from the lines read so far.
 enum Open {
     Paragraph,
-    Item { depth: u8, marker: String },
+    Item {
+        depth: u8,
+        marker: String,
+        task: Option<bool>,
+    },
+    /// A quote's lines, its marks taken off, read as blocks of their own when it ends.
     Quote,
+    Note {
+        label: String,
+    },
 }
 
-fn close(open: &mut Option<(Open, String)>, out: &mut Vec<Block>) {
+/// How deep quotes are read into their blocks; deeper, a quote is its text.
+const DEEPEST: u8 = 8;
+
+fn close(open: &mut Option<(Open, String)>, out: &mut Vec<Block>, deep: u8) {
     if let Some((kind, raw)) = open.take() {
-        let text = inline(raw.trim_end());
-        out.push(match kind {
-            Open::Paragraph => Block::Paragraph(text),
-            Open::Item { depth, marker } => Block::Item { depth, marker, text },
-            Open::Quote => Block::Quote(text),
+        let block = match kind {
+            Open::Paragraph => Block::Paragraph(inline(raw.trim_end())),
+            Open::Item { depth, marker, task } => Block::Item { depth, marker, task, text: inline(raw.trim_end()) },
+            Open::Note { label } => Block::Note { label, text: inline(raw.trim_end()) },
+            Open::Quote => return quoted(&raw, out, deep),
+        };
+        out.push(block);
+    }
+}
+
+/// A quote's lines read into the blocks it holds, each [`Block::Within`] it: a callout's first line its title.
+fn quoted(raw: &str, out: &mut Vec<Block>, deep: u8) {
+    let first = raw.lines().next().unwrap_or("").trim();
+    let kind = first
+        .strip_prefix("[!")
+        .and_then(|r| r.split_once(']'))
+        .and_then(|(word, title)| Some((Callout::of(word)?, title.trim())));
+    let (callout, body) = match kind {
+        Some((k, title)) => {
+            out.push(Block::Within {
+                quote: 1,
+                callout: Some(k),
+                list: 0,
+                block: Box::new(Block::Callout(k, inline(title))),
+            });
+            (Some(k), raw.split_once('\n').map(|(_, b)| b).unwrap_or(""))
+        }
+        None => (None, raw),
+    };
+    let inner = if deep >= DEEPEST {
+        vec![Block::Paragraph(inline(body.trim()))]
+    } else {
+        read_in(body, Vec::new(), deep + 1).0
+    };
+    for b in inner {
+        out.push(match b {
+            Block::Within { quote, callout: c, list, block } => {
+                Block::Within { quote: quote.saturating_add(1), callout: callout.or(c), list, block }
+            }
+            Block::Paragraph(t) if t.text.is_empty() => continue,
+            b => Block::Within { quote: 1, callout, list: 0, block: Box::new(b) },
         });
     }
+}
+
+/// A block under a list's item `list - 1` deep (0: not under one).
+fn under(block: Block, list: u8) -> Block {
+    if list == 0 { block } else { Block::Within { quote: 0, callout: None, list, block: Box::new(block) } }
+}
+
+/// Which item a block indented so far is under, from the lists open: its depth and one (0: none).
+fn nest(levels: &[usize], indent: usize) -> u8 {
+    if indent < 2 { 0 } else { levels.iter().filter(|l| **l < indent).count().min(9) as u8 }
+}
+
+/// A label as references match it: in small letters, its spaces run together.
+pub fn label(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// A definition line (`[label]: address "title"`, `[^label]: text`): its label as written and what follows.
+fn definition(rest: &str) -> Option<(&str, &str)> {
+    let inner = rest.strip_prefix('[')?;
+    let end = inner.find("]:")?;
+    let label = &inner[..end];
+    if label.trim().is_empty() || label.contains(['[', ']']) || label.len() > 200 {
+        return None;
+    }
+    Some((label, inner[end + 2..].trim()))
+}
+
+/// A list item's text with its task box taken off: whether it is ticked, and the text after it.
+fn task(text: &str) -> (Option<bool>, &str) {
+    for (mark, ticked) in [("[ ]", false), ("[x]", true), ("[X]", true)] {
+        if let Some(rest) = text.strip_prefix(mark)
+            && (rest.is_empty() || rest.starts_with([' ', '\t']))
+        {
+            return (Some(ticked), rest.trim_start());
+        }
+    }
+    (None, text)
 }
 
 /// How many times `c` is repeated from `at`.
@@ -222,6 +382,11 @@ thread_local! {
 /// gathered there (no paragraph, item or quote open) and the line before it was read without looking at its line,
 /// or its line is whole (a line break after it): then the text after it cannot change the blocks before it.
 fn read(src: &str, levels: Vec<usize>) -> (Vec<Block>, Option<Settled>) {
+    read_in(src, levels, 0)
+}
+
+/// [`read`], `deep` quotes in.
+fn read_in(src: &str, levels: Vec<usize>, deep: u8) -> (Vec<Block>, Option<Settled>) {
     #[cfg(test)]
     READ.with(|r| r.set(r.get() + src.len()));
     let mut out = Vec::new();
@@ -242,18 +407,26 @@ fn read(src: &str, levels: Vec<usize>) -> (Vec<Block>, Option<Settled>) {
         let rest = line.trim_start();
         let indent = line[..line.len() - rest.len()].bytes().map(|c| if c == b'\t' { 4 } else { 1 }).sum::<usize>();
         if rest.is_empty() {
-            close(&mut open, &mut out);
+            close(&mut open, &mut out, deep);
             continue;
         }
-        // A table: a row of cells and, under it, its delimiter row with as many.
-        let maybe_table = rest.contains('|') && !matches!(open, Some((Open::Quote | Open::Item { .. }, _)));
+        // A table: a row of cells and, under it, its delimiter row with as many. Under a list's item too, indented.
+        let list = nest(&levels, indent);
+        let maybe_table = rest.contains('|')
+            && match open {
+                Some((Open::Quote, _)) => false,
+                Some((Open::Item { .. }, _)) => list > 0,
+                _ => true,
+            };
         looked |= maybe_table;
         if maybe_table
             && let Some(align) = lines.clone().next().and_then(delimiter)
             && cells(rest).len() == align.len()
         {
-            close(&mut open, &mut out);
-            levels.clear();
+            close(&mut open, &mut out, deep);
+            if list == 0 {
+                levels.clear();
+            }
             lines.next();
             let head = row(rest, align.len());
             let mut rows = Vec::new();
@@ -264,11 +437,11 @@ fn read(src: &str, levels: Vec<usize>) -> (Vec<Block>, Option<Settled>) {
                 rows.push(row(next, align.len()));
                 lines.next();
             }
-            out.push(Block::Table { head, align, rows });
+            out.push(under(Block::Table { head, align, rows }, list));
             continue;
         }
         if let Some((c, n, lang, name)) = fence(rest) {
-            close(&mut open, &mut out);
+            close(&mut open, &mut out, deep);
             if indent == 0 {
                 levels.clear();
             }
@@ -285,11 +458,11 @@ fn read(src: &str, levels: Vec<usize>) -> (Vec<Block>, Option<Settled>) {
                 text.push('\n');
             }
             text.pop();
-            out.push(Block::Code { lang, name, text, closed });
+            out.push(under(Block::Code { lang, name, text, closed }, list));
             continue;
         }
         if let Some((level, text)) = heading(rest) {
-            close(&mut open, &mut out);
+            close(&mut open, &mut out, deep);
             levels.clear();
             out.push(Block::Heading(level, inline(text)));
             continue;
@@ -304,31 +477,49 @@ fn read(src: &str, levels: Vec<usize>) -> (Vec<Block>, Option<Settled>) {
             }
         }
         if rule(rest) {
-            close(&mut open, &mut out);
+            close(&mut open, &mut out, deep);
             levels.clear();
             out.push(Block::Rule);
             continue;
         }
         if let Some(quoted) = rest.strip_prefix('>') {
-            let quoted = quoted.strip_prefix(' ').unwrap_or(quoted).trim_end();
+            let quoted = quoted.strip_prefix(' ').unwrap_or(quoted);
             match &mut open {
                 Some((Open::Quote, raw)) => {
-                    raw.push(if quoted.is_empty() || raw.ends_with('\n') { '\n' } else { ' ' });
+                    raw.push('\n');
                     raw.push_str(quoted);
                 }
                 _ => {
-                    close(&mut open, &mut out);
+                    close(&mut open, &mut out, deep);
                     levels.clear();
                     open = Some((Open::Quote, quoted.to_string()));
                 }
             }
             continue;
         }
+        // A link's definition or a note, where no paragraph goes on.
+        if matches!(open, None | Some((Open::Note { .. }, _)))
+            && let Some((name, after)) = definition(rest)
+        {
+            if let Some(note) = name.strip_prefix('^') {
+                close(&mut open, &mut out, deep);
+                levels.clear();
+                open = Some((Open::Note { label: format!("^{}", label(note)) }, after.to_string()));
+                continue;
+            }
+            let to = target(after);
+            if !to.is_empty() {
+                close(&mut open, &mut out, deep);
+                levels.clear();
+                out.push(Block::Definition { label: label(name), to });
+                continue;
+            }
+        }
         if let Some((marker, number, text)) = item(rest)
             // Only a list that begins at 1 breaks into a paragraph ("... in\n1984. Then").
             && !(matches!(open, Some((Open::Paragraph, _))) && number.is_some_and(|n| n != 1))
         {
-            close(&mut open, &mut out);
+            close(&mut open, &mut out, deep);
             while levels.last().is_some_and(|l| *l > indent) {
                 levels.pop();
             }
@@ -336,10 +527,21 @@ fn read(src: &str, levels: Vec<usize>) -> (Vec<Block>, Option<Settled>) {
                 levels.push(indent);
             }
             let depth = (levels.len() - 1).min(8) as u8;
-            open = Some((Open::Item { depth, marker }, text.to_string()));
+            let (task, text) = task(text);
+            open = Some((Open::Item { depth, marker, task }, text.to_string()));
             continue;
         }
+        // A quote whose last line was marked empty ends at a line with no mark.
+        if matches!(&open, Some((Open::Quote, raw)) if raw.ends_with('\n') || raw.lines().last().is_none_or(|l| l.trim().is_empty()))
+        {
+            close(&mut open, &mut out, deep);
+        }
         match &mut open {
+            Some((Open::Quote, raw)) => {
+                // A line with no mark goes on the quote's paragraph.
+                raw.push('\n');
+                raw.push_str(rest);
+            }
             Some((kind, raw)) => {
                 // Two spaces or a backslash at a line's end break the line; a table's rows stay rows.
                 let hard = raw.ends_with("  ") || raw.ends_with('\\');
@@ -351,7 +553,7 @@ fn read(src: &str, levels: Vec<usize>) -> (Vec<Block>, Option<Settled>) {
             }
             None if !levels.is_empty() && indent >= 2 => {
                 let depth = (levels.len() - 1).min(8) as u8;
-                open = Some((Open::Item { depth, marker: String::new() }, rest.to_string()));
+                open = Some((Open::Item { depth, marker: String::new(), task: None }, rest.to_string()));
             }
             None => {
                 levels.clear();
@@ -359,7 +561,7 @@ fn read(src: &str, levels: Vec<usize>) -> (Vec<Block>, Option<Settled>) {
             }
         }
     }
-    close(&mut open, &mut out);
+    close(&mut open, &mut out, deep);
     (out, settled)
 }
 
@@ -411,8 +613,12 @@ pub const CELL: usize = 150;
 /// eight times what 1 KB of paragraphs does.
 pub fn weight(b: &Block) -> usize {
     match b {
-        Block::Paragraph(t) | Block::Heading(_, t) | Block::Quote(t) => BLOCK + t.text.len(),
+        Block::Paragraph(t) | Block::Heading(_, t) | Block::Callout(_, t) | Block::Note { text: t, .. } => {
+            BLOCK + t.text.len()
+        }
         Block::Item { text, .. } => BLOCK + ITEM + text.text.len(),
+        Block::Within { block, .. } => weight(block),
+        Block::Definition { to, .. } => ITEM + to.len(),
         Block::Code { text, .. } => CODE + text.len() + LINE * text.lines().count(),
         Block::Table { head, rows, .. } => {
             let cells = head.iter().chain(rows.iter().flatten());
@@ -546,10 +752,10 @@ fn closer(b: &[u8], from: usize, c: u8, n: usize) -> Option<usize> {
     None
 }
 
-/// A link's parts, `[` being at `at`: where its text ends, and where the whole of it ends.
-fn link(b: &[u8], at: usize) -> Option<(usize, usize)> {
+/// Where the `]` that closes the `[` at `at` is (code spans and escapes passed over, brackets inside paired).
+fn bracket_end(b: &[u8], at: usize) -> Option<usize> {
     let (mut j, mut depth) = (at + 1, 0usize);
-    let text_end = loop {
+    loop {
         match *b.get(j)? {
             b'\\' => j += 1,
             b'`' => {
@@ -557,12 +763,17 @@ fn link(b: &[u8], at: usize) -> Option<(usize, usize)> {
                 j = closing_ticks(b, j + m, m).map(|e| e + m).unwrap_or(j + m) - 1;
             }
             b'[' => depth += 1,
-            b']' if depth == 0 => break j,
+            b']' if depth == 0 => return Some(j),
             b']' => depth -= 1,
             _ => {}
         }
         j += 1;
-    };
+    }
+}
+
+/// A link's parts, `[` being at `at`: where its text ends, and where the whole of it ends.
+fn link(b: &[u8], at: usize) -> Option<(usize, usize)> {
+    let text_end = bracket_end(b, at)?;
     if b.get(text_end + 1) != Some(&b'(') {
         return None;
     }
@@ -586,6 +797,55 @@ fn target(inner: &str) -> String {
         return rest.split('>').next().unwrap_or("").to_string();
     }
     inner.split_whitespace().next().unwrap_or("").to_string()
+}
+
+/// A reference's parts, `[` being at `at` (no link's parentheses after it): where its words end, where it ends, its
+/// label, and whether it is a note's (`[^label]`).
+fn reference(s: &str, at: usize) -> Option<(usize, usize, String, bool)> {
+    let b = s.as_bytes();
+    let text_end = bracket_end(b, at)?;
+    let words = &s[at + 1..text_end];
+    if words.trim().is_empty() || words.contains('\n') || words.len() > 400 {
+        return None;
+    }
+    if let Some(note) = words.strip_prefix('^') {
+        let plain = !note.is_empty() && !note.contains(|c: char| c.is_whitespace() || c == '[' || c == ']');
+        return plain.then(|| (text_end, text_end + 1, format!("^{}", label(note)), true));
+    }
+    if b.get(text_end + 1) == Some(&b'[') {
+        let close = s[text_end + 2..].find(|c: char| matches!(c, ']' | '[' | '\n')).map(|n| text_end + 2 + n)?;
+        if b[close] != b']' {
+            return None;
+        }
+        let named = &s[text_end + 2..close];
+        let name = if named.trim().is_empty() { words } else { named };
+        return Some((text_end, close + 1, label(name), false));
+    }
+    Some((text_end, text_end + 1, label(words), false))
+}
+
+/// Where the run of `n` tildes that closes a struck run is, looked for from `from` (code spans and escapes passed
+/// over): one with a letter before it.
+fn tildes_end(b: &[u8], from: usize, n: usize) -> Option<usize> {
+    let mut j = from;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 2,
+            b'`' => {
+                let m = run(b, j, b'`');
+                j = closing_ticks(b, j + m, m).map(|e| e + m).unwrap_or(j + m);
+            }
+            b'~' => {
+                let m = run(b, j, b'~');
+                if m == n && j > from && !b[j - 1].is_ascii_whitespace() {
+                    return Some(j);
+                }
+                j += m;
+            }
+            _ => j += 1,
+        }
+    }
+    None
 }
 
 /// Where an address written bare ends: at a space, less the punctuation that closes the sentence around it.
@@ -638,6 +898,18 @@ fn walk(s: &str, style: Style, out: &mut Text) {
                     None => i += all,
                 }
             }
+            b'~' => {
+                let n = run(b, i, b'~');
+                let opens = n <= 2 && b.get(i + n).is_some_and(|x| !x.is_ascii_whitespace());
+                match tildes_end(b, i + n, n).filter(|_| opens) {
+                    Some(end) => {
+                        push(out, &s[plain..i], style);
+                        walk(&s[i + n..end], Style { strike: true, ..style }, out);
+                        taken = Some(end + n);
+                    }
+                    None => i += n,
+                }
+            }
             b'[' | b'!' => {
                 let at = if b[i] == b'!' { i + 1 } else { i };
                 match if b.get(at) == Some(&b'[') { link(b, at) } else { None } {
@@ -659,7 +931,33 @@ fn walk(s: &str, style: Style, out: &mut Text) {
                         }
                         taken = Some(end);
                     }
-                    None => i += 1,
+                    // A reference: kept as written, with where its marks are.
+                    None => match if b.get(at) == Some(&b'[') { reference(s, at) } else { None } {
+                        Some((text_end, end, label, note)) => {
+                            push(out, &s[plain..i], style);
+                            let from = out.text.len();
+                            if note {
+                                push(out, &s[i..end], style);
+                                let all = from..out.text.len();
+                                out.cited.push(Cited {
+                                    open: all,
+                                    close: out.text.len()..out.text.len(),
+                                    label,
+                                    picture: false,
+                                });
+                            } else {
+                                push(out, &s[i..at + 1], style);
+                                let open = from..out.text.len();
+                                walk(&s[at + 1..text_end], style, out);
+                                let after = out.text.len();
+                                push(out, &s[text_end..end], style);
+                                let close = after..out.text.len();
+                                out.cited.push(Cited { open, close, label, picture: b[i] == b'!' });
+                            }
+                            taken = Some(end);
+                        }
+                        None => i += 1,
+                    },
                 }
             }
             b'<' => {
@@ -700,6 +998,100 @@ fn walk(s: &str, style: Style, out: &mut Text) {
     push(out, &s[plain.min(s.len())..], style);
 }
 
+/// What a text's references can lead to: its links' definitions by label, and its notes' numbers (in the order they
+/// are written) by label (`^…`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Definitions {
+    pub links: std::collections::HashMap<String, String>,
+    pub notes: std::collections::HashMap<String, usize>,
+}
+
+/// The definitions among a text's blocks (in quotes too). The first of a label is its own.
+pub fn definitions(blocks: &[std::rc::Rc<Block>]) -> Definitions {
+    fn add(b: &Block, d: &mut Definitions) {
+        match b {
+            Block::Definition { label, to } => {
+                d.links.entry(label.clone()).or_insert_with(|| to.clone());
+            }
+            Block::Note { label, .. } => {
+                let n = d.notes.len() + 1;
+                d.notes.entry(label.clone()).or_insert(n);
+            }
+            Block::Within { block, .. } => add(block, d),
+            _ => {}
+        }
+    }
+    let mut d = Definitions::default();
+    for b in blocks {
+        add(b, &mut d);
+    }
+    d
+}
+
+/// Every place in `t` after `at` moved as `cut` bytes there become `put` (a place in what is cut goes to `at`).
+fn shift(t: &mut Text, at: usize, cut: usize, put: usize) {
+    let moved = |p: usize| {
+        if p <= at {
+            p
+        } else if p >= at + cut {
+            p - cut + put
+        } else {
+            at
+        }
+    };
+    let r = |x: &mut Range<usize>| *x = moved(x.start)..moved(x.end);
+    t.spans.iter_mut().for_each(|(x, _)| r(x));
+    t.links.iter_mut().for_each(|(x, _)| r(x));
+    t.pictures.iter_mut().for_each(|(x, _)| r(x));
+    t.cited.iter_mut().for_each(|c| {
+        r(&mut c.open);
+        r(&mut c.close);
+    });
+}
+
+/// `range` of the text replaced by `with`, in style `style` (none: as its neighbours), every run after it moved.
+fn replace(t: &mut Text, range: Range<usize>, with: &str, style: Option<Style>) {
+    shift(t, range.start, range.len(), with.len());
+    t.text.replace_range(range.clone(), with);
+    t.spans.retain(|(x, _)| !x.is_empty());
+    if let Some(style) = style {
+        let put = range.start..range.start + with.len();
+        t.spans.retain(|(x, _)| x.end <= put.start || x.start >= put.end);
+        t.spans.push((put, style));
+        t.spans.sort_by_key(|(x, _)| x.start);
+    }
+}
+
+/// A text with its references to what is defined drawn as links (their marks taken out, a note's as its number),
+/// the others as written.
+pub fn resolve(t: &Text, defs: &Definitions) -> Text {
+    let mut out = t.clone();
+    out.cited.clear();
+    // The last first: what comes before it keeps its place.
+    for c in t.cited.iter().rev() {
+        if let Some(n) = defs.notes.get(&c.label) {
+            let note = format!("[{n}]");
+            let at = c.open.start;
+            replace(&mut out, c.open.clone(), &note, Some(Style { link: true, ..Style::default() }));
+            out.links.push((at..at + note.len(), format!("#fn-{}", &c.label[1..])));
+        } else if let Some(to) = defs.links.get(&c.label) {
+            replace(&mut out, c.close.clone(), "", None);
+            replace(&mut out, c.open.clone(), "", None);
+            let words = c.open.start..c.close.start - c.open.len();
+            if words.is_empty() {
+                continue;
+            }
+            if c.picture {
+                out.pictures.push((words.clone(), to.clone()));
+            }
+            out.links.push((words, to.clone()));
+        }
+    }
+    out.links.sort_by_key(|(r, _)| r.start);
+    out.pictures.sort_by_key(|(r, _)| r.start);
+    out
+}
+
 /// What it adds to the window's registries, once at start.
 pub fn register(_ui: crate::state::Ui, _send: &crate::state::Send) {}
 
@@ -716,10 +1108,16 @@ mod tests {
         t.spans.iter().map(|(r, s)| (&t.text[r.clone()], *s)).collect()
     }
 
-    const BOLD: Style = Style { bold: true, italic: false, code: false, link: false };
-    const ITALIC: Style = Style { bold: false, italic: true, code: false, link: false };
-    const CODE: Style = Style { bold: false, italic: false, code: true, link: false };
-    const LINK: Style = Style { bold: false, italic: false, code: false, link: true };
+    const BOLD: Style = Style { bold: true, italic: false, code: false, link: false, strike: false };
+    const ITALIC: Style = Style { bold: false, italic: true, code: false, link: false, strike: false };
+    const CODE: Style = Style { bold: false, italic: false, code: true, link: false, strike: false };
+    const LINK: Style = Style { bold: false, italic: false, code: false, link: true, strike: false };
+    const STRUCK: Style = Style { bold: false, italic: false, code: false, link: false, strike: true };
+
+    /// A block in a quote.
+    fn quoted(b: Block) -> Block {
+        Block::Within { quote: 1, callout: None, list: 0, block: Box::new(b) }
+    }
 
     #[test]
     fn a_table_is_read_with_its_alignments_and_rows_of_as_many_cells() {
@@ -828,7 +1226,7 @@ mod tests {
                 Block::Heading(2, inline("Second")),
                 Block::Heading(1, inline("Text")),
                 Block::Rule,
-                Block::Quote(inline("quoted more")),
+                quoted(Block::Paragraph(inline("quoted more"))),
             ]
         );
         assert_eq!(parse("a  \nb\n| x |\n| y |")[0], Block::Paragraph(inline("a\nb\n| x |\n| y |")));
@@ -837,7 +1235,8 @@ mod tests {
 
     #[test]
     fn lists_keep_their_depth_and_their_numbers() {
-        let it = |depth, marker: &str, text| Block::Item { depth, marker: marker.into(), text: inline(text) };
+        let it =
+            |depth, marker: &str, text| Block::Item { depth, marker: marker.into(), task: None, text: inline(text) };
         let blocks = parse(
             "- one\n  continued\n- two\n  - inner\n    1. first\n    2. second\n- three\n\n  More of three.\n\nAfter.",
         );
@@ -892,7 +1291,10 @@ mod tests {
         // Under a list's item, its indent is the fence's, not the code's.
         assert_eq!(
             parse("- so:\n  ```py\n  if x:\n      y()\n  ```")[1],
-            Block::Code { lang: "py".into(), name: String::new(), text: "if x:\n    y()".into(), closed: true }
+            under(
+                Block::Code { lang: "py".into(), name: String::new(), text: "if x:\n    y()".into(), closed: true },
+                1
+            )
         );
     }
 
@@ -902,22 +1304,22 @@ mod tests {
         let whole: String = parse(all)
             .iter()
             .map(|b| match b {
-                Block::Paragraph(t) | Block::Heading(_, t) | Block::Quote(t) | Block::Item { text: t, .. } => {
-                    t.text.clone()
-                }
+                Block::Paragraph(t) | Block::Heading(_, t) | Block::Item { text: t, .. } => t.text.clone(),
+                Block::Within { block, .. } => match &**block {
+                    Block::Paragraph(t) => t.text.clone(),
+                    _ => String::new(),
+                },
                 Block::Code { text, .. } => text.clone(),
                 Block::Table { head, rows, .. } => {
                     head.iter().chain(rows.iter().flatten()).map(|c| c.text.as_str()).collect::<String>()
                 }
-                Block::Rule => String::new(),
+                _ => String::new(),
             })
             .collect();
         assert!(whole.contains("größer") && whole.contains("太字") && whole.contains("héllo"));
         for end in (0..=all.len()).filter(|n| all.is_char_boundary(*n)) {
             for block in parse(&all[..end]) {
-                if let Block::Paragraph(t) | Block::Heading(_, t) | Block::Quote(t) | Block::Item { text: t, .. } =
-                    block
-                {
+                if let Block::Paragraph(t) | Block::Heading(_, t) | Block::Item { text: t, .. } = block {
                     for (r, _) in &t.spans {
                         assert!(t.text.get(r.clone()).is_some(), "a run within its text, at letters' bounds");
                     }
@@ -936,7 +1338,121 @@ mod tests {
         "```rust\nfn main() {}\n\n# not a heading\n```\n\n~~~\nopen fence to the end\n\n- not a list",
         "> quoted\n> more\n>\n> after a break\n\nplain\r\nwith CRLF\r\n\r\n* star\r\n\r\n  ```\r\n  code\r\n  ```\r\n",
         "Ünïcødé **größer** 太字 `héllo`\n\n\t- tabbed item\n\n  - in\n\n|a|b|\n|-|-|",
+        "> [!WARNING] Mind\n> it **now**\n>\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n>\n> ```sh\n> rm x\n> ```\n> > deeper\nlazy\n\nout",
+        "- [ ] todo ~~old~~ ~new~\n- [x] done\n  | k | v |\n  |---|---|\n  | a | b |\n\n  ```\n  in item\n  ```\n- after",
+        "See [the docs][d] and [Docs] and [^1], a[i][j].\n\n[d]: https://x.dev/a \"T\"\n[docs]: <b.md>\n[^1]: A note\ngoing on.\n[^2]: Two\n\nend",
     ];
+
+    #[test]
+    fn task_boxes_and_struck_words_are_read() {
+        let blocks = parse("- [ ] todo\n- [x] done\n- [X]\n- [ ]not a box\n1. [x] numbered");
+        let tasks: Vec<(Option<bool>, &str)> = blocks
+            .iter()
+            .map(|b| match b {
+                Block::Item { task, text, .. } => (*task, text.text.as_str()),
+                _ => panic!("{b:?}"),
+            })
+            .collect();
+        assert_eq!(
+            tasks,
+            [
+                (Some(false), "todo"),
+                (Some(true), "done"),
+                (Some(true), ""),
+                (None, "[ ]not a box"),
+                (Some(true), "numbered")
+            ]
+        );
+        let t = inline("~~gone~~ and ~one~ but ~ not ~ and ~~~three~~~ and `~~code~~` and ~~open");
+        assert_eq!(t.text, "gone and one but ~ not ~ and ~~~three~~~ and ~~code~~ and ~~open");
+        assert_eq!(runs(&t)[..2], [("gone", STRUCK), ("one", STRUCK)]);
+        let t = inline("~~**bold** gone~~");
+        assert_eq!(runs(&t)[0], ("bold", Style { bold: true, strike: true, ..Style::default() }));
+    }
+
+    #[test]
+    fn a_quote_holds_blocks_and_a_callout_its_title() {
+        let blocks = parse(
+            "> [!NOTE]\n> Read **this**.\n>\n> - one\n> - two\n>\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n>\n> ```rs\n> fn a() {}\n> ```\n\nAfter.",
+        );
+        let within = |b: &Block| match b {
+            Block::Within { quote, callout, list, block } => (*quote, *callout, *list, (**block).clone()),
+            b => panic!("{b:?}"),
+        };
+        let note = Some(Callout::Note);
+        assert_eq!(within(&blocks[0]), (1, note, 0, Block::Callout(Callout::Note, inline(""))));
+        assert_eq!(within(&blocks[1]), (1, note, 0, Block::Paragraph(inline("Read **this**."))));
+        assert!(matches!(within(&blocks[2]).3, Block::Item { depth: 0, .. }));
+        assert!(matches!(within(&blocks[4]).3, Block::Table { ref rows, .. } if rows.len() == 1));
+        assert!(matches!(within(&blocks[5]).3, Block::Code { ref lang, closed: true, .. } if lang == "rs"));
+        assert_eq!(blocks[6], Block::Paragraph(inline("After.")));
+        // A title of its own, a kind in any case; a kind not GitHub's is a quote's words.
+        assert_eq!(within(&parse("> [!tip] Faster\n> go")[0]).3, Block::Callout(Callout::Tip, inline("Faster")));
+        assert_eq!(within(&parse("> [!NOPE]\n> go")[0]).3, Block::Paragraph(inline("[!NOPE] go")));
+        // Quotes in quotes, as deep as they go; a line with no mark goes on its paragraph, not after a marked empty one.
+        let deep = parse("> a\n> > b\n> > > c\nlazy");
+        assert_eq!(within(&deep[1]).0, 2);
+        assert_eq!(within(&deep[2]), (3, None, 0, Block::Paragraph(inline("c lazy"))));
+        assert_eq!(parse("> a\n>\nnot quoted")[1], Block::Paragraph(inline("not quoted")));
+        let hundred = format!("{} end", ">".repeat(100));
+        assert!(matches!(parse(&hundred)[..], [Block::Within { quote: 9, .. }]), "{:?}", parse(&hundred));
+    }
+
+    #[test]
+    fn code_and_tables_under_a_lists_item_are_its() {
+        let blocks = parse(
+            "- a\n  | k | v |\n  |---|---|\n  | 1 | 2 |\n- b\n  - c\n\n    ```\n    x\n    ```\n\n| top | t |\n|---|---|",
+        );
+        assert!(
+            matches!(&blocks[1], Block::Within { quote: 0, list: 1, block, .. } if matches!(**block, Block::Table { .. }))
+        );
+        assert!(matches!(&blocks[4], Block::Within { list: 2, block, .. } if matches!(**block, Block::Code { .. })));
+        assert!(matches!(&blocks[5], Block::Table { .. }), "{:?}", blocks[5]);
+    }
+
+    fn defs_of(src: &str) -> Definitions {
+        definitions(&parse(src).into_iter().map(std::rc::Rc::new).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn references_lead_where_their_labels_are_defined_and_are_words_as_written_until_then() {
+        let src = "See [the *docs*][D] and [Docs][], [docs], ![logo][pic] and a[i][j].\n\n[d]: https://x.dev/a \"T\"\n[DOCS]:  <b c.md>\n[pic]: logo.png";
+        let blocks = parse(src);
+        assert_eq!(blocks.len(), 4, "{blocks:?}");
+        assert_eq!(blocks[1], Block::Definition { label: "d".into(), to: "https://x.dev/a".into() });
+        assert_eq!(blocks[2], Block::Definition { label: "docs".into(), to: "b c.md".into() });
+        let Block::Paragraph(t) = &blocks[0] else { panic!() };
+        assert_eq!(t.text, "See [the docs][D] and [Docs][], [docs], ![logo][pic] and a[i][j].");
+        let shown = resolve(t, &defs_of(src));
+        assert_eq!(shown.text, "See the docs and Docs, docs, logo and a[i][j].");
+        let links: Vec<(&str, &str)> =
+            shown.links.iter().map(|(r, to)| (&shown.text[r.clone()], to.as_str())).collect();
+        assert_eq!(
+            links,
+            [("the docs", "https://x.dev/a"), ("Docs", "b c.md"), ("docs", "b c.md"), ("logo", "logo.png")]
+        );
+        assert_eq!(shown.pictures, [(29..33, "logo.png".to_string())]);
+        assert!(runs(&shown).contains(&("docs", ITALIC)), "{:?}", runs(&shown));
+        // Nothing defined: as written.
+        assert_eq!(resolve(t, &Definitions::default()).text, t.text);
+        // A definition does not break into a paragraph.
+        assert!(matches!(parse("words\n[a]: b")[..], [Block::Paragraph(_)]));
+    }
+
+    #[test]
+    fn notes_are_numbered_as_written_and_their_references_show_the_number() {
+        let src = "Said[^b] and[^a], not[^c].\n\n[^a]: First\ngoing on.\n[^b]: Second";
+        let blocks = parse(src);
+        assert_eq!(blocks[1], Block::Note { label: "^a".into(), text: inline("First going on.") });
+        assert_eq!(blocks[2], Block::Note { label: "^b".into(), text: inline("Second") });
+        let defs = defs_of(src);
+        assert_eq!((defs.notes["^a"], defs.notes["^b"]), (1, 2));
+        let Block::Paragraph(t) = &blocks[0] else { panic!() };
+        let shown = resolve(t, &defs);
+        assert_eq!(shown.text, "Said[2] and[1], not[^c].");
+        assert_eq!(shown.links, [(4..7, "#fn-b".to_string()), (11..14, "#fn-a".to_string())]);
+        assert_eq!(runs(&shown), [("[2]", LINK), ("[1]", LINK)]);
+    }
 
     #[test]
     fn a_text_read_as_it_streams_reads_as_the_whole_text_does_at_every_point() {

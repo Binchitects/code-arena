@@ -122,7 +122,7 @@ pub fn list_rtl(blocks: &[Rc<Block>], n: usize) -> bool {
     // words.
     fn item(b: &Block) -> Option<(u8, Option<bool>, &str)> {
         match b {
-            Block::Item { depth, marker, text } => {
+            Block::Item { depth, marker, text, .. } => {
                 let kind = (!marker.is_empty()).then(|| marker.starts_with(|c: char| c.is_ascii_digit()));
                 Some((*depth, kind, text.text.as_str()))
             }
@@ -199,7 +199,12 @@ mod tests {
     #[test]
     fn a_list_goes_the_way_of_its_first_item() {
         let item = |depth: u8, marker: &str, words: &str| {
-            Rc::new(Block::Item { depth, marker: marker.into(), text: Text { text: words.into(), ..Text::default() } })
+            Rc::new(Block::Item {
+                depth,
+                marker: marker.into(),
+                task: None,
+                text: Text { text: words.into(), ..Text::default() },
+            })
         };
         let para = |words: &str| Rc::new(Block::Paragraph(Text { text: words.into(), ..Text::default() }));
         let blocks = vec![

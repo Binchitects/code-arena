@@ -692,9 +692,17 @@ mod tests {
         assert!(md.starts_with("#### Its parts"));
         // Every block is one the answers' renderer draws: the quote, the headings, the steps and the table.
         let blocks = crate::markdown::parse(&markdown(git, None, |_, s| s.to_string()));
-        let crate::markdown::Block::Quote(quote) = &blocks[0] else { panic!("{:?}", blocks[0]) };
-        assert!(quote.text.starts_with("This part: Source control\n\nThe folder's git"), "{}", quote.text);
-        let crate::markdown::Block::Paragraph(first) = &blocks[2] else { panic!("{:?}", blocks[2]) };
+        let quoted = |n: usize| match &blocks[n] {
+            crate::markdown::Block::Within { quote: 1, block, .. } => match &**block {
+                crate::markdown::Block::Paragraph(t) => t.text.clone(),
+                b => panic!("{b:?}"),
+            },
+            b => panic!("{b:?}"),
+        };
+        assert_eq!(quoted(0), "This part: Source control");
+        assert!(quoted(1).starts_with("The folder's git"), "{}", quoted(1));
+        let at = blocks.iter().position(|b| !matches!(b, crate::markdown::Block::Within { .. })).expect("after");
+        let crate::markdown::Block::Paragraph(first) = &blocks[at + 1] else { panic!("{:?}", blocks[at + 1]) };
         assert!(first.text.starts_with("Automation\nWhat runs on its own."), "{}", first.text);
         assert!(
             blocks.iter().any(|b| matches!(b, crate::markdown::Block::Table { rows, .. } if rows.len() == KEYS.len()))
