@@ -1751,6 +1751,13 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let memory_said = std::sync::Mutex::new(Vec::new());
     let say = |s| memory_said.lock().map(|mut v| v.push(s)).unwrap_or(());
     let remember = memory.start(&say);
+    // The MCP servers connect beside these two, so that a slow one is not waited for after them. A server with the
+    // name of a tool of Code Arena's own is refused before it is started.
+    let chat_scope = crate::servers::LateScope::default();
+    let own_names = own_tool_names(app, ws.root(), &memory);
+    let (configured, server_notes) = crate::servers::configured(app, &own_names, chat_scope.clone());
+    let servers: crate::servers::Servers = Arc::new(configured);
+    let connecting = crate::servers::connect(&servers);
     let (account, block) = tokio::join!(asked, remember);
     if app.edition() == ca_settings::Edition::Managed
         && account.providers == Some(false)
@@ -1785,6 +1792,9 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     let notices: Notices = Arc::new(Mutex::new(Vec::new()));
     refresh_arena_skills(app, &notices);
     let sync = start_sync(app, &store, &session, &folder, &model, &notices, ca_memory::keys::project_key(ws.root()));
+    if let Some(s) = &sync {
+        let _ = chat_scope.set(s.scope());
+    }
 
     let thinking =
         Thinking::parse(&o.thinking.clone().or_else(|| app.settings.string(&schema::THINKING)).unwrap_or_default());
@@ -1986,14 +1996,13 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     agent.tools.extend(crate::automation::tools(app));
     // The MCP servers: those that answer within a few seconds now, the others when they do.
     let local: Vec<String> = agent.tools.iter().chain(agent.deferred.iter()).map(|t| t.def().name).collect();
-    let (configured, notes) = crate::servers::configured(app, &local, sync.as_ref().map(|s| s.scope()));
-    for n in notes {
+    debug_assert!(local.iter().all(|n| own_names.contains(n)), "a tool of Code Arena's own is not in own_tool_names");
+    for n in server_notes {
         ui.say(&ui.yellow(&n));
     }
-    for s in configured.iter().filter(|s| s.trusted) {
+    for s in servers.iter().filter(|s| s.trusted) {
         agent.policy.rules.trust(&format!("mcp__{}__*", s.name));
     }
-    let servers: crate::servers::Servers = Arc::new(configured);
     let wait = if o.interactive { app.settings.integer(&schema::SERVER_WAIT).max(0) as u64 } else { 25 };
     let on_demand = app.settings.integer(&schema::TOOL_CHARS).max(0) as usize;
     // In a small window every server's tools are listed, and its note keeps to its share of the window.
@@ -2011,8 +2020,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
             keep: Arc::new(move |text| store.lock().ok()?.keep_result(&id, text).ok()),
         }
     });
-    let (joined, later) =
-        crate::servers::start(servers.clone(), local, Duration::from_secs(wait), on_demand, media_dir, room).await;
+    let (joined, later) = connecting.join(local, Duration::from_secs(wait), on_demand, media_dir, room).await;
     for j in joined {
         agent.tools.extend(j.tools);
         agent.deferred.extend(j.deferred);
@@ -2033,8 +2041,8 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     agent.tools.push(Arc::new(ca_agent::steps::RunSteps::new(crew.clone())));
     safe_code(&mut agent, app);
     agent.tools.push(Arc::new(agent.safe_code.tool()));
-    for line in crate::servers::describe(&servers) {
-        if !line.contains("connected,") {
+    for (server, line) in servers.iter().zip(crate::servers::describe(&servers)) {
+        if !line.contains("connected,") && !server.quietly_connecting() {
             ui.say(&ui.dim(&line));
         }
     }
@@ -2116,6 +2124,32 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         }
     }
     Ok(prepared)
+}
+
+/// The names of the tools of Code Arena's own, which no server of the person's may take.
+fn own_tool_names(app: &App, root: &std::path::Path, memory: &Arc<ca_memory::Memory>) -> Vec<String> {
+    let browsers = ca_tools::browser::Browsers::shared(browser_config(app, root));
+    let mut tools = ca_tools::builtin();
+    tools.extend(ca_tools::browser::tools(&browsers, None));
+    tools.extend(ca_memory::tools(memory.clone()));
+    let project_memory = app.settings.bool(&schema::PROJECT_MEMORY);
+    // These are made only once the session and its chat are there, or Arena has said it has agents.
+    let later = [
+        "read_result",
+        "search_sessions",
+        "session_search",
+        "session_read",
+        "skill",
+        "checklist_check",
+        "arena_agents",
+        "run_arena_agent",
+    ];
+    tools
+        .iter()
+        .map(|t| t.def().name)
+        .filter(|n| project_memory || n != "remember_project")
+        .chain(later.map(String::from))
+        .collect()
 }
 
 /// The session kept in step with a chat in Arena, when it is signed in and `arena.syncChats` is on.
