@@ -163,6 +163,29 @@ fn main() {
 }
 ```"""
 
+# Asked with "checklist" in the message: task lists, struck words, a callout, a quote holding a table and code,
+# code under a list's item, reference links and notes.
+CHECKLIST = """Before the release[^r], see [the guide][g]:
+
+- [x] ~~Write~~ Wrote the notes
+- [ ] Run the checks
+  ```sh
+  cargo test
+  ```
+- [ ] Tag it
+
+> [!WARNING] Mind the order
+> Tag **after** the checks pass.
+>
+> | Step | Takes |
+> |---|--:|
+> | tests | 3 min |
+>
+> > Nested: keep it short.
+
+[g]: https://example.com/guide
+[^r]: Version 1.7, rivals and hooks."""
+
 # Asked with "diagram" in the message: a Mermaid diagram, and one that does not parse.
 # Right-to-left and mixed text, by the word "persian".
 PERSIAN = """این تابع **ورودی** را می‌خواند و `parse` را صدا می‌زند.
@@ -536,7 +559,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             call("run_shell", {"command": "ls -la"})
         else:
             answer = (
-                TABLES if "table" in text else DIAGRAM if "diagram" in text else PERSIAN if "persian" in text else ANSWER
+                TABLES if "table" in text else CHECKLIST if "checklist" in text else DIAGRAM if "diagram" in text else PERSIAN if "persian" in text else ANSWER
             )
             for word in answer.split(" "):
                 ev({"content": word + " "})
