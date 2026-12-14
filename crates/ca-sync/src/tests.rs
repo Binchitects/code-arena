@@ -1284,3 +1284,39 @@ async fn an_arena_another_part_found_silent_is_not_waited_for_again() {
     server.reset().await;
     let _ = sync.arena().config().await;
 }
+
+#[tokio::test]
+async fn a_hold_that_lands_after_its_turn_stopped_waiting_leaves_a_later_turns_hold_alone() {
+    let server = MockServer::start().await;
+    // The first hold is slow (longer than its turn's end waits for it); the next ones answer at once.
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/turn"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})).set_delay(Duration::from_secs(2)))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "chat-1", "created": true})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/code-arena/chats/chat-1/turn"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/code-arena/chats/chat-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"unchanged": true, "stamp": "s"})))
+        .mount(&server)
+        .await;
+    let sync = new_session(&server);
+    sync.begin_turn(None, "hello").await;
+    sync.end_turn().await;
+    sync.begin_turn(None, "again").await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(holds(&server).await, ["POST", "POST"], "the running turn keeps its hold");
+    sync.end_turn().await;
+    assert_eq!(holds(&server).await, ["POST", "POST", "DELETE"]);
+}

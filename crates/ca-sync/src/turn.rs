@@ -27,7 +27,7 @@ const END_WAIT: Duration = Duration::from_secs(20);
 /// then; a slower one is done with behind the turn.
 const OPEN_WAIT: Duration = Duration::from_millis(250);
 /// How long a turn's end waits for a new chat's hold still on its way (past it, that hold lets itself go).
-const OPENING_WAIT: Duration = Duration::from_secs(5);
+const OPENING_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
 /// What came in from the web chat before a turn.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -293,9 +293,14 @@ impl ChatSync {
             return;
         }
         self.answered();
+        let abandoned = || self.abandoned.load(Ordering::SeqCst) == turn;
+        // Its end stopped waiting and a later turn has begun since: the chat's hold is that one's now.
+        if abandoned() && self.turns.load(Ordering::Acquire) != turn + 1 {
+            return;
+        }
         // A turn that ended meanwhile waits for this and lets go after its messages, unless it stopped waiting.
         self.keep_hold(chat.clone(), inbox);
-        if self.abandoned.load(Ordering::SeqCst) == turn && self.holding.swap(false, Ordering::SeqCst) {
+        if abandoned() && self.holding.swap(false, Ordering::SeqCst) {
             self.drop_hold();
             let _ = self.arena.end_turn(&chat).await;
         }
