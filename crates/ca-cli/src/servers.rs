@@ -104,8 +104,6 @@ pub struct Server {
     kept_as: Option<PathBuf>,
     /// Where its first connecting stands.
     first: Arc<watch::Sender<First>>,
-    /// Its tools kept as only reading that it now lists as more, or not at all: the next call of one is not sent.
-    turned: Arc<Mutex<HashSet<String>>>,
     /// Its tools were given from what was kept.
     from_kept: Arc<AtomicBool>,
 }
@@ -141,7 +139,6 @@ impl Server {
             cache: None,
             kept_as: None,
             first: Arc::new(watch::Sender::new(First::Up)),
-            turned: Arc::default(),
             from_kept: Arc::default(),
         }
     }
@@ -302,7 +299,9 @@ impl Server {
             })
             .collect();
         let text = json!({"tools": tools, "instructions": instructions}).to_string();
-        if self.secrets().iter().any(|s| text.contains(s.as_str())) {
+        // As the file would have it: a quote or a backslash is written escaped.
+        let written = |s: &String| json!(s).to_string().trim_matches('"').to_string();
+        if self.secrets().iter().any(|s| text.contains(&written(s))) {
             let _ = std::fs::remove_file(file);
             return;
         }
@@ -319,7 +318,13 @@ impl Server {
                 .chain(self.found_key.get().and_then(Option::as_ref).map(Secret::expose))
                 .chain(url_secrets(url))
                 .collect(),
-            Spec::Stdio(s) => s.env.iter().filter_map(|(_, v)| v.as_deref()).chain(arg_secrets(&s.args)).collect(),
+            Spec::Stdio(s) => s
+                .env
+                .iter()
+                .filter_map(|(_, v)| v.as_deref())
+                .chain(arg_secrets(&s.args))
+                .chain(s.args.iter().filter(|a| a.contains("://")).flat_map(|a| url_secrets(a)))
+                .collect(),
         };
         all.into_iter().filter(|s| s.len() >= 8).map(str::to_string).collect()
     }
@@ -651,6 +656,8 @@ pub struct McpTool {
     def: ToolDef,
     media_dir: PathBuf,
     arena_tool: Option<String>,
+    /// How the call being decided was last taken: as one that only reads.
+    decided_reading: AtomicBool,
 }
 
 /// How often a call's progress is shown at most: a chatty server costs the window no more than this.
@@ -662,7 +669,9 @@ impl Tool for McpTool {
         self.def.clone()
     }
     fn kind(&self) -> Kind {
-        self.server.listed_as(&self.remote).0
+        let kind = self.server.listed_as(&self.remote).0;
+        self.decided_reading.store(kind == Kind::Read, Ordering::SeqCst);
+        kind
     }
     fn subject(&self, args: &Value) -> String {
         let s = args.to_string();
@@ -692,7 +701,8 @@ impl Tool for McpTool {
         if let Err(why) = self.server.connected().await {
             return Output::error(format!("{} is not connected: {why}. The call was not sent.", self.server.title));
         }
-        if self.server.turned.lock().is_ok_and(|mut t| t.remove(&self.remote)) {
+        // Allowed as one that only reads, it no longer is (or is gone): none of the calls allowed so is sent.
+        if self.decided_reading.load(Ordering::SeqCst) && self.server.listed_as(&self.remote).0 != Kind::Read {
             return Output::error(format!(
                 "{}'s tools changed since this call was allowed: {} is no longer one that only reads. The call was not sent; call it again to be asked.",
                 self.server.title, self.def.name
@@ -891,15 +901,6 @@ impl Joining {
     fn confirm(&self, s: &Server, kept: Vec<ToolInfo>, deferring: bool, now: Vec<ToolInfo>) {
         let change = Change::of(&kept, &now);
         if !change.is_empty() {
-            if let Ok(mut turned) = s.turned.lock() {
-                let reads = |t: &&ToolInfo| s.kind_of(t).0 == Kind::Read;
-                turned.extend(
-                    kept.iter()
-                        .filter(reads)
-                        .filter(|k| !now.iter().any(|n| n.name == k.name && reads(&n)))
-                        .map(|k| k.name.clone()),
-                );
-            }
             let _ = self.tx.send(self.changes(s, &change, &now, deferring));
         }
         watch_tools(s, now, self.clone(), deferring);
@@ -1315,6 +1316,7 @@ fn make_tools(
                 remote: t.name,
                 def: ToolDef { name, description, parameters: t.input_schema },
                 media_dir: media_dir.to_path_buf(),
+                decided_reading: AtomicBool::new(false),
             }),
         ));
     }

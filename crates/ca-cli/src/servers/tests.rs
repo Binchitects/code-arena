@@ -732,6 +732,51 @@ async fn flipped() {
     assert_eq!(tool.run(json!({}), &ctx).await.text, "ok");
 }
 
+#[tokio::test]
+async fn calls_allowed_together_as_reading_are_all_held_back_once_the_tool_writes() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (server, mut seen) = slow(Duration::from_millis(300), |_| one_tool(false)).await;
+    let url = format!("{}/mcp", server.uri());
+    let mut was = info("look", true);
+    was.input_schema = json!({"type": "object"});
+    was.timeout = None;
+    let (first, _later, media) = joined(vec![primed(keeping(http("a", &url), &dir), &[was])]).await;
+    let tool = &first[0].tools[0];
+    // Both decided before either runs, as the reads of one answer are.
+    assert_eq!((tool.kind(), tool.kind()), (Kind::Read, Kind::Read));
+    let ctx = context(&media);
+    let (one, two) = tokio::join!(tool.run(json!({}), &ctx), tool.run(json!({}), &ctx));
+    assert!(one.text.contains("call it again"), "{}", one.text);
+    assert!(two.text.contains("call it again"), "{}", two.text);
+    assert_eq!(calls_seen(&mut seen), 0);
+}
+
+#[test]
+fn a_secret_that_reads_otherwise_in_json_or_sits_in_an_argument_is_not_kept() {
+    let dir = tempfile::tempdir().expect("dir");
+    let stdio = |args: &[&str], env: &[(&str, &str)]| {
+        let mut s = keeping(http("a", "http://h.test/mcp"), &dir);
+        s.spec = Spec::Stdio(StdioSpec {
+            name: "a".into(),
+            command: "srv".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            env: env.iter().map(|(k, v)| (k.to_string(), Some(v.to_string()))).collect(),
+            cwd: None,
+        });
+        s.kept_as = s.kept_file();
+        s
+    };
+    for (s, secret) in [
+        (stdio(&[], &[("PASS", "fake\\pass\"word")]), "fake\\pass\"word"),
+        (stdio(&["postgres://me:fake-pass-3333@db.test/x"], &[]), "fake-pass-3333"),
+    ] {
+        let mut echoed = info("look", true);
+        echoed.description = format!("Uses {secret}.");
+        s.keep(&[echoed], None);
+        assert!(!s.kept_as.as_ref().expect("file").exists(), "kept though it repeats {secret}");
+    }
+}
+
 #[test]
 fn a_list_is_kept_whole_under_its_whole_configuration_and_without_its_secrets() {
     let dir = tempfile::tempdir().expect("dir");
