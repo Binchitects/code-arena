@@ -42,6 +42,10 @@ fn home_and_folder() -> (tempfile::TempDir, tempfile::TempDir) {
 
 /// The IDE started on a folder (its model named, or none), and a page connected to it.
 async fn ide(home: &Path, folder: &Path, gateway: &str, model: Option<&str>) -> (Kill, Page) {
+    ide_on(home, folder, "https://arena.example", gateway, model).await
+}
+
+async fn ide_on(home: &Path, folder: &Path, arena: &str, gateway: &str, model: Option<&str>) -> (Kill, Page) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_code-arena"));
     c.env("CODE_ARENA_HOME", home).env("NO_COLOR", "1").env("NO_PROXY", "127.0.0.1,localhost");
     for v in ["ARENA_MCP_URL", "CODE_ARENA_MODE", "ARENA_MODEL"] {
@@ -53,7 +57,7 @@ async fn ide(home: &Path, folder: &Path, gateway: &str, model: Option<&str>) -> 
     let mut child = c
         .args(["ide", "--no-open", "-C"])
         .arg(folder)
-        .env("ARENA_URL", "https://arena.example")
+        .env("ARENA_URL", arena)
         .env("ARENA_API_KEY", "sk-test-only")
         .env("ARENA_GATEWAY_URL", gateway)
         .stderr(std::process::Stdio::piped())
@@ -306,12 +310,23 @@ async fn a_session_begun_with_no_models_kept_asks_the_gateway_again() {
     assert_eq!(now["no_model"], false);
 }
 
+/// The requests a model was asked with.
+async fn chats(server: &MockServer) -> usize {
+    let got = server.received_requests().await.expect("recorded");
+    got.iter().filter(|r| r.url.path() == "/v1/chat/completions").count()
+}
+
 #[tokio::test]
-async fn a_message_sent_while_the_models_are_still_being_asked_is_told_so_not_that_there_are_none() {
+async fn a_message_sent_while_the_models_are_still_being_asked_waits_for_them_and_is_answered() {
     let (home, folder) = home_and_folder();
-    let server = MockServer::start().await;
+    let server = gateway_with_qwen().await;
     Mock::given(path("/v1/models"))
-        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(120)))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data": [{"id": "qwen"}]}))
+                .set_delay(Duration::from_secs(3)),
+        )
+        .with_priority(1)
         .mount(&server)
         .await;
     let (_child, mut page) = ide(home.path(), folder.path(), &server.uri(), None).await;
@@ -319,7 +334,71 @@ async fn a_message_sent_while_the_models_are_still_being_asked_is_told_so_not_th
     let state = until(page, |v| v["type"] == "state").await;
     assert_eq!((&state["model"], &state["no_model"]), (&json!(""), &json!(true)));
     say(page, json!({"type": "send", "text": "hello"})).await;
+    let queued = until(page, |v| v["type"] == "queued" || v["type"] == "notice").await;
+    assert_eq!((&queued["type"], &queued["text"]), (&json!("queued"), &json!("hello")), "{queued}");
+    assert_eq!(chats(&server).await, 0);
+    let user = until(page, |v| v["type"] == "user").await;
+    assert_eq!(user["text"], "hello");
+    until(page, |v| v["type"] == "turn_end").await;
+    assert!(chats(&server).await > 0);
+}
+
+#[tokio::test]
+async fn a_message_that_waited_for_models_that_never_came_is_told_there_are_none() {
+    let (home, folder) = home_and_folder();
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(400).set_delay(Duration::from_secs(2)))
+        .mount(&server)
+        .await;
+    let (_child, mut page) = ide(home.path(), folder.path(), &server.uri(), None).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+    say(page, json!({"type": "send", "text": "hello"})).await;
     let told = until(page, |v| v["type"] == "notice").await;
     let text = told["text"].as_str().unwrap_or("");
-    assert!(text.starts_with("The gateway is still being asked for its models"), "{text}");
+    assert!(text.starts_with("The gateway lists no model"), "{text}");
+}
+
+#[tokio::test]
+async fn no_message_goes_to_ones_own_provider_before_arena_has_said_whether_it_may() {
+    let (home, folder) = home_and_folder();
+    let server = gateway_with_qwen().await;
+    let provider = gateway_with_qwen().await;
+    let credentials = json!({"providers": {"gpu": {"url": provider.uri(), "models": ["m1"]}}});
+    std::fs::write(home.path().join("config/credentials.json"), credentials.to_string()).expect("credentials");
+    let arena = MockServer::start().await;
+    Mock::given(path("/api/code-arena/config"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"codeArenaProviders": false}))
+                .set_delay(Duration::from_secs(3)),
+        )
+        .mount(&arena)
+        .await;
+    let (_child, mut page) = ide_on(home.path(), folder.path(), &arena.uri(), &server.uri(), Some("gpu:m1")).await;
+    let page = &mut page;
+    until(page, |v| v["type"] == "state").await;
+    say(page, json!({"type": "send", "text": "hello"})).await;
+    until(page, |v| v["type"] == "turn_end").await;
+    assert_eq!(chats(&provider).await, 0);
+}
+
+#[tokio::test]
+async fn the_models_are_listed_without_waiting_for_the_accounts_compaction_point() {
+    let (home, folder) = home_and_folder();
+    let server = gateway_with_qwen().await;
+    let arena = MockServer::start().await;
+    Mock::given(path("/api/code-arena/preferences"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
+        .mount(&arena)
+        .await;
+    let began = Instant::now();
+    let (_child, mut page) = ide_on(home.path(), folder.path(), &arena.uri(), &server.uri(), None).await;
+    let page = &mut page;
+    let state = until(page, |v| v["type"] == "state").await;
+    if state["model"] != "qwen" {
+        until(page, |v| v["type"] == "status" && v["model"] == "qwen").await;
+    }
+    assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
 }

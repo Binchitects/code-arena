@@ -171,6 +171,14 @@ impl Told {
         all
     }
 
+    /// `newer` put over it: the parts it answered.
+    pub fn merge(&mut self, newer: Told) {
+        self.of = newer.of;
+        self.listed = newer.listed.or(self.listed.take());
+        self.providers = newer.providers.or(self.providers);
+        self.compact_at = newer.compact_at.or(self.compact_at);
+    }
+
     /// As answered, a part not answered as if never kept (the command line's, which waits for the answer).
     pub fn fresh(self) -> Account {
         let compact_at = self.compact_at.flatten();
@@ -384,6 +392,14 @@ fn gate(
         Some(false) => gateway.set_providers(vec![]),
         Some(true) if gateway.providers().next().is_none() => gateway.set_providers(own()),
         _ => {}
+    }
+}
+
+/// Arena's compaction point come late: taken into the window alone, unless the person set their own.
+pub fn take_compact_at(app: &App, p: &mut Prepared, said: Option<i64>) {
+    if app.edition() == ca_settings::Edition::Managed && !app.settings.given(&schema::COMPACT_AT) {
+        p.agent.window.compact_at = percent(said.unwrap_or_else(|| app.settings.integer(&schema::COMPACT_AT)));
+        refresh_crew(p, p.ui);
     }
 }
 
@@ -1742,6 +1758,10 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
     {
         gateway.set_providers(vec![]);
         ui.say(&ui.yellow(NO_PROVIDERS));
+    }
+    // The IDE before Arena has ever said whether the person's providers may be used: none is asked until it has.
+    if o.kept_account && app.edition() == ca_settings::Edition::Managed && account.providers.is_none() {
+        gateway.set_providers(vec![]);
     }
     let listed = account.listed.clone();
     let stored_model =
