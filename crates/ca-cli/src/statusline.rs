@@ -1,6 +1,7 @@
 //! A status line of the person's own, in the common shape (`"statusLine": {"type": "command", "command": "…"}`):
 //! the command gets the session as JSON on stdin and the first line it prints is shown above the prompt, drawn again
-//! after each turn. When Code Arena's is not set, that of an agent `compat.agents` names (`~/.NAME/settings.json`).
+//! after each turn. When Code Arena's is not set, that of an agent the person's own `compat.agents` names
+//! (`~/.NAME/settings.json`).
 
 use std::time::Duration;
 
@@ -12,21 +13,31 @@ use crate::app::App;
 /// How long the command may take: the prompt waits on it.
 const WAIT: Duration = Duration::from_secs(2);
 
+/// The command a `statusLine` value names.
+fn of(v: &Value) -> Option<String> {
+    (v.get("type").and_then(Value::as_str).unwrap_or("command") == "command")
+        .then(|| v.get("command").and_then(Value::as_str).map(str::to_string))
+        .flatten()
+        .filter(|c| !c.trim().is_empty())
+}
+
+/// The status line an agent's `~/.NAME/settings.json` sets (`folder`: `.NAME`).
+pub fn of_home(home: &std::path::Path, folder: &str) -> Option<String> {
+    let text = std::fs::read_to_string(home.join(folder).join("settings.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    of(v.get("statusLine")?)
+}
+
+/// Code Arena's own status line, when one is set.
+pub fn own(app: &App) -> Option<String> {
+    of(&app.settings.value(&ca_settings::schema::STATUS_LINE))
+}
+
 /// The command to run, if one is set.
 pub fn command(app: &App) -> Option<String> {
-    let of = |v: &Value| {
-        (v.get("type").and_then(Value::as_str).unwrap_or("command") == "command")
-            .then(|| v.get("command").and_then(Value::as_str).map(str::to_string))
-            .flatten()
-            .filter(|c| !c.trim().is_empty())
-    };
-    of(&app.settings.value(&ca_settings::schema::STATUS_LINE)).or_else(|| {
+    own(app).or_else(|| {
         let home = app.home.as_ref()?;
-        app.agents().folders().iter().find_map(|f| {
-            let v: Value =
-                serde_json::from_str(&std::fs::read_to_string(home.join(f).join("settings.json")).ok()?).ok()?;
-            of(v.get("statusLine")?)
-        })
+        app.persons_agents().folders().iter().find_map(|f| of_home(home, f))
     })
 }
 

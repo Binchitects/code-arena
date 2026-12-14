@@ -192,6 +192,27 @@ pub fn install(data: &Path, src: &str, agents: &Agents) -> anyhow::Result<(Plugi
     Ok((Plugin { root: to, ..p }, parts))
 }
 
+/// What is said of a plugin installed: its parts, and whether it is used already. `replaced`: one of the same name
+/// was installed before; `enabled`: the name is enabled in the settings in force.
+pub fn installed_said(name: &str, parts: &[&str], replaced: bool, enabled: bool, how: &str) -> String {
+    let parts = if parts.is_empty() { "nothing in it Code Arena reads".to_string() } else { parts.join(", ") };
+    let rest = match (enabled, replaced) {
+        (true, true) => "It replaced the enabled plugin of the same name: it is already enabled, and the new version is used from the next session.".to_string(),
+        (true, false) => "It is already enabled: it is used from the next session.".to_string(),
+        (false, _) => how.to_string(),
+    };
+    format!("Installed {name} ({parts}). {rest}")
+}
+
+/// Installs as [`install`] does, and says what was done.
+fn install_said(data: &Path, src: &str, in_force: &[String], agents: &Agents) -> anyhow::Result<String> {
+    let before = installed(data, agents);
+    let (p, parts) = install(data, src, agents)?;
+    let replaced = before.iter().any(|b| b.name == p.name);
+    let how = format!("It is used once enabled: code-arena plugin enable {}", p.name);
+    Ok(installed_said(&p.name, &parts, replaced, in_force.contains(&p.name), &how))
+}
+
 /// Removes an installed plugin: the names enabled without it.
 pub fn remove(data: &Path, name: &str, enabled_now: &[String]) -> anyhow::Result<Vec<String>> {
     let to = dir(data).join(name);
@@ -214,11 +235,13 @@ pub fn turned(data: &Path, name: &str, on: bool, enabled_now: &[String]) -> anyh
     Ok(names)
 }
 
-/// `code-arena plugin …`.
+/// `code-arena plugin …`. `enabled_now`: your own list, which `enable` and `remove` write; `in_force`: the names
+/// enabled here, a project's too.
 pub fn command(
     data: &Path,
     settings_file: &Path,
     enabled_now: &[String],
+    in_force: &[String],
     args: &[String],
     agents: &Agents,
 ) -> anyhow::Result<i32> {
@@ -243,13 +266,7 @@ pub fn command(
             Ok(0)
         }
         ["install", src] => {
-            let (p, parts) = install(data, src, agents)?;
-            println!(
-                "Installed {} ({}). It is used once enabled: code-arena plugin enable {}",
-                p.name,
-                if parts.is_empty() { "nothing in it Code Arena reads".to_string() } else { parts.join(", ") },
-                p.name
-            );
+            println!("{}", install_said(data, src, in_force, agents)?);
             Ok(0)
         }
         ["remove", name] => {
@@ -273,5 +290,35 @@ pub fn command(
             eprintln!("code-arena plugin [list | install PATH|GIT_URL | enable NAME | disable NAME | remove NAME]");
             Ok(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installing_over_an_enabled_plugin_says_it_is_replaced_and_already_enabled() {
+        let d = tempfile::tempdir().expect("temp");
+        let (data, src) = (d.path().join("data"), d.path().join("kit"));
+        std::fs::create_dir_all(src.join(".code-arena-plugin")).expect("made");
+        std::fs::create_dir_all(src.join("hooks")).expect("made");
+        std::fs::write(src.join(".code-arena-plugin/plugin.json"), r#"{"name": "kit"}"#).expect("made");
+        let write = |cmd: &str| {
+            let v = serde_json::json!({"hooks": {"Stop": [{"hooks": [{"command": cmd}]}]}});
+            std::fs::write(src.join("hooks/hooks.json"), v.to_string()).expect("made");
+        };
+        let agents = Agents::new(&[]);
+        let source = src.to_string_lossy().into_owned();
+        write("echo first");
+        let said = install_said(&data, &source, &[], &agents).expect("installed");
+        assert!(said.ends_with("It is used once enabled: code-arena plugin enable kit"), "{said}");
+        let on = turned(&data, "kit", true, &[]).expect("enabled");
+        write("echo second");
+        let said = install_said(&data, &source, &on, &agents).expect("installed again");
+        assert!(said.contains("replaced the enabled plugin of the same name"), "{said}");
+        assert!(said.contains("already enabled") && !said.contains("once enabled"), "{said}");
+        let runs = enabled(&data, &on, &agents).iter().filter_map(|p| hooks(p, &agents)).next().expect("hooks");
+        assert!(runs.to_string().contains("echo second"), "{runs}");
     }
 }

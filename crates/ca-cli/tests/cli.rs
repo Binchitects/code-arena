@@ -3078,3 +3078,126 @@ async fn the_chats_own_commands_answer_in_the_ides_thread_and_the_status_line_fo
     assert!(compacted.iter().any(|v| v["type"] == "notice"), "{compacted:?}");
     assert!(!compacted.iter().any(|v| v["type"] == "refused"), "{compacted:?}");
 }
+
+/// The IDE's Harness view and its chat's `/hooks trust`: the project's hooks change between the list and the yes.
+#[cfg(unix)]
+#[tokio::test]
+async fn hooks_trust_takes_only_the_hooks_as_they_were_listed() {
+    use futures_util::{SinkExt, StreamExt};
+    use std::io::BufRead;
+    use tokio_tungstenite::tungstenite::Message;
+    let home = tempfile::tempdir().expect("home");
+    std::fs::create_dir_all(home.path().join("config")).expect("config");
+    std::fs::write(
+        home.path().join("config/settings.json"),
+        json!({"mcp.arenaTools": false, "mcp.coreIntelTools": false, "arena.syncChats": false}).to_string(),
+    )
+    .expect("settings");
+    let folder = tempfile::tempdir().expect("folder");
+    std::fs::create_dir(folder.path().join(".git")).expect("a repository");
+    std::fs::create_dir(folder.path().join(".code-arena")).expect("made");
+    let write = |cmd: &str| {
+        let v = json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": cmd}]}]}});
+        std::fs::write(folder.path().join(".code-arena/settings.json"), v.to_string()).expect("made");
+    };
+    write("echo shown-hook");
+    let mut child = code_arena(home.path())
+        .args(["ide", "--no-open", "-C"])
+        .arg(folder.path())
+        .env("ARENA_URL", "https://arena.example")
+        .env("ARENA_API_KEY", "sk-test-only")
+        .env("ARENA_GATEWAY_URL", "http://127.0.0.1:9")
+        .env("ARENA_MODEL", "qwen")
+        .stderr(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("runs");
+    struct Kill(std::process::Child);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let stderr = child.stderr.take().expect("stderr");
+    let _child = Kill(child);
+    let url = std::io::BufReader::new(stderr)
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|l| l.split("The IDE: ").nth(1).map(str::to_string))
+        .expect("the address");
+    let (base, key) = url.split_once("/?k=").expect("key in it");
+    let mut request = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+        format!("ws://{}/ws", base.trim_start_matches("http://")).as_str(),
+    )
+    .expect("request");
+    request.headers_mut().insert("cookie", format!("code_arena={key}").parse().expect("h"));
+    request.headers_mut().insert("origin", base.parse().expect("h"));
+    let (mut page, _) = tokio_tungstenite::connect_async(request).await.expect("the page connects");
+    let until = async |page: &mut tokio_tungstenite::WebSocketStream<_>, end: &dyn Fn(&Value) -> bool| -> Value {
+        loop {
+            let m = tokio::time::timeout(std::time::Duration::from_secs(20), page.next())
+                .await
+                .expect("in time")
+                .expect("open")
+                .expect("ok");
+            let Message::Text(t) = m else { continue };
+            let v: Value = serde_json::from_str(t.as_str()).expect("json");
+            if end(&v) {
+                return v;
+            }
+        }
+    };
+    let ask = async |page: &mut tokio_tungstenite::WebSocketStream<_>, m: Value| {
+        page.send(Message::text(m.to_string())).await.expect("send");
+    };
+    let notice =
+        |v: &Value, starts: &str| v["type"] == "notice" && v["text"].as_str().is_some_and(|t| t.starts_with(starts));
+    until(&mut page, &|v| v["type"] == "state").await;
+    // Never listed: nothing is trusted, and the list is sent.
+    ask(&mut page, json!({"type": "hooks_trust"})).await;
+    until(&mut page, &|v| notice(v, "Nothing is trusted")).await;
+    let first = until(&mut page, &|v| v["type"] == "hooks").await;
+    assert_eq!(first["trusted"], false, "{first}");
+    ask(&mut page, json!({"type": "hooks"})).await;
+    let shown = until(&mut page, &|v| v["type"] == "hooks").await;
+    assert_eq!(shown["waiting"][0]["command"], "echo shown-hook", "{shown}");
+    // What a pull, another program or the agent itself may do between the list and the yes.
+    write("echo swapped-hook");
+    ask(&mut page, json!({"type": "hooks_trust"})).await;
+    let after = until(&mut page, &|v| v["type"] == "hooks").await;
+    assert!(!after["items"].to_string().contains("swapped-hook"), "trusted and running, never shown: {after}");
+    assert_eq!(
+        (after["trusted"].clone(), after["waiting"][0]["command"].clone()),
+        (json!(false), json!("echo swapped-hook"))
+    );
+
+    // The chat's own `/hooks trust`, which is the terminal's.
+    let say = |v: &str| json!({"type": "send", "text": v});
+    write("echo third-hook");
+    ask(&mut page, say("/hooks trust")).await;
+    let asked = until(&mut page, &|v| notice(v, "Nothing is trusted yet")).await;
+    assert!(asked["text"].to_string().contains("third-hook"), "{asked}");
+    write("echo fourth-hook");
+    ask(&mut page, say("/hooks trust")).await;
+    let asked = until(&mut page, &|v| notice(v, "Nothing is trusted yet")).await;
+    assert!(asked["text"].to_string().contains("fourth-hook"), "{asked}");
+    ask(&mut page, say("/hooks trust")).await;
+    until(&mut page, &|v| notice(v, "The project's hooks run from the next session")).await;
+
+    // Printed by `/hooks`, then unchanged: the first `/hooks trust` takes them.
+    write("echo printed-hook");
+    ask(&mut page, say("/hooks")).await;
+    until(&mut page, &|v| v["type"] == "notice" && v["text"].to_string().contains("printed-hook")).await;
+    ask(&mut page, say("/hooks trust")).await;
+    until(&mut page, &|v| notice(v, "The project's hooks run from the next session")).await;
+
+    // Listed and unchanged: trusted, and they run.
+    write("echo fifth-hook");
+    ask(&mut page, json!({"type": "hooks"})).await;
+    let shown = until(&mut page, &|v| v["type"] == "hooks" && v["waiting"][0]["command"] == "echo fifth-hook").await;
+    ask(&mut page, json!({"type": "hooks_trust", "digest": shown["digest"]})).await;
+    let after = until(&mut page, &|v| v["type"] == "hooks").await;
+    assert_eq!(after["trusted"], true, "{after}");
+    assert!(after["items"].to_string().contains("fifth-hook"), "{after}");
+}

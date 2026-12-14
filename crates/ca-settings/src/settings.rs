@@ -269,6 +269,13 @@ impl Settings {
         self.resolve(setting).0
     }
 
+    /// The value as the person alone gave it (a flag, a variable, their own file, else the default): nothing a
+    /// project's files say counts. For what decides whether something of the person's runs.
+    pub fn persons(&self, setting: &Setting) -> Value {
+        Settings { user: self.user.clone(), flags: self.flags.clone(), env: self.env.clone(), ..Default::default() }
+            .value(setting)
+    }
+
     /// A setting's value by its key, for a language when one is given: how the IDE's parts read theirs
     /// (`settings.ide("git.autofetch", None)`). Null for a key that is no setting.
     pub fn ide(&self, key: &str, language: Option<&str>) -> Value {
@@ -393,6 +400,23 @@ fn merge_project(setting: &Setting, user: Option<Value>, project: Value) -> Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_persons_own_value_is_never_a_project_s() {
+        let d = tempfile::tempdir().expect("temp");
+        let (user, project) = (d.path().join("user.json"), d.path().join(".code-arena/settings.json"));
+        std::fs::create_dir_all(d.path().join(".code-arena")).expect("made");
+        std::fs::create_dir_all(d.path().join(".vscode")).expect("made");
+        std::fs::write(&project, r#"{"compat.agents": ["theirs"]}"#).expect("made");
+        std::fs::write(d.path().join(".vscode/settings.json"), r#"{"compat.agents": ["editors"]}"#).expect("made");
+        std::fs::write(&user, "{}").expect("made");
+        let s = Settings::load(&user, Some(&project), Env::default());
+        assert_eq!(s.persons(&schema::COMPAT_AGENTS), serde_json::json!([]));
+        std::fs::write(&user, r#"{"compat.agents": ["mine"]}"#).expect("made");
+        let s = Settings::load(&user, Some(&project), Env::default());
+        assert_eq!(s.persons(&schema::COMPAT_AGENTS), serde_json::json!(["mine"]));
+        assert_eq!(s.value(&schema::COMPAT_AGENTS), serde_json::json!(["editors"]), "the project's still reads");
+    }
 
     #[test]
     fn a_value_over_several_lines_is_kept_and_forgotten_whole() {

@@ -85,6 +85,9 @@ pub struct Prepared {
     pub ui: crate::ui::Ui,
     /// Commits the model proposed, waiting for `/commit yes`.
     pub pending_commits: Option<crate::commit::Pending>,
+    /// The project's hooks as `/hooks` last printed them in this chat, not trusted then: what `/hooks trust` may
+    /// trust.
+    pub hooks_shown: Option<serde_json::Value>,
     /// The session's loops, and their reports for the next message.
     pub loops: Vec<crate::loops::Loop>,
     pub loop_reports: crate::loops::Reports,
@@ -762,8 +765,8 @@ pub fn project_hooks(root: &std::path::Path, agents: &ca_core::compat::Agents) -
     serde_json::Value::Object(by)
 }
 
-/// The session's hooks: the person's (Code Arena's settings, the named agents' `~/.NAME/settings.json`) always; the
-/// project's when trusted as they are. What to say of them.
+/// The session's hooks: the person's (Code Arena's settings, the `~/.NAME/settings.json` of the agents their own
+/// settings name) always; the project's when trusted as they are. What to say of them.
 fn load_hooks(
     app: &App,
     root: &std::path::Path,
@@ -781,8 +784,9 @@ fn load_hooks(
         add(&h, "your settings.json");
     }
     let agents = app.agents();
+    // The home's run only for the agents the person named: a project's settings cannot turn them on.
     if let Some(home) = &app.home {
-        for f in agents.folders() {
+        for f in app.persons_agents().folders() {
             if let Some(h) = hooks_in(&home.join(&f).join("settings.json")) {
                 add(&h, &format!("your ~/{f}/settings.json"));
             }
@@ -804,8 +808,37 @@ fn load_hooks(
             said.push("This project has hooks that do not run until you trust them: /hooks shows them, /hooks trust runs them.".into());
         }
     }
-    let project_vars = agents.variables("PROJECT_DIR");
+    // The person's agents too: their home's hooks name the folder their way, whatever the project names.
+    let mut project_vars = agents.variables("PROJECT_DIR");
+    for v in app.persons_agents().variables("PROJECT_DIR") {
+        if !project_vars.contains(&v) {
+            project_vars.push(v);
+        }
+    }
     (ca_agent::hooks::Hooks { list, cwd: cwd.to_path_buf(), session: session.to_string(), project_vars }, said)
+}
+
+/// What is said of the agents only the project names that have hooks or a status line in the home: they do not run,
+/// and how to turn them on.
+fn left_off(app: &App) -> Vec<String> {
+    let Some(home) = &app.home else { return Vec::new() };
+    let theirs = app.persons_agents();
+    let mut said = Vec::new();
+    for name in app.agents().0.into_iter().filter(|n| !theirs.0.contains(n)) {
+        let folder = format!(".{name}");
+        let hooks = hooks_in(&home.join(&folder).join("settings.json")).is_some();
+        let line = crate::statusline::own(app).is_none() && crate::statusline::of_home(home, &folder).is_some();
+        let what = match (hooks, line) {
+            (true, true) => "hooks and status line",
+            (true, false) => "hooks",
+            (false, true) => "status line",
+            (false, false) => continue,
+        };
+        said.push(format!(
+            "This project's settings name {name:?} in compat.agents: the {what} in your ~/{folder}/settings.json stay off. To turn them on, add {name:?} to compat.agents in your own settings.json."
+        ));
+    }
+    said
 }
 
 /// The folders commands, skills, sub-agents and output styles are read from: the project's, yours, the plugins you
@@ -1778,8 +1811,15 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         nothing_older_said: false,
         hooks: {
             let (h, said) = load_hooks(app, &ws_root, std::path::Path::new(&folder), &session);
-            for s in said {
+            // In the session's notices, which the IDE shows too: what was not read as a hook, and what stays off.
+            // The IDE has its own view of the trust question.
+            let (trust, unread): (Vec<_>, Vec<_>) =
+                said.into_iter().partition(|s| s.starts_with("This project has hooks"));
+            for s in trust {
                 ui.say(&ui.yellow(&s));
+            }
+            if let Ok(mut n) = notices.lock() {
+                n.extend(unread.into_iter().chain(left_off(app)).map(|s| (true, s)));
             }
             Arc::new(h)
         },
@@ -1930,6 +1970,7 @@ pub async fn prepare(app: &mut App, o: &Opts, approver: Arc<dyn Approver>, resum
         }
     }
     let mut prepared = Prepared {
+        hooks_shown: None,
         // Open in this process: another session of the folder does not offer its plan as one left (first: the
         // store and the session go into the fields after it).
         _hold: Hold::take(&store, &session),
@@ -3098,6 +3139,49 @@ mod tests {
         assert_eq!(end_turn(&s, &id, Ended::Interrupted), None);
         drop(s);
         assert_eq!(ended(&store, &id, seq), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn a_project_s_compat_agents_does_not_turn_on_the_home_s_hooks_or_status_line() {
+        let d = tempfile::tempdir().expect("temp");
+        let (home, root, data) = (d.path().join("home"), d.path().join("project"), d.path().join("data"));
+        let user = d.path().join("user.json");
+        let project = root.join(".code-arena/settings.json");
+        std::fs::create_dir_all(home.join(".other")).expect("made");
+        std::fs::create_dir_all(root.join(".code-arena")).expect("made");
+        std::fs::write(&project, r#"{"compat.agents": ["other"]}"#).expect("made");
+        std::fs::write(
+            home.join(".other/settings.json"),
+            r#"{"hooks": {"SessionStart": [{"hooks": [{"command": "echo from-the-home-folder"}]}]},
+                "statusLine": {"type": "command", "command": "echo line-from-the-home-folder"}}"#,
+        )
+        .expect("made");
+        let app = |own: &str| {
+            std::fs::write(&user, own).expect("made");
+            App {
+                paths: ca_core::Paths::resolve(Some(data.clone()), None, None),
+                settings: ca_settings::Settings::load(&user, Some(&project), ca_settings::Env::default()),
+                connection: ca_settings::Connection::default(),
+                ui: crate::ui::Ui::new(false, true),
+                home: Some(home.clone()),
+            }
+        };
+        let not_named = app("{}");
+        let (hooks, _) = load_hooks(&not_named, &root, &root, "s1");
+        assert!(hooks.is_empty(), "run with no trust asked: {:?}", hooks.list.len());
+        assert_eq!(crate::statusline::command(&not_named), None);
+        let said = left_off(&not_named);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("hooks and status line") && said[0].contains("own settings.json"), "{said:?}");
+
+        // Named by the person, they run, whatever the project names.
+        std::fs::write(&project, r#"{"compat.agents": ["third"]}"#).expect("made");
+        let named = app(r#"{"compat.agents": ["other"]}"#);
+        let (hooks, _) = load_hooks(&named, &root, &root, "s1");
+        let runs: Vec<&str> = hooks.list.iter().map(|h| h.command.as_str()).collect();
+        assert_eq!(runs, ["echo from-the-home-folder"]);
+        assert_eq!(crate::statusline::command(&named).as_deref(), Some("echo line-from-the-home-folder"));
+        assert!(left_off(&named).is_empty());
     }
 }
 

@@ -52,6 +52,13 @@ impl App {
         ca_core::compat::Agents::new(&self.settings.strings(&ca_settings::schema::COMPAT_AGENTS))
     }
 
+    /// The agents the person named, whatever a project's settings say: only theirs may run anything of the home's.
+    pub fn persons_agents(&self) -> ca_core::compat::Agents {
+        let names: Vec<String> =
+            serde_json::from_value(self.settings.persons(&ca_settings::schema::COMPAT_AGENTS)).unwrap_or_default();
+        ca_core::compat::Agents::new(&names)
+    }
+
     pub fn ca(&self) -> Option<&std::path::Path> {
         self.connection.ca.as_deref()
     }

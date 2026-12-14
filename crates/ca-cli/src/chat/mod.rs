@@ -1294,15 +1294,22 @@ pub(crate) async fn command(
         }
         "/hooks" => {
             let root = p.agent.ctx.workspace.root().to_path_buf();
+            let project = session::project_hooks(&root, &app.agents());
+            let has = project.as_object().is_some_and(|o| !o.is_empty());
+            let waiting = has && !ca_agent::hooks::trusted(&app.paths.data, &root, &project);
             if rest == "trust" {
-                let project = session::project_hooks(&root, &app.agents());
-                if project.as_object().is_none_or(|o| o.is_empty()) {
+                if !has {
                     ui.say("This project has no hooks.");
-                } else {
+                } else if !waiting || p.hooks_shown.as_ref() == Some(&project) {
                     match ca_agent::hooks::trust(&app.paths.data, &root, &project) {
                         Ok(()) => ui.say("The project's hooks run from the next session on (/clear starts one now); a change to them asks again."),
                         Err(e) => ui.say(&ui.red(&e.to_string())),
                     }
+                } else {
+                    // Never printed here, or changed since: nothing is trusted unseen.
+                    ui.say(&ui.yellow("Nothing is trusted yet. These are the project's hooks as they are now; run /hooks trust again to trust them:"));
+                    ui.say(&serde_json::to_string_pretty(&project).unwrap_or_default());
+                    p.hooks_shown = Some(project);
                 }
             } else {
                 if p.agent.hooks.is_empty() {
@@ -1311,12 +1318,10 @@ pub(crate) async fn command(
                 for h in &p.agent.hooks.list {
                     ui.say(&format!("{:<17} {}  {}", h.event, h.command, ui.dim(&format!("({})", h.from))));
                 }
-                let project = session::project_hooks(&root, &app.agents());
-                if project.as_object().is_some_and(|o| !o.is_empty())
-                    && !ca_agent::hooks::trusted(&app.paths.data, &root, &project)
-                {
+                if waiting {
                     ui.say(&ui.yellow("The project's hooks, not trusted yet (/hooks trust runs them):"));
                     ui.say(&serde_json::to_string_pretty(&project).unwrap_or_default());
+                    p.hooks_shown = Some(project);
                 }
             }
         }

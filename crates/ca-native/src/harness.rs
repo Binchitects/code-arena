@@ -63,6 +63,8 @@ pub struct Hooks {
     pub trusted: Option<bool>,
     /// The project's hooks that do not run until trusted.
     pub waiting: Vec<Hook>,
+    /// What names `waiting` as listed, sent back to trust them.
+    pub digest: Option<String>,
 }
 
 /// A permission rule: allowed without asking, or refused in every mode.
@@ -108,7 +110,12 @@ fn hooks_in(v: &Value) -> Vec<Hook> {
 
 /// A `hooks` message read.
 pub fn hooks_of(m: &Value) -> Hooks {
-    Hooks { items: hooks_in(&m["items"]), trusted: m["trusted"].as_bool(), waiting: hooks_in(&m["waiting"]) }
+    Hooks {
+        items: hooks_in(&m["items"]),
+        trusted: m["trusted"].as_bool(),
+        waiting: hooks_in(&m["waiting"]),
+        digest: m["digest"].as_str().map(str::to_string),
+    }
 }
 
 /// A `permissions` message read.
@@ -229,6 +236,8 @@ pub struct HarnessState {
     pub doctor: RwSignal<Option<String>>,
     /// The rule being typed.
     pub draft: RwSignal<String>,
+    /// Trust Project Hooks was asked for: the question opens once the hooks are listed.
+    pub asking: RwSignal<Option<std::time::Instant>>,
     /// The sections folded, by their place.
     pub folded: RwSignal<[bool; 5]>,
 }
@@ -243,6 +252,7 @@ impl crate::ext::State for HarnessState {
             styles: ui.scope.create_rw_signal(None),
             doctor: ui.scope.create_rw_signal(None),
             draft: ui.scope.create_rw_signal(String::new()),
+            asking: ui.scope.create_rw_signal(None),
             folded: ui.scope.create_rw_signal([false; 5]),
         }
     }
@@ -294,29 +304,57 @@ pub fn install(ui: Ui, send: &Send) {
         });
 }
 
-/// What the trust question says of the project's hooks (0: not listed yet, so no count).
-pub fn trust_detail(n: usize) -> String {
-    let what = match n {
-        0 => "The project's hooks run commands on your machine.".to_string(),
+/// How many lines of hooks the question holds: past it, they are read in the Harness view (the question does not
+/// scroll).
+const ASKED_LINES: usize = 14;
+
+/// The hooks as the trust question lists them; none when they are too long for it.
+fn listed_in_question(hooks: &[Hook]) -> Option<String> {
+    let lines: Vec<String> = hooks.iter().map(|h| format!("{}: {}  ({})", h.event, h.command, h.from)).collect();
+    // About 50 characters fit a line of the question.
+    let rows: usize = lines.iter().flat_map(|l| l.split('\n')).map(|l| l.chars().count() / 50 + 1).sum();
+    (rows <= ASKED_LINES).then(|| lines.join("\n"))
+}
+
+/// What the trust question says of the project's hooks.
+pub fn trust_detail(hooks: &[Hook]) -> String {
+    let what = match hooks.len() {
         1 => "The project declares 1 hook that runs commands on your machine.".to_string(),
         n => format!("The project declares {n} hooks that run commands on your machine."),
     };
-    format!("{what} They run from the next message; a change to them asks again.")
+    let which = listed_in_question(hooks)
+        .unwrap_or_else(|| "Read each in the Harness view's Hooks section before you trust them.".into());
+    format!("{what}\n\n{which}\n\nThey run from the next message; a change to them asks again.")
 }
 
-/// Trust Project Hooks, once the person said so.
+/// Trust Project Hooks, once the person said so: the hooks listed are what is asked about, and what is trusted.
 pub fn trust(ui: Ui, send: &Send) {
-    let send = send.clone();
-    let n = state(ui).hooks.with_untracked(|h| h.as_ref().map_or(0, |h| h.waiting.len()));
-    let detail = trust_detail(n);
-    dialog::ask("Trust the project's hooks?").detail(&detail).kind(dialog::Kind::Warning).button("Trust").open(
-        ui,
-        move |a| {
+    let Some(h) = state(ui).hooks.get_untracked().filter(|h| !h.waiting.is_empty()) else {
+        toast::info(ui, "This project has no hooks waiting to be trusted.");
+        return;
+    };
+    let (send, digest) = (send.clone(), h.digest);
+    dialog::ask("Trust the project's hooks?")
+        .detail(&trust_detail(&h.waiting))
+        .kind(dialog::Kind::Warning)
+        .button("Trust")
+        .open(ui, move |a| {
             if a.yes() {
-                send(json!({"type": "hooks_trust"}));
+                send(json!({"type": "hooks_trust", "digest": digest}));
             }
-        },
-    );
+        });
+}
+
+/// The command's hooks have been listed: asked about, or, too long for the question, shown in the view, where Trust
+/// Project Hooks is under them.
+fn trust_asked(ui: Ui, send: &Send) {
+    let long = state(ui).hooks.with_untracked(|h| h.as_ref().is_some_and(|h| listed_in_question(&h.waiting).is_none()));
+    if long {
+        crate::commands::run(ui, send, crate::layout::View::Harness.command());
+        toast::info(ui, "Read the project's hooks in the Harness view, then use Trust Project Hooks under them.");
+    } else {
+        trust(ui, send);
+    }
 }
 
 /// Remove, once the person said so.
@@ -778,12 +816,9 @@ pub fn register(_ui: Ui, _send: &Send) {
     add(command(DOCTOR, "Harness", "Run Doctor", doctor));
     add(command(INSTALL, "Harness", "Install Plugin...", install));
     add(command(TRUST, "Harness", "Trust Project Hooks", |ui, send| {
-        // Before the view has asked, the driver says whether there are any.
-        if state(ui).hooks.with_untracked(|h| h.as_ref().is_none_or(|h| !h.waiting.is_empty())) {
-            trust(ui, send);
-        } else {
-            toast::info(ui, "This project has no hooks waiting to be trusted.");
-        }
+        // Asked for afresh: the question shows the hooks as they are now.
+        state(ui).asking.set(Some(std::time::Instant::now()));
+        send(json!({"type": "hooks"}));
     }));
     let title = Menu::ViewTitle(View::Harness);
     crate::menus::add(title, item(DOCTOR).icon("pulse").group("navigation").order(1));
@@ -796,7 +831,17 @@ pub fn register(_ui: Ui, _send: &Send) {
 pub fn take(ui: Ui, m: &Value, send: &Send) -> bool {
     let st = state(ui);
     match m["type"].as_str().unwrap_or("") {
-        "hooks" => put(st.hooks, hooks_of(m)),
+        "hooks" => {
+            put(st.hooks, hooks_of(m));
+            // A list asked for and answered late (the link to the host was down) opens no question.
+            if let Some(at) = st.asking.get_untracked() {
+                st.asking.set(None);
+                if at.elapsed() > std::time::Duration::from_secs(10) {
+                    return true;
+                }
+                trust_asked(ui, send);
+            }
+        }
         "permissions" => put(st.perms, perms_of(m)),
         "sandbox" => put(st.sandbox, sandbox_of(m)),
         "plugins" => put(st.plugins, plugins_of(m)),
@@ -880,6 +925,20 @@ mod tests {
     }
 
     #[test]
+    fn the_trust_question_shows_the_commands_or_sends_to_the_list() {
+        let hook = |command: &str| Hook {
+            event: "Stop".into(),
+            command: command.into(),
+            from: "the project's .code-arena/settings.json".into(),
+        };
+        let said = trust_detail(&[hook("echo one"), hook("echo two")]);
+        assert!(said.starts_with("The project declares 2 hooks that run"), "{said}");
+        assert!(said.contains("Stop: echo one") && said.contains("Stop: echo two"), "{said}");
+        let long = trust_detail(&[hook(&"x\n".repeat(40))]);
+        assert!(long.contains("Read each in the Harness view") && !long.contains("Stop: x"), "{long}");
+    }
+
+    #[test]
     fn a_rule_is_a_tool_s_name_with_a_pattern_in_brackets() {
         assert_eq!(rule_problem("run_shell(npm test*)"), None);
         assert_eq!(rule_problem("read_file"), None);
@@ -887,8 +946,6 @@ mod tests {
         assert!(rule_problem("").is_some());
         assert!(rule_problem("run shell").is_some());
         assert!(rule_problem("run_shell(npm").is_some());
-        assert!(trust_detail(0).starts_with("The project's hooks run"));
-        assert!(trust_detail(2).starts_with("The project declares 2 hooks that run"));
         assert!(source_problem("  ").is_some());
         assert_eq!(source_problem("https://example.com/p.git"), None);
     }

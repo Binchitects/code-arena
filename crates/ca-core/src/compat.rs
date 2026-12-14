@@ -1,7 +1,8 @@
 //! Other agents' files, read when the person names those agents (`compat.agents`, empty by default). An agent named
 //! `NAME` has its folder `.NAME/` (in the project and the home: commands, skills, sub-agents, output styles, its
 //! `settings.json`'s hooks and status line), its instructions `NAME.md` (upper case), its plugins' manifest folder
-//! `.NAME-plugin/` and its variables `${NAME_PLUGIN_ROOT}` and `NAME_PROJECT_DIR`.
+//! `.NAME-plugin/` and its variables `${NAME_PLUGIN_ROOT}` and `NAME_PROJECT_DIR`. What runs from the home (its
+//! hooks, its status line) is run only for an agent the person named, never one only a project's settings name.
 
 /// The agents named, as given (lower case, letters, digits, `-` and `_`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -524,7 +524,8 @@ async fn go(cli: Cli) -> anyhow::Result<i32> {
             // Only your own list: a project's is its own.
             let yours = ca_settings::settings::Settings::load(&file, None, Default::default())
                 .strings(&ca_settings::schema::PLUGINS);
-            plugins::command(&app.paths.data, &file, &yours, &args, &app.agents())
+            let in_force = app.settings.strings(&ca_settings::schema::PLUGINS);
+            plugins::command(&app.paths.data, &file, &yours, &in_force, &args, &app.agents())
         }
         Some(Command::Index { rebuild }) => index_cli::index(&app, cli_common.cwd.as_deref(), rebuild),
         Some(Command::Search { words, limit }) => {

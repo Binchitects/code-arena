@@ -5278,6 +5278,33 @@ mod tests {
         assert_eq!(out.refused.len(), 1);
     }
 
+    // The hooks are a POSIX shell's commands, as the other hooks' tests have them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hooks_ask_is_still_asked_in_yolo_mode_after_another_hook_allows() {
+        let says = |p: &str| {
+            serde_json::json!({"type": "command", "command":
+                format!(r#"cat >/dev/null; echo '{{"hookSpecificOutput":{{"permissionDecision":"{p}"}}}}'"#)})
+        };
+        // The control, an allow alone, runs it: nothing but the hook's ask holds it back.
+        for (answers, asked) in [(vec!["allow"], false), (vec!["ask", "allow"], true)] {
+            let (_s, mut a, d, _seen) =
+                agent(vec![call("run_shell", r#"{"command": "touch made.txt"}"#), say("ok", "stop")], Mode::Yolo).await;
+            let list: Vec<Value> = answers.iter().map(|p| says(p)).collect();
+            let (list, problems) = crate::hooks::parse(&serde_json::json!({"PreToolUse": [{"hooks": list}]}), "test");
+            assert!(problems.is_empty(), "{problems:?}");
+            a.hooks = Arc::new(crate::hooks::Hooks {
+                list,
+                cwd: d.path().to_path_buf(),
+                session: "s1".into(),
+                project_vars: vec![],
+            });
+            let out = a.turn("make it", &mut Quiet).await.expect("turn");
+            assert_eq!(out.refused.len(), usize::from(asked), "{answers:?}");
+            assert_eq!(d.path().join("made.txt").exists(), !asked, "{answers:?}");
+        }
+    }
+
     /// `@files` go with a sub-agent's task only when the person wrote it.
     #[tokio::test]
     async fn a_sub_agents_task_sends_files_only_when_it_is_the_persons_words() {

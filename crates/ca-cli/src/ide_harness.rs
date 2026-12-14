@@ -6,11 +6,12 @@
 //! fields in `state` and `tasks`, its part around a turn).
 //!
 //! Messages (each reply carries the `key` it answers, when one was given):
-//! - `hooks{key?}` [T]: `hooks{items: [{event, command, from}], trusted, waiting: [{event, command, from}]}`. `items`
-//!   are the hooks that run; `trusted` is whether the project's own hooks run (null: the project has none);
-//!   `waiting` are the project's hooks that do not run until trusted.
-//! - `hooks_trust` [Q]: the project's hooks trusted as they are, and the session prepared again so that they run
-//!   from the next message: a `notice{text, of, error?}`, then `hooks` again.
+//! - `hooks{key?}` [T]: `hooks{items: [{event, command, from}], trusted, waiting: [{event, command, from}],
+//!   digest?}`. `items` are the hooks that run; `trusted` is whether the project's own hooks run (null: the project
+//!   has none); `waiting` are the project's hooks that do not run until trusted, and `digest` names them as listed.
+//! - `hooks_trust{digest?}` [Q]: the project's hooks trusted, and the session prepared again so that they run from
+//!   the next message: a `notice{text, of, error?}`, then `hooks` again. Only what was listed is trusted: the hooks
+//!   must be as `digest` names them (none given: as last listed), else nothing is and the notice says so.
 //! - `permissions{key?}` [T]: `permissions{rules: [{rule, allow}]}`, the allowed first.
 //! - `permission_set{rule, allow}` [Q]: the rule allowed (true) or refused (false) for this session, or taken away
 //!   (null): a `notice`, then `permissions` again.
@@ -27,6 +28,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 use crate::ide_ext::{Area, Ctx, Rule, Shared, kind, send};
 use crate::session::Resume;
@@ -54,7 +56,9 @@ impl Area for Here {
         let key = &m["key"];
         match kind(m) {
             "hooks" => {
-                send(&sh.out, keyed(hooks_reply(&sh.was.hooks, &sh.paths.data, sh.workspace.root(), &agents(sh)), key))
+                let v = hooks_reply(&sh.was.hooks, &sh.paths.data, sh.workspace.root(), &agents(sh));
+                sh.kept.of::<Listed>().keep(&v);
+                send(&sh.out, keyed(v, key));
             }
             "permissions" => send(&sh.out, keyed(permissions_reply(&sh.was.rules), key)),
             "sandbox" => send(&sh.out, keyed(sandbox_reply(sh.was.sandbox.as_deref()), key)),
@@ -83,7 +87,7 @@ impl Area for Here {
     async fn idle(ctx: &mut Ctx<'_>, m: &Value) -> bool {
         match kind(m) {
             "hooks_trust" => {
-                let said = trust_hooks(ctx).await;
+                let said = trust_hooks(ctx, m["digest"].as_str()).await;
                 send(&ctx.sh.out, notice("hooks_trust", said));
                 let hooks: Vec<_> = ctx
                     .p
@@ -94,7 +98,9 @@ impl Area for Here {
                     .map(|h| (h.event.clone(), h.command.clone(), h.from.clone()))
                     .collect();
                 let root = ctx.p.agent.ctx.workspace.root().to_path_buf();
-                send(&ctx.sh.out, hooks_reply(&hooks, &ctx.app.paths.data, &root, &ctx.app.agents()));
+                let v = hooks_reply(&hooks, &ctx.app.paths.data, &root, &ctx.app.agents());
+                ctx.sh.kept.of::<Listed>().keep(&v);
+                send(&ctx.sh.out, v);
             }
             "permission_set" => {
                 let rule = m["rule"].as_str().unwrap_or("").trim();
@@ -168,7 +174,34 @@ fn hooks_reply(
     let has = project.as_object().is_some_and(|o| !o.is_empty());
     let trusted = has && ca_agent::hooks::trusted(data, root, &project);
     let waiting: Vec<Value> = if has && !trusted { waiting_hooks(&project) } else { Vec::new() };
-    json!({"type": "hooks", "items": items, "trusted": if has { json!(trusted) } else { Value::Null }, "waiting": waiting})
+    let mut v = json!({"type": "hooks", "items": items, "trusted": if has { json!(trusted) } else { Value::Null }, "waiting": waiting});
+    if !waiting.is_empty() {
+        v["digest"] = json!(digest(root, &project));
+    }
+    v
+}
+
+/// A name for a project's hooks as they are: the folder and what it declares.
+fn digest(root: &Path, project: &Value) -> String {
+    let text = json!([root.to_string_lossy(), project]).to_string();
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The digest of the waiting hooks as the last `hooks` reply listed them.
+#[derive(Default)]
+struct Listed(std::sync::Mutex<Option<String>>);
+
+impl Listed {
+    fn keep(&self, reply: &Value) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = reply["digest"].as_str().map(str::to_string);
+    }
+
+    /// Whether these hooks are what was listed: by the digest a face names, else by the last listing.
+    fn covers(&self, root: &Path, project: &Value, named: Option<&str>) -> bool {
+        let last = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let now = digest(root, project);
+        named.map(str::to_string).or(last).is_some_and(|d| d == now)
+    }
 }
 
 /// The project's hooks, file by file, as rows.
@@ -300,12 +333,12 @@ fn plugin_work(sh: &Shared, m: &Value) -> Result<String, String> {
                 (Some(rest), Some(h)) => h.join(rest).to_string_lossy().into_owned(),
                 _ => source.to_string(),
             };
+            let before = crate::plugins::installed(data, &agents(sh));
             let (p, parts) = crate::plugins::install(data, &source, &agents(sh)).map_err(|e| format!("{e:#}"))?;
-            Ok(format!(
-                "Installed {} ({}). Enable it to use it.",
-                p.name,
-                if parts.is_empty() { "nothing in it Code Arena reads".to_string() } else { parts.join(", ") }
-            ))
+            let (user, project) = files(&sh.paths, sh.workspace.root());
+            let on = sh.settings.again(&user, Some(&project)).strings(&ca_settings::schema::PLUGINS);
+            let replaced = before.iter().any(|b| b.name == p.name);
+            Ok(crate::plugins::installed_said(&p.name, &parts, replaced, on.contains(&p.name), "Enable it to use it."))
         }
     }
 }
@@ -335,12 +368,17 @@ fn reread(ctx: &mut Ctx<'_>) {
     crate::session::hold_denies(ctx.p, &before, &ctx.app.settings);
 }
 
-/// Trusts the project's hooks as they are, and prepares the session again so that they run.
-async fn trust_hooks(ctx: &mut Ctx<'_>) -> Result<String, String> {
+/// Trusts the project's hooks, when they are as they were listed, and prepares the session again so that they run.
+async fn trust_hooks(ctx: &mut Ctx<'_>, named: Option<&str>) -> Result<String, String> {
     let root = ctx.p.agent.ctx.workspace.root().to_path_buf();
     let project = crate::session::project_hooks(&root, &ctx.app.agents());
     if project.as_object().is_none_or(|o| o.is_empty()) {
         return Err("This project has no hooks.".into());
+    }
+    if !ca_agent::hooks::trusted(&ctx.app.paths.data, &root, &project)
+        && !ctx.sh.kept.of::<Listed>().covers(&root, &project, named)
+    {
+        return Err("Nothing is trusted: the project's hooks were not listed, or have changed since. Read them as listed now, then trust them.".into());
     }
     ca_agent::hooks::trust(&ctx.app.paths.data, &root, &project).map_err(|e| e.to_string())?;
     again(ctx).await?;
@@ -413,6 +451,32 @@ mod tests {
         ca_agent::hooks::trust(&data, &root, &project).expect("made");
         let v = hooks_reply(&[], &data, &root, &agents);
         assert_eq!((v["trusted"].clone(), v["waiting"].clone()), (json!(true), json!([])));
+    }
+
+    #[test]
+    fn only_hooks_as_they_were_listed_can_be_trusted() {
+        let d = tempfile::tempdir().expect("made");
+        let (data, root) = (d.path().join("data"), d.path().join("project"));
+        std::fs::create_dir_all(root.join(".code-arena")).expect("made");
+        let agents = ca_core::compat::Agents::new(&[]);
+        let write = |cmd: &str| {
+            let v = json!({"hooks": {"Stop": [{"hooks": [{"command": cmd}]}]}});
+            std::fs::write(root.join(".code-arena/settings.json"), v.to_string()).expect("made");
+        };
+        let now = || crate::session::project_hooks(&root, &agents);
+        let listed = Listed::default();
+        write("echo one");
+        assert!(!listed.covers(&root, &now(), None), "never listed");
+        let first = hooks_reply(&[], &data, &root, &agents);
+        listed.keep(&first);
+        let shown = first["digest"].as_str().expect("named");
+        assert!(listed.covers(&root, &now(), None) && listed.covers(&root, &now(), Some(shown)));
+        write("echo two");
+        assert!(!listed.covers(&root, &now(), None), "changed since");
+        // Listed again for another face: the first one's question still names what it showed.
+        listed.keep(&hooks_reply(&[], &data, &root, &agents));
+        assert!(!listed.covers(&root, &now(), Some(shown)));
+        assert!(listed.covers(&root, &now(), None));
     }
 
     #[test]

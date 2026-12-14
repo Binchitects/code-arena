@@ -322,6 +322,8 @@ async fn run(app: &mut App, args: RunArgs) -> anyhow::Result<i32> {
         kept_account: false,
     };
     let mut p = session::prepare(app, &opts, once.clone(), args.resume).await?;
+    // What was not read as a hook, and what stays off: said before the turn, as well as what comes during it.
+    crate::session::say_notices(&p.notices, ui);
     let model = p.agent.model.clone();
     // `-p "/NAME words"`: a command or a skill of the project's or yours.
     let prompt = if prompt.trim_start().starts_with('/') {
