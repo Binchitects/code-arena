@@ -634,7 +634,11 @@ pub fn weight(b: &Block) -> usize {
 pub fn weigh(src: &str) -> usize {
     let (mut sum, mut fence, mut open) = (0, None::<&str>, false);
     for line in src.lines() {
-        let t = line.trim_start();
+        // A quote's lines are weighed as what they hold.
+        let mut t = line.trim_start();
+        while let Some(inner) = t.strip_prefix('>') {
+            t = inner.trim_start();
+        }
         if let Some(f) = fence {
             if t.starts_with(f) && t.trim_start_matches(f.as_bytes()[0] as char).trim().is_empty() {
                 fence = None;
@@ -813,7 +817,7 @@ fn reference(s: &str, at: usize) -> Option<(usize, usize, String, bool)> {
         return plain.then(|| (text_end, text_end + 1, format!("^{}", label(note)), true));
     }
     if b.get(text_end + 1) == Some(&b'[') {
-        let close = s[text_end + 2..].find(|c: char| matches!(c, ']' | '[' | '\n')).map(|n| text_end + 2 + n)?;
+        let close = s[text_end + 2..].find([']', '[', '\n']).map(|n| text_end + 2 + n)?;
         if b[close] != b']' {
             return None;
         }
@@ -1555,5 +1559,7 @@ mod tests {
         assert_eq!(weigh(""), 0);
         // A fence not closed yet is code to the end; a closing fence is only one of its own kind.
         assert_eq!(weigh("```\nab\n~~~\n"), super::CODE + 2 * super::LINE + 5);
+        let quoted = "> ```\n> ab\n> ```";
+        assert!(weigh(quoted) >= super::CODE + super::LINE, "{}", weigh(quoted));
     }
 }
