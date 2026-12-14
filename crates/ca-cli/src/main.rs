@@ -264,6 +264,11 @@ enum Command {
 }
 
 fn main() {
+    // This program run again to draw one diagram (ide_media's own drawer): no command line, no runtime.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == ide_media::native::CHILD) {
+        std::process::exit(ide_media::native::child(&args[1..]));
+    }
     let cli = Cli::parse();
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(r) => r,

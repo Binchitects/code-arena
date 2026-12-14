@@ -247,9 +247,9 @@ pub(crate) fn svg_options() -> resvg::usvg::Options<'static> {
         db.load_system_fonts();
         let families: Vec<String> =
             db.faces().filter_map(|f| f.families.first().map(|(name, _)| name.clone())).collect();
-        let sans = ["Arial", "Liberation Sans", "DejaVu Sans", "Noto Sans", "Ubuntu", "Cantarell", "Segoe UI"]
-            .into_iter()
-            .map(str::to_string)
+        let sans = ca_core::SANS
+            .iter()
+            .map(|s| s.to_string())
             .find(|want| families.iter().any(|f| f.eq_ignore_ascii_case(want)))
             .or_else(|| families.first().cloned());
         if let Some(sans) = sans {

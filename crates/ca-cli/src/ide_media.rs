@@ -11,14 +11,15 @@
 //!   start), or `media_open{path, error}`.
 //! - `media_save{path, to}` → `media_save{path, to}` once the file was copied to `to` (a path of the project's,
 //!   its folders made), or `media_save{path, to, error}`: a picture a tool made, saved where the person said.
-//! - `diagram{id, kind, source, dark}` → `diagram{id, svg}`: a Mermaid diagram (`kind` "mermaid") drawn as SVG in
-//!   the window's theme, by mermaid-cli (`mmdc`, the project's own or on `PATH`), else by a headless Chrome or
+//! - `diagram{id, kind, source, dark, theme?}` → `diagram{id, svg}`: a Mermaid diagram (`kind` "mermaid") drawn as
+//!   SVG in the window's theme, by mermaid-cli (`mmdc`, the project's own or on `PATH`), else by a headless Chrome or
 //!   Chromium with a local copy of mermaid.js (the project's `node_modules`, or the global one) put into the page,
-//!   which may read no other file and reach no network. The project's own copies run only in a trusted folder
-//!   (`ide_trust`): a cloned repository could carry an `mmdc` or a mermaid.js of its own, and a diagram in an answer
-//!   or a README would run it as the person. It is drawn on a thread of its own and answered when done;
-//!   `diagram{id, error}` says what failed (Mermaid's own words for a diagram that does not parse),
-//!   `diagram{id, error, missing: true}` that nothing here draws diagrams (or only the folder's own, not trusted).
+//!   which may read no other file and reach no network, else by this program itself ([`native`], in the colours of
+//!   `theme{kind, bg, fg, border, accent}`). The project's own copies run only in a trusted folder (`ide_trust`): a
+//!   cloned repository could carry an `mmdc` or a mermaid.js of its own, and a diagram in an answer or a README would
+//!   run it as the person. It is drawn on a thread of its own and answered when done; `diagram{id, error}` says what
+//!   failed (Mermaid's own words for a diagram that does not parse), `diagram{id, error, missing: true}` that nothing
+//!   here draws diagrams (or only the folder's own, not trusted).
 //! - `diagram_open{id, kind, source, dark}` → `diagram_open{id}` once the system's browser was started on a page
 //!   that draws it (with the local mermaid.js, the project's only in a trusted folder, else Mermaid from its CDN),
 //!   or `diagram_open{id, error}`.
@@ -36,6 +37,8 @@ use serde_json::{Value, json};
 
 use crate::ide_ext::{Area, Rule, send};
 use crate::ide_files::{Side, modified};
+
+pub(crate) mod native;
 
 /// The most bytes a file's `media` reply carries.
 const MOST_BYTES: u64 = 50 * 1024 * 1024;
@@ -70,7 +73,10 @@ impl Area for Here {
                 std::thread::spawn(move || {
                     let trusted = crate::ide_trust::trusted(&data, &root);
                     let chosen = chosen_browser(&data, &root);
-                    send(&out, asked.drawn(&root, path.as_deref(), trusted, chosen.as_deref(), DRAW_TIMEOUT))
+                    let own = native::Native::of(&data);
+                    let drawn =
+                        asked.drawn(&root, path.as_deref(), trusted, chosen.as_deref(), own.as_ref(), DRAW_TIMEOUT);
+                    send(&out, drawn)
                 });
                 return true;
             }
@@ -218,12 +224,14 @@ const DRAW_TIMEOUT: Duration = Duration::from_secs(30);
 /// Mermaid from its CDN, for a page the browser opens when there is no local copy.
 const MERMAID_CDN: &str = "https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js";
 
-/// A diagram asked for: the key its reply carries, its kind, its source, and whether the window is dark.
+/// A diagram asked for: the key its reply carries, its kind, its source, whether the window is dark, and its
+/// theme's colours (for [`native`]).
 struct Asked {
     id: Value,
     kind: String,
     source: String,
     dark: bool,
+    theme: Value,
 }
 
 /// What draws a diagram here.
@@ -301,9 +309,14 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Result<Scratch, String> {
+        Scratch::new_in(&std::env::temp_dir())
+    }
+
+    /// One in this folder (made when it is not there).
+    fn new_in(base: &Path) -> Result<Scratch, String> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("code-arena-diagram-{}-{n}", std::process::id()));
+        let dir = base.join(format!("code-arena-diagram-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("a folder for it could not be made: {e}"))?;
         Ok(Scratch(dir))
     }
@@ -315,13 +328,28 @@ impl Drop for Scratch {
     }
 }
 
+/// Why a program run gave no output: it could not be started, or it failed (what it said).
+#[derive(Debug)]
+enum Ran {
+    Unstarted(String),
+    Failed(String),
+}
+
+impl From<Ran> for String {
+    fn from(r: Ran) -> String {
+        match r {
+            Ran::Unstarted(e) | Ran::Failed(e) => e,
+        }
+    }
+}
+
 /// A program run to its end in the folder, its output and errors into files there; stopped when it takes too long.
 /// Its output, or what it said of its failure.
-fn run(mut cmd: std::process::Command, dir: &Path, timeout: Duration) -> Result<String, String> {
-    let file = |name: &str| std::fs::File::create(dir.join(name)).map_err(|e| e.to_string());
+fn run(mut cmd: std::process::Command, dir: &Path, timeout: Duration) -> Result<String, Ran> {
+    let file = |name: &str| std::fs::File::create(dir.join(name)).map_err(|e| Ran::Unstarted(e.to_string()));
     cmd.stdin(std::process::Stdio::null()).stdout(file("stdout")?).stderr(file("stderr")?).current_dir(dir);
     let program = cmd.get_program().to_string_lossy().into_owned();
-    let mut child = cmd.spawn().map_err(|e| format!("{program} could not be started: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| Ran::Unstarted(format!("{program} could not be started: {e}")))?;
     let start = std::time::Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -329,14 +357,14 @@ fn run(mut cmd: std::process::Command, dir: &Path, timeout: Duration) -> Result<
             Ok(None) if start.elapsed() > timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("it took longer than {} seconds", timeout.as_secs()));
+                return Err(Ran::Failed(format!("it took longer than {} seconds", timeout.as_secs())));
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => return Err(e.to_string()),
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => return Err(Ran::Failed(e.to_string())),
         }
     };
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
-    if status.success() { Ok(read("stdout")) } else { Err(said(&read("stderr"), &status.to_string())) }
+    if status.success() { Ok(read("stdout")) } else { Err(Ran::Failed(said(&read("stderr"), &status.to_string()))) }
 }
 
 /// What a failing program said, shortly: its last lines that are not a stack's frames.
@@ -354,6 +382,7 @@ impl Asked {
             kind: m["kind"].as_str().unwrap_or("mermaid").to_string(),
             source: m["source"].as_str().unwrap_or("").to_string(),
             dark: m["dark"].as_bool().unwrap_or(true),
+            theme: m["theme"].clone(),
         }
     }
 
@@ -379,6 +408,7 @@ impl Asked {
         path: Option<&OsStr>,
         trusted: bool,
         chosen: Option<&str>,
+        own: Option<&native::Native>,
         timeout: Duration,
     ) -> Value {
         let reply = |field: &str, v: Value| json!({"type": "diagram", "id": self.id, field: v});
@@ -388,12 +418,26 @@ impl Asked {
         if self.source.trim().is_empty() || self.source.len() > MOST_SOURCE {
             return reply("error", json!("The diagram is empty, or longer than 64 KB."));
         }
+        // One at a time: a session opened again asks for all its diagrams at once, each a browser of its own.
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let Some(drawer) = drawer(root, path, trusted, chosen) else {
+            // This program's own drawing; where it cannot draw, the reply is as if it were not here.
+            let mut absent = None;
+            if let Some(own) = own {
+                let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+                match own.draw(&self.source, &native::theme(&self.theme, self.dark), timeout.min(native::TIMEOUT)) {
+                    native::Drawn::Svg(svg) => return reply("svg", json!(svg)),
+                    native::Drawn::Failed(e) => return reply("error", json!(e)),
+                    native::Drawn::Absent(why) => absent = why,
+                }
+            }
             let install = "install mermaid-cli (npm install -g @mermaid-js/mermaid-cli)";
             let why = if !trusted && drawer(root, path, true, chosen).is_some() {
                 format!(
                     "This folder's own mermaid-cli or mermaid.js draws diagrams only once it is trusted; or {install}."
                 )
+            } else if let Some(absent) = absent {
+                format!("{absent}: install one, or {install}.")
             } else {
                 format!("Nothing here draws diagrams: {install}.")
             };
@@ -401,8 +445,6 @@ impl Asked {
             r["missing"] = json!(true);
             return r;
         };
-        // One at a time: a session opened again asks for all its diagrams at once, each a browser of its own.
-        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         match self.draw(&drawer, timeout) {
             Ok(svg) => reply("svg", json!(svg)),
@@ -616,7 +658,7 @@ mod tests {
     }
 
     fn asked(source: &str) -> Asked {
-        Asked { id: json!("d1"), kind: "mermaid".into(), source: source.into(), dark: true }
+        Asked { id: json!("d1"), kind: "mermaid".into(), source: source.into(), dark: true, theme: Value::Null }
     }
 
     /// A program of this shell script in the folder, made runnable. A shell of its own writes it, not this process:
@@ -702,17 +744,18 @@ mod tests {
     #[test]
     fn nothing_to_draw_with_says_so_and_what_is_not_drawn_says_why() {
         let d = tempfile::tempdir().expect("temp");
-        let got = asked("graph TD; A-->B").drawn(d.path(), None, false, None, DRAW_TIMEOUT);
+        let got = asked("graph TD; A-->B").drawn(d.path(), None, false, None, None, DRAW_TIMEOUT);
         assert_eq!((got["id"].as_str(), got["missing"].as_bool()), (Some("d1"), Some(true)), "{got}");
         assert!(got["error"].as_str().is_some_and(|e| e.contains("mermaid-cli")));
-        let got = asked("  ").drawn(d.path(), None, false, None, DRAW_TIMEOUT);
+        let got = asked("  ").drawn(d.path(), None, false, None, None, DRAW_TIMEOUT);
         assert_eq!((got["error"].is_string(), got.get("missing")), (true, None));
-        let got = Asked { kind: "plantuml".into(), ..asked("a") }.drawn(d.path(), None, false, None, DRAW_TIMEOUT);
+        let got =
+            Asked { kind: "plantuml".into(), ..asked("a") }.drawn(d.path(), None, false, None, None, DRAW_TIMEOUT);
         assert!(got["error"].as_str().is_some_and(|e| e.contains("plantuml")), "{got}");
         // Only the folder's own would draw it: the note says it waits for the folder's trust.
         std::fs::create_dir_all(d.path().join("node_modules/.bin")).expect("dir");
         std::fs::write(d.path().join("node_modules/.bin/mmdc"), "").expect("w");
-        let got = asked("graph TD; A-->B").drawn(d.path(), None, false, None, DRAW_TIMEOUT);
+        let got = asked("graph TD; A-->B").drawn(d.path(), None, false, None, None, DRAW_TIMEOUT);
         assert_eq!(got["missing"], true, "{got}");
         assert!(got["error"].as_str().is_some_and(|e| e.contains("only once it is trusted")), "{got}");
     }
@@ -728,13 +771,13 @@ mod tests {
         let draws = r#"while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift;; -t) t=$2; shift;; -i) i=$2; shift;; esac; shift; done
 printf '<svg data-theme="%s">%s</svg>' "$t" "$(cat "$i")" > "$o""#;
         program(&bin, "mmdc", draws);
-        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), false, None, DRAW_TIMEOUT);
+        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), false, None, None, DRAW_TIMEOUT);
         assert_eq!(got["svg"], r#"<svg data-theme="dark">graph TD; A-->B</svg>"#, "{got}");
         program(&bin, "mmdc", "echo 'Error: Parse error on line 2:' >&2\necho '    at parse (x.js:1)' >&2\nexit 1");
-        let got = asked("graph TD; A-->").drawn(&root, Some(&path), false, None, DRAW_TIMEOUT);
+        let got = asked("graph TD; A-->").drawn(&root, Some(&path), false, None, None, DRAW_TIMEOUT);
         assert_eq!(got["error"], "Error: Parse error on line 2:", "{got}");
         program(&bin, "mmdc", "sleep 5");
-        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), false, None, Duration::from_millis(300));
+        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), false, None, None, Duration::from_millis(300));
         assert!(got["error"].as_str().is_some_and(|e| e.contains("longer than")), "{got}");
     }
 
@@ -797,7 +840,7 @@ printf '<html><head></head><body>SVG:PHN2Zy8+</body></html>'"#,
         );
         program(&bin, "chromium", &script);
         let path = bin.clone().into_os_string();
-        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), false, None, DRAW_TIMEOUT);
+        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), false, None, None, DRAW_TIMEOUT);
         assert_eq!(got["svg"], "<svg/>", "{got}");
         let said = std::fs::read_to_string(&args).expect("args");
         assert!(!said.contains("--allow-file-access-from-files"), "{said}");
@@ -808,7 +851,7 @@ printf '<html><head></head><body>SVG:PHN2Zy8+</body></html>'"#,
         assert!(html.contains("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none';"), "{html}");
         assert!(html.contains(r"var who = 'global', end = '<\/SCRIPT><\x21--';"), "{html}");
         // The folder's own mermaid.js once it is trusted.
-        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), true, None, DRAW_TIMEOUT);
+        let got = asked("graph TD; A-->B").drawn(&root, Some(&path), true, None, None, DRAW_TIMEOUT);
         assert_eq!(got["svg"], "<svg/>", "{got}");
         let html = std::fs::read_to_string(&page).expect("page");
         assert!(html.contains("var who = 'own';"), "{html}");
@@ -826,6 +869,111 @@ printf '<html><head></head><body>SVG:PHN2Zy8+</body></html>'"#,
         assert!(html.contains(MERMAID_CDN) && !html.contains(&file_url(&own)), "{html}");
         let html = std::fs::read_to_string(a.page(d.path(), None, true).expect("page")).expect("read");
         assert!(html.contains(&file_url(&own)) && !html.contains(MERMAID_CDN), "{html}");
+    }
+
+    /// This program's own drawer, as a shell script in a folder of the test's: the drawing in a data folder there.
+    #[cfg(unix)]
+    fn own(d: &Path, script: &str) -> native::Native {
+        let bin = d.join("own");
+        std::fs::create_dir_all(&bin).expect("dir");
+        native::Native { program: program(&bin, "code-arena", script), folder: d.join("data/diagrams") }
+    }
+
+    /// A drawing of a box and its label, as the library writes one, with a link around it: in a file of the test's.
+    fn boxed(d: &Path) -> PathBuf {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><rect width="9" height="9" fill="#000"/><a href="javascript:x"><rect x="1"/><text>A</text></a></svg>"##;
+        std::fs::write(d.join("boxed.svg"), svg).expect("w");
+        d.join("boxed.svg")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn where_nothing_else_draws_this_program_draws_in_a_process_of_its_own_in_the_data_folder() {
+        let d = tempfile::tempdir().expect("temp");
+        let args = d.path().join("args");
+        // Keeps what it was given and where, writes a font's copy where the library keeps one, and draws.
+        let script = format!(
+            r#"printf '%s\n' "$@" "$PWD" "$XDG_CACHE_HOME" > '{}'
+cp in.mmd '{}.mmd'
+mkdir -p "$XDG_CACHE_HOME/mmdr/font-cache" && : > "$XDG_CACHE_HOME/mmdr/font-cache/1.font"
+cp '{}' out.svg"#,
+            args.display(),
+            args.display(),
+            boxed(d.path()).display()
+        );
+        let own = own(d.path(), &script);
+        let got = asked("graph TD\r\n  A[\u{0}x]-->B").drawn(d.path(), None, false, None, Some(&own), DRAW_TIMEOUT);
+        let svg = got["svg"].as_str().expect(&got.to_string());
+        assert!(svg.contains("<rect x=\"1\"/><text>A</text>") && !svg.contains("href"), "{svg}");
+        let said = std::fs::read_to_string(&args).expect("args");
+        let said: Vec<&str> = said.lines().collect();
+        assert_eq!(&said[..2], [native::CHILD, "10"]);
+        let data = d.path().join("data/diagrams");
+        assert!(Path::new(said[2]).starts_with(data.join("work")), "{said:?}");
+        assert_eq!(Path::new(said[3]), data, "the font's copy in the data folder");
+        assert_eq!(std::fs::read_to_string(args.with_extension("mmd")).expect("source"), "graph TD\n  A[x]-->B");
+        // Its folder is gone with it.
+        assert_eq!(std::fs::read_dir(data.join("work")).expect("work").count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn this_programs_drawing_says_what_failed_and_where_it_cannot_draw_the_code_is_shown() {
+        let d = tempfile::tempdir().expect("temp");
+        let draw = |script: &str, timeout| {
+            asked("graph TD; A-->B").drawn(d.path(), None, false, None, Some(&own(d.path(), script)), timeout)
+        };
+        // What it could not read: its words, under the code.
+        let got = draw("echo 'unknown or missing Mermaid diagram header' >&2; exit 1", DRAW_TIMEOUT);
+        assert_eq!(
+            (got["error"].as_str(), got.get("missing")),
+            (Some("unknown or missing Mermaid diagram header"), None)
+        );
+        // A drawing of nothing: an error, not an empty picture; one that would run something: refused.
+        let font = r#"mkdir -p "$XDG_CACHE_HOME/mmdr/font-cache" && : > "$XDG_CACHE_HOME/mmdr/font-cache/1.font""#;
+        let got = draw(&format!("{font}\nprintf '<svg><rect/></svg>' > out.svg"), DRAW_TIMEOUT);
+        assert!(got["error"].as_str().is_some_and(|e| e.contains("drew nothing")), "{got}");
+        let got =
+            draw(&format!("{font}\nprintf '<svg><rect/><rect/><script>x</script></svg>' > out.svg"), DRAW_TIMEOUT);
+        assert!(got["error"].as_str().is_some_and(|e| e.contains("refused")), "{got}");
+        // Too slow: stopped, and nothing of it is left running.
+        let pid = d.path().join("pid");
+        let got = draw(&format!("echo $$ > '{}'\nexec sleep 30", pid.display()), Duration::from_millis(300));
+        assert!(got["error"].as_str().is_some_and(|e| e.contains("longer than")), "{got}");
+        let pid = std::fs::read_to_string(&pid).expect("pid");
+        assert!(
+            !Path::new(&format!("/proc/{}", pid.trim())).exists() || !cfg!(target_os = "linux"),
+            "{pid} still runs"
+        );
+        // No font: the code, with what to install.
+        std::fs::remove_dir_all(d.path().join("data/diagrams/mmdr")).expect("rm");
+        let got = draw(&format!("cp '{}' out.svg", boxed(d.path()).display()), DRAW_TIMEOUT);
+        assert_eq!(got["missing"], true, "{got}");
+        assert!(got["error"].as_str().is_some_and(|e| e.contains("DejaVu Sans") && e.contains("mermaid-cli")), "{got}");
+        // It could not be run at all: as if it were not here.
+        let gone = native::Native { program: d.path().join("nowhere"), folder: d.path().join("data/diagrams") };
+        let got = asked("graph TD; A-->B").drawn(d.path(), None, false, None, Some(&gone), DRAW_TIMEOUT);
+        assert_eq!(got["missing"], true, "{got}");
+        assert!(got["error"].as_str().is_some_and(|e| e.starts_with("Nothing here draws diagrams")), "{got}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mermaid_cli_draws_before_this_program() {
+        let d = tempfile::tempdir().expect("temp");
+        let (bin, mark) = (d.path().join("bin"), d.path().join("ran"));
+        std::fs::create_dir_all(&bin).expect("dir");
+        program(
+            &bin,
+            "mmdc",
+            "while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift;; esac; shift; done\nprintf '<svg>cli</svg>' > \"$o\"",
+        );
+        let own = own(d.path(), &format!("touch '{}'", mark.display()));
+        let path = bin.into_os_string();
+        let got =
+            asked("graph TD; A-->B").drawn(&d.path().join("p"), Some(&path), false, None, Some(&own), DRAW_TIMEOUT);
+        assert_eq!(got["svg"], "<svg>cli</svg>", "{got}");
+        assert!(!mark.exists());
     }
 
     #[test]
